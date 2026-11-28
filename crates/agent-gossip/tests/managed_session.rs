@@ -281,7 +281,11 @@ fn launch_detached(name: &str, key: &str) -> Session {
     let session = Session::named(key);
     let output = launch(create_command(name).args(["--session", key, "--detach"]));
     assert!(output.status.success(), "launcher failed: {output:?}");
-    let _ = session.state();
+    let served = run(&["ready", "--session", key]);
+    assert!(
+        served.status.success(),
+        "a test starts with a serving daemon, or `session` and `leave` race its first state write: {served:?}"
+    );
     session
 }
 
