@@ -1465,6 +1465,63 @@ mod tests {
         }
     }
 
+    /// The command lines of the fences that carry no harness mark: the lines
+    /// that Codex, Pi and Cursor run.
+    fn unmarked_command_lines(skill: &str) -> Vec<&'static str> {
+        let mut lines: Vec<&'static str> = Vec::new();
+        let mut in_fence = false;
+        let mut unmarked = false;
+        for line in rendered(skill).lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") {
+                unmarked = !in_fence && trimmed.trim_start_matches('`').trim() == "bash";
+                in_fence = !in_fence;
+            } else if unmarked && !trimmed.is_empty() {
+                lines.push(trimmed);
+            }
+        }
+        lines
+    }
+
+    /// Codex runs a command in a read-only sandbox where `ps` fails, so the
+    /// binary cannot walk to the agent there (measured by the orchestrator, 1
+    /// run). The Codex, Pi and Cursor lines keep `$PPID` until their process
+    /// trees are measured.
+    #[test]
+    fn the_generic_command_lines_keep_ppid() {
+        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
+            let lines = unmarked_command_lines(skill);
+            for (what, start) in [
+                ("launch", "mkdir -p"),
+                ("bell", "agent-gossip poll --state-file"),
+                ("gate", "out=$(agent-gossip ready"),
+            ] {
+                let line = lines
+                    .iter()
+                    .find(|line| line.starts_with(start))
+                    .expect("the skill has a generic command line for each step");
+                assert!(
+                    line.contains("${PPID}"),
+                    "{skill}: the generic {what} line drops $PPID, which Codex and Pi need: {line}"
+                );
+            }
+        }
+        for (skill, command) in [
+            ("gossip-reattach", "agent-gossip session"),
+            ("gossip-leave", "agent-gossip leave"),
+        ] {
+            let lines = unmarked_command_lines(skill);
+            let line = lines
+                .iter()
+                .find(|line| line.contains(command))
+                .expect("the skill has a generic command line");
+            assert!(
+                line.contains("--session-pid \"$PPID\""),
+                "{skill}: the generic line drops $PPID, which Codex and Pi need: {line}"
+            );
+        }
+    }
+
     /// The binary never self-reports `cwd`; only the ready gate's merge puts it
     /// in meta, and `gossip-status` only shows what meta holds.
     #[test]
