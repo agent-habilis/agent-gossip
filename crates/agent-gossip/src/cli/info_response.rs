@@ -39,9 +39,12 @@ pub(super) struct DeniedSocket {
     pub(super) os_error: Option<i32>,
 }
 
-enum Probe {
+/// What one probe of a socket found. A socket that accepts and never answers is
+/// not gone: its daemon can spin, and only the caller knows if that is fatal.
+pub(super) enum Probe {
     Live(InfoResponse),
     Denied(DeniedSocket),
+    Silent,
     Gone,
 }
 
@@ -63,13 +66,13 @@ pub(super) async fn live_daemons() -> Daemons {
         match answer {
             Probe::Live(info) => daemons.live.push(info),
             Probe::Denied(socket) => daemons.denied.push(socket),
-            Probe::Gone => {}
+            Probe::Silent | Probe::Gone => {}
         }
     }
     daemons
 }
 
-async fn probe(path: &Path) -> Probe {
+pub(super) async fn probe(path: &Path) -> Probe {
     // `Info` carries no mesh — the daemon answers with its own identity.
     let answer = tokio::time::timeout(PROBE_LIMIT, ipc::send_to_path(path, &IpcCommand::Info));
     match answer.await {
@@ -78,7 +81,8 @@ async fn probe(path: &Path) -> Probe {
             socket: denied.socket,
             os_error: denied.os_error,
         }),
-        Ok(Err(_)) | Err(_) => Probe::Gone,
+        Ok(Err(_)) => Probe::Gone,
+        Err(_) => Probe::Silent,
     }
 }
 
@@ -100,7 +104,7 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&folder);
         assert!(
-            outcome.is_ok_and(|probed| matches!(probed, super::Probe::Gone)),
+            outcome.is_ok_and(|probed| matches!(probed, super::Probe::Silent)),
             "the probe waited more than 3 s on a daemon that is mute, so `leave` is slow or hangs for every session on the host"
         );
     }

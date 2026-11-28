@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use habilis_network::protocol::{MeshId, Nickname};
-use habilis_network::runtime::ipc::{self, IpcError};
+use habilis_network::protocol::Nickname;
 use habilis_network::runtime::state_file;
 use habilis_network::runtime::state_file::{read_identity, read_session_entry};
 use habilis_network::util::{process, tuning};
@@ -13,7 +12,6 @@ use super::discovery::Discovery;
 use super::session_key::SessionKey;
 use super::target::Target;
 use super::{bell, info_response};
-use crate::a2a::ipc_command::IpcCommand;
 use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to drop its state file and stop
@@ -264,23 +262,22 @@ fn denies(denied: &info_response::DeniedSocket, base: &std::path::Path, target: 
 /// sockets did not confirm it. The list cannot see a socket in a gossip folder
 /// that the operating system closes, so only this connect tells denied from dead.
 async fn own_socket_verdict(base: &std::path::Path, target: &Target) -> Judgement {
-    let mesh: Result<MeshId, _> = target.mesh.parse();
-    let nickname: Option<Result<Nickname, _>> = target.nickname.as_deref().map(str::parse);
-    let (Ok(mesh), Some(Ok(nickname))) = (mesh, nickname) else {
+    let Some(nickname) = &target.nickname else {
         return Judgement::Dead;
     };
-    let command = IpcCommand::MetaGet { mesh };
-    let send = ipc::send(base, &command, &nickname);
-    match tokio::time::timeout(info_response::PROBE_LIMIT, send).await {
-        Ok(Ok(_)) => Judgement::Unknown(format!(
-            "A daemon answers on the socket of <{nickname}>, but the list of sockets did not confirm pid {}.",
-            target.pid
-        )),
-        Ok(Err(IpcError::Denied(denied))) => {
+    let folder = habilis_network::util::mesh_runtime_dir(base, &target.mesh);
+    let socket = folder.join(format!("{nickname}.ipc.sock"));
+    match info_response::probe(&socket).await {
+        info_response::Probe::Live(info)
+            if info.pid == target.pid && info.gossip == target.mesh =>
+        {
+            Judgement::Confirmed
+        }
+        info_response::Probe::Live(_) | info_response::Probe::Gone => Judgement::Dead,
+        info_response::Probe::Denied(denied) => {
             Judgement::Unknown(super::send::denied_message(denied.os_error, &denied.socket))
         }
-        Ok(Err(_)) => Judgement::Dead,
-        Err(_) => Judgement::Unknown(format!(
+        info_response::Probe::Silent => Judgement::Unknown(format!(
             "The daemon of <{nickname}> did not answer within {} s.",
             info_response::PROBE_LIMIT.as_secs()
         )),
@@ -1068,6 +1065,64 @@ mod tests {
             verdict,
             Judgement::Dead,
             "no socket at the path of the daemon means no daemon"
+        );
+    }
+
+    /// A daemon that answers `Info` on its own socket, as the real one does: it
+    /// reads the request to the end of the line and writes one JSON line.
+    fn answer_info_on(base: &std::path::Path, mesh: &str, nickname: &str, pid: u32) {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        let folder = habilis_network::util::mesh_runtime_dir(base, mesh);
+        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
+        let listener = tokio::net::UnixListener::bind(folder.join(format!("{nickname}.ipc.sock")))
+            .expect("the socket path is free and short");
+        let reply = format!(
+            r#"{{"gossip":"{mesh}","name":"t","nickname":"{nickname}","peer_count":0,"pid":{pid}}}"#
+        );
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("the test connects once");
+            let (read_half, mut write_half) = stream.into_split();
+            let mut request = String::new();
+            BufReader::new(read_half)
+                .read_line(&mut request)
+                .await
+                .expect("the request is one line");
+            write_half
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .expect("the reply is written");
+        });
+    }
+
+    /// The list of sockets can miss a live daemon that answers late. The daemon
+    /// itself tells its pid on its own socket, and that settles it.
+    #[tokio::test]
+    async fn a_daemon_that_answers_on_its_own_socket_with_the_pid_is_confirmed() {
+        let base = scratch_base("own-live");
+        let mesh = mesh_id();
+        answer_info_on(&base, &mesh, "one-two", 10);
+        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+        assert_eq!(
+            verdict,
+            Judgement::Confirmed,
+            "a daemon that names this pid on its own socket is the one the state file names"
+        );
+    }
+
+    /// A reissued pid: the state file names a pid that is gone, and a newer
+    /// daemon of the same nickname answers on the socket with its own pid.
+    #[tokio::test]
+    async fn a_daemon_that_answers_with_another_pid_is_not_the_one_in_the_file() {
+        let base = scratch_base("own-other");
+        let mesh = mesh_id();
+        answer_info_on(&base, &mesh, "one-two", 99);
+        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+        assert_eq!(
+            verdict,
+            Judgement::Dead,
+            "the daemon of the file has another pid, so the file is stale"
         );
     }
 
