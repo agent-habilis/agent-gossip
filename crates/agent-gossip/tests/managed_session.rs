@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, KillOnDrop, POLL, serial_guard};
+use habilis_network::util::process;
 
 /// A poll prints a JSON array, so its text opens with this.
 const BATCH_OPEN: &str = "[";
@@ -104,8 +105,8 @@ fn launch(command: &mut Command) -> Output {
 }
 
 /// `--managed --detach` names every file after the agent pid, and the pid
-/// that the walk found owns the daemon. The launcher prints nothing: the
-/// walk's finding goes into the session's stderr file.
+/// that the walk found owns the daemon. The launcher prints nothing, and the
+/// session's stderr file stays empty: `ready` names the agent.
 #[test]
 fn managed_detach_names_the_files_after_the_agent_pid() {
     let _serial = serial_guard();
@@ -131,8 +132,16 @@ fn managed_detach_names_the_files_after_the_agent_pid() {
     );
     let errors = fs::read_to_string(&session.stderr_file).expect("the launch made the stderr file");
     assert!(
-        errors.contains(&format!("agent process {agent} (")),
-        "the stderr file names the agent that the walk found: {errors:?}"
+        errors.is_empty(),
+        "the stderr file holds errors only, or every reattach reports a daemon error: {errors:?}"
+    );
+    let ready = run(&["ready", "--session", &agent.to_string()]);
+    let identity: serde_json::Value = serde_json::from_slice(&ready.stdout)
+        .expect("ready prints its identity as one JSON object");
+    assert_eq!(
+        identity["agent"],
+        process::comm_of(agent).unwrap_or_default(),
+        "ready names the agent process that owns the daemon: {identity}"
     );
 }
 

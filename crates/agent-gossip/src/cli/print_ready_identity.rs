@@ -1,3 +1,5 @@
+use habilis_network::util::process;
+
 use super::agent;
 use super::ready_state_file::ReadyStateFile;
 use super::session_key::SessionKey;
@@ -30,6 +32,9 @@ pub(super) fn print_ready_identity(ready: &ReadyStateFile, session: Option<&Sess
         obj.insert("session".to_owned(), key.as_str().into());
         if let Some(owner) = ready.owner_pid() {
             obj.insert("owner_pid".to_owned(), owner.into());
+            if let Some(agent) = process::comm_of(owner) {
+                obj.insert("agent".to_owned(), agent.into());
+            }
         }
     }
     println!("{}", serde_json::Value::Object(obj));

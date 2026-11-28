@@ -35,11 +35,8 @@ pub(super) fn prepare(shared: &mut SharedServerOpts) -> Result<()> {
         shared.state_file = Some(key.state_path(&base));
         shared.launch.session = Some(key);
     }
-    if let Some(agent) = agent {
-        eprintln!("agent process {} ({})", agent.pid(), agent.name());
-        if shared.launch.detach {
-            shared.owner_pid = Some(agent.pid());
-        }
+    if let Some(agent) = agent.filter(|_| shared.launch.detach) {
+        shared.owner_pid = Some(agent.pid());
     }
     Ok(())
 }

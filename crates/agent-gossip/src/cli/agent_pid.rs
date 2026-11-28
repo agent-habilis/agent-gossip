@@ -14,7 +14,6 @@ const MAX_DEPTH: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentPid {
     pid: u32,
-    name: String,
 }
 
 /// Why no agent process was found above a command.
@@ -34,10 +33,6 @@ impl AgentPid {
         self.pid
     }
 
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-
     fn walk(
         start: u32,
         parent_of: impl Fn(u32) -> Option<u32>,
@@ -50,10 +45,7 @@ impl AgentPid {
             }
             let name = comm_of(candidate).ok_or(AgentPidError::Unreadable { pid: candidate })?;
             if !is_shell(&name) {
-                return Ok(Self {
-                    pid: candidate,
-                    name,
-                });
+                return Ok(Self { pid: candidate });
             }
             if candidate == 1 {
                 return Err(AgentPidError::NoAgent);
@@ -126,11 +118,8 @@ mod tests {
         }
     }
 
-    fn found(pid: u32, name: &str) -> AgentPid {
-        AgentPid {
-            pid,
-            name: name.to_owned(),
-        }
+    fn found(pid: u32) -> AgentPid {
+        AgentPid { pid }
     }
 
     /// Claude Code: the command runs in a `zsh -c`, and the agent is the parent of that shell.
@@ -143,7 +132,7 @@ mod tests {
         ]);
         assert_eq!(
             table.agent_of(300),
-            Ok(found(100, "claude")),
+            Ok(found(100)),
             "the first ancestor that runs no shell is the agent"
         );
     }
@@ -154,7 +143,7 @@ mod tests {
         let table = Table::of(&[(300, 100, "agent-gossip"), (100, 50, "claude")]);
         assert_eq!(
             table.agent_of(300),
-            Ok(found(100, "claude")),
+            Ok(found(100)),
             "an exec of the command leaves the agent as the parent"
         );
     }
@@ -170,7 +159,7 @@ mod tests {
         ]);
         assert_eq!(
             table.agent_of(400),
-            Ok(found(100, "antigravity")),
+            Ok(found(100)),
             "the walk climbs past each nested shell"
         );
     }
@@ -186,12 +175,12 @@ mod tests {
         ]);
         assert_eq!(
             table.agent_of(400),
-            Ok(found(100, "codex")),
+            Ok(found(100)),
             "a leading dash and a directory do not hide a shell"
         );
     }
 
-    /// A wrapper that is no shell and does not `exec` is taken for the agent. The caller prints the name, so the user sees it.
+    /// A wrapper that is no shell and does not `exec` is taken for the agent. `ready` prints the name of the process, so the user sees it.
     #[test]
     fn a_wrapper_that_is_no_shell_is_taken_for_the_agent() {
         let table = Table::of(&[
@@ -202,7 +191,7 @@ mod tests {
         ]);
         assert_eq!(
             table.agent_of(400),
-            Ok(found(300, "xargs")),
+            Ok(found(300)),
             "a wrapper without exec stands in for the agent, and the caller prints it"
         );
     }
@@ -213,7 +202,7 @@ mod tests {
         let table = Table::of(&[(300, 200, "agent-gossip"), (200, 1, "zsh"), (1, 0, "node")]);
         assert_eq!(
             table.agent_of(300),
-            Ok(found(1, "node")),
+            Ok(found(1)),
             "a container runs the agent as init"
         );
     }
