@@ -42,8 +42,9 @@ rust-version = "1.95"
 # The cost is real and deliberate: an engine change is now push-then-bump here.
 # That is the trade, not an oversight — don't quietly restore the path dep.
 #
-# Bumping this is what carries an engine fix into the app; keep it in step with
-# agent-share, which pins the same rev.
+# Bumping this is what carries an engine fix into the app. Before this repo
+# releases, the rev must be a commit on habilis-network main. agent-share pins
+# its own rev and is not in step with this one yet.
 habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "6d6ca91de6c6881ce52fd7d914bde4a71f966298" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
