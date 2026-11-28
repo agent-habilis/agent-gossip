@@ -690,6 +690,11 @@ fn the_agy_hook_falls_back_to_the_agent_when_no_daemon_has_the_key() {
     let _session = Session::named(&agent.to_string());
     let output = launch(create_command("managed-fallback").args(["--managed", "--detach"]));
     assert!(output.status.success(), "launcher failed: {output:?}");
+    let served = run(&["ready", "--managed"]);
+    assert!(
+        served.status.success(),
+        "the daemon serves before the hook runs: {served:?}"
+    );
     let payload =
         r#"{"terminationReason":"NO_TOOL_CALL","conversationId":"a-conversation-with-no-daemon"}"#;
 
@@ -709,6 +714,11 @@ fn the_agy_hook_ignores_a_daemon_that_holds_the_key_of_another_conversation() {
     let _serial = serial_guard();
     let key = format!("managed-foreign-{}", std::process::id());
     let _session = launch_detached("managed-foreign", &key);
+    let served = run(&["ready", "--session", &key]);
+    assert!(
+        served.status.success(),
+        "the daemon serves before the hook runs: {served:?}"
+    );
     let payload =
         r#"{"terminationReason":"NO_TOOL_CALL","conversationId":"a-conversation-with-no-daemon"}"#;
 
