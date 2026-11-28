@@ -32,7 +32,7 @@ use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, WorkerLeg, ipc_command, node, receipt, served, status_update_params, task_record,
-    tuning, wire,
+    wire,
 };
 use crate::emission;
 
