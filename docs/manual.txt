@@ -10,16 +10,19 @@ SYNOPSIS
                   [--relay-url URLS] [--transport TRANSPORT]
                   [--advertise[=DIRECTORY]] [--password[=PW]] [--invite-only]
                   [--state-file PATH] [--owner-pid PID]
+                  [--managed] [--session KEY] [--detach]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
 
        agent-gossip join [GOSSIP] [--nickname NAME] [--password[=PW]]
                   [--state-file PATH] [--owner-pid PID]
+                  [--managed] [--session KEY] [--detach]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
 
        agent-gossip invite --gossip GOSSIP --nickname NAME [--ttl DUR]
 
        agent-gossip topic STRING [--nickname NAME]
                   [--state-file PATH] [--owner-pid PID]
+                  [--managed] [--session KEY] [--detach]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
 
        agent-gossip poll --gossip GOSSIP --nickname NAME [--long [--settle-secs N] [--max-secs N]]
@@ -259,6 +262,27 @@ COMMANDS
                      The daemon records PID in its --state-file, and
                      `leave`, `session` and the bell check use it (see
                      leave).
+
+              --managed
+                     Keep the session files under the key of the agent
+                     process that runs the command. The agent is the first
+                     ancestor of the command that is not a shell. The daemon
+                     writes the state file `<runtime>/sessions/<key>.json`,
+                     sends its errors to `<key>.stderr`, and prints nothing
+                     on stdout. The old `<key>.stderr` moves to
+                     `<key>.stderr.prev`. The state file holds the key as
+                     `session`. Conflicts with --state-file.
+
+              --session KEY
+                     Like --managed, with a key that the caller gives: 1 to
+                     128 of letters, digits, dot, underscore and dash. Use it
+                     when the agent has an id of its own, or when the walk
+                     to the agent fails. Conflicts with --state-file.
+
+              --detach
+                     Like --owner-pid, with the pid of the agent that the
+                     walk finds. The launcher prints the agent pid and name
+                     on stderr. Conflicts with --owner-pid.
 
               --max-connections N
                      Cap on direct connections, gossip neighbors included.

@@ -43,6 +43,7 @@ mod doctor_opts;
 mod expose_args;
 mod invite_opts;
 mod join_opts;
+mod launch_opts;
 mod leave_opts;
 pub(crate) mod lookup;
 mod meta_action;

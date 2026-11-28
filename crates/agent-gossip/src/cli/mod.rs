@@ -13,10 +13,6 @@ mod a2a_call_sugar;
 mod a2a_discover;
 mod advertised_file_name;
 pub(crate) mod agent;
-#[expect(
-    dead_code,
-    reason = "step 2 of the shell-free commands adds the callers"
-)]
 mod agent_pid;
 pub(crate) mod args;
 pub(crate) mod bell;
@@ -32,6 +28,7 @@ mod info_response;
 mod install_tuning;
 mod invite;
 mod join;
+mod managed_launch;
 mod meta;
 mod msg_response;
 mod parse_merge;
@@ -47,6 +44,7 @@ mod reply;
 mod run_session;
 mod send;
 mod session;
+mod session_key;
 mod signal;
 mod state;
 mod target;

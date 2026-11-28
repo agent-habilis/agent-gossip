@@ -155,6 +155,9 @@ pub(crate) struct A2aApp {
     /// state file (the local client's mode-600 discovery channel) at startup.
     a2a_port: Option<u16>,
     a2a_token: Option<String>,
+    /// The key of a managed session (`--managed`, `--session`), written to the
+    /// state file as `session` so a command finds the daemon by key.
+    session_key: Option<String>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -266,6 +269,7 @@ impl A2aApp {
             late_cancels: Vec::new(),
             a2a_port: None,
             a2a_token: None,
+            session_key: None,
             output,
             surfaced: SurfacedState::new(),
             surfaced_rx,
@@ -424,6 +428,15 @@ impl A2aApp {
         let (tx, rx) = mpsc::channel::<A2aRequest>(a2a_binding::REQUEST_QUEUE);
         a2a_binding::spawn(binding, tx);
         rx
+    }
+
+    /// Name the managed session this daemon serves, for the state file.
+    pub(crate) fn set_session_key(&mut self, key: String) {
+        self.session_key = Some(key);
+    }
+
+    pub(crate) fn session_key(&self) -> Option<&str> {
+        self.session_key.as_deref()
     }
 
     /// The a2a bind port + bearer token, if the local binding is on.
