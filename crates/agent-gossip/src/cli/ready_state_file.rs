@@ -1,9 +1,13 @@
 use anyhow::Result;
+use habilis_network::protocol::Nickname;
 use habilis_network::runtime::state_file::SessionIdentity;
 use habilis_network::runtime::{state_file, tuning};
 
 use super::args::ReadyOpts;
 use super::print_ready_identity::print_ready_identity;
+use super::ready_meta::ReadyMeta;
+use super::session_key::SessionKey;
+use crate::a2a::ipc_command::IpcCommand;
 
 /// A state file that `wait_for_ready` saw report a fresh `ready: true`. Only
 /// `wait_for_ready` builds one, so an identity read through it follows a passed
@@ -15,6 +19,11 @@ pub(super) struct ReadyStateFile {
 impl ReadyStateFile {
     pub(super) fn identity(&self) -> SessionIdentity {
         state_file::read_identity(&self.path)
+    }
+
+    /// The pid that owns the daemon, when it was launched with an owner.
+    pub(super) fn owner_pid(&self) -> Option<u32> {
+        state_file::read_session_entry(&self.path)?.owner_pid
     }
 }
 
@@ -91,9 +100,73 @@ pub(super) fn ready_is_fresh(last_updated: u64) -> bool {
 pub(super) async fn ready(options: ReadyOpts) -> Result<()> {
     let ReadyOpts {
         state_file,
+        managed,
+        session,
+        model,
+        harness,
         timeout_secs,
     } = options;
-    let ready = wait_for_ready(&state_file, timeout_secs).await?;
-    print_ready_identity(&ready);
+    let key = if managed || session.is_some() {
+        Some(SessionKey::resolve(session)?)
+    } else {
+        None
+    };
+    let base = crate::runtime_base();
+    let path = match (&key, state_file) {
+        (Some(key), _) => key.state_path(&base),
+        (None, Some(path)) => path,
+        (None, None) => anyhow::bail!("ready needs --state-file, --managed or --session"),
+    };
+    let ready = match wait_for_ready(&path, timeout_secs).await {
+        Ok(ready) => ready,
+        Err(error) => {
+            if let Some(key) = &key {
+                eprint!(
+                    "{}",
+                    std::fs::read_to_string(key.stderr_path(&base)).unwrap_or_default()
+                );
+            }
+            return Err(error);
+        }
+    };
+    if model.is_some() || harness.is_some() {
+        report_in_meta(&ready, model.as_deref(), harness.as_deref()).await?;
+    }
+    print_ready_identity(&ready, key.as_ref());
+    Ok(())
+}
+
+/// Merge this agent's own entry into the meta channel, as the gate script did by hand.
+async fn report_in_meta(
+    ready: &ReadyStateFile,
+    model: Option<&str>,
+    harness: Option<&str>,
+) -> Result<()> {
+    let identity = ready.identity();
+    let (Some(mesh), Some(nickname)) = (identity.mesh, identity.nickname) else {
+        anyhow::bail!("the state file carries no gossip id and nickname to report under");
+    };
+    let nickname: Nickname = nickname.parse()?;
+    let node_name = rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned();
+    let host = node_name.split('.').next();
+    let cwd = std::env::current_dir().ok();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let entry = ReadyMeta {
+        nickname: nickname.as_str(),
+        model,
+        harness,
+        host,
+        cwd: cwd.as_deref(),
+        home: home.as_deref(),
+    };
+    let merge: serde_json::Value = entry.to_merge();
+    let command = IpcCommand::MetaMerge {
+        mesh: mesh.parse()?,
+        merge,
+    };
+    super::reply::send_accepted(&command, &nickname).await?;
     Ok(())
 }

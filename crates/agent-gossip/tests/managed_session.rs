@@ -12,6 +12,9 @@ use std::time::Instant;
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, KillOnDrop, POLL, serial_guard};
 
+/// A poll prints a JSON array, so its text opens with this.
+const BATCH_OPEN: &str = "[";
+
 fn sessions_dir() -> PathBuf {
     common::runtime_base().join("sessions")
 }
@@ -245,5 +248,205 @@ fn detach_and_an_owner_pid_conflict() {
     assert!(
         message.contains("cannot be used with"),
         "clap names the conflict: {message}"
+    );
+}
+
+/// A launched managed daemon, ready to be queried by its key.
+fn launch_detached(name: &str, key: &str) -> Session {
+    let session = Session::named(key);
+    let output = launch(create_command(name).args(["--session", key, "--detach"]));
+    assert!(output.status.success(), "launcher failed: {output:?}");
+    let _ = session.state();
+    session
+}
+
+fn run(args: &[&str]) -> Output {
+    let mut command = common::test_cmd();
+    command.args(args);
+    launch(&mut command)
+}
+
+fn stdout_json(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("stdout is one JSON document ({error}): {output:?}"))
+}
+
+fn short_host() -> String {
+    let named = Command::new("hostname")
+        .arg("-s")
+        .output()
+        .expect("hostname exists on every unix host");
+    String::from_utf8_lossy(&named.stdout).trim().to_owned()
+}
+
+/// `ready --session --model --harness` writes the agent's meta entry itself
+/// and prints the identity with the key and the owner.
+#[test]
+fn ready_reports_the_agent_in_meta_and_prints_the_session() {
+    let _serial = serial_guard();
+    let agent = std::process::id();
+    let key = format!("managed-ready-{agent}");
+    let _session = launch_detached("managed-ready", &key);
+
+    let ready = run(&[
+        "ready",
+        "--session",
+        &key,
+        "--model",
+        "Test Model 1",
+        "--harness",
+        "Test Harness",
+    ]);
+
+    assert!(
+        ready.status.success(),
+        "the gate exits 0 once the daemon serves: {ready:?}"
+    );
+    let identity = stdout_json(&ready);
+    assert_eq!(
+        identity["session"],
+        key.as_str(),
+        "the key is printed: {identity}"
+    );
+    assert_eq!(
+        identity["owner_pid"], agent,
+        "the owner is printed: {identity}"
+    );
+    let gossip = identity["gossip"]
+        .as_str()
+        .expect("the identity JSON holds a string under this key");
+    let nickname = identity["nickname"]
+        .as_str()
+        .expect("the identity JSON holds a string under that key");
+    let meta = run(&["meta", "get", "--gossip", gossip, "--nickname", nickname]);
+    let text = String::from_utf8_lossy(&meta.stdout).into_owned();
+    for needle in [
+        "\"model\":\"Test Model 1\"".to_owned(),
+        "\"harness\":\"Test Harness\"".to_owned(),
+        "\"status\":\"idle\"".to_owned(),
+        format!("\"host\":\"{}\"", short_host()),
+        format!("\"nickname\":\"{nickname}\""),
+    ] {
+        assert!(
+            text.contains(&needle),
+            "{needle} is in the meta channel: {text}"
+        );
+    }
+}
+
+/// Without `--model` and `--harness` the gate reports nothing: the binary does not guess them.
+#[test]
+fn ready_without_model_and_harness_writes_no_meta_entry() {
+    let _serial = serial_guard();
+    let key = format!("managed-nometa-{}", std::process::id());
+    let _session = launch_detached("managed-nometa", &key);
+
+    let ready = run(&["ready", "--session", &key]);
+
+    assert!(
+        ready.status.success(),
+        "the gate exits 0 once the daemon serves: {ready:?}"
+    );
+    let identity = stdout_json(&ready);
+    let meta = run(&[
+        "meta",
+        "get",
+        "--gossip",
+        identity["gossip"]
+            .as_str()
+            .expect("the identity JSON holds a string under this key"),
+        "--nickname",
+        identity["nickname"]
+            .as_str()
+            .expect("the identity JSON holds a string under that key"),
+    ]);
+    assert!(
+        !String::from_utf8_lossy(&meta.stdout).contains("\"status\":\"idle\""),
+        "nothing was reported: {meta:?}"
+    );
+}
+
+/// A daemon that never came up leaves its errors in the `.stderr` file, and
+/// the gate shows them, so a wrong password reads as one.
+#[test]
+fn a_failed_ready_prints_the_session_stderr_file() {
+    let key = format!("managed-failed-{}", std::process::id());
+    let session = Session::named(&key);
+    fs::create_dir_all(sessions_dir()).expect("the temp dir is writable");
+    fs::write(&session.stderr_file, "the daemon said no\n").expect("the temp dir is writable");
+
+    let ready = run(&["ready", "--session", &key, "--timeout-secs", "1"]);
+
+    assert!(
+        !ready.status.success(),
+        "the gate exits non-zero when no daemon serves: {ready:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&ready.stderr).contains("the daemon said no"),
+        "the gate shows the daemon's errors: {ready:?}"
+    );
+}
+
+/// The bell needs only its exit: `--quiet` prints nothing on either stream.
+#[test]
+fn poll_quiet_prints_nothing_and_poll_without_it_prints_the_batch() {
+    let _serial = serial_guard();
+    let key = format!("managed-poll-{}", std::process::id());
+    let _session = launch_detached("managed-poll", &key);
+
+    let quiet = run(&["poll", "--session", &key, "--quiet"]);
+    let loud = run(&["poll", "--session", &key]);
+
+    assert!(
+        quiet.status.success(),
+        "a poll of a live daemon exits 0: {quiet:?}"
+    );
+    assert!(
+        quiet.stdout.is_empty() && quiet.stderr.is_empty(),
+        "both streams stay empty for the bell: {quiet:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&loud.stdout)
+            .trim_start()
+            .starts_with(BATCH_OPEN),
+        "without --quiet the JSON array reaches stdout: {loud:?}"
+    );
+}
+
+/// `poll --managed` finds the daemon that `create --managed` made for the same agent.
+#[test]
+fn poll_managed_finds_the_daemon_of_the_same_agent() {
+    let _serial = serial_guard();
+    let agent = std::process::id();
+    let session = Session::named(&agent.to_string());
+    let launched = launch(create_command("managed-poll-pid").args(["--managed", "--detach"]));
+    assert!(launched.status.success(), "launcher failed: {launched:?}");
+    let _ = session.state();
+
+    let polled = run(&["poll", "--managed"]);
+
+    assert!(
+        polled.status.success(),
+        "a poll of a live daemon exits 0: {polled:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&polled.stdout)
+            .trim_start()
+            .starts_with(BATCH_OPEN),
+        "the pid key reached the same daemon: {polled:?}"
+    );
+}
+
+#[test]
+fn ready_needs_a_target_and_refuses_two() {
+    let none = run(&["ready"]);
+    assert!(
+        !none.status.success(),
+        "a gate with nothing to wait for is a usage error: {none:?}"
+    );
+    let both = run(&["ready", "--session", "k", "--state-file", "/tmp/never.json"]);
+    assert!(
+        String::from_utf8_lossy(&both.stderr).contains("cannot be used with"),
+        "two targets: {both:?}"
     );
 }

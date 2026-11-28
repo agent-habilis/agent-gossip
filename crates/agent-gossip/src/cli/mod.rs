@@ -39,6 +39,8 @@ mod ping;
 mod plug;
 mod poll;
 mod print_ready_identity;
+mod quiet_output;
+mod ready_meta;
 mod ready_state_file;
 mod reply;
 mod run_session;

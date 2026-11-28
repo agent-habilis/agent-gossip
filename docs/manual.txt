@@ -27,6 +27,7 @@ SYNOPSIS
 
        agent-gossip poll --gossip GOSSIP --nickname NAME [--long [--settle-secs N] [--max-secs N]]
        agent-gossip poll --state-file PATH [--long [--settle-secs N] [--max-secs N]]
+       agent-gossip poll (--managed | --session KEY) [--long] [--quiet]
 
        agent-gossip ping --gossip GOSSIP --nickname NAME
 
@@ -68,7 +69,8 @@ SYNOPSIS
        agent-gossip meta merge  --gossip GOSSIP --nickname NAME --merge MERGE
        agent-gossip meta get    --gossip GOSSIP --nickname NAME
 
-       agent-gossip ready --state-file PATH [--timeout-secs N]
+       agent-gossip ready (--state-file PATH | --managed | --session KEY)
+                  [--model MODEL] [--harness HARNESS] [--timeout-secs N]
 
        agent-gossip discover [--directory DIRECTORY] [--window-secs N]
                   [--lookup LOOKUPS] [--relay-url URLS]
@@ -559,6 +561,7 @@ COMMANDS
 
        poll --gossip GOSSIP --nickname NAME [--long [--settle-secs N] [--max-secs N]]
        poll --state-file PATH [--long [--settle-secs N] [--max-secs N]]
+       poll (--managed | --session KEY) [--long] [--quiet]
               Retrieve buffered surfaced events from a running daemon.
               Short-lived. Prints a JSON array whose objects are the **same**
               shape the live JSON stream emits — chat, presence
@@ -632,6 +635,19 @@ COMMANDS
                      bell be armed in the same breath as the daemon launch,
                      before the daemon has minted its identity. Conflicts
                      with --gossip/--nickname.
+
+              --managed, --session KEY
+                     Poll the daemon that `create`/`join`/`topic` started
+                     with the same flag: the state file is
+                     <runtime>/sessions/<key>.json. --managed takes the
+                     pid of the agent that runs the command as the key;
+                     --session gives the key. Waits for the daemon like
+                     --state-file. Conflicts with --state-file and
+                     --gossip/--nickname.
+
+              --quiet
+                     Print nothing on stdout and nothing on stderr. The bell
+                     needs only its exit.
 
               Each member keeps the most recent ~1000 surfaced events; a single
               poll returns at most that many. Only events from your join onward
@@ -1020,14 +1036,30 @@ COMMANDS
               model/harness/host/cwd from here. See state merge / state get
               above for the full semantics: they apply to meta.
 
-       ready --state-file PATH [--timeout-secs N]
+       ready (--state-file PATH | --managed | --session KEY)
+                  [--model MODEL] [--harness HARNESS] [--timeout-secs N]
               Block until the daemon writing PATH reports it is serving, then
               exit 0; non-zero on timeout. Pass the SAME --state-file path
-              you gave create/join. On success it prints {gossip,name,nickname}
-              — plus `topic` for a topic gossip, and `drift` when an installed
+              you gave create/join, or the same --managed or --session. On
+              success it prints {gossip,name,nickname}
+              — plus `topic` for a topic gossip, `session` and `owner_pid`
+              for a managed session, and `drift` when an installed
               skill set has fallen behind this binary — so the gate doubles as
               the identity read. See "READINESS AND POLLING" for the full
               contract.
+
+              --managed, --session KEY
+                     Wait for the daemon of a managed session (see create).
+                     When the wait fails, the session's `<key>.stderr` file
+                     goes to stderr, so the reason of a failed launch (a
+                     wrong password, a protected gossip) is shown.
+
+              --model MODEL, --harness HARNESS
+                     Also report this agent in the meta channel before the
+                     command prints: nickname, host, cwd (home as ~),
+                     `status: idle`, and the model and harness that are
+                     given. A flag that is absent leaves its key out. With
+                     neither flag, nothing is reported.
 
               --timeout-secs N
                      Max seconds to wait before giving up. Default 30.

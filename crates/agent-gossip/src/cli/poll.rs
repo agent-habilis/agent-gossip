@@ -3,7 +3,7 @@ use habilis_network::protocol::{MeshId, Nickname};
 use habilis_network::runtime::tuning;
 
 use super::args::{PollIdentity, PollOpts};
-use super::ready_state_file;
+use super::{quiet_output, ready_state_file};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::surfaced_event;
 
@@ -11,6 +11,10 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     // First, so `--max-secs` counts from the process start like the harness
     // clock does, readiness wait included.
     let poll_started = tokio::time::Instant::now();
+    if options.quiet {
+        quiet_output::stdout_to_null()?;
+        quiet_output::stderr_to_null()?;
+    }
     let identity = options.identity()?;
     let PollOpts {
         after,

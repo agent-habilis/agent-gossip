@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 
 use super::agent_pid::AgentPid;
 use super::args::SharedServerOpts;
+use super::quiet_output;
 use super::session_key::SessionKey;
 
 /// Turn `--managed`, `--session` and `--detach` into the state file, the owner
@@ -69,11 +70,6 @@ fn open_session_files(key: &SessionKey, base: &Path) -> Result<()> {
     let stderr_file: File = options
         .open(&stderr_path)
         .with_context(|| format!("creating {}", stderr_path.display()))?;
-    let null = File::options()
-        .write(true)
-        .open("/dev/null")
-        .context("opening /dev/null")?;
     rustix::stdio::dup2_stderr(&stderr_file).context("sending stderr to the session file")?;
-    rustix::stdio::dup2_stdout(&null).context("sending stdout to /dev/null")?;
-    Ok(())
+    quiet_output::stdout_to_null()
 }

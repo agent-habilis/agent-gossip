@@ -2,6 +2,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use super::agent_pid::{AgentPid, AgentPidError};
+
 /// Longest key that names a session: a conversation id fits, a path does not.
 const MAX_LEN: usize = 128;
 
@@ -16,6 +18,15 @@ pub(crate) struct SessionKey(String);
 pub(crate) struct SessionKeyError(String);
 
 impl SessionKey {
+    /// The key that a command names: the one it was given, else the pid of
+    /// the agent that runs it.
+    pub(crate) fn resolve(given: Option<Self>) -> Result<Self, AgentPidError> {
+        match given {
+            Some(key) => Ok(key),
+            None => AgentPid::of_this_process().map(|agent| Self::of_pid(agent.pid())),
+        }
+    }
+
     /// The key of a session that the agent pid names.
     pub(crate) fn of_pid(pid: u32) -> Self {
         Self(pid.to_string())

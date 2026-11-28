@@ -5,15 +5,16 @@ use clap::Parser;
 use habilis_network::protocol::{MeshId, Nickname};
 
 use super::poll_identity::PollIdentity;
+use crate::cli::session_key::SessionKey;
 
 #[derive(Parser, Debug)]
 pub(crate) struct PollOpts {
     /// Gossip identifier
-    #[arg(long, required_unless_present = "state_file")]
+    #[arg(long, required_unless_present_any = ["state_file", "managed", "session"])]
     pub gossip: Option<MeshId>,
 
     /// Nickname of the local agent (must have a running join/create session)
-    #[arg(long, required_unless_present = "state_file")]
+    #[arg(long, required_unless_present_any = ["state_file", "managed", "session"])]
     pub nickname: Option<Nickname>,
 
     /// Resolve --gossip/--nickname from a create/join --state-file instead:
@@ -22,6 +23,23 @@ pub(crate) struct PollOpts {
     /// daemon has minted its identity.
     #[arg(long, value_name = "PATH", conflicts_with_all = ["gossip", "nickname"])]
     pub state_file: Option<std::path::PathBuf>,
+
+    /// Poll the session of the agent that runs this command: the state file is
+    /// `<runtime>/sessions/<key>.json`, and the key is the pid of that agent
+    /// (the first ancestor that is not a shell). Waits for the daemon like
+    /// `--state-file`.
+    #[arg(long, conflicts_with_all = ["gossip", "nickname", "state_file"])]
+    pub managed: bool,
+
+    /// Like `--managed`, with a key that the caller gives (what `create` and
+    /// `join` took as `--session`).
+    #[arg(long, value_name = "KEY", conflicts_with_all = ["gossip", "nickname", "state_file"])]
+    pub session: Option<SessionKey>,
+
+    /// Print nothing on stdout and nothing on stderr. The bell needs only its
+    /// exit, so a command line with no redirect can arm it.
+    #[arg(long)]
+    pub quiet: bool,
 
     /// Debug/recovery read: only return events surfaced after this sequence
     /// number, without touching the daemon's read cursor. Hidden — a plain
@@ -59,6 +77,12 @@ impl PollOpts {
     // clap's `required_unless_present` and `conflicts_with` already rule out the
     // error arm; it exists so the caller needs no `expect`.
     pub(crate) fn identity(&mut self) -> anyhow::Result<PollIdentity> {
+        if self.managed || self.session.is_some() {
+            let key = SessionKey::resolve(self.session.take())?;
+            return Ok(PollIdentity::StateFile(
+                key.state_path(&crate::runtime_base()),
+            ));
+        }
         match (
             self.state_file.take(),
             self.gossip.take(),

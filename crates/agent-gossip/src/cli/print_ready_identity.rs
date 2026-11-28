@@ -1,11 +1,12 @@
 use super::agent;
 use super::ready_state_file::ReadyStateFile;
+use super::session_key::SessionKey;
 
 /// Print the session identity as a JSON object for `agent-gossip ready`,
 /// omitting any field the state file lacks — so a degenerate (identity-less)
 /// file yields `{}` rather than `{"gossip":null,…}` that a caller might splice
 /// into the next command as the literal string "null".
-pub(super) fn print_ready_identity(ready: &ReadyStateFile) {
+pub(super) fn print_ready_identity(ready: &ReadyStateFile, session: Option<&SessionKey>) {
     let identity = ready.identity();
     let mut obj = serde_json::Map::new();
     for (key, value) in [
@@ -23,6 +24,12 @@ pub(super) fn print_ready_identity(ready: &ReadyStateFile) {
     ] {
         if let Some(value) = value {
             obj.insert(key.to_owned(), value.into());
+        }
+    }
+    if let Some(key) = session {
+        obj.insert("session".to_owned(), key.as_str().into());
+        if let Some(owner) = ready.owner_pid() {
+            obj.insert("owner_pid".to_owned(), owner.into());
         }
     }
     println!("{}", serde_json::Value::Object(obj));
