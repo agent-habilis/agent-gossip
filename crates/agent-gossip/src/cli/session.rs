@@ -184,6 +184,9 @@ fn target_json(target: &Target) -> serde_json::Value {
     if let Some(topic) = &target.topic {
         obj.insert("topic".into(), topic.clone().into());
     }
+    if let Some(key) = &target.session {
+        obj.insert("session".into(), key.clone().into());
+    }
     obj.insert("pid".into(), target.pid.into());
     serde_json::Value::Object(obj)
 }
@@ -630,7 +633,7 @@ mod tests {
 
     use super::{
         Judgement, Owner, Owners, Selector, Target, confirm_owner, judge, owned_by, read_stop,
-        scope_of_check, select_explicit, split_owned, stop_decision, unarmed,
+        scope_of_check, select_explicit, split_owned, stop_decision, target_json, unarmed,
     };
     use crate::cli::args::StopProtocol;
     use crate::cli::info_response::DeniedSocket;
@@ -793,6 +796,22 @@ mod tests {
             keyed("agents", 32, "4000000"),
             keyed("stranger", 33, "conv-9"),
         ]
+    }
+
+    /// The agent reads `session` to learn its key, and a leave report shows which
+    /// session each daemon left.
+    #[test]
+    fn the_target_json_carries_the_session_key() {
+        let json = target_json(&keyed("held", 31, "conv-1"));
+        assert_eq!(
+            json["session"], "conv-1",
+            "the key of a daemon is part of what `session` and `leave` print: {json}"
+        );
+        let unkeyed = target_json(&target("m", "plain", 32));
+        assert!(
+            unkeyed.get("session").is_none(),
+            "a daemon with no key prints none: {unkeyed}"
+        );
     }
 
     #[test]
