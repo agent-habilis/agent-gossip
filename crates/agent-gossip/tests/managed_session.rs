@@ -681,13 +681,15 @@ fn the_agy_hook_takes_its_key_from_the_conversation_id_on_stdin() {
 }
 
 /// A conversation id that no daemon holds must not leave the gossip deaf: the
-/// hook falls back to the daemons that the agent owns, found by the walk past
-/// the shell that runs the hook.
+/// hook falls back to the daemons that the agent owns and that hold the pid
+/// key, found by the walk past the shell that runs the hook.
 #[test]
 fn the_agy_hook_falls_back_to_the_agent_when_no_daemon_has_the_key() {
     let _serial = serial_guard();
-    let key = format!("managed-fallback-{}", std::process::id());
-    let _session = launch_detached("managed-fallback", &key);
+    let agent = std::process::id();
+    let _session = Session::named(&agent.to_string());
+    let output = launch(create_command("managed-fallback").args(["--managed", "--detach"]));
+    assert!(output.status.success(), "launcher failed: {output:?}");
     let payload =
         r#"{"terminationReason":"NO_TOOL_CALL","conversationId":"a-conversation-with-no-daemon"}"#;
 
@@ -695,7 +697,27 @@ fn the_agy_hook_falls_back_to_the_agent_when_no_daemon_has_the_key() {
 
     assert!(
         String::from_utf8_lossy(&checked.stdout).contains("\"decision\":\"continue\""),
-        "the daemon that this agent owns still gets its bell checked: {checked:?}"
+        "the daemon with the pid key still gets its bell checked: {checked:?}"
+    );
+}
+
+/// A self subagent of agy has its own conversation id and the same agent
+/// process. A daemon that the agent owns under the key of another conversation
+/// must not refuse its stop.
+#[test]
+fn the_agy_hook_ignores_a_daemon_that_holds_the_key_of_another_conversation() {
+    let _serial = serial_guard();
+    let key = format!("managed-foreign-{}", std::process::id());
+    let _session = launch_detached("managed-foreign", &key);
+    let payload =
+        r#"{"terminationReason":"NO_TOOL_CALL","conversationId":"a-conversation-with-no-daemon"}"#;
+
+    let checked = antigravity_check(&[], payload);
+
+    assert_eq!(
+        String::from_utf8_lossy(&checked.stdout).trim(),
+        "{}",
+        "a daemon of conversation A must not refuse the stop of conversation B: {checked:?}"
     );
 }
 

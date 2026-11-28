@@ -151,6 +151,22 @@ impl Selector {
             }
         }
     }
+
+    /// [`Self::selects`], but an anchor skips a daemon that holds the key of
+    /// another conversation: the agent owns it, and it is not this stop's
+    /// business.
+    fn selects_without_foreign_key(&self, target: &Target) -> bool {
+        match self {
+            Self::Key(_) => self.selects(target),
+            Self::Anchor(anchor) => {
+                self.selects(target)
+                    && target
+                        .session
+                        .as_deref()
+                        .is_none_or(|held| held == anchor.to_string())
+            }
+        }
+    }
 }
 
 fn target_json(target: &Target) -> serde_json::Value {
@@ -553,7 +569,8 @@ fn scope_of_check(
         if !held.is_empty() {
             return Ok(held);
         }
-        let (owned, _) = owned_sessions(others, &Selector::resolve(None, session_pid)?);
+        let anchor = Selector::resolve(None, session_pid)?;
+        let (owned, _) = split_owned(others, |target| anchor.selects_without_foreign_key(target));
         return Ok(owned);
     }
     let (owned, _) = owned_sessions(live, &Selector::resolve(None, session_pid)?);
@@ -797,12 +814,29 @@ mod tests {
         assert_eq!(nicknames(&scoped), ["held"], "the conversation is the key");
     }
 
-    /// A conversation that no daemon holds must not leave the gossip deaf: the hook checks the agent's daemons.
+    /// A conversation that no daemon holds must not leave the gossip deaf: the
+    /// hook checks the daemons of the agent that hold no key or the pid key. A
+    /// daemon of another conversation under the same agent is not its business:
+    /// a self subagent has its own conversation id and the same parent pid.
     #[test]
-    fn a_conversation_with_no_daemon_falls_back_to_the_agent() {
-        let scoped = scope_of_check(live(), None, Some(4_000_000), Some(key("unheld")))
+    fn a_conversation_with_no_daemon_falls_back_to_the_daemons_with_no_other_key() {
+        let owned_by_agent = |nickname: &str, pid: u32, session: Option<&str>| Target {
+            owner_pid: Some(4_000_000),
+            session: session.map(str::to_owned),
+            ..target("m", nickname, pid)
+        };
+        let mut daemons = live();
+        daemons.push(owned_by_agent("other-conversation", 34, Some("conv-7")));
+        daemons.push(owned_by_agent("keyless", 35, None));
+
+        let scoped = scope_of_check(daemons, None, Some(4_000_000), Some(key("unheld")))
             .expect("an explicit pid needs no walk");
-        assert_eq!(nicknames(&scoped), ["agents"], "the anchor takes over");
+
+        assert_eq!(
+            nicknames(&scoped),
+            ["agents", "keyless"],
+            "a daemon that holds another conversation key must not refuse this stop"
+        );
     }
 
     #[test]
