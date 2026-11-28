@@ -1,5 +1,7 @@
 use clap::Parser;
 
+use crate::cli::session_key::SessionKey;
+
 /// The hook protocol `bell-check` answers in: each harness names a refused
 /// stop differently.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -19,6 +21,11 @@ pub(crate) struct BellCheckOpts {
     /// this command's parent process.
     #[arg(long)]
     pub session_pid: Option<u32>,
+
+    /// Check the daemon that holds this session key. With `--protocol
+    /// antigravity` and no key, the conversation id in the hook's stdin is the key.
+    #[arg(long, value_name = "KEY", conflicts_with = "session_pid")]
+    pub session: Option<SessionKey>,
 
     /// How long a missing bell may take to appear before the check fails
     /// (milliseconds). Hidden; tests pass 0.

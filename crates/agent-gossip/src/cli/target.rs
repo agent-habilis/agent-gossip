@@ -19,4 +19,6 @@ pub(crate) struct Target {
     /// The agent process a detached daemon (`--owner-pid`) answers to. Such a
     /// daemon is no descendant of it, so ancestry alone cannot match.
     pub(super) owner_pid: Option<u32>,
+    /// The key of a managed session, as the daemon wrote it into its state file.
+    pub(super) session: Option<String>,
 }

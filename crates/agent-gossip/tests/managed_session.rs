@@ -30,6 +30,20 @@ fn read_state(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// A killed daemon leaves the gossip in a moment, and while it lives it still
+/// belongs to this test process. The next test must not see it.
+fn wait_until_gone(pid: u64) {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    while Instant::now() < deadline {
+        let mut probe = Command::new("kill");
+        probe.args(["-0", &pid.to_string()]).stderr(Stdio::null());
+        if !probe.status().is_ok_and(|status| status.success()) {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 /// The daemon that a launch left behind. Dropping it stops the daemon and
 /// removes the session files, so a failed assert leaves nothing running.
 struct Session {
@@ -70,6 +84,7 @@ impl Drop for Session {
             let mut kill = Command::new("kill");
             kill.arg(pid.to_string()).stderr(Stdio::null());
             let _ = kill.status();
+            wait_until_gone(pid);
         }
         for path in [
             &self.state_file,
@@ -157,6 +172,7 @@ fn a_relaunch_moves_the_old_stderr_file_to_prev() {
     let output = launch(create_command("managed-rotate").args(["--session", &key, "--detach"]));
 
     assert!(output.status.success(), "launcher failed: {output:?}");
+    let _ = session.state();
     let previous = session.stderr_file.with_extension("stderr.prev");
     assert_eq!(
         fs::read_to_string(&previous).expect("the old file moved to .prev"),
@@ -449,4 +465,218 @@ fn ready_needs_a_target_and_refuses_two() {
         String::from_utf8_lossy(&both.stderr).contains("cannot be used with"),
         "two targets: {both:?}"
     );
+}
+
+fn sessions_of(output: &Output) -> Vec<serde_json::Value> {
+    stdout_json(output)["sessions"]
+        .as_array()
+        .expect("session prints a sessions array")
+        .clone()
+}
+
+/// `session --session KEY` lists the daemon that holds the key, and no other.
+#[test]
+fn session_finds_a_daemon_by_its_key_and_only_that_one() {
+    let _serial = serial_guard();
+    let key = format!("managed-find-{}", std::process::id());
+    let _session = launch_detached("managed-find", &key);
+
+    let found = run(&["session", "--session", &key]);
+    let other = run(&["session", "--session", "no-such-key"]);
+
+    assert_eq!(
+        sessions_of(&found).len(),
+        1,
+        "the key names one daemon: {found:?}"
+    );
+    assert!(
+        sessions_of(&other).is_empty(),
+        "another key names none: {other:?}"
+    );
+}
+
+/// With no flag the anchor is the walk's agent, which is the pid key and the
+/// owner of a `--managed --detach` daemon.
+#[test]
+fn session_without_a_flag_finds_the_daemon_of_the_agent() {
+    let _serial = serial_guard();
+    let session = Session::named(&std::process::id().to_string());
+    let launched = launch(create_command("managed-default").args(["--managed", "--detach"]));
+    assert!(launched.status.success(), "launcher failed: {launched:?}");
+    let _ = session.state();
+
+    let found = run(&["session"]);
+
+    assert_eq!(
+        sessions_of(&found).len(),
+        1,
+        "the walk's agent owns this daemon: {found:?}"
+    );
+}
+
+/// `leave --session KEY` stops the daemon that holds the key and confirms it.
+#[test]
+fn leave_by_key_stops_that_daemon() {
+    let _serial = serial_guard();
+    let key = format!("managed-leave-{}", std::process::id());
+    let session = launch_detached("managed-leave", &key);
+
+    let left = run(&["leave", "--session", &key]);
+
+    assert!(
+        left.status.success(),
+        "leave exits 0 after it stopped the daemon: {left:?}"
+    );
+    let report = stdout_json(&left);
+    assert_eq!(
+        report["left"][0]["confirmed"], true,
+        "the daemon is gone, not only its file: {report}"
+    );
+    assert!(
+        !session.state_file.exists(),
+        "a daemon that left removes its state file"
+    );
+}
+
+/// The Stop hook of a turn with no bell armed refuses the stop, for the key it
+/// is given by flag.
+#[test]
+fn bell_check_by_key_refuses_a_stop_with_no_bell() {
+    let _serial = serial_guard();
+    let key = format!("managed-bell-{}", std::process::id());
+    let _session = launch_detached("managed-bell", &key);
+
+    let checked = run(&["bell-check", "--session", &key, "--grace-ms", "0"]);
+
+    assert_eq!(
+        checked.status.code(),
+        Some(3),
+        "a session with no bell blocks the stop: {checked:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&checked.stdout).contains("gossip bell not armed"),
+        "the refusal says why: {checked:?}"
+    );
+}
+
+/// Run `bell-check --protocol antigravity` the way agy runs a hook: through a
+/// shell that stays alive, so the command's parent is a shell and not the agent.
+fn antigravity_check(extra: &[&str], stdin: &str) -> Output {
+    let mut command = Command::new("sh");
+    command.args(["-c", "\"$0\" \"$@\"; code=$?; exit $code"]);
+    command.arg(common::bin());
+    command.args(["bell-check", "--protocol", "antigravity", "--grace-ms", "0"]);
+    command.args(extra);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("sh exists on every unix host");
+    let mut pipe = child.stdin.take().expect("stdin is piped");
+    std::io::Write::write_all(&mut pipe, stdin.as_bytes()).expect("the hook payload is written");
+    drop(pipe);
+    child.wait_with_output().expect("bell-check exits")
+}
+
+/// A process that is no descendant of this test: a shell starts it in the
+/// background and exits, so init adopts it. Dropping it kills it.
+struct UnrelatedOwner(u32);
+
+impl UnrelatedOwner {
+    fn start() -> Self {
+        let started = Command::new("sh")
+            .args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
+            .output()
+            .expect("sh exists on every unix host");
+        let pid = String::from_utf8_lossy(&started.stdout)
+            .trim()
+            .parse()
+            .expect("the shell prints the pid of the background sleep");
+        Self(pid)
+    }
+}
+
+impl Drop for UnrelatedOwner {
+    fn drop(&mut self) {
+        let mut kill = Command::new("kill");
+        kill.arg(self.0.to_string()).stderr(Stdio::null());
+        let _ = kill.status();
+    }
+}
+
+/// A daemon that an unrelated process owns, so only its key can find it from here.
+fn launch_owned_by_another_process(name: &str, key: &str) -> (Session, UnrelatedOwner) {
+    let owner = UnrelatedOwner::start();
+    let session = Session::named(key);
+    let output =
+        launch(create_command(name).args(["--session", key, "--owner-pid", &owner.0.to_string()]));
+    assert!(output.status.success(), "launcher failed: {output:?}");
+    let _ = session.state();
+    (session, owner)
+}
+
+/// agy gives its Stop hook the conversation id on stdin. That id is the key
+/// when the hook names no session, so the hook finds the daemon of its own
+/// conversation even when another process owns that daemon.
+#[test]
+fn the_agy_hook_takes_its_key_from_the_conversation_id_on_stdin() {
+    let _serial = serial_guard();
+    let key = format!("managed-conv-{}", std::process::id());
+    let (_session, _owner) = launch_owned_by_another_process("managed-conv", &key);
+    let payload = format!(r#"{{"terminationReason":"NO_TOOL_CALL","conversationId":"{key}"}}"#);
+
+    let checked = antigravity_check(&[], &payload);
+
+    assert!(
+        String::from_utf8_lossy(&checked.stdout).contains("\"decision\":\"continue\""),
+        "the hook refuses the stop for the daemon with this key: {checked:?}"
+    );
+}
+
+/// A conversation id that no daemon holds must not leave the gossip deaf: the
+/// hook falls back to the daemons that the agent owns, found by the walk past
+/// the shell that runs the hook.
+#[test]
+fn the_agy_hook_falls_back_to_the_agent_when_no_daemon_has_the_key() {
+    let _serial = serial_guard();
+    let key = format!("managed-fallback-{}", std::process::id());
+    let _session = launch_detached("managed-fallback", &key);
+    let payload =
+        r#"{"terminationReason":"NO_TOOL_CALL","conversationId":"a-conversation-with-no-daemon"}"#;
+
+    let checked = antigravity_check(&[], payload);
+
+    assert!(
+        String::from_utf8_lossy(&checked.stdout).contains("\"decision\":\"continue\""),
+        "the daemon that this agent owns still gets its bell checked: {checked:?}"
+    );
+}
+
+/// A daemon that belongs to another agent is not this hook's business.
+#[test]
+fn the_agy_hook_ignores_a_daemon_of_another_conversation() {
+    let _serial = serial_guard();
+    let key = format!("managed-other-{}", std::process::id());
+    let (_session, _owner) = launch_owned_by_another_process("managed-other", &key);
+    let payload =
+        r#"{"terminationReason":"NO_TOOL_CALL","conversationId":"a-conversation-with-no-daemon"}"#;
+
+    let checked = antigravity_check(&[], payload);
+
+    assert_eq!(
+        String::from_utf8_lossy(&checked.stdout).trim(),
+        "{}",
+        "nothing of this agent lacks a bell: {checked:?}"
+    );
+}
+
+#[test]
+fn a_key_and_a_pid_cannot_both_name_the_session() {
+    for command in ["session", "leave", "bell-check"] {
+        let both = run(&[command, "--session", "k", "--session-pid", "1"]);
+        assert!(
+            String::from_utf8_lossy(&both.stderr).contains("cannot be used with"),
+            "{command} takes one anchor: {both:?}"
+        );
+    }
 }

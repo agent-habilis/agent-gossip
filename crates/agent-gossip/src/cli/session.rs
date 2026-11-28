@@ -6,8 +6,10 @@ use habilis_network::runtime::state_file;
 use habilis_network::runtime::state_file::{read_identity, read_session_entry};
 use habilis_network::util::{process, tuning};
 
+use super::agent_pid::{AgentPid, AgentPidError};
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts, StopProtocol};
 use super::discovery::Discovery;
+use super::session_key::SessionKey;
 use super::target::Target;
 use super::{bell, info_response};
 use crate::runtime_base;
@@ -37,6 +39,7 @@ fn discover() -> Discovery {
             live.push(Target {
                 owner_pid: entry.owner_pid,
                 pubkey: read_identity(&path).pubkey,
+                session: read_session_key(&path),
                 path,
                 mesh,
                 name: entry.name,
@@ -108,13 +111,46 @@ fn select_explicit(live: Vec<Target>, mesh: &str, nickname: Option<&str>) -> Vec
         .collect()
 }
 
-/// The default ownership anchor when `--session-pid` is not given: this
-/// command's own parent. When an agent's Bash tool runs `agent-gossip leave`
-/// directly (not via a wrapping shell script), that parent *is* the shell
-/// whose parent is the agent — so skills pass `$PPID` explicitly instead of
-/// relying on this.
-fn default_session_pid() -> u32 {
-    process::parent_of(std::process::id()).unwrap_or(1)
+/// The `session` key that a managed daemon wrote into its state file.
+fn read_session_key(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let state: serde_json::Value = serde_json::from_str(&text).ok()?;
+    state.get("session")?.as_str().map(str::to_owned)
+}
+
+/// Which daemons a command acts on when it names no gossip: those that hold a
+/// key, or those that an agent process owns.
+enum Selector {
+    Key(SessionKey),
+    Anchor(u32),
+}
+
+impl Selector {
+    /// A key wins, then an explicit pid, then the agent that runs this command:
+    /// the first ancestor that is not a shell.
+    fn resolve(
+        session: Option<SessionKey>,
+        session_pid: Option<u32>,
+    ) -> Result<Self, AgentPidError> {
+        match (session, session_pid) {
+            (Some(key), _) => Ok(Self::Key(key)),
+            (None, Some(pid)) => Ok(Self::Anchor(pid)),
+            (None, None) => AgentPid::of_this_process().map(|agent| Self::Anchor(agent.pid())),
+        }
+    }
+
+    /// An anchor also matches the daemon whose key is that pid, the key that
+    /// `--managed` gives, so a daemon is found whether or not its owner is
+    /// known.
+    fn selects(&self, target: &Target) -> bool {
+        match self {
+            Self::Key(key) => target.session.as_deref() == Some(key.as_str()),
+            Self::Anchor(anchor) => {
+                owned_by(target, *anchor)
+                    || target.session.as_deref() == Some(anchor.to_string().as_str())
+            }
+        }
+    }
 }
 
 fn target_json(target: &Target) -> serde_json::Value {
@@ -198,6 +234,7 @@ pub(crate) async fn live_owner_of(path: &std::path::Path) -> Option<String> {
         topic: entry.topic,
         pid,
         owner_pid: entry.owner_pid,
+        session: None,
     };
     if !confirm_owner(&live_owners().await, &target) {
         return None;
@@ -214,6 +251,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         gossip: mesh,
         nickname,
         session_pid,
+        session,
     } = options;
     let Discovery { live, cleaned } = discover();
     let (matched, other_sessions) = if let Some(mesh_id) = &mesh {
@@ -226,7 +264,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
             0,
         )
     } else {
-        owned_sessions(live, session_pid)
+        owned_sessions(live, &Selector::resolve(session, session_pid)?)
     };
 
     let owners = live_owners().await;
@@ -302,10 +340,14 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn session(options: &SessionOpts) {
-    let SessionOpts { session_pid } = options;
+pub(crate) fn session(options: &SessionOpts) -> Result<()> {
+    let SessionOpts {
+        session_pid,
+        session,
+    } = options;
+    let selector = Selector::resolve(session.clone(), *session_pid)?;
     let Discovery { live, cleaned } = discover();
-    let (owned, other_sessions) = owned_sessions(live, *session_pid);
+    let (owned, other_sessions) = owned_sessions(live, &selector);
 
     let sessions: Vec<_> = owned
         .iter()
@@ -326,11 +368,11 @@ pub(crate) fn session(options: &SessionOpts) {
         "cleaned": cleaned,
     });
     println!("{report}");
+    Ok(())
 }
 
-fn owned_sessions(live: Vec<Target>, session_pid: Option<u32>) -> (Vec<Target>, usize) {
-    let anchor = session_pid.unwrap_or_else(default_session_pid);
-    split_owned(live, |target| owned_by(target, anchor))
+fn owned_sessions(live: Vec<Target>, selector: &Selector) -> (Vec<Target>, usize) {
+    split_owned(live, |target| selector.selects(target))
 }
 
 /// The sessions that are serving but have no bell armed. A session still
@@ -374,15 +416,29 @@ pub(crate) fn bell_check(options: &BellCheckOpts) -> bool {
 }
 
 fn check_bells(options: &BellCheckOpts) -> bool {
-    let &BellCheckOpts {
+    let BellCheckOpts {
         session_pid,
+        session,
         grace_ms,
         protocol,
     } = options;
-    if protocol == StopProtocol::Antigravity && !stop_may_be_refused(std::io::stdin().lock()) {
-        return false;
-    }
-    let (owned, _) = owned_sessions(discover().live, session_pid);
+    let (grace_ms, protocol) = (*grace_ms, *protocol);
+    let conversation = if protocol == StopProtocol::Antigravity {
+        let stop = read_stop(std::io::stdin().lock());
+        if !stop.may_be_refused {
+            return false;
+        }
+        stop.conversation
+    } else {
+        None
+    };
+    let owned = match scope_of_check(discover().live, session.clone(), *session_pid, conversation) {
+        Ok(owned) => owned,
+        Err(error) => {
+            eprintln!("agent-gossip bell-check: {error}");
+            return false;
+        }
+    };
     // A bell re-armed in the same breath as the turn ends may not hold its
     // lock yet.
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(grace_ms);
@@ -403,6 +459,34 @@ fn check_bells(options: &BellCheckOpts) -> bool {
     }
 }
 
+/// The daemons that a Stop hook answers for. A key that the caller names is
+/// final. A conversation id from agy is a key too, but when no daemon holds it
+/// the hook falls back to the daemons that the agent owns: a hook that finds
+/// nothing must not leave the gossip deaf with no warning.
+fn scope_of_check(
+    live: Vec<Target>,
+    session: Option<SessionKey>,
+    session_pid: Option<u32>,
+    conversation: Option<SessionKey>,
+) -> Result<Vec<Target>, AgentPidError> {
+    if session.is_some() {
+        let (owned, _) = owned_sessions(live, &Selector::resolve(session, session_pid)?);
+        return Ok(owned);
+    }
+    if let Some(key) = conversation {
+        let by_key = Selector::Key(key);
+        let (held, others): (Vec<Target>, Vec<Target>) =
+            live.into_iter().partition(|target| by_key.selects(target));
+        if !held.is_empty() {
+            return Ok(held);
+        }
+        let (owned, _) = owned_sessions(others, &Selector::resolve(None, session_pid)?);
+        return Ok(owned);
+    }
+    let (owned, _) = owned_sessions(live, &Selector::resolve(None, session_pid)?);
+    Ok(owned)
+}
+
 fn stop_decision(protocol: StopProtocol, reason: &str) -> serde_json::Value {
     let decision = match protocol {
         StopProtocol::ClaudeCode => "block",
@@ -411,17 +495,28 @@ fn stop_decision(protocol: StopProtocol, reason: &str) -> serde_json::Value {
     serde_json::json!({ "decision": decision, "reason": reason })
 }
 
-/// Whether an agy Stop payload is one the hook may refuse: the first stop at
-/// the normal end of a turn. A turn that a hook already continued would loop,
-/// and a cancel, an error or a limit is not the agent's to override. A payload
-/// that cannot prove a normal end counts as not refusable. agy keeps the
-/// hook's stdin open, so only the first JSON value is read, not the whole
-/// stream.
-fn stop_may_be_refused(payload: impl std::io::Read) -> bool {
+/// What the hook reads from an agy Stop payload.
+struct StopPayload {
+    /// Whether the hook may refuse this stop (see [`read_stop`]).
+    may_be_refused: bool,
+    /// The id of the conversation that is stopping: the key of its session.
+    conversation: Option<SessionKey>,
+}
+
+/// Read an agy Stop payload and say whether the hook may refuse it: the first
+/// stop at the normal end of a turn. A turn that a hook already continued
+/// would loop, and a cancel, an error or a limit is not the agent's to
+/// override. A payload that cannot prove a normal end counts as not refusable.
+/// agy keeps the hook's stdin open, so only the first JSON value is read, not
+/// the whole stream.
+fn read_stop(payload: impl std::io::Read) -> StopPayload {
     let mut values =
         serde_json::Deserializer::from_reader(payload).into_iter::<serde_json::Value>();
     let Some(Ok(stop)) = values.next() else {
-        return false;
+        return StopPayload {
+            may_be_refused: false,
+            conversation: None,
+        };
     };
     let reason = stop
         .get("terminationReason")
@@ -429,7 +524,14 @@ fn stop_may_be_refused(payload: impl std::io::Read) -> bool {
     let continued = stop
         .get("continuationActive")
         .and_then(serde_json::Value::as_bool);
-    reason == Some("NO_TOOL_CALL") && continued != Some(true)
+    let named = stop
+        .get("conversationId")
+        .and_then(serde_json::Value::as_str);
+    let conversation: Option<SessionKey> = named.and_then(|id| id.parse().ok());
+    StopPayload {
+        may_be_refused: reason == Some("NO_TOOL_CALL") && continued != Some(true),
+        conversation,
+    }
 }
 
 #[cfg(test)]
@@ -437,10 +539,11 @@ mod tests {
     use habilis_network::util::process;
 
     use super::{
-        Owner, Target, confirm_owner, owned_by, select_explicit, split_owned, stop_decision,
-        stop_may_be_refused, unarmed,
+        Owner, Selector, Target, confirm_owner, owned_by, read_stop, scope_of_check,
+        select_explicit, split_owned, stop_decision, unarmed,
     };
     use crate::cli::args::StopProtocol;
+    use crate::cli::session_key::SessionKey;
 
     fn target(mesh: &str, nickname: &str, pid: u32) -> Target {
         Target {
@@ -452,6 +555,7 @@ mod tests {
             topic: None,
             pid,
             owner_pid: None,
+            session: None,
         }
     }
 
@@ -484,7 +588,7 @@ mod tests {
                 r#"{{"hookEventName":"Stop","terminationReason":"{reason}","continuationActive":{active}}}"#
             )
         };
-        let may = |payload: String| stop_may_be_refused(payload.as_bytes());
+        let may = |payload: String| read_stop(payload.as_bytes()).may_be_refused;
         assert!(
             may(stop("NO_TOOL_CALL", false)),
             "a normal first stop is checked"
@@ -505,11 +609,11 @@ mod tests {
             );
         }
         assert!(
-            !stop_may_be_refused(&b""[..]),
+            !read_stop(&b""[..]).may_be_refused,
             "no payload cannot prove a normal end"
         );
         assert!(
-            !stop_may_be_refused(&b"not json"[..]),
+            !read_stop(&b"not json"[..]).may_be_refused,
             "an unreadable payload cannot prove a normal end"
         );
     }
@@ -536,9 +640,121 @@ mod tests {
     fn stop_payload_is_read_without_waiting_for_the_stream_to_end() {
         let payload = br#"{"terminationReason":"NO_TOOL_CALL","continuationActive":false}"#;
         assert!(
-            stop_may_be_refused(OpenStdin(payload)),
+            read_stop(OpenStdin(payload)).may_be_refused,
             "the first JSON value is the whole payload, before any end of stream"
         );
+    }
+
+    fn keyed(nickname: &str, pid: u32, key: &str) -> Target {
+        Target {
+            session: Some(key.to_owned()),
+            ..target("m", nickname, pid)
+        }
+    }
+
+    fn key(raw: &str) -> SessionKey {
+        raw.parse()
+            .expect("a test key is a literal of the allowed characters")
+    }
+
+    fn nicknames(targets: &[Target]) -> Vec<&str> {
+        targets
+            .iter()
+            .filter_map(|target| target.nickname.as_deref())
+            .collect()
+    }
+
+    #[test]
+    fn a_key_selects_only_the_daemon_that_holds_it() {
+        let selector = Selector::Key(key("conv-1"));
+        assert!(
+            selector.selects(&keyed("mine", 11, "conv-1")),
+            "the holder of the key is selected"
+        );
+        assert!(
+            !selector.selects(&keyed("other", 12, "conv-2")),
+            "another key is not selected"
+        );
+        assert!(
+            !selector.selects(&target("m", "plain", 13)),
+            "a daemon with no key is not selected"
+        );
+    }
+
+    /// `--managed` names the files after the agent pid, so an anchor finds the
+    /// daemon whose key is that pid even when no ancestry links them.
+    #[test]
+    fn an_anchor_also_selects_the_daemon_whose_key_is_that_pid() {
+        let selector = Selector::Anchor(4_000_000);
+        assert!(
+            selector.selects(&keyed("pid-keyed", 21, "4000000")),
+            "the pid key matches the anchor"
+        );
+        assert!(
+            !selector.selects(&keyed("other", 22, "4000001")),
+            "another pid key does not match"
+        );
+    }
+
+    fn live() -> Vec<Target> {
+        vec![
+            keyed("held", 31, "conv-1"),
+            keyed("agents", 32, "4000000"),
+            keyed("stranger", 33, "conv-9"),
+        ]
+    }
+
+    #[test]
+    fn a_named_key_is_final_even_when_the_hook_has_a_conversation() {
+        let scoped = scope_of_check(
+            live(),
+            Some(key("conv-9")),
+            Some(4_000_000),
+            Some(key("conv-1")),
+        )
+        .expect("an explicit key needs no walk");
+        assert_eq!(nicknames(&scoped), ["stranger"], "the flag wins");
+    }
+
+    #[test]
+    fn a_conversation_that_a_daemon_holds_selects_that_daemon() {
+        let scoped = scope_of_check(live(), None, Some(4_000_000), Some(key("conv-1")))
+            .expect("an explicit pid needs no walk");
+        assert_eq!(nicknames(&scoped), ["held"], "the conversation is the key");
+    }
+
+    /// A conversation that no daemon holds must not leave the gossip deaf: the hook checks the agent's daemons.
+    #[test]
+    fn a_conversation_with_no_daemon_falls_back_to_the_agent() {
+        let scoped = scope_of_check(live(), None, Some(4_000_000), Some(key("unheld")))
+            .expect("an explicit pid needs no walk");
+        assert_eq!(nicknames(&scoped), ["agents"], "the anchor takes over");
+    }
+
+    #[test]
+    fn no_conversation_means_the_agent() {
+        let scoped = scope_of_check(live(), None, Some(4_000_000), None)
+            .expect("an explicit pid needs no walk");
+        assert_eq!(nicknames(&scoped), ["agents"], "the claude-code path");
+    }
+
+    #[test]
+    fn the_stop_payload_carries_the_conversation_as_a_key() {
+        let payload =
+            |id: &str| format!(r#"{{"terminationReason":"NO_TOOL_CALL","conversationId":"{id}"}}"#);
+        let stop = read_stop(payload("4af5-bd0c").as_bytes());
+        assert_eq!(
+            stop.conversation.map(|key| key.to_string()),
+            Some("4af5-bd0c".to_owned()),
+            "a conversation id is a key"
+        );
+        let unsafe_id = read_stop(payload("../x").as_bytes());
+        assert!(
+            unsafe_id.conversation.is_none(),
+            "an id that is no valid key names no session"
+        );
+        let absent = read_stop(br#"{"terminationReason":"NO_TOOL_CALL"}"#.as_slice());
+        assert!(absent.conversation.is_none(), "no id, no key");
     }
 
     #[test]

@@ -72,7 +72,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
         }
         Commands::Leave { options } => super::session::leave(options).await,
         Commands::Session { options } => {
-            super::session::session(&options);
+            super::session::session(&options)?;
             Ok(())
         }
         Commands::BellCheck { options } => {
