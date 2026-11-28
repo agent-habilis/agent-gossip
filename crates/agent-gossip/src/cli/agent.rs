@@ -1112,7 +1112,7 @@ mod tests {
             let body = flat.join(" ");
             assert!(
                 body.contains("`BypassSandbox` true")
-                    && body.contains("No active gossip server running"),
+                    && body.contains("The operating system denied access to the daemon socket"),
                 "{skill}: its agent-gossip commands fail in the agy sandbox unless the text says so"
             );
             assert!(
