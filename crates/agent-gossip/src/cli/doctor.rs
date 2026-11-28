@@ -328,6 +328,12 @@ async fn active_meshes_section() -> Section {
     let mut checks = Vec::new();
     let daemons = info_response::live_daemons().await;
     checks.extend(daemons.denied.iter().map(denied_check));
+    checks.extend(
+        super::session::hidden_daemons(&daemons)
+            .await
+            .iter()
+            .map(|why| Check::new("daemon socket", Verdict::Warn, why)),
+    );
     for info in daemons.live {
         let detail = format!(
             "{} · <{}> · {} {}",

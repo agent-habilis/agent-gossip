@@ -24,8 +24,26 @@ pub(super) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
 /// (`<prefix>/<nick>.state.json`) and the CLI-fallback location the skills
 /// use (`sessions/<ppid>.json`) — any first-level `*.json`.
 fn discover() -> Discovery {
+    let Scan { live, stale } = scan();
+    for path in &stale {
+        let _ = std::fs::remove_file(path);
+    }
+    Discovery {
+        live,
+        cleaned: stale.len(),
+    }
+}
+
+/// The state files that name a live daemon, and the state files of a dead one.
+/// It removes nothing, so a read-only command can use it.
+struct Scan {
+    live: Vec<Target>,
+    stale: Vec<PathBuf>,
+}
+
+fn scan() -> Scan {
     let mut live = Vec::new();
-    let mut cleaned = 0;
+    let mut stale = Vec::new();
     for path in state_file_paths() {
         let Some(entry) = read_session_entry(&path) else {
             continue;
@@ -35,7 +53,7 @@ fn discover() -> Discovery {
             // daemon, so it is neither actionable nor safely removable.
             continue;
         };
-        if process::is_alive(pid) && process::comm_of(pid).as_deref() == Some("agent-gossip") {
+        if pid_is_a_daemon(pid) {
             live.push(Target {
                 owner_pid: entry.owner_pid,
                 pubkey: read_identity(&path).pubkey,
@@ -48,11 +66,10 @@ fn discover() -> Discovery {
                 pid,
             });
         } else {
-            let _ = std::fs::remove_file(&path);
-            cleaned += 1;
+            stale.push(path);
         }
     }
-    Discovery { live, cleaned }
+    Scan { live, stale }
 }
 
 /// Whether the session anchored at `anchor` owns this daemon: the daemon is
@@ -217,19 +234,41 @@ enum Judgement {
 }
 
 async fn live_owners() -> Owners {
-    let daemons = info_response::live_daemons().await;
+    owners_of(&info_response::live_daemons().await)
+}
+
+fn owners_of(daemons: &info_response::Daemons) -> Owners {
     Owners {
         live: daemons
             .live
-            .into_iter()
+            .iter()
             .map(|info| Owner {
-                gossip: info.gossip,
-                nickname: info.nickname,
+                gossip: info.gossip.clone(),
+                nickname: info.nickname.clone(),
                 pid: info.pid,
             })
             .collect(),
-        denied: daemons.denied,
+        denied: daemons.denied.clone(),
     }
+}
+
+/// The reasons why a daemon that a state file names can be alive although the
+/// list of sockets neither shows nor denies it: a closed gossip folder hides
+/// its sockets from the list, and a stopped daemon never answers. It removes
+/// nothing, because `doctor` only reads.
+pub(super) async fn hidden_daemons(daemons: &info_response::Daemons) -> Vec<String> {
+    let owners = owners_of(daemons);
+    let base = runtime_base();
+    let mut reasons = Vec::new();
+    for target in &scan().live {
+        if judge(&owners, &base, target) != Judgement::Dead {
+            continue;
+        }
+        if let Judgement::Unknown(why) = own_socket_verdict(&base, target).await {
+            reasons.push(why);
+        }
+    }
+    reasons
 }
 
 /// A denied socket is no proof of death, so only a daemon that nothing answers
@@ -277,10 +316,13 @@ async fn own_socket_verdict(base: &std::path::Path, target: &Target) -> Judgemen
         info_response::Probe::Denied(denied) => {
             Judgement::Unknown(super::send::denied_message(denied.os_error, &denied.socket))
         }
-        info_response::Probe::Silent => Judgement::Unknown(format!(
-            "The daemon of <{nickname}> did not answer within {} s.",
-            info_response::PROBE_LIMIT.as_secs()
-        )),
+        info_response::Probe::Silent => {
+            let pid = target.pid;
+            Judgement::Unknown(format!(
+                "The daemon of <{nickname}> (pid {pid}) did not answer within {} s. If the machine is busy, run leave again. If the daemon is stopped or hangs, run `kill -9 {pid}`, then run leave again.",
+                info_response::PROBE_LIMIT.as_secs()
+            ))
+        }
     }
 }
 
@@ -349,13 +391,17 @@ pub(crate) async fn live_owner_of(path: &std::path::Path) -> Option<String> {
         || format!("pid {pid}"),
         |nick| format!("<{nick}> (pid {pid})"),
     );
-    // A denied socket may hide a live daemon, and a start over its state file
-    // would make two daemons write one path, so the start stops here too.
-    let unknown = match verdict {
-        Judgement::Unknown(_) => " (the operating system denies its socket, so it can be alive)",
-        Judgement::Confirmed | Judgement::Dead => "",
-    };
-    Some(format!("{who} on gossip {mesh}{unknown}"))
+    Some(describe_owner(&who, &mesh, verdict))
+}
+
+/// A daemon that can be alive and that nothing confirms would get a second
+/// daemon over its state file, so the start stops on it too. The reason says
+/// whether the socket is denied or the daemon is silent.
+fn describe_owner(who: &str, mesh: &str, verdict: Judgement) -> String {
+    match verdict {
+        Judgement::Unknown(why) => format!("{who} on gossip {mesh}. It can be alive. {why}"),
+        Judgement::Confirmed | Judgement::Dead => format!("{who} on gossip {mesh}"),
+    }
 }
 
 pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
@@ -682,12 +728,13 @@ mod tests {
     use habilis_network::util::process;
 
     use super::{
-        Judgement, Owner, Owners, Selector, Target, confirm_owner, judge, own_socket_verdict,
-        owned_by, pid_is_a_daemon, read_stop, scope_of_check, select_explicit, split_owned,
-        stop_decision, target_json, unarmed,
+        Judgement, Owner, Owners, Selector, Target, confirm_owner, describe_owner, judge,
+        own_socket_verdict, owned_by, pid_is_a_daemon, read_stop, scope_of_check, select_explicit,
+        split_owned, stop_decision, target_json, unarmed,
     };
     use crate::cli::args::StopProtocol;
     use crate::cli::info_response::DeniedSocket;
+    use crate::cli::send;
     use crate::cli::session_key::SessionKey;
 
     fn target(mesh: &str, nickname: &str, pid: u32) -> Target {
@@ -1123,6 +1170,57 @@ mod tests {
             verdict,
             Judgement::Dead,
             "the daemon of the file has another pid, so the file is stale"
+        );
+    }
+
+    /// A daemon that accepts the connect and never answers, as a stopped or
+    /// hung one does. `leave` must not signal it on a guess, so the reason has to
+    /// give the operator the two ways out.
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_is_unknown_and_the_reason_names_the_way_out() {
+        let base = scratch_base("own-silent");
+        let mesh = mesh_id();
+        let folder = habilis_network::util::mesh_runtime_dir(&base, &mesh);
+        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
+        let listener = tokio::net::UnixListener::bind(folder.join("one-two.ipc.sock"))
+            .expect("the socket path is free and short");
+        let holder = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("the test connects once");
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            drop(stream);
+        });
+        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 4242)).await;
+        holder.abort();
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+        let Judgement::Unknown(why) = verdict else {
+            panic!("a daemon that accepts and never answers can be alive: {verdict:?}");
+        };
+        assert!(
+            why.contains("pid 4242")
+                && why.contains("kill -9 4242")
+                && why.contains("run leave again"),
+            "the reason must name the pid, the kill and the retry: {why}"
+        );
+    }
+
+    #[test]
+    fn the_start_error_says_whether_the_socket_is_denied_or_the_daemon_is_silent() {
+        let denied = Judgement::Unknown(send::denied_message(Some(1), "/tmp/x.sock"));
+        let silent =
+            Judgement::Unknown("The daemon of <a-b> (pid 7) did not answer within 2 s.".to_owned());
+        let confirmed = describe_owner("<a-b> (pid 7)", "hash", Judgement::Confirmed);
+        assert_eq!(
+            confirmed, "<a-b> (pid 7) on gossip hash",
+            "a start error for a confirmed daemon needs no remedy text"
+        );
+        assert!(
+            describe_owner("<a-b> (pid 7)", "hash", denied).contains("denied access"),
+            "the operator must learn that the operating system, not the daemon, closed the door"
+        );
+        let text = describe_owner("<a-b> (pid 7)", "hash", silent);
+        assert!(
+            text.contains("did not answer") && !text.contains("denied"),
+            "a remedy for a denied socket would mislead the operator of a busy daemon: {text}"
         );
     }
 

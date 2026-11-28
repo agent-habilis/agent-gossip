@@ -34,6 +34,7 @@ pub(super) struct Daemons {
 }
 
 /// A socket that the operating system refused to connect to.
+#[derive(Clone)]
 pub(super) struct DeniedSocket {
     pub(super) socket: String,
     pub(super) os_error: Option<i32>,

@@ -21,6 +21,6 @@ The skills keep `$PPID` for Codex, Pi and Cursor, where the walk is not measured
 
 On every harness the long rules of the skills are in `references/*.md`. The agent reads them again after a compaction. agy loads only the first 24000 bytes of a skill body, so the Antigravity rules for the session start are in `references/agy.md`.
 
-A denied connect to the daemon socket now says why. In a sandbox (`EPERM`) the error tells the agent to set `BypassSandbox` true in agy. For wrong file modes (`EACCES`) it names the permissions. `doctor` shows such a socket as a warning. `leave` keeps the state file of a daemon behind a denied socket, and does not signal it, because the daemon can be alive.
+A denied connect to the daemon socket now says why. In a sandbox (`EPERM`) the error tells the agent to set `BypassSandbox` true in agy. For wrong file modes (`EACCES`) it names the permissions. `doctor` shows such a socket as a warning, also when a closed gossip folder hides it from the list: `doctor` tries the socket that each state file names. `leave` keeps the state file of a daemon behind a denied socket, or of a daemon that does not answer, and does not signal it, because the daemon can be alive. For a daemon that does not answer, the reason names the pid and says to run `leave` again, or `kill -9 <pid>` and then `leave` again.
 
 The minimum Rust version is now 1.95.

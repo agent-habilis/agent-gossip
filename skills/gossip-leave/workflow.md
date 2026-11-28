@@ -41,6 +41,10 @@ can be alive: leave did not stop it. For each, print the line below with the
 💬 could not stop `#$NAME`: <reason>
 ```
 
+A `reason` that says the daemon did not answer names the way out. If the
+machine is busy, run leave again. If the daemon is stopped or hangs, run
+`kill -9 <pid>` with the pid of the `reason`, then run leave again.
+
 ## Output
 
 For each left gossip, print:

@@ -1012,39 +1012,29 @@ mod tests {
     /// agy stops an Always Allow match on a `$VAR`, by the rule of agy itself
     /// (`<terminal_sandbox>`, read by an agent that runs in agy). A placeholder
     /// in an agy command is fine only when the skill tells the agent to write
-    /// the literal value in its place, or defines what the placeholder means.
+    /// the literal value in its place. One general sentence says that for every
+    /// placeholder, so the test needs no sentence per name.
     #[test]
     fn every_variable_in_an_agy_command_is_a_placeholder_that_the_text_replaces() {
-        let uses: Vec<(&str, &str, &str)> = OWNED_SKILL_DIRS
-            .iter()
-            .flat_map(|&skill| {
-                agy_run_lines(skill).into_iter().flat_map(move |line| {
-                    variable_names(line)
-                        .into_iter()
-                        .map(move |name| (skill, line, name))
-                })
-            })
-            .collect();
-        for (skill, line, name) in &uses {
+        let mut uses = 0;
+        for skill in OWNED_SKILL_DIRS {
+            let names: usize = agy_run_lines(skill)
+                .into_iter()
+                .map(|line| variable_names(line).len())
+                .sum();
+            uses += names;
             let flat: Vec<&str> = rendered(skill).split_whitespace().collect();
-            let text = flat.join(" ");
-            let marked = format!("`${name}`");
-            let means = format!("{marked} means");
-            let general = text.contains("in place of every `$NAME` placeholder");
-            let replaced: bool = general
-                || text.split(". ").any(|sentence| {
-                    sentence.contains(&means)
-                        || (sentence.contains("in place of") && sentence.contains(&marked))
-                });
             assert!(
-                replaced,
-                "{skill}: the agy command `{line}` holds {marked}, and no sentence says what the agent writes in place of it"
+                names == 0
+                    || flat
+                        .join(" ")
+                        .contains("in place of every `$NAME` placeholder"),
+                "{skill}: an agy command holds {names} placeholders, and no sentence says that the agent writes the literal value in place of every `$NAME` placeholder"
             );
         }
         assert!(
-            uses.len() >= 8,
-            "the test must see the variables of the agy command lines, saw {}",
-            uses.len()
+            uses >= 8,
+            "the test must see the variables of the agy command lines, saw {uses}"
         );
     }
 
@@ -1557,6 +1547,31 @@ mod tests {
     /// binary cannot walk to the agent there (measured by the orchestrator, 1
     /// run). The Codex, Pi and Cursor lines keep `$PPID` until their process
     /// trees are measured.
+    /// A daemon that does not answer makes `leave` exit 1 and keep the state
+    /// file. The skill must tell the agent the way out, or the agent loops.
+    #[test]
+    fn leave_names_the_way_out_for_a_daemon_that_does_not_answer() {
+        let flat: Vec<&str> = rendered("gossip-leave").split_whitespace().collect();
+        let text = flat.join(" ");
+        assert!(
+            text.contains("`kill -9 <pid>`") && text.contains("run leave again"),
+            "gossip-leave must name `kill -9 <pid>` and the retry for a daemon that does not answer"
+        );
+    }
+
+    /// `ready` prints `not ready within N s` when the daemon is missing, and
+    /// that line explains nothing. The skill must not tell the agent to show it
+    /// to the user as the reason a session is gone.
+    #[test]
+    fn reattach_says_that_a_bare_not_ready_line_is_no_reason() {
+        let flat: Vec<&str> = rendered("gossip-reattach").split_whitespace().collect();
+        let text = flat.join(" ");
+        assert!(
+            text.contains("prints only `not ready within`") && text.contains("is not a reason"),
+            "gossip-reattach must say that a bare `not ready within` line is not a reason"
+        );
+    }
+
     #[test]
     fn the_generic_command_lines_keep_ppid() {
         for skill in ["gossip-create", "gossip-join", "gossip-topic"] {

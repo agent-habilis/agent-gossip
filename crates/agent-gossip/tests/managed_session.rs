@@ -4,20 +4,31 @@
 //! The test process is the agent. The binary is its child with no shell
 //! between, so the walk to the agent finds the test process.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, KillOnDrop, POLL, serial_guard};
-use habilis_network::util::process;
+use habilis_network::util::{mesh_runtime_dir, process};
 
 /// A poll prints a JSON array, so its text opens with this.
 const BATCH_OPEN: &str = "[";
 
 fn sessions_dir() -> PathBuf {
     common::runtime_base().join("sessions")
+}
+
+/// The engine refuses a folder that others can write to, and `create_dir_all`
+/// follows the umask: 002 (the user default of Debian and Ubuntu) gives 775.
+fn make_sessions_dir() {
+    let mut folder = DirBuilder::new();
+    folder.recursive(true).mode(0o700);
+    folder
+        .create(sessions_dir())
+        .expect("the temp dir is writable");
 }
 
 fn create_command(name: &str) -> Command {
@@ -175,7 +186,7 @@ fn a_relaunch_moves_the_old_stderr_file_to_prev() {
     let _serial = serial_guard();
     let key = format!("managed-rotate-{}", std::process::id());
     let session = Session::named(&key);
-    fs::create_dir_all(sessions_dir()).expect("the temp dir is writable");
+    make_sessions_dir();
     fs::write(&session.stderr_file, "old errors\n").expect("the temp dir is writable");
 
     let output = launch(create_command("managed-rotate").args(["--session", &key, "--detach"]));
@@ -439,7 +450,7 @@ fn a_failed_meta_merge_still_prints_the_identity_and_warns() {
 fn a_failed_ready_prints_the_session_stderr_file() {
     let key = format!("managed-failed-{}", std::process::id());
     let session = Session::named(&key);
-    fs::create_dir_all(sessions_dir()).expect("the temp dir is writable");
+    make_sessions_dir();
     fs::write(&session.stderr_file, "the daemon said no\n").expect("the temp dir is writable");
 
     let ready = run(&["ready", "--session", &key, "--timeout-secs", "1"]);
@@ -586,6 +597,113 @@ fn leave_by_key_stops_that_daemon() {
     assert!(
         !session.state_file.exists(),
         "a daemon that left removes its state file"
+    );
+}
+
+fn signal(pid: u64, flag: &str) {
+    let mut kill = Command::new("kill");
+    kill.args([flag, &pid.to_string()]);
+    assert!(
+        kill.status().is_ok_and(|status| status.success()),
+        "kill {flag} {pid} reaches the daemon"
+    );
+}
+
+/// A stopped process ignores SIGTERM, so a test that fails with a stopped
+/// daemon would leave it behind. The guard resumes it when the test ends.
+struct Resume(u64);
+
+impl Drop for Resume {
+    fn drop(&mut self) {
+        let mut resume = Command::new("kill");
+        resume
+            .args(["-CONT", &self.0.to_string()])
+            .stderr(Stdio::null());
+        let _ = resume.status();
+    }
+}
+
+/// A stopped daemon accepts the connect and never answers. `leave` cannot know
+/// that it is not busy, so it keeps the state file and says how to go on: the
+/// reason names the pid and `kill -9`, and after the kill `leave` succeeds.
+#[test]
+fn leave_names_the_way_out_for_a_daemon_that_hangs() {
+    let _serial = serial_guard();
+    let key = format!("managed-hung-{}", std::process::id());
+    let session = launch_detached("managed-hung", &key);
+    let pid = session.state()["pid"]
+        .as_u64()
+        .expect("the state file holds the daemon pid");
+    signal(pid, "-STOP");
+    let _resume = Resume(pid);
+
+    let left = run(&["leave", "--session", &key]);
+
+    assert_eq!(
+        left.status.code(),
+        Some(1),
+        "a daemon that does not answer can be alive: {left:?}"
+    );
+    let report = stdout_json(&left);
+    let reason = report["unknown"][0]["reason"]
+        .as_str()
+        .expect("the unknown entry carries a reason");
+    assert!(
+        reason.contains(&format!("kill -9 {pid}")) && reason.contains("run leave again"),
+        "the reason names the pid and the way out: {reason}"
+    );
+    assert!(
+        session.state_file.exists(),
+        "leave keeps the state file of a daemon that can be alive"
+    );
+
+    signal(pid, "-9");
+    wait_until_gone(pid);
+    let again = run(&["leave", "--session", &key]);
+
+    assert!(
+        again.status.success(),
+        "after the kill, leave finds no daemon and exits 0: {again:?}"
+    );
+}
+
+/// Opens a folder that a test closed, so the daemon can remove its socket and
+/// the test can remove the folder.
+struct Reopen(PathBuf);
+
+impl Drop for Reopen {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// A closed gossip folder hides its sockets from the list of daemons. The state
+/// file still names the daemon, so `doctor` tries that socket and shows a line.
+#[test]
+fn doctor_shows_a_daemon_in_a_closed_gossip_folder() {
+    let _serial = serial_guard();
+    let key = format!("managed-closed-{}", std::process::id());
+    let _session = launch_detached("managed-closed", &key);
+    let ready = run(&["ready", "--session", &key]);
+    let gossip = stdout_json(&ready)["gossip"]
+        .as_str()
+        .expect("ready prints the gossip id")
+        .to_owned();
+    let folder = mesh_runtime_dir(&common::runtime_base(), &gossip);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))
+        .expect("the test owns the gossip folder");
+    let _reopen = Reopen(folder.clone());
+    if fs::read_dir(&folder).is_ok() {
+        eprintln!("skipped: this user reads a folder of mode 000 (root), so nothing is denied");
+        return;
+    }
+
+    let report = run(&["doctor", "--no-probe"]);
+
+    let text = String::from_utf8_lossy(&report.stdout);
+    assert!(
+        text.contains("denied access to the daemon socket"),
+        "doctor must show the daemon that a closed folder hides: {report:?}"
     );
 }
 

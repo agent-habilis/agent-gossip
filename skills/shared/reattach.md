@@ -38,7 +38,8 @@ Result handling:
   `agent-gossip ready --session $CONVERSATION --timeout-secs 1`. A failed
   `ready` prints that file: show it to the user as the reason. On other
   harnesses show `/tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr` if it is
-  not empty.
+  not empty. If `ready` prints only `not ready within`, the daemon left no
+  error: that line is not a reason, so do not show it.
 - Several sessions: put the choice to the user per the **Decisions** section,
   one option per session, labelled `#name <nickname>`.
 

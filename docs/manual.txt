@@ -876,6 +876,11 @@ COMMANDS
                              "reason":"The operating system denied ..."}],
                  "other_sessions":0,"cleaned":0}
 
+              A daemon that does not answer in time can be busy, stopped or
+              hung. Its "reason" names the pid. If the machine is busy, run
+              leave again. If the daemon is stopped or hangs, run
+              "kill -9 PID", then run leave again.
+
        session [--session-pid PID | --session KEY]
               Report the gossip the calling session is joined to — the
               read-only sibling of leave, with the same discovery and the
