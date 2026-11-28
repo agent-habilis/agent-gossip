@@ -121,9 +121,9 @@ fn install(agent: Agent, home: &Path) -> Result<()> {
     if let Some(root) = agent.plugin_root(home) {
         for &(name, contents) in agent.plugin_files() {
             let target = root.join(name);
-            if target.exists() {
+            if agent::is_present(&target) {
                 // `remove_owned` just deleted every copy that is ours, so one
-                // that is still here belongs to the user.
+                // that is still here, a symlink included, belongs to the user.
                 warn(&format!(
                     "not overwriting {}: it is not a file that plug wrote, so {}",
                     home_path(&target),
@@ -266,6 +266,9 @@ fn remove_existing(path: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+
     use super::{Agent, AgentState, install, install_root, remove, remove_root};
 
     /// `--path` install writes the skill tree into the directory as a root, and
@@ -572,6 +575,89 @@ mod tests {
                 std::fs::read_to_string(root.join(name)).expect("the user file is still there"),
                 contents,
                 "{name} holds more than plug writes, so plug and unplug leave it"
+            );
+        }
+
+        std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
+    }
+
+    /// A plugin file that is a symlink is the user's, even when its target
+    /// looks like ours: `plug` must not write through it and `unplug` must not
+    /// delete it, or the user's own link is replaced by a regular file.
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_leaves_a_symlink_to_an_owned_looking_file_alone() {
+        let home =
+            std::env::temp_dir().join(format!("agent-gossip-agy-link-ours-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".gemini/antigravity-cli"))
+            .expect("the test temp directory is writable");
+        let root = home.join(".gemini/config/plugins/agent-gossip");
+        std::fs::create_dir_all(&root).expect("the test temp directory is writable");
+        let elsewhere = home.join("dotfiles");
+        std::fs::create_dir_all(&elsewhere).expect("the test temp directory is writable");
+        for &(name, contents) in Agent::Antigravity.plugin_files() {
+            let target = elsewhere.join(name);
+            std::fs::write(&target, contents).expect("the test temp directory is writable");
+            symlink(&target, root.join(name)).expect("the test temp directory is writable");
+        }
+
+        install(Agent::Antigravity, &home).expect("the temp home is writable");
+        remove(Agent::Antigravity, &home).expect("the home is writable");
+
+        for &(name, contents) in Agent::Antigravity.plugin_files() {
+            let link = root.join(name);
+            assert!(
+                link.is_symlink(),
+                "{name} is the user's symlink, so plug and unplug keep it a symlink"
+            );
+            assert_eq!(
+                std::fs::read_to_string(elsewhere.join(name))
+                    .expect("plug and unplug leave the link target on disk"),
+                contents,
+                "{name}: nothing is written through the link"
+            );
+        }
+
+        std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
+    }
+
+    /// A symlink whose target is missing reports as absent to `exists`, so a
+    /// plain write would fail on it. It is the user's file: `plug` reports it
+    /// like any other foreign file and does not fail.
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_reports_a_broken_symlink_as_a_foreign_file() {
+        let home = std::env::temp_dir().join(format!(
+            "agent-gossip-agy-link-broken-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".gemini/antigravity-cli"))
+            .expect("the test temp directory is writable");
+        let root = home.join(".gemini/config/plugins/agent-gossip");
+        std::fs::create_dir_all(&root).expect("the test temp directory is writable");
+        for &(name, _) in Agent::Antigravity.plugin_files() {
+            symlink(home.join("missing").join(name), root.join(name))
+                .expect("the test temp directory is writable");
+        }
+
+        install(Agent::Antigravity, &home).expect("plug warns about a foreign file and goes on");
+
+        let names: Vec<&str> = Agent::Antigravity
+            .plugin_files()
+            .iter()
+            .map(|&(name, _)| name)
+            .collect();
+        assert_eq!(
+            Agent::Antigravity.foreign_plugin_files(&home),
+            names,
+            "every broken symlink is reported as a foreign file"
+        );
+        for name in names {
+            assert!(
+                root.join(name).is_symlink(),
+                "{name} is still the user's symlink"
             );
         }
 

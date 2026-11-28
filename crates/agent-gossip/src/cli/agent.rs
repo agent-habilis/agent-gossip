@@ -108,6 +108,16 @@ fn is_plugin_file_of_ours(name: &str, on_disk: &[u8]) -> bool {
     }
 }
 
+pub(crate) fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+}
+
+/// Whether anything is at `path`, a broken symlink included: `Path::exists`
+/// follows the link and says no for one whose target is gone.
+pub(crate) fn is_present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 fn is_bell_hook_file(top_level: &serde_json::Map<String, serde_json::Value>) -> bool {
     let only_entry = top_level.len() == 1;
     let Some(serde_json::Value::Object(entry)) = top_level.get("agent-gossip") else {
@@ -277,14 +287,16 @@ impl Agent {
 
     /// The plugin files on disk that `plug` wrote, in this or an older version.
     /// A file that fails [`is_plugin_file_of_ours`] is the user's, and `plug`
-    /// and `unplug` leave it alone.
+    /// and `unplug` leave it alone. So is a symlink, whatever its target holds:
+    /// `plug` never writes through a link and `unplug` never deletes one.
     pub(crate) fn owned_plugin_files(self, home: &Path) -> Vec<PathBuf> {
         let Some(root) = self.plugin_root(home) else {
             return Vec::new();
         };
         let is_ours = |&&(name, _): &&(&str, &str)| {
-            std::fs::read(root.join(name))
-                .is_ok_and(|on_disk| is_plugin_file_of_ours(name, &on_disk))
+            let path = root.join(name);
+            !is_symlink(&path)
+                && std::fs::read(&path).is_ok_and(|on_disk| is_plugin_file_of_ours(name, &on_disk))
         };
         let ours = self.plugin_files().iter().filter(is_ours);
         ours.map(|&(name, _)| root.join(name)).collect()
@@ -298,7 +310,7 @@ impl Agent {
         let owned = self.owned_plugin_files(home);
         let is_foreign = |&&(name, _): &&(&str, &str)| {
             let path = root.join(name);
-            path.exists() && !owned.contains(&path)
+            is_present(&path) && !owned.contains(&path)
         };
         let foreign = self.plugin_files().iter().filter(is_foreign);
         foreign.map(|&(name, _)| name).collect()
