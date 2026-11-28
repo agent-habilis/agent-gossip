@@ -19,7 +19,7 @@ pub(super) struct InfoResponse {
 /// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the connection
 /// and never answers, and with no limit that one daemon hangs `leave`, `doctor` and a start with `--state-file` of every session
 /// on the host.
-const PROBE_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const PROBE_LIMIT: Duration = Duration::from_secs(2);
 
 /// Probes that run at one time. In sequence, each mute daemon adds [`PROBE_LIMIT`] to the scan, and 4 of them
 /// use up the whole time that `leave` waits for its own daemon. The cap keeps the open sockets below the default

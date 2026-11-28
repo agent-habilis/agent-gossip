@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use habilis_network::protocol::Nickname;
+use habilis_network::protocol::{MeshId, Nickname};
+use habilis_network::runtime::ipc::{self, IpcError};
 use habilis_network::runtime::state_file;
 use habilis_network::runtime::state_file::{read_identity, read_session_entry};
 use habilis_network::util::{process, tuning};
@@ -12,6 +13,7 @@ use super::discovery::Discovery;
 use super::session_key::SessionKey;
 use super::target::Target;
 use super::{bell, info_response};
+use crate::a2a::ipc_command::IpcCommand;
 use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to drop its state file and stop
@@ -235,22 +237,60 @@ async fn live_owners() -> Owners {
 /// A denied socket is no proof of death, so only a daemon that nothing answers
 /// for and no denied socket can hold is dead. The socket of a daemon is named
 /// after its nickname.
-fn judge(owners: &Owners, target: &Target) -> Judgement {
+fn judge(owners: &Owners, base: &std::path::Path, target: &Target) -> Judgement {
     if confirm_owner(&owners.live, target) {
         return Judgement::Confirmed;
     }
-    let denied: Option<&info_response::DeniedSocket> =
-        owners.denied.iter().find(|denied| denies(denied, target));
+    let denied: Option<&info_response::DeniedSocket> = owners
+        .denied
+        .iter()
+        .find(|denied| denies(denied, base, target));
     denied.map_or(Judgement::Dead, |denied| {
         Judgement::Unknown(super::send::denied_message(denied.os_error, &denied.socket))
     })
 }
 
-fn denies(denied: &info_response::DeniedSocket, target: &Target) -> bool {
-    target
-        .nickname
-        .as_ref()
-        .is_none_or(|nick| denied.socket.ends_with(&format!("/{nick}.ipc.sock")))
+/// The socket of a daemon is `<gossip folder>/<nickname>.ipc.sock`. A denied
+/// socket of the same nickname in another gossip folder is someone else's.
+fn denies(denied: &info_response::DeniedSocket, base: &std::path::Path, target: &Target) -> bool {
+    let folder = habilis_network::util::mesh_runtime_dir(base, &target.mesh);
+    match &target.nickname {
+        Some(nick) => denied.socket == format!("{}/{nick}.ipc.sock", folder.display()),
+        None => std::path::Path::new(&denied.socket).starts_with(&folder),
+    }
+}
+
+/// What a connect to the one socket of this daemon says, when the list of
+/// sockets did not confirm it. The list cannot see a socket in a gossip folder
+/// that the operating system closes, so only this connect tells denied from dead.
+async fn own_socket_verdict(base: &std::path::Path, target: &Target) -> Judgement {
+    let mesh: Result<MeshId, _> = target.mesh.parse();
+    let nickname: Option<Result<Nickname, _>> = target.nickname.as_deref().map(str::parse);
+    let (Ok(mesh), Some(Ok(nickname))) = (mesh, nickname) else {
+        return Judgement::Dead;
+    };
+    let command = IpcCommand::MetaGet { mesh };
+    let send = ipc::send(base, &command, &nickname);
+    match tokio::time::timeout(info_response::PROBE_LIMIT, send).await {
+        Ok(Ok(_)) => Judgement::Unknown(format!(
+            "A daemon answers on the socket of <{nickname}>, but the list of sockets did not confirm pid {}.",
+            target.pid
+        )),
+        Ok(Err(IpcError::Denied(denied))) => {
+            Judgement::Unknown(super::send::denied_message(denied.os_error, &denied.socket))
+        }
+        Ok(Err(_)) => Judgement::Dead,
+        Err(_) => Judgement::Unknown(format!(
+            "The daemon of <{nickname}> did not answer within {} s.",
+            info_response::PROBE_LIMIT.as_secs()
+        )),
+    }
+}
+
+/// A state file names a daemon only while its pid is alive and still runs
+/// `agent-gossip`: a dead or reissued pid is not an unknown daemon.
+fn pid_is_a_daemon(pid: u32) -> bool {
+    process::is_alive(pid) && process::comm_of(pid).as_deref() == Some("agent-gossip")
 }
 
 /// Does a live daemon actually answer for this target's mesh *at this pid*?
@@ -297,7 +337,14 @@ pub(crate) async fn live_owner_of(path: &std::path::Path) -> Option<String> {
         owner_pid: entry.owner_pid,
         session: None,
     };
-    let verdict = judge(&live_owners().await, &target);
+    if !pid_is_a_daemon(pid) {
+        return None;
+    }
+    let base = runtime_base();
+    let mut verdict = judge(&live_owners().await, &base, &target);
+    if verdict == Judgement::Dead {
+        verdict = own_socket_verdict(&base, &target).await;
+    }
     if verdict == Judgement::Dead {
         return None;
     }
@@ -336,6 +383,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     };
 
     let owners = live_owners().await;
+    let base = runtime_base();
     let mut left = Vec::new();
     let mut unknown: Vec<(Target, String)> = Vec::new();
     for target in &matched {
@@ -345,7 +393,11 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         // state file behind, and once the OS reissues that pid to another
         // daemon, the file points at a stranger. Signalling on the file's word
         // alone terminates that stranger's gossip.
-        match judge(&owners, target) {
+        let mut verdict = judge(&owners, &base, target);
+        if verdict == Judgement::Dead {
+            verdict = own_socket_verdict(&base, target).await;
+        }
+        match verdict {
             Judgement::Confirmed => {}
             Judgement::Dead => {
                 let _ = std::fs::remove_file(&target.path);
@@ -629,11 +681,13 @@ fn read_stop(payload: impl std::io::Read) -> StopPayload {
 
 #[cfg(test)]
 mod tests {
+    use habilis_network::protocol::{Mesh, MeshConfig, MeshName, Seed};
     use habilis_network::util::process;
 
     use super::{
-        Judgement, Owner, Owners, Selector, Target, confirm_owner, judge, owned_by, read_stop,
-        scope_of_check, select_explicit, split_owned, stop_decision, target_json, unarmed,
+        Judgement, Owner, Owners, Selector, Target, confirm_owner, judge, own_socket_verdict,
+        owned_by, pid_is_a_daemon, read_stop, scope_of_check, select_explicit, split_owned,
+        stop_decision, target_json, unarmed,
     };
     use crate::cli::args::StopProtocol;
     use crate::cli::info_response::DeniedSocket;
@@ -878,6 +932,15 @@ mod tests {
         }
     }
 
+    fn base() -> std::path::PathBuf {
+        std::path::PathBuf::from("/tmp/agent-gossip-1")
+    }
+
+    fn socket_of(mesh: &str, nickname: &str) -> String {
+        let folder = habilis_network::util::mesh_runtime_dir(&base(), mesh);
+        format!("{}/{nickname}.ipc.sock", folder.display())
+    }
+
     #[test]
     fn a_live_answer_confirms_the_daemon() {
         let live = vec![Owner {
@@ -886,7 +949,7 @@ mod tests {
             pid: 10,
         }];
         assert_eq!(
-            judge(&owners(live, &[]), &target("aaaa", "one-two", 10)),
+            judge(&owners(live, &[]), &base(), &target("aaaa", "one-two", 10)),
             Judgement::Confirmed,
             "a daemon that answers for its mesh and pid is the one named"
         );
@@ -894,8 +957,13 @@ mod tests {
 
     #[test]
     fn a_denied_socket_of_the_daemon_is_unknown_and_not_dead() {
-        let denied = [("/tmp/agent-gossip-1/m/one-two.ipc.sock", 1)];
-        let verdict = judge(&owners(Vec::new(), &denied), &target("aaaa", "one-two", 10));
+        let socket = socket_of("aaaa", "one-two");
+        let denied = [(socket.as_str(), 1)];
+        let verdict = judge(
+            &owners(Vec::new(), &denied),
+            &base(),
+            &target("aaaa", "one-two", 10),
+        );
         assert!(
             matches!(&verdict, Judgement::Unknown(why) if why.contains("BypassSandbox true")),
             "a denied socket can hide a live daemon, so `leave` must not delete its state file: {verdict:?}"
@@ -904,20 +972,114 @@ mod tests {
 
     #[test]
     fn a_denied_socket_of_another_daemon_does_not_save_a_dead_one() {
-        let denied = [("/tmp/agent-gossip-1/m/other-nick.ipc.sock", 1)];
+        let socket = socket_of("aaaa", "other-nick");
+        let denied = [(socket.as_str(), 1)];
         assert_eq!(
-            judge(&owners(Vec::new(), &denied), &target("aaaa", "one-two", 10)),
+            judge(
+                &owners(Vec::new(), &denied),
+                &base(),
+                &target("aaaa", "one-two", 10)
+            ),
             Judgement::Dead,
             "a stale state file stays removable when the denial is for someone else"
         );
     }
 
     #[test]
+    fn a_denied_socket_of_the_same_nickname_in_another_gossip_is_not_ours() {
+        let socket = socket_of("bbbb", "one-two");
+        let denied = [(socket.as_str(), 1)];
+        assert_eq!(
+            judge(
+                &owners(Vec::new(), &denied),
+                &base(),
+                &target("aaaa", "one-two", 10)
+            ),
+            Judgement::Dead,
+            "a nickname is unique only inside one gossip folder"
+        );
+    }
+
+    #[test]
     fn no_answer_and_no_denial_is_dead() {
         assert_eq!(
-            judge(&owners(Vec::new(), &[]), &target("aaaa", "one-two", 10)),
+            judge(
+                &owners(Vec::new(), &[]),
+                &base(),
+                &target("aaaa", "one-two", 10)
+            ),
             Judgement::Dead,
             "nothing answers and nothing is denied"
+        );
+    }
+
+    /// A short base under `/tmp`: a socket path has a hard length limit, and the
+    /// temp folder of macOS is too long for it.
+    fn scratch_base(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!("/tmp/ag-{name}-{}", std::process::id()))
+    }
+
+    fn mesh_id() -> String {
+        Mesh::try_new(
+            Seed::new([1u8; 32]),
+            MeshName::try_new("t").expect("the test literal is a valid mesh name"),
+            MeshConfig::loopback(),
+        )
+        .expect("a mesh without a secret")
+        .to_string()
+    }
+
+    /// A gossip folder that the operating system closes hides every socket in
+    /// it from the list, and a live daemon can sit there. The connect to the
+    /// daemon's own socket is denied, and that is not death.
+    #[tokio::test]
+    async fn a_closed_gossip_folder_is_unknown_and_not_dead() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = scratch_base("own-closed");
+        let mesh = mesh_id();
+        let folder = habilis_network::util::mesh_runtime_dir(&base, &mesh);
+        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000))
+            .expect("the scratch folder can be closed");
+        let blocked = std::fs::read_dir(&folder).is_err();
+        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+            .expect("the scratch folder can be opened");
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+        if !blocked {
+            eprintln!("skipped: this user reads a folder of mode 000 (root), so nothing is denied");
+            return;
+        }
+        assert!(
+            matches!(&verdict, Judgement::Unknown(why) if why.contains("permissions")),
+            "a closed folder can hide a live daemon, so `leave` must not delete its state file: {verdict:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gossip_folder_with_no_socket_is_dead() {
+        let base = scratch_base("own-empty");
+        let mesh = mesh_id();
+        let folder = habilis_network::util::mesh_runtime_dir(&base, &mesh);
+        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
+        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
+        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
+        assert_eq!(
+            verdict,
+            Judgement::Dead,
+            "no socket at the path of the daemon means no daemon"
+        );
+    }
+
+    #[test]
+    fn a_pid_that_is_dead_or_no_daemon_is_not_an_unknown_daemon() {
+        assert!(
+            !pid_is_a_daemon(4_000_000),
+            "a pid that no process holds names no daemon"
+        );
+        assert!(
+            !pid_is_a_daemon(std::process::id()),
+            "a live process that is no agent-gossip daemon names no daemon: the pid was reissued"
         );
     }
 
