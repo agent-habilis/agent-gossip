@@ -106,7 +106,7 @@ mod tests {
     /// test passes there without a check.
     #[tokio::test]
     async fn a_real_mode_denial_shows_the_operating_system_text_and_the_remedy() {
-        let folder = std::env::temp_dir().join(format!("ag-denied-{}", std::process::id()));
+        let folder = std::path::PathBuf::from(format!("/tmp/ag-denied-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the temp folder is writable");
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000))
             .expect("the temp folder can be closed");
@@ -116,6 +116,7 @@ mod tests {
             .expect("the temp folder can be opened");
         std::fs::remove_dir(&folder).expect("the temp folder is empty");
         if !blocked {
+            eprintln!("skipped: this user reads a folder of mode 000 (root), so nothing is denied");
             return;
         }
         let error = result.expect_err("a connect in a closed folder fails");

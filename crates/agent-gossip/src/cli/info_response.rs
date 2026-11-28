@@ -95,7 +95,7 @@ mod tests {
     /// queue, and no code ever reads the request.
     #[tokio::test(start_paused = true)]
     async fn a_daemon_that_accepts_and_never_answers_is_skipped() {
-        let folder = std::env::temp_dir().join(format!("ag-probe-{}", std::process::id()));
+        let folder = std::path::PathBuf::from(format!("/tmp/ag-probe-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the temp folder is writable");
         let path = folder.join("mute.ipc.sock");
         let _listener = UnixListener::bind(&path).expect("the socket path is free and short");
@@ -115,7 +115,8 @@ mod tests {
     #[tokio::test]
     async fn a_socket_that_the_operating_system_denies_is_not_a_dead_daemon() {
         use std::os::unix::fs::PermissionsExt as _;
-        let folder = std::env::temp_dir().join(format!("ag-probe-denied-{}", std::process::id()));
+        let folder =
+            std::path::PathBuf::from(format!("/tmp/ag-probe-denied-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the temp folder is writable");
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000))
             .expect("the temp folder can be closed");
@@ -125,6 +126,7 @@ mod tests {
             .expect("the temp folder can be opened");
         std::fs::remove_dir(&folder).expect("the temp folder is empty");
         if !blocked {
+            eprintln!("skipped: this user reads a folder of mode 000 (root), so nothing is denied");
             return;
         }
         assert!(
