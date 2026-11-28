@@ -370,7 +370,7 @@ async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg()
         !alice
             .wait_for(Duration::from_secs(1), |events| canceled_legs(events) >= 2)
             .await,
-        "a refused cancel sends no second canceled leg"
+        "the task is over, so a refused cancel owes no leg: the owed end mends a leg that the worker missed"
     );
 
     alice.leave().await;
