@@ -329,12 +329,12 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
     bob.leave().await;
 }
 
-/// A cancel is recorded by the canceller at the call, whether or not its leg reaches the worker.
-/// What makes that safe is the repair: a second `CancelTask` on a task that the canceller holds as
-/// canceled sends the canceled leg again, so a worker that missed the first leg can take the second.
-/// Without this, a change that answers the repeat from the record and sends nothing would pass.
+/// A cancel is recorded by the canceller at the call, whether or not its leg reaches the worker, so
+/// the task is then canceled and a second `CancelTask` is refused as not cancelable, with no second
+/// leg. A worker that missed the first leg is not repaired by a repeat of the cancel: the repair is
+/// the owed end, which the canceller sends again when the worker beats on a task that it ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_second_cancel_sends_the_canceled_leg_again() {
+async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg() {
     let mut alice = InProcNode::create("t-cancel-twice").await;
     let mut bob = InProcNode::join(&alice.mesh, "t-cancel-twice-bob").await;
     common::warm_up(&alice, &mut [&mut bob]).await;
@@ -360,13 +360,17 @@ async fn a_second_cancel_sends_the_canceled_leg_again() {
             .await,
         "the first cancel sends its leg"
     );
-    bob.a2a_call(&alice_nick, "CancelTask", cancel).await;
+    let second = bob.a2a_call(&alice_nick, "CancelTask", cancel).await;
 
+    assert_eq!(
+        second["error"]["code"], -32002,
+        "the repeat of a cancel on a canceled task is refused as not cancelable: {second}"
+    );
     assert!(
-        alice
-            .wait_for(MSG_TIMEOUT, |events| canceled_legs(events) >= 2)
+        !alice
+            .wait_for(Duration::from_secs(1), |events| canceled_legs(events) >= 2)
             .await,
-        "the second cancel sends the canceled leg again, so a worker that missed the first can take it"
+        "a refused cancel sends no second canceled leg"
     );
 
     alice.leave().await;
