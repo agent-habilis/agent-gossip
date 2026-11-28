@@ -7,18 +7,23 @@ use std::path::PathBuf;
 /// `env!("CARGO_BIN_EXE_agent-gossip")`: cargo defines that variable only while
 /// compiling the owning package's integration tests and benches, never for a
 /// library — not even a path dev-dependency of that same package — so the
-/// compile-time form cannot live in this crate. libtest puts the test binary at
-/// `<target>/<profile>/deps/<name>-<hash>`; the app sits one level up.
+/// compile-time form cannot live in this crate. libtest puts the test binary
+/// at `<target>/<profile>/deps/<name>-<hash>` in the old layout and at
+/// `<target>/<profile>/build/<package>/<hash>/out/<name>-<hash>` in the new
+/// one, so the app is the nearest ancestor directory that holds a file named
+/// `agent-gossip`: the profile directory in both.
 ///
 /// # Panics
 ///
-/// Panics if the OS cannot report the path of the running executable.
+/// Panics if the OS cannot report the path of the running executable, or if no
+/// ancestor of it holds the binary.
 #[must_use]
 pub fn bin() -> PathBuf {
-    let mut dir = std::env::current_exe().expect("path of the running test executable");
-    dir.pop();
-    if dir.ends_with("deps") {
-        dir.pop();
-    }
-    dir.join("agent-gossip")
+    let exe = std::env::current_exe().expect("path of the running test executable");
+    let found: Option<PathBuf> = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("agent-gossip"))
+        .find(|candidate| candidate.is_file());
+    found.expect("the test build produced the agent-gossip binary above the test executable")
 }
