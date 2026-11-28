@@ -20,10 +20,8 @@ use std::path::PathBuf;
 #[must_use]
 pub fn bin() -> PathBuf {
     let exe = std::env::current_exe().expect("path of the running test executable");
-    let found: Option<PathBuf> = exe
-        .ancestors()
-        .skip(1)
-        .map(|dir| dir.join("agent-gossip"))
-        .find(|candidate| candidate.is_file());
+    let ancestors = exe.ancestors().skip(1);
+    let mut candidates = ancestors.map(|dir| dir.join("agent-gossip"));
+    let found: Option<PathBuf> = candidates.find(|candidate| candidate.is_file());
     found.expect("the test build produced the agent-gossip binary above the test executable")
 }
