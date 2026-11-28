@@ -11,7 +11,12 @@ agent-gossip session --session-pid "$PPID"
 ```
 
 `$PPID` inside the shell tool is the agent process whose daemons are parented
-under.
+under. On Antigravity run this instead, with the `$CONVERSATION` that the
+**Daemon session** section holds:
+
+```bash agy
+agent-gossip session --session $CONVERSATION
+```
 
 Result handling:
 

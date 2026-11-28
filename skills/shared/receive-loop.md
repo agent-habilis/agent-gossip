@@ -48,19 +48,22 @@ two sequential messages:
    the session-start bell. It blocks until an unserved event needs your
    attention, then exits. Its exit is the only signal you need.
 
-   On Claude Code and Antigravity, re-arm with this command instead. On
-   Claude Code run it as a background `Bash` call with `timeout: 7200000`. On
-   Antigravity run it with `run_command`: `WaitMsBeforeAsync` 500, `IsDaemon`
-   false, no `NotificationTimeoutSeconds`, and `BypassSandbox` true when
-   `run_command` has that parameter, as **Running commands in Antigravity**
-   says. An Antigravity bell that exits with code 1 within seconds is the
-   sandbox, not an event: set `BypassSandbox` true when `run_command` has that
-   parameter, and re-arm.
-   Put any other bell flag after `--long` and keep `--max-secs` last, before
-   the redirect. A topic gossip re-arms with
+   On Claude Code, re-arm with this command instead, as a background `Bash`
+   call with `timeout: 7200000`. Put any other bell flag after `--long` and
+   keep `--max-secs` last, before the redirect. A topic gossip re-arms with
    `--long --settle-secs 5 --max-secs 7000`:
    ```bash
    agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --max-secs 7000 > /dev/null 2>&1
+   ```
+   On Antigravity, run the bell with `run_command`: `WaitMsBeforeAsync` 500,
+   `IsDaemon` false, no `NotificationTimeoutSeconds`, and `BypassSandbox` true
+   when `run_command` has that parameter, as **Running commands in
+   Antigravity** says. `--quiet` prints nothing, so the line has no redirect;
+   a topic gossip adds `--settle-secs 5` after `--long`. A bell that exits with
+   code 1 within seconds is the sandbox, not an event: set `BypassSandbox` true
+   when `run_command` has that parameter, and re-arm:
+   ```bash agy
+   agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --quiet --max-secs 7000
    ```
 
 Handle the content batch per the **Event handling** section, then reply. The

@@ -33,4 +33,5 @@ reference files: see **Reference files**.
 <!-- reference name="event-handling" path="../shared/event-handling.md" -->
 <!-- reference name="reattach" path="../shared/reattach.md" -->
 <!-- reference name="pi" path="../shared/daemon-session-pi.md" -->
+<!-- reference name="agy" path="../shared/daemon-session-agy.md" -->
 <!-- reference name="meta" path="../shared/meta.md" -->

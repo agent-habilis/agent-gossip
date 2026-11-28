@@ -900,6 +900,116 @@ mod tests {
         );
     }
 
+    /// The command lines that a skill gives to agy: the lines of the fences
+    /// marked `bash agy`. Every other fence is for another harness.
+    fn agy_command_lines(skill: &str) -> Vec<&'static str> {
+        let mut lines: Vec<&'static str> = Vec::new();
+        let mut in_fence = false;
+        let mut in_agy_fence = false;
+        for line in rendered(skill).lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") {
+                in_agy_fence = !in_fence && trimmed == "```bash agy";
+                in_fence = !in_fence;
+            } else if in_agy_fence && !trimmed.is_empty() {
+                lines.push(trimmed);
+            }
+        }
+        lines
+    }
+
+    /// The lines of a skill outside the fences marked `bash agy`. The rules for
+    /// a command that a harness runs as a background task (a redirect, a time
+    /// bound) are about the other harnesses: agy has `--quiet` and its own test.
+    fn lines_outside_agy_fences(skill: &str) -> Vec<&'static str> {
+        let mut lines: Vec<&'static str> = Vec::new();
+        let mut in_fence = false;
+        let mut in_agy_fence = false;
+        for line in rendered(skill).lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") {
+                in_agy_fence = !in_fence && trimmed == "```bash agy";
+                in_fence = !in_fence;
+            } else if !in_agy_fence {
+                lines.push(line);
+            }
+        }
+        lines
+    }
+
+    /// agy matches an Always Allow rule against the start of a command line, and
+    /// a `$(...)` substitution defeats the match, so an agy command line has no
+    /// shell construct: no substitution, no `&&` or `||` chain, no redirect. A
+    /// `$VAR` that the agent splices in before it runs is no construct.
+    #[test]
+    fn the_agy_command_lines_hold_no_shell_construct() {
+        let lines: Vec<(&str, &str)> = OWNED_SKILL_DIRS
+            .iter()
+            .flat_map(|&skill| {
+                agy_command_lines(skill)
+                    .into_iter()
+                    .map(move |line| (skill, line))
+            })
+            .collect();
+        for (skill, line) in &lines {
+            let found = ["$(", "${", "&&", "||", ">"]
+                .into_iter()
+                .find(|construct| line.contains(construct));
+            assert_eq!(
+                found, None,
+                "{skill}: the agy command `{line}` holds a shell construct"
+            );
+        }
+        assert!(
+            lines.len() >= 8,
+            "the test must see the agy command lines of the skills, saw {}",
+            lines.len()
+        );
+    }
+
+    /// Each step that a skill runs in a shell has a shell-free form for agy.
+    #[test]
+    fn every_agy_step_has_a_command_with_no_shell() {
+        let has = |skill: &str, needle: &str| {
+            agy_command_lines(skill)
+                .iter()
+                .any(|line| line.contains(needle))
+        };
+        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
+            for needle in [
+                "--session $CONVERSATION --detach",
+                "agent-gossip poll --session $CONVERSATION --long",
+                "--quiet --max-secs 7000",
+                "agent-gossip ready --session $CONVERSATION --model",
+            ] {
+                assert!(has(skill, needle), "{skill}: no agy command holds {needle}");
+            }
+        }
+        for &skill in OWNED_SKILL_DIRS {
+            if matches!(skill, "gossip-leave" | "gossip-discover" | "gossip-doctor") {
+                continue;
+            }
+            assert!(
+                has(
+                    skill,
+                    r#"agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long"#
+                ) && has(skill, "--quiet --max-secs 7000"),
+                "{skill}: the agy bell re-arm has no redirect and no shell"
+            );
+        }
+        assert!(
+            has("gossip-leave", "agent-gossip leave --session $CONVERSATION"),
+            "gossip-leave: agy leaves by key"
+        );
+        assert!(
+            has(
+                "gossip-reattach",
+                "agent-gossip session --session $CONVERSATION"
+            ),
+            "gossip-reattach: agy finds its session by key"
+        );
+    }
+
     /// Every skill runs `agent-gossip` in a shell, and in agy the Standard
     /// Sandbox cannot reach the daemon. A one-shot skill such as ping or
     /// status never carries the daemon launch text, so the rule has to ride
@@ -1120,12 +1230,10 @@ mod tests {
         let mut daemon_starters_checked = 0;
         for skill in OWNED_SKILL_DIRS {
             let path = format!("{skill}/SKILL.md");
-            let body = rendered(skill);
-
             // `trim`, not `trim_end`: the re-armed bell sits inside a numbered
             // list, so it is indented in every skill that runs the receive loop.
-            let long_running: Vec<&str> = body
-                .lines()
+            let long_running: Vec<&str> = lines_outside_agy_fences(skill)
+                .into_iter()
                 .map(str::trim)
                 .filter(|line| is_daemon_launch(line) || is_bell(line))
                 .collect();
@@ -1233,8 +1341,8 @@ mod tests {
     #[test]
     fn claude_code_bells_end_before_the_harness_limit() {
         let bells: fn(&str) -> Vec<&'static str> = |skill| {
-            rendered(skill)
-                .lines()
+            lines_outside_agy_fences(skill)
+                .into_iter()
                 .map(str::trim)
                 .filter(|line| is_bell(line))
                 .collect()
