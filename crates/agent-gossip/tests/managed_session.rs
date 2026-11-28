@@ -391,6 +391,44 @@ fn ready_without_model_and_harness_writes_no_meta_entry() {
     );
 }
 
+/// A meta merge that fails must not hide the identity: the agent still needs
+/// the gossip id and the nickname to go on. The daemon is killed after it
+/// served once, so its state file is still fresh and the merge finds no daemon.
+#[test]
+fn a_failed_meta_merge_still_prints_the_identity_and_warns() {
+    let _serial = serial_guard();
+    let key = format!("managed-mergefail-{}", std::process::id());
+    let session = launch_detached("managed-mergefail", &key);
+    let first = run(&["ready", "--session", &key]);
+    assert!(first.status.success(), "the daemon served once: {first:?}");
+    let pid = session.state()["pid"]
+        .as_u64()
+        .expect("the state file holds the daemon pid");
+    let mut kill = Command::new("kill");
+    kill.args(["-9", &pid.to_string()]);
+    assert!(
+        kill.status().is_ok_and(|status| status.success()),
+        "the daemon is killed so that no one answers the merge"
+    );
+    wait_until_gone(pid);
+
+    let ready = run(&["ready", "--session", &key, "--model", "M", "--harness", "H"]);
+
+    assert!(
+        ready.status.success(),
+        "a failed merge is a warning: the identity is still the product: {ready:?}"
+    );
+    let identity = stdout_json(&ready);
+    assert!(
+        identity["gossip"].is_string() && identity["nickname"].is_string(),
+        "the identity is printed: {identity}"
+    );
+    assert!(
+        String::from_utf8_lossy(&ready.stderr).contains("meta"),
+        "stderr says that the meta entry was not written: {ready:?}"
+    );
+}
+
 /// A daemon that never came up leaves its errors in the `.stderr` file, and
 /// the gate shows them, so a wrong password reads as one.
 #[test]

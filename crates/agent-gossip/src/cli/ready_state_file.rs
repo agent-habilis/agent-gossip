@@ -130,7 +130,11 @@ pub(super) async fn ready(options: ReadyOpts) -> Result<()> {
         }
     };
     if model.is_some() || harness.is_some() {
-        report_in_meta(&ready, model.as_deref(), harness.as_deref()).await?;
+        // The agent needs the identity to go on, so a failed merge is a
+        // warning and not the end of the gate.
+        if let Err(error) = report_in_meta(&ready, model.as_deref(), harness.as_deref()).await {
+            eprintln!("agent-gossip: the meta entry was not written: {error:#}");
+        }
     }
     print_ready_identity(&ready, key.as_ref());
     Ok(())
