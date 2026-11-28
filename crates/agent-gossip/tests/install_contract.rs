@@ -345,7 +345,8 @@ fn the_doc_tells_agy_to_bypass_the_sandbox() {
         DOC.contains("BypassSandbox") && DOC.contains("No active gossip server running"),
         "the installation doc never explains the agy sandbox"
     );
-    let flat = DOC.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: Vec<&str> = DOC.split_whitespace().collect();
+    let flat = words.join(" ");
     assert!(
         flat.contains("`BypassSandbox` true when `run_command` has that parameter")
             && flat.contains("without it the command already runs outside the sandbox"),
