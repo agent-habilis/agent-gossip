@@ -24,7 +24,7 @@ default-members = ["crates/agent-gossip"]
 # on toolchain expectations.
 [workspace.package]
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.95"
 
 # Deps shared across the app's crates, pinned once here so versions stay in
 # lockstep. Each crate opts in with `dep.workspace = true` (and may union in

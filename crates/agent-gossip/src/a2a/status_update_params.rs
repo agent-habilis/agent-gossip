@@ -445,7 +445,7 @@ static LAST_ORDER_MS: AtomicU64 = AtomicU64::new(0);
 fn next_order_ms(now_ms: u64, last: &AtomicU64) -> u64 {
     use std::sync::atomic::Ordering::Relaxed;
     let previous = last
-        .fetch_update(Relaxed, Relaxed, |last| {
+        .try_update(Relaxed, Relaxed, |last| {
             Some(now_ms.max(last.saturating_add(1)))
         })
         .unwrap_or_default();
