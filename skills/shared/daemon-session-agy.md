@@ -1,8 +1,9 @@
 ## Daemon session on Antigravity
 
-The three calls of the **Daemon session** section run with `run_command`, one
-after the other, in order. On every call set `BypassSandbox` true when
-`run_command` has that parameter.
+The three calls of the **Daemon session** section run with `run_command`. They
+can run at the same time or in order. Both are safe, because `poll` and `ready`
+wait for the daemon. On every call set `BypassSandbox` true when `run_command`
+has that parameter.
 
 - Tool call 1 and tool call 3 run in the foreground. Set `WaitMsBeforeAsync`
   to 10000. agy moves a command to the background when it runs longer than
@@ -19,3 +20,10 @@ after the other, in order. On every call set `BypassSandbox` true when
 - Tool call 3 waits for the daemon, reports this agent into the meta channel,
   and prints the identity. If it fails, it prints the errors of the daemon
   (wrong password, protected gossip).
+
+A `$(...)` substitution defeats an Always Allow rule in agy, and so does a
+`$VAR`. So each call is one plain `agent-gossip` command with no `$PPID` and no
+shell construct, and `--session` names the session files. If you have no
+conversation id, write `--managed` in place of `--session $CONVERSATION` in the
+three commands. A session that starts with `--managed` has no conversation key:
+run `session` and `leave` later with no `--session` flag.

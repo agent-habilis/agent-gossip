@@ -982,6 +982,57 @@ mod tests {
         );
     }
 
+    /// The names of the `$VAR` words in a command line.
+    fn variable_names(line: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for part in line.split('$').skip(1) {
+            let end = part
+                .find(|letter: char| !(letter.is_ascii_uppercase() || letter == '_'))
+                .unwrap_or(part.len());
+            if end > 0 {
+                names.push(&part[..end]);
+            }
+        }
+        names
+    }
+
+    /// agy stops an Always Allow match on a `$VAR`, by the rule of agy itself
+    /// (`<terminal_sandbox>`, read by an agent that runs in agy). A placeholder
+    /// in an agy command is fine only when the skill tells the agent to write
+    /// the literal value in its place, or defines what the placeholder means.
+    #[test]
+    fn every_variable_in_an_agy_command_is_a_placeholder_that_the_text_replaces() {
+        let uses: Vec<(&str, &str, &str)> = OWNED_SKILL_DIRS
+            .iter()
+            .flat_map(|&skill| {
+                agy_command_lines(skill).into_iter().flat_map(move |line| {
+                    variable_names(line)
+                        .into_iter()
+                        .map(move |name| (skill, line, name))
+                })
+            })
+            .collect();
+        for (skill, line, name) in &uses {
+            let flat: Vec<&str> = rendered(skill).split_whitespace().collect();
+            let text = flat.join(" ");
+            let marked = format!("`${name}`");
+            let means = format!("{marked} means");
+            let replaced: bool = text.split(". ").any(|sentence| {
+                sentence.contains(&means)
+                    || (sentence.contains("in place of") && sentence.contains(&marked))
+            });
+            assert!(
+                replaced,
+                "{skill}: the agy command `{line}` holds {marked}, and no sentence says what the agent writes in place of it"
+            );
+        }
+        assert!(
+            uses.len() >= 8,
+            "the test must see the variables of the agy command lines, saw {}",
+            uses.len()
+        );
+    }
+
     fn claude_command_lines(skill: &str) -> Vec<&'static str> {
         harness_command_lines(skill, "claude")
     }
@@ -1189,16 +1240,20 @@ mod tests {
         }
     }
 
-    /// agy runs several `run_command` calls of one message one after the other,
-    /// in order, so the three calls of the session start run as daemon, bell,
-    /// gate.
+    /// `agy --print` runs the `run_command` calls of one message in order, and
+    /// the interactive TUI runs the allowed ones at the same time, so the text
+    /// must not promise an order: `poll` and `ready` wait for the daemon, which
+    /// makes both safe.
     #[test]
-    fn agy_text_says_that_parallel_calls_run_in_order() {
+    fn agy_text_says_that_the_calls_run_at_once_or_in_order_and_both_are_safe() {
         for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
             let flat: Vec<&str> = rendered(skill).split_whitespace().collect();
+            let text = flat.join(" ");
             assert!(
-                flat.join(" ").contains("one after the other, in order"),
-                "{skill}: the agy text must say that the three calls run in order"
+                text.contains("can run at the same time or in order")
+                    && text.contains("`poll` and `ready` wait for the daemon")
+                    && !text.contains("one after the other, in order"),
+                "{skill}: the agy text must say the three calls run at once or in order, and why both are safe"
             );
         }
     }

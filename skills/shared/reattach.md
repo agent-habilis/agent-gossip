@@ -17,8 +17,10 @@ agent-gossip session --session-pid "$PPID"
 ```
 
 `$PPID` inside the shell tool is the agent process whose daemons are parented
-under. On Antigravity run this instead, with the `$CONVERSATION` that the
-**Daemon session** section holds:
+under. On Antigravity run this instead. `$CONVERSATION` is the conversation id
+in your `<user_information>`: write that id itself in place of `$CONVERSATION`. If the session
+started with `--managed`, it has no conversation key: run `agent-gossip session`
+with no flag.
 
 ```bash agy
 agent-gossip session --session $CONVERSATION

@@ -41,6 +41,10 @@ pub(super) fn detach_if_owned(shared: &SharedServerOpts) -> Result<()> {
 /// The arguments of the detached child. `--managed`, `--session` and `--detach`
 /// rely on the launcher's process tree, which the child does not share, so the
 /// launcher swaps them for the values it resolved: the literal key and the owner pid.
+///
+/// The match is on whole tokens, not on the parsed command line: a token that
+/// equals one of these flags is dropped even when it is the value of another
+/// flag. No other flag takes such a value, so the limit is not reachable today.
 fn child_args(
     raw: Vec<OsString>,
     session: Option<&SessionKey>,

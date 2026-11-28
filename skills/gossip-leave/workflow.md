@@ -3,7 +3,9 @@
 On Claude Code and Antigravity, the daemon is detached, so no background task
 runs it. Run this command every time. On Antigravity set `BypassSandbox` true
 when `run_command` has that parameter, and run this command with the
-conversation id that you held at the session start:
+conversation id from your `<user_information>` in place of `$CONVERSATION`. If
+the session started with `--managed`, it has no conversation key: run
+`agent-gossip leave` with no flag.
 
 ```bash agy
 agent-gossip leave --session $CONVERSATION

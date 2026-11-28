@@ -34,4 +34,5 @@ reference files: see **Reference files**.
 <!-- reference name="reattach" path="../shared/reattach.md" -->
 <!-- reference name="pi" path="../shared/daemon-session-pi.md" -->
 <!-- reference name="agy" path="../shared/daemon-session-agy.md" -->
+<!-- reference name="other" path="../shared/daemon-session-other.md" -->
 <!-- reference name="meta" path="../shared/meta.md" -->

@@ -56,11 +56,16 @@ two sequential messages:
    ```bash claude
    agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --quiet --max-secs 7000
    ```
+   `--quiet` also hides errors: a bell that exits with code 1 within seconds
+   failed, for example because no daemon runs. Do not re-arm it in a loop. Run
+   the foreground poll to read the error.
    On Antigravity, run the bell with `run_command`: `WaitMsBeforeAsync` 500,
    `IsDaemon` false, no `NotificationTimeoutSeconds`, and `BypassSandbox` true
    when `run_command` has that parameter, as **Running commands in
    Antigravity** says. `--quiet` prints nothing, so the line has no redirect;
-   a topic gossip adds `--settle-secs 5` after `--long`. A bell that exits with
+   a topic gossip adds `--settle-secs 5` after `--long`. Write the literal
+   gossip id and nickname in place of `$GOSSIP` and `$NICKNAME`, here and in the
+   content poll above. A bell that exits with
    code 1 within seconds is the sandbox, not an event: set `BypassSandbox` true
    when `run_command` has that parameter, and re-arm:
    ```bash agy

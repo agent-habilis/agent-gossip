@@ -274,6 +274,10 @@ COMMANDS
                      on stdout. The old `<key>.stderr` moves to
                      `<key>.stderr.prev`. The state file holds the key as
                      `session`. Conflicts with --state-file.
+                     --managed is for an agent harness, where each agent has
+                     its own process. Two sessions in one tmux or screen
+                     share one agent process, so they share one key: give
+                     each of them its own --session KEY.
 
               --session KEY
                      Like --managed, with a key that the caller gives: 1 to
@@ -283,8 +287,8 @@ COMMANDS
 
               --detach
                      Like --owner-pid, with the pid of the agent that the
-                     walk finds. The launcher prints the agent pid and name
-                     on stderr. Conflicts with --owner-pid.
+                     walk finds. The launcher prints nothing; `ready` names
+                     the agent. Conflicts with --owner-pid.
 
               --max-connections N
                      Cap on direct connections, gossip neighbors included.
@@ -1046,8 +1050,8 @@ COMMANDS
               exit 0; non-zero on timeout. Pass the SAME --state-file path
               you gave create/join, or the same --managed or --session. On
               success it prints {gossip,name,nickname}
-              — plus `topic` for a topic gossip, `session` and `owner_pid`
-              for a managed session, and `drift` when an installed
+              — plus `topic` for a topic gossip, `session`, `owner_pid`
+              and `agent` for a managed session, and `drift` when an installed
               skill set has fallen behind this binary — so the gate doubles as
               the identity read. See "READINESS AND POLLING" for the full
               contract.

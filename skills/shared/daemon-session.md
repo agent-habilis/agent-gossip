@@ -1,7 +1,9 @@
 ## Daemon session
 
 Every shell-capable harness starts the daemon the same way. The state file
-unique to this agent process is:
+unique to this session is `<key>.json` in `/tmp/agent-gossip-$(id -u)/sessions`.
+The key is the agent pid, or the key that you give with `--session`. On
+Codex, Pi and Cursor it is `${PPID}`:
 
 ```bash
 /tmp/agent-gossip-$(id -u)/sessions/${PPID}.json
@@ -67,15 +69,11 @@ foreground, mapped as:
 ### Antigravity
 
 On any harness but Antigravity (agy), skip this block. On agy, first read
-`references/agy.md` in full: it holds the `run_command` settings.
+`references/agy.md` in full: it holds the `run_command` settings and the rules
+for `$CONVERSATION`.
 
-A `$(...)` substitution defeats an Always Allow rule in agy. So agy gets no
-`$PPID` line: each call below is one plain `agent-gossip` command with no shell
-construct, and `--session` names the session files.
-
-Hold `$CONVERSATION` = the conversation id in your `<user_information>`. If you
-have no conversation id, write `--managed` in place of
-`--session $CONVERSATION` in the three commands.
+Hold `$CONVERSATION` = the conversation id in your `<user_information>`. Write
+that id itself in place of `$CONVERSATION` in each command.
 
 Issue one message of three `run_command` calls, in this order:
 
@@ -110,16 +108,9 @@ owned by this agent session. It must remain alive for the whole gossip session.
 mkdir -p /tmp/agent-gossip-$(id -u)/sessions && { [ ! -e /tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr ] || mv -f /tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr /tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr.prev; } && exec <!-- slot name="launch" --> --state-file /tmp/agent-gossip-$(id -u)/sessions/${PPID}.json > /dev/null 2> /tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr
 ```
 
-Never drop the `> /dev/null`. A harness writes a background command's output
-to a file, and the daemon's JSON stdout carries every message body, so
-discarding it is the only thing keeping bodies off disk. stderr goes to the
-session's `.stderr` file instead — errors only, never message bodies — so the
-gate script can print it when `ready` fails (wrong password, protected gossip).
-The launch first moves the previous `.stderr` to `.stderr.prev`, so a relaunch
-keeps the last errors of a daemon that died, and if that move fails the launch
-stops, so the old file is never truncated. Diagnostics also land in the
-daemon's own log, where bodies are redacted. Do not parse daemon stdout or logs
-on this path, and read `.stderr` only through the gate's failure branch.
+Never drop the `> /dev/null`: it keeps every message body off disk. Read
+`references/other.md` before the first launch: it holds the rules for the
+`.stderr` file.
 
 **Tool call 2 — the bell**, a second background task. `--state-file` makes the
 poll wait for the daemon and resolve the identity itself, so the bell is armed
