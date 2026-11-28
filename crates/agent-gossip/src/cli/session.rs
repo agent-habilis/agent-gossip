@@ -927,7 +927,7 @@ mod tests {
             |id: &str| format!(r#"{{"terminationReason":"NO_TOOL_CALL","conversationId":"{id}"}}"#);
         let stop = read_stop(payload("4af5-bd0c").as_bytes());
         assert_eq!(
-            stop.conversation.map(|key| key.to_string()),
+            stop.conversation.map(String::from),
             Some("4af5-bd0c".to_owned()),
             "a conversation id is a key"
         );
