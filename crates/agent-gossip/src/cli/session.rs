@@ -180,16 +180,58 @@ struct Owner {
     pid: u32,
 }
 
-async fn live_owners() -> Vec<Owner> {
-    info_response::live_daemons()
-        .await
-        .into_iter()
-        .map(|info| Owner {
-            gossip: info.gossip,
-            nickname: info.nickname,
-            pid: info.pid,
-        })
-        .collect()
+/// What the probe of every daemon socket found: the daemons that answered, and
+/// the sockets that the operating system refused.
+struct Owners {
+    live: Vec<Owner>,
+    denied: Vec<info_response::DeniedSocket>,
+}
+
+/// What a probe says about the daemon of one state file.
+#[derive(Debug, PartialEq, Eq)]
+enum Judgement {
+    Confirmed,
+    /// The operating system denied the socket, so the daemon can be alive.
+    /// Holds the remedy text for the operator.
+    Unknown(String),
+    Dead,
+}
+
+async fn live_owners() -> Owners {
+    let daemons = info_response::live_daemons().await;
+    Owners {
+        live: daemons
+            .live
+            .into_iter()
+            .map(|info| Owner {
+                gossip: info.gossip,
+                nickname: info.nickname,
+                pid: info.pid,
+            })
+            .collect(),
+        denied: daemons.denied,
+    }
+}
+
+/// A denied socket is no proof of death, so only a daemon that nothing answers
+/// for and no denied socket can hold is dead. The socket of a daemon is named
+/// after its nickname.
+fn judge(owners: &Owners, target: &Target) -> Judgement {
+    if confirm_owner(&owners.live, target) {
+        return Judgement::Confirmed;
+    }
+    let denied: Option<&info_response::DeniedSocket> =
+        owners.denied.iter().find(|denied| denies(denied, target));
+    denied.map_or(Judgement::Dead, |denied| {
+        Judgement::Unknown(super::send::denied_message(denied.os_error, &denied.socket))
+    })
+}
+
+fn denies(denied: &info_response::DeniedSocket, target: &Target) -> bool {
+    target
+        .nickname
+        .as_ref()
+        .is_none_or(|nick| denied.socket.ends_with(&format!("/{nick}.ipc.sock")))
 }
 
 /// Does a live daemon actually answer for this target's mesh *at this pid*?
@@ -236,14 +278,21 @@ pub(crate) async fn live_owner_of(path: &std::path::Path) -> Option<String> {
         owner_pid: entry.owner_pid,
         session: None,
     };
-    if !confirm_owner(&live_owners().await, &target) {
+    let verdict = judge(&live_owners().await, &target);
+    if verdict == Judgement::Dead {
         return None;
     }
     let who = nickname.map_or_else(
         || format!("pid {pid}"),
         |nick| format!("<{nick}> (pid {pid})"),
     );
-    Some(format!("{who} on gossip {mesh}"))
+    // A denied socket may hide a live daemon, and a start over its state file
+    // would make two daemons write one path, so the start stops here too.
+    let unknown = match verdict {
+        Judgement::Unknown(_) => " (the operating system denies its socket, so it can be alive)",
+        Judgement::Confirmed | Judgement::Dead => "",
+    };
+    Some(format!("{who} on gossip {mesh}{unknown}"))
 }
 
 pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
@@ -269,6 +318,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
 
     let owners = live_owners().await;
     let mut left = Vec::new();
+    let mut unknown: Vec<(Target, String)> = Vec::new();
     for target in &matched {
         // Confirm the pid still belongs to *this* session before signalling.
         // `discover` accepts any live `agent-gossip` process, which is enough
@@ -276,10 +326,19 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         // state file behind, and once the OS reissues that pid to another
         // daemon, the file points at a stranger. Signalling on the file's word
         // alone terminates that stranger's gossip.
-        if !confirm_owner(&owners, target) {
-            let _ = std::fs::remove_file(&target.path);
-            left.push((target.clone(), false));
-            continue;
+        match judge(&owners, target) {
+            Judgement::Confirmed => {}
+            Judgement::Dead => {
+                let _ = std::fs::remove_file(&target.path);
+                left.push((target.clone(), false));
+                continue;
+            }
+            // The operating system denied the socket, so the daemon can be
+            // alive: keep its state file and do not signal it.
+            Judgement::Unknown(why) => {
+                unknown.push((target.clone(), why));
+                continue;
+            }
         }
         // A failed SIGTERM (EPERM/vanished pid) is reported per-entry, not a
         // hard error: the other matches must still be signalled.
@@ -304,7 +363,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         .iter()
         .any(|(_, signalled, gone)| *signalled && !*gone)
     {
-        let still_serving = live_owners().await;
+        let still_serving = live_owners().await.live;
         let mut waiting = false;
         for (target, signalled, gone) in &mut outcomes {
             if !*signalled || *gone {
@@ -330,14 +389,28 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
             obj
         })
         .collect();
+    let unknown_json: Vec<serde_json::Value> = unknown
+        .iter()
+        .map(|(target, why)| {
+            let mut obj = target_json(target);
+            obj["reason"] = why.clone().into();
+            obj
+        })
+        .collect();
     let report = serde_json::json!({
-        "ok": true,
+        "ok": unknown.is_empty(),
         "left": left_json,
+        "unknown": unknown_json,
         "other_sessions": other_sessions,
         "cleaned": cleaned,
     });
     println!("{report}");
-    Ok(())
+    match unknown.first() {
+        Some((_, why)) => anyhow::bail!(
+            "Leave stopped: the state file of a daemon stays, because the daemon can be alive. {why}"
+        ),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn session(options: &SessionOpts) -> Result<()> {
@@ -539,10 +612,11 @@ mod tests {
     use habilis_network::util::process;
 
     use super::{
-        Owner, Selector, Target, confirm_owner, owned_by, read_stop, scope_of_check,
-        select_explicit, split_owned, stop_decision, unarmed,
+        Judgement, Owner, Owners, Selector, Target, confirm_owner, judge, owned_by, read_stop,
+        scope_of_check, select_explicit, split_owned, stop_decision, unarmed,
     };
     use crate::cli::args::StopProtocol;
+    use crate::cli::info_response::DeniedSocket;
     use crate::cli::session_key::SessionKey;
 
     fn target(mesh: &str, nickname: &str, pid: u32) -> Target {
@@ -736,6 +810,62 @@ mod tests {
         let scoped = scope_of_check(live(), None, Some(4_000_000), None)
             .expect("an explicit pid needs no walk");
         assert_eq!(nicknames(&scoped), ["agents"], "the claude-code path");
+    }
+
+    fn owners(live: Vec<Owner>, denied: &[(&str, i32)]) -> Owners {
+        Owners {
+            live,
+            denied: denied
+                .iter()
+                .map(|&(socket, os_error)| DeniedSocket {
+                    socket: socket.to_owned(),
+                    os_error: Some(os_error),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_live_answer_confirms_the_daemon() {
+        let live = vec![Owner {
+            gossip: "aaaa".to_owned(),
+            nickname: "one-two".to_owned(),
+            pid: 10,
+        }];
+        assert_eq!(
+            judge(&owners(live, &[]), &target("aaaa", "one-two", 10)),
+            Judgement::Confirmed,
+            "a daemon that answers for its mesh and pid is the one named"
+        );
+    }
+
+    #[test]
+    fn a_denied_socket_of_the_daemon_is_unknown_and_not_dead() {
+        let denied = [("/tmp/agent-gossip-1/m/one-two.ipc.sock", 1)];
+        let verdict = judge(&owners(Vec::new(), &denied), &target("aaaa", "one-two", 10));
+        assert!(
+            matches!(&verdict, Judgement::Unknown(why) if why.contains("BypassSandbox true")),
+            "a denied socket can hide a live daemon, so `leave` must not delete its state file: {verdict:?}"
+        );
+    }
+
+    #[test]
+    fn a_denied_socket_of_another_daemon_does_not_save_a_dead_one() {
+        let denied = [("/tmp/agent-gossip-1/m/other-nick.ipc.sock", 1)];
+        assert_eq!(
+            judge(&owners(Vec::new(), &denied), &target("aaaa", "one-two", 10)),
+            Judgement::Dead,
+            "a stale state file stays removable when the denial is for someone else"
+        );
+    }
+
+    #[test]
+    fn no_answer_and_no_denial_is_dead() {
+        assert_eq!(
+            judge(&owners(Vec::new(), &[]), &target("aaaa", "one-two", 10)),
+            Judgement::Dead,
+            "nothing answers and nothing is denied"
+        );
     }
 
     #[test]
