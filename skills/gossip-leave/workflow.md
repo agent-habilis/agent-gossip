@@ -11,8 +11,8 @@ agent-gossip leave --session $CONVERSATION
 
 On Claude Code run:
 
-```bash
-agent-gossip leave --session-pid "$PPID"
+```bash claude
+agent-gossip leave
 ```
 
 On any other harness, if the current session has a background task running

@@ -49,11 +49,12 @@ two sequential messages:
    attention, then exits. Its exit is the only signal you need.
 
    On Claude Code, re-arm with this command instead, as a background `Bash`
-   call with `timeout: 7200000`. Put any other bell flag after `--long` and
-   keep `--max-secs` last, before the redirect. A topic gossip re-arms with
-   `--long --settle-secs 5 --max-secs 7000`:
-   ```bash
-   agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --max-secs 7000 > /dev/null 2>&1
+   call with `timeout: 7200000`. `--quiet` prints nothing, so the line has no
+   redirect. Put any other bell flag after `--long` and keep `--max-secs`
+   last. A topic gossip re-arms with
+   `--long --settle-secs 5 --quiet --max-secs 7000`:
+   ```bash claude
+   agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --quiet --max-secs 7000
    ```
    On Antigravity, run the bell with `run_command`: `WaitMsBeforeAsync` 500,
    `IsDaemon` false, no `NotificationTimeoutSeconds`, and `BypassSandbox` true

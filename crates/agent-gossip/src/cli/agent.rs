@@ -900,37 +900,52 @@ mod tests {
         );
     }
 
-    /// The command lines that a skill gives to agy: the lines of the fences
-    /// marked `bash agy`. Every other fence is for another harness.
-    fn agy_command_lines(skill: &str) -> Vec<&'static str> {
+    /// The words that mark a fence for a harness: ```` ```bash claude agy ````
+    /// is for Claude Code and for agy. A fence with no mark is for the others.
+    fn fence_marks(opening: &str) -> Vec<&str> {
+        opening
+            .trim_start_matches('`')
+            .split_whitespace()
+            .skip(1)
+            .collect()
+    }
+
+    /// The command lines that a skill gives to one harness: the lines of the
+    /// fences that carry its mark.
+    fn harness_command_lines(skill: &str, harness: &str) -> Vec<&'static str> {
         let mut lines: Vec<&'static str> = Vec::new();
         let mut in_fence = false;
-        let mut in_agy_fence = false;
+        let mut marked = false;
         for line in rendered(skill).lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("```") {
-                in_agy_fence = !in_fence && trimmed == "```bash agy";
+                marked = !in_fence && fence_marks(trimmed).contains(&harness);
                 in_fence = !in_fence;
-            } else if in_agy_fence && !trimmed.is_empty() {
+            } else if marked && !trimmed.is_empty() {
                 lines.push(trimmed);
             }
         }
         lines
     }
 
-    /// The lines of a skill outside the fences marked `bash agy`. The rules for
-    /// a command that a harness runs as a background task (a redirect, a time
-    /// bound) are about the other harnesses: agy has `--quiet` and its own test.
-    fn lines_outside_agy_fences(skill: &str) -> Vec<&'static str> {
+    fn agy_command_lines(skill: &str) -> Vec<&'static str> {
+        harness_command_lines(skill, "agy")
+    }
+
+    /// The lines of a skill outside the fences that a harness mark claims. The
+    /// rules for a command that a harness runs as a background task (a
+    /// redirect, a time bound) are about the unmarked fences: agy and Claude
+    /// Code have `--quiet` and their own tests.
+    fn lines_outside_harness_fences(skill: &str) -> Vec<&'static str> {
         let mut lines: Vec<&'static str> = Vec::new();
         let mut in_fence = false;
-        let mut in_agy_fence = false;
+        let mut marked = false;
         for line in rendered(skill).lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("```") {
-                in_agy_fence = !in_fence && trimmed == "```bash agy";
+                marked = !in_fence && !fence_marks(trimmed).is_empty();
                 in_fence = !in_fence;
-            } else if !in_agy_fence {
+            } else if !marked {
                 lines.push(line);
             }
         }
@@ -964,6 +979,82 @@ mod tests {
             lines.len() >= 8,
             "the test must see the agy command lines of the skills, saw {}",
             lines.len()
+        );
+    }
+
+    fn claude_command_lines(skill: &str) -> Vec<&'static str> {
+        harness_command_lines(skill, "claude")
+    }
+
+    /// Claude Code runs a command through its own permission rules, and a
+    /// `$PPID` or a `$(id -u)` in a line makes a rule that names the command
+    /// fail to match. The session needs none: the binary finds the agent.
+    #[test]
+    fn the_claude_code_command_lines_hold_no_shell_construct() {
+        let lines: Vec<(&str, &str)> = OWNED_SKILL_DIRS
+            .iter()
+            .flat_map(|&skill| {
+                claude_command_lines(skill)
+                    .into_iter()
+                    .map(move |line| (skill, line))
+            })
+            .collect();
+        for (skill, line) in &lines {
+            let found = ["$(", "${", "$PPID", "&&", "||", ">"]
+                .into_iter()
+                .find(|construct| line.contains(construct));
+            assert_eq!(
+                found, None,
+                "{skill}: the Claude Code command `{line}` holds a shell construct"
+            );
+        }
+        assert!(
+            lines.len() >= 8,
+            "the test must see the Claude Code command lines of the skills, saw {}",
+            lines.len()
+        );
+    }
+
+    /// Each step that a skill runs in a shell has a shell-free form for Claude Code.
+    #[test]
+    fn every_claude_code_step_has_a_command_with_no_shell() {
+        let has = |skill: &str, needle: &str| {
+            claude_command_lines(skill)
+                .iter()
+                .any(|line| line.contains(needle))
+        };
+        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
+            for needle in [
+                "--managed --detach",
+                "agent-gossip poll --managed --long",
+                "--quiet --max-secs 7000",
+                "agent-gossip ready --managed --model",
+            ] {
+                assert!(
+                    has(skill, needle),
+                    "{skill}: no Claude Code command holds {needle}"
+                );
+            }
+        }
+        for &skill in OWNED_SKILL_DIRS {
+            if matches!(skill, "gossip-leave" | "gossip-discover" | "gossip-doctor") {
+                continue;
+            }
+            assert!(
+                has(
+                    skill,
+                    r#"agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long"#
+                ) && has(skill, "--quiet --max-secs 7000"),
+                "{skill}: the Claude Code bell re-arm has no redirect and no shell"
+            );
+        }
+        assert!(
+            claude_command_lines("gossip-leave").contains(&"agent-gossip leave"),
+            "gossip-leave: Claude Code leaves with no pid"
+        );
+        assert!(
+            claude_command_lines("gossip-reattach").contains(&"agent-gossip session"),
+            "gossip-reattach: Claude Code finds its session with no pid"
         );
     }
 
@@ -1183,21 +1274,12 @@ mod tests {
         }
     }
 
-    /// The detached launch is the only one that carries `--owner-pid`; it
-    /// must not `exec`, or the foreground call would never return. The
-    /// generic launch keeps `exec` so Pi, Codex and Cursor do not change.
+    /// The generic launch keeps `exec` so Pi, Codex and Cursor do not change.
     fn assert_launch_shape(path: &str, line: &str) {
-        if line.contains("--owner-pid") {
-            assert!(
-                !line.contains("exec ") && !line.contains("--detach"),
-                "{path}: the detached launch must not exec or use --detach: {line}"
-            );
-        } else {
-            assert!(
-                line.contains("exec agent-gossip"),
-                "{path}: the generic launch must stay `exec agent-gossip`: {line}"
-            );
-        }
+        assert!(
+            line.contains("exec agent-gossip"),
+            "{path}: the generic launch must stay `exec agent-gossip`: {line}"
+        );
     }
 
     /// A harness writes a background command's output to a file. The daemon's
@@ -1232,7 +1314,7 @@ mod tests {
             let path = format!("{skill}/SKILL.md");
             // `trim`, not `trim_end`: the re-armed bell sits inside a numbered
             // list, so it is indented in every skill that runs the receive loop.
-            let long_running: Vec<&str> = lines_outside_agy_fences(skill)
+            let long_running: Vec<&str> = lines_outside_harness_fences(skill)
                 .into_iter()
                 .map(str::trim)
                 .filter(|line| is_daemon_launch(line) || is_bell(line))
@@ -1258,20 +1340,9 @@ mod tests {
                         .iter()
                         .filter(|line| is_daemon_launch(line))
                         .count(),
-                    2,
-                    "{path}: expected two daemon launches (generic and Claude Code), \
-                     found {long_running:?}"
-                );
-                // Only the Claude Code launch detaches. The generic one stays a
-                // harness task, so Pi, Codex and Cursor keep the old behaviour.
-                assert_eq!(
-                    long_running
-                        .iter()
-                        .filter(|line| is_daemon_launch(line)
-                            && line.contains(r#"--owner-pid "$PPID""#))
-                        .count(),
                     1,
-                    "{path}: exactly one launch carries --owner-pid \"$PPID\": {long_running:?}"
+                    "{path}: expected one daemon launch (the generic one: Claude Code and \
+                     agy have their own fences), found {long_running:?}"
                 );
                 assert_launch_shapes(&path, &long_running);
                 assert!(
@@ -1341,30 +1412,23 @@ mod tests {
     #[test]
     fn claude_code_bells_end_before_the_harness_limit() {
         let bells: fn(&str) -> Vec<&'static str> = |skill| {
-            lines_outside_agy_fences(skill)
+            claude_command_lines(skill)
                 .into_iter()
-                .map(str::trim)
                 .filter(|line| is_bell(line))
                 .collect()
         };
         for skill in OWNED_SKILL_DIRS {
-            for line in bells(skill)
-                .iter()
-                .filter(|line| line.contains("--max-secs"))
-            {
+            for line in bells(skill) {
                 assert!(
-                    line.ends_with("--max-secs 7000 > /dev/null 2>&1"),
+                    line.ends_with("--quiet --max-secs 7000"),
                     "{skill}: a Claude Code bell must end with `--max-secs 7000`: {line}"
                 );
             }
         }
         for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
-            let ending: Vec<_> = bells(skill)
-                .into_iter()
-                .filter(|line| line.contains("--max-secs 7000"))
-                .collect();
+            let ending = bells(skill);
             assert!(
-                ending.iter().any(|line| line.contains("--state-file")),
+                ending.iter().any(|line| line.contains("--managed")),
                 "{skill}: the first Claude Code bell has no --max-secs 7000: {ending:?}"
             );
             assert!(
@@ -1378,6 +1442,27 @@ mod tests {
                 .any(|line| line.contains("--gossip") && line.contains("--max-secs 7000")),
             "gossip-reattach: the Claude Code re-arm has no --max-secs 7000"
         );
+    }
+
+    /// The detached Claude Code launch must not `exec`, or the foreground call
+    /// would never return.
+    #[test]
+    fn the_claude_code_launch_detaches_and_does_not_exec() {
+        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
+            let launches: Vec<&str> = claude_command_lines(skill)
+                .into_iter()
+                .filter(|line| line.contains("--managed --detach"))
+                .collect();
+            assert_eq!(
+                launches.len(),
+                1,
+                "{skill}: one Claude Code launch detaches: {launches:?}"
+            );
+            assert!(
+                !launches[0].contains("exec "),
+                "{skill}: a launch that execs never returns to the foreground call: {launches:?}"
+            );
+        }
     }
 
     /// The binary never self-reports `cwd`; only the ready gate's merge puts it

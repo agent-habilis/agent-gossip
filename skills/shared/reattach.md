@@ -4,7 +4,13 @@ Use this when `$GOSSIP`, `$NAME`, or `$NICKNAME` are missing and the current
 skill needs an existing gossip — or whenever the workflow directs you here
 unconditionally; that direction outranks this gate.
 
-Run:
+On Claude Code run:
+
+```bash claude
+agent-gossip session
+```
+
+On any other harness, except Antigravity, run:
 
 ```bash
 agent-gossip session --session-pid "$PPID"

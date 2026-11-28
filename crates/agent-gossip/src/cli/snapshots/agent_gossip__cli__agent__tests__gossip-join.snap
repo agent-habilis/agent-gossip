@@ -78,7 +78,9 @@ running and `{HARNESS}` with the hosting product (`Claude Code`, `Codex`,
 value is unknown — do not guess, and do not infer the harness from the model
 name.
 
-From the script's printed JSON hold:
+### After the gate
+
+On every harness, from the gate's printed JSON hold:
 
 - `$GOSSIP` = `gossip`
 - `$NAME` = `name`
