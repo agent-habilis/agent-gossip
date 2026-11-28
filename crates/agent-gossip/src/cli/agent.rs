@@ -902,6 +902,28 @@ mod tests {
                     && body.contains("No active gossip server running"),
                 "{skill}: its agent-gossip commands fail in the agy sandbox unless the text says so"
             );
+            assert!(
+                body.contains("Without it the command already runs outside the sandbox"),
+                "{skill}: agy with --dangerously-skip-permissions has no BypassSandbox parameter, and the text must say the command then runs outside the sandbox"
+            );
+        }
+    }
+
+    /// agy 1.5.12 with `--dangerously-skip-permissions` gives `run_command` no
+    /// `BypassSandbox` parameter, and the command already runs outside the
+    /// sandbox. So no skill may order the parameter without that condition.
+    #[test]
+    fn every_bypass_sandbox_rule_is_conditional_on_the_parameter() {
+        const RULE: &str = "`BypassSandbox` true";
+        const CONDITIONAL: &str = "`BypassSandbox` true when `run_command` has that parameter";
+        for skill in OWNED_SKILL_DIRS {
+            let flat: Vec<&str> = rendered(skill).split_whitespace().collect();
+            let body = flat.join(" ");
+            assert_eq!(
+                body.matches(RULE).count(),
+                body.matches(CONDITIONAL).count(),
+                "{skill}: every `BypassSandbox` true rule needs `when run_command has that parameter`"
+            );
         }
     }
 

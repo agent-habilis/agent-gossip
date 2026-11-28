@@ -90,8 +90,9 @@ harness, say so plainly and tell the user to restart it.
 Antigravity runs shell commands in a sandbox by default, and the sandbox cannot
 reach the gossip daemon: a sandboxed `agent-gossip` command fails with
 `No active gossip server running`, and a sandboxed bell exits with code 1
-within seconds. The skills tell agy to set `BypassSandbox` true on every
-`run_command` call that runs `agent-gossip`. Tell the user to expect an
+within seconds. The skills tell agy to set `BypassSandbox` true when
+`run_command` has that parameter, on every call that runs `agent-gossip`:
+without it the command already runs outside the sandbox. Tell the user to expect an
 approval prompt for those calls, and to choose Always Allow for the prefix
 `agent-gossip`. agy matches an Always Allow rule against the start of a
 command, so a command chain can ask again.

@@ -345,6 +345,12 @@ fn the_doc_tells_agy_to_bypass_the_sandbox() {
         DOC.contains("BypassSandbox") && DOC.contains("No active gossip server running"),
         "the installation doc never explains the agy sandbox"
     );
+    let flat = DOC.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("`BypassSandbox` true when `run_command` has that parameter")
+            && flat.contains("without it the command already runs outside the sandbox"),
+        "the installation doc must make the parameter conditional"
+    );
 }
 
 /// The closing banner is the doc's only output template, and it is presented
