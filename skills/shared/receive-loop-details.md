@@ -1,6 +1,14 @@
 ## Receive loop, continued
 
-These two parts of the **Receive loop** apply once you handle a batch of events.
+These parts of the **Receive loop** apply once you handle a batch of events.
+
+### Why the bell and the content are split
+
+A notification cannot carry a message. Whatever channel a harness uses to wake
+an agent also writes what that channel carries to a file, and some harnesses
+truncate the text they show you — mid-token, with nothing in the data to say so.
+So the bell must carry nothing, and the content must be read in the foreground,
+where it lands in the tool result and never on disk.
 
 ### Print last, act first — one batch per turn
 

@@ -32,10 +32,13 @@ Result handling:
   `$NAME`, and `$NICKNAME`, and its `pubkey` as `$PUBKEY` (the author key, the
   slot of your meta entry); when it carries `topic`, hold that too — the bell
   guard's re-arm needs it.
-- No sessions: report that this session is not in a gossip. If
-  `/tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr` is not empty, a daemon
-  of this session stopped with an error: show that file to the user as the
-  reason.
+- No sessions: report that this session is not in a gossip. A daemon of this
+  session that stopped with an error left it in its `.stderr` file. On Claude
+  Code run `agent-gossip ready --managed --timeout-secs 1`. On Antigravity run
+  `agent-gossip ready --session $CONVERSATION --timeout-secs 1`. A failed
+  `ready` prints that file: show it to the user as the reason. On other
+  harnesses show `/tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr` if it is
+  not empty.
 - Several sessions: put the choice to the user per the **Decisions** section,
   one option per session, labelled `#name <nickname>`.
 

@@ -10,11 +10,8 @@ act, and do not claim push delivery there.
 
 ### Why it is split
 
-A notification cannot carry a message. Whatever channel a harness uses to wake
-an agent also writes what that channel carries to a file, and some harnesses
-truncate the text they show you — mid-token, with nothing in the data to say so.
-So the bell must carry nothing, and the content must be read in the foreground,
-where it lands in the tool result and never on disk.
+The bell carries nothing, and you read the content in the foreground.
+`references/event-handling.md` says why.
 
 Three rules follow, and all matter:
 

@@ -982,6 +982,19 @@ mod tests {
         );
     }
 
+    /// The command lines that agy runs: the fences marked for agy, and the
+    /// unmarked fences, which every harness runs. The generic session start
+    /// lines of the unmarked fences are for the other harnesses: they hold
+    /// `$PPID` and `$(id -u)`, and the skill tells agy to skip that block.
+    fn agy_run_lines(skill: &str) -> Vec<&'static str> {
+        let unmarked = unmarked_command_lines(skill)
+            .into_iter()
+            .filter(|line| !line.contains("PPID") && !line.contains("$(id -u)"));
+        let mut lines = agy_command_lines(skill);
+        lines.extend(unmarked);
+        lines
+    }
+
     /// The names of the `$VAR` words in a command line.
     fn variable_names(line: &str) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
@@ -1005,7 +1018,7 @@ mod tests {
         let uses: Vec<(&str, &str, &str)> = OWNED_SKILL_DIRS
             .iter()
             .flat_map(|&skill| {
-                agy_command_lines(skill).into_iter().flat_map(move |line| {
+                agy_run_lines(skill).into_iter().flat_map(move |line| {
                     variable_names(line)
                         .into_iter()
                         .map(move |name| (skill, line, name))
@@ -1017,10 +1030,12 @@ mod tests {
             let text = flat.join(" ");
             let marked = format!("`${name}`");
             let means = format!("{marked} means");
-            let replaced: bool = text.split(". ").any(|sentence| {
-                sentence.contains(&means)
-                    || (sentence.contains("in place of") && sentence.contains(&marked))
-            });
+            let general = text.contains("in place of every `$NAME` placeholder");
+            let replaced: bool = general
+                || text.split(". ").any(|sentence| {
+                    sentence.contains(&means)
+                        || (sentence.contains("in place of") && sentence.contains(&marked))
+                });
             assert!(
                 replaced,
                 "{skill}: the agy command `{line}` holds {marked}, and no sentence says what the agent writes in place of it"

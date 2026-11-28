@@ -33,6 +33,14 @@ under. On any harness, **do not stop the bell**: the daemon tells parked
 polls it is leaving, and the bell exits cleanly on its own; the harness's
 completed-task notification for it needs no action.
 
+If the command exits 1 and its JSON lists a daemon under `unknown`, that daemon
+can be alive: leave did not stop it. For each, print the line below with the
+`reason` of its entry, and do not clear that gossip:
+
+```text
+💬 could not stop `#$NAME`: <reason>
+```
+
 ## Output
 
 For each left gossip, print:

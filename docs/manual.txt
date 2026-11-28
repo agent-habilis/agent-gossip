@@ -863,6 +863,17 @@ COMMANDS
                  "left":[{"gossip":"<hash>","name":"cool-team",
                           "nickname":"swift-cedar","pid":34299,
                           "confirmed":true}],
+                 "unknown":[],"other_sessions":0,"cleaned":0}
+
+              A daemon whose socket the operating system denies, or that does
+              not answer in time, can be alive. leave does not signal it and
+              keeps its state file. It lists the daemon under "unknown", with
+              a "reason", sets "ok" to false, and exits 1:
+
+                {"ok":false,"left":[],
+                 "unknown":[{"gossip":"<hash>","name":"cool-team",
+                             "nickname":"swift-cedar","pid":34299,
+                             "reason":"The operating system denied ..."}],
                  "other_sessions":0,"cleaned":0}
 
        session [--session-pid PID | --session KEY]
