@@ -1078,6 +1078,35 @@ fn gap_notice(task_id: &TaskId, rec: &TaskRecord, snapshot: &Snapshot) -> GapNot
     }
 }
 
+/// Record the cancel that this node sends now, at the call, whether or not the leg reaches the
+/// peer: a cancel is the decision of the canceller, not a copy of a state of the peer. The seq of
+/// the leg counts as applied with it, because a canceled record owes its end, and the end that is
+/// sent again keeps the seq of the leg that the peer missed: a seq that the peer holds is dropped.
+pub(crate) fn record_own_cancel(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    task_id: &TaskId,
+    now: Instant,
+) {
+    let Some((peer_key, seq)) = tasks.get(task_id).map(|rec| (rec.peer_key, rec.seq)) else {
+        return;
+    };
+    apply(
+        tasks,
+        &LegInfo {
+            task_id,
+            peer_key: &peer_key,
+            peer: None,
+            kind: LegKind::Status(TaskState::Canceled),
+            mine: true,
+            news: true,
+        },
+        now,
+    );
+    if let Some(rec) = tasks.get_mut(task_id) {
+        rec.take_seq_applied(seq);
+    }
+}
+
 /// Record a follow-up we just sent into a task we opened, with the `mesh:seq` it carried. It
 /// hands the task back to the worker at dispatch, not on the reply, so a lost reply or request
 /// leaves no record parked on us with the check-in clock stopped. The seq is consumed here and
@@ -4481,6 +4510,38 @@ mod tests {
         assert!(
             !snapshot[&tid()].waiting_user,
             "a terminal snapshot clears the wait as well"
+        );
+    }
+
+    /// The cancel that the canceller records at the call is an end that this node owes. If the leg
+    /// never reaches the worker, the owed end sends it again when the worker beats, and the end
+    /// must carry the seq of that leg: a seq that the worker already holds is dropped as no news.
+    #[test]
+    fn the_cancel_recorded_at_the_call_keeps_the_seq_of_its_leg_for_the_owed_end() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        {
+            let rec = tasks
+                .get_mut(&tid())
+                .expect("the test inserted this task earlier");
+            // The leg of the cancel took seq 5 when it was built; the record shows seq 4 until it
+            // has been delivered.
+            rec.seq = 5;
+            rec.applied_seq = 4;
+        }
+
+        super::record_own_cancel(&mut tasks, &tid(), start);
+
+        assert_eq!(
+            tasks[&tid()].state,
+            TaskState::Canceled,
+            "the cancel is in the record at the call"
+        );
+        let owed = vec![(tid(), peer_key("calm-otter"))];
+        assert_eq!(
+            super::owed_end_legs(&tasks, &closed(), &owed),
+            vec![(tid(), peer_key("calm-otter"), TaskState::Canceled, 5)],
+            "the end that is sent again carries the seq of the cancel that the worker missed"
         );
     }
 

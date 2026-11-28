@@ -8,7 +8,7 @@ use super::extensions::{
     META_LABEL, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_UNCONFIRMED,
     META_WAITING_USER,
 };
-use super::task_record::{self, LegInfo, LegKind, TaskRecord, TaskRole};
+use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::broadcast_params::{
@@ -383,25 +383,10 @@ pub(crate) async fn handle_op(
             // after this answer is built. (The leg that the queue takes later
             // finds the task canceled already, and advancing twice is safe.)
             //
-            // If the leg is not delivered, a repeated cancel sends it again, while
-            // the record exists: a terminal record is swept after `task_timeout_secs`
-            // (120 s by default) with no activity, and then the answer is `task not
-            // found`. A worker that missed every leg in that window keeps the task open.
-            let canceller_view = app.tasks.get(&task_id).map(|rec| rec.peer_key);
-            if let Some(peer_key) = canceller_view {
-                task_record::apply(
-                    &mut app.tasks,
-                    &LegInfo {
-                        task_id: &task_id,
-                        peer_key: &peer_key,
-                        peer: None,
-                        kind: LegKind::Status(TaskState::Canceled),
-                        mine: true,
-                        news: true,
-                    },
-                    std::time::Instant::now(),
-                );
-            }
+            // If the leg is not delivered, a repeated cancel is refused: the task is over.
+            // The owed end mends the loss instead: when the worker beats on the task that
+            // this node canceled, the cancel is sent again with its seq.
+            task_record::record_own_cancel(&mut app.tasks, &task_id, std::time::Instant::now());
             log_pending(pending, FailureLog::Warn);
             app.tasks
                 .get(&task_id)
