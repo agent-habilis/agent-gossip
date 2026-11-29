@@ -221,18 +221,22 @@ pub(crate) fn log_pending(pending: Vec<Decided>, failure_log: FailureLog) {
     if pending.is_empty() {
         return;
     }
-    tokio::spawn(async move {
-        if let Err(error) = delivered_or_error(first_verdict(pending).await) {
-            match failure_log {
-                FailureLog::Warn => {
-                    tracing::warn!(target: "agent_gossip::a2a", %error, "directed send did not end as delivered");
-                }
-                FailureLog::Debug => {
-                    tracing::debug!(target: "agent_gossip::a2a", %error, "directed send did not end as delivered");
-                }
+    tokio::spawn(log_failure(pending, failure_log));
+}
+
+/// Wait for the verdict of a send and log it when the send did not end as delivered. A test awaits
+/// this function itself, so that it reads the log after the line is written and not after a guess.
+async fn log_failure(pending: Vec<Decided>, failure_log: FailureLog) {
+    if let Err(error) = delivered_or_error(first_verdict(pending).await) {
+        match failure_log {
+            FailureLog::Warn => {
+                tracing::warn!(target: "agent_gossip::a2a", %error, "directed send did not end as delivered");
+            }
+            FailureLog::Debug => {
+                tracing::debug!(target: "agent_gossip::a2a", %error, "directed send did not end as delivered");
             }
         }
-    });
+    }
 }
 
 fn log_unless_done(delivered: Delivered, failure_log: FailureLog) {
@@ -3035,7 +3039,7 @@ mod failure_log_tests {
     use tokio::sync::oneshot;
     use tracing::level_filters::LevelFilter;
 
-    use super::{FailureLog, SendVerdict, log_pending};
+    use super::{FailureLog, SendVerdict, log_failure};
     use crate::a2a::decided::Decided;
 
     #[derive(Clone)]
@@ -3068,10 +3072,7 @@ mod failure_log_tests {
         verdict_tx
             .send(SendVerdict::NotDelivered("unicast dial failed".to_owned()))
             .expect("the receiver is alive");
-        log_pending(vec![Decided::decide(vec![verdict_rx], |_| {})], failure_log);
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
+        log_failure(vec![Decided::decide(vec![verdict_rx], |_| {})], failure_log).await;
         let bytes = captured
             .0
             .lock()
