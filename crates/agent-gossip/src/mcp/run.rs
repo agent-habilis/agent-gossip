@@ -3,13 +3,11 @@ use rmcp::ServiceExt;
 use rmcp::transport::stdio;
 
 use super::AgentGossipServer;
+use super::daemon_bridge::DaemonTuning;
 
-/// Run the MCP server over stdio. Blocks until the client disconnects.
-pub(crate) async fn run() -> Result<()> {
-    // stdout belongs to the MCP JSON-RPC transport; each session runs on
-    // a silent, poll-only `InProcessSession` (`create_poll`/`join_poll`/`topic_poll`),
-    // so nothing prints to stdout and corrupts the stream.
-    let server = AgentGossipServer::new();
+/// Run the MCP 2.0 server over stdio. Blocks until the client disconnects.
+pub(crate) async fn run(tuning: DaemonTuning) -> Result<()> {
+    let server = AgentGossipServer::new(tuning);
     let running = server.serve(stdio()).await?;
     running.waiting().await?;
     Ok(())

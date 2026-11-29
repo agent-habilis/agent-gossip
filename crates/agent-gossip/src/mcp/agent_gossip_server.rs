@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -6,43 +7,50 @@ use anyhow::Result;
 use habilis_network::protocol::{
     JoinTarget, LookupSet, MeshName, MessageBody, Nickname, RelayLadder,
 };
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, Content, ErrorData as McpError, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerInfo,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
+    ElicitRequest, ElicitRequestParams, ElicitationSchema, ErrorData as McpError,
+    GetSkillRequestParams, GetSkillResult, GetTaskParams, GetTaskResult, InputRequest,
+    InputRequiredResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+    ServerCapabilities, ServerConfig, UpdateTaskParams,
 };
 use rmcp::service::{MaybeSendFuture, RequestContext};
-use rmcp::{RoleServer, ServerHandler, tool, tool_handler, tool_router};
-use tokio::sync::Mutex;
+use rmcp::{RoleServer, ServerHandler, tool, tool_router};
 
-use super::session::Session;
+use super::daemon_bridge::{DaemonBridge, DaemonTuning};
+use super::mcp_task_registry::McpTaskRegistry;
+use super::skill_catalog::SkillCatalog;
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, DiscoverMeshesArgs,
-    DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, JoinMeshArgs,
-    LeaveResult, MCP_INSTRUCTIONS, MeshInfoResult, MeshRef, NoArgs, PingResult, SendBroadcastArgs,
-    SendMsgArgs, SendResult, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult,
-    already_in_mesh_error, join_error_to_mcp, not_in_mesh_error, ok_json, parse_nickname,
-    parse_task_id, parse_task_state, rejoin_existing, state_merge_error, to_mcp_error,
-    worker_leg_message,
+    DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, GossipOptArgs,
+    JoinMeshArgs, LeaveResult, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs, PingResult,
+    SendBroadcastArgs, SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult,
+    mcp_app, ok_json, parse_nickname, parse_task_id, parse_task_state, worker_leg_message,
 };
-use crate::a2a::ipc_command::MetaView;
+use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::status_update_params::Progress;
-use crate::a2a::{WorkerLeg, reader_asks};
-use crate::api::{
-    A2aCallParams, CreateConfig, CreateError, Directory, JoinConfig, TaskArtifactParams,
-    TaskStatusParams, TopicConfig,
-};
+use crate::a2a::{WorkerLeg, surfaced_event};
+use crate::api::Directory;
 use crate::cli::args::{lookup, resolved};
 use crate::topic;
 
+const PASSWORD_ELICIT_KEY: &str = "password";
+
 pub(crate) struct AgentGossipServer {
-    pub(crate) session: Mutex<Option<Session>>,
+    bridge: DaemonBridge,
+    skills: SkillCatalog,
+    tasks: McpTaskRegistry,
 }
 
 impl AgentGossipServer {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(tuning: DaemonTuning) -> Self {
         Self {
-            session: Mutex::new(None),
+            bridge: DaemonBridge::new(tuning),
+            skills: SkillCatalog::embedded(),
+            tasks: McpTaskRegistry::new(),
         }
     }
 }
@@ -50,20 +58,24 @@ impl AgentGossipServer {
 #[tool_router(vis = "pub(crate)")]
 impl AgentGossipServer {
     #[tool(
-        description = "Create a new gossip and become its first member. Returns the gossip id (share it so others can join) and the chosen nickname. Poll `fetch_messages` to observe incoming traffic; the server auto-tracks a per-session cursor so repeat cursor-less calls return only new entries."
+        description = "List all live agent-gossip daemons running on this machine (shared across CLI, Claude Code Mod, Antigravity, and MCP). Returns each room's gossip id, name, nickname, peer count, and pid."
+    )]
+    async fn list_gossips(
+        &self,
+        Parameters(_): Parameters<NoArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let gossips = self.bridge.list_live().await;
+        ok_json(ListGossipsResult { gossips })
+    }
+
+    #[tool(
+        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns the gossip id (share it so others can join) and nickname. Poll `fetch_messages` to observe incoming traffic."
     )]
     async fn create_gossip(
         &self,
         Parameters(args): Parameters<CreateMeshArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let mut guard = self.session.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Err(already_in_mesh_error(existing));
-        }
-        // Parse each arg into its domain type at the boundary (every
-        // failure here is `invalid_params`); the api resolves the lookups
-        // and validates advertise, surfacing the latter as a typed
-        // `CreateError` we re-classify below.
+        use clap::ValueEnum as _;
         let relay_urls = if args.relay_urls.is_empty() {
             None
         } else {
@@ -74,10 +86,8 @@ impl AgentGossipServer {
             )
         };
         let lookups = lookup::lookups_or_public(&args.lookup);
-        let resolved = resolved::resolve(&lookups, relay_urls, &args.transport)
+        let _resolved = resolved::resolve(&lookups, relay_urls, &args.transport)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-        // Mint a random `word-word` name when omitted, mirroring the CLI
-        // (`opts.name.unwrap_or_else(MeshName::random)`).
         let name = match args.name {
             None => MeshName::random(),
             Some(raw) => MeshName::try_new(&raw).map_err(|error| {
@@ -85,33 +95,51 @@ impl AgentGossipServer {
             })?,
         };
         let nickname = parse_nickname(args.nickname)?;
-        let directory = args
-            .directory
-            .map(|raw| MeshName::try_new(&raw))
-            .transpose()
-            .map_err(|error| {
+        let directory: Option<MeshName> = match args.directory {
+            None => None,
+            Some(raw) => Some(MeshName::try_new(&raw).map_err(|error| {
                 McpError::invalid_params(format!("invalid directory name: {error}"), None)
-            })?;
-        let mut config = CreateConfig::new(name)
-            .with_lookups(resolved.set)
-            .with_transport(resolved.transport)
-            .with_advertise(args.advertise)
-            .with_directory(directory);
-        config.nickname = nickname;
-        config.password = args.password;
-        let session = Session::create(config).await.map_err(|error| match error {
-            CreateError::AdvertiseRequiresReachable(_) => {
-                McpError::invalid_params(error.to_string(), None)
+            })?),
+        };
+
+        let mut cli_args = vec!["--name".to_owned(), name.as_str().to_owned()];
+        if let Some(nick) = nickname {
+            cli_args.push("--nickname".to_owned());
+            cli_args.push(nick.as_str().to_owned());
+        }
+        if let Some(password) = args.password {
+            cli_args.push(format!("--password={password}"));
+        }
+        for item in &args.lookup {
+            if let Some(value) = item.to_possible_value() {
+                cli_args.push("--lookup".to_owned());
+                cli_args.push(value.get_name().to_owned());
             }
-            CreateError::Setup(error) => McpError::internal_error(error.to_string(), None),
-        })?;
-        let result = MeshRef::from(&session);
-        *guard = Some(session);
+        }
+        for url in &args.relay_urls {
+            cli_args.push("--relay-url".to_owned());
+            cli_args.push(url.clone());
+        }
+        for item in &args.transport {
+            if let Some(value) = item.to_possible_value() {
+                cli_args.push("--transport".to_owned());
+                cli_args.push(value.get_name().to_owned());
+            }
+        }
+        if args.advertise {
+            cli_args.push("--advertise".to_owned());
+        }
+        if let Some(directory_name) = directory {
+            cli_args.push("--directory".to_owned());
+            cli_args.push(directory_name.as_str().to_owned());
+        }
+
+        let result = self.bridge.spawn_daemon("create", &cli_args).await?;
         ok_json(result)
     }
 
     #[tool(
-        description = "Join an existing gossip by its … identifier. (A shared string derives its own public gossip — that is the `topic` command — and is not a join target.) Idempotent when called for the same gossip id with the same nickname. Poll `fetch_messages` to observe incoming traffic; the server auto-tracks a per-session cursor so repeat cursor-less calls return only new entries."
+        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip. On MCP 2.0 clients supporting elicitation, joining a password-protected gossip without `password` prompts the user directly; on clients without elicitation, pass `password`."
     )]
     async fn join_gossip(
         &self,
@@ -120,23 +148,43 @@ impl AgentGossipServer {
         let target: JoinTarget = args.gossip.parse().map_err(|error| {
             McpError::invalid_params(format!("invalid gossip target: {error}"), None)
         })?;
-        let mut guard = self.session.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            let same_mesh =
-                matches!(&target, JoinTarget::Mesh(id) if id == existing.core.mesh_id());
-            return rejoin_existing(existing, args.nickname.as_deref(), same_mesh);
+        let nickname = parse_nickname(args.nickname)?;
+
+        if let JoinTarget::Mesh(ref mesh_id) = target {
+            let live = self.bridge.list_live().await;
+            if let Some(existing) = live.iter().find(|item| item.gossip == mesh_id.as_str()) {
+                let nick_matches = nickname
+                    .as_ref()
+                    .is_none_or(|wanted| wanted.as_str() == existing.nickname);
+                if nick_matches {
+                    let resolved_daemon = self.bridge.resolve(Some(&existing.gossip)).await?;
+                    return ok_json(MeshRef::from(&resolved_daemon));
+                }
+                return Err(McpError::invalid_params(
+                    format!(
+                        "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
+                        existing.gossip, existing.nickname
+                    ),
+                    None,
+                ));
+            }
         }
-        let mut config = JoinConfig::new(target);
-        config.nickname = parse_nickname(args.nickname)?;
-        config.password = args.password;
-        let session = Session::join(config).await.map_err(join_error_to_mcp)?;
-        let result = MeshRef::from(&session);
-        *guard = Some(session);
+
+        let mut cli_args = vec![args.gossip];
+        if let Some(nick) = nickname {
+            cli_args.push("--nickname".to_owned());
+            cli_args.push(nick.as_str().to_owned());
+        }
+        if let Some(password) = args.password {
+            cli_args.push(format!("--password={password}"));
+        }
+
+        let result = self.bridge.spawn_daemon("join", &cli_args).await?;
         ok_json(result)
     }
 
     #[tool(
-        description = "Join a public gossip derived deterministically from a shared string — no id to share. Anyone who calls topic_gossip with the same string joins the same gossip, on any machine (the string is hashed into the gossip seed; the name is derived, networking is always public, and payload can go through the relay when a direct path fails). The string is matched byte-for-byte after trimming whitespace, so pick an exact, agreed value. Idempotent when called for the same string with the same nickname. Poll `fetch_messages` to observe traffic."
+        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip."
     )]
     async fn topic_gossip(
         &self,
@@ -144,195 +192,260 @@ impl AgentGossipServer {
     ) -> Result<CallToolResult, McpError> {
         let derived = topic::derive_topic_mesh(&args.string)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-        let mut guard = self.session.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            let same_mesh = derived.to_string() == existing.core.mesh_id().as_str();
-            return rejoin_existing(existing, args.nickname.as_deref(), same_mesh);
+        let nickname = parse_nickname(args.nickname)?;
+
+        let derived_id = derived.to_string();
+        let live = self.bridge.list_live().await;
+        if let Some(existing) = live.iter().find(|item| item.gossip == derived_id) {
+            let nick_matches = nickname
+                .as_ref()
+                .is_none_or(|wanted| wanted.as_str() == existing.nickname);
+            if nick_matches {
+                let resolved_daemon = self.bridge.resolve(Some(&existing.gossip)).await?;
+                return ok_json(MeshRef::from(&resolved_daemon));
+            }
         }
-        let mut config = TopicConfig::new(args.string);
-        config.nickname = parse_nickname(args.nickname)?;
-        let session = Session::topic(config).await.map_err(join_error_to_mcp)?;
-        let result = MeshRef::from(&session);
-        *guard = Some(session);
+
+        let mut cli_args = vec![args.string];
+        if let Some(nick) = nickname {
+            cli_args.push("--nickname".to_owned());
+            cli_args.push(nick.as_str().to_owned());
+        }
+
+        let result = self.bridge.spawn_daemon("topic", &cli_args).await?;
         ok_json(result)
     }
 
-    #[tool(description = "Leave the currently active gossip. No-op if not in one.")]
+    #[tool(
+        description = "Leave an active gossip (pass `gossip` if multiple are active). No-op if not in one."
+    )]
     async fn leave_gossip(
         &self,
-        Parameters(_): Parameters<NoArgs>,
+        Parameters(args): Parameters<GossipOptArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let mut guard = self.session.lock().await;
-        let session = guard.take();
-        drop(guard);
-        if let Some(active) = session {
-            active.leave().await;
-        }
+        self.bridge.leave(args.gossip.as_deref()).await?;
         ok_json(LeaveResult { ok: true })
     }
 
     #[tool(
-        description = "Browse a directory for advertised gossips — no id needed. Returns gossips others published with `create_gossip { advertise: true }`, most peers first; pass a returned `gossip` to `join_gossip`. Joins nothing. Collects for a few seconds, so the call blocks briefly. Only gossips advertised into the same directory over the public network are visible."
+        description = "Browse a directory for advertised gossips — no id needed. Returns gossips others published with `create_gossip { advertise: true }`, most peers first; pass a returned `gossip` to `join_gossip`."
     )]
     async fn discover_gossips(
         &self,
         Parameters(args): Parameters<DiscoverMeshesArgs>,
     ) -> Result<CallToolResult, McpError> {
-        // One-shot collection window: wait up to
-        // `MAX` for the first listing, then return `GRACE` after the last one
-        // (so a quiet directory returns fast once it has stopped producing).
-        const GRACE: Duration = Duration::from_millis(1500);
-        const MAX: Duration = Duration::from_secs(8);
-
-        let mut directory = Directory::open(args.directory.as_deref(), LookupSet::default())
-            .await
-            .map_err(|error| McpError::internal_error(error.to_string(), None))?;
-        let mut events = directory
-            .events()
-            .expect("a freshly opened Directory yields its event stream once");
-        let deadline = Instant::now() + MAX;
-        let mut seen_any = false;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let wait = if seen_any {
-                GRACE.min(remaining)
-            } else {
-                remaining
-            };
-            match tokio::time::timeout(wait, events.recv()).await {
-                Ok(Some(_)) => seen_any = true,
-                // Channel closed, or quiet for `wait` (the post-hit grace, or
-                // `MAX` with no hit at all) — either way, done collecting.
-                Ok(None) | Err(_) => break,
-            }
-        }
-        let mut gossips: Vec<DiscoveredMesh> = directory
-            .snapshot()
-            .map(|listing| DiscoveredMesh {
-                gossip: listing.mesh,
-                name: listing.name.as_str().to_owned(),
-                peers: listing.peers,
-                public: listing.public,
-                password: listing.password,
-            })
-            .collect();
-        gossips.sort_by_key(|listing| std::cmp::Reverse(listing.peers));
-        let _ = directory.close().await;
-        ok_json(DiscoverResult { gossips })
+        run_discover_gossips(args).await
     }
 
     #[tool(
-        description = "Broadcast a message to the current gossip. Returns the new message's id and a full echo of the authoritative record (id, author, ts, to, and body carrying the serialized A2A Message payload) so the agent doesn't need a follow-up fetch just to see its own send."
+        description = "Broadcast a message to an active gossip. Returns the new message's id and authoritative record."
     )]
     async fn send_broadcast(
         &self,
         Parameters(args): Parameters<SendBroadcastArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
         let body = MessageBody::try_new(&args.text)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
-        let message = session.core.broadcast(body).await.map_err(to_mcp_error)?;
-        ok_json(SendResult::from(message))
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Broadcast {
+                    mesh: daemon.mesh.clone(),
+                    body,
+                },
+            )
+            .await?;
+        ipc_ok_result(&raw)
     }
 
     #[tool(
-        description = "Send a msg — a chat message to ONE peer. Only you and the recipient see it: the frame is delivered point-to-point and sealed to them, so the peers relaying it cannot read the body. This is chat, not a task — use `a2a_call` to delegate work. Returns the new message's id and a full echo of the authoritative record, like `send_broadcast`."
+        description = "Send a private chat message to one peer in an active gossip. Use `a2a_call` to delegate a task."
     )]
     async fn send_msg(
         &self,
         Parameters(args): Parameters<SendMsgArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
         let body = MessageBody::try_new(&args.text)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
         let to = Nickname::try_new(&args.to)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
-        let message = session.core.message(to, body).await.map_err(to_mcp_error)?;
-        ok_json(SendResult::from(message))
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Msg {
+                    mesh: daemon.mesh.clone(),
+                    to,
+                    body,
+                },
+            )
+            .await?;
+        ipc_ok_result(&raw)
     }
 
     #[tool(
-        description = "Return buffered events from the current gossip — chat, presence, task legs, shared-state changes (event \"state\", carrying the newly-derived `document`; a \"meta\" event carries no document, read the meta document with `get_meta`), and transient events (ping_report, peer_timeout, …), each the same JSON object the live event stream emits. The server auto-tracks a per-session `seq` cursor, so repeat calls with no args return only new traffic (first call sees full history, up to ~200 events). Pass `after` (a seq) only to explicitly replay from a point. Pass `long: true` to long-poll — park the read until new traffic arrives (server-capped at ~60s) — only while actively watching a live conversation in a loop; an empty `messages` at the deadline just means the window elapsed quietly, call again. Omit `long` for a one-shot read (e.g. the user asks to check for new messages), which returns whatever is buffered right away. Never returns `alive` heartbeats — those are internal plumbing."
+        description = "Return buffered events from an active gossip. The server auto-tracks a per-gossip `seq` cursor so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching."
     )]
     async fn fetch_messages(
         &self,
         Parameters(args): Parameters<FetchMessagesArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        let batch = session
-            .fetch_messages(args.after, args.long)
-            .await
-            .map_err(to_mcp_error)?;
-        if let Some(missed_before) = batch.missed_before {
-            tracing::warn!(
-                missed_before,
-                "fetch_messages: cursor aged out of the ring; events were lost"
-            );
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let cursor = args
+            .after
+            .unwrap_or_else(|| self.bridge.cursor_for(daemon.mesh.as_str()));
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Poll {
+                    mesh: daemon.mesh.clone(),
+                    after: Some(cursor),
+                    long: args.long,
+                },
+            )
+            .await?;
+        if raw == surfaced_event::SHUTDOWN_SENTINEL || raw.trim().is_empty() {
+            return ok_json(FetchMessagesResult {
+                messages: Vec::new(),
+                current_seq: None,
+                missed_before: None,
+                lost_to_bytes: None,
+                lost_bytes: None,
+            });
         }
-        // Embed each surfaced event's rendered line verbatim as a `RawValue`,
-        // so the MCP result is byte-identical to the `--output json` stream
-        // (a `Value` round-trip would key-sort the order-pinned fields).
-        // `current_seq` is the seq of the last event ACTUALLY included, not of
-        // the raw batch: every pollable event is expected to render, but if one
-        // ever fails to (a bug — log it), the cursor must not advance past an
-        // event the client never received, or it would silently lose it.
-        let mut messages: Vec<Box<serde_json::value::RawValue>> =
-            Vec::with_capacity(batch.events.len());
-        let mut current_seq: Option<u64> = None;
-        for item in &batch.events {
-            if let Some(value) = crate::emission::surfaced_event_json(item.seq, &item.event)
-                .and_then(|line| serde_json::value::RawValue::from_string(line).ok())
-            {
-                messages.push(value);
-                current_seq = Some(item.seq);
-            } else {
-                tracing::warn!(
-                    seq = item.seq,
-                    "fetch_messages: surfaced event failed to render; omitting and not advancing cursor past it"
-                );
-            }
+        let entries: Vec<Box<serde_json::value::RawValue>> =
+            serde_json::from_str(&raw).map_err(|error| {
+                McpError::internal_error(format!("parse poll reply: {error}"), None)
+            })?;
+        let last_item = entries.last();
+        let last_parsed =
+            last_item.and_then(|item| serde_json::from_str::<serde_json::Value>(item.get()).ok());
+        let current_seq: Option<u64> = last_parsed
+            .as_ref()
+            .and_then(|value| value.get("seq"))
+            .and_then(serde_json::Value::as_u64);
+        if args.after.is_none()
+            && let Some(seq) = current_seq
+        {
+            self.bridge.advance_cursor(daemon.mesh.as_str(), seq);
         }
         ok_json(FetchMessagesResult {
-            messages,
+            messages: entries,
             current_seq,
-            missed_before: batch.missed_before,
-            lost_to_bytes: batch.byte_losses().map(|(events, _)| events),
-            lost_bytes: batch.byte_losses().map(|(_, bytes)| bytes),
+            missed_before: None,
+            lost_to_bytes: None,
+            lost_bytes: None,
         })
     }
 
     #[tool(
-        description = "Return the current session's gossip id, nickname, peer count, and the live peer roster (each peer's nickname + how long ago it was last seen, recency-sorted). peer_count is the active peers plus self; the roster additionally carries quiet peers (heartbeat-evicted, may return) flagged quiet:true, so it is longer than peer_count - 1 whenever one is quiet. Use the roster to pick a task target."
+        description = "Return a gossip's id, nickname, peer count, and live peer roster. Omit `gossip` when only one gossip is active."
     )]
     async fn gossip_info(
         &self,
-        Parameters(_): Parameters<NoArgs>,
+        Parameters(args): Parameters<GossipOptArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        let mesh = MeshRef::from(session);
-        let roster = session.core.peers().await.map_err(to_mcp_error)?;
-        ok_json(MeshInfoResult {
-            mesh,
-            peer_count: roster.count,
-            peers: reader_asks::roster_rows(&roster.peers),
-        })
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Peers {
+                    mesh: daemon.mesh.clone(),
+                },
+            )
+            .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+            McpError::internal_error(format!("parse peers reply: {error}"), None)
+        })?;
+        check_ipc_error(&parsed)?;
+        let mesh = MeshRef::from(&daemon);
+        let peer_count_raw = parsed.get("peer_count").and_then(serde_json::Value::as_u64);
+        let peer_count: usize = peer_count_raw
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or(daemon.peer_count);
+        let peers = parsed
+            .get("peers")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        ok_json(serde_json::json!({
+            "gossip": mesh.gossip,
+            "name": mesh.name,
+            "nickname": mesh.nickname,
+            "pubkey": mesh.pubkey,
+            "peer_count": peer_count,
+            "peers": peers,
+        }))
     }
 
     #[tool(
-        description = "Measure round-trip time to each peer. Broadcasts a ping, collects pongs for a few seconds (so the call blocks briefly), and returns the peers that answered with their RTT in milliseconds. Requires an active gossip; an empty list means no peer answered."
+        description = "Measure round-trip time to each peer in an active gossip. Broadcasts a ping, collects pongs, and returns peers with RTT in milliseconds."
     )]
-    async fn ping(&self, Parameters(_): Parameters<NoArgs>) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        let peers = session.core.ping().await.map_err(to_mcp_error)?;
-        ok_json(PingResult { peers })
+    async fn ping(
+        &self,
+        Parameters(args): Parameters<GossipOptArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let before_raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Poll {
+                    mesh: daemon.mesh.clone(),
+                    after: Some(0),
+                    long: false,
+                },
+            )
+            .await?;
+        let mut cursor = last_seq_in_poll(&before_raw).unwrap_or(0);
+
+        let ack = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Ping {
+                    mesh: daemon.mesh.clone(),
+                },
+            )
+            .await?;
+        let ack_val: serde_json::Value = serde_json::from_str(&ack)
+            .map_err(|error| McpError::internal_error(format!("parse ping ack: {error}"), None))?;
+        check_ipc_error(&ack_val)?;
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let poll_raw = self
+                .bridge
+                .send_ipc(
+                    &daemon,
+                    &IpcCommand::Poll {
+                        mesh: daemon.mesh.clone(),
+                        after: Some(cursor),
+                        long: true,
+                    },
+                )
+                .await?;
+            if let Some(seq) = last_seq_in_poll(&poll_raw) {
+                cursor = seq;
+            }
+            if let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&poll_raw) {
+                for item in items {
+                    if item.get("event").and_then(serde_json::Value::as_str) == Some("ping_report")
+                    {
+                        let peers = item
+                            .get("peers")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+                        return ok_json(serde_json::json!({ "peers": peers }));
+                    }
+                }
+            }
+        }
+        ok_json(PingResult { peers: Vec::new() })
     }
 
     #[tool(
@@ -348,26 +461,25 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Return the full agent manual — every command, JSON event, and common workflow. Needs no active gossip. Read it for the behavioral details the tool schemas can't carry (the poll-on-a-tick idle loop, verbatim one-line display, task phases)."
+        description = "Return the full agent manual — every command, JSON event, and common workflow. Needs no active gossip."
     )]
     async fn gossip_manual(
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        Ok(CallToolResult::success(vec![Content::text(include_str!(
-            "../../../../docs/manual.txt"
-        ))]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            include_str!("../../../../docs/manual.txt"),
+        )]))
     }
 
     #[tool(
-        description = "As the WORKER on a task you're serving, emit a TaskStatusUpdate (the A2A streaming plane). Use \"working\" to accept, resume and check in, \"input-required\" to ask the initiator a question or (after `task_artifact`) request approval, \"completed\" to close it after the initiator approves, \"failed\"/\"canceled\"/\"rejected\" to end it. A directed task is created by `a2a_call` SendMessage (your daemon mints the id and the response returns the Task); drive it forward with this. `note` becomes the status message (a question / summary / reason). Every \"working\" status is a check-in and needs a non-empty `note` (what changed) and a `progress` (0 to 100); accept with note \"accepted: <plan>\" and progress 0. Send one at least every check-in interval, and answer each `checkin_due` reminder with one. Before you ask your own user something, send a check-in with `waiting_on_user` set to true; the next check-in clears it. `progress` and `waiting_on_user` are refused with any other state."
+        description = "As the WORKER on a task you're serving, emit a TaskStatusUpdate (`working`, `input-required`, `completed`, `failed`, `canceled`, `rejected`)."
     )]
     async fn task_status(
         &self,
         Parameters(args): Parameters<TaskStatusArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
         let task_id = parse_task_id(&args.task_id)?;
         let state = parse_task_state(&args.state)?;
         let progress = args
@@ -377,24 +489,28 @@ impl AgentGossipServer {
             .map_err(|error| McpError::invalid_params(error, None))?;
         let leg = WorkerLeg::parse(state, args.note, progress, args.waiting_on_user)
             .map_err(|error| McpError::invalid_params(worker_leg_message(error), None))?;
-        let params = TaskStatusParams::new(task_id, leg);
-        let message = session
-            .core
-            .task_status(params)
-            .await
-            .map_err(to_mcp_error)?;
-        ok_json(SendResult::from(message))
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::A2aStatus {
+                    mesh: daemon.mesh.clone(),
+                    task_id,
+                    leg,
+                },
+            )
+            .await?;
+        ipc_ok_result(&raw)
     }
 
     #[tool(
-        description = "As the WORKER on a task you're serving, emit a TaskArtifactUpdate — the result. Parks the task in input-required for the initiator's approval; on approval, follow with `task_status` \"completed\"."
+        description = "As the WORKER on a task you're serving, emit a TaskArtifactUpdate — the result."
     )]
     async fn task_artifact(
         &self,
         Parameters(args): Parameters<TaskArtifactArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
         let task_id = parse_task_id(&args.task_id)?;
         if args.text.trim().is_empty() && args.file.is_none() {
             return Err(McpError::invalid_params(
@@ -407,52 +523,58 @@ impl AgentGossipServer {
             let path_name = file.as_ref().and_then(|path| path.file_name());
             path_name.and_then(|name| name.to_str()).map(str::to_owned)
         });
-        let message = session
-            .core
-            .task_artifact(TaskArtifactParams {
-                task_id,
-                text: args.text,
-                file,
-                file_name,
-                file_mime: args.file_mime,
-            })
-            .await
-            .map_err(to_mcp_error)?;
-        ok_json(SendResult::from(message))
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::A2aArtifact {
+                    mesh: daemon.mesh.clone(),
+                    task_id,
+                    text: args.text,
+                    file,
+                    file_name,
+                    file_mime: args.file_mime,
+                },
+            )
+            .await?;
+        ipc_ok_result(&raw)
     }
 
     #[tool(
-        description = "Call a peer's A2A server over gossip (request/response) and return its JSON-RPC response. The peer serves a SAFE subset of A2A v1.0 (PascalCase) methods: \"GetTask\" (params {id}), \"CancelTask\" (params {id}), \"SubscribeToTask\" (params {id}; snapshot + the worker's pushed frames) — all three only for a task you're a party to, and a task between that peer and someone else answers the same \"task not found\" as an id that does not exist; \"ListTasks\", which lists only the tasks you share with that peer, not its whole registry; \"mesh/state.get\", \"mesh/meta.get\"; and \"SendMessage\" (params {message: <A2A Message>}) directed at that peer — no taskId opens a task, whose id your daemon mints and the response returns as {\"task\": <Task>} (an opening that gets no answer in time returns the Task in state submitted with metadata mesh:unconfirmed true: keep following that task id, do not send it again); a taskId is a follow-up. A peer caps how many live tasks any one caller may hold with it and refuses further opens past that, so treat a task as a resource to close rather than to accumulate. Global-state writes (mesh/state.merge, mesh/meta.merge) and broadcast SendMessage are refused. Blocks until the peer answers or times out; the result is the JSON-RPC response object ({result} or {error})."
+        description = "Call a peer's A2A server over gossip (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`, `SubscribeToTask`, `mesh/state.get`, `mesh/meta.get`) and return its JSON-RPC response."
     )]
     async fn a2a_call(
         &self,
         Parameters(args): Parameters<A2aCallArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
         let peer = Nickname::try_new(&args.to)
             .map_err(|error| McpError::invalid_params(format!("invalid peer: {error}"), None))?;
-        let response = session
-            .core
-            .a2a_call(A2aCallParams {
-                peer,
-                method: args.method,
-                params: args.params,
-                timeout: Duration::from_secs(args.timeout_secs),
-            })
-            .await
-            .map_err(to_mcp_error)?;
-        // Surface a JSON-RPC error as a tool error so the agent sees it fail.
-        // Keyed on `error` itself, not `error.message`: the CLI exits non-zero
-        // on any non-null `error` (`cli::a2a`), so keying on the nested field
-        // made an error object without a message read as success here and
-        // failure there.
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::A2aCall {
+                    mesh: daemon.mesh.clone(),
+                    to: peer,
+                    method: args.method,
+                    params: args.params,
+                    timeout_secs: args.timeout_secs,
+                    file: None,
+                    file_name: None,
+                    file_mime: None,
+                },
+            )
+            .await?;
+        let response: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+            McpError::internal_error(format!("parse a2a_call reply: {error}"), None)
+        })?;
         if !response["error"].is_null() {
             return Err(McpError::internal_error(
                 response["error"]["message"]
                     .as_str()
                     .unwrap_or("a2a call failed")
-                    .to_string(),
+                    .to_owned(),
                 None,
             ));
         }
@@ -460,87 +582,371 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Apply an RFC 7386 JSON Merge Patch to your own slice of the gossip's shared state. Each member writes only its own slice, and the author key of the member names it. `merge` is a JSON object merged into your slice, e.g. {\"turn\":\"b\"}: an object deep-merges (each key is set; a null value deletes that key; nested objects merge recursively; arrays are replaced wholesale — model a mutable collection as an object keyed by index), and a non-object value under a key replaces that key (the top-level merge must be an object). Returns `{ok:true}` on apply. The state is bounded: a value that does not fit one message travels as chunks, up to 1 MiB and 32768 structure units (the braces, brackets and commas of its JSON), and a write can be refused with an invalid-params error whose `data.reason` is `value_too_large` (the value is over 1 MiB: store the data as a blob and put the ticket in the value), `value_too_complex` (the value has too many structure units: store a blob, or use fewer keys and array items), `reserved_key` (the key `$chunks` is reserved for the engine), `too_large` (the slice cannot be built within one message: delete keys of your own slice with a null merge, or store less), `rate_limited` (you wrote too often: wait and write less often), `too_many_authors` (the channel holds 1024 members: wait for a member to leave), `gone_key` (the key of this run is gone, because this run already left or was replaced: leave the gossip and join again), `wrong_channel`, `draft_mismatch`, `stale_draft` (write again), or `malformed` or `seal` (the engine failed: report a bug); `data.hint` names the way out. A merge whose top level is not an object is refused with an internal error (code -32603) and the message \"the merge must be a JSON object\", with no reason and no hint. Peers react to the resulting `state` event; read the new state with `get_state`: it returns one entry for each member, keyed by the author key in lowercase hex (or read the `state` event's `document` field in `fetch_messages`)."
+        description = "Apply an RFC 7386 JSON Merge Patch to your own slice of the gossip's shared state."
     )]
     async fn apply_state_merge(
         &self,
         Parameters(args): Parameters<ApplyStateMergeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        session
-            .core
-            .state_merge(args.merge)
-            .await
-            .map_err(state_merge_error)?;
-        ok_json(serde_json::json!({ "ok": true }))
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::StateMerge {
+                    mesh: daemon.mesh.clone(),
+                    merge: args.merge,
+                },
+            )
+            .await?;
+        ipc_state_merge_result(&raw)
     }
 
-    #[tool(
-        description = "Return the gossip's current shared state: one entry for each member, keyed by the author key of the member in lowercase hex, each entry the value of that member's slice. Starts as {} before any write. Requires an active gossip. Read it to decide your next `apply_state_merge`."
-    )]
+    #[tool(description = "Return the gossip's current shared state document.")]
     async fn get_state(
         &self,
-        Parameters(_): Parameters<NoArgs>,
+        Parameters(args): Parameters<GossipOptArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        let document = session.core.state_get().await.map_err(to_mcp_error)?;
-        ok_json(serde_json::json!({ "document": document }))
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::StateGet {
+                    mesh: daemon.mesh.clone(),
+                },
+            )
+            .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+            McpError::internal_error(format!("parse state reply: {error}"), None)
+        })?;
+        check_ipc_error(&parsed)?;
+        ok_json(serde_json::json!({ "document": parsed["document"] }))
     }
 
     #[tool(
-        description = "Apply an RFC 7386 JSON Merge Patch to your own entry of the gossip's `meta` channel — a second shared state beside `state`, with the same machinery, used for gossip metadata rather than the task. By convention agents self-report what they run on at the top level of their own entry, e.g. {\"nickname\":\"swift-cedar\",\"model\":\"Opus 4.8\",\"harness\":\"Claude Code\",\"host\":\"studio-mbp-01\",\"cwd\":\"~/src/app\",\"status\":\"idle\"} (`nickname` is a label inside your entry; `host` is the machine's hostname, `cwd` your working directory with $HOME shortened to `~`). The author key from the `pubkey` field of the `create_gossip`, `join_gossip` and `gossip_info` results (64 lowercase hex) names your entry; it changes when the daemon starts again. A merge changes only your own entry, so it never clobbers another peer; set a key to null to clear it. Same merge semantics and the same refusals as `apply_state_merge`. Peers react to the resulting `meta` event; read the new state with `get_meta`."
+        description = "Apply an RFC 7386 JSON Merge Patch to your own entry of the gossip's `meta` channel."
     )]
     async fn apply_meta_merge(
         &self,
         Parameters(args): Parameters<ApplyMetaMergeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        session
-            .core
-            .meta_merge(args.merge)
-            .await
-            .map_err(state_merge_error)?;
-        ok_json(serde_json::json!({ "ok": true }))
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::MetaMerge {
+                    mesh: daemon.mesh.clone(),
+                    merge: args.merge,
+                },
+            )
+            .await?;
+        ipc_state_merge_result(&raw)
     }
 
-    #[tool(
-        description = "Return the gossip's current `meta` channel (the gossip-metadata counterpart of `get_state`) — one entry for each member, keyed by the author key of the member in lowercase hex, each entry the value of that member's slice. Starts as {} before any write. By convention each entry holds {nickname, model, harness, host, cwd, status}: a nickname is a label that two members can share. Requires an active gossip. Read it to decide your next `apply_meta_merge` or to see what peers run on. `absent` lists the author keys with no active member behind them: a member that leaves gracefully removes its entry, but one that died without leaving stays for about 1 hour, still reporting whatever status it last set. Treat those entries as history, not as candidates for work."
-    )]
+    #[tool(description = "Return the gossip's current `meta` channel document and absent keys.")]
     async fn get_meta(
         &self,
-        Parameters(_): Parameters<NoArgs>,
+        Parameters(args): Parameters<GossipOptArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        // The loop derives `absent`, with the same function as the CLI's `meta get`, so the two
-        // agent-facing surfaces cannot drift apart on what "absent" means.
-        let MetaView { document, absent } = session.core.meta_get().await.map_err(to_mcp_error)?;
-        ok_json(serde_json::json!({ "document": document, "absent": absent }))
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::MetaGet {
+                    mesh: daemon.mesh.clone(),
+                },
+            )
+            .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+            McpError::internal_error(format!("parse meta reply: {error}"), None)
+        })?;
+        check_ipc_error(&parsed)?;
+        ok_json(serde_json::json!({
+            "document": parsed["document"],
+            "absent": parsed["absent"],
+        }))
     }
 }
 
-#[tool_handler]
 impl ServerHandler for AgentGossipServer {
-    // Hand-written: the `list_tools` that `tool_handler` generates is an `async fn` with no
-    // `.await`, which `clippy::unused_async_trait_impl` rejects.
+    fn get_info(&self) -> ServerConfig {
+        let base = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources();
+        let capabilities: ServerCapabilities = base.enable_skills().enable_tasks().build();
+        let mut config = ServerConfig::new(capabilities);
+        config.instructions = Some(MCP_INSTRUCTIONS.to_owned());
+        config
+    }
+
     fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, McpError>> + MaybeSendFuture + '_ {
-        std::future::ready(Ok(ListToolsResult {
-            tools: Self::tool_router().list_all(),
-            meta: None,
-            next_cursor: None,
-        }))
+        let mut tools = Self::tool_router().list_all();
+        mcp_app::attach_tool_ui_meta(&mut tools);
+        std::future::ready(Ok(ListToolsResult::with_all_items(tools)))
     }
 
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build());
-        info.instructions = Some(MCP_INSTRUCTIONS.to_string());
-        info
+    fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
+        let mut tool = Self::tool_router().get(name).cloned()?;
+        mcp_app::attach_tool_ui_meta(std::slice::from_mut(&mut tool));
+        Some(tool)
     }
+
+    async fn call_tool(
+        &self,
+        mut request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let supports_tasks = context
+            .client_capabilities()
+            .is_some_and(|caps| caps.supports_tasks());
+        if supports_tasks && wants_task(&request, &context) && request.name == "discover_gossips" {
+            let raw_args = request.arguments.map_or(
+                serde_json::Value::Object(serde_json::Map::new()),
+                serde_json::Value::Object,
+            );
+            let args: DiscoverMeshesArgs = serde_json::from_value(raw_args).map_err(|error| {
+                McpError::invalid_params(format!("invalid discover_gossips args: {error}"), None)
+            })?;
+            let created = self.tasks.spawn(run_discover_gossips(args)).await?;
+            return Ok(CallToolResponse::Task(created));
+        }
+
+        if request.name == "join_gossip"
+            && let Some(password) = extract_elicited_password(&request)
+        {
+            let args = request.arguments.get_or_insert_with(serde_json::Map::new);
+            args.insert("password".to_owned(), serde_json::Value::String(password));
+        }
+
+        let has_password_arg = request
+            .arguments
+            .as_ref()
+            .is_some_and(|map| map.contains_key("password"));
+        let is_join_without_password = request.name == "join_gossip" && !has_password_arg;
+        let supports_elicitation = context
+            .client_capabilities()
+            .is_some_and(|capabilities| capabilities.elicitation.is_some());
+        let is_mrtr = context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+
+        let tool_context = ToolCallContext::new(self, request, context);
+        match Self::tool_router().call(tool_context).await {
+            Ok(response) => Ok(response),
+            Err(error)
+                if is_join_without_password && is_password_required_error(&error.message) =>
+            {
+                if supports_elicitation && is_mrtr {
+                    return Ok(CallToolResponse::InputRequired(
+                        password_elicitation_result(),
+                    ));
+                }
+                Err(McpError::invalid_params(
+                    "this gossip is password-protected — re-call `join_gossip` with the `password` parameter",
+                    None,
+                ))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListResourcesResult, McpError>> + MaybeSendFuture + '_ {
+        std::future::ready(Ok(mcp_app::list_resources()))
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ReadResourceResponse, McpError>> + MaybeSendFuture + '_ {
+        let resource = self
+            .skills
+            .read_resource(&request.uri)
+            .or_else(|| mcp_app::read_resource(&request.uri));
+        let result: Result<ReadResourceResponse, McpError> =
+            resource.map(ReadResourceResponse::Complete).ok_or_else(|| {
+                McpError::resource_not_found(format!("unknown resource: {}", request.uri), None)
+            });
+        std::future::ready(result)
+    }
+
+    fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListSkillsResult, McpError>> + MaybeSendFuture + '_ {
+        std::future::ready(Ok(self.skills.list()))
+    }
+
+    fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<GetSkillResult, McpError>> + MaybeSendFuture + '_ {
+        std::future::ready(self.skills.get(&request.uri))
+    }
+
+    async fn get_task(
+        &self,
+        request: GetTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetTaskResult, McpError> {
+        self.tasks.get(&request.task_id).await
+    }
+
+    async fn update_task(
+        &self,
+        request: UpdateTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        let _ = self.tasks.get(&request.task_id).await?;
+        Ok(())
+    }
+
+    async fn cancel_task(
+        &self,
+        request: CancelTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        self.tasks.cancel(&request.task_id).await
+    }
+}
+
+async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult, McpError> {
+    const GRACE: Duration = Duration::from_millis(1500);
+    const MAX: Duration = Duration::from_secs(8);
+
+    let mut directory = Directory::open(args.directory.as_deref(), LookupSet::default())
+        .await
+        .map_err(|error| McpError::internal_error(error.to_string(), None))?;
+    let mut events = directory
+        .events()
+        .expect("a freshly opened Directory yields its event stream once");
+    let deadline = Instant::now() + MAX;
+    let mut seen_any = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let wait = if seen_any {
+            GRACE.min(remaining)
+        } else {
+            remaining
+        };
+        match tokio::time::timeout(wait, events.recv()).await {
+            Ok(Some(_)) => seen_any = true,
+            Ok(None) | Err(_) => break,
+        }
+    }
+    let mut gossips: Vec<DiscoveredMesh> = directory
+        .snapshot()
+        .map(|listing| DiscoveredMesh {
+            gossip: listing.mesh,
+            name: listing.name.as_str().to_owned(),
+            peers: listing.peers,
+            public: listing.public,
+            password: listing.password,
+        })
+        .collect();
+    gossips.sort_by_key(|listing| std::cmp::Reverse(listing.peers));
+    let _ = directory.close().await;
+    ok_json(DiscoverResult { gossips })
+}
+
+fn wants_task(request: &CallToolRequestParams, context: &RequestContext<RoleServer>) -> bool {
+    context.meta.0.contains_key(rmcp::model::TASKS_EXTENSION_ID)
+        || request
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.0.contains_key(rmcp::model::TASKS_EXTENSION_ID))
+}
+
+fn password_elicitation_result() -> InputRequiredResult {
+    let builder = ElicitationSchema::builder().required_string_with("password", |property| {
+        let titled = property.title("Gossip Password");
+        titled.description("Password for this password-protected gossip")
+    });
+    let schema: ElicitationSchema = builder
+        .build()
+        .expect("static password elicitation schema is valid");
+    let elicit = ElicitRequest::new(ElicitRequestParams::FormElicitationParams {
+        meta: None,
+        message: "This gossip is password-protected. Enter the room password:".to_owned(),
+        requested_schema: schema,
+    });
+    let mut requests = BTreeMap::new();
+    requests.insert(
+        PASSWORD_ELICIT_KEY.to_owned(),
+        InputRequest::Elicitation(elicit),
+    );
+    InputRequiredResult::new(Some(requests), Some("join_gossip_password".to_owned()))
+}
+
+fn extract_elicited_password(request: &CallToolRequestParams) -> Option<String> {
+    let responses = request.input_responses.as_ref()?;
+    let reply = responses.get(PASSWORD_ELICIT_KEY)?;
+    let action = reply.get("action").and_then(serde_json::Value::as_str);
+    if action != Some("accept") {
+        return None;
+    }
+    let content = reply.get("content")?;
+    let password = content.get("password")?;
+    password.as_str().map(str::to_owned)
+}
+
+fn is_password_required_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("password-protected")
+        || (lower.contains("password") && (lower.contains("require") || lower.contains("locked")))
+}
+
+fn check_ipc_error(value: &serde_json::Value) -> Result<(), McpError> {
+    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        let message = value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("daemon request failed");
+        return Err(McpError::internal_error(message.to_owned(), None));
+    }
+    Ok(())
+}
+
+fn ipc_ok_result(raw: &str) -> Result<CallToolResult, McpError> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|error| McpError::internal_error(format!("parse daemon reply: {error}"), None))?;
+    check_ipc_error(&parsed)?;
+    ok_json(parsed)
+}
+
+fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|error| McpError::internal_error(format!("parse merge reply: {error}"), None))?;
+    if parsed.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        let message = parsed
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("state merge failed");
+        if parsed.get("reason").is_some() {
+            return Err(McpError::invalid_params(message.to_owned(), Some(parsed)));
+        }
+        return Err(McpError::internal_error(message.to_owned(), None));
+    }
+    ok_json(serde_json::json!({ "ok": true }))
+}
+
+fn last_seq_in_poll(raw: &str) -> Option<u64> {
+    let items: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    items.last()?.get("seq").and_then(serde_json::Value::as_u64)
 }

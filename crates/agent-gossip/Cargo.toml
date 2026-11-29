@@ -75,7 +75,7 @@ anstream.workspace = true
 rand.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-rmcp = { version = "1.5", features = ["server", "transport-io", "macros", "schemars"] }
+rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "schemars", "elicitation"] }
 async-trait.workspace = true
 # The flag-gated (`--a2a-serve`) localhost JSON-RPC 2.0 A2A binding. All
 # three are already transitive in the lockfile (via iroh/reqwest), so

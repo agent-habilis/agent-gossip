@@ -15,7 +15,6 @@ pub(crate) use self::advertiser::{
 pub use self::create_error::{CreateError, JoinError};
 pub use self::directory::{Directory, DirectoryEvent, MeshListing};
 pub use self::directory_error::DirectoryError;
-pub(crate) use self::in_process_session::InProcessSession;
 pub use self::join_config::{CreateConfig, JoinConfig, TopicConfig};
 pub use self::mesh_session::MeshSession;
 pub use self::session_error::SessionError;

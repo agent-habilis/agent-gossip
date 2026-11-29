@@ -3,6 +3,9 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct FetchMessagesArgs {
+    /// Target gossip id or unique prefix. Omit when only one gossip daemon is active.
+    #[serde(default)]
+    pub(crate) gossip: Option<String>,
     /// Explicit cursor override (a `seq`). Usually omit this: the server
     /// auto-tracks the last `seq` it handed back, so repeat calls return
     /// only new traffic (first call sees full history ~200 events). Pass an

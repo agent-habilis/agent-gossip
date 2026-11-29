@@ -316,6 +316,9 @@ pub(crate) fn session(options: &SessionOpts) {
                 .as_deref()
                 .is_some_and(|nickname| bell::is_armed(&target.mesh, nickname))
                 .into();
+            if let Some(peer_count) = read_peer_count(&target.path) {
+                json["peer_count"] = peer_count.into();
+            }
             json
         })
         .collect();
@@ -348,6 +351,12 @@ fn unarmed(
             (!is_armed(&target.mesh, nickname) && is_ready(target)).then_some(nickname)
         })
         .collect()
+}
+
+fn read_peer_count(path: &std::path::Path) -> Option<u64> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value.get("peer_count")?.as_u64()
 }
 
 fn is_ready(target: &Target) -> bool {

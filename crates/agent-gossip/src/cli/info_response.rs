@@ -7,12 +7,12 @@ use habilis_network::runtime::ipc;
 use crate::a2a::ipc_command::IpcCommand;
 
 #[derive(serde::Deserialize)]
-pub(super) struct InfoResponse {
-    pub(super) gossip: String,
-    pub(super) name: String,
-    pub(super) nickname: String,
-    pub(super) peer_count: usize,
-    pub(super) pid: u32,
+pub(crate) struct InfoResponse {
+    pub(crate) gossip: String,
+    pub(crate) name: String,
+    pub(crate) nickname: String,
+    pub(crate) peer_count: usize,
+    pub(crate) pid: u32,
 }
 
 /// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the connection
@@ -30,7 +30,7 @@ const PROBE_CONCURRENCY: usize = 32;
 /// Best-effort by design: a stale socket left by a `SIGKILL`ed daemon simply
 /// fails to answer and is skipped, which is exactly the case this is here to
 /// tell apart from a live one.
-pub(super) async fn live_daemons() -> Vec<InfoResponse> {
+pub(crate) async fn live_daemons() -> Vec<InfoResponse> {
     let base = crate::runtime_base();
     let paths = ipc::active_socket_paths(&base);
     let probes = stream::iter(paths).map(|path| async move { probe(&path).await });
