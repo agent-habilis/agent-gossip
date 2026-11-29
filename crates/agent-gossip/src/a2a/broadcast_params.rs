@@ -273,6 +273,23 @@ struct OutboundPart<'source> {
     echo: bool,
 }
 
+/// What a node does with a frame that it sends: it goes through the send decision, or it waits in the
+/// buffer of the engine until the node is meshed.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum OutboundRoute {
+    Deliver,
+    Buffer,
+}
+
+/// The route of a frame that this node sends now.
+fn outbound_route(_kind: &MessageKind, meshed: bool) -> OutboundRoute {
+    if meshed {
+        OutboundRoute::Deliver
+    } else {
+        OutboundRoute::Buffer
+    }
+}
+
 /// Broadcast (or buffer, while unmeshed) one fully-built `Msg` and commit it to
 /// the per-author chain + log. `echo` gates the operator print so the raw shards
 /// of a split body commit silently. Errors if the unmeshed buffer is full.
@@ -287,7 +304,7 @@ async fn send_msg_part(
         bytes,
         echo,
     } = part;
-    if state.is_meshed() {
+    if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
         commit_outbound_part(state, message, out, echo);
         // Single send decision: a directed message goes point-to-point over
         // unicast, a broadcast over gossip (see `transport::deliver`). Inline,
@@ -1412,7 +1429,7 @@ async fn send_directed_leg(
         content,
         echo_as,
     } = part;
-    if state.is_meshed() {
+    if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
         // Meshed: a leg is logged, and its shards are cached for repair, only once
         // it was sent (see `A2aApp::unsent_legs`). Directed legs go unicast, broadcasts
         // gossip (see `transport::deliver`).
@@ -3028,6 +3045,61 @@ mod open_task_gate_tests {
             other_name, None,
             "a call that names another peer is not redirected"
         );
+    }
+}
+
+#[cfg(test)]
+mod outbound_route_tests {
+    use habilis_network::protocol::{AuthorKey, MessageKind};
+
+    use super::{OutboundRoute, outbound_route};
+    use crate::a2a::wire;
+
+    fn directed_task_leg() -> MessageKind {
+        MessageKind::app_to(wire::STATUS, AuthorKey::from([0xb0; 32]), None)
+    }
+
+    fn directed_msg() -> MessageKind {
+        MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None)
+    }
+
+    fn broadcast() -> MessageKind {
+        MessageKind::App {
+            tag: wire::app_tag(wire::BROADCAST),
+            to: None,
+            corr: None,
+        }
+    }
+
+    #[test]
+    fn a_directed_frame_is_never_buffered_because_its_verdict_is_lost() {
+        for (name, kind) in [("task leg", directed_task_leg()), ("msg", directed_msg())] {
+            assert_eq!(
+                outbound_route(&kind, false),
+                OutboundRoute::Deliver,
+                "a directed {name} that waits in the buffer is flushed with no verdict for the node"
+            );
+        }
+    }
+
+    #[test]
+    fn a_broadcast_waits_in_the_buffer_until_the_node_is_meshed() {
+        assert_eq!(
+            outbound_route(&broadcast(), false),
+            OutboundRoute::Buffer,
+            "the buffer of the engine holds broadcast frames"
+        );
+    }
+
+    #[test]
+    fn a_meshed_node_delivers_every_kind_of_frame() {
+        for kind in [directed_task_leg(), directed_msg(), broadcast()] {
+            assert_eq!(
+                outbound_route(&kind, true),
+                OutboundRoute::Deliver,
+                "a meshed node sends a frame through the send decision: {kind:?}"
+            );
+        }
     }
 }
 
