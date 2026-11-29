@@ -1,5 +1,5 @@
 ---
-default: patch
+default: major
 ---
 
 # Fix `leave` for a daemon with a custom `--state-file`, take `leave --gossip`, find the daemons in the registry of the engine, and refuse init as a session pid
