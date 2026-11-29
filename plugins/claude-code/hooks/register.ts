@@ -448,6 +448,33 @@ export function register(on: On): void {
     } catch {
       // Skip if the user already defines /gossip-list.
     }
+    try {
+      await $.command.register({
+        name: 'gossip-msg',
+        description: 'Send a private message to one or more peers in the current gossip',
+        argumentHint: '<text>',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-msg.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-broadcast',
+        description: 'Broadcast a text message to everyone in the current gossip',
+        argumentHint: '<text>',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-broadcast.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-task',
+        description: 'Delegate one or more A2A tasks to gossip peers and collect results',
+        argumentHint: '[task spec]',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-task.
+    }
     runtime.sessionAlive = true;
     await refreshRooms($);
     if (!runtime.stopPolling) {
@@ -488,6 +515,56 @@ export function register(on: On): void {
     return {
       text: formatStatusLines(runtime.rooms),
       isTextDisplayOnly: true,
+    };
+  });
+
+  on('command.run', { command: 'gossip-msg' }, async (_$, event) => {
+    const text = event.args.trim();
+    if (!text) {
+      return {
+        text: '💬 usage: /gossip-msg <text>',
+        isTextDisplayOnly: true,
+      };
+    }
+    return {
+      text: [
+        `Send a private gossip message with text: ${JSON.stringify(text)}`,
+        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `send_msg`).',
+        'If multiple #rooms are active, ask which #room to target. If multiple peers are present and the recipient is ambiguous, ask which <nickname>(s) to send to.',
+        'Confirm concisely using <nickname> and #room. Incoming replies are pushed automatically — do not arm a manual poll loop.',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-broadcast' }, async (_$, event) => {
+    const text = event.args.trim();
+    if (!text) {
+      return {
+        text: '💬 usage: /gossip-broadcast <text>',
+        isTextDisplayOnly: true,
+      };
+    }
+    return {
+      text: [
+        `Broadcast a gossip message to everyone in the current room with text: ${JSON.stringify(text)}`,
+        'Use the agent-gossip MCP tools (`list_gossips`, `send_broadcast`).',
+        'If multiple #rooms are active, ask which #room to broadcast to. Confirm concisely using #room. Incoming replies are pushed automatically — do not arm a manual poll loop.',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-task' }, async (_$, event) => {
+    const spec = event.args.trim();
+    return {
+      text: [
+        spec
+          ? `Delegate an A2A gossip task with spec: ${JSON.stringify(spec)}`
+          : 'Delegate an A2A gossip task based on the current conversation goal or plan.',
+        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `a2a_call`, `task_status`, `task_artifact`).',
+        'If multiple #rooms or multiple peers are present and assignment is ambiguous, ask the user which <nickname>(s) should take which part.',
+        'For each delegated task, call `a2a_call` with `method: "SendMessage"` (omit `task_id` on the initial dispatch, pass the returned `task_id` on every follow-up/approval).',
+        'Format all references using <nickname> and #room. Incoming task updates and artifacts are pushed automatically — do not arm a manual poll loop.',
+      ].join('\n'),
     };
   });
 
