@@ -46,7 +46,12 @@ pub(super) async fn wait_for_ready(
         // can't self-heal and just spins to the deadline, so log it so the
         // cause is recoverable.
         let path = state_file.to_path_buf();
-        let read = tokio::task::spawn_blocking(move || state_file::read_snapshot(&path)).await?;
+        let (read, failure) = tokio::task::spawn_blocking(move || {
+            let read = state_file::read_snapshot(&path);
+            let failure = start_failure::read(&path, began);
+            (read, failure)
+        })
+        .await?;
         match read {
             Ok(Some(snapshot)) if snapshot.ready && ready_is_fresh(snapshot.last_updated) => {
                 return Ok(ReadyStateFile {
@@ -60,7 +65,7 @@ pub(super) async fn wait_for_ready(
         }
         // A start that failed will never serve: say why now, not at the deadline. A daemon that is
         // killed or panics leaves no such error, and the wait runs to its limit as before.
-        if let Some(reason) = start_failure::read(state_file, began) {
+        if let Some(reason) = failure {
             anyhow::bail!(
                 "the daemon at {} ended before it was ready: {reason}",
                 state_file.display()
@@ -143,5 +148,6 @@ mod tests {
             error.to_string().contains(text),
             "the error of the failed start reaches the caller: {error}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
