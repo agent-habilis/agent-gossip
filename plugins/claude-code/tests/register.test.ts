@@ -236,3 +236,20 @@ test('filters and formats inbound gossip events for push delivery', () => {
   expect(prompt).toContain('#cairn-trace');
   expect(prompt).toContain('<apex-raven> → <wager-honey>: hi');
 });
+
+test('suppresses synthetic push prompts in UserMessage rendering', async ($) => {
+  const mounted = await $.ui.mount({
+    plugin: 'agent-gossip',
+    surface: 'terminal',
+    component: 'UserMessage',
+    props: {
+      text: '[agent-gossip push · #cairn-trace (abc123)]\n💬 <apex-raven> has joined',
+      isExpanded: false,
+      onScreen: true,
+    } as never,
+    viewport: { columns: 100, rows: 5 },
+  });
+  const drawn = await mounted.drawn();
+  expect(JSON.stringify(drawn)).not.toContain('agent-gossip push');
+  mounted.unmount();
+});

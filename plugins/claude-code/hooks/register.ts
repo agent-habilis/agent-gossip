@@ -7,6 +7,7 @@ const LONG_POLL_MAX_SECS = 55;
 const LONG_POLL_TIMEOUT_MS = 70000;
 const LONG_POLL_RETRY_DELAY_MS = 1000;
 const GOSSIP_TOOL_PREFIX = 'mcp__agent-gossip__';
+const PUSH_PREFIX = '[agent-gossip push · ';
 const MAX_TRACKED_CURSORS = 64;
 const MAX_WATCHERS = 64;
 
@@ -145,7 +146,7 @@ export function formatPushPrompt(room: RoomEntry, events: SurfacedEvent[]): stri
     return `${who}${ev.body ?? ev.text ?? ''}`;
   });
   return [
-    `[agent-gossip push · ${label} (${room.gossip})]`,
+    `${PUSH_PREFIX}${label} (${room.gossip})]`,
     ...lines,
     '',
     'New incoming gossip event(s) pushed automatically. Respond or act if needed using the agent-gossip MCP tools (no need to poll).',
@@ -811,6 +812,13 @@ export function register(on: On): void {
         'Incoming events continue to be pushed automatically by the plugin — do not arm a manual poll loop.',
       ].join('\n'),
     };
+  });
+
+  on('ui.render', { component: 'UserMessage' }, async ($, event, next) => {
+    const text = typeof event.props.text === 'string' ? event.props.text : '';
+    if (!text.startsWith(PUSH_PREFIX)) return next(event);
+    const { Box } = await $.ui.resolve(event);
+    return Box({});
   });
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, event, next) => {
