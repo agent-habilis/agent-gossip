@@ -212,7 +212,25 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
         );
     }
 
-    let skills = home.join(".claude/skills");
+    // Claude Code receives the auto-loaded plugin (`agent-gossip@skills-dir`)
+    // instead of the 17 standalone `gossip-*` skills.
+    let claude_plugin = home.join(".claude/skills/agent-gossip");
+    assert!(
+        claude_plugin.join(".claude-plugin/plugin.json").is_file(),
+        "plug installs the Claude Code plugin manifest"
+    );
+    assert!(
+        claude_plugin.join(".mcp.json").is_file(),
+        "plug installs the Claude Code MCP 2.0 server config"
+    );
+    assert!(
+        claude_plugin.join("hooks/hooks.json").is_file()
+            && claude_plugin.join("hooks/register.ts").is_file(),
+        "plug installs the Claude Code Mod hooks module"
+    );
+
+    // Other harnesses (e.g. Codex) keep the 17 standalone `gossip-*` skills.
+    let skills = home.join(".codex/skills");
     let entries = std::fs::read_dir(&skills).expect("plug created the skills dir");
     let file_names = entries.map(|entry| entry.expect("readable dir entry").file_name());
     let names = file_names.map(|name| name.to_string_lossy().into_owned());

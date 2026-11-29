@@ -12,6 +12,12 @@ use include_dir::{Dir, include_dir};
 /// `skills/` sources into `$OUT_DIR/skills`.
 pub(crate) static SKILLS: Dir<'_> = include_dir!("$OUT_DIR/skills");
 
+/// The Claude Code Plugin (Mod + MCP 2.0 `.mcp.json`) embedded at compile time
+/// from `plugins/claude-code/` and installed into `~/.claude/skills/agent-gossip/`.
+pub(crate) static CLAUDE_CODE_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/claude-code-plugin");
+
+pub(crate) const CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "agent-gossip";
+
 const OWNED_SKILL_DIRS: &[&str] = &[
     "gossip-broadcast",
     "gossip-create",
@@ -147,11 +153,29 @@ impl Agent {
 
     /// Does the installed copy match the embedded one?
     fn in_sync(self, home: &Path) -> bool {
-        dir_in_sync(&SKILLS, &self.install_path(home))
+        match self {
+            Agent::ClaudeCode => {
+                let root = self.install_path(home);
+                let plugin_ok =
+                    dir_in_sync(&CLAUDE_CODE_PLUGIN, &root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
+                let legacy_present = owned_skill_dirs_under(&root)
+                    .into_iter()
+                    .any(|path| path.is_symlink() || path.exists());
+                plugin_ok && !legacy_present
+            }
+            Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
+                dir_in_sync(&SKILLS, &self.install_path(home))
+            }
+        }
     }
 
     pub(crate) fn owned_skill_dirs(self, home: &Path) -> Vec<PathBuf> {
-        owned_skill_dirs_under(&self.install_path(home))
+        let root = self.install_path(home);
+        let mut dirs = owned_skill_dirs_under(&root);
+        if matches!(self, Agent::ClaudeCode) {
+            dirs.push(root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
+        }
+        dirs
     }
 
     /// Up to date / out of date / not set up / absent for this agent.

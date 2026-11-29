@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use include_dir::Dir;
 
-use super::agent::{self, Agent, AgentState, SKILLS, home_dir, owned_skill_dirs_under, skipped};
+use super::agent::{
+    self, Agent, AgentState, CLAUDE_CODE_PLUGIN, CLAUDE_CODE_PLUGIN_DIR_NAME, SKILLS, home_dir,
+    owned_skill_dirs_under, skipped,
+};
 use crate::status::{home_path, status, status_warn, warn};
 
 /// Which operation a default selection is for.
@@ -115,7 +118,15 @@ fn install(agent: Agent, home: &Path) -> Result<()> {
         return Ok(());
     }
     remove_owned(agent, home)?;
-    write_dir(&SKILLS, &agent.install_path(home))?;
+    match agent {
+        Agent::ClaudeCode => {
+            let dest = agent.install_path(home).join(CLAUDE_CODE_PLUGIN_DIR_NAME);
+            write_dir(&CLAUDE_CODE_PLUGIN, &dest)?;
+        }
+        Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
+            write_dir(&SKILLS, &agent.install_path(home))?;
+        }
+    }
     Ok(())
 }
 
