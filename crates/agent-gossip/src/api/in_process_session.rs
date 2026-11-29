@@ -383,7 +383,7 @@ impl InProcessSession {
     /// # Errors
     /// Returns an error if the event-loop task panicked or returned an error,
     /// or if it did not end within the leave bound of the engine
-    /// (`NODE_LEAVE`, 14.5 s): the text says so, and the node is not closed.
+    /// (`NODE_LEAVE`): the text says so, and the node is not closed.
     pub(crate) async fn leave(self) -> Result<(), SessionError> {
         let Self {
             node, advertiser, ..

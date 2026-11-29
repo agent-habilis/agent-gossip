@@ -28,14 +28,19 @@ impl From<Result<(), SessionError>> for LeaveResult {
 #[cfg(test)]
 mod tests {
     use anyhow::anyhow;
+    use habilis_network::util::tuning;
 
     use super::LeaveResult;
     use crate::api::SessionError;
 
     #[test]
     fn a_failed_leave_answers_ok_false_with_the_text_of_the_error() {
-        let text = "the node was not closed in 14.5 s";
-        let outcome = Err(SessionError::LeaveFailed(anyhow!(text)));
+        // The engine builds this text from its own bound, so the test does the same and follows a change of it.
+        let text = format!(
+            "the node was not closed in {:.1} s",
+            tuning::NODE_LEAVE.as_secs_f64()
+        );
+        let outcome = Err(SessionError::LeaveFailed(anyhow!(text.clone())));
         let result = LeaveResult::from(outcome);
         assert!(
             !result.ok,
@@ -43,7 +48,7 @@ mod tests {
         );
         assert_eq!(
             result.error.as_deref(),
-            Some(text),
+            Some(text.as_str()),
             "the tool tells the agent why the leave failed"
         );
     }

@@ -374,7 +374,7 @@ impl MeshSession {
     /// # Errors
     /// Returns an error if the event-loop task panicked or returned an error,
     /// or if it did not end within the leave bound of the engine
-    /// (`NODE_LEAVE`, 14.5 s): the text says so, and the node is not closed.
+    /// (`NODE_LEAVE`): the text says so, and the node is not closed.
     pub async fn leave(self) -> Result<(), SessionError> {
         self.core.leave().await
     }
