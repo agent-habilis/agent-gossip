@@ -131,9 +131,13 @@ fn remove_old_log(path: &Path, now: SystemTime) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::time::SystemTime;
+
+    use habilis_network::protocol::MeshId;
+    use habilis_network::util::mesh_runtime_dir;
 
     use super::{DEAD_LOG_KEEP, sweep_orphan_logs};
 
@@ -193,6 +197,38 @@ mod tests {
         assert!(
             fresh.exists(),
             "a folder that the scan did not empty can be the folder of a daemon that is starting"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_lock_file_that_is_a_link_is_not_swept_through() {
+        let base = scratch("linked-lock");
+        let mesh = MeshId::from("AbCdEf1234");
+        let dir = mesh_runtime_dir(&base, mesh.as_str());
+        std::fs::create_dir_all(&dir).expect("writable");
+        let chunks = dir.join("swift-cedar.chunks");
+        std::fs::create_dir_all(&chunks).expect("writable");
+        let behind = base.join("behind");
+        std::fs::create_dir_all(&behind).expect("writable");
+        let record = serde_json::json!({
+            "pid": 2_000_000_000_u32,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "swift-cedar",
+            "state_file": base.join("session.json"),
+        });
+        std::fs::write(behind.join("real.lock"), format!("{record}\n")).expect("writable");
+        let locks = base.join("locks");
+        std::fs::create_dir_all(&locks).expect("writable");
+        symlink(behind.join("real.lock"), locks.join("linked.lock"))
+            .expect("the test makes the link");
+
+        super::sweep_dead_members(&base);
+
+        assert!(
+            chunks.exists(),
+            "a link in the locks folder is no lock file, so the member behind it is not swept"
         );
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -96,6 +96,14 @@ mod tests {
         dir.join("session.json")
     }
 
+    fn remove_scratch(state_file: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(
+            state_file
+                .parent()
+                .expect("a state file sits in its scratch folder"),
+        );
+    }
+
     #[test]
     fn a_recorded_error_is_read_back_by_a_ready_that_began_after_it() {
         let state_file = scratch("round-trip");
@@ -111,6 +119,7 @@ mod tests {
             Some("max connections is 4"),
             "the error that a failed start recorded is the one that is read"
         );
+        remove_scratch(&state_file);
     }
 
     #[test]
@@ -123,6 +132,7 @@ mod tests {
             None,
             "the error of an earlier start of the session must not end the wait of a later one"
         );
+        remove_scratch(&state_file);
     }
 
     #[test]
@@ -145,6 +155,7 @@ mod tests {
             None,
             "a serving file is no failure"
         );
+        remove_scratch(&state_file);
     }
 
     #[test]
@@ -160,5 +171,6 @@ mod tests {
             0o600,
             "the state file of the engine is private, and so is this"
         );
+        remove_scratch(&state_file);
     }
 }
