@@ -265,3 +265,19 @@ jobs:
       - run: >-
           cargo check --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
           --target wasm32-unknown-unknown
+
+  # Validate and run tests for the embedded Claude Code plugin (Mod + MCP 2.0).
+  # Both commands execute offline in a child of the `claude` CLI with no API key.
+  claude-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Claude Code CLI
+        run: bun add -g @anthropic-ai/claude-code
+      - name: Validate Claude Code plugin
+        run: claude plugin validate --strict plugins/claude-code
+      - name: Run Claude Code mod tests
+        run: claude plugin test plugins/claude-code
