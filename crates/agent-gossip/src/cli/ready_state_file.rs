@@ -48,7 +48,12 @@ pub(super) async fn wait_for_ready(
         let path = state_file.to_path_buf();
         let (read, failure) = tokio::task::spawn_blocking(move || {
             let read = state_file::read_snapshot(&path);
-            let failure = start_failure::read(&path, began);
+            // A snapshot that is ready is no failed start, so the happy path reads the file once.
+            let failure = if matches!(&read, Ok(Some(snapshot)) if snapshot.ready) {
+                None
+            } else {
+                start_failure::read(&path, began)
+            };
             (read, failure)
         })
         .await?;

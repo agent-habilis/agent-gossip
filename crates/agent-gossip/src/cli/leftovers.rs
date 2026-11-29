@@ -6,6 +6,9 @@ use std::time::{Duration, SystemTime};
 use habilis_network::runtime::{DaemonState, read_record, registry};
 use habilis_network::util::mesh_runtime_dir;
 
+/// The name that a sweep adds to a chunk folder that it sets aside, then the pid of the sweep.
+const ASIDE_MARK: &str = ".removing-";
+
 /// The tracing log of a member that does not run is the record of why its run ended. It stays this long
 /// before the scan removes it.
 const DEAD_LOG_KEEP: Duration = Duration::from_hours(7 * 24);
@@ -24,9 +27,11 @@ pub(super) fn sweep_logs(base: &Path) {
 /// dead when its lock file holds a record that names a process that is gone, or a process with another
 /// start (the pid was reused), and nobody holds its lock.
 ///
-/// Nothing waits, and no daemon is asked. The lock is tried without blocking and kept for the delete: a
-/// daemon that starts for the member takes the lock first, so it never loses the socket that it just
-/// made, and a start that comes while the lock is kept is refused as it is in the stop wait of `leave`.
+/// Nothing waits, and no daemon is asked. The lock is tried without blocking and kept while the socket
+/// is removed and the chunk folder is renamed, 2 steps with no cost that grows with the files: a daemon
+/// that starts for the member takes the lock first, so it never loses the socket that it just made, and
+/// a start that comes in that moment is refused as it is in the stop wait of `leave`. The renamed folder
+/// is deleted after the lock is let go, because the delete takes as long as the folder is large.
 pub(super) fn sweep_dead_members(base: &Path) {
     let Ok(locks) = registry(base) else {
         return;
@@ -62,7 +67,35 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
         return;
     }
     remove_socket(&dir.join(format!("{}.ipc.sock", record.nickname.as_str())));
-    remove_folder(&dir.join(format!("{}.chunks", record.nickname.as_str())));
+    set_aside(&dir.join(format!("{}.chunks", record.nickname.as_str())));
+    drop(file);
+    remove_set_aside(&dir, record.nickname.as_str());
+}
+
+/// The folder of the chunks goes by a rename to a name that no daemon uses, so that the lock is not kept
+/// for the delete.
+fn set_aside(path: &Path) {
+    let is_folder = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir());
+    if !is_folder {
+        return;
+    }
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(format!("{ASIDE_MARK}{}", std::process::id()));
+    let _ = std::fs::rename(path, aside);
+}
+
+/// Delete each folder that a sweep set aside for this member, the one of this sweep and the one of an
+/// earlier sweep that ended before its delete.
+fn remove_set_aside(dir: &Path, nickname: &str) {
+    let prefix = format!("{nickname}.chunks{ASIDE_MARK}");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            remove_folder(&entry.path());
+        }
+    }
 }
 
 fn remove_socket(path: &Path) {
@@ -197,6 +230,42 @@ mod tests {
         assert!(
             fresh.exists(),
             "a folder that the scan did not empty can be the folder of a daemon that is starting"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_sweep_removes_the_chunk_folder_that_an_earlier_sweep_set_aside() {
+        let base = scratch("set-aside");
+        let mesh = MeshId::from("AbCdEf1234");
+        let dir = mesh_runtime_dir(&base, mesh.as_str());
+        let chunks = dir.join("swift-cedar.chunks");
+        let earlier = dir.join("swift-cedar.chunks.removing-77");
+        let other_member = dir.join("calm-reef.chunks.removing-77");
+        for folder in [&chunks, &earlier, &other_member] {
+            std::fs::create_dir_all(folder).expect("writable");
+            std::fs::write(folder.join("chunk"), "bytes").expect("writable");
+        }
+        let locks = base.join("locks");
+        std::fs::create_dir_all(&locks).expect("writable");
+        let record = serde_json::json!({
+            "pid": 2_000_000_000_u32,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "swift-cedar",
+            "state_file": base.join("session.json"),
+        });
+        std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
+
+        super::sweep_dead_members(&base);
+
+        assert!(
+            !chunks.exists() && !earlier.exists(),
+            "the chunk folder and the one that an earlier sweep set aside are removed"
+        );
+        assert!(
+            other_member.exists(),
+            "the folder of another member is not the business of this sweep"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
