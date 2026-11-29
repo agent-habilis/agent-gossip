@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
@@ -827,6 +827,11 @@ pub(crate) fn meta_view(state: &EventLoopState) -> MetaView {
     let absent: Vec<String> = slots.into_iter().map(str::to_owned).collect();
     let roster = state.roster_snapshot();
     let own_slot = own.to_string();
+    let peer_members: HashMap<String, Option<_>> = roster
+        .peers
+        .iter()
+        .map(|entry| (entry.key.to_string(), entry.member))
+        .collect();
     let members: BTreeMap<String, Option<String>> = document
         .as_object()
         .into_iter()
@@ -835,11 +840,7 @@ pub(crate) fn meta_view(state: &EventLoopState) -> MetaView {
             let member = if *slot == own_slot {
                 roster.own_member
             } else {
-                let entry = roster
-                    .peers
-                    .iter()
-                    .find(|entry| entry.key.to_string() == *slot);
-                entry.and_then(|entry| entry.member)
+                peer_members.get(slot).copied().flatten()
             };
             (slot.clone(), member.map(|key| key.to_string()))
         })
