@@ -48,7 +48,14 @@ test('session.start registers commands and returns cleanly even on conflict', as
   await $.session.start({ cwd: '/tmp' } as never);
   await $.session.end({ sessionId: 'test-session' } as never);
   expect(registered).toContain('gossip');
-  expect(registered).toContain('gossip-list');
+  expect(registered).toContain('gossip-create');
+  expect(registered).toContain('gossip-join');
+  expect(registered).toContain('gossip-msg');
+  expect(registered).toContain('gossip-broadcast');
+  expect(registered).toContain('gossip-task');
+  expect(registered).toContain('gossip-orchestrate');
+  expect(registered).toContain('gossip-review');
+  expect(registered).not.toContain('gossip-list');
 });
 
 test('running /gossip opens the agent-gossip pane and renders UI', async ($, on) => {

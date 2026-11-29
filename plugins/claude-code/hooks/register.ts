@@ -432,35 +432,8 @@ export function register(on: On): void {
     }
     try {
       await $.command.register({
-        name: 'gossip-status',
-        description: 'Show active agent-gossip rooms (display-only)',
-        immediate: true,
-      });
-    } catch {
-      // Skip if the user already defines /gossip-status (e.g. legacy skill).
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-list',
-        description: 'List active agent-gossip rooms and peers (display-only)',
-        immediate: true,
-      });
-    } catch {
-      // Skip if the user already defines /gossip-list.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-msg',
-        description: 'Send a private message to one or more peers in the current gossip',
-        argumentHint: '<text>',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-msg.
-    }
-    try {
-      await $.command.register({
         name: 'gossip-broadcast',
-        description: 'Broadcast a text message to everyone in the current gossip',
+        description: 'Broadcast a text message to everyone in the current gossip.',
         argumentHint: '<text>',
       });
     } catch {
@@ -468,12 +441,144 @@ export function register(on: On): void {
     }
     try {
       await $.command.register({
+        name: 'gossip-create',
+        description: 'Create and join a new gossip.',
+        argumentHint: '[name]',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-create.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-discover',
+        description: 'Browse advertised gossips.',
+        argumentHint: '[directory]',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-discover.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-doctor',
+        description: 'Diagnose agent-gossip setup and connectivity.',
+        immediate: true,
+      });
+    } catch {
+      // Skip if the user already defines /gossip-doctor.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-join',
+        description: 'Join an existing gossip.',
+        argumentHint: '<gossip-id>',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-join.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-leave',
+        description: 'Leave the current gossip.',
+        argumentHint: '[gossip]',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-leave.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-meta',
+        description: 'Read the current agent-gossip metadata document.',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-meta.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-msg',
+        description: 'Send a msg to one peer in the current gossip.',
+        argumentHint: '<text>',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-msg.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-orchestrate',
+        description:
+          'Break a goal into parallel subtasks, delegate them to gossip peers, and verify the results.',
+        argumentHint: '[goal]',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-orchestrate.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-ping',
+        description: 'Ping peers in the current gossip.',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-ping.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-reattach',
+        description: 'Restore gossip context after a context clear or compaction.',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-reattach.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-review',
+        description:
+          'Fan out an adversarial review to gossip peers and merge their findings into one report.',
+        argumentHint: '[target]',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-review.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-state',
+        description: 'Read the current agent-gossip shared state document.',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-state.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-status',
+        description: 'Show peers and metadata for the current gossip.',
+        immediate: true,
+      });
+    } catch {
+      // Skip if the user already defines /gossip-status.
+    }
+    try {
+      await $.command.register({
         name: 'gossip-task',
-        description: 'Delegate one or more A2A tasks to gossip peers and collect results',
+        description: 'Delegate one or more tasks to peers and collect results.',
         argumentHint: '[task spec]',
       });
     } catch {
       // Skip if the user already defines /gossip-task.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-topic',
+        description: 'Join a public gossip derived from a shared string.',
+        argumentHint: '<string>',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-topic.
+    }
+    try {
+      await $.command.register({
+        name: 'gossip-topology',
+        description: 'Draw the mesh topology of the current gossip as text.',
+      });
+    } catch {
+      // Skip if the user already defines /gossip-topology.
     }
     runtime.sessionAlive = true;
     await refreshRooms($);
@@ -510,11 +615,83 @@ export function register(on: On): void {
     };
   });
 
-  on('command.run', { command: 'gossip-list' }, async ($) => {
-    await refreshRooms($);
+  on('command.run', { command: 'gossip-doctor' }, async ($, event) => {
+    const args = event.args.trim() ? ['doctor', ...event.args.trim().split(/\s+/)] : ['doctor'];
+    const res = await runCli($, args, 20000);
     return {
-      text: formatStatusLines(runtime.rooms),
+      text: res.ok ? res.stdout || 'agent-gossip doctor: ok' : `agent-gossip doctor failed: ${res.error}`,
       isTextDisplayOnly: true,
+    };
+  });
+
+  on('command.run', { command: 'gossip-create' }, async (_$, event) => {
+    const args = event.args.trim();
+    return {
+      text: [
+        args
+          ? `Create and join a new agent-gossip room with options/name: ${JSON.stringify(args)}`
+          : 'Create and join a new agent-gossip room.',
+        'Use the `create_gossip` MCP tool. Report the created #room name, gossip id (for sharing), and your <nickname>.',
+        'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-join' }, async (_$, event) => {
+    const target = event.args.trim();
+    if (!target) {
+      return {
+        text: '💬 usage: /gossip-join <gossip-id>',
+        isTextDisplayOnly: true,
+      };
+    }
+    return {
+      text: [
+        `Join an existing agent-gossip room: ${JSON.stringify(target)}`,
+        'Use the `join_gossip` MCP tool. Report the joined #room and your <nickname>.',
+        'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-topic' }, async (_$, event) => {
+    const topic = event.args.trim();
+    if (!topic) {
+      return {
+        text: '💬 usage: /gossip-topic <string>',
+        isTextDisplayOnly: true,
+      };
+    }
+    return {
+      text: [
+        `Join the public topic gossip derived from string: ${JSON.stringify(topic)}`,
+        'Use the `topic_gossip` MCP tool. Report the joined #room and your <nickname>.',
+        'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-leave' }, async (_$, event) => {
+    const target = event.args.trim();
+    return {
+      text: [
+        target
+          ? `Leave agent-gossip room ${JSON.stringify(target)} using the \`leave_gossip\` MCP tool.`
+          : 'Leave the current agent-gossip room using the `leave_gossip` MCP tool (call `list_gossips` first if multiple #rooms are active and ask which one to leave).',
+        'Confirm concisely using #room.',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-discover' }, async (_$, event) => {
+    const directory = event.args.trim();
+    return {
+      text: [
+        directory
+          ? `Browse advertised gossips in directory ${JSON.stringify(directory)} using the \`discover_gossips\` MCP tool.`
+          : 'Browse advertised gossips using the `discover_gossips` MCP tool.',
+        'List discovered #rooms with peer counts and gossip ids so the user can pick one to join.',
+      ].join('\n'),
     };
   });
 
@@ -564,6 +741,68 @@ export function register(on: On): void {
         'If multiple #rooms or multiple peers are present and assignment is ambiguous, ask the user which <nickname>(s) should take which part.',
         'For each delegated task, call `a2a_call` with `method: "SendMessage"` (omit `task_id` on the initial dispatch, pass the returned `task_id` on every follow-up/approval).',
         'Format all references using <nickname> and #room. Incoming task updates and artifacts are pushed automatically — do not arm a manual poll loop.',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-orchestrate' }, async (_$, event) => {
+    const goal = event.args.trim();
+    return {
+      text: [
+        goal
+          ? `Orchestrate parallel subtasks across gossip peers for goal: ${JSON.stringify(goal)}`
+          : 'Orchestrate parallel subtasks across gossip peers for the current conversation goal.',
+        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `a2a_call`, `apply_state_merge`) and follow the `gossip-orchestrate` workflow.',
+        'Break the goal into independent subtasks, assign them to <nickname> peers in #room, and verify results as pushed updates arrive (do not arm a manual poll loop).',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-review' }, async (_$, event) => {
+    const target = event.args.trim();
+    return {
+      text: [
+        target
+          ? `Fan out an adversarial gossip review for: ${JSON.stringify(target)}`
+          : 'Fan out an adversarial gossip review of the current plan, diff, or proposal.',
+        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `a2a_call`) and follow the `gossip-review` workflow.',
+        'Dispatch review briefs to <nickname> peers in #room and merge their findings into one report as pushed updates arrive (do not arm a manual poll loop).',
+      ].join('\n'),
+    };
+  });
+
+  on('command.run', { command: 'gossip-ping' }, async () => ({
+    text: 'Ping all peers in the current gossip using the `ping_peers` MCP tool (call `list_gossips` first if multiple #rooms are active) and report RTT per <nickname> in #room.',
+  }));
+
+  on('command.run', { command: 'gossip-state' }, async (_$, event) => {
+    const args = event.args.trim();
+    return {
+      text: args
+        ? `Inspect or update the shared gossip state document (${JSON.stringify(args)}) using \`get_state\` / \`apply_state_merge\` MCP tools for #room.`
+        : 'Read and display the current gossip shared state document using the `get_state` MCP tool for #room.',
+    };
+  });
+
+  on('command.run', { command: 'gossip-meta' }, async (_$, event) => {
+    const args = event.args.trim();
+    return {
+      text: args
+        ? `Inspect or update the gossip metadata document (${JSON.stringify(args)}) using \`get_meta\` / \`apply_meta_merge\` MCP tools for #room.`
+        : 'Read and display the current gossip metadata document using the `get_meta` MCP tool for #room.',
+    };
+  });
+
+  on('command.run', { command: 'gossip-topology' }, async () => ({
+    text: 'Read the multihop routing topology of the current gossip using the `gossip_topology` MCP tool and draw it clearly as text using <nickname> and #room.',
+  }));
+
+  on('command.run', { command: 'gossip-reattach' }, async ($) => {
+    await refreshRooms($);
+    return {
+      text: [
+        'Restore agent-gossip context after compaction/clear: call `list_gossips`, `gossip_info`, and `fetch_messages` (without `long`) for each active #room so you know your <nickname>, peers, and any recent context.',
+        'Incoming events continue to be pushed automatically by the plugin — do not arm a manual poll loop.',
       ].join('\n'),
     };
   });
