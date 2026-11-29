@@ -69,7 +69,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns the gossip id (share it so others can join) and nickname. Poll `fetch_messages` to observe incoming traffic."
+        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and `` `/gossip-join $GOSSIP` `` on line 3 (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
     )]
     async fn create_gossip(
         &self,
@@ -139,7 +139,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip. On MCP 2.0 clients supporting elicitation, joining a password-protected gossip without `password` prompts the user directly; on clients without elicitation, pass `password`."
+        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip. On MCP 2.0 clients supporting elicitation, joining a password-protected gossip without `password` prompts the user directly; on clients without elicitation, pass `password`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
     )]
     async fn join_gossip(
         &self,
@@ -184,7 +184,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip."
+        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined topic `$TOPIC` as `<$NICKNAME>``."
     )]
     async fn topic_gossip(
         &self,

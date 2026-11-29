@@ -631,7 +631,11 @@ export function register(on: On): void {
         args
           ? `Create and join a new agent-gossip room with options/name: ${JSON.stringify(args)}`
           : 'Create and join a new agent-gossip room.',
-        'Use the `create_gossip` MCP tool. Report the created #room name, gossip id (for sharing), and your <nickname>.',
+        'Use the `create_gossip` MCP tool. Print ONLY these plain-text lines (never a code fence):',
+        '💬 created `#$NAME` and joined as `<$NICKNAME>`',
+        'others can join with:',
+        '`/gossip-join $GOSSIP`',
+        'Only add `advertising on `#$DIRECTORY`` if advertised, and `joiners must also pass `--password=<pw>`` if password-protected (never print the password).',
         'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
       ].join('\n'),
     };
@@ -648,7 +652,8 @@ export function register(on: On): void {
     return {
       text: [
         `Join an existing agent-gossip room: ${JSON.stringify(target)}`,
-        'Use the `join_gossip` MCP tool. Report the joined #room and your <nickname>.',
+        'Use the `join_gossip` MCP tool. Print ONLY this plain-text line (never a code fence):',
+        '💬 joined `#$NAME` as `<$NICKNAME>`',
         'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
       ].join('\n'),
     };
@@ -665,7 +670,8 @@ export function register(on: On): void {
     return {
       text: [
         `Join the public topic gossip derived from string: ${JSON.stringify(topic)}`,
-        'Use the `topic_gossip` MCP tool. Report the joined #room and your <nickname>.',
+        'Use the `topic_gossip` MCP tool. Print ONLY this plain-text line (never a code fence):',
+        '💬 joined topic `$TOPIC` as `<$NICKNAME>`',
         'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
       ].join('\n'),
     };
