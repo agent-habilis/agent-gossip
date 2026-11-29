@@ -52,6 +52,10 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 /// serves through this file is not touched. A write that fails changes nothing for the caller:
 /// `ready` then waits its limit, as it did before.
 pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
+    // A limit, not closed: a daemon of another start can become ready between this check and the
+    // rename in `write_private`, and the failure then overwrites its file until its next refresh. Two
+    // starts share one state file only when a session starts twice at once, and the skills start a
+    // session once for each pid.
     if serving(state_file) {
         return;
     }
@@ -74,7 +78,7 @@ pub(super) fn read(state_file: &Path, ready_began: u64) -> Option<String> {
     }
     let last_updated = snapshot["last_updated"].as_u64()?;
     if !ready_state_file::ready_is_fresh(last_updated)
-        || last_updated + BEFORE_READY_SECS < ready_began
+        || last_updated.saturating_add(BEFORE_READY_SECS) < ready_began
     {
         return None;
     }

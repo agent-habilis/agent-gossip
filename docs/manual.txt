@@ -905,8 +905,9 @@ COMMANDS
               and a running daemon keeps its record there: its pid, its
               start time, its mesh, its nickname and the path of its state
               file. A daemon runs when a process has that pid and that start
-              time. No daemon is asked and no lock is taken, so a stopped
-              daemon (SIGSTOP) is still listed. Each daemon that runs gets a
+              time. No daemon is asked and the lookup takes no lock, so a stopped
+              daemon (SIGSTOP) is still listed. The cleanup that follows tries
+              the lock of a dead member once, without waiting. Each daemon that runs gets a
               SIGTERM, on which it broadcasts `left` to its peers, removes
               its state file, its socket and its chunk folder, and lets go
               of its lock. leave then waits for that lock, and `confirmed`

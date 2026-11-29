@@ -185,6 +185,8 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     let signalled: Vec<(Target, bool)> = matched
         .into_iter()
         .map(|target| {
+            // A daemon that ended on its own between the discovery and this check is gone, and
+            // the report says `confirmed: false` for it: it is not signalled, and no wait confirms it.
             let sent = runs_now(&target) && process::terminate(target.pid).is_ok();
             (target, sent)
         })
