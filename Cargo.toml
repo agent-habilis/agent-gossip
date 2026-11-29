@@ -44,7 +44,7 @@ rust-version = "1.93"
 #
 # Bumping this is what carries an engine fix into the app; keep it in step with
 # agent-share, which pins the same rev.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "a4d241dc6476472c25b74d22638518e936b296df" }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "eabe5a7e37c43d2c317b2bae1b17a44bc86f309b" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
