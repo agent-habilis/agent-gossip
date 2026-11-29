@@ -11,7 +11,7 @@ use habilis_network::ops::{
     Delivered, MergeCtx, MeshSender, PendingSend, SendVerdict, StateMergeParams, blob,
     broadcast_state_merge, seal_broadcast_body,
 };
-use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
+use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
 use habilis_network::protocol::{
     AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageBody, MessageId,
     MessageKind, Nickname, Shard, ShardGroup, reassembly,
@@ -281,9 +281,12 @@ enum OutboundRoute {
     Buffer,
 }
 
-/// The route of a frame that this node sends now.
-fn outbound_route(_kind: &MessageKind, meshed: bool) -> OutboundRoute {
-    if meshed {
+/// The route of a frame that this node sends now. A directed frame is always delivered: the send
+/// decision needs no mesh for it (it goes to the endpoint of its addressee, or it fails at once), and
+/// its verdict is real. The buffer of the engine holds broadcast frames only, because its flush gives
+/// the node no verdict.
+fn outbound_route(kind: &MessageKind, meshed: bool) -> OutboundRoute {
+    if meshed || sole_addressee(kind).is_some() {
         OutboundRoute::Deliver
     } else {
         OutboundRoute::Buffer
@@ -817,7 +820,6 @@ async fn broadcast_directed_frame(
             payload_body.as_str().len()
         )
     })?;
-    ensure_buffer_room(state, chunks.len(), "task leg")?;
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     let mut frames = Vec::new();
@@ -1413,9 +1415,10 @@ struct DirectedLegPart<'source> {
     content: bool,
 }
 
-/// Broadcast (or buffer, while unmeshed) one fully-built task leg. `echo` carries the
-/// plaintext twin whose operator line surfaces (`None` for the raw shards of a split
-/// leg, which commit silently). Errors if the unmeshed buffer is full.
+/// Send one fully-built task leg to its peer. `echo` carries the plaintext twin whose operator
+/// line surfaces (`None` for the raw shards of a split leg, which commit silently). A task leg is
+/// directed, so it always goes through the send decision, meshed or not (see [`outbound_route`]):
+/// it is never buffered, and its verdict is the real one.
 async fn send_directed_leg(
     state: &mut EventLoopState,
     sender: &MeshSender,
@@ -1429,39 +1432,29 @@ async fn send_directed_leg(
         content,
         echo_as,
     } = part;
-    if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
-        // Meshed: a leg is logged, and its shards are cached for repair, only once
-        // it was sent (see `A2aApp::unsent_legs`). Directed legs go unicast, broadcasts
-        // gossip (see `transport::deliver`).
-        return match habilis_network::ops::deliver(message, bytes, state, sender).await? {
-            Delivered::Done => {
-                retain_leg(message, content);
-                if let Some(echo) = echo {
-                    print_echo(out, echo, echo_as, addressee_name(state, echo).as_ref());
-                }
-                Ok(None)
+    debug_assert_eq!(
+        outbound_route(&message.kind, state.is_meshed()),
+        OutboundRoute::Deliver,
+        "a task leg is a directed frame, and a directed frame is never buffered"
+    );
+    // A leg is logged, and its shards are cached for repair, only once it was sent (see
+    // `A2aApp::unsent_legs`). A directed leg goes unicast (see `transport::deliver`).
+    match habilis_network::ops::deliver(message, bytes, state, sender).await? {
+        Delivered::Done => {
+            retain_leg(message, content);
+            if let Some(echo) = echo {
+                print_echo(out, echo, echo_as, addressee_name(state, echo).as_ref());
             }
-            // The raw handle goes to the caller, who decides it once for the whole send and prints
-            // the echo after that verdict.
-            Delivered::Pending(pending) => {
-                retain_leg(message, content);
-                Ok(Some(pending))
-            }
-            _ => Err(anyhow::anyhow!("unsupported delivery outcome")),
-        };
-    } else if state.pending_outbound_mut().push((message.clone(), bytes)) {
-        // Buffered until the meshed edge flushes it through the send decision.
-        retain_leg(message, content);
-        if let Some(echo) = echo {
-            print_echo(out, echo, echo_as, addressee_name(state, echo).as_ref());
+            Ok(None)
         }
-    } else {
-        tracing::warn!("pending outbound buffer full; outbound message dropped");
-        return Err(anyhow::anyhow!(
-            "pending outbound buffer full; message dropped"
-        ));
+        // The raw handle goes to the caller, who decides it once for the whole send and prints
+        // the echo after that verdict.
+        Delivered::Pending(pending) => {
+            retain_leg(message, content);
+            Ok(Some(pending))
+        }
+        _ => Err(anyhow::anyhow!("unsupported delivery outcome")),
     }
-    Ok(None)
 }
 
 /// Decide the raw handle of a leg that went out in 1 frame, once, and print its echo after that verdict.
@@ -2121,7 +2114,6 @@ pub(crate) async fn send_directed_rpc(
     let chunks = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
         anyhow::anyhow!("rpc body too large: needs more than {MAX_SHARD_TOTAL} shards")
     })?;
-    ensure_buffer_room(state, chunks.len(), "rpc")?;
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
