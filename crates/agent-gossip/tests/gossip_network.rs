@@ -4666,6 +4666,64 @@ fn leave_reports_the_member_key_of_the_daemon_it_stopped() {
     let _ = fs::remove_file(anchor_log);
 }
 
+/// The refusal of a second start of one mesh and nickname comes from the host while the event loop runs,
+/// before the daemon is ready. `ready` says it at once, as it does for a refusal that comes before the loop.
+#[test]
+fn ready_reports_a_second_start_of_one_member_at_once() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, _) = spawn_discoverable_daemon("refuse-ready-anchor");
+    let dir = std::env::temp_dir().join(format!("refuse-ready-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let first_state = dir.join("first.json");
+    let stderr = tmp_log("refuse-ready");
+    let first = start_keyed_node(
+        &NodeSpec {
+            mesh: &mesh,
+            nickname: "ready-member",
+            state: &first_state,
+        },
+        false,
+        &stderr,
+    );
+
+    let second_state = dir.join("second.json");
+    let owner = process::parent_of(std::process::id()).expect("the test process has a parent");
+    let mut launch = common::test_cmd();
+    launch.args([
+        "join",
+        &mesh,
+        "--nickname",
+        "ready-member",
+        "--owner-pid",
+        &owner.to_string(),
+        "--state-file",
+    ]);
+    launch.arg(&second_state);
+    let launched: std::process::Output = output_within(&mut launch, QUERY_LIMIT);
+    let started = Instant::now();
+    let mut ready = common::test_cmd();
+    ready.args(["ready", "--timeout-secs", "20", "--state-file"]);
+    ready.arg(&second_state);
+    let out: std::process::Output = output_within(&mut ready, Duration::from_secs(30));
+    let waited = started.elapsed();
+    crash(first);
+
+    assert!(
+        launched.status.success(),
+        "the detached launcher returns 0 before the daemon is checked: {launched:?}"
+    );
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success()
+            && message.contains("another daemon already runs as ready-member")
+            && waited < Duration::from_secs(10),
+        "ready must fail within 10 s with the refusal of the host, and it gave {out:?} after {waited:?}"
+    );
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+}
+
 /// A second start of one mesh and nickname is refused with the message of the host, and the first daemon is
 /// not harmed: it still answers on its own socket.
 #[test]

@@ -1,4 +1,6 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use habilis_network::ops::blob::{BlobServer, ContentId};
@@ -39,6 +41,9 @@ pub(crate) struct SurfacedIo {
 pub(crate) struct Startup {
     pub(crate) drift: Option<String>,
     pub(crate) a2a_port: Option<u16>,
+    /// Set when the engine emits `Ready`, so that the daemon can tell an error of its start from an
+    /// error of its run. The sink is owned by the engine, and the starter reads the flag.
+    pub(crate) ready_seen: Arc<AtomicBool>,
 }
 
 /// Renders `Ready` with this product's startup diagnostics attached, and passes
@@ -62,6 +67,7 @@ impl habilis_network::embed::NodeSink for StartupSink {
             nickname,
         } = &event
         {
+            self.startup.ready_seen.store(true, Ordering::Release);
             self.output.ready(crate::emission::ReadyParams {
                 mesh,
                 name,

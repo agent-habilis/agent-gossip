@@ -1,18 +1,18 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::Result;
 use habilis_network::runtime::{
-    EventLoopConfig, Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
+    Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
 };
 use habilis_network::util::logging;
-use tokio::sync::mpsc;
 
 use super::args::SharedServerOpts;
 use super::detach_if_owned::detach_if_owned;
 use super::{agent, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
-use crate::a2a::rpc_error::A2aRequest;
 use crate::api;
-use crate::api::advertiser::Advertiser;
 use crate::emission::{Output, OutputMode};
 
 /// Build the output sink, set up the mesh, and run the event loop. The
@@ -22,44 +22,26 @@ use crate::emission::{Output, OutputMode};
 pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) -> Result<()> {
     detach_if_owned(&shared)?;
     let state_file = shared.state_file.clone();
-    // Only the start is recorded: an error of the event loop comes after the daemon was ready and
-    // removed its own state file, and a record then would read as the failure of the next start.
-    let started = start(resolved, shared).await.inspect_err(|error| {
-        if let Some(state_file) = &state_file {
-            start_failure::record(state_file, error);
-        }
-    })?;
-    started.run().await
-}
-
-/// A session whose mesh is set up and whose event loop has not started.
-struct Started {
-    config: EventLoopConfig,
-    app: A2aApp,
-    http_rx: Option<mpsc::Receiver<A2aRequest>>,
-    // Held for the session's lifetime: the process ends the task when it exits.
-    advertiser: Option<Advertiser>,
-}
-
-impl Started {
-    async fn run(self) -> Result<()> {
-        let Self {
-            config,
-            app,
-            http_rx,
-            advertiser: _advertiser,
-        } = self;
-        // Boxed for the same reason `create` boxes the session future: it carries
-        // the whole `EventLoopConfig` and sits just over clippy's `large_futures`
-        // budget on 64-bit Linux (it fits under it on aarch64 macOS).
-        Box::pin(run_event_loop(config, app, None, http_rx))
-            .await
-            .map_err(anyhow::Error::from)
+    let ready_seen = Arc::new(AtomicBool::new(false));
+    let result = serve(resolved, shared, &ready_seen).await;
+    // Only an error before `Ready` is a failed start. The engine takes the lock of the member inside
+    // the event loop, before `Ready`, so the line is not the end of the setup. An error after `Ready`
+    // comes when the daemon has removed its own state file, and a record then would read as the
+    // failure of the next start.
+    let before_ready = !ready_seen.load(Ordering::Acquire);
+    if let (Err(error), Some(state_file), true) = (&result, &state_file, before_ready) {
+        start_failure::record(state_file, error);
     }
+    result
 }
 
-/// The start of one session: bind, set up the mesh and set the owner.
-async fn start(resolved: Resolved, shared: SharedServerOpts) -> Result<Started> {
+/// The mesh of one session: the setup, then the event loop until it ends. `ready_seen` is set when the
+/// engine emits `Ready`.
+async fn serve(
+    resolved: Resolved,
+    shared: SharedServerOpts,
+    ready_seen: &Arc<AtomicBool>,
+) -> Result<()> {
     let Resolved {
         kind,
         author,
@@ -95,6 +77,7 @@ async fn start(resolved: Resolved, shared: SharedServerOpts) -> Result<Started> 
     let io = SurfacedIo::new(out).set_startup(Startup {
         drift,
         a2a_port: a2a_serve_port,
+        ready_seen: Arc::clone(ready_seen),
     });
     let sink = io.sink();
     let mut app = A2aApp::new_with_io(io);
@@ -122,8 +105,10 @@ async fn start(resolved: Resolved, shared: SharedServerOpts) -> Result<Started> 
     };
     app.set_member(config.member_key());
     // Advertising (`create --advertise`): start the re-broadcast task. It
-    // reaches the directory over this mesh's own lookups.
-    let advertiser = advertise_directory
+    // reaches the directory over this mesh's own lookups. The handle is
+    // held for the session's lifetime — on the CLI the process exits (via
+    // signal) before it would drop, which tears the task down.
+    let _advertiser = advertise_directory
         .zip(directory_lookups)
         .zip(live_count)
         .map(|((directory, lookups), counter)| {
@@ -137,10 +122,10 @@ async fn start(resolved: Resolved, shared: SharedServerOpts) -> Result<Started> 
     // First point where mesh id + nickname are known — attach the
     // buffered log sink here (see `logging`).
     logging::attach(config.mesh_id(), config.author());
-    Ok(Started {
-        config,
-        app,
-        http_rx,
-        advertiser,
-    })
+    // Boxed for the same reason `create` boxes the session future: it carries
+    // the whole `EventLoopConfig` and sits just over clippy's `large_futures`
+    // budget on 64-bit Linux (it fits under it on aarch64 macOS).
+    Box::pin(run_event_loop(config, app, None, http_rx))
+        .await
+        .map_err(anyhow::Error::from)
 }
