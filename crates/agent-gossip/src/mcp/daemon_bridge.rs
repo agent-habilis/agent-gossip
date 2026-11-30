@@ -180,6 +180,7 @@ impl DaemonBridge {
         &self,
         subcommand: &str,
         extra_args: &[String],
+        stdin_secret: Option<&str>,
     ) -> Result<MeshRef, McpError> {
         let exe = std::env::current_exe().map_err(|error| {
             McpError::internal_error(format!("locate agent-gossip binary: {error}"), None)
@@ -188,7 +189,10 @@ impl DaemonBridge {
         std::fs::create_dir_all(&sessions_dir).map_err(|error| {
             McpError::internal_error(format!("create {}: {error}", sessions_dir.display()), None)
         })?;
-        let state_file = sessions_dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+        let session_anchor =
+            process::parent_of(std::process::id()).unwrap_or_else(std::process::id);
+        let state_file =
+            sessions_dir.join(format!("p{session_anchor}-{}.json", uuid::Uuid::new_v4()));
 
         let mut command = Command::new(exe);
         if let Some(base) = crate::runtime_base::override_path() {
@@ -196,6 +200,9 @@ impl DaemonBridge {
         }
         command.arg(subcommand);
         command.args(extra_args);
+        if stdin_secret.is_some() {
+            command.arg("--password-stdin");
+        }
         command.arg("--state-file").arg(&state_file);
         command
             .arg("--owner-pid")
@@ -209,13 +216,29 @@ impl DaemonBridge {
         if self.tuning.directory_private {
             command.arg("--directory-private");
         }
-        command.stdin(Stdio::null());
+        command.stdin(if stdin_secret.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         command.stdout(Stdio::null());
         command.stderr(Stdio::piped());
 
         let mut child = command.spawn().map_err(|error| {
             McpError::internal_error(format!("spawn agent-gossip {subcommand}: {error}"), None)
         })?;
+        if let Some(secret) = stdin_secret
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            use tokio::io::AsyncWriteExt as _;
+            stdin.write_all(secret.as_bytes()).await.map_err(|error| {
+                McpError::internal_error(
+                    format!("write password to daemon launcher stdin: {error}"),
+                    None,
+                )
+            })?;
+            drop(stdin);
+        }
         let stderr_handle = child.stderr.take();
 
         let status = child.wait().await.map_err(|error| {
@@ -495,7 +518,11 @@ fn owned_session_pids() -> HashSet<u32> {
             let Some(daemon_pid) = entry.pid else {
                 continue;
             };
-            if is_owned_by_mcp_session(daemon_pid, entry.owner_pid, self_pid, parent_pid) {
+            let caller = SessionCaller {
+                self_pid,
+                parent_pid,
+            };
+            if is_owned_by_mcp_session(&path, daemon_pid, entry.owner_pid, caller) {
                 owned.insert(daemon_pid);
             }
         }
@@ -503,26 +530,53 @@ fn owned_session_pids() -> HashSet<u32> {
     owned
 }
 
-fn is_owned_by_mcp_session(
-    daemon_pid: u32,
-    owner_pid: Option<u32>,
+#[derive(Clone, Copy)]
+struct SessionCaller {
     self_pid: u32,
     parent_pid: Option<u32>,
+}
+
+/// Extract the harness anchor PID from an MCP state file named
+/// `mcp-sessions/p<pid>-<uuid>.json`, so a replacement MCP server or sibling
+/// plugin CLI under the same harness can still find daemons after an MCP
+/// server restart.
+pub(crate) fn mcp_session_anchor(path: &Path) -> Option<u32> {
+    if path.parent()?.file_name()?.to_str()? != "mcp-sessions" {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let rest = stem.strip_prefix('p')?;
+    let (pid_str, _) = rest.split_once('-')?;
+    pid_str.parse::<u32>().ok()
+}
+
+fn is_owned_by_mcp_session(
+    state_path: &Path,
+    daemon_pid: u32,
+    owner_pid: Option<u32>,
+    caller: SessionCaller,
 ) -> bool {
-    if owner_pid == Some(self_pid) || process::ancestry_contains(daemon_pid, self_pid) {
+    if owner_pid == Some(caller.self_pid) || process::ancestry_contains(daemon_pid, caller.self_pid)
+    {
         return true;
     }
-    // A daemon explicitly owned by a sibling `agent-gossip` MCP server belongs
-    // to that server, even when both servers share a parent process.
+    // A daemon explicitly owned by a *live* sibling `agent-gossip` MCP server
+    // belongs to that server, even when both servers share a parent process.
+    // Once that predecessor exits, a replacement MCP server under the same
+    // harness `parent_pid` may adopt it via the recorded session anchor.
     if let Some(owner) = owner_pid
-        && owner != self_pid
+        && owner != caller.self_pid
+        && process::is_alive(owner)
         && process::comm_of(owner).as_deref() == Some("agent-gossip")
     {
         return false;
     }
-    let Some(anchor) = parent_pid else {
+    let Some(anchor) = caller.parent_pid else {
         return false;
     };
+    if mcp_session_anchor(state_path) == Some(anchor) {
+        return true;
+    }
     process::ancestry_contains(daemon_pid, anchor)
         || owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))

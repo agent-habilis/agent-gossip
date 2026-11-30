@@ -61,9 +61,15 @@ pub(crate) enum IpcCommand {
     },
     /// Arm an RTT round: the daemon broadcasts a ping probe, collects
     /// pongs for a fixed window, and emits a `ping_report` on its
-    /// `--output json` stream. Fire-and-forget — the ack is immediate.
+    /// `--output json` stream. When `wait` is false (default), the ack is
+    /// immediate; when `wait` is true, the response carries the exact round's
+    /// `{"peers":[{"nickname":...,"rtt_ms":...}]}` once the window closes.
     #[serde(rename = "ping")]
-    Ping { mesh: MeshId },
+    Ping {
+        mesh: MeshId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+    },
     /// Worker-emit a `TaskStatusUpdate` on a task we're serving (`a2a status`).
     #[serde(rename = "a2a_status")]
     A2aStatus {
@@ -157,7 +163,7 @@ impl Addressed for IpcCommand {
             IpcCommand::Broadcast { mesh, .. }
             | IpcCommand::Msg { mesh, .. }
             | IpcCommand::Poll { mesh, .. }
-            | IpcCommand::Ping { mesh }
+            | IpcCommand::Ping { mesh, .. }
             | IpcCommand::A2aStatus { mesh, .. }
             | IpcCommand::A2aArtifact { mesh, .. }
             | IpcCommand::Peers { mesh }
@@ -380,13 +386,23 @@ impl IpcRequest<'_> {
         false
     }
 
-    async fn ping(self) -> bool {
+    async fn ping(self, wait: bool) -> bool {
         let Self {
             resp_tx,
             state,
             context,
             ..
         } = self;
+        if wait {
+            let (tx, rx) = oneshot::channel();
+            start_ping_round(state, context, Some(tx)).await;
+            tracing::debug!("IPC ping (wait) command received; round armed");
+            tokio::spawn(async move {
+                let rows = rx.await.unwrap_or_default();
+                let _ = resp_tx.send(format_ping_reply(rows));
+            });
+            return true;
+        }
         // Start a fresh round (replacing any in flight): the engine arms
         // it and broadcasts the first probe, and its event loop sends the
         // second. Pongs are collected by the gossip receive path; the
@@ -523,6 +539,19 @@ impl IpcRequest<'_> {
     }
 }
 
+fn format_ping_reply(rows: Vec<(Nickname, u64)>) -> String {
+    let peers: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(nickname, rtt_ms)| {
+            serde_json::json!({
+                "nickname": nickname.as_str(),
+                "rtt_ms": rtt_ms,
+            })
+        })
+        .collect();
+    serde_json::json!({ "peers": peers }).to_string()
+}
+
 fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<PendingSend>) {
     when_sent(pending, move |verdict| {
         let _ = resp_tx.send(match verdict {
@@ -579,7 +608,7 @@ pub(crate) async fn handle_ipc_command(
             after,
             long,
         } => request.poll(after, long).await,
-        IpcCommand::Ping { mesh: _ } => request.ping().await,
+        IpcCommand::Ping { mesh: _, wait } => request.ping(wait).await,
         IpcCommand::A2aStatus {
             mesh: _,
             task_id,
@@ -1034,6 +1063,7 @@ mod tests {
         let expected = MeshId::from("test");
         let command = IpcCommand::Ping {
             mesh: expected.clone(),
+            wait: false,
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(
@@ -1042,10 +1072,11 @@ mod tests {
         );
         let parsed: IpcCommand =
             serde_json::from_str(&json).expect("the JSON text comes from the test itself");
-        let IpcCommand::Ping { mesh } = parsed else {
+        let IpcCommand::Ping { mesh, wait } = parsed else {
             panic!("expected Ping");
         };
         assert_eq!(mesh, expected, "the ping keeps the mesh");
+        assert!(!wait, "default wait deserializes to false");
     }
 
     #[test]

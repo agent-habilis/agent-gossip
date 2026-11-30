@@ -26,7 +26,7 @@ use super::skill_catalog::SkillCatalog;
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, DiscoverMeshesArgs,
     DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, GossipOptArgs,
-    JoinMeshArgs, LeaveResult, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs, PingResult,
+    JoinMeshArgs, LeaveResult, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs,
     SendBroadcastArgs, SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult,
     mcp_app, ok_json, parse_nickname, parse_task_id, parse_task_state, worker_leg_message,
 };
@@ -107,9 +107,6 @@ impl AgentGossipServer {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
         }
-        if let Some(password) = args.password {
-            cli_args.push(format!("--password={password}"));
-        }
         for item in &args.lookup {
             if let Some(value) = item.to_possible_value() {
                 cli_args.push("--lookup".to_owned());
@@ -135,7 +132,10 @@ impl AgentGossipServer {
             }
         }
 
-        let result = self.bridge.spawn_daemon("create", &cli_args).await?;
+        let result = self
+            .bridge
+            .spawn_daemon("create", &cli_args, args.password.as_deref())
+            .await?;
         ok_json(result)
     }
 
@@ -176,11 +176,11 @@ impl AgentGossipServer {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
         }
-        if let Some(password) = args.password {
-            cli_args.push(format!("--password={password}"));
-        }
 
-        let result = self.bridge.spawn_daemon("join", &cli_args).await?;
+        let result = self
+            .bridge
+            .spawn_daemon("join", &cli_args, args.password.as_deref())
+            .await?;
         ok_json(result)
     }
 
@@ -220,7 +220,7 @@ impl AgentGossipServer {
             cli_args.push(nick.as_str().to_owned());
         }
 
-        let result = self.bridge.spawn_daemon("topic", &cli_args).await?;
+        let result = self.bridge.spawn_daemon("topic", &cli_args, None).await?;
         ok_json(result)
     }
 
@@ -410,62 +410,25 @@ impl AgentGossipServer {
         Parameters(args): Parameters<GossipOptArgs>,
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
-        let before_raw = self
-            .bridge
-            .send_ipc(
-                &daemon,
-                &IpcCommand::Poll {
-                    mesh: daemon.mesh.clone(),
-                    after: Some(0),
-                    long: false,
-                },
-            )
-            .await?;
-        let mut cursor = last_seq_in_poll(&before_raw).unwrap_or(0);
-
-        let ack = self
+        let raw = self
             .bridge
             .send_ipc(
                 &daemon,
                 &IpcCommand::Ping {
                     mesh: daemon.mesh.clone(),
+                    wait: true,
                 },
             )
             .await?;
-        let ack_val: serde_json::Value = serde_json::from_str(&ack)
-            .map_err(|error| McpError::internal_error(format!("parse ping ack: {error}"), None))?;
-        check_ipc_error(&ack_val)?;
-
-        let deadline = Instant::now() + Duration::from_secs(12);
-        while Instant::now() < deadline {
-            let poll_raw = self
-                .bridge
-                .send_ipc(
-                    &daemon,
-                    &IpcCommand::Poll {
-                        mesh: daemon.mesh.clone(),
-                        after: Some(cursor),
-                        long: true,
-                    },
-                )
-                .await?;
-            if let Some(seq) = last_seq_in_poll(&poll_raw) {
-                cursor = seq;
-            }
-            if let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&poll_raw) {
-                for item in items {
-                    if item.get("event").and_then(serde_json::Value::as_str) == Some("ping_report")
-                    {
-                        let peers = item
-                            .get("peers")
-                            .cloned()
-                            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-                        return ok_json(serde_json::json!({ "peers": peers }));
-                    }
-                }
-            }
-        }
-        ok_json(PingResult { peers: Vec::new() })
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+            McpError::internal_error(format!("parse ping reply: {error}"), None)
+        })?;
+        check_ipc_error(&parsed)?;
+        let peers = parsed
+            .get("peers")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        ok_json(serde_json::json!({ "peers": peers }))
     }
 
     #[tool(
@@ -982,9 +945,4 @@ fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {
         return Err(McpError::internal_error(message.to_owned(), None));
     }
     ok_json(serde_json::json!({ "ok": true }))
-}
-
-fn last_seq_in_poll(raw: &str) -> Option<u64> {
-    let items: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
-    items.last()?.get("seq").and_then(serde_json::Value::as_u64)
 }

@@ -16,8 +16,12 @@ use crate::emission::{Output, OutputMode};
 /// shared spine of `create` and `join` — `resolved` carries the
 /// already-resolved [`SetupKind`], author,
 /// and advertise directory (see [`habilis_network::runtime::Resolved`]).
-pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) -> Result<()> {
-    detach_if_owned(&shared)?;
+pub(super) async fn run_session(
+    resolved: Resolved,
+    shared: SharedServerOpts,
+    stdin_secret: Option<&str>,
+) -> Result<()> {
+    detach_if_owned(&shared, stdin_secret)?;
     let Resolved {
         kind,
         author,

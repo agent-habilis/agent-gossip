@@ -53,10 +53,17 @@ fn discover() -> Discovery {
 }
 
 /// Whether the session anchored at `anchor` owns this daemon: the daemon is
-/// its descendant, or the daemon named the anchor, or one of its descendants,
-/// as its owner.
+/// its descendant, the daemon named the anchor (or one of its descendants) as
+/// its owner, or an MCP state file under `mcp-sessions/p<pid>-*.json` names the
+/// anchor (or an ancestor of this CLI process, e.g. when a plugin runs
+/// `agent-gossip session` through a wrapper or after an MCP server restart).
 fn owned_by(target: &Target, anchor: u32) -> bool {
-    process::ancestry_contains(target.pid, anchor)
+    let self_pid = std::process::id();
+    let mcp_anchor_matches = crate::mcp::mcp_session_anchor(&target.path).is_some_and(|recorded| {
+        recorded == anchor || process::ancestry_contains(self_pid, recorded)
+    });
+    mcp_anchor_matches
+        || process::ancestry_contains(target.pid, anchor)
         || target
             .owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
