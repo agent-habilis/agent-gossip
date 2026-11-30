@@ -13,10 +13,11 @@ use include_dir::{Dir, include_dir};
 pub(crate) static SKILLS: Dir<'_> = include_dir!("$OUT_DIR/skills");
 
 /// The Claude Code Plugin (Mod + MCP 2.0 `.mcp.json`) embedded at compile time
-/// from `plugins/claude-code/` and installed into `~/.claude/skills/agent-gossip/`.
+/// from `plugins/claude-code/` and installed into `~/.claude/skills/gossip/`.
 pub(crate) static CLAUDE_CODE_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/claude-code-plugin");
 
-pub(crate) const CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "agent-gossip";
+pub(crate) const CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "gossip";
+const LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "agent-gossip";
 
 const OWNED_SKILL_DIRS: &[&str] = &[
     "gossip-broadcast",
@@ -158,9 +159,12 @@ impl Agent {
                 let root = self.install_path(home);
                 let plugin_ok =
                     dir_in_sync(&CLAUDE_CODE_PLUGIN, &root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
-                let legacy_present = owned_skill_dirs_under(&root)
-                    .into_iter()
-                    .any(|path| path.is_symlink() || path.exists());
+                let legacy_plugin = root.join(LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME);
+                let legacy_present = legacy_plugin.is_symlink()
+                    || legacy_plugin.exists()
+                    || owned_skill_dirs_under(&root)
+                        .into_iter()
+                        .any(|path| path.is_symlink() || path.exists());
                 plugin_ok && !legacy_present
             }
             Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
@@ -174,6 +178,7 @@ impl Agent {
         let mut dirs = owned_skill_dirs_under(&root);
         if matches!(self, Agent::ClaudeCode) {
             dirs.push(root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
+            dirs.push(root.join(LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME));
         }
         dirs
     }

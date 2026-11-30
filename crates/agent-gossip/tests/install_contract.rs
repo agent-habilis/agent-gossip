@@ -182,7 +182,17 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
     let home = std::env::temp_dir().join(format!("agent-gossip-clean-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     // Two harnesses present, three absent: the roster must distinguish them.
-    std::fs::create_dir_all(home.join(".claude")).expect("seeding a fake claude-code");
+    // Seed legacy standalone `gossip-*` skills + legacy `agent-gossip` dir under
+    // Claude Code to verify `plug` migrates them cleanly to the `gossip` plugin.
+    std::fs::create_dir_all(home.join(".claude/skills/gossip-create"))
+        .expect("seeding legacy claude-code skill");
+    std::fs::write(
+        home.join(".claude/skills/gossip-create/SKILL.md"),
+        "legacy skill",
+    )
+    .expect("seeding legacy claude-code SKILL.md");
+    std::fs::create_dir_all(home.join(".claude/skills/agent-gossip"))
+        .expect("seeding legacy claude-code plugin dir");
     std::fs::create_dir_all(home.join(".codex")).expect("seeding a fake codex");
 
     let plug = common::test_cmd()
@@ -212,9 +222,17 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
         );
     }
 
-    // Claude Code receives the auto-loaded plugin (`agent-gossip@skills-dir`)
-    // instead of the 17 standalone `gossip-*` skills.
-    let claude_plugin = home.join(".claude/skills/agent-gossip");
+    // Claude Code receives the auto-loaded plugin (`gossip@skills-dir`)
+    // and legacy standalone `gossip-*` skills + `agent-gossip/` are removed.
+    assert!(
+        !home.join(".claude/skills/gossip-create").exists(),
+        "plug removes legacy standalone gossip-* skills from Claude Code"
+    );
+    assert!(
+        !home.join(".claude/skills/agent-gossip").exists(),
+        "plug removes legacy agent-gossip plugin dir from Claude Code"
+    );
+    let claude_plugin = home.join(".claude/skills/gossip");
     assert!(
         claude_plugin.join(".claude-plugin/plugin.json").is_file(),
         "plug installs the Claude Code plugin manifest"
@@ -227,6 +245,10 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
         claude_plugin.join("hooks/hooks.json").is_file()
             && claude_plugin.join("hooks/register.ts").is_file(),
         "plug installs the Claude Code Mod hooks module"
+    );
+    assert!(
+        claude_plugin.join("skills/create/SKILL.md").is_file(),
+        "plug installs the bundled plugin skills"
     );
 
     // Other harnesses (e.g. Codex) keep the 17 standalone `gossip-*` skills.
