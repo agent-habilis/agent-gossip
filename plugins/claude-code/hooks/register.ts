@@ -498,10 +498,48 @@ async function watchRoom(
   key: string,
   gossip: string,
   nickname: string,
+  seedHistoryOnly = false,
 ): Promise<void> {
   runtime.activeWatchers.set(key, true);
   let lastLoggedPassiveSeq = 0;
   try {
+    if (seedHistoryOnly && !runtime.lastSeqByGossip.has(key)) {
+      const seed = await runCli($, [
+        'poll',
+        '--gossip',
+        gossip,
+        '--nickname',
+        nickname,
+        '--after',
+        '0',
+      ]);
+      if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) return;
+      if (seed.ok && seed.stdout) {
+        try {
+          const raw = JSON.parse(seed.stdout) as unknown;
+          const parsed = Array.isArray(raw) ? (raw as SurfacedEvent[]) : [];
+          let maxSeq = 0;
+          let taskChanged = false;
+          for (const ev of parsed) {
+            if (typeof ev.seq === 'number' && ev.seq > maxSeq) {
+              maxSeq = ev.seq;
+            }
+            if (trackTaskEvent(runtime.tasks, ev, gossip, nickname)) {
+              taskChanged = true;
+            }
+          }
+          setRoomCursor(key, maxSeq);
+          lastLoggedPassiveSeq = maxSeq;
+          if (taskChanged) {
+            syncTasksClosedTimestamp();
+            syncTaskShimmer($);
+            await $.ui.invalidate('ui.render');
+          }
+        } catch {
+          // Ignore malformed history snapshot and fall through to long-poll.
+        }
+      }
+    }
     while (runtime.sessionAlive && runtime.activeWatchers.get(key)) {
       const cursor = runtime.lastSeqByGossip.get(key) ?? 0;
       const res = await runCli(
@@ -589,7 +627,7 @@ async function watchRoom(
   }
 }
 
-function syncRoomWatchers($: EngineInterface): void {
+function syncRoomWatchers($: EngineInterface, seedHistoryOnly = false): void {
   const activeGossips = new Set(runtime.rooms.map((room) => room.gossip));
   const activeKeys = new Set(
     runtime.rooms
@@ -619,11 +657,14 @@ function syncRoomWatchers($: EngineInterface): void {
     const key = daemonWatcherKey(room);
     if (runtime.activeWatchers.has(key)) continue;
     if (runtime.activeWatchers.size >= MAX_WATCHERS) break;
-    void watchRoom($, key, room.gossip, room.nickname);
+    void watchRoom($, key, room.gossip, room.nickname, seedHistoryOnly);
   }
 }
 
-async function refreshRooms($: EngineInterface): Promise<void> {
+async function refreshRooms(
+  $: EngineInterface,
+  options?: { seedHistoryOnly?: boolean },
+): Promise<void> {
   const res = await runCli($, ['session']);
   if (!res.ok) {
     return;
@@ -644,7 +685,7 @@ async function refreshRooms($: EngineInterface): Promise<void> {
     runtime.tasksAutoHidden = true;
     await $.ui.invalidate('ui.render');
   }
-  syncRoomWatchers($);
+  syncRoomWatchers($, options?.seedHistoryOnly ?? false);
 }
 
 export function parseSessionList(stdout: string): RoomEntry[] {
@@ -838,7 +879,7 @@ export function register(on: On): void {
       // Skip if the user already defines /gossip-doctor.
     }
     runtime.sessionAlive = true;
-    await refreshRooms($);
+    await refreshRooms($, { seedHistoryOnly: true });
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
         void refreshRooms($);
