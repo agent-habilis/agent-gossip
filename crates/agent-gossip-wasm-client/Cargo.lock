@@ -1300,7 +1300,7 @@ dependencies = [
 [[package]]
 name = "habilis-network"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1339,7 +1339,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-chunks"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1353,7 +1353,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-doc"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "bs58",
  "chacha20poly1305",
@@ -1368,7 +1368,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-gossip-transport"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "bytes",
  "habilis-network-iroh-transport-util",
@@ -1386,7 +1386,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1406,7 +1406,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-transport-util"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "iroh",
 ]
@@ -1414,7 +1414,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1441,7 +1441,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-logging"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "anyhow",
  "habilis-network-protocol",
@@ -1453,7 +1453,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-protocol"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1478,7 +1478,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-util"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=950a7768b5e66cef9502100ba79fe552a4b73e9b#950a7768b5e66cef9502100ba79fe552a4b73e9b"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=7899cc21382155b55e57f7898f60a4d05bd8239a#7899cc21382155b55e57f7898f60a4d05bd8239a"
 dependencies = [
  "tokio",
  "tracing",
@@ -2005,7 +2005,7 @@ dependencies = [
 [[package]]
 name = "iroh-gossip"
 version = "0.103.0"
-source = "git+https://github.com/agent-habilis/iroh-gossip?rev=81bd1e26eeea71a1c0e9be7c187e0c4e49294cbe#81bd1e26eeea71a1c0e9be7c187e0c4e49294cbe"
+source = "git+https://github.com/agent-habilis/iroh-gossip?rev=cf9b1671de0b4e96e6da474453052c92bee28632#cf9b1671de0b4e96e6da474453052c92bee28632"
 dependencies = [
  "blake3",
  "bytes",
