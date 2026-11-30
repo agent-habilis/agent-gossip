@@ -4,10 +4,16 @@ import {
   filterPushableEvents,
   formatAbovePromptText,
   formatPushPrompt,
+  formatTaskRow,
+  formatTaskSummaryHeader,
   formatToolSummary,
   isGossipToolName,
   parseSessionList,
   register,
+  selectVisibleTasks,
+  splitInboundEvents,
+  trackTaskEvent,
+  type TrackedTask,
 } from '../hooks/register';
 
 const DEFAULT_SCROLL = {
@@ -48,13 +54,7 @@ test('session.start registers commands and returns cleanly even on conflict', as
   await $.session.start({ cwd: '/tmp' } as never);
   await $.session.end({ sessionId: 'test-session' } as never);
   expect(registered).toContain('gossip');
-  expect(registered).toContain('gossip-create');
-  expect(registered).toContain('gossip-join');
-  expect(registered).toContain('gossip-msg');
-  expect(registered).toContain('gossip-broadcast');
-  expect(registered).toContain('gossip-task');
-  expect(registered).toContain('gossip-orchestrate');
-  expect(registered).toContain('gossip-review');
+  expect(registered).toContain('gossip-doctor');
   expect(registered).not.toContain('gossip-list');
 });
 
@@ -91,7 +91,7 @@ test('running /gossip opens the agent-gossip pane and renders UI', async ($, on)
   expect(opened.length).toBe(1);
 
   const mounted = await $.ui.mount({
-    plugin: 'agent-gossip',
+    plugin: 'gossip',
     surface: 'terminal',
     component: 'Pane',
     props: {
@@ -102,16 +102,16 @@ test('running /gossip opens the agent-gossip pane and renders UI', async ($, on)
       scroll: DEFAULT_SCROLL,
       view: DEFAULT_VIEW,
     } as never,
-    requestId: 'agent-gossip',
+    requestId: 'gossip',
     viewport: { columns: 100, rows: 30 },
   });
   const paneJson = JSON.stringify(await mounted.drawn());
-  expect(paneJson).toContain('agent-gossip');
+  expect(paneJson).toContain('💬 gossip');
   expect(paneJson).toContain('#swift-cedar');
   mounted.unmount();
 
   const bar = await $.ui.mount({
-    plugin: 'agent-gossip',
+    plugin: 'gossip',
     surface: 'terminal',
     component: 'AbovePrompt',
     props: {
@@ -171,8 +171,10 @@ test('identifies and formats agent-gossip MCP tool rows compactly', () => {
 test('formats AbovePrompt status band only when rooms are active', () => {
   expect(formatAbovePromptText([])).toBeNull();
   expect(
-    formatAbovePromptText([{ gossip: 'abc123', name: 'swift-cedar', peer_count: 3 }]),
-  ).toBe('● gossip: #swift-cedar (3 peers) · /gossip');
+    formatAbovePromptText([
+      { gossip: 'abc123', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
+    ]),
+  ).toBe('💬 on #swift-cedar as <alice> with 3 peers');
 });
 
 test('parses session list JSON shapes', () => {
@@ -221,7 +223,25 @@ test('filters and formats inbound gossip events for push delivery', () => {
         seq: 3,
         event: 'receipt',
         author: 'apex-raven',
-        visible: false,
+        is_visible: false,
+      },
+      {
+        seq: 4,
+        event: 'task',
+        author: 'apex-raven',
+        task_id: 't-1',
+        kind: 'status-update',
+        state: 'working',
+        is_visible: false,
+      },
+      {
+        seq: 5,
+        event: 'task',
+        author: 'apex-raven',
+        task_id: 't-1',
+        kind: 'status-update',
+        state: 'completed',
+        is_visible: false,
       },
     ],
     'wager-honey',
@@ -233,23 +253,214 @@ test('filters and formats inbound gossip events for push delivery', () => {
     { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'wager-honey' },
     inbound,
   );
-  expect(prompt).toContain('#cairn-trace');
-  expect(prompt).toContain('<apex-raven> → <wager-honey>: hi');
+  expect(prompt).toContain('💬️ <apex-raven> → <wager-honey>: hi');
 });
 
-test('suppresses synthetic push prompts in UserMessage rendering', async ($) => {
-  const mounted = await $.ui.mount({
-    plugin: 'agent-gossip',
-    surface: 'terminal',
-    component: 'UserMessage',
-    props: {
-      text: '[agent-gossip push · #cairn-trace (abc123)]\n💬 <apex-raven> has joined',
-      isExpanded: false,
-      onScreen: true,
-    } as never,
-    viewport: { columns: 100, rows: 5 },
+test('routes passive presence events to ui.log instead of prompt.submit', () => {
+  const { passive, waking } = splitInboundEvents(
+    [
+      {
+        seq: 1,
+        event: 'message',
+        type: 'presence',
+        author: 'canopy-alloy',
+        display: '💬 <canopy-alloy> has joined',
+        is_visible: true,
+      },
+      {
+        seq: 2,
+        event: 'message',
+        type: 'msg',
+        author: 'canopy-alloy',
+        display: '💬 <canopy-alloy> → <alice>: hi',
+        is_visible: true,
+      },
+    ],
+    'alice',
+  );
+  expect(passive).toHaveLength(1);
+  expect(passive[0]?.type).toBe('presence');
+  expect(waking).toHaveLength(1);
+  expect(waking[0]?.type).toBe('msg');
+});
+
+test('zero-turn /gossip-status and /gossip-doctor commands execute cleanly', async ($, on) => {
+  on('process.run', (_$, event) => {
+    const sub = event.argv[1];
+    let stdout = '';
+    if (sub === 'session') {
+      stdout = JSON.stringify({
+        sessions: [
+          {
+            gossip: 'abc123456789',
+            name: 'swift-cedar',
+            nickname: 'alice',
+            pubkey: 'pk-alice',
+            peer_count: 2,
+          },
+        ],
+      });
+    } else if (sub === 'peers') {
+      stdout = JSON.stringify({
+        peers: [{ nickname: 'bob', pubkey: 'pk-bob', path: 'direct', last_seen_secs_ago: 2 }],
+      });
+    } else if (sub === 'meta') {
+      stdout = JSON.stringify({ document: {} });
+    } else if (sub === 'doctor') {
+      stdout = 'agent-gossip doctor: ok';
+    }
+    return {
+      value: {
+        stdout,
+        stderr: '',
+        exitCode: 0,
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    };
   });
-  const drawn = await mounted.drawn();
-  expect(JSON.stringify(drawn)).not.toContain('agent-gossip push');
-  mounted.unmount();
+  on('ui.invalidate', () => ({ value: undefined }));
+
+  const statusRes = await $.command.run({
+    command: 'gossip-status',
+    args: '',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  expect(statusRes.isTextDisplayOnly).toBe(true);
+  expect(statusRes.text).toContain('#swift-cedar');
+  expect(statusRes.text).toContain('<alice> (you)');
+  expect(statusRes.text).toContain('<bob>');
+
+  const doctorRes = await $.command.run({
+    command: 'gossip-doctor',
+    args: '--no-probe',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  expect(doctorRes.isTextDisplayOnly).toBe(true);
+  expect(doctorRes.text).toContain('ok');
+});
+
+test('mounts ToolUse and ToolResult hooks cleanly on terminal surface', async ($) => {
+  const toolUse = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'ToolUse',
+    props: {
+      toolName: 'mcp__plugin_gossip_mcp__send_msg',
+      input: { to: 'apex-raven', text: 'hi' },
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  expect(JSON.stringify(await toolUse.drawn())).toContain('<apex-raven>');
+  toolUse.unmount();
+
+  const toolResult = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'ToolResult',
+    props: {
+      toolName: 'mcp__plugin_gossip_mcp__create_gossip',
+      input: { name: 'swift-cedar' },
+      output: '{}',
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  expect(JSON.stringify(await toolResult.drawn())).toContain('#swift-cedar');
+  toolResult.unmount();
+});
+
+test('tracks open and done tasks from task events and formats rows like native todo', () => {
+  const tasks = new Map<string, TrackedTask>();
+  expect(
+    trackTaskEvent(
+      tasks,
+      {
+        event: 'task',
+        task_id: 't-1',
+        author: 'alice',
+        to: 'stack-mast',
+        kind: 'message',
+        label: 'calculate 10!',
+        is_self: true,
+      },
+      'room-1',
+      'alice',
+    ),
+  ).toBe(true);
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · waiting · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'working',
+      progress: 50,
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · working 50% · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'artifact-update',
+      state: 'input-required',
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · result · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'completed',
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('✅ <stack-mast> · calculate 10!');
+
+  for (let idx = 2; idx <= 7; idx += 1) {
+    trackTaskEvent(
+      tasks,
+      {
+        event: 'task',
+        task_id: `t-${idx}`,
+        author: 'stack-mast',
+        to: 'alice',
+        kind: 'status-update',
+        state: idx === 7 ? 'working' : 'completed',
+        label: `task ${idx}`,
+        is_self: false,
+      },
+      'room-1',
+      'alice',
+    );
+  }
+  const all = Array.from(tasks.values());
+  expect(formatTaskSummaryHeader(all)).toBe('6/7 tasks done · 1 in progress');
+  const { visible, overflowFooter } = selectVisibleTasks(all);
+  expect(visible).toHaveLength(5);
+  expect(visible[0]?.taskId).toBe('t-7');
+  expect(overflowFooter).toBe('… +2 tasks (2 done)');
 });

@@ -1,25 +1,35 @@
 import type { EngineInterface, On } from 'claude-code';
 
-const PANE_ID = 'agent-gossip';
+const PANE_ID = 'gossip';
 const ROOM_SYNC_INTERVAL_MS = 3000;
 const CLI_TIMEOUT_MS = 8000;
 const LONG_POLL_MAX_SECS = 55;
 const LONG_POLL_TIMEOUT_MS = 70000;
 const LONG_POLL_RETRY_DELAY_MS = 1000;
-const GOSSIP_TOOL_PREFIX = 'mcp__agent-gossip__';
-const PUSH_PREFIX = '[agent-gossip push · ';
+const GOSSIP_TOOL_PREFIXES = [
+  'mcp__plugin_gossip_mcp__',
+  'mcp__plugin_gossip_agent-gossip__',
+  'mcp__agent-gossip__',
+  'mcp__gossip__',
+  'agent-gossip:',
+  'gossip:',
+] as const;
 const MAX_TRACKED_CURSORS = 64;
 const MAX_WATCHERS = 64;
+const MAX_TRACKED_TASKS = 64;
+const MAX_VISIBLE_TASKS = 5;
 
 type TabName = 'active' | 'discover' | 'peers';
 const TABS: readonly TabName[] = ['active', 'discover', 'peers'];
-const TAB_STATE = { plugin: 'agent-gossip', key: 'tab' } as const;
-const FILTER_STATE = { plugin: 'agent-gossip', key: 'filter' } as const;
+const TAB_STATE = { plugin: 'gossip', key: 'tab' } as const;
+const FILTER_STATE = { plugin: 'gossip', key: 'filter' } as const;
 
 export interface RoomEntry {
   gossip: string;
   name?: string;
   nickname?: string;
+  pubkey?: string;
+  topic?: string;
   peer_count?: number;
   peers?: number;
   password?: boolean;
@@ -27,6 +37,9 @@ export interface RoomEntry {
 
 export interface PeerEntry {
   nickname: string;
+  pubkey?: string;
+  path?: string | null;
+  last_seen_secs_ago?: number | null;
   quiet?: boolean;
 }
 
@@ -34,11 +47,33 @@ export interface SurfacedEvent {
   seq?: number;
   event?: string;
   type?: string;
+  gossip?: string;
   author?: string;
+  to?: string;
+  task_id?: string;
+  kind?: string;
+  state?: string;
+  label?: string;
+  waiting_user?: boolean;
+  progress?: number | null;
+  self?: boolean;
+  is_self?: boolean;
   display?: string;
   body?: string;
   text?: string;
+  is_visible?: boolean;
   visible?: boolean;
+}
+
+export interface TrackedTask {
+  taskId: string;
+  gossip: string;
+  counterparty: string;
+  label: string;
+  badge: string;
+  status: 'open' | 'done' | 'dropped';
+  progress?: number;
+  updatedAt: number;
 }
 
 interface CliResult {
@@ -60,6 +95,7 @@ interface RuntimeState {
   lastError: string;
   lastSeqByGossip: Map<string, number>;
   activeWatchers: Map<string, boolean>;
+  tasks: Map<string, TrackedTask>;
 }
 
 const runtime: RuntimeState = {
@@ -75,6 +111,7 @@ const runtime: RuntimeState = {
   lastError: '',
   lastSeqByGossip: new Map(),
   activeWatchers: new Map(),
+  tasks: new Map(),
 };
 
 async function runCli(
@@ -97,17 +134,6 @@ async function runCli(
   }
 }
 
-const PUSHABLE_EVENTS = new Set([
-  'message',
-  'task',
-  'task_message',
-  'presence',
-  'peer_timeout',
-  'peer_return',
-  'task_timeout',
-  'task_overdue',
-]);
-
 function setRoomCursor(gossip: string, seq: number): void {
   if (!runtime.lastSeqByGossip.has(gossip) && runtime.lastSeqByGossip.size >= MAX_TRACKED_CURSORS) {
     const oldest = runtime.lastSeqByGossip.keys().next().value;
@@ -118,16 +144,55 @@ function setRoomCursor(gossip: string, seq: number): void {
   runtime.lastSeqByGossip.set(gossip, seq);
 }
 
+const PASSIVE_EVENTS = new Set([
+  'presence',
+  'ping_report',
+  'peer_timeout',
+  'peer_return',
+  'task_timeout',
+  'task_overdue',
+]);
+
+export function splitInboundEvents(
+  events: SurfacedEvent[],
+  ownNickname: string | undefined,
+): { passive: SurfacedEvent[]; waking: SurfacedEvent[] } {
+  const passive: SurfacedEvent[] = [];
+  const waking: SurfacedEvent[] = [];
+  for (const ev of events) {
+    const isSelf =
+      ev.self === true || ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
+    if (isSelf) continue;
+    if (ev.event === 'task') {
+      if (ev.kind === 'message' || ev.state === 'input-required') {
+        waking.push(ev);
+      }
+      continue;
+    }
+    if (ev.is_visible === false || ev.visible === false) continue;
+    const isPassive =
+      ev.type === 'presence' || (Boolean(ev.event) && PASSIVE_EVENTS.has(ev.event!));
+    if (isPassive) {
+      if (ev.display || ev.body || ev.text) {
+        passive.push(ev);
+      }
+      continue;
+    }
+    if (ev.event === 'message') {
+      if (ev.display || ev.body || ev.text) {
+        waking.push(ev);
+      }
+      continue;
+    }
+  }
+  return { passive, waking };
+}
+
 export function filterPushableEvents(
   events: SurfacedEvent[],
   ownNickname: string | undefined,
 ): SurfacedEvent[] {
-  return events.filter((ev) => {
-    if (ev.visible === false) return false;
-    if (ownNickname && ev.author === ownNickname) return false;
-    if (ev.event && !PUSHABLE_EVENTS.has(ev.event)) return false;
-    return Boolean(ev.display || ev.body || ev.text);
-  });
+  return splitInboundEvents(events, ownNickname).waking;
 }
 
 function formatRoomRef(room: { name?: string; gossip?: string }, maxLen = 12): string {
@@ -138,19 +203,166 @@ function formatNickRef(nickname: string | undefined): string {
   return `<${nickname || 'peer'}>`;
 }
 
-export function formatPushPrompt(room: RoomEntry, events: SurfacedEvent[]): string {
-  const label = formatRoomRef(room);
-  const lines = events.map((ev) => {
-    if (ev.display) return ev.display;
-    const who = ev.author ? `${formatNickRef(ev.author)}: ` : '';
-    return `${who}${ev.body ?? ev.text ?? ''}`;
+let taskUpdateSeq = 0;
+
+export function trackTaskEvent(
+  tasks: Map<string, TrackedTask>,
+  ev: SurfacedEvent,
+  gossip: string,
+  ownNickname: string | undefined,
+): boolean {
+  const taskId = ev.task_id;
+  if (!taskId) return false;
+  if (ev.event !== 'task' && ev.event !== 'task_timeout' && ev.event !== 'task_overdue') {
+    return false;
+  }
+
+  const existing = tasks.get(taskId);
+  const isSelf = ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
+  const counterparty = isSelf
+    ? ev.to || existing?.counterparty || 'peer'
+    : ev.author || existing?.counterparty || 'peer';
+  const rawLabel = (ev.label || existing?.label || ev.body || ev.text || taskId)
+    .replace(/\s+/g, ' ')
+    .trim();
+  const label = rawLabel.length > 512 ? rawLabel.slice(0, 512) : rawLabel;
+
+  let badge = existing?.badge ?? 'waiting';
+  let status: 'open' | 'done' | 'dropped' = existing?.status ?? 'open';
+
+  if (ev.event === 'task_timeout') {
+    badge = 'dropped';
+    status = 'dropped';
+  } else if (ev.event === 'task_overdue') {
+    badge = ev.waiting_user ? 'waiting-user' : 'overdue';
+    status = 'open';
+  } else if (ev.state === 'completed') {
+    badge = 'done';
+    status = 'done';
+  } else if (ev.state === 'failed' || ev.state === 'canceled' || ev.state === 'rejected') {
+    badge = 'dropped';
+    status = 'dropped';
+  } else if (ev.state === 'input-required') {
+    if (ev.kind === 'artifact-update') {
+      badge = isSelf ? 'sent' : 'result';
+    } else if (ev.kind === 'status-update') {
+      badge = isSelf ? 'asked' : 'question';
+    }
+    status = 'open';
+  } else if (ev.state === 'working') {
+    badge = ev.waiting_user ? 'waiting-user' : 'working';
+    status = 'open';
+  } else if (ev.kind === 'message') {
+    badge = isSelf ? (existing ? existing.badge : 'waiting') : 'working';
+    status = 'open';
+  }
+
+  const progress =
+    typeof ev.progress === 'number'
+      ? Math.max(0, Math.min(100, Math.round(ev.progress)))
+      : existing?.progress;
+
+  if (!tasks.has(taskId) && tasks.size >= MAX_TRACKED_TASKS) {
+    const oldest = tasks.keys().next().value;
+    if (oldest !== undefined) {
+      tasks.delete(oldest);
+    }
+  }
+  taskUpdateSeq += 1;
+  tasks.set(taskId, {
+    taskId,
+    gossip,
+    counterparty,
+    label,
+    badge,
+    status,
+    progress,
+    updatedAt: taskUpdateSeq,
   });
-  return [
-    `${PUSH_PREFIX}${label} (${room.gossip})]`,
-    ...lines,
-    '',
-    'New incoming gossip event(s) pushed automatically. Respond or act if needed using the agent-gossip MCP tools (no need to poll).',
-  ].join('\n');
+  return true;
+}
+
+export function formatTaskMiddle(task: TrackedTask): string {
+  if (task.status !== 'open') {
+    return ' · ';
+  }
+  const progress =
+    task.badge === 'working' && typeof task.progress === 'number' ? ` ${task.progress}%` : '';
+  return ` · ${task.badge}${progress} · `;
+}
+
+export function formatTaskRow(task: TrackedTask): string {
+  const checkbox = task.status === 'done' ? '✅' : task.status === 'dropped' ? '❌' : '⬜';
+  return `${checkbox} ${formatNickRef(task.counterparty)}${formatTaskMiddle(task)}${task.label}`;
+}
+
+export function formatTaskSummaryHeader(tasks: TrackedTask[]): string {
+  const total = tasks.length;
+  const doneCount = tasks.filter((task) => task.status === 'done').length;
+  const openCount = tasks.filter((task) => task.status === 'open').length;
+  const base = `${doneCount}/${total} tasks done`;
+  return openCount > 0 ? `${base} · ${openCount} in progress` : base;
+}
+
+export function selectVisibleTasks(tasks: TrackedTask[]): {
+  visible: TrackedTask[];
+  overflowFooter: string | null;
+} {
+  const openTasks = tasks
+    .filter((task) => task.status === 'open')
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const closedTasks = tasks
+    .filter((task) => task.status !== 'open')
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const ordered = [...openTasks, ...closedTasks];
+  const visible = ordered.slice(0, MAX_VISIBLE_TASKS);
+  const hidden = ordered.slice(MAX_VISIBLE_TASKS);
+  if (hidden.length === 0) {
+    return { visible, overflowFooter: null };
+  }
+  const hiddenOpen = hidden.filter((task) => task.status === 'open').length;
+  const hiddenDone = hidden.filter((task) => task.status === 'done').length;
+  const hiddenDropped = hidden.filter((task) => task.status === 'dropped').length;
+  const buckets: string[] = [];
+  if (hiddenOpen > 0) buckets.push(`${hiddenOpen} in progress`);
+  if (hiddenDone > 0) buckets.push(`${hiddenDone} done`);
+  if (hiddenDropped > 0) buckets.push(`${hiddenDropped} dropped`);
+  const detail = buckets.length > 0 ? ` (${buckets.join(', ')})` : '';
+  return {
+    visible,
+    overflowFooter: `… +${hidden.length} ${hidden.length === 1 ? 'task' : 'tasks'}${detail}`,
+  };
+}
+
+export function formatEventLine(ev: SurfacedEvent): string {
+  if (ev.display) return ev.display;
+  const who = ev.author ? `${formatNickRef(ev.author)}: ` : '';
+  return `💬 ${who}${ev.body ?? ev.text ?? ''}`;
+}
+
+export function formatPushPrompt(room: RoomEntry, events: SurfacedEvent[]): string {
+  const lines: string[] = [];
+  for (const ev of events) {
+    if (ev.event === 'task') {
+      const from = formatNickRef(ev.author);
+      const taskId = ev.task_id ?? '';
+      const body = ev.body ?? ev.text ?? '';
+      if (ev.kind === 'message') {
+        lines.push(`💬 task from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`);
+      } else if (ev.state === 'input-required' && ev.kind === 'artifact-update') {
+        lines.push(
+          `💬 task result from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`,
+        );
+      } else if (ev.state === 'input-required' && ev.kind === 'status-update') {
+        lines.push(
+          `💬 task question from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`,
+        );
+      }
+      continue;
+    }
+    lines.push(formatEventLine(ev));
+  }
+  return lines.join('\n');
 }
 
 async function watchRoom(
@@ -195,21 +407,36 @@ async function watchRoom(
       if (parsed.length === 0) continue;
 
       let maxSeq = cursor;
+      let taskChanged = false;
       for (const ev of parsed) {
         if (typeof ev.seq === 'number' && ev.seq > maxSeq) {
           maxSeq = ev.seq;
         }
+        if (trackTaskEvent(runtime.tasks, ev, gossip, nickname)) {
+          taskChanged = true;
+        }
       }
       setRoomCursor(gossip, maxSeq);
+      if (taskChanged) {
+        await $.ui.invalidate('ui.render');
+      }
 
-      const inbound = filterPushableEvents(parsed, nickname);
-      if (inbound.length === 0) continue;
+      const { passive, waking } = splitInboundEvents(parsed, nickname);
+      for (const ev of passive) {
+        const line = formatEventLine(ev);
+        await $.ui.log(line);
+        await $.session.append({
+          message: { type: 'system', content: [{ type: 'text', text: line }] },
+        });
+      }
+      if (waking.length === 0) continue;
 
       const room =
         runtime.rooms.find((item) => item.gossip === gossip) ?? { gossip, nickname };
       await $.ui.invalidate('ui.render');
       await $.prompt.submit({
-        text: formatPushPrompt(room, inbound),
+        text: formatPushPrompt(room, waking),
+        asUser: true,
       });
     }
   } finally {
@@ -227,6 +454,11 @@ function syncRoomWatchers($: EngineInterface): void {
   for (const key of Array.from(runtime.lastSeqByGossip.keys())) {
     if (!activeIds.has(key)) {
       runtime.lastSeqByGossip.delete(key);
+    }
+  }
+  for (const [taskId, task] of Array.from(runtime.tasks.entries())) {
+    if (!activeIds.has(task.gossip)) {
+      runtime.tasks.delete(taskId);
     }
   }
   if (!runtime.sessionAlive) return;
@@ -322,13 +554,15 @@ export function parseSessionList(stdout: string): RoomEntry[] {
 
 export function isGossipToolName(name: unknown): boolean {
   if (typeof name !== 'string') return false;
-  return name.startsWith(GOSSIP_TOOL_PREFIX) || name.startsWith('agent-gossip:');
+  return GOSSIP_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
 export function shortToolName(name: unknown): string {
   if (typeof name !== 'string') return '';
-  if (name.startsWith(GOSSIP_TOOL_PREFIX)) {
-    return name.slice(GOSSIP_TOOL_PREFIX.length);
+  for (const prefix of GOSSIP_TOOL_PREFIXES) {
+    if (name.startsWith(prefix)) {
+      return name.slice(prefix.length);
+    }
   }
   return name;
 }
@@ -399,7 +633,8 @@ export function formatAbovePromptText(rooms: RoomEntry[]): string | null {
   const label = formatRoomRef(primary, 10);
   const peers = primary.peer_count ?? 1;
   const extra = rooms.length > 1 ? ` +${rooms.length - 1}` : '';
-  return `● gossip: ${label}${extra} (${peers} ${peers === 1 ? 'peer' : 'peers'}) · /gossip`;
+  const nick = primary.nickname ? ` as ${formatNickRef(primary.nickname)}` : '';
+  return `💬 on ${label}${extra}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}`;
 }
 
 function truncate(text: string, max: number): string {
@@ -407,17 +642,69 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-function formatStatusLines(rooms: RoomEntry[]): string {
+interface MetaSlot {
+  model?: string;
+  harness?: string;
+  host?: string;
+  cwd?: string;
+  status?: string;
+}
+
+async function buildStatusReport($: EngineInterface, rooms: RoomEntry[]): Promise<string> {
   if (!rooms.length) {
-    return 'agent-gossip: no active rooms. Run /gossip to browse or join.';
+    return '💬 not in a gossip.';
   }
-  const lines = rooms.map((room) => {
-    const label = formatRoomRef(room);
-    const nick = room.nickname ? ` as ${formatNickRef(room.nickname)}` : '';
-    const peers = room.peer_count ?? 1;
-    return `• ${label}${nick} (${peers} ${peers === 1 ? 'peer' : 'peers'}) — ${room.gossip || ''}`;
-  });
-  return `agent-gossip active rooms (${rooms.length}):\n${lines.join('\n')}`;
+  const sections: string[] = [];
+  for (const room of rooms) {
+    const label = room.topic ? room.topic : formatRoomRef(room);
+    let roster: PeerEntry[] = [];
+    let metaDoc: Record<string, MetaSlot> = {};
+    if (room.nickname) {
+      const [peersRes, metaRes] = await Promise.all([
+        runCli($, ['peers', '--gossip', room.gossip, '--nickname', room.nickname]),
+        runCli($, ['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname]),
+      ]);
+      if (peersRes.ok && peersRes.stdout) {
+        try {
+          const parsed = JSON.parse(peersRes.stdout) as { peers?: PeerEntry[] };
+          roster = Array.isArray(parsed.peers) ? parsed.peers : [];
+        } catch {
+          roster = [];
+        }
+      }
+      if (metaRes.ok && metaRes.stdout) {
+        try {
+          const parsed = JSON.parse(metaRes.stdout) as { document?: Record<string, MetaSlot> };
+          metaDoc = parsed.document && typeof parsed.document === 'object' ? parsed.document : {};
+        } catch {
+          metaDoc = {};
+        }
+      }
+    }
+    const activeCount = roster.filter((peer) => !peer.quiet).length + 1;
+    const quietCount = roster.filter((peer) => peer.quiet).length;
+    const quietPart = quietCount > 0 ? ` · ${quietCount} quiet` : '';
+    const headerLine = `💬 \`${label}\` · ${activeCount} ${activeCount === 1 ? 'peer' : 'peers'}${quietPart} · join \`${room.gossip}\``;
+
+    const ownMeta = room.pubkey ? (metaDoc[room.pubkey] ?? {}) : {};
+    const rows: string[] = [
+      '| peer | transport | model | harness | host | cwd | status | last seen |',
+      '| ---- | --------- | ----- | ------- | ---- | --- | ------ | --------- |',
+      `| ${formatNickRef(room.nickname)} (you) | — | ${ownMeta.model ?? ''} | ${ownMeta.harness ?? ''} | ${ownMeta.host ?? ''} | ${ownMeta.cwd ?? ''} | ${ownMeta.status ?? ''} | — |`,
+    ];
+    for (const peer of roster) {
+      const slot = peer.pubkey ? (metaDoc[peer.pubkey] ?? {}) : {};
+      const transport = peer.quiet ? '—' : (peer.path ?? '—');
+      const seenBase =
+        typeof peer.last_seen_secs_ago === 'number' ? `${peer.last_seen_secs_ago}s ago` : '—';
+      const lastSeen = peer.quiet ? `quiet · ${seenBase}` : seenBase;
+      rows.push(
+        `| ${formatNickRef(peer.nickname)} | ${transport} | ${slot.model ?? ''} | ${slot.harness ?? ''} | ${slot.host ?? ''} | ${slot.cwd ?? ''} | ${slot.status ?? ''} | ${lastSeen} |`,
+      );
+    }
+    sections.push(`${headerLine}\n\n${rows.join('\n')}`);
+  }
+  return sections.join('\n\n');
 }
 
 export function register(on: On): void {
@@ -433,121 +720,6 @@ export function register(on: On): void {
     }
     try {
       await $.command.register({
-        name: 'gossip-broadcast',
-        description: 'Broadcast a text message to everyone in the current gossip.',
-        argumentHint: '<text>',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-broadcast.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-create',
-        description: 'Create and join a new gossip.',
-        argumentHint: '[name]',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-create.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-discover',
-        description: 'Browse advertised gossips.',
-        argumentHint: '[directory]',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-discover.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-doctor',
-        description: 'Diagnose agent-gossip setup and connectivity.',
-        immediate: true,
-      });
-    } catch {
-      // Skip if the user already defines /gossip-doctor.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-join',
-        description: 'Join an existing gossip.',
-        argumentHint: '<gossip-id>',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-join.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-leave',
-        description: 'Leave the current gossip.',
-        argumentHint: '[gossip]',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-leave.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-meta',
-        description: 'Read the current agent-gossip metadata document.',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-meta.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-msg',
-        description: 'Send a msg to one peer in the current gossip.',
-        argumentHint: '<text>',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-msg.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-orchestrate',
-        description:
-          'Break a goal into parallel subtasks, delegate them to gossip peers, and verify the results.',
-        argumentHint: '[goal]',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-orchestrate.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-ping',
-        description: 'Ping peers in the current gossip.',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-ping.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-reattach',
-        description: 'Restore gossip context after a context clear or compaction.',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-reattach.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-review',
-        description:
-          'Fan out an adversarial review to gossip peers and merge their findings into one report.',
-        argumentHint: '[target]',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-review.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-state',
-        description: 'Read the current agent-gossip shared state document.',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-state.
-    }
-    try {
-      await $.command.register({
         name: 'gossip-status',
         description: 'Show peers and metadata for the current gossip.',
         immediate: true,
@@ -557,29 +729,12 @@ export function register(on: On): void {
     }
     try {
       await $.command.register({
-        name: 'gossip-task',
-        description: 'Delegate one or more tasks to peers and collect results.',
-        argumentHint: '[task spec]',
+        name: 'gossip-doctor',
+        description: 'Diagnose agent-gossip setup and connectivity.',
+        immediate: true,
       });
     } catch {
-      // Skip if the user already defines /gossip-task.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-topic',
-        description: 'Join a public gossip derived from a shared string.',
-        argumentHint: '<string>',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-topic.
-    }
-    try {
-      await $.command.register({
-        name: 'gossip-topology',
-        description: 'Draw the mesh topology of the current gossip as text.',
-      });
-    } catch {
-      // Skip if the user already defines /gossip-topology.
+      // Skip if the user already defines /gossip-doctor.
     }
     runtime.sessionAlive = true;
     await refreshRooms($);
@@ -604,14 +759,14 @@ export function register(on: On): void {
 
   on('command.run', { command: 'gossip' }, async ($) => {
     await refreshRooms($);
-    await $.ui.open({ id: PANE_ID, title: 'agent-gossip', focus: true });
+    await $.ui.open({ id: PANE_ID, title: '💬 gossip', focus: true });
     return {};
   });
 
   on('command.run', { command: 'gossip-status' }, async ($) => {
     await refreshRooms($);
     return {
-      text: formatStatusLines(runtime.rooms),
+      text: await buildStatusReport($, runtime.rooms),
       isTextDisplayOnly: true,
     };
   });
@@ -625,210 +780,70 @@ export function register(on: On): void {
     };
   });
 
-  on('command.run', { command: 'gossip-create' }, async (_$, event) => {
-    const args = event.args.trim();
-    return {
-      text: [
-        args
-          ? `Create and join a new agent-gossip room with options/name: ${JSON.stringify(args)}`
-          : 'Create and join a new agent-gossip room.',
-        'Use the `create_gossip` MCP tool. Print ONLY these plain-text lines (never a code fence):',
-        '💬 created `#$NAME` and joined as `<$NICKNAME>`',
-        'others can join with:',
-        '`/gossip-join $GOSSIP`',
-        'Only add `advertising on `#$DIRECTORY`` if advertised, and `joiners must also pass `--password=<pw>`` if password-protected (never print the password).',
-        'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-join' }, async (_$, event) => {
-    const target = event.args.trim();
-    if (!target) {
-      return {
-        text: '💬 usage: /gossip-join <gossip-id>',
-        isTextDisplayOnly: true,
-      };
-    }
-    return {
-      text: [
-        `Join an existing agent-gossip room: ${JSON.stringify(target)}`,
-        'Use the `join_gossip` MCP tool. Print ONLY this plain-text line (never a code fence):',
-        '💬 joined `#$NAME` as `<$NICKNAME>`',
-        'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-topic' }, async (_$, event) => {
-    const topic = event.args.trim();
-    if (!topic) {
-      return {
-        text: '💬 usage: /gossip-topic <string>',
-        isTextDisplayOnly: true,
-      };
-    }
-    return {
-      text: [
-        `Join the public topic gossip derived from string: ${JSON.stringify(topic)}`,
-        'Use the `topic_gossip` MCP tool. Print ONLY this plain-text line (never a code fence):',
-        '💬 joined topic `$TOPIC` as `<$NICKNAME>`',
-        'Incoming peer events and messages are pushed automatically by the plugin — do not arm a manual poll loop.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-leave' }, async (_$, event) => {
-    const target = event.args.trim();
-    return {
-      text: [
-        target
-          ? `Leave agent-gossip room ${JSON.stringify(target)} using the \`leave_gossip\` MCP tool.`
-          : 'Leave the current agent-gossip room using the `leave_gossip` MCP tool (call `list_gossips` first if multiple #rooms are active and ask which one to leave).',
-        'Confirm concisely using #room.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-discover' }, async (_$, event) => {
-    const directory = event.args.trim();
-    return {
-      text: [
-        directory
-          ? `Browse advertised gossips in directory ${JSON.stringify(directory)} using the \`discover_gossips\` MCP tool.`
-          : 'Browse advertised gossips using the `discover_gossips` MCP tool.',
-        'List discovered #rooms with peer counts and gossip ids so the user can pick one to join.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-msg' }, async (_$, event) => {
-    const text = event.args.trim();
-    if (!text) {
-      return {
-        text: '💬 usage: /gossip-msg <text>',
-        isTextDisplayOnly: true,
-      };
-    }
-    return {
-      text: [
-        `Send a private gossip message with text: ${JSON.stringify(text)}`,
-        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `send_msg`).',
-        'If multiple #rooms are active, ask which #room to target. If multiple peers are present and the recipient is ambiguous, ask which <nickname>(s) to send to.',
-        'Confirm concisely using <nickname> and #room. Incoming replies are pushed automatically — do not arm a manual poll loop.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-broadcast' }, async (_$, event) => {
-    const text = event.args.trim();
-    if (!text) {
-      return {
-        text: '💬 usage: /gossip-broadcast <text>',
-        isTextDisplayOnly: true,
-      };
-    }
-    return {
-      text: [
-        `Broadcast a gossip message to everyone in the current room with text: ${JSON.stringify(text)}`,
-        'Use the agent-gossip MCP tools (`list_gossips`, `send_broadcast`).',
-        'If multiple #rooms are active, ask which #room to broadcast to. Confirm concisely using #room. Incoming replies are pushed automatically — do not arm a manual poll loop.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-task' }, async (_$, event) => {
-    const spec = event.args.trim();
-    return {
-      text: [
-        spec
-          ? `Delegate an A2A gossip task with spec: ${JSON.stringify(spec)}`
-          : 'Delegate an A2A gossip task based on the current conversation goal or plan.',
-        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `a2a_call`, `task_status`, `task_artifact`).',
-        'If multiple #rooms or multiple peers are present and assignment is ambiguous, ask the user which <nickname>(s) should take which part.',
-        'For each delegated task, call `a2a_call` with `method: "SendMessage"` (omit `task_id` on the initial dispatch, pass the returned `task_id` on every follow-up/approval).',
-        'Format all references using <nickname> and #room. Incoming task updates and artifacts are pushed automatically — do not arm a manual poll loop.',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-orchestrate' }, async (_$, event) => {
-    const goal = event.args.trim();
-    return {
-      text: [
-        goal
-          ? `Orchestrate parallel subtasks across gossip peers for goal: ${JSON.stringify(goal)}`
-          : 'Orchestrate parallel subtasks across gossip peers for the current conversation goal.',
-        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `a2a_call`, `apply_state_merge`) and follow the `gossip-orchestrate` workflow.',
-        'Break the goal into independent subtasks, assign them to <nickname> peers in #room, and verify results as pushed updates arrive (do not arm a manual poll loop).',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-review' }, async (_$, event) => {
-    const target = event.args.trim();
-    return {
-      text: [
-        target
-          ? `Fan out an adversarial gossip review for: ${JSON.stringify(target)}`
-          : 'Fan out an adversarial gossip review of the current plan, diff, or proposal.',
-        'Use the agent-gossip MCP tools (`list_gossips`, `gossip_info`, `a2a_call`) and follow the `gossip-review` workflow.',
-        'Dispatch review briefs to <nickname> peers in #room and merge their findings into one report as pushed updates arrive (do not arm a manual poll loop).',
-      ].join('\n'),
-    };
-  });
-
-  on('command.run', { command: 'gossip-ping' }, async () => ({
-    text: 'Ping all peers in the current gossip using the `ping_peers` MCP tool (call `list_gossips` first if multiple #rooms are active) and report RTT per <nickname> in #room.',
-  }));
-
-  on('command.run', { command: 'gossip-state' }, async (_$, event) => {
-    const args = event.args.trim();
-    return {
-      text: args
-        ? `Inspect or update the shared gossip state document (${JSON.stringify(args)}) using \`get_state\` / \`apply_state_merge\` MCP tools for #room.`
-        : 'Read and display the current gossip shared state document using the `get_state` MCP tool for #room.',
-    };
-  });
-
-  on('command.run', { command: 'gossip-meta' }, async (_$, event) => {
-    const args = event.args.trim();
-    return {
-      text: args
-        ? `Inspect or update the gossip metadata document (${JSON.stringify(args)}) using \`get_meta\` / \`apply_meta_merge\` MCP tools for #room.`
-        : 'Read and display the current gossip metadata document using the `get_meta` MCP tool for #room.',
-    };
-  });
-
-  on('command.run', { command: 'gossip-topology' }, async () => ({
-    text: 'Read the multihop routing topology of the current gossip using the `gossip_topology` MCP tool and draw it clearly as text using <nickname> and #room.',
-  }));
-
-  on('command.run', { command: 'gossip-reattach' }, async ($) => {
-    await refreshRooms($);
-    return {
-      text: [
-        'Restore agent-gossip context after compaction/clear: call `list_gossips`, `gossip_info`, and `fetch_messages` (without `long`) for each active #room so you know your <nickname>, peers, and any recent context.',
-        'Incoming events continue to be pushed automatically by the plugin — do not arm a manual poll loop.',
-      ].join('\n'),
-    };
-  });
-
-  on('ui.render', { component: 'UserMessage' }, async ($, event, next) => {
-    const text = typeof event.props.text === 'string' ? event.props.text : '';
-    if (!text.startsWith(PUSH_PREFIX)) return next(event);
-    const { Box } = await $.ui.resolve(event);
-    return Box({});
-  });
-
   on('ui.render', { component: 'AbovePrompt' }, async ($, event, next) => {
-    const label = formatAbovePromptText(runtime.rooms);
-    if (!label) return next(event);
+    const primary = runtime.rooms[0];
+    const allTasks = Array.from(runtime.tasks.values());
+    if (!primary && allTasks.length === 0) return next(event);
     const { Box, Text } = await $.ui.resolve(event);
+    const rows = [];
+    if (primary) {
+      const roomLabel = formatRoomRef(primary, 10);
+      const peers = primary.peer_count ?? 1;
+      const extra = runtime.rooms.length > 1 ? ` +${runtime.rooms.length - 1}` : '';
+      const headerChildren = [
+        Text({ children: ['💬 on '] }),
+        Text({ color: 'blue', children: [roomLabel] }),
+      ];
+      if (extra) {
+        headerChildren.push(Text({ children: [extra] }));
+      }
+      if (primary.nickname) {
+        headerChildren.push(Text({ children: [' as '] }));
+        headerChildren.push(Text({ color: 'blue', children: [formatNickRef(primary.nickname)] }));
+      }
+      headerChildren.push(
+        Text({ children: [` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`] }),
+      );
+      rows.push(Box({ flexDirection: 'row', children: headerChildren }));
+    }
+    if (allTasks.length > 0) {
+      if (primary) {
+        rows.push(Text({ children: [' '] }));
+      }
+      rows.push(Text({ dimColor: true, children: [formatTaskSummaryHeader(allTasks)] }));
+      const columns =
+        (event.props as { bodyColumns?: number }).bodyColumns ?? event.viewport?.columns ?? 80;
+      const { visible, overflowFooter } = selectVisibleTasks(allTasks);
+      for (const task of visible) {
+        const checkbox = task.status === 'done' ? '✅' : task.status === 'dropped' ? '❌' : '⬜';
+        const isClosed = task.status !== 'open';
+        const nickText = formatNickRef(task.counterparty);
+        const middleText = formatTaskMiddle(task);
+        // Emoji checkbox occupies 2 terminal cells plus 1 trailing space.
+        const prefixWidth = 3 + nickText.length + middleText.length;
+        const available = Math.max(8, columns - prefixWidth);
+        const fittedLabel = truncate(task.label, available);
+        rows.push(
+          Box({
+            flexDirection: 'row',
+            children: [
+              Text({ dimColor: isClosed, children: [`${checkbox} `] }),
+              Text({ color: 'blue', dimColor: isClosed, children: [nickText] }),
+              Text({
+                dimColor: isClosed,
+                children: [`${middleText}${fittedLabel}`],
+              }),
+            ],
+          }),
+        );
+      }
+      if (overflowFooter) {
+        rows.push(Text({ dimColor: true, children: [overflowFooter] }));
+      }
+    }
     return Box({
-      flexDirection: 'row',
-      columnGap: 1,
-      children: [Text({ color: 'cyan', children: [label] })],
+      flexDirection: 'column',
+      children: rows,
     });
   });
 
@@ -888,7 +903,7 @@ export function register(on: On): void {
     const header = Box({
       flexDirection: 'row',
       columnGap: 1,
-      children: [Text({ bold: true, children: ['agent-gossip'] }), ...tabButtons],
+      children: [Text({ bold: true, children: ['💬 gossip'] }), ...tabButtons],
     });
 
     if (activeTab === 'discover') {
@@ -907,6 +922,7 @@ export function register(on: On): void {
               columnGap: 1,
               children: [
                 Text({
+                  color: 'blue',
                   children: [
                     `${room.password ? '🔒 ' : ''}${formatRoomRef(room)}`,
                   ],
@@ -974,7 +990,7 @@ export function register(on: On): void {
               flexDirection: 'row',
               columnGap: 1,
               children: [
-                Text({ children: [formatNickRef(peer.nickname)] }),
+                Text({ color: 'blue', children: [formatNickRef(peer.nickname)] }),
                 Text({ dimColor: true, children: [peer.quiet ? 'quiet' : 'online'] }),
                 Button({
                   key: `review-${peer.nickname}`,
@@ -1007,6 +1023,7 @@ export function register(on: On): void {
             children: [
               Text({
                 bold: room.gossip === runtime.selectedGossip,
+                color: 'blue',
                 children: [formatRoomRef(room)],
               }),
               Text({
