@@ -377,6 +377,21 @@ test('tracks open and done tasks from task events and formats rows like native t
   trackTaskEvent(
     tasks,
     {
+      event: 'task_progress',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      progress: 75,
+      self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 75% · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
       event: 'task',
       task_id: 't-1',
       author: 'stack-mast',

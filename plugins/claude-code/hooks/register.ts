@@ -202,12 +202,18 @@ export function trackTaskEvent(
 ): boolean {
   const taskId = ev.task_id;
   if (!taskId) return false;
-  if (ev.event !== 'task' && ev.event !== 'task_timeout' && ev.event !== 'task_overdue') {
+  if (
+    ev.event !== 'task' &&
+    ev.event !== 'task_progress' &&
+    ev.event !== 'task_timeout' &&
+    ev.event !== 'task_overdue'
+  ) {
     return false;
   }
 
   const existing = tasks.get(taskId);
-  const isSelf = ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
+  const isSelf =
+    ev.self === true || ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
   const counterparty = isSelf
     ? ev.to || existing?.counterparty || 'peer'
     : ev.author || existing?.counterparty || 'peer';
@@ -224,6 +230,9 @@ export function trackTaskEvent(
     status = 'dropped';
   } else if (ev.event === 'task_overdue') {
     badge = ev.waiting_user ? 'waiting-user' : 'overdue';
+    status = 'open';
+  } else if (ev.event === 'task_progress') {
+    badge = 'working';
     status = 'open';
   } else if (ev.state === 'completed') {
     badge = 'done';
