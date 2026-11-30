@@ -936,21 +936,19 @@ export function register(on: On): void {
       const roomLabel = formatRoomRef(primary, 10);
       const peers = primary.peer_count ?? 1;
       const extra = runtime.rooms.length > 1 ? ` +${runtime.rooms.length - 1}` : '';
-      const headerChildren = [
-        Text({ children: ['💬 on '] }),
+      const headerChildren: Array<string | ReturnType<typeof Text>> = [
+        '💬 on ',
         Text({ color: 'blue', children: [roomLabel] }),
       ];
       if (extra) {
-        headerChildren.push(Text({ children: [extra] }));
+        headerChildren.push(extra);
       }
       if (primary.nickname) {
-        headerChildren.push(Text({ children: [' as '] }));
+        headerChildren.push(' as ');
         headerChildren.push(Text({ color: 'blue', children: [formatNickRef(primary.nickname)] }));
       }
-      headerChildren.push(
-        Text({ children: [` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`] }),
-      );
-      rows.push(Box({ flexDirection: 'row', children: headerChildren }));
+      headerChildren.push(` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`);
+      rows.push(Text({ children: headerChildren }));
     }
     if (showTasks) {
       if (primary) {
@@ -977,8 +975,7 @@ export function register(on: On): void {
               )
             : [Text({ dimColor: isClosed, children: [bodyText] })];
         rows.push(
-          Box({
-            flexDirection: 'row',
+          Text({
             children: [
               Text({ dimColor: isClosed, children: [iconPrefix] }),
               Text({ color: 'blue', dimColor: isClosed, children: [nickText] }),
