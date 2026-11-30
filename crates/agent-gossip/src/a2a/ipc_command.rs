@@ -398,8 +398,11 @@ impl IpcRequest<'_> {
             start_ping_round(state, context, Some(tx)).await;
             tracing::debug!("IPC ping (wait) command received; round armed");
             tokio::spawn(async move {
-                let rows = rx.await.unwrap_or_default();
-                let _ = resp_tx.send(format_ping_reply(rows));
+                let reply = match rx.await {
+                    Ok(rows) => format_ping_reply(rows),
+                    Err(_) => json_error("ping round canceled or superseded"),
+                };
+                let _ = resp_tx.send(reply);
             });
             return true;
         }

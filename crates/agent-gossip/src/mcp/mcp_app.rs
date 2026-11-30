@@ -140,7 +140,7 @@ const STATUS_HTML: &str = r#"<!doctype html>
     }
     const raw = msg.params?.result || msg.result || msg.data;
     const payload = decodePayload(raw);
-    if (payload) render(payload);
+    if (payload && (Array.isArray(payload.gossips) || payload.gossip)) render(payload);
   });
   initId = post('ui/initialize', { protocolVersion: '2026-01-26', capabilities: {} });
 </script></body></html>"#;

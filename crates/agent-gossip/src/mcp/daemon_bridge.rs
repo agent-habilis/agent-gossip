@@ -320,15 +320,17 @@ impl DaemonBridge {
         };
         let _ = process::terminate(info.pid);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(LEAVE_TIMEOUT_SECS);
+        let mut confirmed_gone = false;
         while tokio::time::Instant::now() < deadline {
             let live = info_response::live_daemons().await;
             let still_live = live.into_iter().any(|item| item.pid == info.pid);
             if !still_live {
+                confirmed_gone = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if let Ok(mut spawned) = self.spawned.lock() {
+        if confirmed_gone && let Ok(mut spawned) = self.spawned.lock() {
             spawned.retain(|entry| entry.pid != info.pid);
         }
         if let Ok(mut cursors) = self.cursors.lock() {

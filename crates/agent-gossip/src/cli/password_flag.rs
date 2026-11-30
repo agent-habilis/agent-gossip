@@ -57,9 +57,7 @@ pub(crate) fn resolve_password_with_stdin(
     }
     let mut raw = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
-    let trimmed = raw.strip_suffix('\n').unwrap_or(&raw);
-    let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
-    validated(trimmed.to_owned()).map(Some)
+    validated(raw).map(Some)
 }
 
 /// The target (a mesh id or ticket) is password-protected but the flag

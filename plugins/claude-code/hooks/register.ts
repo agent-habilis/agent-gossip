@@ -294,25 +294,42 @@ export function isWorkingTask(task: TrackedTask): boolean {
   return task.status === 'open' && task.badge === 'working';
 }
 
+function toStopFn(handle: unknown): (() => void) | null {
+  if (typeof handle === 'function') {
+    return handle as () => void;
+  }
+  if (
+    handle &&
+    typeof handle === 'object' &&
+    typeof (handle as { cancel?: unknown }).cancel === 'function'
+  ) {
+    return () => {
+      (handle as { cancel: () => void }).cancel();
+    };
+  }
+  return null;
+}
+
 export function splitShimmerSegments(
   text: string,
   step: number,
 ): Array<{ text: string; dim: boolean }> {
   if (!text) return [];
-  const cycle = text.length + TASK_SHIMMER_BAND_WIDTH + TASK_SHIMMER_PAUSE_STEPS;
+  const chars = Array.from(text);
+  const cycle = chars.length + TASK_SHIMMER_BAND_WIDTH + TASK_SHIMMER_PAUSE_STEPS;
   const pos = (((step % cycle) + cycle) % cycle) - TASK_SHIMMER_BAND_WIDTH;
   const start = Math.max(0, pos);
-  const end = Math.min(text.length, pos + TASK_SHIMMER_BAND_WIDTH);
+  const end = Math.min(chars.length, pos + TASK_SHIMMER_BAND_WIDTH);
   if (start >= end) {
     return [{ text, dim: false }];
   }
   const segments: Array<{ text: string; dim: boolean }> = [];
   if (start > 0) {
-    segments.push({ text: text.slice(0, start), dim: false });
+    segments.push({ text: chars.slice(0, start).join(''), dim: false });
   }
-  segments.push({ text: text.slice(start, end), dim: true });
-  if (end < text.length) {
-    segments.push({ text: text.slice(end), dim: false });
+  segments.push({ text: chars.slice(start, end).join(''), dim: true });
+  if (end < chars.length) {
+    segments.push({ text: chars.slice(end).join(''), dim: false });
   }
   return segments;
 }
@@ -339,7 +356,7 @@ function syncTaskShimmer($: EngineInterface): void {
       runtime.shimmerStep += 1;
       void $.ui.invalidate('ui.render');
     });
-    runtime.stopShimmer = typeof stop === 'function' ? stop : null;
+    runtime.stopShimmer = toStopFn(stop);
   } else if (!shouldShimmer && runtime.stopShimmer) {
     runtime.stopShimmer();
     runtime.stopShimmer = null;
@@ -789,7 +806,7 @@ export function register(on: On): void {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
         void refreshRooms($);
       });
-      runtime.stopPolling = typeof stop === 'function' ? stop : null;
+      runtime.stopPolling = toStopFn(stop);
     }
     return next(event);
   });
