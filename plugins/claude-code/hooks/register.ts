@@ -20,6 +20,7 @@ const MAX_TRACKED_CURSORS = 64;
 const MAX_WATCHERS = 64;
 const MAX_TRACKED_TASKS = 64;
 const MAX_VISIBLE_TASKS = 5;
+export const COMPLETED_TASKS_HIDE_MS = 2 * 60 * 1000;
 
 export interface RoomEntry {
   gossip: string;
@@ -90,6 +91,8 @@ interface RuntimeState {
   lastSeqByGossip: Map<string, number>;
   activeWatchers: Map<string, boolean>;
   tasks: Map<string, TrackedTask>;
+  allTasksClosedAt: number | null;
+  tasksAutoHidden: boolean;
 }
 
 const runtime: RuntimeState = {
@@ -102,6 +105,8 @@ const runtime: RuntimeState = {
   lastSeqByGossip: new Map(),
   activeWatchers: new Map(),
   tasks: new Map(),
+  allTasksClosedAt: null,
+  tasksAutoHidden: false,
 };
 
 async function runCli(
@@ -292,6 +297,29 @@ export function trackTaskEvent(
 
 export function isWorkingTask(task: TrackedTask): boolean {
   return task.status === 'open' && task.badge === 'working';
+}
+
+export function shouldHideCompletedTasks(
+  tasks: TrackedTask[],
+  allTasksClosedAt: number | null,
+  now: number,
+): boolean {
+  if (tasks.length === 0 || allTasksClosedAt === null) return false;
+  if (tasks.some((task) => task.status === 'open')) return false;
+  return now - allTasksClosedAt >= COMPLETED_TASKS_HIDE_MS;
+}
+
+function syncTasksClosedTimestamp(now = Date.now()): void {
+  const allTasks = Array.from(runtime.tasks.values());
+  if (allTasks.length === 0 || allTasks.some((task) => task.status === 'open')) {
+    runtime.allTasksClosedAt = null;
+    runtime.tasksAutoHidden = false;
+    return;
+  }
+  if (runtime.allTasksClosedAt === null) {
+    runtime.allTasksClosedAt = now;
+    runtime.tasksAutoHidden = false;
+  }
 }
 
 function toStopFn(handle: unknown): (() => void) | null {
@@ -519,6 +547,7 @@ async function watchRoom(
         }
       }
       if (taskChanged) {
+        syncTasksClosedTimestamp();
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
       }
@@ -582,6 +611,7 @@ function syncRoomWatchers($: EngineInterface): void {
       runtime.tasks.delete(taskId);
     }
   }
+  syncTasksClosedTimestamp();
   syncTaskShimmer($);
   if (!runtime.sessionAlive) return;
   for (const room of runtime.rooms) {
@@ -605,6 +635,13 @@ async function refreshRooms($: EngineInterface): Promise<void> {
   );
   if (fp !== runtime.lastFingerprint) {
     runtime.lastFingerprint = fp;
+    await $.ui.invalidate('ui.render');
+  } else if (
+    runtime.allTasksClosedAt !== null &&
+    !runtime.tasksAutoHidden &&
+    shouldHideCompletedTasks(Array.from(runtime.tasks.values()), runtime.allTasksClosedAt, Date.now())
+  ) {
+    runtime.tasksAutoHidden = true;
     await $.ui.invalidate('ui.render');
   }
   syncRoomWatchers($);
@@ -823,6 +860,8 @@ export function register(on: On): void {
       runtime.stopShimmer = null;
     }
     runtime.shimmerStep = 0;
+    runtime.allTasksClosedAt = null;
+    runtime.tasksAutoHidden = false;
     return next(event);
   });
 
@@ -846,7 +885,10 @@ export function register(on: On): void {
   on('ui.render', { component: 'AbovePrompt' }, async ($, event, next) => {
     const primary = runtime.rooms[0];
     const allTasks = Array.from(runtime.tasks.values());
-    if (!primary && allTasks.length === 0) return next(event);
+    const showTasks =
+      allTasks.length > 0 &&
+      !shouldHideCompletedTasks(allTasks, runtime.allTasksClosedAt, Date.now());
+    if (!primary && !showTasks) return next(event);
     const { Box, Text } = await $.ui.resolve(event);
     const rows = [];
     if (primary) {
@@ -869,7 +911,7 @@ export function register(on: On): void {
       );
       rows.push(Box({ flexDirection: 'row', children: headerChildren }));
     }
-    if (allTasks.length > 0) {
+    if (showTasks) {
       if (primary) {
         rows.push(Text({ children: [' '] }));
       }

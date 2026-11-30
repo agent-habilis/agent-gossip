@@ -1,6 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import {
+  COMPLETED_TASKS_HIDE_MS,
   filterPushableEvents,
   formatAbovePromptText,
   formatPushPrompt,
@@ -12,6 +13,7 @@ import {
   parseSessionList,
   register,
   selectVisibleTasks,
+  shouldHideCompletedTasks,
   splitInboundEvents,
   splitShimmerSegments,
   trackTaskEvent,
@@ -452,4 +454,11 @@ test('tracks open and done tasks from task events and formats rows like native t
     { text: 'g · calc', dim: false },
   ]);
   expect(overflowFooter).toBe('… +2 tasks (2 done)');
+
+  const closedOnly = all.filter((task) => task.status !== 'open');
+  expect(shouldHideCompletedTasks(all, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(false);
+  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS - 1)).toBe(
+    false,
+  );
+  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(true);
 });
