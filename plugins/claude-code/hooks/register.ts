@@ -1,6 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
 
-const PANE_ID = 'gossip';
 const ROOM_SYNC_INTERVAL_MS = 3000;
 const TASK_SHIMMER_INTERVAL_MS = 130;
 const TASK_SHIMMER_BAND_WIDTH = 4;
@@ -21,11 +20,6 @@ const MAX_TRACKED_CURSORS = 64;
 const MAX_WATCHERS = 64;
 const MAX_TRACKED_TASKS = 64;
 const MAX_VISIBLE_TASKS = 5;
-
-type TabName = 'active' | 'discover' | 'peers';
-const TABS: readonly TabName[] = ['active', 'discover', 'peers'];
-const TAB_STATE = { plugin: 'gossip', key: 'tab' } as const;
-const FILTER_STATE = { plugin: 'gossip', key: 'filter' } as const;
 
 export interface RoomEntry {
   gossip: string;
@@ -87,17 +81,11 @@ interface CliResult {
 
 interface RuntimeState {
   rooms: RoomEntry[];
-  discovered: RoomEntry[];
-  peers: PeerEntry[];
   lastFingerprint: string;
   stopPolling: (() => void) | null;
   stopShimmer: (() => void) | null;
   shimmerStep: number;
-  discoverBusy: boolean;
   sessionAlive: boolean;
-  quickMessage: string;
-  selectedGossip: string | null;
-  lastError: string;
   lastSeqByGossip: Map<string, number>;
   activeWatchers: Map<string, boolean>;
   tasks: Map<string, TrackedTask>;
@@ -105,17 +93,11 @@ interface RuntimeState {
 
 const runtime: RuntimeState = {
   rooms: [],
-  discovered: [],
-  peers: [],
   lastFingerprint: '',
   stopPolling: null,
   stopShimmer: null,
   shimmerStep: 0,
-  discoverBusy: false,
   sessionAlive: false,
-  quickMessage: '',
-  selectedGossip: null,
-  lastError: '',
   lastSeqByGossip: new Map(),
   activeWatchers: new Map(),
   tasks: new Map(),
@@ -553,15 +535,10 @@ function syncRoomWatchers($: EngineInterface): void {
 async function refreshRooms($: EngineInterface): Promise<void> {
   const res = await runCli($, ['session']);
   if (!res.ok) {
-    runtime.lastError = res.error ?? 'Failed to run agent-gossip session';
     return;
   }
-  runtime.lastError = '';
   const rooms = parseSessionList(res.stdout ?? '');
   runtime.rooms = rooms;
-  if (!runtime.selectedGossip && rooms.length > 0 && rooms[0]) {
-    runtime.selectedGossip = rooms[0].gossip;
-  }
   const fp = JSON.stringify(
     rooms.map((room) => [room.gossip, room.name, room.peer_count, room.nickname]),
   );
@@ -570,51 +547,6 @@ async function refreshRooms($: EngineInterface): Promise<void> {
     await $.ui.invalidate('ui.render');
   }
   syncRoomWatchers($);
-}
-
-async function refreshDiscover($: EngineInterface): Promise<void> {
-  if (runtime.discoverBusy) return;
-  runtime.discoverBusy = true;
-  await $.ui.invalidate('ui.render');
-  const res = await runCli($, ['discover', '--window-secs', '4'], 10000);
-  runtime.discoverBusy = false;
-  if (res.ok && res.stdout) {
-    const lines = res.stdout.split('\n').filter(Boolean);
-    const byId = new Map<string, RoomEntry>();
-    for (const line of lines) {
-      try {
-        const ev = JSON.parse(line) as { event?: string } & RoomEntry;
-        if (ev.event === 'gossip_found' && ev.gossip) {
-          byId.set(ev.gossip, ev);
-        } else if (ev.event === 'gossip_lost' && ev.gossip) {
-          byId.delete(ev.gossip);
-        }
-      } catch {
-        // Ignore non-JSON lines from discovery stream.
-      }
-    }
-    runtime.discovered = Array.from(byId.values());
-  }
-  await $.ui.invalidate('ui.render');
-}
-
-async function refreshPeers($: EngineInterface): Promise<void> {
-  const room =
-    runtime.rooms.find((item) => item.gossip === runtime.selectedGossip) ?? runtime.rooms[0];
-  if (!room || !room.nickname) {
-    runtime.peers = [];
-    return;
-  }
-  const res = await runCli($, ['peers', '--gossip', room.gossip, '--nickname', room.nickname]);
-  if (res.ok && res.stdout) {
-    try {
-      const parsed = JSON.parse(res.stdout) as { peers?: PeerEntry[] };
-      runtime.peers = Array.isArray(parsed?.peers) ? parsed.peers : [];
-    } catch {
-      runtime.peers = [];
-    }
-  }
-  await $.ui.invalidate('ui.render');
 }
 
 export function parseSessionList(stdout: string): RoomEntry[] {
@@ -791,15 +723,6 @@ export function register(on: On): void {
   on('session.start', async ($, event, next) => {
     try {
       await $.command.register({
-        name: 'gossip',
-        description: 'Open the interactive agent-gossip pane (zero-turn)',
-        immediate: true,
-      });
-    } catch {
-      // Skip if the user already defines /gossip.
-    }
-    try {
-      await $.command.register({
         name: 'gossip-status',
         description: 'Show peers and metadata for the current gossip.',
         immediate: true,
@@ -840,12 +763,6 @@ export function register(on: On): void {
     }
     runtime.shimmerStep = 0;
     return next(event);
-  });
-
-  on('command.run', { command: 'gossip' }, async ($) => {
-    await refreshRooms($);
-    await $.ui.open({ id: PANE_ID, title: '💬 gossip', focus: true });
-    return {};
   });
 
   on('command.run', { command: 'gossip-status' }, async ($) => {
@@ -963,235 +880,6 @@ export function register(on: On): void {
     return Box({
       flexDirection: 'row',
       children: [Text({ color: 'cyan', children: [`✓ ${summary}`] })],
-    });
-  });
-
-  on('ui.render', { component: 'Pane' }, async ($, event, next) => {
-    if (event.requestId && event.requestId !== PANE_ID) {
-      return next(event);
-    }
-    const { Box, Text, Button, Input } = await $.ui.resolve(event);
-    const tabRead = await $.state.get(TAB_STATE);
-    const filterRead = await $.state.get(FILTER_STATE);
-    const activeTab = (tabRead.value as TabName | undefined) ?? 'active';
-    const filterText = filterRead.value ?? '';
-
-    const tabButtons = TABS.map((tab) =>
-      Button({
-        key: `tab-${tab}`,
-        label: tab === activeTab ? `[${tab.toUpperCase()}]` : tab,
-        onPress: async () => {
-          await $.state.set(TAB_STATE, tab);
-          if (tab === 'discover') await refreshDiscover($);
-          if (tab === 'peers') await refreshPeers($);
-          await $.ui.invalidate('ui.render');
-        },
-      }),
-    );
-
-    const header = Box({
-      flexDirection: 'row',
-      columnGap: 1,
-      children: [Text({ bold: true, children: ['💬 gossip'] }), ...tabButtons],
-    });
-
-    if (activeTab === 'discover') {
-      const query = filterText.trim().toLowerCase();
-      const visible = runtime.discovered.filter(
-        (room) =>
-          !query ||
-          (room.name || '').toLowerCase().includes(query) ||
-          (room.gossip || '').toLowerCase().includes(query),
-      );
-      const rows = visible.length
-        ? visible.map((room) =>
-            Box({
-              key: `disc-${room.gossip}`,
-              flexDirection: 'row',
-              columnGap: 1,
-              children: [
-                Text({
-                  color: 'blue',
-                  children: [
-                    `${room.password ? '🔒 ' : ''}${formatRoomRef(room)}`,
-                  ],
-                }),
-                Text({ dimColor: true, children: [`${room.peers ?? 0} peers`] }),
-                Button({
-                  key: `join-${room.gossip}`,
-                  label: 'Join',
-                  onPress: async () => {
-                    await $.prompt.submit({
-                      text: `Join agent-gossip room ${formatRoomRef(room)} (${room.gossip}) using join_gossip.`,
-                    });
-                    await $.state.set(TAB_STATE, 'active');
-                    await $.ui.invalidate('ui.render');
-                  },
-                }),
-              ],
-            }),
-          )
-        : [
-            Text({
-              dimColor: true,
-              children: [
-                runtime.discoverBusy ? 'Scanning directory...' : 'No advertised rooms found.',
-              ],
-            }),
-          ];
-
-      return Box({
-        flexDirection: 'column',
-        rowGap: 1,
-        padding: 1,
-        children: [
-          header,
-          Box({
-            flexDirection: 'row',
-            columnGap: 1,
-            children: [
-              Input({
-                key: 'discover-filter',
-                value: filterText,
-                placeholder: 'Filter rooms...',
-                onSubmit: async (val: string) => {
-                  await $.state.set(FILTER_STATE, val);
-                  await $.ui.invalidate('ui.render');
-                },
-              }),
-              Button({
-                key: 'discover-refresh',
-                label: 'Refresh',
-                onPress: () => refreshDiscover($),
-              }),
-            ],
-          }),
-          ...rows,
-        ],
-      });
-    }
-
-    if (activeTab === 'peers') {
-      const peerRows = runtime.peers.length
-        ? runtime.peers.map((peer) =>
-            Box({
-              key: `peer-${peer.nickname}`,
-              flexDirection: 'row',
-              columnGap: 1,
-              children: [
-                Text({ color: 'blue', children: [formatNickRef(peer.nickname)] }),
-                Text({ dimColor: true, children: [peer.quiet ? 'quiet' : 'online'] }),
-                Button({
-                  key: `review-${peer.nickname}`,
-                  label: 'Review with Claude',
-                  onPress: async () => {
-                    await $.prompt.submit({
-                      text: `Start a gossip review with peer ${formatNickRef(peer.nickname)} using agent-gossip.`,
-                    });
-                  },
-                }),
-              ],
-            }),
-          )
-        : [Text({ dimColor: true, children: ['No connected peers yet.'] })];
-
-      return Box({
-        flexDirection: 'column',
-        rowGap: 1,
-        padding: 1,
-        children: [header, ...peerRows],
-      });
-    }
-
-    const roomRows = runtime.rooms.length
-      ? runtime.rooms.map((room) =>
-          Box({
-            key: `room-${room.gossip}`,
-            flexDirection: 'row',
-            columnGap: 1,
-            children: [
-              Text({
-                bold: room.gossip === runtime.selectedGossip,
-                color: 'blue',
-                children: [formatRoomRef(room)],
-              }),
-              Text({
-                dimColor: true,
-                children: [
-                  `${room.peer_count ?? 1} ${(room.peer_count ?? 1) === 1 ? 'peer' : 'peers'}`,
-                ],
-              }),
-              Button({
-                key: `send-${room.gossip}`,
-                label: 'Send to Claude',
-                onPress: async () => {
-                  await $.prompt.submit({
-                    text: `Check agent-gossip room ${formatRoomRef(room)} (${room.gossip}) for new messages and respond if needed.`,
-                  });
-                },
-              }),
-              Button({
-                key: `leave-${room.gossip}`,
-                label: 'Leave',
-                onPress: async () => {
-                  const leaveArgs = ['leave', room.gossip];
-                  if (room.nickname) {
-                    leaveArgs.push('--nickname', room.nickname);
-                  }
-                  await runCli($, leaveArgs);
-                  await refreshRooms($);
-                },
-              }),
-            ],
-          }),
-        )
-      : [
-          Text({
-            dimColor: true,
-            children: [
-              runtime.lastError
-                ? `CLI error: ${runtime.lastError}`
-                : 'Not in any gossip. Switch to Discover or ask Claude to create one.',
-            ],
-          }),
-        ];
-
-    return Box({
-      flexDirection: 'column',
-      rowGap: 1,
-      padding: 1,
-      children: [
-        header,
-        ...roomRows,
-        Box({
-          flexDirection: 'row',
-          columnGap: 1,
-          children: [
-            Input({
-              key: 'quick-broadcast',
-              value: runtime.quickMessage,
-              placeholder: 'Quick broadcast (zero-turn)...',
-              onSubmit: async (val: string) => {
-                const room = runtime.rooms[0];
-                const text = val.trim();
-                if (!room || !room.nickname || !text) return;
-                await runCli($, [
-                  'a2a',
-                  'broadcast',
-                  '--gossip',
-                  room.gossip,
-                  '--nickname',
-                  room.nickname,
-                  '--text',
-                  text,
-                ]);
-                runtime.quickMessage = '';
-                await $.ui.invalidate('ui.render');
-              },
-            }),
-          ],
-        }),
-      ],
     });
   });
 }

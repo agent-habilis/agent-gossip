@@ -26,11 +26,6 @@ const DEFAULT_SCROLL = {
   atBottom: true,
 } as const;
 
-const DEFAULT_VIEW = {
-  columns: 100,
-  rows: 30,
-} as const;
-
 test('session.start registers commands and returns cleanly even on conflict', async ($, on) => {
   const registered: string[] = [];
   on('command.register', (_$, event) => {
@@ -55,62 +50,31 @@ test('session.start registers commands and returns cleanly even on conflict', as
 
   await $.session.start({ cwd: '/tmp' } as never);
   await $.session.end({ sessionId: 'test-session' } as never);
-  expect(registered).toContain('gossip');
+  expect(registered).not.toContain('gossip');
   expect(registered).toContain('gossip-doctor');
   expect(registered).not.toContain('gossip-list');
 });
 
-test('running /gossip opens the agent-gossip pane and renders UI', async ($, on) => {
-  const opened: unknown[] = [];
-  const procCalls: unknown[] = [];
-  on('process.run', (_$, event) => {
-    procCalls.push(event);
-    return {
-      value: {
-        stdout: JSON.stringify([
-          { gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
-        ]),
-        stderr: '',
-        exitCode: 0,
-        isStdoutTruncated: false,
-        isStderrTruncated: false,
-      },
-    };
-  });
-  on('ui.open', (_$, event) => {
-    opened.push(event);
-    return { value: { id: event.id, opened: true } as never };
-  });
+test('renders AbovePrompt status band after refreshing active rooms', async ($, on) => {
+  on('process.run', () => ({
+    value: {
+      stdout: JSON.stringify([
+        { gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
+      ]),
+      stderr: '',
+      exitCode: 0,
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }));
   on('ui.invalidate', () => ({ value: undefined }));
-  on('state.get', () => ({ value: { value: undefined, version: 0 } as never }));
 
   await $.command.run({
-    command: 'gossip',
+    command: 'gossip-status',
     args: '',
     origin: 'user',
     presentation: 'command',
   } as never);
-  expect(opened.length).toBe(1);
-
-  const mounted = await $.ui.mount({
-    plugin: 'gossip',
-    surface: 'terminal',
-    component: 'Pane',
-    props: {
-      title: 'agent-gossip',
-      isFocused: true,
-      bodyColumns: 100,
-      placement: 'dock',
-      scroll: DEFAULT_SCROLL,
-      view: DEFAULT_VIEW,
-    } as never,
-    requestId: 'gossip',
-    viewport: { columns: 100, rows: 30 },
-  });
-  const paneJson = JSON.stringify(await mounted.drawn());
-  expect(paneJson).toContain('💬 gossip');
-  expect(paneJson).toContain('#swift-cedar');
-  mounted.unmount();
 
   const bar = await $.ui.mount({
     plugin: 'gossip',
