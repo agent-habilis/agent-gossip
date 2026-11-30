@@ -172,5 +172,29 @@ fn evict_if_full(inner: &mut RegistryInner) -> Result<(), McpError> {
 
 fn iso_now() -> String {
     let secs = habilis_network::protocol::UnixSecs::now().as_secs();
-    format!("{secs}")
+    format_unix_secs_iso8601(secs)
+}
+
+/// Format Unix epoch seconds as UTC RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`) without
+/// pulling in a date crate (Howard Hinnant's civil-from-days algorithm).
+fn format_unix_secs_iso8601(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    let civil_days = days + 719_468;
+    let era = civil_days.div_euclid(146_097);
+    let doe = civil_days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }

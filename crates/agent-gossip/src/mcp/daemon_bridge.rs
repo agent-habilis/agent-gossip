@@ -79,6 +79,7 @@ impl BoundedCursors {
 
 struct SpawnedDaemon {
     pid: u32,
+    start_time: Option<u64>,
     state_file: PathBuf,
 }
 
@@ -282,7 +283,7 @@ impl DaemonBridge {
             return Ok(());
         }
         let target: Option<InfoResponse> = match gossip {
-            Some(wanted) => find_matching_daemon(daemons, wanted),
+            Some(wanted) => select_matching_daemon(daemons, wanted)?,
             None if daemons.len() == 1 => daemons.into_iter().next(),
             None => {
                 return Err(McpError::invalid_params(
@@ -303,6 +304,9 @@ impl DaemonBridge {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Ok(mut spawned) = self.spawned.lock() {
+            spawned.retain(|entry| entry.pid != info.pid);
         }
         if let Ok(mut cursors) = self.cursors.lock() {
             cursors.remove(&info.gossip);
@@ -331,11 +335,16 @@ impl DaemonBridge {
     }
 
     fn record_spawned(&self, pid: u32, state_file: PathBuf) {
+        let start_time = process::live_start_time(pid);
         if let Ok(mut guard) = self.spawned.lock() {
             if guard.len() >= MAX_SPAWNED {
                 guard.pop_front();
             }
-            guard.push_back(SpawnedDaemon { pid, state_file });
+            guard.push_back(SpawnedDaemon {
+                pid,
+                start_time,
+                state_file,
+            });
         }
     }
 }
@@ -348,19 +357,46 @@ impl Drop for DaemonBridge {
         if crate::runtime_base::override_path().is_none() {
             return;
         }
-        if let Ok(mut guard) = self.spawned.lock() {
-            for entry in guard.drain(..) {
+        let Ok(mut guard) = self.spawned.lock() else {
+            return;
+        };
+        for entry in guard.drain(..) {
+            let same_process = entry
+                .start_time
+                .is_some_and(|recorded| process::live_start_time(entry.pid) == Some(recorded));
+            if same_process {
                 let _ = process::terminate(entry.pid);
-                let _ = std::fs::remove_file(&entry.state_file);
             }
+            let _ = std::fs::remove_file(&entry.state_file);
         }
     }
 }
 
-fn find_matching_daemon(daemons: Vec<InfoResponse>, wanted: &str) -> Option<InfoResponse> {
-    daemons
+fn select_matching_daemon(
+    daemons: Vec<InfoResponse>,
+    wanted: &str,
+) -> Result<Option<InfoResponse>, McpError> {
+    let mut matches: Vec<InfoResponse> = daemons
         .into_iter()
-        .find(|info| info.gossip == wanted || info.gossip.starts_with(wanted))
+        .filter(|info| info.gossip == wanted || info.gossip.starts_with(wanted))
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(matches.pop()),
+        count => {
+            let ids: Vec<String> = matches
+                .iter()
+                .map(|info| format!("{} ({})", info.gossip, info.name))
+                .collect();
+            Err(McpError::invalid_params(
+                format!(
+                    "ambiguous gossip prefix `{wanted}` matches {count} active gossips: {}",
+                    ids.join(", ")
+                ),
+                None,
+            ))
+        }
+    }
 }
 
 fn resolved_from_info(info: InfoResponse) -> Result<ResolvedDaemon, McpError> {

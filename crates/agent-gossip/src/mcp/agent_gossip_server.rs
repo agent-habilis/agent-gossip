@@ -127,11 +127,12 @@ impl AgentGossipServer {
             }
         }
         if args.advertise {
-            cli_args.push("--advertise".to_owned());
-        }
-        if let Some(directory_name) = directory {
-            cli_args.push("--directory".to_owned());
-            cli_args.push(directory_name.as_str().to_owned());
+            match directory {
+                Some(directory_name) => {
+                    cli_args.push(format!("--advertise={}", directory_name.as_str()));
+                }
+                None => cli_args.push("--advertise".to_owned()),
+            }
         }
 
         let result = self.bridge.spawn_daemon("create", &cli_args).await?;
@@ -204,6 +205,13 @@ impl AgentGossipServer {
                 let resolved_daemon = self.bridge.resolve(Some(&existing.gossip)).await?;
                 return ok_json(MeshRef::from(&resolved_daemon));
             }
+            return Err(McpError::invalid_params(
+                format!(
+                    "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
+                    existing.gossip, existing.nickname
+                ),
+                None,
+            ));
         }
 
         let mut cli_args = vec![args.string];
@@ -317,10 +325,22 @@ impl AgentGossipServer {
                 lost_bytes: None,
             });
         }
-        let entries: Vec<Box<serde_json::value::RawValue>> =
-            serde_json::from_str(&raw).map_err(|error| {
+        let mut entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(&raw)
+            .map_err(|error| {
                 McpError::internal_error(format!("parse poll reply: {error}"), None)
             })?;
+        let mut missed_before: Option<u64> = None;
+        let mut lost_to_bytes: Option<u64> = None;
+        let mut lost_bytes: Option<u64> = None;
+        if let Some(first) = entries.first()
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(first.get())
+            && val.get("event").and_then(serde_json::Value::as_str) == Some("gap")
+        {
+            missed_before = val.get("missed_before").and_then(serde_json::Value::as_u64);
+            lost_to_bytes = val.get("lost_to_bytes").and_then(serde_json::Value::as_u64);
+            lost_bytes = val.get("lost_bytes").and_then(serde_json::Value::as_u64);
+            entries.remove(0);
+        }
         let last_item = entries.last();
         let last_parsed =
             last_item.and_then(|item| serde_json::from_str::<serde_json::Value>(item.get()).ok());
@@ -336,9 +356,9 @@ impl AgentGossipServer {
         ok_json(FetchMessagesResult {
             messages: entries,
             current_seq,
-            missed_before: None,
-            lost_to_bytes: None,
-            lost_bytes: None,
+            missed_before,
+            lost_to_bytes,
+            lost_bytes,
         })
     }
 
@@ -518,7 +538,24 @@ impl AgentGossipServer {
                 None,
             ));
         }
-        let file = args.file.map(std::path::PathBuf::from);
+        let file = args
+            .file
+            .map(|raw_path| {
+                let path = std::path::PathBuf::from(raw_path);
+                if path.is_relative() {
+                    std::env::current_dir()
+                        .map(|cwd| cwd.join(&path))
+                        .map_err(|error| {
+                            McpError::internal_error(
+                                format!("resolve artifact file path: {error}"),
+                                None,
+                            )
+                        })
+                } else {
+                    Ok(path)
+                }
+            })
+            .transpose()?;
         let file_name: Option<String> = args.file_name.or_else(|| {
             let path_name = file.as_ref().and_then(|path| path.file_name());
             path_name.and_then(|name| name.to_str()).map(str::to_owned)
@@ -728,7 +765,8 @@ impl ServerHandler for AgentGossipServer {
         let has_password_arg = request
             .arguments
             .as_ref()
-            .is_some_and(|map| map.contains_key("password"));
+            .and_then(|map| map.get("password"))
+            .is_some_and(|value| !value.is_null());
         let is_join_without_password = request.name == "join_gossip" && !has_password_arg;
         let supports_elicitation = context
             .client_capabilities()

@@ -28,8 +28,25 @@ const DISCOVER_HTML: &str = r#"<!doctype html>
   let rooms = [];
   const listEl = document.getElementById('list');
   const filterEl = document.getElementById('filter');
+  let initId = null;
   function post(method, params) {
-    window.parent.postMessage({ jsonrpc: '2.0', id: Date.now(), method, params }, '*');
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+    return id;
+  }
+  function notify(method, params) {
+    window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+  }
+  function decodePayload(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.structuredContent && typeof raw.structuredContent === 'object') return raw.structuredContent;
+    if (Array.isArray(raw.content)) {
+      const textItem = raw.content.find(c => c && c.type === 'text' && typeof c.text === 'string');
+      if (textItem) {
+        try { return JSON.parse(textItem.text); } catch { return null; }
+      }
+    }
+    return raw;
   }
   function render() {
     const q = filterEl.value.trim().toLowerCase();
@@ -52,10 +69,16 @@ const DISCOVER_HTML: &str = r#"<!doctype html>
   document.getElementById('refresh').onclick = () => post('tools/call', { name: 'discover_gossips', arguments: {} });
   window.addEventListener('message', (ev) => {
     const msg = ev.data || {};
-    const payload = msg.params?.result || msg.result || msg.data;
+    if (initId !== null && msg.id === initId && msg.result) {
+      initId = null;
+      notify('ui/notifications/initialized', {});
+      return;
+    }
+    const raw = msg.params?.result || msg.result || msg.data;
+    const payload = decodePayload(raw);
     if (payload && Array.isArray(payload.gossips)) { rooms = payload.gossips; render(); }
   });
-  post('ui/initialize', { protocolVersion: '2026-01-26', capabilities: {} });
+  initId = post('ui/initialize', { protocolVersion: '2026-01-26', capabilities: {} });
 </script></body></html>"#;
 
 const STATUS_HTML: &str = r#"<!doctype html>
@@ -72,8 +95,25 @@ const STATUS_HTML: &str = r#"<!doctype html>
 <div id="root" class="empty">Waiting for gossip status...</div>
 <script>
   const root = document.getElementById('root');
+  let initId = null;
   function post(method, params) {
-    window.parent.postMessage({ jsonrpc: '2.0', id: Date.now(), method, params }, '*');
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+    return id;
+  }
+  function notify(method, params) {
+    window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+  }
+  function decodePayload(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.structuredContent && typeof raw.structuredContent === 'object') return raw.structuredContent;
+    if (Array.isArray(raw.content)) {
+      const textItem = raw.content.find(c => c && c.type === 'text' && typeof c.text === 'string');
+      if (textItem) {
+        try { return JSON.parse(textItem.text); } catch { return null; }
+      }
+    }
+    return raw;
   }
   function render(data) {
     const items = Array.isArray(data.gossips) ? data.gossips : (data.gossip ? [data] : []);
@@ -93,10 +133,16 @@ const STATUS_HTML: &str = r#"<!doctype html>
   }
   window.addEventListener('message', (ev) => {
     const msg = ev.data || {};
-    const payload = msg.params?.result || msg.result || msg.data;
+    if (initId !== null && msg.id === initId && msg.result) {
+      initId = null;
+      notify('ui/notifications/initialized', {});
+      return;
+    }
+    const raw = msg.params?.result || msg.result || msg.data;
+    const payload = decodePayload(raw);
     if (payload) render(payload);
   });
-  post('ui/initialize', { protocolVersion: '2026-01-26', capabilities: {} });
+  initId = post('ui/initialize', { protocolVersion: '2026-01-26', capabilities: {} });
 </script></body></html>"#;
 
 pub(crate) fn list_resources() -> ListResourcesResult {
