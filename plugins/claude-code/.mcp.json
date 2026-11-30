@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agent-gossip": {
+    "mcp": {
       "command": "agent-gossip",
       "args": ["mcp"]
     }

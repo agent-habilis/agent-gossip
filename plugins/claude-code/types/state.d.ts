@@ -1,6 +1,6 @@
 declare module 'claude-code' {
   interface PluginState {
-    'agent-gossip': {
+    gossip: {
       tab: string;
       filter: string;
     };

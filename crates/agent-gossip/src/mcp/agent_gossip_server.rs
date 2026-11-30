@@ -69,7 +69,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and `` `/gossip-join $GOSSIP` `` on line 3 (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
+        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and `` `/gossip:join $GOSSIP` `` on line 3 (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
     )]
     async fn create_gossip(
         &self,
@@ -217,7 +217,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Leave an active gossip (pass `gossip` if multiple are active). No-op if not in one."
+        description = "Leave an active gossip (pass `gossip` if multiple are active). No-op if not in one. After leaving, reply with ONLY `💬 left `#$NAME`` (or `💬 left topic `$TOPIC`` for a topic gossip, or `💬 not in a gossip.` if not in one)."
     )]
     async fn leave_gossip(
         &self,
