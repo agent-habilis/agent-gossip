@@ -725,11 +725,11 @@ impl ServerHandler for AgentGossipServer {
             args.insert("password".to_owned(), serde_json::Value::String(password));
         }
 
-        let has_password_arg = request
+        let password_value = request
             .arguments
             .as_ref()
-            .and_then(|map| map.get("password"))
-            .is_some_and(|value| !value.is_null());
+            .and_then(|map| map.get("password"));
+        let has_password_arg = password_value.is_some_and(|value| !value.is_null());
         let is_join_without_password = request.name == "join_gossip" && !has_password_arg;
         let supports_elicitation = context
             .client_capabilities()

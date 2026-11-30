@@ -547,7 +547,7 @@ pub(crate) fn mcp_session_anchor(path: &Path) -> Option<u32> {
     let stem = path.file_stem()?.to_str()?;
     let rest = stem.strip_prefix('p')?;
     let (pid_str, _) = rest.split_once('-')?;
-    pid_str.parse::<u32>().ok()
+    pid_str.parse().ok()
 }
 
 fn is_owned_by_mcp_session(

@@ -1,5 +1,3 @@
-use std::io::Write as _;
-
 use anyhow::Result;
 
 use super::args::SharedServerOpts;
@@ -41,6 +39,7 @@ pub(super) fn detach_if_owned(shared: &SharedServerOpts, stdin_secret: Option<&s
         && let Some(secret) = stdin_secret
         && let Some(mut stdin) = spawned.stdin.take()
     {
+        use std::io::Write as _;
         stdin.write_all(secret.as_bytes()).map_err(|error| {
             anyhow::anyhow!("failed to pass password to detached daemon: {error}")
         })?;

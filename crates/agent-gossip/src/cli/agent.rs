@@ -160,11 +160,12 @@ impl Agent {
                 let plugin_ok =
                     dir_in_sync(&CLAUDE_CODE_PLUGIN, &root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
                 let legacy_plugin = root.join(LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME);
-                let legacy_present = legacy_plugin.is_symlink()
-                    || legacy_plugin.exists()
-                    || owned_skill_dirs_under(&root)
-                        .into_iter()
-                        .any(|path| path.is_symlink() || path.exists());
+                let legacy_skills = owned_skill_dirs_under(&root);
+                let legacy_skill_present = legacy_skills
+                    .into_iter()
+                    .any(|path| path.is_symlink() || path.exists());
+                let legacy_present =
+                    legacy_plugin.is_symlink() || legacy_plugin.exists() || legacy_skill_present;
                 plugin_ok && !legacy_present
             }
             Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
