@@ -29,6 +29,7 @@ export interface RoomEntry {
   topic?: string;
   peer_count?: number;
   peers?: number;
+  pid?: number;
   password?: boolean;
 }
 
@@ -111,6 +112,15 @@ async function runCli(
   try {
     const res = await $.process.run(['agent-gossip', ...args], { timeoutMs });
     const stdout = res && typeof res.stdout === 'string' ? res.stdout : '';
+    const stderr = res && typeof res.stderr === 'string' ? res.stderr : '';
+    const exitCode = res && typeof res.exitCode === 'number' ? res.exitCode : 0;
+    if (exitCode !== 0) {
+      return {
+        ok: false,
+        stdout: stdout.trim(),
+        error: stderr.trim() || stdout.trim() || `agent-gossip exited with code ${exitCode}`,
+      };
+    }
     return { ok: true, stdout: stdout.trim() };
   } catch (error: unknown) {
     const errObj = error as { stderr?: unknown; message?: unknown } | null;
@@ -434,15 +444,21 @@ export function formatPushPrompt(room: RoomEntry, events: SurfacedEvent[]): stri
   return lines.join('\n');
 }
 
+function daemonWatcherKey(room: { gossip: string; nickname?: string; pid?: number }): string {
+  return `${room.gossip}:${room.nickname ?? ''}:${room.pid ?? ''}`;
+}
+
 async function watchRoom(
   $: EngineInterface,
+  key: string,
   gossip: string,
   nickname: string,
 ): Promise<void> {
-  runtime.activeWatchers.set(gossip, true);
+  runtime.activeWatchers.set(key, true);
+  let lastLoggedPassiveSeq = 0;
   try {
-    while (runtime.sessionAlive && runtime.activeWatchers.get(gossip)) {
-      const cursor = runtime.lastSeqByGossip.get(gossip) ?? 0;
+    while (runtime.sessionAlive && runtime.activeWatchers.get(key)) {
+      const cursor = runtime.lastSeqByGossip.get(key) ?? 0;
       const res = await runCli(
         $,
         [
@@ -459,7 +475,7 @@ async function watchRoom(
         ],
         LONG_POLL_TIMEOUT_MS,
       );
-      if (!runtime.sessionAlive || !runtime.activeWatchers.get(gossip)) break;
+      if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) break;
       if (!res.ok) {
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
         continue;
@@ -485,7 +501,6 @@ async function watchRoom(
           taskChanged = true;
         }
       }
-      setRoomCursor(gossip, maxSeq);
       if (taskChanged) {
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
@@ -493,41 +508,60 @@ async function watchRoom(
 
       const { passive, waking } = splitInboundEvents(parsed, nickname);
       for (const ev of passive) {
+        if (typeof ev.seq === 'number' && ev.seq <= lastLoggedPassiveSeq) continue;
         const line = formatEventLine(ev);
         await $.ui.log(line);
         await $.session.append({
           message: { type: 'system', content: [{ type: 'text', text: line }] },
         });
+        if (typeof ev.seq === 'number' && ev.seq > lastLoggedPassiveSeq) {
+          lastLoggedPassiveSeq = ev.seq;
+        }
       }
-      if (waking.length === 0) continue;
+      if (waking.length === 0) {
+        setRoomCursor(key, maxSeq);
+        continue;
+      }
 
       const room =
-        runtime.rooms.find((item) => item.gossip === gossip) ?? { gossip, nickname };
+        runtime.rooms.find((item) => item.gossip === gossip && item.nickname === nickname) ?? {
+          gossip,
+          nickname,
+        };
       await $.ui.invalidate('ui.render');
-      await $.prompt.submit({
-        text: formatPushPrompt(room, waking),
-        asUser: true,
-      });
+      try {
+        await $.prompt.submit({
+          text: formatPushPrompt(room, waking),
+        });
+        setRoomCursor(key, maxSeq);
+      } catch {
+        await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
+      }
     }
   } finally {
-    runtime.activeWatchers.delete(gossip);
+    runtime.activeWatchers.delete(key);
   }
 }
 
 function syncRoomWatchers($: EngineInterface): void {
-  const activeIds = new Set(runtime.rooms.map((room) => room.gossip));
+  const activeGossips = new Set(runtime.rooms.map((room) => room.gossip));
+  const activeKeys = new Set(
+    runtime.rooms
+      .filter((room) => Boolean(room.gossip && room.nickname))
+      .map((room) => daemonWatcherKey(room)),
+  );
   for (const key of Array.from(runtime.activeWatchers.keys())) {
-    if (!activeIds.has(key)) {
+    if (!activeKeys.has(key)) {
       runtime.activeWatchers.delete(key);
     }
   }
   for (const key of Array.from(runtime.lastSeqByGossip.keys())) {
-    if (!activeIds.has(key)) {
+    if (!activeKeys.has(key)) {
       runtime.lastSeqByGossip.delete(key);
     }
   }
   for (const [taskId, task] of Array.from(runtime.tasks.entries())) {
-    if (!activeIds.has(task.gossip)) {
+    if (!activeGossips.has(task.gossip)) {
       runtime.tasks.delete(taskId);
     }
   }
@@ -535,9 +569,10 @@ function syncRoomWatchers($: EngineInterface): void {
   if (!runtime.sessionAlive) return;
   for (const room of runtime.rooms) {
     if (!room.gossip || !room.nickname) continue;
-    if (runtime.activeWatchers.has(room.gossip)) continue;
+    const key = daemonWatcherKey(room);
+    if (runtime.activeWatchers.has(key)) continue;
     if (runtime.activeWatchers.size >= MAX_WATCHERS) break;
-    void watchRoom($, room.gossip, room.nickname);
+    void watchRoom($, key, room.gossip, room.nickname);
   }
 }
 
