@@ -2,6 +2,9 @@ import type { EngineInterface, On } from 'claude-code';
 
 const PANE_ID = 'gossip';
 const ROOM_SYNC_INTERVAL_MS = 3000;
+const TASK_SHIMMER_INTERVAL_MS = 130;
+const TASK_SHIMMER_BAND_WIDTH = 4;
+const TASK_SHIMMER_PAUSE_STEPS = 12;
 const CLI_TIMEOUT_MS = 8000;
 const LONG_POLL_MAX_SECS = 55;
 const LONG_POLL_TIMEOUT_MS = 70000;
@@ -88,6 +91,8 @@ interface RuntimeState {
   peers: PeerEntry[];
   lastFingerprint: string;
   stopPolling: (() => void) | null;
+  stopShimmer: (() => void) | null;
+  shimmerStep: number;
   discoverBusy: boolean;
   sessionAlive: boolean;
   quickMessage: string;
@@ -104,6 +109,8 @@ const runtime: RuntimeState = {
   peers: [],
   lastFingerprint: '',
   stopPolling: null,
+  stopShimmer: null,
+  shimmerStep: 0,
   discoverBusy: false,
   sessionAlive: false,
   quickMessage: '',
@@ -282,6 +289,63 @@ export function trackTaskEvent(
   return true;
 }
 
+export function isWorkingTask(task: TrackedTask): boolean {
+  return task.status === 'open' && task.badge === 'working';
+}
+
+export function splitShimmerSegments(
+  text: string,
+  step: number,
+): Array<{ text: string; dim: boolean }> {
+  if (!text) return [];
+  const cycle = text.length + TASK_SHIMMER_BAND_WIDTH + TASK_SHIMMER_PAUSE_STEPS;
+  const pos = (((step % cycle) + cycle) % cycle) - TASK_SHIMMER_BAND_WIDTH;
+  const start = Math.max(0, pos);
+  const end = Math.min(text.length, pos + TASK_SHIMMER_BAND_WIDTH);
+  if (start >= end) {
+    return [{ text, dim: false }];
+  }
+  const segments: Array<{ text: string; dim: boolean }> = [];
+  if (start > 0) {
+    segments.push({ text: text.slice(0, start), dim: false });
+  }
+  segments.push({ text: text.slice(start, end), dim: true });
+  if (end < text.length) {
+    segments.push({ text: text.slice(end), dim: false });
+  }
+  return segments;
+}
+
+function hasWorkingTasks(): boolean {
+  for (const task of runtime.tasks.values()) {
+    if (isWorkingTask(task)) return true;
+  }
+  return false;
+}
+
+function syncTaskShimmer($: EngineInterface): void {
+  const shouldShimmer = runtime.sessionAlive && hasWorkingTasks();
+  if (shouldShimmer && !runtime.stopShimmer) {
+    const stop = $.clock.every(TASK_SHIMMER_INTERVAL_MS, () => {
+      if (!runtime.sessionAlive || !hasWorkingTasks()) {
+        if (runtime.stopShimmer) {
+          runtime.stopShimmer();
+          runtime.stopShimmer = null;
+        }
+        runtime.shimmerStep = 0;
+        return;
+      }
+      runtime.shimmerStep += 1;
+      void $.ui.invalidate('ui.render');
+    });
+    runtime.stopShimmer = typeof stop === 'function' ? stop : null;
+  } else if (!shouldShimmer && runtime.stopShimmer) {
+    runtime.stopShimmer();
+    runtime.stopShimmer = null;
+    runtime.shimmerStep = 0;
+  }
+}
+
 export function formatTaskMiddle(task: TrackedTask): string {
   if (task.status !== 'open') {
     return ' · ';
@@ -291,9 +355,23 @@ export function formatTaskMiddle(task: TrackedTask): string {
   return ` · ${task.badge}${progress} · `;
 }
 
+export function getTaskIcon(task: TrackedTask): string {
+  if (task.status === 'done') return '✅';
+  if (task.status === 'dropped') return '❌';
+  if (task.badge === 'working') return '🔄';
+  if (
+    task.badge === 'waiting' ||
+    task.badge === 'sent' ||
+    task.badge === 'asked' ||
+    task.badge === 'waiting-user'
+  ) {
+    return '⏳';
+  }
+  return '⬜';
+}
+
 export function formatTaskRow(task: TrackedTask): string {
-  const checkbox = task.status === 'done' ? '✅' : task.status === 'dropped' ? '❌' : '⬜';
-  return `${checkbox} ${formatNickRef(task.counterparty)}${formatTaskMiddle(task)}${task.label}`;
+  return `${getTaskIcon(task)} ${formatNickRef(task.counterparty)}${formatTaskMiddle(task)}${task.label}`;
 }
 
 export function formatTaskSummaryHeader(tasks: TrackedTask[]): string {
@@ -418,6 +496,7 @@ async function watchRoom(
       }
       setRoomCursor(gossip, maxSeq);
       if (taskChanged) {
+        syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
       }
 
@@ -461,6 +540,7 @@ function syncRoomWatchers($: EngineInterface): void {
       runtime.tasks.delete(taskId);
     }
   }
+  syncTaskShimmer($);
   if (!runtime.sessionAlive) return;
   for (const room of runtime.rooms) {
     if (!room.gossip || !room.nickname) continue;
@@ -754,6 +834,11 @@ export function register(on: On): void {
       runtime.stopPolling();
       runtime.stopPolling = null;
     }
+    if (runtime.stopShimmer) {
+      runtime.stopShimmer();
+      runtime.stopShimmer = null;
+    }
+    runtime.shimmerStep = 0;
     return next(event);
   });
 
@@ -815,24 +900,28 @@ export function register(on: On): void {
         (event.props as { bodyColumns?: number }).bodyColumns ?? event.viewport?.columns ?? 80;
       const { visible, overflowFooter } = selectVisibleTasks(allTasks);
       for (const task of visible) {
-        const checkbox = task.status === 'done' ? '✅' : task.status === 'dropped' ? '❌' : '⬜';
         const isClosed = task.status !== 'open';
+        // Every status icon (✅, ❌, ⏳, ⬜) is a 2-cell emoji + 1 space = 3 cells.
+        const iconPrefix = `${getTaskIcon(task)} `;
         const nickText = formatNickRef(task.counterparty);
         const middleText = formatTaskMiddle(task);
-        // Emoji checkbox occupies 2 terminal cells plus 1 trailing space.
         const prefixWidth = 3 + nickText.length + middleText.length;
         const available = Math.max(8, columns - prefixWidth);
         const fittedLabel = truncate(task.label, available);
+        const bodyText = `${middleText}${fittedLabel}`;
+        const bodyNodes =
+          !isClosed && isWorkingTask(task)
+            ? splitShimmerSegments(bodyText, runtime.shimmerStep).map((seg) =>
+                Text({ dimColor: seg.dim, children: [seg.text] }),
+              )
+            : [Text({ dimColor: isClosed, children: [bodyText] })];
         rows.push(
           Box({
             flexDirection: 'row',
             children: [
-              Text({ dimColor: isClosed, children: [`${checkbox} `] }),
+              Text({ dimColor: isClosed, children: [iconPrefix] }),
               Text({ color: 'blue', dimColor: isClosed, children: [nickText] }),
-              Text({
-                dimColor: isClosed,
-                children: [`${middleText}${fittedLabel}`],
-              }),
+              ...bodyNodes,
             ],
           }),
         );

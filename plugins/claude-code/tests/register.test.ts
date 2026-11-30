@@ -8,10 +8,12 @@ import {
   formatTaskSummaryHeader,
   formatToolSummary,
   isGossipToolName,
+  isWorkingTask,
   parseSessionList,
   register,
   selectVisibleTasks,
   splitInboundEvents,
+  splitShimmerSegments,
   trackTaskEvent,
   type TrackedTask,
 } from '../hooks/register';
@@ -389,7 +391,7 @@ test('tracks open and done tasks from task events and formats rows like native t
       'alice',
     ),
   ).toBe(true);
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · waiting · calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast> · waiting · calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -406,7 +408,7 @@ test('tracks open and done tasks from task events and formats rows like native t
     'room-1',
     'alice',
   );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · working 50% · calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 50% · calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -462,5 +464,13 @@ test('tracks open and done tasks from task events and formats rows like native t
   const { visible, overflowFooter } = selectVisibleTasks(all);
   expect(visible).toHaveLength(5);
   expect(visible[0]?.taskId).toBe('t-7');
+  expect(isWorkingTask(visible[0]!)).toBe(true);
+  expect(isWorkingTask(tasks.get('t-1')!)).toBe(false);
+  expect(splitShimmerSegments('working · calc', 0)).toEqual([{ text: 'working · calc', dim: false }]);
+  expect(splitShimmerSegments('working · calc', 6)).toEqual([
+    { text: 'wo', dim: false },
+    { text: 'rkin', dim: true },
+    { text: 'g · calc', dim: false },
+  ]);
   expect(overflowFooter).toBe('… +2 tasks (2 done)');
 });
