@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use habilis_network::protocol::UnixSecs;
@@ -48,14 +48,40 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Put the error of a start that failed into `state_file`, as a snapshot that is not ready, for
-/// `ready`: the same file and the same freshness rule as a daemon that serves. A daemon that
-/// serves through this file is not touched. A write that fails changes nothing for the caller:
-/// `ready` then waits its limit, as it did before.
+/// `ready`: the same file and the same freshness rule as a daemon that serves. Takes a non-blocking
+/// exclusive lock on `<state>.key.lock` before checking `serving` and renaming so a racing live
+/// starter or serving daemon is never overwritten. A write that fails changes nothing for the
+/// caller: `ready` then waits its limit, as it did before.
 pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
-    // A limit, not closed: a daemon of another start can become ready between this check and the
-    // rename in `write_private`, and the failure then overwrites its file until its next refresh. Two
-    // starts share one state file only when a session starts twice at once, and the skills start a
-    // session once for each pid.
+    let euid = rustix::process::geteuid().as_raw();
+    let named_parent = state_file
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let parent = named_parent.unwrap_or_else(|| Path::new("."));
+    let Ok(parent_meta) = std::fs::metadata(parent) else {
+        return;
+    };
+    if parent_meta.mode() & 0o022 != 0 || parent_meta.uid() != euid {
+        return;
+    }
+    let lock_path = state_file.with_extension("key.lock");
+    let no_link = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+    let flags = i32::try_from(no_link).unwrap_or(0);
+    let mut lock_options = std::fs::OpenOptions::new();
+    lock_options.read(true).write(true).create(true);
+    lock_options.truncate(false).mode(0o600).custom_flags(flags);
+    let Ok(lock_file) = lock_options.open(&lock_path) else {
+        return;
+    };
+    let Ok(lock_meta) = lock_file.metadata() else {
+        return;
+    };
+    if !lock_meta.is_file() || lock_meta.uid() != euid {
+        return;
+    }
+    if lock_file.try_lock().is_err() {
+        return;
+    }
     if serving(state_file) {
         return;
     }
@@ -65,6 +91,7 @@ pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
         "error": format!("{error:#}"),
     });
     let _ = write_private(state_file, &snapshot.to_string());
+    drop(lock_file);
 }
 
 /// The error of a start that failed, if `state_file` holds one that this `ready` may act on: the
@@ -93,6 +120,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("start-failure-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the temp dir is writable");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp dir is owned by this user");
         dir.join("session.json")
     }
 
@@ -170,6 +199,37 @@ mod tests {
             mode & 0o777,
             0o600,
             "the state file of the engine is private, and so is this"
+        );
+        remove_scratch(&state_file);
+    }
+
+    #[test]
+    fn a_held_key_lock_prevents_record_from_writing_over_a_starting_daemon() {
+        let state_file = scratch("locked");
+        let lock_path = state_file.with_extension("key.lock");
+        let mut holder_options = std::fs::OpenOptions::new();
+        holder_options.read(true).write(true).create(true);
+        holder_options.truncate(false);
+        let holder = holder_options
+            .open(&lock_path)
+            .expect("the temp dir accepts a lock file");
+        holder
+            .lock()
+            .expect("no other process holds this test lock");
+
+        super::record(&state_file, &anyhow::anyhow!("second start raced"));
+        assert!(
+            !state_file.exists(),
+            "while another daemon holds the key lock, a failed start must not touch the state file"
+        );
+
+        drop(holder);
+        super::record(&state_file, &anyhow::anyhow!("lock is free now"));
+        let now = super::now_secs();
+        assert_eq!(
+            super::read(&state_file, now).as_deref(),
+            Some("lock is free now"),
+            "once the key lock is free, a failed start records its error"
         );
         remove_scratch(&state_file);
     }
