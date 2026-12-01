@@ -61,7 +61,10 @@ pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
     let Ok(parent_meta) = std::fs::metadata(parent) else {
         return;
     };
-    if parent_meta.mode() & 0o022 != 0 || parent_meta.uid() != euid {
+    let foreign_owner = parent_meta.uid() != euid && parent_meta.uid() != 0;
+    let writable_without_sticky =
+        parent_meta.mode() & 0o022 != 0 && parent_meta.mode() & 0o1000 == 0;
+    if foreign_owner || writable_without_sticky {
         return;
     }
     let lock_path = state_file.with_extension("key.lock");

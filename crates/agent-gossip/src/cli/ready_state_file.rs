@@ -125,6 +125,7 @@ pub(super) async fn ready(options: ReadyOpts) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     use crate::cli::start_failure;
@@ -134,6 +135,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ready-failed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the temp dir is writable");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp dir is owned by this user");
         let state_file = dir.join("session.json");
         let text = "max connections is 4: the lowest value is 8 (the default is 16)";
         start_failure::record(&state_file, &anyhow::anyhow!(text));
