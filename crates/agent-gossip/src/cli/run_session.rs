@@ -1,7 +1,8 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use habilis_network::runtime::{
     Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
 };
@@ -15,11 +16,39 @@ use crate::a2a::a2a_binding;
 use crate::api;
 use crate::emission::{Output, OutputMode};
 
+/// Validate an operator-supplied `--state-file` path at startup: it must be valid UTF-8 (so the
+/// daemon record and CLI commands can round-trip it) and its parent directory, if named, must
+/// exist as a directory.
+fn validate_state_file(path: &Path) -> Result<()> {
+    if path.to_str().is_none() {
+        bail!("--state-file path must be valid UTF-8: {}", path.display());
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        if parent.exists() {
+            bail!(
+                "--state-file parent is not a directory: {}",
+                parent.display()
+            );
+        }
+        bail!(
+            "--state-file parent directory does not exist: {}",
+            parent.display()
+        );
+    }
+    Ok(())
+}
+
 /// Build the output sink, set up the mesh, and run the event loop. The
 /// shared spine of `create` and `join` — `resolved` carries the
 /// already-resolved [`SetupKind`], author,
 /// and advertise directory (see [`habilis_network::runtime::Resolved`]).
 pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) -> Result<()> {
+    if let Some(state_file) = shared.state_file.as_deref() {
+        validate_state_file(state_file)?;
+    }
     detach_if_owned(&shared)?;
     let state_file = shared.state_file.clone();
     let ready_seen = Arc::new(AtomicBool::new(false));
@@ -134,4 +163,50 @@ async fn serve(
     Box::pin(run_event_loop(config, app, None, http_rx))
         .await
         .map_err(anyhow::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn missing_state_file_parent_directory_names_the_folder() {
+        let missing = Path::new("/tmp/agent-gossip-no-such-parent-dir-99999/session.json");
+        let error = super::validate_state_file(missing)
+            .expect_err("a daemon cannot write a state file into a nonexistent folder");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("/tmp/agent-gossip-no-such-parent-dir-99999"),
+            "operator needs the missing folder path to fix the flag: {text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_state_file_is_rejected_at_start() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = OsStr::from_bytes(b"/tmp/agent-gossip-bad-\xff.json");
+        let error = super::validate_state_file(Path::new(raw))
+            .expect_err("daemon record JSON requires UTF-8 paths");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("UTF-8"),
+            "operator needs to know why the path was refused: {text}"
+        );
+    }
+
+    #[test]
+    fn valid_state_file_and_relative_filename_are_accepted() {
+        assert!(
+            super::validate_state_file(Path::new("daemon.json")).is_ok(),
+            "a bare filename lives in the current working directory"
+        );
+        let in_tmp = std::env::temp_dir().join("agent-gossip-valid-state.json");
+        assert!(
+            super::validate_state_file(&in_tmp).is_ok(),
+            "an existing temp folder lets the daemon create its state file"
+        );
+    }
 }
