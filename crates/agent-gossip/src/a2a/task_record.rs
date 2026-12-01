@@ -485,12 +485,13 @@ pub(crate) fn apply_leg(
         LegSource::Message { seq, opens_task } => facts_of_message(seq, opens_task),
     };
     // A reaped task is over: a leg of it, an opening included, must not mint a record again.
-    // A beat of the peer on it still shows that the peer never got its end.
+    // Any non-terminal leg of the peer on it (a beat or an active check-in) still shows that the
+    // peer never got its end.
     if !tasks.contains_key(task_id)
         && let Some(reaped) = closed.get(task_id)
     {
-        let resend =
-            facts.kind == LegKind::Beat && !mine && reaped.owes_end && reaped.peer_key == *peer_key;
+        let non_terminal = !matches!(facts.kind, LegKind::Status(state) if state.is_terminal());
+        let resend = non_terminal && !mine && reaped.owes_end && reaped.peer_key == *peer_key;
         return Applied {
             beat: resend.then_some(BeatAction::Resend),
             ..Applied::NONE
@@ -513,7 +514,8 @@ pub(crate) fn apply_leg(
     // A leg of another peer changes nothing, and neither does any leg of a task that was over
     // before it: only the leg that closes a task still moves its record. A leg that the state
     // machine does not accept is no news and takes no seq in.
-    if reach == Reach::Finished && facts.kind == LegKind::Beat && !mine {
+    let non_terminal = !matches!(facts.kind, LegKind::Status(state) if state.is_terminal());
+    if reach == Reach::Finished && non_terminal && !mine {
         let resend = tasks
             .get(task_id)
             .is_some_and(|rec| owes_end(rec) && rec.peer_key == *peer_key);
@@ -4892,6 +4894,56 @@ mod tests {
         assert!(
             receive(&mut canceled, &beat).beat == Some(super::BeatAction::Resend),
             "either side that canceled the task sends the cancel again"
+        );
+    }
+
+    /// A worker that missed the cancel leg may keep sending working check-ins before it ever goes
+    /// idle long enough to beat; any non-terminal leg from the counterparty must trigger resending
+    /// the owed cancel immediately, while a terminal leg does not.
+    #[test]
+    fn a_canceled_task_resends_its_owed_end_on_a_non_terminal_worker_leg() {
+        let start = Instant::now();
+        let mut canceled = working_task_we_opened(start);
+        canceled
+            .get_mut(&tid())
+            .expect("the test inserted this task earlier")
+            .close(TaskState::Canceled, start);
+
+        let working = status_frame(TaskState::Working, None);
+        assert_eq!(
+            receive(&mut canceled, &working).beat,
+            Some(super::BeatAction::Resend),
+            "a working leg from a peer that missed our cancel triggers an immediate resend"
+        );
+
+        let completed = status_frame(TaskState::Completed, None);
+        assert_eq!(
+            receive(&mut canceled, &completed).beat,
+            None,
+            "a terminal leg means the peer already closed the task, so no resend is needed"
+        );
+
+        let mut tasks = HashMap::new();
+        let mut reaped = closed();
+        reaped.insert(
+            tid(),
+            super::ClosedTask {
+                peer_key: peer_key("calm-otter"),
+                peer: Nickname::from("calm-otter"),
+                state: TaskState::Canceled,
+                seq: 4,
+                owes_end: true,
+            },
+        );
+        assert_eq!(
+            receive_with(&mut tasks, &reaped, &tid(), &working).beat,
+            Some(super::BeatAction::Resend),
+            "a working leg on a reaped canceled task also triggers resending the owed end"
+        );
+        assert_eq!(
+            receive_with(&mut tasks, &reaped, &tid(), &completed).beat,
+            None,
+            "a terminal leg on a reaped canceled task does not trigger a resend"
         );
     }
 
