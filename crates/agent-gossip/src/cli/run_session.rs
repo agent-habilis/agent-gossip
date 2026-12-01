@@ -59,7 +59,9 @@ async fn serve(
     // Nag once at startup if an installed integration has fallen behind this
     // binary. CLI-only: the in-process paths pass `None` so in-process tests
     // stay hermetic. `agent-gossip status` is the on-demand counterpart.
+    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase started");
     let drift = agent::home_drift_warning();
+    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase completed");
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
     // through `io.sink()` (`cfg.sink`) and the app's own `Output` render the
@@ -69,10 +71,12 @@ async fn serve(
     // ephemeral-assigned) port is one of the two startup diagnostics the sink
     // splices into `ready`; only handing the app its request channel has to
     // wait for the app to exist.
+    tracing::info!(target: "habilis_network::lifecycle", phase = "a2a_bind", "daemon startup phase started");
     let binding = match shared.a2a_serve {
         Some(port) => Some(a2a_binding::bind(port).await?),
         None => None,
     };
+    tracing::info!(target: "habilis_network::lifecycle", phase = "a2a_bind", "daemon startup phase completed");
     let a2a_serve_port = binding.as_ref().map(|bound| bound.port);
     let io = SurfacedIo::new(out).set_startup(Startup {
         drift,
@@ -98,7 +102,9 @@ async fn serve(
         .keys_in_default_state(true);
     setup_params.state_file = shared.state_file.clone();
     setup_params.live_count = live_count.clone();
+    tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");
     let config = setup_mesh(kind, setup_params).await?;
+    tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase completed");
     let config = match shared.owner_pid {
         Some(owner) => config.set_owner_pid(owner)?,
         None => config,
