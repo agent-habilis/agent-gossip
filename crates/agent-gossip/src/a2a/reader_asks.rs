@@ -276,8 +276,8 @@ mod tests {
     use habilis_network::iroh::{RelayUrl, TransportAddr};
 
     use super::{
-        GOSSIP_TRANSPORT_ID, MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, path_label,
-        peer_row_path, reader_from_reply, rename_key_to_pubkey,
+        GOSSIP_TRANSPORT_ID, MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, path_label, peer_row_path,
+        reader_from_reply, rename_key_to_pubkey,
     };
 
     /// The engine names the key `key`; every surface of the app prints it as `pubkey`, and the row
