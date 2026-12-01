@@ -293,6 +293,19 @@ fn outbound_route(kind: &MessageKind, meshed: bool) -> OutboundRoute {
     }
 }
 
+/// Fail fast on a directed send when the engine reports the peer is proven relay-only on a
+/// lookup-only mesh with no warm connection, multihop route, or pending `WebRTC` rescue.
+async fn check_relay_only(state: &EventLoopState, kind: &MessageKind) -> anyhow::Result<()> {
+    if let Some(target) = sole_addressee(kind)
+        && state.is_unrescuable_relay_only(target).await
+    {
+        return Err(anyhow::anyhow!(
+            "relay-only path refused: the relay is lookup only on this mesh"
+        ));
+    }
+    Ok(())
+}
+
 /// Broadcast (or buffer, while unmeshed) one fully-built `Msg` and commit it to
 /// the per-author chain + log. `echo` gates the operator print so the raw shards
 /// of a split body commit silently. Errors if the unmeshed buffer is full.
@@ -308,6 +321,7 @@ async fn send_msg_part(
         echo,
     } = part;
     if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
+        check_relay_only(state, &message.kind).await?;
         commit_outbound_part(state, message, out, echo);
         // Single send decision: a directed message goes point-to-point over
         // unicast, a broadcast over gossip (see `transport::deliver`). Inline,
@@ -1439,6 +1453,7 @@ async fn send_directed_leg(
     );
     // A leg is logged, and its shards are cached for repair, only once it was sent (see
     // `A2aApp::unsent_legs`). A directed leg goes unicast (see `transport::deliver`).
+    check_relay_only(state, &message.kind).await?;
     match habilis_network::ops::deliver(message, bytes, state, sender).await? {
         Delivered::Done => {
             retain_leg(message, content);
@@ -2084,6 +2099,7 @@ pub(crate) async fn send_directed_rpc(
         failure_log,
     } = params;
     let signer = state.identity().clone();
+    check_relay_only(state, &kind).await?;
     let single = Message::new_frame(mesh, author, kind.clone(), body.clone()).sign(&signer);
     if single.wire_len() <= MAX_MESSAGE_SIZE {
         logging::log_out(&single);
