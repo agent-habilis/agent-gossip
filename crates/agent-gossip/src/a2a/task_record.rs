@@ -485,12 +485,13 @@ pub(crate) fn apply_leg(
         LegSource::Message { seq, opens_task } => facts_of_message(seq, opens_task),
     };
     // A reaped task is over: a leg of it, an opening included, must not mint a record again.
-    // A beat of the peer on it still shows that the peer never got its end.
+    // Any non-terminal leg of the peer on it (a beat or an active check-in) still shows that the
+    // peer never got its end.
     if !tasks.contains_key(task_id)
         && let Some(reaped) = closed.get(task_id)
     {
-        let resend =
-            facts.kind == LegKind::Beat && !mine && reaped.owes_end && reaped.peer_key == *peer_key;
+        let non_terminal = !matches!(facts.kind, LegKind::Status(state) if state.is_terminal());
+        let resend = non_terminal && !mine && reaped.owes_end && reaped.peer_key == *peer_key;
         return Applied {
             beat: resend.then_some(BeatAction::Resend),
             ..Applied::NONE
@@ -513,7 +514,8 @@ pub(crate) fn apply_leg(
     // A leg of another peer changes nothing, and neither does any leg of a task that was over
     // before it: only the leg that closes a task still moves its record. A leg that the state
     // machine does not accept is no news and takes no seq in.
-    if reach == Reach::Finished && facts.kind == LegKind::Beat && !mine {
+    let non_terminal = !matches!(facts.kind, LegKind::Status(state) if state.is_terminal());
+    if reach == Reach::Finished && non_terminal && !mine {
         let resend = tasks
             .get(task_id)
             .is_some_and(|rec| owes_end(rec) && rec.peer_key == *peer_key);
@@ -1075,6 +1077,35 @@ fn gap_notice(task_id: &TaskId, rec: &TaskRecord, snapshot: &Snapshot) -> GapNot
         text,
         truncated: capped.is_some_and(|capped| capped.truncated),
         review: rec.review,
+    }
+}
+
+/// Record the cancel that this node sends now, at the call, whether or not the leg reaches the
+/// peer: a cancel is the decision of the canceller, not a copy of a state of the peer. The seq of
+/// the leg counts as applied with it, because a canceled record owes its end, and the end that is
+/// sent again keeps the seq of the leg that the peer missed: a seq that the peer holds is dropped.
+pub(crate) fn record_own_cancel(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    task_id: &TaskId,
+    now: Instant,
+) {
+    let Some((peer_key, seq)) = tasks.get(task_id).map(|rec| (rec.peer_key, rec.seq)) else {
+        return;
+    };
+    apply(
+        tasks,
+        &LegInfo {
+            task_id,
+            peer_key: &peer_key,
+            peer: None,
+            kind: LegKind::Status(TaskState::Canceled),
+            mine: true,
+            news: true,
+        },
+        now,
+    );
+    if let Some(rec) = tasks.get_mut(task_id) {
+        rec.take_seq_applied(seq);
     }
 }
 
@@ -4484,6 +4515,110 @@ mod tests {
         );
     }
 
+    /// The cancel that the canceller records at the call is an end that this node owes. If the leg
+    /// never reaches the worker, the owed end sends it again when the worker beats, and the end
+    /// must carry the seq of that leg: a seq that the worker already holds is dropped as no news.
+    #[test]
+    fn the_cancel_recorded_at_the_call_keeps_the_seq_of_its_leg_for_the_owed_end() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        {
+            let rec = tasks
+                .get_mut(&tid())
+                .expect("the test inserted this task earlier");
+            // The leg of the cancel took seq 5 when it was built; the record shows seq 4 until it
+            // has been delivered.
+            rec.seq = 5;
+            rec.applied_seq = 4;
+        }
+
+        super::record_own_cancel(&mut tasks, &tid(), start);
+
+        assert_eq!(
+            tasks[&tid()].state,
+            TaskState::Canceled,
+            "the cancel is in the record at the call"
+        );
+        let owed = vec![(tid(), peer_key("calm-otter"))];
+        assert_eq!(
+            super::owed_end_legs(&tasks, &closed(), &owed),
+            vec![(tid(), peer_key("calm-otter"), TaskState::Canceled, 5)],
+            "the end that is sent again carries the seq of the cancel that the worker missed"
+        );
+    }
+
+    /// A local cancel runs through `apply`, not through the ingestion path. If the cancel is not
+    /// delivered, the record stays, and its answer must not say that a canceled task waits.
+    #[test]
+    fn a_local_cancel_clears_the_wait_on_the_user() {
+        let now = Instant::now();
+        let mut tasks = HashMap::new();
+        apply(&mut tasks, &leg(LegKind::Offer, true), now);
+        let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
+        rec.state = TaskState::Working;
+        rec.waiting_user = true;
+
+        apply(
+            &mut tasks,
+            &leg(LegKind::Status(TaskState::Canceled), true),
+            now,
+        );
+
+        assert_eq!(
+            tasks[&tid()].state,
+            TaskState::Canceled,
+            "the leg of our own cancel closed the task"
+        );
+        assert!(
+            !tasks[&tid()].waiting_user,
+            "a canceled task waits for nothing"
+        );
+    }
+
+    /// The timeout sweep cancels a task straight in the record, not through a leg. A canceled task
+    /// waits for nothing, so its record must not keep the wait either.
+    #[test]
+    fn a_timeout_sweep_clears_the_wait_of_the_task_it_cancels() {
+        let timeout = Duration::from_mins(2);
+        let now = Instant::now();
+        let day_ago = now
+            .checked_sub(Duration::from_hours(25))
+            .expect("the test instant is far from the clock origin");
+        let mut tasks = HashMap::new();
+        apply(&mut tasks, &leg(LegKind::Offer, false), day_ago);
+        let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
+        rec.state = TaskState::Working;
+        rec.waiting_user = true;
+
+        let (expired, _) = super::sweep_registry(&mut tasks, &mut closed(), now, timeout);
+
+        assert_eq!(expired.len(), 1, "the sweep canceled the one silent task");
+        assert!(
+            !tasks[&tid()].waiting_user,
+            "a task that the sweep canceled waits for nothing"
+        );
+    }
+
+    /// The same rule for the task of a peer that left: the cancel is written in the record, and the
+    /// answer must not show the wait for it.
+    #[test]
+    fn a_peer_that_left_takes_the_wait_of_its_task_with_it() {
+        let now = Instant::now();
+        let mut tasks = HashMap::new();
+        apply(&mut tasks, &leg(LegKind::Offer, false), now);
+        let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
+        rec.state = TaskState::Working;
+        rec.waiting_user = true;
+
+        let out = crate::emission::Output::silent();
+        super::fail_tasks_for_departed_peer(&mut tasks, &peer_key("calm-otter"), &out);
+
+        assert!(
+            !tasks[&tid()].waiting_user,
+            "a task of a peer that left waits for nothing"
+        );
+    }
+
     /// A message of nothing but whitespace is no text: the reminder repeats none.
     #[test]
     fn a_blank_unanswered_text_is_not_repeated() {
@@ -4759,6 +4894,56 @@ mod tests {
         assert!(
             receive(&mut canceled, &beat).beat == Some(super::BeatAction::Resend),
             "either side that canceled the task sends the cancel again"
+        );
+    }
+
+    /// A worker that missed the cancel leg may keep sending working check-ins before it ever goes
+    /// idle long enough to beat; any non-terminal leg from the counterparty must trigger resending
+    /// the owed cancel immediately, while a terminal leg does not.
+    #[test]
+    fn a_canceled_task_resends_its_owed_end_on_a_non_terminal_worker_leg() {
+        let start = Instant::now();
+        let mut canceled = working_task_we_opened(start);
+        canceled
+            .get_mut(&tid())
+            .expect("the test inserted this task earlier")
+            .close(TaskState::Canceled, start);
+
+        let working = status_frame(TaskState::Working, None);
+        assert_eq!(
+            receive(&mut canceled, &working).beat,
+            Some(super::BeatAction::Resend),
+            "a working leg from a peer that missed our cancel triggers an immediate resend"
+        );
+
+        let completed = status_frame(TaskState::Completed, None);
+        assert_eq!(
+            receive(&mut canceled, &completed).beat,
+            None,
+            "a terminal leg means the peer already closed the task, so no resend is needed"
+        );
+
+        let mut tasks = HashMap::new();
+        let mut reaped = closed();
+        reaped.insert(
+            tid(),
+            super::ClosedTask {
+                peer_key: peer_key("calm-otter"),
+                peer: Nickname::from("calm-otter"),
+                state: TaskState::Canceled,
+                seq: 4,
+                owes_end: true,
+            },
+        );
+        assert_eq!(
+            receive_with(&mut tasks, &reaped, &tid(), &working).beat,
+            Some(super::BeatAction::Resend),
+            "a working leg on a reaped canceled task also triggers resending the owed end"
+        );
+        assert_eq!(
+            receive_with(&mut tasks, &reaped, &tid(), &completed).beat,
+            None,
+            "a terminal leg on a reaped canceled task does not trigger a resend"
         );
     }
 
