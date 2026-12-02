@@ -654,9 +654,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -1003,7 +1003,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1300,7 +1300,7 @@ dependencies = [
 [[package]]
 name = "habilis-network"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1339,7 +1339,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-chunks"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1353,7 +1353,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-doc"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "bs58",
  "chacha20poly1305",
@@ -1368,7 +1368,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-gossip-transport"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "bytes",
  "habilis-network-iroh-transport-util",
@@ -1386,7 +1386,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1406,7 +1406,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-transport-util"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "iroh",
 ]
@@ -1414,7 +1414,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1441,7 +1441,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-logging"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "anyhow",
  "habilis-network-protocol",
@@ -1453,7 +1453,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-protocol"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1478,7 +1478,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-util"
 version = "0.6.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=3b8dda9df01ad0b8794eb6499eb5bc859f154e04#3b8dda9df01ad0b8794eb6499eb5bc859f154e04"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=63b510a5cad20af8c7f409a2c7330089cf3cc35a#63b510a5cad20af8c7f409a2c7330089cf3cc35a"
 dependencies = [
  "tokio",
  "tracing",
@@ -2005,7 +2005,7 @@ dependencies = [
 [[package]]
 name = "iroh-gossip"
 version = "0.103.0"
-source = "git+https://github.com/agent-habilis/iroh-gossip?rev=ad79518f2dfd6cca7c55ad2683487e8577ddca66#ad79518f2dfd6cca7c55ad2683487e8577ddca66"
+source = "git+https://github.com/agent-habilis/iroh-gossip?rev=e7a7120de7de78174d41f3870bffa7c2f0e6c95b#e7a7120de7de78174d41f3870bffa7c2f0e6c95b"
 dependencies = [
  "blake3",
  "bytes",
@@ -2613,7 +2613,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3371,7 +3371,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3490,7 +3490,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b55fb86dfd3a2f5f76ea78310a88f96c4ea21a3031f8d212443d56123fd0521"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4500,7 +4500,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

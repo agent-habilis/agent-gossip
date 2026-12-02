@@ -8,11 +8,11 @@ use super::extensions::{
     META_LABEL, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_UNCONFIRMED,
     META_WAITING_USER,
 };
-use super::task_record::{TaskRecord, TaskRole};
+use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::broadcast_params::{
-    BroadcastParams, emit_task_status, log_pending, send_broadcast,
+    BroadcastParams, FailureLog, emit_task_status, log_pending, send_broadcast,
 };
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::emission;
@@ -335,6 +335,9 @@ pub(crate) async fn handle_op(
         sender,
         ..
     } = *context;
+    // The own legs that the peer has acknowledged enter the task records at the start of each
+    // request, as they do for an IPC command and a session request. The op reads those records.
+    app.drain_delivered_legs();
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
     let output = &app.output.clone();
     match op {
@@ -373,8 +376,18 @@ pub(crate) async fn handle_op(
             .await
             .map_err(|error| RpcError::internal(&error.to_string()))?;
             // The task is canceled in our record whether or not the peer is
-            // reached; awaiting the dial here would stop the event loop.
-            log_pending(pending);
+            // reached: a cancel is the decision of the canceller, not a copy of a
+            // state of the peer. Awaiting the dial here would stop the event loop.
+            // The answer below reads that record, so it advances now. The queue of
+            // own legs advances it only when the peer has acknowledged the leg,
+            // after this answer is built. (The leg that the queue takes later
+            // finds the task canceled already, and advancing twice is safe.)
+            //
+            // If the leg is not delivered, a repeated cancel is refused: the task is over.
+            // The owed end mends the loss instead: when the worker beats on the task that
+            // this node canceled, the cancel is sent again with its seq.
+            task_record::record_own_cancel(&mut app.tasks, &task_id, std::time::Instant::now());
+            log_pending(pending, FailureLog::Warn);
             app.tasks
                 .get(&task_id)
                 .map(|rec| task_object(&task_id, rec, mesh))

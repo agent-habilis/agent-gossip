@@ -1,45 +1,82 @@
-use anyhow::Result;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Result, bail};
 use habilis_network::runtime::{
     Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
 };
 use habilis_network::util::logging;
 
-use super::agent;
 use super::args::SharedServerOpts;
 use super::detach_if_owned::detach_if_owned;
+use super::{agent, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
 use crate::api;
 use crate::emission::{Output, OutputMode};
+
+/// Validate an operator-supplied `--state-file` path at startup: it must be valid UTF-8 (so the
+/// daemon record and CLI commands can round-trip it) and its parent directory, if named, must
+/// exist as a directory.
+fn validate_state_file(path: &Path) -> Result<()> {
+    if path.to_str().is_none() {
+        bail!("--state-file path must be valid UTF-8: {}", path.display());
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        if parent.exists() {
+            bail!(
+                "--state-file parent is not a directory: {}",
+                parent.display()
+            );
+        }
+        bail!(
+            "--state-file parent directory does not exist: {}",
+            parent.display()
+        );
+    }
+    Ok(())
+}
 
 /// Build the output sink, set up the mesh, and run the event loop. The
 /// shared spine of `create` and `join` — `resolved` carries the
 /// already-resolved [`SetupKind`], author,
 /// and advertise directory (see [`habilis_network::runtime::Resolved`]).
 pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) -> Result<()> {
+    if let Some(state_file) = shared.state_file.as_deref() {
+        validate_state_file(state_file)?;
+    }
     detach_if_owned(&shared)?;
+    let state_file = shared.state_file.clone();
+    let ready_seen = Arc::new(AtomicBool::new(false));
+    let result = serve(resolved, shared, &ready_seen).await;
+    // Only an error before `Ready` is a failed start. The engine takes the lock of the member inside
+    // the event loop, before `Ready`, so the line is not the end of the setup. An error after `Ready`
+    // comes when the daemon has removed its own state file, and a record then would read as the
+    // failure of the next start.
+    let before_ready = !ready_seen.load(Ordering::Acquire);
+    if let (Err(error), Some(state_file), true) = (&result, &state_file, before_ready) {
+        start_failure::record(state_file, error);
+    }
+    result
+}
+
+/// The mesh of one session: the setup, then the event loop until it ends. `ready_seen` is set when the
+/// engine emits `Ready`.
+async fn serve(
+    resolved: Resolved,
+    shared: SharedServerOpts,
+    ready_seen: &Arc<AtomicBool>,
+) -> Result<()> {
     let Resolved {
         kind,
         author,
         advertise_directory,
         ..
     } = resolved;
-    // Refuse to share a state file with a daemon that is still using it.
-    // Failing loudly here beats two daemons alternating ownership of one file
-    // for the rest of the session, which is silent and corrupts identity
-    // resolution for both. Checked before any network setup so the refusal
-    // costs nothing.
-    if let Some(path) = shared.state_file.as_ref()
-        && let Some(owner) = super::session::live_owner_of(path).await
-    {
-        anyhow::bail!(
-            "state file {} is already in use by {owner}. \
-             A state file has one writer; sharing it makes both daemons \
-             unreachable at random. Pass a different --state-file, or leave \
-             that session first.",
-            path.display(),
-        );
-    }
     // The advertiser reaches the directory over this mesh's own lookups
     // (only `create` advertises, so only `Create` carries them).
     let directory_lookups = if let SetupKind::Create { config, .. } = &kind {
@@ -51,7 +88,9 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
     // Nag once at startup if an installed integration has fallen behind this
     // binary. CLI-only: the in-process paths pass `None` so in-process tests
     // stay hermetic. `agent-gossip status` is the on-demand counterpart.
+    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase started");
     let drift = agent::home_drift_warning();
+    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase completed");
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
     // through `io.sink()` (`cfg.sink`) and the app's own `Output` render the
@@ -61,14 +100,17 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
     // ephemeral-assigned) port is one of the two startup diagnostics the sink
     // splices into `ready`; only handing the app its request channel has to
     // wait for the app to exist.
+    tracing::info!(target: "habilis_network::lifecycle", phase = "a2a_bind", "daemon startup phase started");
     let binding = match shared.a2a_serve {
         Some(port) => Some(a2a_binding::bind(port).await?),
         None => None,
     };
+    tracing::info!(target: "habilis_network::lifecycle", phase = "a2a_bind", "daemon startup phase completed");
     let a2a_serve_port = binding.as_ref().map(|bound| bound.port);
     let io = SurfacedIo::new(out).set_startup(Startup {
         drift,
         a2a_port: a2a_serve_port,
+        ready_seen: Arc::clone(ready_seen),
     });
     let sink = io.sink();
     let mut app = A2aApp::new_with_io(io);
@@ -87,13 +129,16 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
         // The CLI daemon writes its status file to the default state path, and keeps its member key and its
         // run counter there too: a restart after a crash is the same member. The in-process sessions do not.
         .keys_in_default_state(true);
-    setup_params.state_file = shared.state_file;
+    setup_params.state_file = shared.state_file.clone();
     setup_params.live_count = live_count.clone();
+    tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");
     let config = setup_mesh(kind, setup_params).await?;
+    tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase completed");
     let config = match shared.owner_pid {
         Some(owner) => config.set_owner_pid(owner)?,
         None => config,
     };
+    app.set_member(config.member_key());
     // Advertising (`create --advertise`): start the re-broadcast task. It
     // reaches the directory over this mesh's own lookups. The handle is
     // held for the session's lifetime — on the CLI the process exits (via
@@ -102,7 +147,12 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
         .zip(directory_lookups)
         .zip(live_count)
         .map(|((directory, lookups), counter)| {
-            api::spawn_advertiser(&config, counter, directory, lookups)
+            let route = api::DirectoryRoute {
+                directory,
+                lookups,
+                base: crate::runtime_base(),
+            };
+            api::spawn_advertiser(&config, counter, route)
         });
     // First point where mesh id + nickname are known — attach the
     // buffered log sink here (see `logging`).
@@ -113,4 +163,50 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
     Box::pin(run_event_loop(config, app, None, http_rx))
         .await
         .map_err(anyhow::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn missing_state_file_parent_directory_names_the_folder() {
+        let missing = Path::new("/tmp/agent-gossip-no-such-parent-dir-99999/session.json");
+        let error = super::validate_state_file(missing)
+            .expect_err("a daemon cannot write a state file into a nonexistent folder");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("/tmp/agent-gossip-no-such-parent-dir-99999"),
+            "operator needs the missing folder path to fix the flag: {text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_state_file_is_rejected_at_start() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = OsStr::from_bytes(b"/tmp/agent-gossip-bad-\xff.json");
+        let error = super::validate_state_file(Path::new(raw))
+            .expect_err("daemon record JSON requires UTF-8 paths");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("UTF-8"),
+            "operator needs to know why the path was refused: {text}"
+        );
+    }
+
+    #[test]
+    fn valid_state_file_and_relative_filename_are_accepted() {
+        assert!(
+            super::validate_state_file(Path::new("daemon.json")).is_ok(),
+            "a bare filename lives in the current working directory"
+        );
+        let in_tmp = std::env::temp_dir().join("agent-gossip-valid-state.json");
+        assert!(
+            super::validate_state_file(&in_tmp).is_ok(),
+            "an existing temp folder lets the daemon create its state file"
+        );
+    }
 }
