@@ -1,6 +1,7 @@
 import type { On } from 'claude-code';
-import { expect, test } from 'claude-code/testing';
+import { expect, mock, test } from 'claude-code/testing';
 import {
+  applyTaskEvents,
   COMPLETED_TASKS_HIDE_MS,
   filterPushableEvents,
   formatAbovePromptText,
@@ -17,6 +18,7 @@ import {
   splitInboundEvents,
   splitShimmerSegments,
   trackTaskEvent,
+  type TaskBoard,
   type TrackedTask,
 } from '../hooks/register';
 
@@ -461,4 +463,95 @@ test('tracks open and done tasks from task events and formats rows like native t
     false,
   );
   expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(true);
+});
+
+test('a task that opens and completes in one batch restarts the hide timer', () => {
+  const longAgo = 0;
+  const now = longAgo + 10 * COMPLETED_TASKS_HIDE_MS;
+  const board: TaskBoard = { tasks: new Map(), allTasksClosedAt: null, tasksAutoHidden: false };
+  applyTaskEvents(
+    board,
+    [{ event: 'task', task_id: 'old', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' }],
+    'room-1',
+    'alice',
+    longAgo,
+  );
+  expect(board.allTasksClosedAt).toBe(longAgo);
+
+  applyTaskEvents(
+    board,
+    [
+      { event: 'task', task_id: 'new', author: 'alice', to: 'bob', kind: 'message', label: 'sum 2+2', is_self: true },
+      { event: 'task', task_id: 'new', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' },
+    ],
+    'room-1',
+    'alice',
+    now,
+  );
+  expect(board.allTasksClosedAt).toBe(now);
+  expect(shouldHideCompletedTasks(Array.from(board.tasks.values()), board.allTasksClosedAt, now)).toBe(false);
+});
+
+function answerSessionLifecycle(on: On): void {
+  on('command.register', (_$, event) => ({ value: { command: event.name } }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('session.start', (_$, event) => ({ cwd: event.cwd }));
+  on('session.end', (_$, event) => ({ sessionId: event.sessionId }));
+}
+
+function ran(stdout: string, exitCode = 0) {
+  return {
+    value: { stdout, stderr: '', exitCode, isStdoutTruncated: false, isStderrTruncated: false },
+  };
+}
+
+test('the room list names the Claude Code process as the session', async ($, on) => {
+  const clock = mock.clock(on);
+  const sessionCalls: string[][] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    if (event.argv[1] === 'session') sessionCalls.push([...event.argv]);
+    return ran(JSON.stringify({ sessions: [] }));
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await $.session.end({ sessionId: 'session-pid' } as never);
+
+  expect(sessionCalls[0]).toEqual(['agent-gossip', 'session', '--session-pid', '4242']);
+});
+
+test('the long poll starts only after a seed snapshot succeeds', async ($, on) => {
+  const clock = mock.clock(on);
+  let seedAttempts = 0;
+  const longPollAfter: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(JSON.stringify({ sessions: [{ gossip: 'seedroom0001', nickname: 'alice', pid: 77 }] }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) {
+      seedAttempts += 1;
+      return seedAttempts === 1 ? ran('', 1) : ran(JSON.stringify([{ seq: 7, event: 'message', type: 'msg' }]));
+    }
+    if (argv[1] === 'poll') {
+      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  expect(seedAttempts).toBe(1);
+  expect(longPollAfter).toEqual([]);
+
+  await clock.advance(1000);
+  await $.session.end({ sessionId: 'seed' } as never);
+
+  expect(seedAttempts).toBe(2);
+  expect(longPollAfter[0]).toBe('7');
 });
