@@ -414,7 +414,17 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
     let home = std::env::temp_dir().join(format!("agent-gossip-clean-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     // Two harnesses present, three absent: the roster must distinguish them.
-    std::fs::create_dir_all(home.join(".claude")).expect("seeding a fake claude-code");
+    // Seed legacy standalone `gossip-*` skills + legacy `agent-gossip` dir under
+    // Claude Code to verify `plug` migrates them cleanly to the `gossip` plugin.
+    std::fs::create_dir_all(home.join(".claude/skills/gossip-create"))
+        .expect("seeding legacy claude-code skill");
+    std::fs::write(
+        home.join(".claude/skills/gossip-create/SKILL.md"),
+        "legacy skill",
+    )
+    .expect("seeding legacy claude-code SKILL.md");
+    std::fs::create_dir_all(home.join(".claude/skills/agent-gossip"))
+        .expect("seeding legacy claude-code plugin dir");
     std::fs::create_dir_all(home.join(".codex")).expect("seeding a fake codex");
 
     let plug = common::test_cmd()
@@ -444,7 +454,10 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
         );
     }
 
-    let skills = home.join(".claude/skills");
+    assert_claude_code_plugin_installed(&home);
+
+    // Other harnesses (e.g. Codex) keep the 17 standalone `gossip-*` skills.
+    let skills = home.join(".codex/skills");
     let entries = std::fs::read_dir(&skills).expect("plug created the skills dir");
     let file_names = entries.map(|entry| entry.expect("readable dir entry").file_name());
     let names = file_names.map(|name| name.to_string_lossy().into_owned());
@@ -525,4 +538,33 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
     );
 
     let _ = std::fs::remove_dir_all(&home);
+}
+
+fn assert_claude_code_plugin_installed(home: &std::path::Path) {
+    assert!(
+        !home.join(".claude/skills/gossip-create").exists(),
+        "plug removes legacy standalone gossip-* skills from Claude Code"
+    );
+    assert!(
+        !home.join(".claude/skills/agent-gossip").exists(),
+        "plug removes legacy agent-gossip plugin dir from Claude Code"
+    );
+    let claude_plugin = home.join(".claude/skills/gossip");
+    assert!(
+        claude_plugin.join(".claude-plugin/plugin.json").is_file(),
+        "plug installs the Claude Code plugin manifest"
+    );
+    assert!(
+        claude_plugin.join(".mcp.json").is_file(),
+        "plug installs the Claude Code MCP 2.0 server config"
+    );
+    assert!(
+        claude_plugin.join("hooks/hooks.json").is_file()
+            && claude_plugin.join("hooks/register.ts").is_file(),
+        "plug installs the Claude Code Mod hooks module"
+    );
+    assert!(
+        claude_plugin.join("skills/create/SKILL.md").is_file(),
+        "plug installs the bundled plugin skills"
+    );
 }

@@ -45,6 +45,21 @@ pub(crate) fn resolve_password(flag: Option<PasswordFlag>) -> Result<Option<Pass
     }
 }
 
+/// Resolve either an inline `--password=<pw>` flag or, when `from_stdin` is
+/// set, a password passed over private stdin (used by the MCP launcher so
+/// secrets never enter process argv).
+pub(crate) fn resolve_password_with_stdin(
+    flag: Option<PasswordFlag>,
+    from_stdin: bool,
+) -> Result<Option<Password>> {
+    if flag.is_some() || !from_stdin {
+        return resolve_password(flag);
+    }
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
+    validated(raw).map(Some)
+}
+
 /// The target (a mesh id or ticket) is password-protected but the flag
 /// was absent. `what` names the artifact for the error ("gossip", "ticket").
 ///

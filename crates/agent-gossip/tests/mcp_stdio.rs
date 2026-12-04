@@ -6,11 +6,16 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, MSG_TIMEOUT, POLL, flag_args, test_cmd, tmp_log};
+use habilis_network::util::process;
+
+static RUNTIME_BASE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The before-anything seq cursor. Passing `0` as `after` returns the full
 /// buffered log and, being an *explicit* override, never advances the
@@ -24,6 +29,8 @@ struct McpClient {
     child: Child,
     stdin: ChildStdin,
     reader: BufReader<std::process::ChildStdout>,
+    runtime_base: PathBuf,
+    owns_runtime_base: bool,
 }
 
 impl McpClient {
@@ -38,8 +45,24 @@ impl McpClient {
     }
 
     fn spawn_raw_with_args(extra: &[&str]) -> Self {
+        let seq = RUNTIME_BASE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let runtime_base = PathBuf::from(format!("/tmp/agm-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&runtime_base);
+        fs::create_dir_all(&runtime_base).expect("create isolated mcp runtime_base");
+        Self::spawn_raw_in_runtime_base(runtime_base, true, extra)
+    }
+
+    fn spawn_raw_in_runtime_base(
+        runtime_base: PathBuf,
+        owns_runtime_base: bool,
+        extra: &[&str],
+    ) -> Self {
         let mut command = test_cmd();
-        command.arg("mcp").args(extra);
+        command
+            .arg("--runtime-base")
+            .arg(&runtime_base)
+            .arg("mcp")
+            .args(extra);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child: Child = command
             .stderr(Stdio::piped())
@@ -58,7 +81,19 @@ impl McpClient {
             child,
             stdin,
             reader,
+            runtime_base,
+            owns_runtime_base,
         }
+    }
+
+    fn spawn_in_runtime_base(runtime_base: PathBuf) -> Self {
+        let mut client = Self::spawn_raw_in_runtime_base(runtime_base, false, &[]);
+        client.send(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
+        );
+        let _ = client.recv_until_response(1);
+        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        client
     }
 
     /// Spawn the MCP server with extra `mcp`-subcommand flags (e.g. the hidden
@@ -155,13 +190,36 @@ impl McpClient {
     }
 }
 
+fn cleanup_spawned_daemons(runtime_base: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(runtime_base.join("mcp-sessions")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(raw) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(pid) = val.get("pid").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        if let Ok(pid_u32) = u32::try_from(pid) {
+            let _ = process::terminate(pid_u32);
+        }
+    }
+}
+
 impl Drop for McpClient {
     fn drop(&mut self) {
-        // All `tool_call`s are synchronous (send + read), so there
-        // is nothing to wait for. Kill the child unconditionally
-        // and reap it. Don't assert — we're in a Drop.
+        if self.owns_runtime_base {
+            cleanup_spawned_daemons(&self.runtime_base);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if self.owns_runtime_base {
+            let _ = fs::remove_dir_all(&self.runtime_base);
+        }
     }
 }
 
@@ -639,10 +697,16 @@ fn create_mesh_twice_errors_cleanly() {
         "create_gossip",
         &serde_json::json!({ "name": "twice2" }),
     );
-    let err = tool_error(&second).expect("second create_gossip should error, but got success");
-    assert!(
-        err.contains("already in gossip"),
-        "expected 'already in gossip' error, got: {err}"
+    let second_json = tool_result_json(&second)
+        .expect("multi-room daemon-backed MCP must allow creating a second gossip");
+    assert_eq!(
+        second_json["name"].as_str(),
+        Some("twice2"),
+        "second create_gossip must echo its own name"
+    );
+    assert_ne!(
+        first_json["gossip"], second_json["gossip"],
+        "two created gossips must receive distinct ids"
     );
 }
 
@@ -1789,5 +1853,399 @@ fn state_and_meta_round_trip_over_mcp() {
         !has_any_key(&state_doc["document"], "model"),
         "a meta key leaked into the state view: {}",
         state_doc["document"]
+    );
+}
+
+#[test]
+fn mcp_2026_07_28_capabilities_skills_and_mcp_apps() {
+    let mut client = McpClient::spawn_raw();
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"elicitation":{},"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"test-mcp2","version":"1.0.0"}}}"#,
+    );
+    let init = client.recv_until_response(1);
+    let caps = &init["result"]["capabilities"];
+    assert!(caps["tools"].is_object(), "tools capability advertised");
+    assert!(
+        caps["resources"].is_object(),
+        "resources capability advertised"
+    );
+    assert!(
+        caps["extensions"]["io.modelcontextprotocol/skills"].is_object(),
+        "SEP-2640 skills capability advertised"
+    );
+    assert!(
+        caps["extensions"]["io.modelcontextprotocol/tasks"].is_object(),
+        "SEP-2663 tasks capability advertised"
+    );
+    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    client.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let tools_resp = client.recv_until_response(2);
+    let tools = tools_resp["result"]["tools"]
+        .as_array()
+        .expect("tools/list returns tools array");
+    let discover_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "discover_gossips")
+        .expect("discover_gossips present");
+    assert_eq!(
+        discover_tool["_meta"]["ui"]["resourceUri"], "ui://agent-gossip/discover.html",
+        "GUI clients need the MCP App URI on discover_gossips to render the interactive directory"
+    );
+    let list_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "list_gossips")
+        .expect("list_gossips must be registered so clients can enumerate live daemons");
+    assert_eq!(
+        list_tool["_meta"]["ui"]["resourceUri"], "ui://agent-gossip/status.html",
+        "GUI clients need the MCP App URI on list_gossips to render active rooms"
+    );
+
+    client.send(r#"{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{}}"#);
+    let res_list = client.recv_until_response(3);
+    let resources = res_list["result"]["resources"]
+        .as_array()
+        .expect("resources/list must return an array so clients can discover UI views");
+    assert!(
+        resources
+            .iter()
+            .any(|item| item["uri"] == "ui://agent-gossip/discover.html"),
+        "discover MCP App resource must be listed for SEP-1865 hosts"
+    );
+
+    client.send(
+        r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"ui://agent-gossip/discover.html"}}"#,
+    );
+    let app_read = client.recv_until_response(4);
+    assert_eq!(
+        app_read["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app",
+        "SEP-1865 hosts require the mcp-app HTML profile MIME type"
+    );
+
+    client.send(r#"{"jsonrpc":"2.0","id":5,"method":"skills/list","params":{}}"#);
+    let skills_list = client.recv_until_response(5);
+    let skills = skills_list["result"]["skills"]
+        .as_array()
+        .expect("skills/list must return an array of SEP-2640 playbooks");
+    let review = skills
+        .iter()
+        .find(|item| item["frontmatter"]["name"] == "gossip-review")
+        .expect("gossip-review playbook must be served over MCP");
+    let review_uri = review["uri"]
+        .as_str()
+        .expect("each skill entry must carry a string resource URI");
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "skills/get",
+            "params": { "uri": review_uri }
+        })
+        .to_string(),
+    );
+    let skill_get = client.recv_until_response(6);
+    assert_eq!(
+        skill_get["result"]["skill"]["uri"], review_uri,
+        "skills/get must return the manifest matching the requested URI"
+    );
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "resources/read",
+            "params": { "uri": review_uri }
+        })
+        .to_string(),
+    );
+    let skill_read = client.recv_until_response(7);
+    let markdown = skill_read["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("reading a skill URI must return its rendered markdown text");
+    assert!(
+        markdown.contains("gossip-review"),
+        "skill resource must contain the rendered gossip-review playbook"
+    );
+}
+
+#[test]
+fn mcp_2026_07_28_list_gossips_and_multi_room() {
+    let mut client = McpClient::spawn();
+    let first = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "room-one", "nickname": "alpha" }),
+    ))
+    .expect("first create_gossip must spawn a detached daemon");
+    let second = tool_result_json(&client.tool_call(
+        11,
+        "create_gossip",
+        &serde_json::json!({ "name": "room-two", "nickname": "beta" }),
+    ))
+    .expect("second create_gossip must spawn a second independent daemon");
+
+    let listed = tool_result_json(&client.tool_call(12, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips must enumerate live daemons");
+    let gossips = listed["gossips"]
+        .as_array()
+        .expect("list_gossips payload must carry a gossips array");
+    assert_eq!(
+        gossips.len(),
+        2,
+        "both daemons must be visible via list_gossips"
+    );
+
+    let ambiguous = client.tool_call(13, "gossip_info", &serde_json::json!({}));
+    assert!(
+        ambiguous["error"].is_object(),
+        "omitting gossip with 2 active rooms must return an actionable error"
+    );
+
+    let first_id = first["gossip"]
+        .as_str()
+        .expect("create_gossip result must include the new room id");
+    let second_id = second["gossip"]
+        .as_str()
+        .expect("second create_gossip result must include its room id");
+    let info_one = tool_result_json(&client.tool_call(
+        14,
+        "gossip_info",
+        &serde_json::json!({ "gossip": first_id }),
+    ))
+    .expect("explicit gossip handle must select the first room");
+    assert_eq!(
+        info_one["name"], "room-one",
+        "gossip_info must route to room-one when its handle is passed"
+    );
+
+    let info_two = tool_result_json(&client.tool_call(
+        15,
+        "gossip_info",
+        &serde_json::json!({ "gossip": second_id }),
+    ))
+    .expect("explicit gossip handle must select the second room");
+    assert_eq!(
+        info_two["name"], "room-two",
+        "gossip_info must route to room-two when its handle is passed"
+    );
+}
+
+#[test]
+fn mcp_2026_07_28_elicitation_and_pi_fallback() {
+    let mut host = McpClient::spawn();
+    let created = tool_result_json(&host.tool_call(
+        20,
+        "create_gossip",
+        &serde_json::json!({ "name": "secret-room", "nickname": "host", "password": "letmein" }),
+    ))
+    .expect("password-protected room creation must succeed");
+    let gossip_id = created["gossip"]
+        .as_str()
+        .expect("created room must return its shareable id");
+
+    // Client WITHOUT elicitation capability (like stock Pi / Antigravity CLI):
+    // must get a clean invalid_params error, never an InputRequiredResult.
+    let mut pi_client = McpClient::spawn();
+    let fallback = pi_client.tool_call(
+        21,
+        "join_gossip",
+        &serde_json::json!({ "gossip": gossip_id, "nickname": "pi-peer" }),
+    );
+    assert!(
+        fallback["error"].is_object(),
+        "non-elicitation client must receive an actionable error: {fallback}"
+    );
+
+    // Client WITH 2026-07-28 + elicitation capability:
+    // receives InputRequiredResult, then retries with inputResponses.
+    let mut elicit_client = McpClient::spawn_raw();
+    elicit_client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"elicitation":{}},"clientInfo":{"name":"claude-code","version":"2.1.332"}}}"#,
+    );
+    let _ = elicit_client.recv_until_response(1);
+    elicit_client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    elicit_client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "join_gossip",
+                "arguments": { "gossip": gossip_id, "nickname": "claude-peer" },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": { "elicitation": {} }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let mrtr = elicit_client.recv_until_response(22);
+    assert_eq!(
+        mrtr["result"]["resultType"], "input_required",
+        "elicitation-capable 2026-07-28 client must receive input_required: {mrtr}"
+    );
+    assert!(
+        mrtr["result"]["inputRequests"]["password"].is_object(),
+        "inputRequests must ask the user for the room password"
+    );
+
+    elicit_client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": "join_gossip",
+                "arguments": { "gossip": gossip_id, "nickname": "claude-peer" },
+                "requestState": mrtr["result"]["requestState"],
+                "inputResponses": {
+                    "password": { "action": "accept", "content": { "password": "letmein" } }
+                },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": { "elicitation": {} }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let joined = tool_result_json(&elicit_client.recv_until_response(23))
+        .expect("MRTR retry carrying the elicited password must join the room");
+    assert_eq!(
+        joined["gossip"], gossip_id,
+        "joined room id must match the requested password-protected gossip"
+    );
+}
+
+#[test]
+fn mcp_2026_07_28_tasks_get_and_cancel() {
+    let mut client = McpClient::spawn_raw_with_args(&["--directory-private"]);
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1.0.0"}}}"#,
+    );
+    let _ = client.recv_until_response(1);
+    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "discover_gossips",
+                "arguments": {},
+                "_meta": { "io.modelcontextprotocol/tasks": {} }
+            }
+        })
+        .to_string(),
+    );
+    let created = client.recv_until_response(30);
+    assert_eq!(
+        created["result"]["resultType"], "task",
+        "task-augmented discover_gossips must return CreateTaskResult: {created}"
+    );
+    let task_id = created["result"]["taskId"]
+        .as_str()
+        .expect("CreateTaskResult must carry a stable taskId handle");
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tasks/get",
+            "params": { "taskId": task_id }
+        })
+        .to_string(),
+    );
+    let got = client.recv_until_response(31);
+    assert_eq!(
+        got["result"]["taskId"], task_id,
+        "tasks/get must return the state for the requested taskId"
+    );
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tasks/cancel",
+            "params": { "taskId": task_id }
+        })
+        .to_string(),
+    );
+    let cancelled = client.recv_until_response(32);
+    assert!(
+        cancelled["error"].is_null(),
+        "tasks/cancel must acknowledge cancellation without error: {cancelled}"
+    );
+}
+
+#[test]
+fn two_mcp_peers_sharing_runtime_base_form_a_mesh() {
+    let mut peer_a = McpClient::spawn();
+    let shared_base = peer_a.runtime_base.clone();
+    let mut peer_b = McpClient::spawn_in_runtime_base(shared_base);
+
+    let created_resp = peer_a.tool_call(
+        2,
+        "create_gossip",
+        &serde_json::json!({ "lookup": ["loopback"] }),
+    );
+    let created = tool_result_json(&created_resp).expect("peer_a create_gossip returns JSON");
+    let gossip_id = created["gossip"]
+        .as_str()
+        .expect("create_gossip returns gossip id")
+        .to_owned();
+    let nick_a = created["nickname"]
+        .as_str()
+        .expect("create_gossip returns nickname")
+        .to_owned();
+
+    let list_b_before = peer_b.tool_call(2, "list_gossips", &serde_json::json!({}));
+    let list_b_json = tool_result_json(&list_b_before).expect("peer_b list_gossips returns JSON");
+    assert_eq!(
+        list_b_json["gossips"]
+            .as_array()
+            .expect("gossips is array")
+            .len(),
+        0,
+        "peer_b must not see peer_a's daemon before joining: {list_b_json}"
+    );
+
+    let joined_resp = peer_b.tool_call(
+        3,
+        "join_gossip",
+        &serde_json::json!({ "gossip": gossip_id }),
+    );
+    let joined = tool_result_json(&joined_resp).expect("peer_b join_gossip returns JSON");
+    let nick_b = joined["nickname"]
+        .as_str()
+        .expect("join_gossip returns nickname")
+        .to_owned();
+    assert_ne!(
+        nick_a, nick_b,
+        "peer_b must spawn its own daemon with a distinct identity instead of reusing peer_a's"
+    );
+
+    // Wait for both peers to discover each other and form a 2-peer mesh.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut req_id = 10_u64;
+    let mut saw_two_peers = false;
+    while Instant::now() < deadline {
+        req_id += 1;
+        let info_resp = peer_a.tool_call(req_id, "gossip_info", &serde_json::json!({}));
+        if let Some(info) = tool_result_json(&info_resp)
+            && info["peer_count"].as_u64().unwrap_or(0) >= 2
+        {
+            saw_two_peers = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(
+        saw_two_peers,
+        "two MCP peers sharing one runtime_base must form a 2-peer mesh"
     );
 }

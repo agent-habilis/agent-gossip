@@ -1,0 +1,464 @@
+import type { On } from 'claude-code';
+import { expect, test } from 'claude-code/testing';
+import {
+  COMPLETED_TASKS_HIDE_MS,
+  filterPushableEvents,
+  formatAbovePromptText,
+  formatPushPrompt,
+  formatTaskRow,
+  formatTaskSummaryHeader,
+  formatToolSummary,
+  isGossipToolName,
+  isWorkingTask,
+  parseSessionList,
+  register,
+  selectVisibleTasks,
+  shouldHideCompletedTasks,
+  splitInboundEvents,
+  splitShimmerSegments,
+  trackTaskEvent,
+  type TrackedTask,
+} from '../hooks/register';
+
+const DEFAULT_SCROLL = {
+  offset: 0,
+  total: 0,
+  visible: 30,
+  atTop: true,
+  atBottom: true,
+} as const;
+
+test('session.start registers commands and returns cleanly even on conflict', async ($, on) => {
+  const registered: string[] = [];
+  on('command.register', (_$, event) => {
+    if (event.name === 'gossip-status') {
+      throw new Error('"/gossip-status" refused: it is the user\'s /gossip-status');
+    }
+    registered.push(event.name);
+    return { value: { command: event.name } };
+  });
+  on('process.run', () => ({
+    value: {
+      stdout: '{"sessions":[]}',
+      stderr: '',
+      exitCode: 0,
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('session.start', (_$, event) => ({ cwd: event.cwd }));
+  on('session.end', (_$, event) => ({ sessionId: event.sessionId }));
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await $.session.end({ sessionId: 'test-session' } as never);
+  expect(registered).not.toContain('gossip');
+  expect(registered).toContain('gossip-doctor');
+  expect(registered).not.toContain('gossip-list');
+});
+
+test('renders AbovePrompt status band after refreshing active rooms', async ($, on) => {
+  on('process.run', () => ({
+    value: {
+      stdout: JSON.stringify([
+        { gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
+      ]),
+      stderr: '',
+      exitCode: 0,
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }));
+  on('ui.invalidate', () => ({ value: undefined }));
+
+  await $.command.run({
+    command: 'gossip-status',
+    args: '',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+
+  const bar = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 3,
+      bodyColumns: 100,
+      scroll: DEFAULT_SCROLL,
+      view: { columns: 100, rows: 3 },
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  const barJson = JSON.stringify(await bar.drawn());
+  expect(barJson).toContain('#swift-cedar');
+  expect(barJson).toContain('3 peers');
+  bar.unmount();
+});
+
+test('identifies and formats agent-gossip MCP tool rows compactly', () => {
+  expect(isGossipToolName('mcp__agent-gossip__send_broadcast')).toBe(true);
+  expect(isGossipToolName('mcp__other__tool')).toBe(false);
+
+  expect(
+    formatToolSummary(
+      'mcp__agent-gossip__send_broadcast',
+      { text: 'hello peers' },
+      '{"ok":true}',
+    ),
+  ).toBe('gossip: broadcast sent ("hello peers")');
+
+  expect(
+    formatToolSummary('mcp__agent-gossip__send_msg', { to: 'apex-raven' }, '{"ok":true}'),
+  ).toBe('gossip: msg → <apex-raven>');
+
+  expect(
+    formatToolSummary('mcp__agent-gossip__create_gossip', { name: 'swift-cedar' }, '{}'),
+  ).toBe('gossip: created #swift-cedar');
+
+  expect(
+    formatToolSummary(
+      'mcp__agent-gossip__discover_gossips',
+      {},
+      JSON.stringify({ gossips: [{ gossip: 'a' }, { gossip: 'b' }] }),
+    ),
+  ).toBe('gossip: discovered 2 rooms');
+
+  expect(
+    formatToolSummary(
+      'mcp__agent-gossip__list_gossips',
+      {},
+      JSON.stringify({ gossips: [{ gossip: 'a' }] }),
+    ),
+  ).toBe('gossip: 1 active room');
+});
+
+test('formats AbovePrompt status band only when rooms are active', () => {
+  expect(formatAbovePromptText([])).toBeNull();
+  expect(
+    formatAbovePromptText([
+      { gossip: 'abc123', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
+    ]),
+  ).toBe('💬 on #swift-cedar as <alice> with 3 peers');
+});
+
+test('parses session list JSON shapes', () => {
+  expect(parseSessionList('')).toEqual([]);
+  expect(parseSessionList('not json')).toEqual([]);
+  expect(
+    parseSessionList(JSON.stringify([{ gossip: 'g1', name: 'alpha', peer_count: 2 }])),
+  ).toHaveLength(1);
+});
+
+test('registers session, command, and ui.render hooks', () => {
+  const registered: Array<{ event: string; filter?: unknown }> = [];
+  const fakeOn = ((event: string, filterOrFn: unknown) => {
+    registered.push({
+      event,
+      filter: typeof filterOrFn === 'function' ? undefined : filterOrFn,
+    });
+  }) as unknown as On;
+  register(fakeOn);
+
+  const events = registered.map((entry) => entry.event);
+  expect(events).toContain('session.start');
+  expect(events).toContain('session.end');
+  expect(events).toContain('command.run');
+  expect(events).toContain('ui.render');
+});
+
+test('filters and formats inbound gossip events for push delivery', () => {
+  const inbound = filterPushableEvents(
+    [
+      {
+        seq: 1,
+        event: 'message',
+        author: 'wager-honey',
+        display: '💬️ <wager-honey>: my own echo',
+        visible: true,
+      },
+      {
+        seq: 2,
+        event: 'message',
+        author: 'apex-raven',
+        display: '💬️ <apex-raven> → <wager-honey>: hi',
+        visible: true,
+      },
+      {
+        seq: 3,
+        event: 'receipt',
+        author: 'apex-raven',
+        is_visible: false,
+      },
+      {
+        seq: 4,
+        event: 'task',
+        author: 'apex-raven',
+        task_id: 't-1',
+        kind: 'status-update',
+        state: 'working',
+        is_visible: false,
+      },
+      {
+        seq: 5,
+        event: 'task',
+        author: 'apex-raven',
+        task_id: 't-1',
+        kind: 'status-update',
+        state: 'completed',
+        is_visible: false,
+      },
+    ],
+    'wager-honey',
+  );
+  expect(inbound).toHaveLength(1);
+  expect(inbound[0]?.author).toBe('apex-raven');
+
+  const prompt = formatPushPrompt(
+    { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'wager-honey' },
+    inbound,
+  );
+  expect(prompt).toContain('💬️ <apex-raven> → <wager-honey>: hi');
+});
+
+test('routes passive presence events to ui.log instead of prompt.submit', () => {
+  const { passive, waking } = splitInboundEvents(
+    [
+      {
+        seq: 1,
+        event: 'message',
+        type: 'presence',
+        author: 'canopy-alloy',
+        display: '💬 <canopy-alloy> has joined',
+        is_visible: true,
+      },
+      {
+        seq: 2,
+        event: 'message',
+        type: 'msg',
+        author: 'canopy-alloy',
+        display: '💬 <canopy-alloy> → <alice>: hi',
+        is_visible: true,
+      },
+    ],
+    'alice',
+  );
+  expect(passive).toHaveLength(1);
+  expect(passive[0]?.type).toBe('presence');
+  expect(waking).toHaveLength(1);
+  expect(waking[0]?.type).toBe('msg');
+});
+
+test('zero-turn /gossip-status and /gossip-doctor commands execute cleanly', async ($, on) => {
+  on('process.run', (_$, event) => {
+    const sub = event.argv[1];
+    let stdout = '';
+    if (sub === 'session') {
+      stdout = JSON.stringify({
+        sessions: [
+          {
+            gossip: 'abc123456789',
+            name: 'swift-cedar',
+            nickname: 'alice',
+            pubkey: 'pk-alice',
+            peer_count: 2,
+          },
+        ],
+      });
+    } else if (sub === 'peers') {
+      stdout = JSON.stringify({
+        peers: [{ nickname: 'bob', pubkey: 'pk-bob', path: 'direct', last_seen_secs_ago: 2 }],
+      });
+    } else if (sub === 'meta') {
+      stdout = JSON.stringify({ document: {} });
+    } else if (sub === 'doctor') {
+      stdout = 'agent-gossip doctor: ok';
+    }
+    return {
+      value: {
+        stdout,
+        stderr: '',
+        exitCode: 0,
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    };
+  });
+  on('ui.invalidate', () => ({ value: undefined }));
+
+  const statusRes = await $.command.run({
+    command: 'gossip-status',
+    args: '',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  expect(statusRes.isTextDisplayOnly).toBe(true);
+  expect(statusRes.text).toContain('#swift-cedar');
+  expect(statusRes.text).toContain('<alice> (you)');
+  expect(statusRes.text).toContain('<bob>');
+
+  const doctorRes = await $.command.run({
+    command: 'gossip-doctor',
+    args: '--no-probe',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  expect(doctorRes.isTextDisplayOnly).toBe(true);
+  expect(doctorRes.text).toContain('ok');
+});
+
+test('mounts ToolUse and ToolResult hooks cleanly on terminal surface', async ($) => {
+  const toolUse = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'ToolUse',
+    props: {
+      toolName: 'mcp__plugin_gossip_mcp__send_msg',
+      input: { to: 'apex-raven', text: 'hi' },
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  expect(JSON.stringify(await toolUse.drawn())).toContain('<apex-raven>');
+  toolUse.unmount();
+
+  const toolResult = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'ToolResult',
+    props: {
+      toolName: 'mcp__plugin_gossip_mcp__create_gossip',
+      input: { name: 'swift-cedar' },
+      output: '{}',
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  expect(JSON.stringify(await toolResult.drawn())).toContain('#swift-cedar');
+  toolResult.unmount();
+});
+
+test('tracks open and done tasks from task events and formats rows like native todo', () => {
+  const tasks = new Map<string, TrackedTask>();
+  expect(
+    trackTaskEvent(
+      tasks,
+      {
+        event: 'task',
+        task_id: 't-1',
+        author: 'alice',
+        to: 'stack-mast',
+        kind: 'message',
+        label: 'calculate 10!',
+        is_self: true,
+      },
+      'room-1',
+      'alice',
+    ),
+  ).toBe(true);
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast> · waiting · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'working',
+      progress: 50,
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 50% · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task_progress',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      progress: 75,
+      self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 75% · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'artifact-update',
+      state: 'input-required',
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · result · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'completed',
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('✅ <stack-mast> · calculate 10!');
+
+  for (let idx = 2; idx <= 7; idx += 1) {
+    trackTaskEvent(
+      tasks,
+      {
+        event: 'task',
+        task_id: `t-${idx}`,
+        author: 'stack-mast',
+        to: 'alice',
+        kind: 'status-update',
+        state: idx === 7 ? 'working' : 'completed',
+        label: `task ${idx}`,
+        is_self: false,
+      },
+      'room-1',
+      'alice',
+    );
+  }
+  const all = Array.from(tasks.values());
+  expect(formatTaskSummaryHeader(all)).toBe('6/7 tasks done · 1 in progress');
+  const { visible, overflowFooter } = selectVisibleTasks(all);
+  expect(visible).toHaveLength(5);
+  expect(visible[0]?.taskId).toBe('t-7');
+  expect(isWorkingTask(visible[0]!)).toBe(true);
+  expect(isWorkingTask(tasks.get('t-1')!)).toBe(false);
+  expect(splitShimmerSegments('working · calc', 0)).toEqual([{ text: 'working · calc', dim: false }]);
+  expect(splitShimmerSegments('working · calc', 6)).toEqual([
+    { text: 'wo', dim: false },
+    { text: 'rkin', dim: true },
+    { text: 'g · calc', dim: false },
+  ]);
+  expect(overflowFooter).toBe('… +2 tasks (2 done)');
+
+  const closedOnly = all.filter((task) => task.status !== 'open');
+  expect(shouldHideCompletedTasks(all, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(false);
+  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS - 1)).toBe(
+    false,
+  );
+  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(true);
+});

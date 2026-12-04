@@ -3,6 +3,9 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct TaskStatusArgs {
+    /// Target gossip id or unique prefix. Omit when only one gossip daemon is active.
+    #[serde(default)]
+    pub(crate) gossip: Option<String>,
     /// The task id (UUID) you're serving.
     pub(crate) task_id: String,
     /// The A2A task state: "working", "input-required" (a question, or

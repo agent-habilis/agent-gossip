@@ -37,4 +37,6 @@ allowed-duplicate-crates = [
     "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm", "windows_x86_64_msvc",
     # Two lines of `embedded-io` sit under the network stack.
     "embedded-io",
+    # `rmcp 3.12` pulls `base64` 0.23 and `syn` 3 alongside `base64` 0.22 and `syn` 2.
+    "base64", "syn",
 ]

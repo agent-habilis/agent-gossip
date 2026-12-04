@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use include_dir::Dir;
 
-use super::agent::{self, Agent, AgentState, SKILLS, home_dir, owned_skill_dirs_under, skipped};
+use super::agent::{
+    self, Agent, AgentState, CLAUDE_CODE_PLUGIN, CLAUDE_CODE_PLUGIN_DIR_NAME, SKILLS, home_dir,
+    owned_skill_dirs_under, skipped,
+};
 use crate::status::{home_path, status, status_warn, warn};
 
 /// Which operation a default selection is for.
@@ -117,22 +120,33 @@ fn install(agent: Agent, home: &Path) -> Result<()> {
         return Ok(());
     }
     remove_owned(agent, home)?;
-    write_dir(&SKILLS, &agent.install_path(home))?;
-    if let Some(root) = agent.plugin_root(home) {
-        for &(name, contents) in agent.plugin_files() {
-            let target = root.join(name);
-            if agent::is_present(&target) {
-                // `remove_owned` just deleted every copy that is ours, so one
-                // that is still here, a symlink included, belongs to the user.
-                warn(&format!(
-                    "not overwriting {}: it is not a file that plug wrote, so {}",
-                    home_path(&target),
-                    agent::foreign_file_advice(name)
-                ));
-                continue;
+    match agent {
+        Agent::ClaudeCode => {
+            let dest = agent.install_path(home).join(CLAUDE_CODE_PLUGIN_DIR_NAME);
+            write_dir(&CLAUDE_CODE_PLUGIN, &dest)?;
+        }
+        Agent::Antigravity => {
+            write_dir(&SKILLS, &agent.install_path(home))?;
+            if let Some(root) = agent.plugin_root(home) {
+                for &(name, contents) in agent.plugin_files() {
+                    let target = root.join(name);
+                    if agent::is_present(&target) {
+                        // `remove_owned` just deleted every copy that is ours, so one
+                        // that is still here, a symlink included, belongs to the user.
+                        warn(&format!(
+                            "not overwriting {}: it is not a file that plug wrote, so {}",
+                            home_path(&target),
+                            agent::foreign_file_advice(name)
+                        ));
+                        continue;
+                    }
+                    std::fs::write(&target, contents)
+                        .with_context(|| format!("writing {}", target.display()))?;
+                }
             }
-            std::fs::write(&target, contents)
-                .with_context(|| format!("writing {}", target.display()))?;
+        }
+        Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
+            write_dir(&SKILLS, &agent.install_path(home))?;
         }
     }
     Ok(())

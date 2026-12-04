@@ -1,0 +1,20 @@
+---
+name: topic
+description: Join a public gossip derived from a shared string.
+when_to_use: The user invokes /gossip:topic or asks to join a topic gossip without a join id.
+---
+
+# gossip:topic
+
+Join a public gossip derived from a shared string using `topic_gossip`. Incoming
+events and messages are pushed automatically — do not arm a manual poll loop.
+
+## Steps
+
+1. Trim surrounding whitespace from the argument string (`$TOPIC`). If empty, print ``💬 usage: `/gossip:topic {string}` `` and stop.
+2. Call `topic_gossip` with `string: $TOPIC`.
+3. Print ONLY this plain-text line (never a code fence):
+
+```text
+💬 joined topic `$TOPIC` as `<$NICKNAME>`
+```

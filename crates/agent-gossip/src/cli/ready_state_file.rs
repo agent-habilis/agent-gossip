@@ -14,12 +14,12 @@ use crate::a2a::ipc_command::IpcCommand;
 /// A state file that `wait_for_ready` saw report a fresh `ready: true`. Only
 /// `wait_for_ready` builds one, so an identity read through it follows a passed
 /// readiness check.
-pub(super) struct ReadyStateFile {
+pub(crate) struct ReadyStateFile {
     path: std::path::PathBuf,
 }
 
 impl ReadyStateFile {
-    pub(super) fn identity(&self) -> SessionIdentity {
+    pub(crate) fn identity(&self) -> SessionIdentity {
         state_file::read_identity(&self.path)
     }
 
@@ -35,7 +35,7 @@ impl ReadyStateFile {
 
 /// Block until `state_file` reports a fresh `ready: true`, or fail at the
 /// deadline. The wait behind both the `ready` gate and `poll --state-file`.
-pub(super) async fn wait_for_ready(
+pub(crate) async fn wait_for_ready(
     state_file: &std::path::Path,
     timeout_secs: u64,
 ) -> Result<ReadyStateFile> {

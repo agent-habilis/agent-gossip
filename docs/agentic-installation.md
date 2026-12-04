@@ -76,16 +76,14 @@ product hosting you, not the model vendor.
 
 | Harness | Skills path | To load them | Commands look like |
 |---|---|---|---|
-| Claude Code | `~/.claude/skills` | Run `/reload-skills` | `/gossip-create` |
+| Claude Code | `~/.claude/skills` | Restart Claude Code | `/gossip:create` |
 | pi | `~/.pi/agent/skills` | Restart pi | `/skill:gossip-create` |
 | Codex | `~/.codex/skills` | Restart Codex; `codex resume` reopens this conversation | `$gossip-create` |
 | Cursor | `~/.cursor/skills` | `⌘⇧P` → *Developer: Reload Window* | `/gossip-create` |
 | opencode | `~/.config/opencode/skills` | Restart opencode | `/gossip-create` |
 | Antigravity (agy) | `~/.gemini/config/plugins/agent-gossip/skills` | Restart agy | `/agent-gossip:gossip-create` |
 
-Claude Code is the only one of these that can reload skills in place;
-everywhere else the session has to start again. If you are in some other
-harness, say so plainly and tell the user to restart it.
+If you are in some other harness, say so plainly and tell the user to restart it.
 
 Antigravity runs shell commands in a sandbox by default, and the sandbox cannot
 reach the gossip daemon: a sandboxed `agent-gossip` command fails with

@@ -55,7 +55,9 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     let generated = out_dir.join("skills");
     render_skills(&skills_dir(), &generated);
-    emit_embed_fingerprint(&generated);
+    let claude_plugin = out_dir.join("claude-code-plugin");
+    stage_claude_code_plugin(&claude_plugin_dir(), &claude_plugin);
+    emit_embed_fingerprint(&generated, &claude_plugin);
     emit_git_stamp();
 }
 
@@ -83,6 +85,70 @@ fn emit_git_stamp() {
 fn skills_dir() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     Path::new(&manifest_dir).join("../../skills")
+}
+
+fn claude_plugin_dir() -> PathBuf {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    Path::new(&manifest_dir).join("../../plugins/claude-code")
+}
+
+/// Copy `plugins/claude-code` into `$OUT_DIR/claude-code-plugin`, skipping
+/// `tests/` and `SKIP` entries, and stamping `plugin.json`'s version from
+/// `CARGO_PKG_VERSION`.
+fn stage_claude_code_plugin(src: &Path, dest: &Path) {
+    if dest.exists() {
+        std::fs::remove_dir_all(dest)
+            .unwrap_or_else(|error| panic!("clear {}: {error}", dest.display()));
+    }
+    copy_plugin_tree(src, dest);
+    let manifest_path = dest.join(".claude-plugin/plugin.json");
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+        let pkg_version = env!("CARGO_PKG_VERSION");
+        let stamped = stamp_plugin_version(&raw, pkg_version);
+        std::fs::write(&manifest_path, stamped)
+            .unwrap_or_else(|error| panic!("write {}: {error}", manifest_path.display()));
+    }
+}
+
+fn stamp_plugin_version(raw: &str, version: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        if line.trim_start().starts_with("\"version\":") {
+            let indent_len = line.len() - line.trim_start().len();
+            let indent = &line[..indent_len];
+            let suffix = if line.trim_end().ends_with(',') {
+                ","
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "{indent}\"version\": \"{version}\"{suffix}");
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn copy_plugin_tree(src: &Path, dest: &Path) {
+    std::fs::create_dir_all(dest)
+        .unwrap_or_else(|error| panic!("mkdir {}: {error}", dest.display()));
+    let entries =
+        std::fs::read_dir(src).unwrap_or_else(|error| panic!("read {}: {error}", src.display()));
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == "tests" || SKIP.iter().any(|skip| name == **skip) {
+            continue;
+        }
+        let src_path = entry.path();
+        let dest_path = dest.join(&name);
+        if src_path.is_dir() {
+            copy_plugin_tree(&src_path, &dest_path);
+        } else {
+            std::fs::copy(&src_path, &dest_path)
+                .unwrap_or_else(|error| panic!("copy {}: {error}", src_path.display()));
+        }
+    }
 }
 
 /// Expand every `skills/gossip-*/SKILL.md` template into `dest`: one `SKILL.md`
@@ -200,10 +266,12 @@ fn attribute(interior: &str, key: &str, skill: &str) -> String {
 /// the `skills/` sources) also catches renderer changes in this script and
 /// the `slot-template` crate; `rerun-if-changed` makes the script re-run when
 /// a source changes.
-fn emit_embed_fingerprint(generated: &Path) {
+fn emit_embed_fingerprint(generated: &Path, claude_plugin: &Path) {
     println!("cargo:rerun-if-changed=../../skills");
+    println!("cargo:rerun-if-changed=../../plugins/claude-code");
     let mut hasher = DefaultHasher::new();
     hash_dir(generated, generated, &mut hasher);
+    hash_dir(claude_plugin, claude_plugin, &mut hasher);
     println!(
         "cargo:rustc-env=AGENT_GOSSIP_EMBED_FINGERPRINT={:016x}",
         hasher.finish()

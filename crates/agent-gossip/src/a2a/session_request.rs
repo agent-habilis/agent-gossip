@@ -1,7 +1,9 @@
 use anyhow::Result;
 use habilis_network::embed::RosterSnapshot;
+#[cfg(feature = "adversarial")]
+use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, MessageBody, Nickname};
+use habilis_network::protocol::{MessageBody, Nickname};
 use tokio::sync::oneshot;
 
 use crate::a2a::TaskId;
@@ -49,7 +51,7 @@ pub(crate) enum SessionRequest {
     },
     /// The author key of this member. The slot of its meta entry is the hex of that key.
     OwnKey {
-        response: oneshot::Sender<AuthorKey>,
+        response: oneshot::Sender<habilis_network::protocol::AuthorKey>,
     },
     /// Snapshot the live peer roster (active + quiet, recency-sorted).
     Peers {

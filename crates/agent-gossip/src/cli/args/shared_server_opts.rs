@@ -65,6 +65,10 @@ pub(crate) struct SharedServerOpts {
     #[arg(long, hide = true, default_value_t = false)]
     pub detached_child: bool,
 
+    /// Internal: read the room password from stdin so it never appears in argv.
+    #[arg(long, hide = true, default_value_t = false)]
+    pub password_stdin: bool,
+
     #[command(flatten)]
     pub tuning: TuningOpts,
 }

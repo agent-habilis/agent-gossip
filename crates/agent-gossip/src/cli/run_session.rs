@@ -45,12 +45,16 @@ fn validate_state_file(path: &Path) -> Result<()> {
 /// shared spine of `create` and `join` — `resolved` carries the
 /// already-resolved [`SetupKind`], author,
 /// and advertise directory (see [`habilis_network::runtime::Resolved`]).
-pub(super) async fn run_session(resolved: Resolved, mut shared: SharedServerOpts) -> Result<()> {
+pub(super) async fn run_session(
+    resolved: Resolved,
+    mut shared: SharedServerOpts,
+    stdin_secret: Option<&str>,
+) -> Result<()> {
     managed_launch::prepare(&mut shared)?;
     if let Some(state_file) = shared.state_file.as_deref() {
         validate_state_file(state_file)?;
     }
-    detach_if_owned(&shared)?;
+    detach_if_owned(&shared, stdin_secret)?;
     let state_file = shared.state_file.clone();
     let ready_seen = Arc::new(AtomicBool::new(false));
     let result = serve(resolved, shared, &ready_seen).await;

@@ -73,11 +73,16 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     }
 }
 
-/// Whether the daemon of `anchor`'s session owns this daemon: the daemon is
-/// its descendant, or the daemon named the anchor, or one of its descendants,
-/// as its owner.
+/// Whether the session anchored at `anchor` owns this daemon: the daemon is
+/// its descendant, the daemon named the anchor (or one of its descendants) as
+/// its owner, or an MCP state file under `mcp-sessions/p<pid>-*.json` names the
+/// anchor (or an ancestor of the anchor, e.g. when a plugin runs
+/// `agent-gossip session` through a wrapper or after an MCP server restart).
 fn owned_by(target: &Target, anchor: u32) -> bool {
-    process::ancestry_contains(target.pid, anchor)
+    let mcp_anchor_matches = crate::mcp::mcp_session_anchor(&target.path)
+        .is_some_and(|recorded| recorded == anchor || process::ancestry_contains(anchor, recorded));
+    mcp_anchor_matches
+        || process::ancestry_contains(target.pid, anchor)
         || target
             .owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
@@ -338,6 +343,9 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
         .map(|target| {
             let mut json = target_json(target);
             json["bell"] = bell::is_armed(&target.mesh, &target.nickname).into();
+            if let Some(peer_count) = read_peer_count(&target.path) {
+                json["peer_count"] = peer_count.into();
+            }
             json
         })
         .collect();
@@ -366,6 +374,12 @@ fn unarmed(
         .iter()
         .filter(|target| !is_armed(&target.mesh, &target.nickname) && is_ready(target));
     deaf.map(|target| target.nickname.as_str()).collect()
+}
+
+fn read_peer_count(path: &Path) -> Option<u64> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value.get("peer_count")?.as_u64()
 }
 
 fn is_ready(target: &Target) -> bool {
