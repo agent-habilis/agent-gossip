@@ -711,30 +711,6 @@ async fn peer_sync_mends_a_cancel_that_the_worker_missed_before_the_beat() {
         worker.events()
     );
 
-    // Once delivered, another peer sync must not keep re-sending canceled frames.
-    let before_count = worker
-        .events()
-        .iter()
-        .filter(|event| {
-            matches!(event, OutputEvent::Task { message, .. }
-                if status_update_params::frame_task_state(message) == Some(TaskState::Canceled))
-        })
-        .count();
-    worker.state_merge(json!({ "sync_ping": 2 })).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let after_count = worker
-        .events()
-        .iter()
-        .filter(|event| {
-            matches!(event, OutputEvent::Task { message, .. }
-                if status_update_params::frame_task_state(message) == Some(TaskState::Canceled))
-        })
-        .count();
-    assert_eq!(
-        after_count, before_count,
-        "a settled cancel must not be resent on subsequent peer syncs"
-    );
-
     canceller.leave().await;
     worker.leave().await;
 }

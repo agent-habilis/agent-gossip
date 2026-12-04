@@ -487,7 +487,7 @@ fn parse_receipt(message: &Authored) -> Option<Receipt> {
 
 /// A receipt we did not author reaches this hook only: the engine drops our own
 /// frames by pubkey before it, and `route_content` checks the addressee.
-fn surface_receipt(message: &Authored, app: &A2aApp) {
+fn surface_receipt(message: &Authored, app: &mut A2aApp) {
     let Some(receipt) = parse_receipt(message) else {
         return;
     };
@@ -501,6 +501,9 @@ fn surface_receipt(message: &Authored, app: &A2aApp) {
             "receipt for a frame we did not send to its author dropped"
         );
         return;
+    }
+    if matches!(receipt.state, ReceiptState::Delivered) {
+        app.confirm_cancel_receipt(&receipt.ref_id, message.key());
     }
     let out = &app.output;
     let state = match receipt.state {

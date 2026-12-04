@@ -35,10 +35,10 @@ fn leave_help_names_the_registry_of_the_daemons() {
     );
 }
 
-/// A daemon that died without cleaning up leaves its state file, and no command removes it. The help of
-/// the flag says so.
+/// The help of `--state-file` describes both stale-file sweeping after a crash and `.key`/`.run`
+/// removal on explicit `leave`.
 #[test]
-fn the_state_file_help_says_that_a_crash_leaves_the_file() {
+fn the_state_file_help_describes_crash_sweep_and_leave_key_removal() {
     let command = agent_gossip::cli_command();
     let create = command
         .find_subcommand("create")

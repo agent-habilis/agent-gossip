@@ -272,10 +272,12 @@ COMMANDS
                      is the daemon's own process id. `leave` and `session`
                      read the registry of the daemons, not this file, to find
                      a running daemon. A stale file whose pid is gone (SIGKILL,
-                     power loss) stays: no command removes it, and the next
-                     start of the same mesh and nickname writes it again (see
-                     `leave`). Gate on the `ready` flag with `agent-gossip
-                     ready` (see "READINESS AND POLLING").
+                     power loss) is swept by the next `leave`, `session`, or
+                     daemon startup while `.key` and `.run` stay for
+                     crash-restart; an explicit `leave` removes `.key` and
+                     `.run` once the daemon stops (see `leave`). Gate on the
+                     `ready` flag with `agent-gossip ready` (see "READINESS AND
+                     POLLING").
 
               --owner-pid PID
                      Detach the daemon and tie its life to process PID. The
