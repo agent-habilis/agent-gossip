@@ -60,6 +60,7 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
     if read_record(lock).ok().flatten().as_ref() != Some(&record) {
         return;
     }
+    remove_stale_state_file(&record.state_file);
     let dir = mesh_runtime_dir(base, record.mesh.as_str());
     // A link in the place of the mesh folder points at files that are not of this member, and the
     // paths below would follow it. The scan of old logs skips such a folder in the same way.
@@ -70,6 +71,36 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
     set_aside(&dir.join(format!("{}.chunks", record.nickname.as_str())));
     drop(file);
     remove_set_aside(&dir, record.nickname.as_str());
+}
+
+/// Remove a crashed daemon's stale state file (regular file only, never a symlink) without
+/// touching its `.key` or `.run` files, and only when no live starter/daemon holds the beside
+/// `.key.lock`.
+fn remove_stale_state_file(path: &Path) {
+    let is_regular_file = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
+    if !is_regular_file {
+        return;
+    }
+    let key_lock_path = path.with_extension("key.lock");
+    let key_lock = match std::fs::symlink_metadata(&key_lock_path) {
+        Ok(meta) if meta.file_type().is_file() => {
+            let Ok(lock_file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&key_lock_path)
+            else {
+                return;
+            };
+            if lock_file.try_lock().is_err() {
+                return;
+            }
+            Some(lock_file)
+        }
+        Ok(_) => return,
+        Err(_) => None,
+    };
+    let _ = std::fs::remove_file(path);
+    drop(key_lock);
 }
 
 /// The folder of the chunks goes by a rename to a name that no daemon uses, so that the lock is not kept
@@ -320,6 +351,89 @@ mod tests {
             lock.exists(),
             "a lock file is never removed, so that two starts keep one lock"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_sweep_removes_the_state_file_of_a_dead_member_while_keeping_its_key_and_respecting_locks() {
+        let base = scratch("dead-state-file");
+        let mesh = MeshId::from("AbCdEf1234");
+        let locks = base.join("locks");
+        std::fs::create_dir_all(&locks).expect("writable");
+
+        // 1. Dead member with a regular state file (outside mesh dir, like sessions/ or --state-file).
+        let state_file = base.join("sessions").join("dead-session.json");
+        std::fs::create_dir_all(state_file.parent().expect("parent")).expect("writable");
+        std::fs::write(&state_file, r#"{"ready":true}"#).expect("writable");
+        let key_file = state_file.with_extension("key");
+        let run_file = state_file.with_extension("run");
+        std::fs::write(&key_file, b"key-bytes").expect("writable");
+        std::fs::write(&run_file, b"1").expect("writable");
+        let dead_record = serde_json::json!({
+            "pid": 2_000_000_000_u32,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "swift-cedar",
+            "state_file": state_file,
+        });
+        std::fs::write(locks.join("dead-regular.lock"), format!("{dead_record}\n"))
+            .expect("writable");
+
+        // 2. Dead member whose state_file path is a symlink — must never be removed.
+        let real_target = base.join("target.json");
+        std::fs::write(&real_target, "keep").expect("writable");
+        let linked_state = base.join("linked-state.json");
+        symlink(&real_target, &linked_state).expect("symlink");
+        let linked_record = serde_json::json!({
+            "pid": 2_000_000_001_u32,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "calm-reef",
+            "state_file": linked_state,
+        });
+        std::fs::write(locks.join("dead-link.lock"), format!("{linked_record}\n"))
+            .expect("writable");
+
+        // 3. Dead member whose state_file is now held by another live daemon via key.lock.
+        let reused_state = base.join("reused.json");
+        std::fs::write(&reused_state, r#"{"ready":true}"#).expect("writable");
+        let key_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(reused_state.with_extension("key.lock"))
+            .expect("lock file");
+        key_lock.lock().expect("hold key lock");
+        let reused_record = serde_json::json!({
+            "pid": 2_000_000_002_u32,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "bold-pine",
+            "state_file": reused_state,
+        });
+        std::fs::write(locks.join("dead-reused.lock"), format!("{reused_record}\n"))
+            .expect("writable");
+
+        super::sweep_dead_members(&base);
+
+        assert!(
+            !state_file.exists(),
+            "a dead member's regular state file is removed by the sweep"
+        );
+        assert!(
+            key_file.exists() && run_file.exists(),
+            "a crashed member's key and run counter stay for restart"
+        );
+        assert!(
+            linked_state.symlink_metadata().is_ok() && real_target.exists(),
+            "a symlink in the state_file slot is never removed or followed"
+        );
+        assert!(
+            reused_state.exists(),
+            "a state file whose key.lock is held by a live starter/daemon is not removed"
+        );
+        drop(key_lock);
         let _ = std::fs::remove_dir_all(&base);
     }
 }
