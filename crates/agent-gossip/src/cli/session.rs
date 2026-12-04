@@ -205,7 +205,11 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
             None => false,
         };
         if confirmed {
-            leftovers::remove_clean_leave_keys(&target.path);
+            leftovers::remove_clean_leave_keys(
+                &target.path,
+                &target.lock,
+                (target.pid, target.start),
+            );
         }
         let mut obj = target_json(target);
         obj["confirmed"] = confirmed.into();

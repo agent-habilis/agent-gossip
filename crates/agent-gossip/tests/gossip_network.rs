@@ -5072,7 +5072,12 @@ fn clean_leave_removes_key_and_run_files() {
         "a running daemon creates its .key and .run files"
     );
 
-    leave_by_owner(&owner_pid);
+    let report = leave_by_owner(&owner_pid);
+    assert_eq!(
+        report["left"][0]["confirmed"],
+        serde_json::Value::Bool(true),
+        "clean leave must confirm the daemon stopped: {report}"
+    );
 
     assert!(
         !daemon.state_file.exists(),

@@ -1,8 +1,8 @@
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use habilis_network::runtime::{DaemonState, read_record, registry};
 use habilis_network::util::mesh_runtime_dir;
@@ -13,6 +13,14 @@ const ASIDE_MARK: &str = ".removing-";
 /// The tracing log of a member that does not run is the record of why its run ended. It stays this long
 /// before the scan removes it.
 const DEAD_LOG_KEEP: Duration = Duration::from_hours(7 * 24);
+
+/// Bounded wait for `<state>.key.lock` after `wait_daemon_lock` confirms a clean exit: on
+/// `process::exit(0)` the kernel closes file descriptors in table order, so `daemon_lock` can
+/// release a few milliseconds before `key.lock`.
+const CLEAN_LEAVE_KEY_LOCK_WAIT: Duration = Duration::from_millis(500);
+
+/// Poll interval while waiting for an exiting daemon's `key.lock` descriptor to close.
+const CLEAN_LEAVE_KEY_LOCK_POLL: Duration = Duration::from_millis(5);
 
 /// Remove the tracing logs in the runtime base that are old and have no member behind them, and the mesh
 /// folder that this removal emptied. It takes no lock and asks no daemon: it reads only the age of a file
@@ -74,10 +82,10 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
     remove_set_aside(&dir, record.nickname.as_str());
 }
 
-/// Acquire a non-blocking exclusive lock on `<state_file>.key.lock` after verifying the parent
+/// Open `<state_file>.key.lock` with `O_NOFOLLOW | O_NONBLOCK` after verifying the parent
 /// folder is owned by this user (or root) and not group/other writable without the sticky bit,
-/// opening the lock with `O_NOFOLLOW | O_NONBLOCK` and checking `fstat` ownership.
-fn try_lock_key_file(state_file: &Path) -> Option<File> {
+/// and checking `fstat` ownership on the opened handle.
+fn open_key_lock_file(state_file: &Path) -> Option<File> {
     let euid = rustix::process::geteuid().as_raw();
     let named_parent = state_file
         .parent()
@@ -104,8 +112,22 @@ fn try_lock_key_file(state_file: &Path) -> Option<File> {
     if !lock_meta.is_file() || lock_meta.uid() != euid {
         return None;
     }
+    Some(lock_file)
+}
+
+/// Acquire a non-blocking exclusive lock on `<state_file>.key.lock`.
+fn try_lock_key_file(state_file: &Path) -> Option<File> {
+    let lock_file = open_key_lock_file(state_file)?;
     lock_file.try_lock().ok()?;
     Some(lock_file)
+}
+
+/// Whether `daemon_lock` already records a different, still-live daemon than `exited`.
+fn new_daemon_started(daemon_lock: &Path, exited: (u32, u64)) -> bool {
+    let record = read_record(daemon_lock).ok().flatten();
+    record.is_some_and(|record| {
+        (record.pid, record.start) != exited && record.state() != DaemonState::Gone
+    })
 }
 
 /// Remove a crashed daemon's stale state file (regular file only, never a symlink) without
@@ -145,12 +167,33 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
 }
 
 /// Remove the `.key` and `.run` files beside `state_file` after an explicit `agent-gossip leave`
-/// confirmed that the daemon exited cleanly. Acquires `<state>.key.lock` first so a racing
-/// restart is never stripped of its identity files.
-pub(super) fn remove_clean_leave_keys(state_file: &Path) {
-    let Some(key_lock) = try_lock_key_file(state_file) else {
+/// confirmed that the daemon exited cleanly. Acquires `<state>.key.lock` first (retrying briefly
+/// if the exiting process's kernel FD teardown closed `daemon_lock` ahead of `key.lock`), and
+/// aborts without removing anything if a new daemon has already started or recreated `state_file`.
+pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exited: (u32, u64)) {
+    let Some(lock_file) = open_key_lock_file(state_file) else {
         return;
     };
+    let deadline = Instant::now() + CLEAN_LEAVE_KEY_LOCK_WAIT;
+    loop {
+        match lock_file.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => {
+                if new_daemon_started(daemon_lock, exited)
+                    || state_file.exists()
+                    || Instant::now() >= deadline
+                {
+                    return;
+                }
+                std::thread::sleep(CLEAN_LEAVE_KEY_LOCK_POLL);
+            }
+            Err(TryLockError::Error(_)) => return,
+        }
+    }
+    if new_daemon_started(daemon_lock, exited) || state_file.exists() {
+        drop(lock_file);
+        return;
+    }
     let euid = rustix::process::geteuid().as_raw();
     for extension in ["key", "run", "run.tmp"] {
         let target = state_file.with_extension(extension);
@@ -160,7 +203,7 @@ pub(super) fn remove_clean_leave_keys(state_file: &Path) {
             let _ = std::fs::remove_file(&target);
         }
     }
-    drop(key_lock);
+    drop(lock_file);
 }
 
 /// The folder of the chunks goes by a rename to a name that no daemon uses, so that the lock is not kept
@@ -526,6 +569,82 @@ mod tests {
             "a state file whose key.lock is held by a live starter/daemon is not removed"
         );
         drop(key_lock);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_clean_leave_keys_waits_for_exiting_daemon_to_close_key_lock() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let base = scratch("clean-leave-lock-race");
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp base is owned by this user");
+        let state_file = base.join("member.json");
+        let key_file = state_file.with_extension("key");
+        let run_file = state_file.with_extension("run");
+        let run_tmp = state_file.with_extension("run.tmp");
+        std::fs::write(&key_file, "secret-key").expect("writable");
+        std::fs::write(&run_file, "1").expect("writable");
+        std::fs::write(&run_tmp, "1").expect("writable");
+        let daemon_lock = base.join("daemon.lock");
+        let mesh = MeshId::from("AbCdEf1234");
+        let record = serde_json::json!({
+            "pid": 2_000_000_010_u32,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "warm-larch",
+            "state_file": state_file,
+        });
+        std::fs::write(&daemon_lock, format!("{record}\n")).expect("writable");
+
+        // Hold `key.lock` briefly on another thread to simulate `process::exit(0)` closing
+        // `daemon_lock` a few milliseconds before `key.lock`.
+        let mut lock_opts = std::fs::OpenOptions::new();
+        lock_opts
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false);
+        let held_lock: std::fs::File = lock_opts
+            .open(state_file.with_extension("key.lock"))
+            .expect("the temp dir accepts a lock file");
+        held_lock
+            .lock()
+            .expect("no other process holds this test lock");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(held_lock);
+        });
+
+        super::remove_clean_leave_keys(&state_file, &daemon_lock, (2_000_000_010_u32, 1));
+        releaser.join().expect("lock releaser thread completed");
+
+        assert!(
+            !key_file.exists(),
+            "clean leave removes .key once the exiting daemon finishes closing key.lock"
+        );
+        assert!(
+            !run_file.exists() && !run_tmp.exists(),
+            "clean leave removes .run and .run.tmp beside the removed key"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_clean_leave_keys_skips_when_state_file_was_recreated() {
+        let base = scratch("clean-leave-restarted");
+        let state_file = base.join("member.json");
+        let key_file = state_file.with_extension("key");
+        std::fs::write(&state_file, r#"{"ready":true,"pid":42}"#).expect("writable");
+        std::fs::write(&key_file, "new-secret-key").expect("writable");
+        let daemon_lock = base.join("daemon.lock");
+
+        super::remove_clean_leave_keys(&state_file, &daemon_lock, (2_000_000_011_u32, 1));
+
+        assert!(
+            key_file.exists(),
+            "a racing restart that already recreated the state file must keep its .key file"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }
