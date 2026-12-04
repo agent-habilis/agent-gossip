@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -82,7 +83,7 @@ fn try_lock_key_file(state_file: &Path) -> Option<File> {
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty());
     let parent = named_parent.unwrap_or_else(|| Path::new("."));
-    let parent_meta = std::fs::symlink_metadata(parent).ok()?;
+    let parent_meta = std::fs::metadata(parent).ok()?;
     if !parent_meta.file_type().is_dir() {
         return None;
     }
@@ -115,14 +116,24 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
     let Some(key_lock) = try_lock_key_file(path) else {
         return;
     };
-    let is_regular_file =
-        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
-    if !is_regular_file {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let euid = rustix::process::geteuid().as_raw();
+    let no_link = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+    let flags = i32::try_from(no_link).unwrap_or(0);
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true).custom_flags(flags);
+    let Ok(mut state_file) = open_opts.open(path) else {
         return;
     };
+    let Ok(meta) = state_file.metadata() else {
+        return;
+    };
+    if !meta.is_file() || meta.uid() != euid {
+        return;
+    }
+    let mut text = String::new();
+    if state_file.read_to_string(&mut text).is_err() {
+        return;
+    }
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
         return;
     };

@@ -608,6 +608,10 @@ fn handle_task_leg(
         replay = !applied.news;
         quarter_moved = applied.quarter_moved;
         let peer_key = message.key();
+        if !known {
+            app.closed_tasks
+                .confirm_peer_terminal(&task_id, &peer_key, message);
+        }
         match applied.beat {
             Some(task_record::BeatAction::Ask) => app.ask_for_task(&task_id, &peer_key),
             Some(task_record::BeatAction::Resend) => app.owe_end(&task_id, &peer_key),

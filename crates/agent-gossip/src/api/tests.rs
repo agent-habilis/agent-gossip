@@ -66,11 +66,13 @@ async fn topic_peers_from_same_string_converge_and_exchange() {
         "same string ⇒ same mesh id"
     );
 
+    let alice_base = fresh_base("topic-alice");
+    let bob_base = fresh_base("topic-bob");
     let alice = MeshSession::join_decoded(
         first,
         Some(Nickname::try_new("alice-topic").expect("the test nickname is valid")),
         CoHostPolicy::EagerProbed,
-        crate::runtime_base(),
+        alice_base.clone(),
     )
     .await
     .expect("the first loopback joiner becomes the host and needs no other peer");
@@ -78,7 +80,7 @@ async fn topic_peers_from_same_string_converge_and_exchange() {
         second,
         Some(Nickname::try_new("bob-topic").expect("the test nickname is valid")),
         CoHostPolicy::EagerProbed,
-        crate::runtime_base(),
+        bob_base.clone(),
     )
     .await
     .expect("the second loopback joiner finds the first one through its beacon");
@@ -104,19 +106,22 @@ async fn topic_peers_from_same_string_converge_and_exchange() {
 
     bob.leave().await.ok();
     alice.leave().await.ok();
+    let _ = std::fs::remove_dir_all(&alice_base);
+    let _ = std::fs::remove_dir_all(&bob_base);
 }
 
 /// A directory session never takes its event stream, so it must not hold one:
 /// every event it captured would sit in memory for the life of the process.
 #[tokio::test]
 async fn directory_session_holds_no_event_stream() {
+    let dir_base = fresh_base("dir-quiet");
     let mesh = Mesh::for_topic("directory-no-capture", MeshConfig::loopback())
         .expect("the test topic derives a valid mesh id");
     let mut session = MeshSession::join_decoded(
         mesh,
         Some(Nickname::try_new("dir-quiet").expect("the test nickname is valid")),
         CoHostPolicy::Never,
-        crate::runtime_base(),
+        dir_base.clone(),
     )
     .await
     .expect("a loopback directory session joins alone");
@@ -127,6 +132,7 @@ async fn directory_session_holds_no_event_stream() {
     );
 
     session.leave().await.ok();
+    let _ = std::fs::remove_dir_all(&dir_base);
 }
 
 /// A runtime base that this test made, with mode 0700: a name that exists already is not taken, so a

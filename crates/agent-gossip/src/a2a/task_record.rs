@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::blob::ContentId;
+use habilis_network::ops::{Delivered, SendVerdict};
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Message, MessageKind, Nickname, UnixSecs};
 
@@ -954,6 +955,25 @@ impl ClosedTasks {
         }
     }
 
+    /// Clear `cancel_unconfirmed` on a reaped task when the peer sends a terminal status leg for
+    /// it, so subsequent peer syncs do not resend an already-closed task.
+    pub(crate) fn confirm_peer_terminal(
+        &mut self,
+        id: &TaskId,
+        peer_key: &AuthorKey,
+        frame: &Authored,
+    ) {
+        let is_terminal = facts_of_frame(frame, false, Instant::now()).is_some_and(
+            |facts| matches!(facts.kind, LegKind::Status(state) if state.is_terminal()),
+        );
+        if is_terminal
+            && let Some(reaped) = self.by_id.get_mut(id)
+            && reaped.peer_key == *peer_key
+        {
+            reaped.cancel_unconfirmed = false;
+        }
+    }
+
     pub(crate) fn insert(&mut self, task_id: TaskId, closed: ClosedTask) {
         if self.by_id.insert(task_id.clone(), closed).is_none() {
             self.order.push_back(task_id);
@@ -1490,6 +1510,69 @@ pub(crate) fn owed_cancels_for_peer(
     ids
 }
 
+/// Outcome of delivering a directed status frame in `send_owed_ends`.
+struct StatusDelivery {
+    started: bool,
+    confirmed: bool,
+}
+
+/// Build, sign, and deliver a directed status frame, awaiting a pending unicast verdict so
+/// `send_owed_ends` confirms cancel delivery only on `Delivered::Done` or
+/// `SendVerdict::Delivered`.
+async fn deliver_status(
+    state: &EventLoopState,
+    context: &HandlerCtx<'_>,
+    peer_key: &AuthorKey,
+    update: &super::TaskStatusUpdate,
+) -> StatusDelivery {
+    let Ok(body) = status_update_params::payload_body(update) else {
+        return StatusDelivery {
+            started: false,
+            confirmed: false,
+        };
+    };
+    let Ok(body) = broadcast_params::seal_directed(state, peer_key, &body) else {
+        return StatusDelivery {
+            started: false,
+            confirmed: false,
+        };
+    };
+    let kind = MessageKind::App {
+        tag: wire::app_tag(wire::STATUS),
+        to: Some(*peer_key),
+        corr: None,
+    };
+    let message =
+        Message::new_frame(context.mesh, context.author, kind, body).sign(state.identity());
+    let Ok(bytes) = message.serialize() else {
+        return StatusDelivery {
+            started: false,
+            confirmed: false,
+        };
+    };
+    match habilis_network::ops::deliver(&message, bytes, state, context.sender).await {
+        Ok(Delivered::Done) => StatusDelivery {
+            started: true,
+            confirmed: true,
+        },
+        Ok(Delivered::Pending(outcome)) => {
+            let confirmed = matches!(outcome.await, Ok(SendVerdict::Delivered));
+            StatusDelivery {
+                started: true,
+                confirmed,
+            }
+        }
+        Ok(_) => StatusDelivery {
+            started: true,
+            confirmed: false,
+        },
+        Err(_) => StatusDelivery {
+            started: false,
+            confirmed: false,
+        },
+    }
+}
+
 /// Send the ends that the app owes now, without waiting for the task sweep. The receive path calls
 /// it after each frame that owed one.
 pub(crate) async fn send_owed_ends(
@@ -1499,7 +1582,9 @@ pub(crate) async fn send_owed_ends(
 ) {
     let owed = app.take_owed_ends();
     let legs = owed_end_legs(&app.tasks, &app.closed_tasks, &owed);
-    let mut sent_cancels = Vec::new();
+    let now = Instant::now();
+    let mut started_cancels = Vec::new();
+    let mut confirmed_cancels = Vec::new();
     for (task_id, peer_key, ended, seq) in &legs {
         let mut metadata = serde_json::json!({});
         metadata[META_SEQ] = (*seq).into();
@@ -1507,13 +1592,22 @@ pub(crate) async fn send_owed_ends(
             context.mesh,
             status_update_params::StatusUpdateParams::new(task_id, *ended).with_metadata(metadata),
         );
-        if broadcast_status(state, context, peer_key, &update).await
-            && *ended == TaskState::Canceled
-        {
-            sent_cancels.push(task_id.clone());
+        if *ended == TaskState::Canceled {
+            let result = deliver_status(state, context, peer_key, &update).await;
+            if result.started {
+                started_cancels.push(task_id.clone());
+            }
+            if result.confirmed {
+                confirmed_cancels.push(task_id.clone());
+            }
+        } else {
+            let _ = broadcast_status(state, context, peer_key, &update).await;
         }
     }
-    for task_id in sent_cancels {
+    for task_id in started_cancels {
+        app.note_sync_cancel_sent(&task_id, now);
+    }
+    for task_id in confirmed_cancels {
         if let Some(rec) = app.tasks.get_mut(&task_id) {
             rec.cancel_delivery = CancelDelivery::Confirmed;
         }

@@ -597,18 +597,24 @@ impl A2aApp {
     }
 
     /// Queue any owed `canceled` task ends for `peer_key` that are not on cooldown so the next
-    /// sync with that peer delivers a missed cancel without waiting for a 30 s beat.
+    /// sync with that peer delivers a missed cancel without waiting for a 30 s beat. Cooldown is
+    /// stamped only once `send_owed_ends` actually starts delivery (`note_sync_cancel_sent`).
     pub(crate) fn queue_sync_cancels(&mut self, peer_key: &AuthorKey, now: Instant) -> usize {
         let owed = task_record::owed_cancels_for_peer(&self.tasks, &self.closed_tasks, peer_key);
         let mut queued = 0;
         for task_id in owed {
             if !self.sync_cancel_cooldown.on_cooldown(&task_id, now) {
-                self.sync_cancel_cooldown.note(task_id.clone(), now);
                 self.owe_end(&task_id, peer_key);
                 queued += 1;
             }
         }
         queued
+    }
+
+    /// Record that a sync-triggered cancel resend actually started delivery, starting its
+    /// per-task cooldown window.
+    pub(crate) fn note_sync_cancel_sent(&mut self, task_id: &TaskId, now: Instant) {
+        self.sync_cancel_cooldown.note(task_id.clone(), now);
     }
 
     /// Ask the worker `peer_key` for `task_id` after this frame.
@@ -1025,6 +1031,7 @@ mod tests {
             vec![(task_id.clone(), peer)],
             "the queued cancel names the task and its counterparty"
         );
+        app.note_sync_cancel_sent(&task_id, start);
 
         assert_eq!(
             app.queue_sync_cancels(&peer, start + super::Duration::from_secs(2)),
