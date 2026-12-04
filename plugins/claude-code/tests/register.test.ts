@@ -555,3 +555,42 @@ test('the long poll starts only after a seed snapshot succeeds', async ($, on) =
   expect(seedAttempts).toBe(2);
   expect(longPollAfter[0]).toBe('7');
 });
+
+test('a waking batch that Claude Code drops stays pending', async ($, on) => {
+  const clock = mock.clock(on);
+  const longPollAfter: string[] = [];
+  const submitted: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(JSON.stringify({ sessions: [{ gossip: 'droproom0001', nickname: 'alice', pid: 78 }] }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+    if (argv[1] === 'poll') {
+      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
+      if (longPollAfter.length === 1) {
+        return ran(
+          JSON.stringify([
+            { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi' },
+          ]),
+        );
+      }
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  on('prompt.submit', (_$, event) => {
+    submitted.push(event.text);
+    return { drop: 'a Stop stands' };
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await clock.advance(1000);
+  await $.session.end({ sessionId: 'drop' } as never);
+
+  expect(submitted).toHaveLength(1);
+  expect(longPollAfter[1]).toBe('0');
+});

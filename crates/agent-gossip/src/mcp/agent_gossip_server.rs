@@ -500,24 +500,14 @@ impl AgentGossipServer {
                 None,
             ));
         }
+        // The daemon has its own working directory, so a relative path resolves here, as the CLI does.
         let file = args
             .file
-            .map(|raw_path| {
-                let path = std::path::PathBuf::from(raw_path);
-                if path.is_relative() {
-                    std::env::current_dir()
-                        .map(|cwd| cwd.join(&path))
-                        .map_err(|error| {
-                            McpError::internal_error(
-                                format!("resolve artifact file path: {error}"),
-                                None,
-                            )
-                        })
-                } else {
-                    Ok(path)
-                }
-            })
-            .transpose()?;
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|error| {
+                McpError::invalid_params(format!("resolve artifact file path: {error}"), None)
+            })?;
         let file_name: Option<String> = args.file_name.or_else(|| {
             let path_name = file.as_ref().and_then(|path| path.file_name());
             path_name.and_then(|name| name.to_str()).map(str::to_owned)

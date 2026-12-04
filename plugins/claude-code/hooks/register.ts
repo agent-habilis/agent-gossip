@@ -645,12 +645,20 @@ async function watchRoom(
           nickname,
         };
       await $.ui.invalidate('ui.render');
+      // The cursor moves only when the prompt entered: a dropped or failed submit keeps the batch
+      // pending, and the next poll answers it again.
+      let entered = false;
       try {
-        await $.prompt.submit({
+        const result = await $.prompt.submit({
           text: formatPushPrompt(room, waking),
         });
-        setRoomCursor(key, maxSeq);
+        entered = result.drop === undefined;
       } catch {
+        entered = false;
+      }
+      if (entered) {
+        setRoomCursor(key, maxSeq);
+      } else {
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
       }
     }
