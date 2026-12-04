@@ -77,7 +77,8 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
 /// touching its `.key` or `.run` files, and only when no live starter/daemon holds the beside
 /// `.key.lock`.
 fn remove_stale_state_file(path: &Path) {
-    let is_regular_file = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
+    let is_regular_file =
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
     if !is_regular_file {
         return;
     }
@@ -355,7 +356,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_removes_the_state_file_of_a_dead_member_while_keeping_its_key_and_respecting_locks() {
+    fn a_sweep_removes_the_state_file_of_a_dead_member_while_keeping_its_key_and_respecting_locks()
+    {
         let base = scratch("dead-state-file");
         let mesh = MeshId::from("AbCdEf1234");
         let locks = base.join("locks");
