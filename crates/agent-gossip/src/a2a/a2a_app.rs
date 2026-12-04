@@ -1,12 +1,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use habilis_network::util::cooldown::Cooldown;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender};
@@ -147,6 +148,9 @@ pub(crate) struct A2aApp {
     /// as if it never got that leg. The receive path sends them after the frame that owed one, and
     /// the task sweep drains the whole Vec, so it holds one frame's pushes at most.
     owed_ends: Vec<(TaskId, AuthorKey)>,
+    /// Per-task cooldown for resending owed cancel legs on peer sync, so back-to-back sync ticks
+    /// do not spam the peer.
+    sync_cancel_cooldown: Cooldown<TaskId>,
     /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
     /// the receive path asks each worker for its task after the frame that showed it, so the Vec
     /// holds one frame's pushes at most.
@@ -302,6 +306,7 @@ impl A2aApp {
             blob_server: None,
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
+            sync_cancel_cooldown: Cooldown::new(Duration::from_secs(10)),
             to_ask: Vec::new(),
             a2a_port: None,
             a2a_token: None,
@@ -589,6 +594,21 @@ impl A2aApp {
 
     pub(crate) fn take_owed_ends(&mut self) -> Vec<(TaskId, AuthorKey)> {
         std::mem::take(&mut self.owed_ends)
+    }
+
+    /// Queue any owed `canceled` task ends for `peer_key` that are not on cooldown so the next
+    /// sync with that peer delivers a missed cancel without waiting for a 120 s beat.
+    pub(crate) fn queue_sync_cancels(&mut self, peer_key: &AuthorKey, now: Instant) -> usize {
+        let owed = task_record::owed_cancels_for_peer(&self.tasks, &self.closed_tasks, peer_key);
+        let mut queued = 0;
+        for task_id in owed {
+            if !self.sync_cancel_cooldown.on_cooldown(&task_id, now) {
+                self.sync_cancel_cooldown.note(task_id.clone(), now);
+                self.owe_end(&task_id, peer_key);
+                queued += 1;
+            }
+        }
+        queued
     }
 
     /// Ask the worker `peer_key` for `task_id` after this frame.
@@ -975,6 +995,45 @@ mod tests {
             app.owe_end(&task_id, &bob_key());
         }
         assert_eq!(app.take_owed_ends().len(), 1, "one beat or five, one end");
+    }
+
+    #[test]
+    fn queue_sync_cancels_resends_on_sync_and_respects_cooldown() {
+        let mut app = super::A2aApp::new();
+        let peer = bob_key();
+        let task_id = TaskId::random();
+        let start = Instant::now();
+        app.closed_tasks.insert(
+            task_id.clone(),
+            super::task_record::ClosedTask {
+                peer_key: peer,
+                peer: Nickname::from("bob"),
+                state: TaskState::Canceled,
+                seq: 3,
+                owes_end: true,
+            },
+        );
+
+        assert_eq!(
+            app.queue_sync_cancels(&peer, start),
+            1,
+            "first sync queues the missed cancel immediately"
+        );
+        assert_eq!(app.take_owed_ends(), vec![(task_id.clone(), peer)]);
+
+        assert_eq!(
+            app.queue_sync_cancels(&peer, start + super::Duration::from_secs(2)),
+            0,
+            "a second sync within the cooldown window does not spam"
+        );
+        assert!(app.take_owed_ends().is_empty());
+
+        assert_eq!(
+            app.queue_sync_cancels(&peer, start + super::Duration::from_secs(11)),
+            1,
+            "after the cooldown expires, the next sync resends the cancel"
+        );
+        assert_eq!(app.take_owed_ends(), vec![(task_id, peer)]);
     }
 
     #[test]

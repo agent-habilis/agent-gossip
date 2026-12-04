@@ -76,6 +76,17 @@ impl NodeApp for A2aApp {
     ) {
         self.peer_left((key, nickname));
     }
+
+    async fn on_peer_sync(
+        &mut self,
+        peer: &AuthorKey,
+        state: &mut EventLoopState,
+        context: &HandlerCtx<'_>,
+    ) {
+        if self.queue_sync_cancels(peer, Instant::now()) > 0 {
+            task_record::send_owed_ends(state, self, context).await;
+        }
+    }
 }
 
 #[async_trait::async_trait]

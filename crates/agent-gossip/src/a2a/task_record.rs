@@ -1434,6 +1434,32 @@ fn owed_end_legs(
         .collect()
 }
 
+/// Collect every task (live or reaped) whose terminal `canceled` end is owed to `peer_key`,
+/// so `on_peer_sync` can resend it on the next sync with that peer instead of waiting for a beat.
+pub(crate) fn owed_cancels_for_peer(
+    tasks: &HashMap<TaskId, TaskRecord>,
+    closed: &ClosedTasks,
+    peer_key: &AuthorKey,
+) -> Vec<TaskId> {
+    let mut ids: Vec<TaskId> = tasks
+        .iter()
+        .filter(|(_, rec)| {
+            rec.state == TaskState::Canceled && owes_end(rec) && rec.peer_key == *peer_key
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for (id, reaped) in &closed.by_id {
+        if reaped.state == TaskState::Canceled
+            && reaped.owes_end
+            && reaped.peer_key == *peer_key
+            && !ids.contains(id)
+        {
+            ids.push(id.clone());
+        }
+    }
+    ids
+}
+
 /// Send the ends that the app owes now, without waiting for the task sweep. The receive path calls
 /// it after each frame that owed one.
 pub(crate) async fn send_owed_ends(
@@ -4944,6 +4970,57 @@ mod tests {
             receive_with(&mut tasks, &reaped, &tid(), &completed).beat,
             None,
             "a terminal leg on a reaped canceled task does not trigger a resend"
+        );
+    }
+
+    #[test]
+    fn owed_cancels_for_peer_collects_live_and_reaped_cancels_for_that_peer_only() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        tasks
+            .get_mut(&tid())
+            .expect("the test inserted this task earlier")
+            .close(TaskState::Canceled, start);
+        let target_peer = peer_key("calm-otter");
+        let other_peer = peer_key("bright-fox");
+
+        let reaped_tid = TaskId::random();
+        let mut reaped = closed();
+        reaped.insert(
+            reaped_tid.clone(),
+            super::ClosedTask {
+                peer_key: target_peer,
+                peer: Nickname::from("calm-otter"),
+                state: TaskState::Canceled,
+                seq: 3,
+                owes_end: true,
+            },
+        );
+        reaped.insert(
+            TaskId::random(),
+            super::ClosedTask {
+                peer_key: other_peer,
+                peer: Nickname::from("bright-fox"),
+                state: TaskState::Canceled,
+                seq: 2,
+                owes_end: true,
+            },
+        );
+        reaped.insert(
+            TaskId::random(),
+            super::ClosedTask {
+                peer_key: target_peer,
+                peer: Nickname::from("calm-otter"),
+                state: TaskState::Completed,
+                seq: 2,
+                owes_end: true,
+            },
+        );
+
+        let owed = super::owed_cancels_for_peer(&tasks, &reaped, &target_peer);
+        assert!(
+            owed.contains(&tid()) && owed.contains(&reaped_tid) && owed.len() == 2,
+            "sync resend collects live and reaped cancels for the syncing peer only, got: {owed:?}"
         );
     }
 
