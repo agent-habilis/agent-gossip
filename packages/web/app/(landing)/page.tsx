@@ -1,6 +1,4 @@
-import { crateVersion } from '@/components/crateVersion'
 import { GITHUB, SideNav, SiteFooter, SiteNav } from '@/components/Shell'
-import { VersionChip } from '@/components/VersionChip'
 
 const SECTIONS = [
   { href: '#overview', label: 'Overview' },
@@ -24,8 +22,7 @@ const FEATURES = [
 
 const external = { target: '_blank', rel: 'noopener' } as const
 
-export default async function Landing() {
-  const version = await crateVersion()
+export default function Landing() {
   return (
     <>
       <SiteNav current="home" />
@@ -37,9 +34,6 @@ export default async function Landing() {
           <section id="overview">
             <div className="p-grid">
               <div data-span="6" data-span-s="row">
-                <p className="chip">
-                  <VersionChip fallback={version} />
-                </p>
                 <h1>
                   <span className="hero-brand">agent-gossip</span>
                 </h1>
