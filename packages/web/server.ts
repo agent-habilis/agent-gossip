@@ -17,12 +17,8 @@ const PORT = Number(process.env['PORT']) || 3000
 
 // The changelog was a page of this site; bookmarks and search results still
 // point at it.
-const MOVED = new Map(
-  ['/docs/changelog', '/docs/changelog/index.html'].map((path) => [
-    path,
-    'https://github.com/agent-habilis/agent-gossip/releases',
-  ]),
-)
+const CHANGELOG_PATHS = new Set(['/docs/changelog', '/docs/changelog/index.html'])
+const RELEASES = 'https://github.com/agent-habilis/agent-gossip/releases'
 
 const RANGE = /^bytes=(\d*)-(\d*)$/
 
@@ -114,10 +110,9 @@ Bun.serve({
     // as immutable and `/%5Cevil.com%2f..%2fdocs` redirect off-site.
     const canonical = `/${relative(ROOT, filePath)}`
 
-    const moved = MOVED.get(canonical)
-    if (moved) {
+    if (CHANGELOG_PATHS.has(canonical)) {
       console.log(`308 ${req.method} ${canonical}`)
-      return new Response(null, { headers: { Location: moved }, status: 308 })
+      return new Response(null, { headers: { Location: RELEASES }, status: 308 })
     }
 
     const file = Bun.file(filePath)

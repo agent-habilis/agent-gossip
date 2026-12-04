@@ -6,7 +6,7 @@ import meta from '@/content/docs/_meta'
 
 const BASE = '/docs'
 
-// The sidebar's order and titles are the docs' own _meta.
+// The pages, with their order and titles, are the docs' own _meta.
 const PAGES = Object.entries(meta).map(([key, title]) => ({
   slug: key === 'index' ? '' : key,
   title,
