@@ -1,78 +1,79 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Result;
 use habilis_network::protocol::Nickname;
-use habilis_network::runtime::state_file;
 use habilis_network::runtime::state_file::{read_identity, read_session_entry};
+use habilis_network::runtime::{
+    DaemonRecord, DaemonState, read_record, registry, state_file, wait_daemon_lock,
+};
 use habilis_network::util::{process, tuning};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
 
-use super::agent_pid::{AgentPid, AgentPidError};
+use super::agent_pid::AgentPid;
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts, StopProtocol};
-use super::discovery::Discovery;
+use super::read_member::read_member;
 use super::session_key::SessionKey;
 use super::target::Target;
-use super::{bell, info_response};
+use super::{bell, leftovers};
 use crate::runtime_base;
 
-/// Seconds to wait for a signalled daemon to drop its state file and stop
-/// answering its socket before reporting it unconfirmed. Outlasts the engine's
+/// Seconds to wait for a signalled daemon to end before reporting it unconfirmed. Outlasts the engine's
 /// own leave budget.
 pub(super) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
 
-/// Walk every state file under [`runtime_base`](fn@runtime_base) and resolve it to a live
-/// daemon or clean it up. Covers both per-mesh files
-/// (`<prefix>/<nick>.state.json`) and the CLI-fallback location the skills
-/// use (`sessions/<ppid>.json`) — any first-level `*.json`.
-fn discover() -> Discovery {
-    let Scan { live, stale } = scan();
-    for path in &stale {
-        let _ = std::fs::remove_file(path);
-    }
-    Discovery {
-        live,
-        cleaned: stale.len(),
+/// The daemons of the runtime base that run. The registry holds a lock file for each mesh and nickname
+/// that was used, and a daemon that runs has a record in it whose pid and start name a live process.
+/// No lock is taken and no daemon is asked: the record is the whole proof, so a stopped daemon is
+/// listed, and a state file with no live record is not.
+fn discover(base: &Path) -> Vec<Target> {
+    let Ok(entries) = registry(base) else {
+        return Vec::new();
+    };
+    let locks: Vec<PathBuf> = entries.flatten().collect();
+    locks.iter().filter_map(|lock| target_of(lock)).collect()
+}
+
+/// The target behind a lock file, or `None` when no daemon runs for it: the record is not written yet,
+/// or its process is gone. A record that says unknown is listed, because that daemon can run.
+fn target_of(lock: &Path) -> Option<Target> {
+    let record = read_record(lock).ok().flatten()?;
+    match record.state() {
+        DaemonState::Live | DaemonState::Unknown => Some(target_from(lock, record)),
+        DaemonState::Gone => None,
     }
 }
 
-/// The state files that name a live daemon, and the state files of a dead one.
-/// It removes nothing, so a read-only command can use it.
-struct Scan {
-    live: Vec<Target>,
-    stale: Vec<PathBuf>,
-}
-
-fn scan() -> Scan {
-    let mut live = Vec::new();
-    let mut stale = Vec::new();
-    for path in state_file_paths() {
-        let Some(entry) = read_session_entry(&path) else {
-            continue;
-        };
-        let (Some(mesh), Some(pid)) = (entry.mesh, entry.pid) else {
-            // A pre-`pid` (old-binary) file: no way to verify or signal its
-            // daemon, so it is neither actionable nor safely removable.
-            continue;
-        };
-        if pid_is_a_daemon(pid) {
-            live.push(Target {
-                owner_pid: entry.owner_pid,
-                pubkey: read_identity(&path).pubkey,
-                session: read_session_key(&path),
-                path,
-                mesh,
-                name: entry.name,
-                nickname: entry.nickname,
-                topic: entry.topic,
-                pid,
-            });
-        } else {
-            stale.push(path);
-        }
+/// The target of a record, with the fields that its state file adds. A daemon that is not ready has no
+/// state file yet, and its target keeps the fields of the record alone: nobody waits for the file.
+fn target_from(lock: &Path, record: DaemonRecord) -> Target {
+    let entry = read_session_entry(&record.state_file);
+    let name = entry.as_ref().and_then(|entry| entry.name.clone());
+    let topic = entry.as_ref().and_then(|entry| entry.topic.clone());
+    let owner_pid = entry.and_then(|entry| entry.owner_pid);
+    let pubkey = read_identity(&record.state_file).pubkey;
+    let member = read_member(&record.state_file);
+    let session = read_session_key(&record.state_file);
+    let mesh = record.mesh.as_str().to_owned();
+    let nickname = record.nickname.as_str().to_owned();
+    Target {
+        pubkey,
+        member,
+        name,
+        topic,
+        owner_pid,
+        session,
+        lock: lock.to_path_buf(),
+        mesh,
+        nickname,
+        pid: record.pid,
+        start: record.start,
+        path: record.state_file,
     }
-    Scan { live, stale }
 }
 
-/// Whether the session anchored at `anchor` owns this daemon: the daemon is
+/// Whether the daemon of `anchor`'s session owns this daemon: the daemon is
 /// its descendant, or the daemon named the anchor, or one of its descendants,
 /// as its owner.
 fn owned_by(target: &Target, anchor: u32) -> bool {
@@ -86,24 +87,10 @@ fn owned_by(target: &Target, anchor: u32) -> bool {
 /// the session's runtime dir without retyping the mesh id (e.g. `a2a fetch`
 /// landing a blob under `<nick>.recv`). `None` if no live session claims it.
 pub(crate) fn mesh_for_nickname(nickname: &str) -> Option<String> {
-    discover()
-        .live
+    discover(&runtime_base())
         .into_iter()
-        .find(|target| target.nickname.as_deref() == Some(nickname))
+        .find(|target| target.nickname == nickname)
         .map(|target| target.mesh)
-}
-
-fn state_file_paths() -> Vec<PathBuf> {
-    let Ok(mesh_dirs) = std::fs::read_dir(runtime_base()) else {
-        return Vec::new();
-    };
-    let entries = mesh_dirs.flatten().map(|dir_entry| dir_entry.path());
-    let dirs = entries.filter(|path| path.is_dir());
-    let files = dirs.flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten());
-    let paths = files.map(|file_entry| file_entry.path());
-    paths
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect()
 }
 
 /// Split the live daemons into the calling session's own vs everyone
@@ -124,12 +111,12 @@ fn select_explicit(live: Vec<Target>, mesh: &str, nickname: Option<&str>) -> Vec
         .into_iter()
         .filter(|target| target.mesh.starts_with(mesh));
     in_mesh
-        .filter(|target| nickname.is_none_or(|wanted| target.nickname.as_deref() == Some(wanted)))
+        .filter(|target| nickname.is_none_or(|wanted| target.nickname == wanted))
         .collect()
 }
 
 /// The `session` key that a managed daemon wrote into its state file.
-fn read_session_key(path: &std::path::Path) -> Option<String> {
+fn read_session_key(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let state: serde_json::Value = serde_json::from_str(&text).ok()?;
     state.get("session")?.as_str().map(str::to_owned)
@@ -145,14 +132,11 @@ enum Selector {
 impl Selector {
     /// A key wins, then an explicit pid, then the agent that runs this command:
     /// the first ancestor that is not a shell.
-    fn resolve(
-        session: Option<SessionKey>,
-        session_pid: Option<u32>,
-    ) -> Result<Self, AgentPidError> {
+    fn resolve(session: Option<SessionKey>, session_pid: Option<u32>) -> Result<Self> {
         match (session, session_pid) {
             (Some(key), _) => Ok(Self::Key(key)),
-            (None, Some(pid)) => Ok(Self::Anchor(pid)),
-            (None, None) => AgentPid::of_this_process().map(|agent| Self::Anchor(agent.pid())),
+            (None, Some(pid)) => Ok(Self::Anchor(session_anchor(Some(pid), None)?)),
+            (None, None) => Ok(Self::Anchor(AgentPid::of_this_process()?.pid())),
         }
     }
 
@@ -186,18 +170,39 @@ impl Selector {
     }
 }
 
+/// The pid that names the calling session: `--session-pid`, or when it is not given this command's
+/// own parent. When an agent's Bash tool runs `agent-gossip leave` directly (not via a wrapping shell
+/// script), that parent *is* the shell whose parent is the agent — so skills pass `$PPID` explicitly
+/// instead of relying on this.
+///
+/// Pid 0 and pid 1 name no session: init is an ancestor of every process, so a daemon is "owned" by
+/// it, and a command that selected by it would stop the daemons of every session on the host. They
+/// are refused as `--owner-pid` is, and so is a parent that is unknown or is init (an orphaned shell).
+pub(super) fn session_anchor(session_pid: Option<u32>, parent: Option<u32>) -> Result<u32> {
+    let Some(pid) = session_pid.or(parent) else {
+        anyhow::bail!(
+            "the parent process of this command is unknown, so no session is named: pass --session-pid"
+        );
+    };
+    if pid <= 1 {
+        anyhow::bail!(
+            "session pid {pid} is init or invalid: it is an ancestor of every process, so it would select the daemons of every session. Pass the pid of the agent process"
+        );
+    }
+    Ok(pid)
+}
+
 fn target_json(target: &Target) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     obj.insert("gossip".into(), target.mesh.clone().into());
     if let Some(name) = &target.name {
         obj.insert("name".into(), name.clone().into());
     }
-    if let Some(nickname) = &target.nickname {
-        obj.insert("nickname".into(), nickname.clone().into());
-    }
+    obj.insert("nickname".into(), target.nickname.clone().into());
     if let Some(pubkey) = &target.pubkey {
         obj.insert("pubkey".into(), pubkey.clone().into());
     }
+    obj.insert("member".into(), target.member.clone());
     if let Some(topic) = &target.topic {
         obj.insert("topic".into(), topic.clone().into());
     }
@@ -208,210 +213,22 @@ fn target_json(target: &Target) -> serde_json::Value {
     serde_json::Value::Object(obj)
 }
 
-/// What a live daemon answered when asked who it is: its mesh, its nickname,
-/// and — the part no state file can be trusted for — its own pid.
-struct Owner {
-    gossip: String,
-    nickname: String,
-    pid: u32,
-}
-
-/// What the probe of every daemon socket found: the daemons that answered, and
-/// the sockets that the operating system refused.
-struct Owners {
-    live: Vec<Owner>,
-    denied: Vec<info_response::DeniedSocket>,
-}
-
-/// What a probe says about the daemon of one state file.
-#[derive(Debug, PartialEq, Eq)]
-enum Judgement {
-    Confirmed,
-    /// The operating system denied the socket, so the daemon can be alive.
-    /// Holds the remedy text for the operator.
-    Unknown(String),
-    Dead,
-}
-
-async fn live_owners() -> Owners {
-    owners_of(&info_response::live_daemons().await)
-}
-
-fn owners_of(daemons: &info_response::Daemons) -> Owners {
-    Owners {
-        live: daemons
-            .live
-            .iter()
-            .map(|info| Owner {
-                gossip: info.gossip.clone(),
-                nickname: info.nickname.clone(),
-                pid: info.pid,
-            })
-            .collect(),
-        denied: daemons.denied.clone(),
-    }
-}
-
-/// The reasons why a daemon that a state file names can be alive although the
-/// list of sockets neither shows nor denies it: a closed gossip folder hides
-/// its sockets from the list, and a stopped daemon never answers. It removes
-/// nothing, because `doctor` only reads.
-pub(super) async fn hidden_daemons(daemons: &info_response::Daemons) -> Vec<String> {
-    let owners = owners_of(daemons);
-    let base = runtime_base();
-    let mut reasons = Vec::new();
-    for target in &scan().live {
-        if judge(&owners, &base, target) != Judgement::Dead {
-            continue;
-        }
-        if let Judgement::Unknown(why) = own_socket_verdict(&base, target).await {
-            reasons.push(why);
-        }
-    }
-    reasons
-}
-
-/// A denied socket is no proof of death, so only a daemon that nothing answers
-/// for and no denied socket can hold is dead. The socket of a daemon is named
-/// after its nickname.
-fn judge(owners: &Owners, base: &std::path::Path, target: &Target) -> Judgement {
-    if confirm_owner(&owners.live, target) {
-        return Judgement::Confirmed;
-    }
-    let denied: Option<&info_response::DeniedSocket> = owners
-        .denied
-        .iter()
-        .find(|denied| denies(denied, base, target));
-    denied.map_or(Judgement::Dead, |denied| {
-        Judgement::Unknown(super::send::denied_message(denied.os_error, &denied.socket))
-    })
-}
-
-/// The socket of a daemon is `<gossip folder>/<nickname>.ipc.sock`. A denied
-/// socket of the same nickname in another gossip folder is someone else's.
-fn denies(denied: &info_response::DeniedSocket, base: &std::path::Path, target: &Target) -> bool {
-    let folder = habilis_network::util::mesh_runtime_dir(base, &target.mesh);
-    match &target.nickname {
-        Some(nick) => denied.socket == format!("{}/{nick}.ipc.sock", folder.display()),
-        None => std::path::Path::new(&denied.socket).starts_with(&folder),
-    }
-}
-
-/// What a connect to the one socket of this daemon says, when the list of
-/// sockets did not confirm it. The list cannot see a socket in a gossip folder
-/// that the operating system closes, so only this connect tells denied from dead.
-async fn own_socket_verdict(base: &std::path::Path, target: &Target) -> Judgement {
-    let Some(nickname) = &target.nickname else {
-        return Judgement::Dead;
-    };
-    let folder = habilis_network::util::mesh_runtime_dir(base, &target.mesh);
-    let socket = folder.join(format!("{nickname}.ipc.sock"));
-    match info_response::probe(&socket).await {
-        info_response::Probe::Live(info)
-            if info.pid == target.pid && info.gossip == target.mesh =>
-        {
-            Judgement::Confirmed
-        }
-        info_response::Probe::Live(_) | info_response::Probe::Gone => Judgement::Dead,
-        info_response::Probe::Denied(denied) => {
-            Judgement::Unknown(super::send::denied_message(denied.os_error, &denied.socket))
-        }
-        info_response::Probe::Silent => {
-            let pid = target.pid;
-            Judgement::Unknown(format!(
-                "The daemon of <{nickname}> (pid {pid}) did not answer within {} s. If the machine is busy, run leave again. If the daemon is stopped or hangs, run `kill -9 {pid}`, then run leave again.",
-                info_response::PROBE_LIMIT.as_secs()
-            ))
-        }
-    }
-}
-
-/// A state file names a daemon only while its pid is alive and still runs
-/// `agent-gossip`: a dead or reissued pid is not an unknown daemon.
-fn pid_is_a_daemon(pid: u32) -> bool {
-    process::is_alive(pid) && process::comm_of(pid).as_deref() == Some("agent-gossip")
-}
-
-/// Does a live daemon actually answer for this target's mesh *at this pid*?
-///
-/// Both halves matter. Matching only the mesh would still signal the wrong
-/// process when a stale file's pid has been reissued; matching only the pid
-/// would signal a live daemon that has nothing to do with the mesh named.
-fn confirm_owner(owners: &[Owner], target: &Target) -> bool {
-    owners.iter().any(|owner| {
-        owner.pid == target.pid
-            && owner.gossip == target.mesh
-            && target
-                .nickname
-                .as_ref()
-                .is_none_or(|wanted| owner.nickname == *wanted)
-    })
-}
-
-/// The live daemon already writing `path`, described for an error message, or
-/// `None` if the path is free.
-///
-/// A state file has exactly one writer: the daemon replaces it wholesale on
-/// every heartbeat. Two daemons pointed at one path therefore take turns
-/// owning it, and everything that resolves identity from that file — the bell,
-/// `ready`, `session`, `leave` — follows whichever wrote last, so which agent
-/// is deaf flips per heartbeat with nothing to indicate it. The skills derive
-/// the path from the agent's parent pid, so two sessions under one parent
-/// collide by construction rather than by accident.
-///
-/// A leftover file from a `SIGKILL`ed daemon is not a collision: nothing
-/// answers for it, so the path is free and the new daemon overwrites it.
-pub(crate) async fn live_owner_of(path: &std::path::Path) -> Option<String> {
-    let entry = read_session_entry(path)?;
-    let (mesh, pid) = (entry.mesh?, entry.pid?);
-    let nickname = entry.nickname.clone();
-    let target = Target {
-        path: path.to_path_buf(),
-        mesh: mesh.clone(),
-        name: entry.name,
-        nickname: nickname.clone(),
-        pubkey: None,
-        topic: entry.topic,
-        pid,
-        owner_pid: entry.owner_pid,
-        session: None,
-    };
-    if !pid_is_a_daemon(pid) {
-        return None;
-    }
-    let base = runtime_base();
-    let mut verdict = judge(&live_owners().await, &base, &target);
-    if verdict == Judgement::Dead {
-        verdict = own_socket_verdict(&base, &target).await;
-    }
-    if verdict == Judgement::Dead {
-        return None;
-    }
-    let who = nickname.map_or_else(
-        || format!("pid {pid}"),
-        |nick| format!("<{nick}> (pid {pid})"),
-    );
-    Some(describe_owner(&who, &mesh, verdict))
-}
-
-/// A daemon that can be alive and that nothing confirms would get a second
-/// daemon over its state file, so the start stops on it too. The reason says
-/// whether the socket is denied or the daemon is silent.
-fn describe_owner(who: &str, mesh: &str, verdict: Judgement) -> String {
-    match verdict {
-        Judgement::Unknown(why) => format!("{who} on gossip {mesh}. It can be alive. {why}"),
-        Judgement::Confirmed | Judgement::Dead => format!("{who} on gossip {mesh}"),
-    }
-}
-
 pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     let LeaveOpts {
-        gossip: mesh,
+        gossip,
+        gossip_flag,
         nickname,
         session_pid,
         session,
     } = options;
-    let Discovery { live, cleaned } = discover();
+    let mesh = gossip.or(gossip_flag);
+    let parent = process::parent_of(std::process::id());
+    // A named pid that names no session is refused, whether or not GOSSIP leaves it unused.
+    if let Some(pid) = session_pid {
+        session_anchor(Some(pid), parent)?;
+    }
+    let base = runtime_base();
+    let live = discover(&base);
     let (matched, other_sessions) = if let Some(mesh_id) = &mesh {
         (
             select_explicit(
@@ -425,106 +242,83 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         owned_sessions(live, &Selector::resolve(session, session_pid)?)
     };
 
-    let owners = live_owners().await;
-    let base = runtime_base();
-    let mut left = Vec::new();
-    let mut unknown: Vec<(Target, String)> = Vec::new();
-    for target in &matched {
-        // Confirm the pid still belongs to *this* session before signalling.
-        // `discover` accepts any live `agent-gossip` process, which is enough
-        // to list a session but not to kill one: a SIGKILLed daemon leaves its
-        // state file behind, and once the OS reissues that pid to another
-        // daemon, the file points at a stranger. Signalling on the file's word
-        // alone terminates that stranger's gossip.
-        let mut verdict = judge(&owners, &base, target);
-        if verdict == Judgement::Dead {
-            verdict = own_socket_verdict(&base, target).await;
-        }
-        match verdict {
-            Judgement::Confirmed => {}
-            Judgement::Dead => {
-                let _ = std::fs::remove_file(&target.path);
-                left.push((target.clone(), false));
-                continue;
-            }
-            // The operating system denied the socket, so the daemon can be
-            // alive: keep its state file and do not signal it.
-            Judgement::Unknown(why) => {
-                unknown.push((target.clone(), why));
-                continue;
-            }
-        }
-        // A failed SIGTERM (EPERM/vanished pid) is reported per-entry, not a
-        // hard error: the other matches must still be signalled.
-        let signalled = process::terminate(target.pid).is_ok();
-        left.push((target.clone(), signalled));
-    }
-    // `confirmed` has to mean the daemon is gone, not that its file is. It
-    // removes that file early in shutdown and then keeps serving — still in the
-    // mesh, still answering its socket — for another half-second, so waiting on
-    // the file alone reported a departure that had not happened. A caller that
-    // took it at its word and started a replacement got two daemons on one
-    // identity, the new one announcing `joined` before the old one broadcast
-    // `left`. Requiring silence on the socket too makes the report agree with
-    // the predicate `run_session` refuses to start against.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(LEAVE_CONFIRM_SECS);
-    let mut outcomes: Vec<(Target, bool, bool)> = left
+    // A failed SIGTERM (EPERM/vanished pid) is reported per entry, not a hard error: the other matches
+    // must still be signalled.
+    let signalled: Vec<(Target, bool)> = matched
         .into_iter()
-        .map(|(target, signalled)| (target, signalled, false))
+        .map(|target| {
+            // A daemon that ended on its own between the discovery and this check is gone, and
+            // the report says `confirmed: false` for it: it is not signalled, and no wait confirms it.
+            let sent = runs_now(&target) && process::terminate(target.pid).is_ok();
+            (target, sent)
+        })
         .collect();
-    // A scan of every socket on the host is not free, so it runs only while a signalled daemon can still serve.
-    while outcomes
-        .iter()
-        .any(|(_, signalled, gone)| *signalled && !*gone)
-    {
-        let still_serving = live_owners().await.live;
-        let mut waiting = false;
-        for (target, signalled, gone) in &mut outcomes {
-            if !*signalled || *gone {
-                continue;
-            }
-            if target.path.exists() || confirm_owner(&still_serving, target) {
-                waiting = true;
-            } else {
-                *gone = true;
-            }
-        }
-        if !waiting || tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // The waits start together and share 1 limit. A thread waits for the lock of each signalled daemon,
+    // and the lock is free when that daemon has ended and removed its files.
+    let deadline = Instant::now() + Duration::from_secs(LEAVE_CONFIRM_SECS);
+    let mut waits: Vec<Option<oneshot::Receiver<bool>>> = Vec::new();
+    for (target, sent) in &signalled {
+        waits.push(sent.then(|| wait_for_stop(target.lock.clone())));
+    }
+    let mut left_json = Vec::new();
+    for ((target, _), wait) in signalled.iter().zip(waits) {
+        let confirmed = match wait {
+            Some(wait) => stopped_before(wait, deadline).await,
+            None => false,
+        };
+        let mut obj = target_json(target);
+        obj["confirmed"] = confirmed.into();
+        left_json.push(obj);
     }
 
-    let left_json: Vec<serde_json::Value> = outcomes
-        .iter()
-        .map(|(target, _, gone)| {
-            let mut obj = target_json(target);
-            obj["confirmed"] = (*gone).into();
-            obj
-        })
-        .collect();
-    let unknown_json: Vec<serde_json::Value> = unknown
-        .iter()
-        .map(|(target, why)| {
-            let mut obj = target_json(target);
-            obj["reason"] = why.clone().into();
-            obj
-        })
-        .collect();
+    leftovers::sweep_dead_members(&base);
+    leftovers::sweep_logs(&base);
+
     let report = serde_json::json!({
-        "ok": unknown.is_empty(),
+        "ok": true,
         "left": left_json,
-        "unknown": unknown_json,
         "other_sessions": other_sessions,
-        "cleaned": cleaned,
     });
     println!("{report}");
-    match unknown.first() {
-        Some((_, why)) => anyhow::bail!(
-            "Leave stopped: the state file of a daemon stays, because the daemon can be alive. {why}"
-        ),
-        None => Ok(()),
-    }
+    Ok(())
+}
+
+/// Whether the record of the target says, now, that its daemon runs. The pid is signalled on this word
+/// alone, so the record is read again just before the signal, and the pids 0 and 1 are never signalled.
+fn runs_now(target: &Target) -> bool {
+    let record = read_record(&target.lock).ok().flatten();
+    record.is_some_and(|record| {
+        may_signal(
+            (target.pid, target.start),
+            (record.pid, record.start),
+            record.state(),
+        )
+    })
+}
+
+/// The 3 conditions of a signal. The record names the process of the target: the pid and the start that
+/// discovery read, because a new daemon that takes the pid of an ended one has another start. The pid is
+/// not 0 or 1 (a signal to 0 goes to a whole process group, and 1 is init). And the daemon of the record
+/// runs. The 2 pairs are `(pid, start)`.
+fn may_signal(target: (u32, u64), record: (u32, u64), state: DaemonState) -> bool {
+    record == target && record.0 > 1 && state == DaemonState::Live
+}
+
+/// Wait on a plain thread for the lock of a daemon, which is free when the daemon has ended. The thread is
+/// not a task of the runtime: the runtime waits for its blocking tasks when it drops, and a daemon that
+/// never ends would keep the process from exiting, while a plain thread dies with the process.
+fn wait_for_stop(lock: PathBuf) -> oneshot::Receiver<bool> {
+    let (sender, receiver) = oneshot::channel();
+    std::thread::spawn(move || {
+        // The guard drops at the end of this statement, so a start that follows is never refused by it.
+        let stopped = wait_daemon_lock(&lock).is_ok();
+        let _ = sender.send(stopped);
+    });
+    receiver
+}
+
+async fn stopped_before(wait: oneshot::Receiver<bool>, deadline: Instant) -> bool {
+    matches!(tokio::time::timeout_at(deadline, wait).await, Ok(Ok(true)))
 }
 
 pub(crate) fn session(options: &SessionOpts) -> Result<()> {
@@ -533,18 +327,17 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
         session,
     } = options;
     let selector = Selector::resolve(session.clone(), *session_pid)?;
-    let Discovery { live, cleaned } = discover();
+    let base = runtime_base();
+    let live = discover(&base);
+    leftovers::sweep_dead_members(&base);
+    leftovers::sweep_logs(&base);
     let (owned, other_sessions) = owned_sessions(live, &selector);
 
     let sessions: Vec<_> = owned
         .iter()
         .map(|target| {
             let mut json = target_json(target);
-            json["bell"] = target
-                .nickname
-                .as_deref()
-                .is_some_and(|nickname| bell::is_armed(&target.mesh, nickname))
-                .into();
+            json["bell"] = bell::is_armed(&target.mesh, &target.nickname).into();
             json
         })
         .collect();
@@ -552,7 +345,6 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
         "ok": true,
         "sessions": sessions,
         "other_sessions": other_sessions,
-        "cleaned": cleaned,
     });
     println!("{report}");
     Ok(())
@@ -570,13 +362,10 @@ fn unarmed(
     is_ready: impl Fn(&Target) -> bool,
     is_armed: impl Fn(&str, &str) -> bool,
 ) -> Vec<&str> {
-    owned
+    let deaf = owned
         .iter()
-        .filter_map(|target| {
-            let nickname = target.nickname.as_deref()?;
-            (!is_armed(&target.mesh, nickname) && is_ready(target)).then_some(nickname)
-        })
-        .collect()
+        .filter(|target| !is_armed(&target.mesh, &target.nickname) && is_ready(target));
+    deaf.map(|target| target.nickname.as_str()).collect()
 }
 
 fn is_ready(target: &Target) -> bool {
@@ -594,15 +383,15 @@ fn is_ready(target: &Target) -> bool {
 /// a missing binary, or one too old to know this command, never blocks a
 /// turn, and the harness still reads the JSON. agy wants a JSON object from
 /// every hook, so it gets `{}` whenever the check does not refuse the stop.
-pub(crate) fn bell_check(options: &BellCheckOpts) -> bool {
-    let blocked = check_bells(options);
+pub(crate) async fn bell_check(options: &BellCheckOpts) -> Result<bool> {
+    let blocked = check_bells(options).await?;
     if !blocked && options.protocol == StopProtocol::Antigravity {
         println!("{{}}");
     }
-    blocked
+    Ok(blocked)
 }
 
-fn check_bells(options: &BellCheckOpts) -> bool {
+async fn check_bells(options: &BellCheckOpts) -> Result<bool> {
     let BellCheckOpts {
         session_pid,
         session,
@@ -610,29 +399,37 @@ fn check_bells(options: &BellCheckOpts) -> bool {
         protocol,
     } = options;
     let (grace_ms, protocol) = (*grace_ms, *protocol);
+    if let Some(pid) = *session_pid {
+        session_anchor(Some(pid), None)?;
+    }
     let conversation = if protocol == StopProtocol::Antigravity {
         let stop = read_stop(std::io::stdin().lock());
         if !stop.may_be_refused {
-            return false;
+            return Ok(false);
         }
         stop.conversation
     } else {
         None
     };
-    let owned = match scope_of_check(discover().live, session.clone(), *session_pid, conversation) {
+    let owned = match scope_of_check(
+        discover(&runtime_base()),
+        session.clone(),
+        *session_pid,
+        conversation,
+    ) {
         Ok(owned) => owned,
         Err(error) => {
             eprintln!("agent-gossip bell-check: {error}");
-            return false;
+            return Ok(false);
         }
     };
     // A bell re-armed in the same breath as the turn ends may not hold its
     // lock yet.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(grace_ms);
+    let deadline = std::time::Instant::now() + Duration::from_millis(grace_ms);
     loop {
         let missing = unarmed(&owned, is_ready, bell::is_armed);
         if missing.is_empty() {
-            return false;
+            return Ok(false);
         }
         if std::time::Instant::now() >= deadline {
             let reason = format!(
@@ -640,9 +437,9 @@ fn check_bells(options: &BellCheckOpts) -> bool {
                 missing.join(", ")
             );
             println!("{}", stop_decision(protocol, &reason));
-            return true;
+            return Ok(true);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -655,7 +452,7 @@ fn scope_of_check(
     session: Option<SessionKey>,
     session_pid: Option<u32>,
     conversation: Option<SessionKey>,
-) -> Result<Vec<Target>, AgentPidError> {
+) -> Result<Vec<Target>> {
     if session.is_some() {
         let (owned, _) = owned_sessions(live, &Selector::resolve(session, session_pid)?);
         return Ok(owned);
@@ -724,28 +521,35 @@ fn read_stop(payload: impl std::io::Read) -> StopPayload {
 
 #[cfg(test)]
 mod tests {
-    use habilis_network::protocol::{Mesh, MeshConfig, MeshName, Seed};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use habilis_network::runtime::DaemonState;
     use habilis_network::util::process;
+    use habilis_network::util::process_start::ProcessStart;
 
     use super::{
-        Judgement, Owner, Owners, Selector, Target, confirm_owner, describe_owner, judge,
-        own_socket_verdict, owned_by, pid_is_a_daemon, read_stop, scope_of_check, select_explicit,
-        split_owned, stop_decision, target_json, unarmed,
+        Selector, Target, discover, may_signal, owned_by, read_stop, runs_now, scope_of_check,
+        select_explicit, session_anchor, split_owned, stop_decision, target_json, unarmed,
     };
     use crate::cli::args::StopProtocol;
-    use crate::cli::info_response::DeniedSocket;
-    use crate::cli::send;
     use crate::cli::session_key::SessionKey;
+
+    /// A mesh id that the engine accepts, for the records that these tests write.
+    const MESH: &str = "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm";
 
     fn target(mesh: &str, nickname: &str, pid: u32) -> Target {
         Target {
-            path: std::path::PathBuf::from("/nonexistent"),
+            path: PathBuf::from("/nonexistent"),
+            lock: PathBuf::from("/nonexistent.lock"),
             mesh: mesh.to_owned(),
             name: Some("cool-team".to_owned()),
-            nickname: Some(nickname.to_owned()),
+            nickname: nickname.to_owned(),
             pubkey: None,
+            member: serde_json::Value::Null,
             topic: None,
             pid,
+            start: 0,
             owner_pid: None,
             session: None,
         }
@@ -852,7 +656,7 @@ mod tests {
     fn nicknames(targets: &[Target]) -> Vec<&str> {
         targets
             .iter()
-            .filter_map(|target| target.nickname.as_deref())
+            .map(|target| target.nickname.as_str())
             .collect()
     }
 
@@ -963,279 +767,6 @@ mod tests {
         assert_eq!(nicknames(&scoped), ["agents"], "the claude-code path");
     }
 
-    fn owners(live: Vec<Owner>, denied: &[(&str, i32)]) -> Owners {
-        Owners {
-            live,
-            denied: denied
-                .iter()
-                .map(|&(socket, os_error)| DeniedSocket {
-                    socket: socket.to_owned(),
-                    os_error: Some(os_error),
-                })
-                .collect(),
-        }
-    }
-
-    fn base() -> std::path::PathBuf {
-        std::path::PathBuf::from("/tmp/agent-gossip-1")
-    }
-
-    fn socket_of(mesh: &str, nickname: &str) -> String {
-        let folder = habilis_network::util::mesh_runtime_dir(&base(), mesh);
-        format!("{}/{nickname}.ipc.sock", folder.display())
-    }
-
-    #[test]
-    fn a_live_answer_confirms_the_daemon() {
-        let live = vec![Owner {
-            gossip: "aaaa".to_owned(),
-            nickname: "one-two".to_owned(),
-            pid: 10,
-        }];
-        assert_eq!(
-            judge(&owners(live, &[]), &base(), &target("aaaa", "one-two", 10)),
-            Judgement::Confirmed,
-            "a daemon that answers for its mesh and pid is the one named"
-        );
-    }
-
-    #[test]
-    fn a_denied_socket_of_the_daemon_is_unknown_and_not_dead() {
-        let socket = socket_of("aaaa", "one-two");
-        let denied = [(socket.as_str(), 1)];
-        let verdict = judge(
-            &owners(Vec::new(), &denied),
-            &base(),
-            &target("aaaa", "one-two", 10),
-        );
-        assert!(
-            matches!(&verdict, Judgement::Unknown(why) if why.contains("BypassSandbox true")),
-            "a denied socket can hide a live daemon, so `leave` must not delete its state file: {verdict:?}"
-        );
-    }
-
-    #[test]
-    fn a_denied_socket_of_another_daemon_does_not_save_a_dead_one() {
-        let socket = socket_of("aaaa", "other-nick");
-        let denied = [(socket.as_str(), 1)];
-        assert_eq!(
-            judge(
-                &owners(Vec::new(), &denied),
-                &base(),
-                &target("aaaa", "one-two", 10)
-            ),
-            Judgement::Dead,
-            "a stale state file stays removable when the denial is for someone else"
-        );
-    }
-
-    #[test]
-    fn a_denied_socket_of_the_same_nickname_in_another_gossip_is_not_ours() {
-        let socket = socket_of("bbbb", "one-two");
-        let denied = [(socket.as_str(), 1)];
-        assert_eq!(
-            judge(
-                &owners(Vec::new(), &denied),
-                &base(),
-                &target("aaaa", "one-two", 10)
-            ),
-            Judgement::Dead,
-            "a nickname is unique only inside one gossip folder"
-        );
-    }
-
-    #[test]
-    fn no_answer_and_no_denial_is_dead() {
-        assert_eq!(
-            judge(
-                &owners(Vec::new(), &[]),
-                &base(),
-                &target("aaaa", "one-two", 10)
-            ),
-            Judgement::Dead,
-            "nothing answers and nothing is denied"
-        );
-    }
-
-    /// A short base under `/tmp`: a socket path has a hard length limit, and the
-    /// temp folder of macOS is too long for it.
-    fn scratch_base(name: &str) -> std::path::PathBuf {
-        std::path::PathBuf::from(format!("/tmp/ag-{name}-{}", std::process::id()))
-    }
-
-    fn mesh_id() -> String {
-        Mesh::try_new(
-            Seed::new([1u8; 32]),
-            MeshName::try_new("t").expect("the test literal is a valid mesh name"),
-            MeshConfig::loopback(),
-        )
-        .expect("a mesh without a secret")
-        .to_string()
-    }
-
-    /// A gossip folder that the operating system closes hides every socket in
-    /// it from the list, and a live daemon can sit there. The connect to the
-    /// daemon's own socket is denied, and that is not death.
-    #[tokio::test]
-    async fn a_closed_gossip_folder_is_unknown_and_not_dead() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let base = scratch_base("own-closed");
-        let mesh = mesh_id();
-        let folder = habilis_network::util::mesh_runtime_dir(&base, &mesh);
-        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000))
-            .expect("the scratch folder can be closed");
-        let blocked = std::fs::read_dir(&folder).is_err();
-        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
-            .expect("the scratch folder can be opened");
-        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
-        if !blocked {
-            eprintln!("skipped: this user reads a folder of mode 000 (root), so nothing is denied");
-            return;
-        }
-        assert!(
-            matches!(&verdict, Judgement::Unknown(why) if why.contains("permissions")),
-            "a closed folder can hide a live daemon, so `leave` must not delete its state file: {verdict:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_gossip_folder_with_no_socket_is_dead() {
-        let base = scratch_base("own-empty");
-        let mesh = mesh_id();
-        let folder = habilis_network::util::mesh_runtime_dir(&base, &mesh);
-        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
-        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
-        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
-        assert_eq!(
-            verdict,
-            Judgement::Dead,
-            "no socket at the path of the daemon means no daemon"
-        );
-    }
-
-    /// A daemon that answers `Info` on its own socket, as the real one does: it
-    /// reads the request to the end of the line and writes one JSON line.
-    fn answer_info_on(base: &std::path::Path, mesh: &str, nickname: &str, pid: u32) {
-        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-        let folder = habilis_network::util::mesh_runtime_dir(base, mesh);
-        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
-        let listener = tokio::net::UnixListener::bind(folder.join(format!("{nickname}.ipc.sock")))
-            .expect("the socket path is free and short");
-        let reply = format!(
-            r#"{{"gossip":"{mesh}","name":"t","nickname":"{nickname}","peer_count":0,"pid":{pid}}}"#
-        );
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("the test connects once");
-            let (read_half, mut write_half) = stream.into_split();
-            let mut request = String::new();
-            BufReader::new(read_half)
-                .read_line(&mut request)
-                .await
-                .expect("the request is one line");
-            write_half
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .expect("the reply is written");
-        });
-    }
-
-    /// The list of sockets can miss a live daemon that answers late. The daemon
-    /// itself tells its pid on its own socket, and that settles it.
-    #[tokio::test]
-    async fn a_daemon_that_answers_on_its_own_socket_with_the_pid_is_confirmed() {
-        let base = scratch_base("own-live");
-        let mesh = mesh_id();
-        answer_info_on(&base, &mesh, "one-two", 10);
-        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
-        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
-        assert_eq!(
-            verdict,
-            Judgement::Confirmed,
-            "a daemon that names this pid on its own socket is the one the state file names"
-        );
-    }
-
-    /// A reissued pid: the state file names a pid that is gone, and a newer
-    /// daemon of the same nickname answers on the socket with its own pid.
-    #[tokio::test]
-    async fn a_daemon_that_answers_with_another_pid_is_not_the_one_in_the_file() {
-        let base = scratch_base("own-other");
-        let mesh = mesh_id();
-        answer_info_on(&base, &mesh, "one-two", 99);
-        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 10)).await;
-        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
-        assert_eq!(
-            verdict,
-            Judgement::Dead,
-            "the daemon of the file has another pid, so the file is stale"
-        );
-    }
-
-    /// A daemon that accepts the connect and never answers, as a stopped or
-    /// hung one does. `leave` must not signal it on a guess, so the reason has to
-    /// give the operator the two ways out.
-    #[tokio::test]
-    async fn a_daemon_that_never_answers_is_unknown_and_the_reason_names_the_way_out() {
-        let base = scratch_base("own-silent");
-        let mesh = mesh_id();
-        let folder = habilis_network::util::mesh_runtime_dir(&base, &mesh);
-        std::fs::create_dir_all(&folder).expect("the scratch folder is writable");
-        let listener = tokio::net::UnixListener::bind(folder.join("one-two.ipc.sock"))
-            .expect("the socket path is free and short");
-        let holder = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("the test connects once");
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            drop(stream);
-        });
-        let verdict = own_socket_verdict(&base, &target(&mesh, "one-two", 4242)).await;
-        holder.abort();
-        std::fs::remove_dir_all(&base).expect("the scratch folder is removed");
-        let Judgement::Unknown(why) = verdict else {
-            panic!("a daemon that accepts and never answers can be alive: {verdict:?}");
-        };
-        assert!(
-            why.contains("pid 4242")
-                && why.contains("kill -9 4242")
-                && why.contains("run leave again"),
-            "the reason must name the pid, the kill and the retry: {why}"
-        );
-    }
-
-    #[test]
-    fn the_start_error_says_whether_the_socket_is_denied_or_the_daemon_is_silent() {
-        let denied = Judgement::Unknown(send::denied_message(Some(1), "/tmp/x.sock"));
-        let silent =
-            Judgement::Unknown("The daemon of <a-b> (pid 7) did not answer within 2 s.".to_owned());
-        let confirmed = describe_owner("<a-b> (pid 7)", "hash", Judgement::Confirmed);
-        assert_eq!(
-            confirmed, "<a-b> (pid 7) on gossip hash",
-            "a start error for a confirmed daemon needs no remedy text"
-        );
-        assert!(
-            describe_owner("<a-b> (pid 7)", "hash", denied).contains("denied access"),
-            "the operator must learn that the operating system, not the daemon, closed the door"
-        );
-        let text = describe_owner("<a-b> (pid 7)", "hash", silent);
-        assert!(
-            text.contains("did not answer") && !text.contains("denied"),
-            "a remedy for a denied socket would mislead the operator of a busy daemon: {text}"
-        );
-    }
-
-    #[test]
-    fn a_pid_that_is_dead_or_no_daemon_is_not_an_unknown_daemon() {
-        assert!(
-            !pid_is_a_daemon(4_000_000),
-            "a pid that no process holds names no daemon"
-        );
-        assert!(
-            !pid_is_a_daemon(std::process::id()),
-            "a live process that is no agent-gossip daemon names no daemon: the pid was reissued"
-        );
-    }
-
     #[test]
     fn the_stop_payload_carries_the_conversation_as_a_key() {
         let payload =
@@ -1255,15 +786,50 @@ mod tests {
         assert!(absent.conversation.is_none(), "no id, no key");
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("session-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("locks")).expect("the temp dir is writable");
+        base
+    }
+
+    /// The start that the system gives for this process, as the record of a daemon keeps it.
+    fn own_start() -> u64 {
+        match process::start_of(std::process::id()) {
+            ProcessStart::Live(start) => start,
+            ProcessStart::Gone | ProcessStart::Unknown(_) => {
+                panic!("the test process runs, so its start can be read")
+            }
+        }
+    }
+
+    fn write_record(
+        base: &Path,
+        nickname: &str,
+        process: (u32, u64),
+        state_file: &Path,
+    ) -> PathBuf {
+        let (pid, start) = process;
+        let lock = base
+            .join("locks")
+            .join(format!("3HUwLw2tgo15FvgqRBc-{nickname}.lock"));
+        let line = serde_json::json!({
+            "pid": pid,
+            "start": start,
+            "mesh": MESH,
+            "nickname": nickname,
+            "state_file": state_file,
+        });
+        std::fs::write(&lock, format!("{line}\n")).expect("the temp dir is writable");
+        lock
+    }
+
     #[test]
     fn unarmed_skips_unready_and_armed_sessions() {
-        let mut anonymous = target("m4", "x", 4);
-        anonymous.nickname = None;
         let owned = [
             target("m1", "armed", 1),
             target("m2", "starting", 2),
             target("m3", "deaf", 3),
-            anonymous,
         ];
         let missing = unarmed(
             &owned,
@@ -1273,44 +839,182 @@ mod tests {
         assert_eq!(missing, ["deaf"], "only the deaf session is missing a bell");
     }
 
-    /// The scenario that reissued pids create, and the reason `leave` cannot
-    /// act on a state file's word alone.
-    ///
-    /// Daemon A (mesh `aaaa`, pid 10) dies by SIGKILL, so its file survives
-    /// with pid 10 still written in it. The OS hands pid 10 to daemon B, on
-    /// mesh `bbbb`. `discover` accepts the stale entry as live — the pid is
-    /// alive and the process really is called `agent-gossip` — so `leave
-    /// --gossip aaaa` used to SIGTERM daemon B, a gossip it was never asked
-    /// about, and then report `confirmed: false` because A's orphan file was
-    /// never going to disappear.
     #[test]
-    fn a_reissued_pid_is_not_confirmed_as_the_owner() {
-        let owners = vec![Owner {
-            gossip: "bbbb".to_owned(),
-            nickname: "three-four".to_owned(),
-            pid: 10,
-        }];
+    fn a_live_record_is_listed_with_the_fields_of_its_state_file() {
+        let base = scratch("live");
+        let state = base.join("one-two.state.json");
+        std::fs::write(
+            &state,
+            r#"{"gossip":"x","pid":1,"name":"cool-team","nickname":"one-two","owner_pid":5}"#,
+        )
+        .expect("the temp dir is writable");
+        write_record(&base, "one-two", (std::process::id(), own_start()), &state);
 
-        // The stale entry: right pid, wrong gossip. Nobody answers for `aaaa`.
-        assert!(
-            !confirm_owner(&owners, &target("aaaa", "one-two", 10)),
-            "a live daemon on another gossip must not stand in for this one"
+        let listed = discover(&base);
+
+        assert_eq!(listed.len(), 1, "one daemon runs: {listed:?}");
+        assert_eq!(listed[0].pid, std::process::id(), "the pid is the record's");
+        assert_eq!(listed[0].mesh, MESH, "the mesh is the record's");
+        assert_eq!(
+            listed[0].name.as_deref(),
+            Some("cool-team"),
+            "the state file adds the name"
         );
-        // The daemon that does answer for its own gossip is confirmed.
-        assert!(
-            confirm_owner(&owners, &target("bbbb", "three-four", 10)),
-            "a session owned by the caller is confirmed"
+        assert_eq!(
+            listed[0].owner_pid,
+            Some(5),
+            "and the owner of a detached daemon"
         );
-        // Right gossip, but the pid moved on: also not ours to signal.
-        assert!(
-            !confirm_owner(&owners, &target("bbbb", "three-four", 11)),
-            "a matching gossip at a different pid is a different process"
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_live_record_with_no_state_file_is_listed_with_the_fields_of_the_record() {
+        let base = scratch("no-state");
+        let state = base.join("not-there-yet.json");
+        write_record(&base, "one-two", (std::process::id(), own_start()), &state);
+
+        let listed = discover(&base);
+
+        assert_eq!(
+            listed.len(),
+            1,
+            "a daemon that is not ready yet is listed: {listed:?}"
         );
-        // A nickname that disagrees rules it out even with mesh and pid equal,
-        // which is what separates two daemons sharing one state-file path.
+        assert_eq!(
+            listed[0].nickname, "one-two",
+            "the record names the nickname"
+        );
+        assert!(listed[0].name.is_none(), "nobody waits for the state file");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_gone_process_a_reused_pid_and_a_cut_record_list_nothing() {
+        let base = scratch("gone");
+        let state = base.join("x.json");
+        let mut finished = Command::new("sleep")
+            .arg("0")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+        let dead_pid = finished.id();
+        finished.wait().expect("a finished child can be waited on");
+        write_record(&base, "dead-one", (dead_pid, 1), &state);
+        // The pid of a live process with another start: a later process that got the pid of the daemon.
+        write_record(
+            &base,
+            "reused-pid",
+            (std::process::id(), own_start() + 1),
+            &state,
+        );
+        let locks = base.join("locks");
+        std::fs::write(
+            locks.join("3HUwLw2tgo15FvgqRBc-cut-one.lock"),
+            r#"{"pid":1"#,
+        )
+        .expect("the temp dir is writable");
+        std::fs::write(locks.join("3HUwLw2tgo15FvgqRBc-empty-one.lock"), "")
+            .expect("the temp dir is writable");
+
+        let listed = discover(&base);
+
         assert!(
-            !confirm_owner(&owners, &target("bbbb", "someone-else", 10)),
-            "a session of another owner is not confirmed"
+            listed.is_empty(),
+            "no daemon runs behind these files: {listed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_folder_with_no_locks_lists_nothing() {
+        let base = std::env::temp_dir().join(format!("session-nolocks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("the temp dir is writable");
+
+        assert!(
+            discover(&base).is_empty(),
+            "a base that has no locks folder has no daemon"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_signal_goes_only_to_the_daemon_that_the_record_names_now() {
+        let base = scratch("runs");
+        let state = base.join("x.json");
+        let own = std::process::id();
+        let lock = write_record(&base, "one-two", (own, own_start()), &state);
+        let mut live = target("m", "one-two", own);
+        live.lock = lock;
+        live.start = own_start();
+        assert!(
+            runs_now(&live),
+            "the record names a live process with its start"
+        );
+
+        let mut other_pid = live.clone();
+        other_pid.pid = own + 1;
+        assert!(
+            !runs_now(&other_pid),
+            "a target whose pid is not the record's is not signalled"
+        );
+
+        write_record(&base, "one-two", (own, own_start() + 1), &state);
+        assert!(
+            !runs_now(&live),
+            "a record read again that names another start says gone"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A daemon that ended and a new one that took its pid are 2 daemons. The record of the new one
+    /// names a live process, so its own check passes: only the start that discovery read tells them apart.
+    #[test]
+    fn a_new_daemon_with_the_pid_of_the_discovered_one_is_not_signalled() {
+        let base = scratch("reused-pid");
+        let state = base.join("x.json");
+        let own = std::process::id();
+        let lock = write_record(&base, "one-two", (own, own_start()), &state);
+        let mut discovered = target("m", "one-two", own);
+        discovered.lock = lock;
+        discovered.start = own_start() + 1;
+
+        assert!(
+            !runs_now(&discovered),
+            "the record names a live process with the pid of the target and another start"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_signal_needs_the_same_process_a_pid_above_1_and_a_live_daemon() {
+        assert!(
+            may_signal((10, 5), (10, 5), DaemonState::Live),
+            "the daemon that runs"
+        );
+        assert!(
+            !may_signal((10, 5), (11, 5), DaemonState::Live),
+            "a record of another pid"
+        );
+        assert!(
+            !may_signal((10, 5), (10, 6), DaemonState::Live),
+            "a record of a new process that took the pid"
+        );
+        assert!(
+            !may_signal((10, 5), (10, 5), DaemonState::Gone),
+            "a daemon that is gone"
+        );
+        assert!(
+            !may_signal((10, 5), (10, 5), DaemonState::Unknown),
+            "a daemon that may run is not signalled"
+        );
+        assert!(
+            !may_signal((1, 5), (1, 5), DaemonState::Live),
+            "init is never signalled"
+        );
+        assert!(
+            !may_signal((0, 5), (0, 5), DaemonState::Live),
+            "pid 0 would signal a process group"
         );
     }
 
@@ -1374,6 +1078,43 @@ mod tests {
         assert!(
             select_explicit(live, "none", None).is_empty(),
             "an unknown mesh selects nothing"
+        );
+    }
+
+    #[test]
+    fn a_session_pid_of_init_or_below_names_no_session() {
+        for pid in [0, 1] {
+            let error = session_anchor(Some(pid), Some(500))
+                .expect_err("pid 0 and pid 1 are ancestors of every process")
+                .to_string();
+            assert!(
+                error.contains("init or invalid") && error.contains(&pid.to_string()),
+                "the error says which pid and why: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_anchor_that_is_init_or_unknown_names_no_session() {
+        for parent in [None, Some(0), Some(1)] {
+            assert!(
+                session_anchor(None, parent).is_err(),
+                "a parent of {parent:?} would select the daemons of every session"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_session_pid_is_the_anchor_and_the_flag_wins_over_the_parent() {
+        assert_eq!(
+            session_anchor(None, Some(500)).expect("a normal parent names the session"),
+            500,
+            "without the flag the parent names the session"
+        );
+        assert_eq!(
+            session_anchor(Some(700), Some(500)).expect("a normal pid names the session"),
+            700,
+            "the flag names the session before the parent does"
         );
     }
 }

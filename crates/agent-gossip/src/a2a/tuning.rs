@@ -9,7 +9,9 @@
 //! the hidden flag.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
+use habilis_network::ops::LONGEST_SEND_CALL;
 use habilis_network::util::consts::MAX_LOGICAL_BODY_BYTES;
 use habilis_network::util::tuning;
 
@@ -20,9 +22,10 @@ pub(crate) const TASK_TIMEOUT_SECS: u64 = 120;
 
 /// How many own task legs may wait for the outcome of their send. Each leg holds its body, up to
 /// the logical body cap. Same size as the engine `PENDING_OUTBOUND_CAP`. A new leg past the cap
-/// is refused with a failed reason: the caller must know that nothing was sent. The queue is one for
-/// all peers, so a leg to a dead peer holds the legs behind it until its send times out (see
-/// [`send_outcome_timeout_secs`]); at the default 120 s the cap is reached at 8.5 legs per second.
+/// is refused with a failed reason: the caller must know that nothing was sent. The cap counts the
+/// legs in all the queues, 1 queue for each task, so a leg to a dead peer holds back only the later
+/// legs of its own task until its send ends, at the longest at the backstop (see [`SEND_BACKSTOP`]), which
+/// is about 100 s: the cap is reached at about 10 legs per second.
 pub(crate) const OWN_LEGS_CAP: usize = 1024;
 
 /// How many own content legs may wait for the outcome of their send. Each holds its sealed frames,
@@ -49,11 +52,10 @@ pub(crate) const TASK_KEEPALIVE_SECS: u64 = 30;
 /// enough that tasks forgotten after a `/clear` free the per-peer quota.
 pub(crate) const TASK_SKILL_SILENCE_MAX_SECS: u64 = 24 * 60 * 60;
 
-/// How long a worker's agent may go without a foreground poll, with no bell
-/// armed, before the initiator's daemon tells its agent (seconds). One value
-/// for every task: a long build with no bell trips it too, so the event states
-/// the fact and cancels nothing.
-pub(crate) const TASK_STALL_CHECK_SECS: u64 = 30 * 60;
+/// The check-in interval X (seconds): the worker's agent proves it works on a
+/// task with one check-in every X. Each side reads its own X, so a reminder
+/// fires at X after the last activity and the alarm at 2·X.
+pub(crate) const TASK_CHECKIN_SECS: u64 = 5 * 60;
 
 /// How long `a2a call` waits for a directed peer response (seconds), and the
 /// `--timeout-secs` default.
@@ -70,6 +72,10 @@ pub(crate) const TASK_STALL_CHECK_SECS: u64 = 30 * 60;
 /// The cost of the larger value is that a genuinely unreachable peer takes
 /// longer to report as such. That is the right way round: a false failure
 /// against a healthy peer is worse than a slow answer about a dead one.
+///
+/// The wait also covers the send of the request. The engine waits up to 18 s (the path idle time of
+/// 15 s and 3 s) for a peer whose path is dead before it gives its verdict, so the time that is left
+/// for the reply is this value minus the send: 45 - 18 = 27 s, which is still above the heal interval.
 pub(crate) const CALL_TIMEOUT_SECS: u64 = 45;
 
 /// Longest a blocking `poll` / `fetch_messages` parks before returning empty
@@ -117,30 +123,12 @@ pub(crate) const SURFACED_EVENTS_BYTES_CAP: usize = MAX_LOGICAL_BODY_BYTES;
 /// queue (`NODE_INBOUND_CAP`).
 pub(crate) const SURFACED_TAP_CAP: usize = 1024;
 
-/// How many blob groups of calls that produced no task wait for their eviction. Each waits at
-/// most one task timeout, and one waiter makes one entry, so a count above the waiter cap is a
-/// burst of timeouts. Past the cap the entry that is due first leaves the list and its group goes
-/// to the next sweep; the call keeps awaiting its late reply (see `LATE_REPLIES_CAP`). A released
-/// group that the list of released groups forgets waits for the caps of the blob store. The store of
-/// the pinned engine has all three caps: bytes (4 GiB), entries (`MAX_BLOB_STORE_ENTRIES`, 4096)
-/// and owners of one blob (`MAX_BLOB_OWNERS`, 64).
+/// How many blob groups of openings that never reached a worker wait for the next task sweep. One
+/// waiter makes at most one entry, so a count above the waiter cap is a burst of failed openings.
+/// Past the cap the oldest entry is forgotten, and its blob waits for the caps of the blob store.
+/// The store of the pinned engine has all three caps: bytes (4 GiB), entries
+/// (`MAX_BLOB_STORE_ENTRIES`, 4096) and owners of one blob (`MAX_BLOB_OWNERS`, 64).
 pub(crate) const ORPHAN_BLOBS_CAP: usize = 64;
-
-/// How many timed-out calls await a late reply without a group in the orphan list: the calls whose
-/// group the orphan cap released. An entry is about 100 bytes and lives at most one task timeout.
-/// Past the cap the entry that is due first is forgotten: a worker that answers that call late
-/// then runs a task that nothing cancels, a gap that this cap accepts. Each drop is counted in
-/// `late_replies_forgotten` and logged as a warning.
-pub(crate) const LATE_REPLIES_CAP: usize = 1024;
-
-/// How many blob groups of calls one task may hold. A task keeps the groups of its calls until it
-/// is reaped, and a follow-up that carries a file adds one. A call past the cap is refused with a
-/// failed reason, before its file is offloaded: the user must know that the file was not sent.
-pub(crate) const CALL_BLOB_GROUPS_PER_TASK_CAP: usize = 64;
-
-/// How many cancels owed to workers wait for the next task sweep. A cancel is user work that
-/// the worker needs, so a full list is not dropped: the receive path sends the cancels at once.
-pub(crate) const LATE_CANCELS_CAP: usize = 64;
 
 /// How many served frames the ring remembers, by the engine's dedup key, so a copy that reaches
 /// the tap again is not a second event. Past the ring: a copy that lands after the ring rotated
@@ -180,9 +168,12 @@ pub(crate) const TASKS_CAP: usize = 1024;
 /// bounded by the frame size.
 pub(crate) const TASK_LABEL_MAX_CHARS: usize = 120;
 
-/// Leg ids remembered per task to tell a replayed leg from a new one. A task
-/// carries tens of real legs; beats are not counted.
-pub(crate) const TASK_SURFACED_LEGS_CAP: usize = 64;
+/// Longest status text kept per task from a check-in, in characters. One such text is held per
+/// task, and tasks are capped, so the memory it takes has a bound.
+pub(crate) const TASK_STATUS_TEXT_MAX_CHARS: usize = 2000;
+/// The longest unanswered brief or follow-up a `checkin_due` reminder repeats, in characters. It
+/// follows the status text, so the two read alike.
+pub(crate) const TASK_UNANSWERED_TEXT_MAX_CHARS: usize = TASK_STATUS_TEXT_MAX_CHARS;
 
 /// Chat keys remembered to tell a replayed chat line from a new one. A replay
 /// reaches the app only after the engine's dedup FIFO has seen `SEEN_IDS_CAP`
@@ -195,22 +186,26 @@ pub(crate) const CHAT_SURFACED_IDS_CAP: usize = tuning::SEEN_IDS_CAP * 2;
 pub(crate) struct Tuning {
     pub(crate) task_timeout_secs: u64,
     pub(crate) task_keepalive_secs: u64,
-    pub(crate) task_stall_check_secs: u64,
+    pub(crate) task_skill_silence_max_secs: u64,
+    pub(crate) task_checkin_secs: u64,
     pub(crate) longpoll_max_ms: u64,
     pub(crate) own_legs_cap: usize,
     pub(crate) unsent_legs_cap: usize,
-    pub(crate) call_blob_groups_per_task_cap: usize,
+    pub(crate) own_legs_bytes_cap: usize,
+    pub(crate) unsent_legs_bytes_cap: usize,
 }
 
 impl Tuning {
     pub(crate) const DEFAULTS: Self = Self {
         task_timeout_secs: TASK_TIMEOUT_SECS,
         task_keepalive_secs: TASK_KEEPALIVE_SECS,
-        task_stall_check_secs: TASK_STALL_CHECK_SECS,
+        task_skill_silence_max_secs: TASK_SKILL_SILENCE_MAX_SECS,
+        task_checkin_secs: TASK_CHECKIN_SECS,
         longpoll_max_ms: LONGPOLL_MAX_MS,
         own_legs_cap: OWN_LEGS_CAP,
         unsent_legs_cap: UNSENT_LEGS_CAP,
-        call_blob_groups_per_task_cap: CALL_BLOB_GROUPS_PER_TASK_CAP,
+        own_legs_bytes_cap: OWN_LEGS_BYTES_CAP,
+        unsent_legs_bytes_cap: UNSENT_LEGS_BYTES_CAP,
     };
 }
 
@@ -230,20 +225,31 @@ pub(crate) fn task_timeout_secs() -> u64 {
     current().task_timeout_secs
 }
 
-/// How long a send may wait for its outcome before it counts as failed (seconds). A peer that
-/// stays silent as long as a task may be quiet has failed its tasks too, so a longer wait only
-/// keeps the body of the leg in memory. Read from the run-time task timeout, so the hidden flag
-/// moves both.
-pub(crate) fn send_outcome_timeout_secs() -> u64 {
-    task_timeout_secs()
-}
+/// The slack that the backstop of a send adds to the longest send call of the engine. The engine
+/// answers by its own timers, so the backstop only has to be above them, by the time that a task needs
+/// to be scheduled.
+pub(crate) const SEND_BACKSTOP_MARGIN: Duration = Duration::from_secs(6);
+
+/// How long the node waits for the verdict of a send before it gives up: the longest send call of
+/// the engine plus a margin, 1 expression. It is a backstop for an engine that never answers (a task
+/// that ended, a runtime that stops), and the engine answers by its own bound, so no honest send is cut
+/// by it. It does not read `--task-timeout-secs`: that flag is how long a task waits for its peer to
+/// work, and a backstop under the bound of the engine would answer for the engine, so that a send the
+/// engine ends as `NotDelivered` would end as `Unconfirmed` first. The bound of the engine is not
+/// strict (a call that waits again behind a new dial after its connection was lost has none), and the
+/// backstop is the net for that case.
+pub(crate) const SEND_BACKSTOP: Duration = LONGEST_SEND_CALL.saturating_add(SEND_BACKSTOP_MARGIN);
 
 pub(crate) fn task_keepalive_secs() -> u64 {
     current().task_keepalive_secs
 }
 
-pub(crate) fn task_stall_check_secs() -> u64 {
-    current().task_stall_check_secs
+pub(crate) fn task_skill_silence_max_secs() -> u64 {
+    current().task_skill_silence_max_secs
+}
+
+pub(crate) fn task_checkin_secs() -> u64 {
+    current().task_checkin_secs
 }
 
 pub(crate) fn longpoll_max_ms() -> u64 {
@@ -258,8 +264,12 @@ pub(crate) fn unsent_legs_cap() -> usize {
     current().unsent_legs_cap
 }
 
-pub(crate) fn call_blob_groups_per_task_cap() -> usize {
-    current().call_blob_groups_per_task_cap
+pub(crate) fn own_legs_bytes_cap() -> usize {
+    current().own_legs_bytes_cap
+}
+
+pub(crate) fn unsent_legs_bytes_cap() -> usize {
+    current().unsent_legs_bytes_cap
 }
 
 #[cfg(test)]

@@ -42,13 +42,15 @@ bun run serve
 
 ## Routing
 
-The server no longer routes — it returns files. Every URL that exists is one the
-export wrote, so there is no shell fallback and no mesh-id check:
+The server returns files, with one redirect for a page that moved off the site.
+Every page that exists is one the export wrote, so there is no shell fallback and
+no mesh-id check:
 
 | request | served |
 |---|---|
 | any path | the file in `web/out/` |
 | `/docs/x` (no slash) | `308` to `/docs/x/`, when `docs/x/index.html` exists |
+| `/docs/changelog` (any form) | `308` to the GitHub releases |
 | anything else | `404` |
 
 ## Tests

@@ -5,8 +5,10 @@ use habilis_network::runtime::{state_file, tuning};
 
 use super::args::ReadyOpts;
 use super::print_ready_identity::print_ready_identity;
+use super::read_member::read_member;
 use super::ready_meta::ReadyMeta;
 use super::session_key::SessionKey;
+use super::start_failure;
 use crate::a2a::ipc_command::IpcCommand;
 
 /// A state file that `wait_for_ready` saw report a fresh `ready: true`. Only
@@ -25,6 +27,10 @@ impl ReadyStateFile {
     pub(super) fn owner_pid(&self) -> Option<u32> {
         state_file::read_session_entry(&self.path)?.owner_pid
     }
+
+    pub(super) fn member(&self) -> serde_json::Value {
+        read_member(&self.path)
+    }
 }
 
 /// Block until `state_file` reports a fresh `ready: true`, or fail at the
@@ -37,6 +43,7 @@ pub(super) async fn wait_for_ready(
     // (`Instant + Duration` panics on overflow); clamp to a far-future
     // deadline instead.
     let now = tokio::time::Instant::now();
+    let began = start_failure::now_secs();
     let deadline = now
         .checked_add(std::time::Duration::from_secs(timeout_secs))
         .unwrap_or_else(|| now + tuning::READY_MAX);
@@ -48,7 +55,17 @@ pub(super) async fn wait_for_ready(
         // can't self-heal and just spins to the deadline, so log it so the
         // cause is recoverable.
         let path = state_file.to_path_buf();
-        let read = tokio::task::spawn_blocking(move || state_file::read_snapshot(&path)).await?;
+        let (read, failure) = tokio::task::spawn_blocking(move || {
+            let read = state_file::read_snapshot(&path);
+            // A snapshot that is ready is no failed start, so the happy path reads the file once.
+            let failure = if matches!(&read, Ok(Some(snapshot)) if snapshot.ready) {
+                None
+            } else {
+                start_failure::read(&path, began)
+            };
+            (read, failure)
+        })
+        .await?;
         match read {
             Ok(Some(snapshot)) if snapshot.ready && ready_is_fresh(snapshot.last_updated) => {
                 return Ok(ReadyStateFile {
@@ -59,6 +76,14 @@ pub(super) async fn wait_for_ready(
             Err(error) => {
                 tracing::debug!(%error, path = %state_file.display(), "agent-gossip ready: state-file read failed; retrying");
             }
+        }
+        // A start that failed will never serve: say why now, not at the deadline. A daemon that is
+        // killed or panics leaves no such error, and the wait runs to its limit as before.
+        if let Some(reason) = failure {
+            anyhow::bail!(
+                "the daemon at {} ended before it was ready: {reason}",
+                state_file.display()
+            );
         }
         if tokio::time::Instant::now() >= deadline {
             anyhow::bail!(
@@ -173,4 +198,41 @@ async fn report_in_meta(
     };
     super::reply::send_accepted(&command, &nickname).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    use crate::cli::start_failure;
+
+    #[tokio::test]
+    async fn a_start_that_failed_ends_the_wait_at_once_with_its_error() {
+        let dir = std::env::temp_dir().join(format!("ready-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir is writable");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp dir is owned by this user");
+        let state_file = dir.join("session.json");
+        let text = "max connections is 4: the lowest value is 8 (the default is 16)";
+        start_failure::record(&state_file, &anyhow::anyhow!(text));
+
+        let started = Instant::now();
+        let outcome = super::wait_for_ready(&state_file, 5).await;
+        let waited = started.elapsed();
+
+        let error = outcome
+            .err()
+            .expect("a daemon that never served is not ready");
+        assert!(
+            waited < Duration::from_secs(2),
+            "ready must not wait its 5 s limit for a daemon that already ended: waited {waited:?}"
+        );
+        assert!(
+            error.to_string().contains(text),
+            "the error of the failed start reaches the caller: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

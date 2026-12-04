@@ -52,7 +52,9 @@ pub use self::emission::{event_json, surfaced_event_json};
 // The `api::MeshSession::peers` / `ping` return types. Iroh-free by
 // construction (nicknames, counts, and two field-less enums), so re-exporting
 // them keeps the roster readable without widening the surface.
-pub use self::output_event::{OutputEvent, PingPeer, TaskGoneReason};
+pub use self::output_event::{
+    CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
+};
 
 // Application-layer modules. The engine modules (protocol, gossip, daemon,
 // …) live in the `habilis-network` crate; this crate re-exports the
@@ -76,8 +78,8 @@ pub mod api;
 pub mod status;
 
 // Feature-gated test-support API, outside the supported surface. These shims expose the engine's
-// internals to the crate's own bench/adversarial suites. See harness/mod.rs.
-#[cfg(any(feature = "bench", feature = "adversarial"))]
+// internals to the crate's own bench, adversarial and test-fixture suites. See harness/mod.rs.
+#[cfg(any(feature = "bench", feature = "adversarial", feature = "test-node"))]
 pub mod harness;
 
 pub use self::app_log_pins::APP_LOG_PINS;

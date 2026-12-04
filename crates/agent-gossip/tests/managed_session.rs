@@ -5,14 +5,14 @@
 //! between, so the walk to the agent finds the test process.
 
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, KillOnDrop, POLL, serial_guard};
-use habilis_network::util::{mesh_runtime_dir, process};
+use habilis_network::util::process;
 
 /// A poll prints a JSON array, so its text opens with this.
 const BATCH_OPEN: &str = "[";
@@ -623,11 +623,11 @@ impl Drop for Resume {
     }
 }
 
-/// A stopped daemon accepts the connect and never answers. `leave` cannot know
-/// that it is not busy, so it keeps the state file and says how to go on: the
-/// reason names the pid and `kill -9`, and after the kill `leave` succeeds.
+/// A stopped daemon ignores SIGTERM, so `leave` cannot confirm it stopped:
+/// `confirmed` is false and the state file stays, and after `kill -9` a second
+/// `leave` finds no daemon and exits 0.
 #[test]
-fn leave_names_the_way_out_for_a_daemon_that_hangs() {
+fn leave_keeps_state_file_and_reports_unconfirmed_for_a_daemon_that_hangs() {
     let _serial = serial_guard();
     let key = format!("managed-hung-{}", std::process::id());
     let session = launch_detached("managed-hung", &key);
@@ -639,22 +639,18 @@ fn leave_names_the_way_out_for_a_daemon_that_hangs() {
 
     let left = run(&["leave", "--session", &key]);
 
-    assert_eq!(
-        left.status.code(),
-        Some(1),
-        "a daemon that does not answer can be alive: {left:?}"
+    assert!(
+        left.status.success(),
+        "leave exits 0 and reports confirmed: false for a stopped daemon: {left:?}"
     );
     let report = stdout_json(&left);
-    let reason = report["unknown"][0]["reason"]
-        .as_str()
-        .expect("the unknown entry carries a reason");
-    assert!(
-        reason.contains(&format!("kill -9 {pid}")) && reason.contains("run leave again"),
-        "the reason names the pid and the way out: {reason}"
+    assert_eq!(
+        report["left"][0]["confirmed"], false,
+        "a stopped daemon is not confirmed gone: {report}"
     );
     assert!(
         session.state_file.exists(),
-        "leave keeps the state file of a daemon that can be alive"
+        "leave keeps the state file of a daemon that is still alive"
     );
 
     signal(pid, "-9");
@@ -665,45 +661,11 @@ fn leave_names_the_way_out_for_a_daemon_that_hangs() {
         again.status.success(),
         "after the kill, leave finds no daemon and exits 0: {again:?}"
     );
-}
-
-/// Opens a folder that a test closed, so the daemon can remove its socket and
-/// the test can remove the folder.
-struct Reopen(PathBuf);
-
-impl Drop for Reopen {
-    fn drop(&mut self) {
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
-    }
-}
-
-/// A closed gossip folder hides its sockets from the list of daemons. The state
-/// file still names the daemon, so `doctor` tries that socket and shows a line.
-#[test]
-fn doctor_shows_a_daemon_in_a_closed_gossip_folder() {
-    let _serial = serial_guard();
-    let key = format!("managed-closed-{}", std::process::id());
-    let _session = launch_detached("managed-closed", &key);
-    let ready = run(&["ready", "--session", &key]);
-    let gossip = stdout_json(&ready)["gossip"]
-        .as_str()
-        .expect("ready prints the gossip id")
-        .to_owned();
-    let folder = mesh_runtime_dir(&common::runtime_base(), &gossip);
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))
-        .expect("the test owns the gossip folder");
-    let _reopen = Reopen(folder.clone());
-    if fs::read_dir(&folder).is_ok() {
-        eprintln!("skipped: this user reads a folder of mode 000 (root), so nothing is denied");
-        return;
-    }
-
-    let report = run(&["doctor", "--no-probe"]);
-
-    let text = String::from_utf8_lossy(&report.stdout);
-    assert!(
-        text.contains("denied access to the daemon socket"),
-        "doctor must show the daemon that a closed folder hides: {report:?}"
+    let again_report = stdout_json(&again);
+    assert_eq!(
+        again_report["left"],
+        serde_json::json!([]),
+        "no daemon remains after kill -9: {again_report}"
     );
 }
 

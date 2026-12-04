@@ -722,7 +722,10 @@ mod tests {
     }
 
     fn is_bell(line: &str) -> bool {
-        line.starts_with("agent-gossip poll ") && line.contains("--long")
+        let command = line
+            .strip_prefix(r#"S=$(agent-gossip session-file --session-pid "$PPID") && "#)
+            .unwrap_or(line);
+        command.starts_with("agent-gossip poll ") && command.contains("--long")
     }
 
     fn frontmatter(body: &str) -> &str {
@@ -1168,7 +1171,7 @@ mod tests {
             let body = flat.join(" ");
             assert!(
                 body.contains("`BypassSandbox` true")
-                    && body.contains("The operating system denied access to the daemon socket"),
+                    && body.contains("No active gossip server running"),
                 "{skill}: its agent-gossip commands fail in the agy sandbox unless the text says so"
             );
             assert!(
@@ -1384,7 +1387,7 @@ mod tests {
                 let discards = line.ends_with("> /dev/null 2>&1")
                     || (is_daemon_launch(line)
                         && line.contains("> /dev/null 2> ")
-                        && line.ends_with(".stderr"));
+                        && line.ends_with(r#".stderr""#));
                 assert!(
                     discards,
                     "{path}: a long-running command must discard stdout and keep \
@@ -1576,17 +1579,17 @@ mod tests {
     fn the_generic_command_lines_keep_ppid() {
         for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
             let lines = unmarked_command_lines(skill);
-            for (what, start) in [
+            for (what, needle) in [
                 ("launch", "mkdir -p"),
                 ("bell", "agent-gossip poll --state-file"),
-                ("gate", "out=$(agent-gossip ready"),
+                ("gate", "session-file --session-pid \"$PPID\") || exit 1"),
             ] {
                 let line = lines
                     .iter()
-                    .find(|line| line.starts_with(start))
+                    .find(|line| line.contains(needle))
                     .expect("the skill has a generic command line for each step");
                 assert!(
-                    line.contains("${PPID}"),
+                    line.contains("--session-pid \"$PPID\""),
                     "{skill}: the generic {what} line drops $PPID, which Codex and Pi need: {line}"
                 );
             }

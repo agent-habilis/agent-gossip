@@ -314,27 +314,9 @@ fn capability_checks(capability: &NetworkCapability) -> Vec<Check> {
     checks
 }
 
-/// A socket that the operating system denies can hide a live daemon, so it is
-/// a warning and not an absent gossip.
-fn denied_check(denied: &info_response::DeniedSocket) -> Check {
-    Check::new(
-        "daemon socket",
-        Verdict::Warn,
-        &super::send::denied_message(denied.os_error, &denied.socket),
-    )
-}
-
 async fn active_meshes_section() -> Section {
     let mut checks = Vec::new();
-    let daemons = info_response::live_daemons().await;
-    checks.extend(daemons.denied.iter().map(denied_check));
-    checks.extend(
-        super::session::hidden_daemons(&daemons)
-            .await
-            .iter()
-            .map(|why| Check::new("daemon socket", Verdict::Warn, why)),
-    );
-    for info in daemons.live {
+    for info in info_response::live_daemons().await {
         let detail = format!(
             "{} · <{}> · {} {}",
             info.gossip,
@@ -607,24 +589,6 @@ fn plural(count: usize, singular: &'static str, plural: &'static str) -> &'stati
 #[cfg(test)]
 mod tests {
     use habilis_network::protocol::{LockedMesh, Mesh, MeshConfig, MeshName, Seed};
-
-    use super::Verdict;
-    use crate::cli::info_response::DeniedSocket;
-
-    #[test]
-    fn a_denied_socket_is_a_warning_with_the_remedy() {
-        let check = super::denied_check(&DeniedSocket {
-            socket: "/tmp/agent-gossip-1/m/nick.ipc.sock".to_owned(),
-            os_error: Some(1),
-        });
-        let detail = check.detail.unwrap_or_default();
-        assert!(
-            matches!(check.verdict, Verdict::Warn)
-                && detail.contains("nick.ipc.sock")
-                && detail.contains("BypassSandbox true"),
-            "a denied socket must warn and name the remedy, or `doctor` reports no gossip while a daemon runs: {detail}"
-        );
-    }
 
     #[test]
     fn declared_methods_does_not_derive_ports_for_an_invite_only_mesh() {

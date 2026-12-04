@@ -342,8 +342,7 @@ fn the_docs_name_the_agy_command_prefix() {
 #[test]
 fn the_doc_tells_agy_to_bypass_the_sandbox() {
     assert!(
-        DOC.contains("BypassSandbox")
-            && DOC.contains("The operating system denied access to the daemon socket"),
+        DOC.contains("BypassSandbox") && DOC.contains("No active gossip server running"),
         "the installation doc never explains the agy sandbox"
     );
     let words: Vec<&str> = DOC.split_whitespace().collect();

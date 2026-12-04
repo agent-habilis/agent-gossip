@@ -1,3 +1,59 @@
+## 0.19.0 (2026-12-02)
+
+### Breaking Changes
+
+#### Fix `leave` for a daemon with a custom `--state-file`, take `leave --gossip`, find the daemons in the registry of the engine, and refuse init as a session pid
+
+- `leave` and `session` find the daemons in the registry that the engine keeps: each running daemon has a record (pid, start time, mesh, nickname, state file) in a lock file in `<runtime base>/locks`, and a daemon runs when a process has that pid and start time. No socket is probed, no daemon is asked, and the lookup takes no lock; the cleanup that follows (the socket and the chunk folder of a killed member) tries the lock of a dead member once, without waiting. A daemon that was started with a `--state-file` outside the runtime base is found too; before, `leave` printed `left: []` and the daemon kept running. A stopped daemon (`SIGSTOP`) is listed. The `session` and `leave` reports no longer have the `cleaned` field.
+- `leave` takes the gossip as `--gossip <id>`, as `peers`, `topology` and `poll` do. The positional form still works. Naming the gossip twice is an error.
+- `leave` sends SIGTERM and then waits for the lock of the daemon, with no polling, and reports `confirmed: true` when it got the lock: the daemon has ended. A daemon that ended on the SIGTERM has removed its own socket, chunk folder and state file; a daemon that was killed in that time frees the lock too, and its files stay. `leave` and `session` remove the socket and the chunk folder of each member whose daemon was killed (a process that is gone, or a pid that another process took, and a lock that nobody holds), and a tracing log that is 7 days old and has no socket, and the folder that this empties. The state file of a killed daemon stays until the next start of the same mesh and nickname; a restart with another `--state-file` leaves the old state file until the host restarts.
+- `leave`, `session` and `bell-check` refuse `--session-pid` 0 and 1, and a default that falls to init, with an error. Before, `leave --session-pid 1` stopped every daemon on the host. A command that runs from an orphaned shell (its parent is init) now fails with this error where it printed an empty list before.
+- `peers --help` says that `peer_count` is the active peers plus self. The `--lookup` help and the manual say what the DHT publishes: only the beacon publishes to it, the record of a gossip with a relay lookup holds the relay URL and no IP address, and a DHT-only gossip puts the IP addresses of the beacon in the public DHT. The manual also says that a broadcast is not backfilled. The manual says why the lock files stay beside the state file and how long a stop takes.
+- `peers`, `ready`, `session`, the state file and `meta get` show the stable member key of a node as `member` (`null` where no proof of it was verified), beside the `pubkey` of one run. `peers` also shows `own_member`, and `meta get` shows `members`, the member key of each slot of the document. The manual says that a restart keeps the member key and changes the `pubkey`.
+- Upgrade: the member key of each node changes once at this release. A node that restarts while its old session is still in the rosters of its peers is refused as `nickname held` until that session times out.
+- Upgrade: 3 wire names of the network engine change. The unicast protocol goes from `habilis-mesh/unicast/1` to `habilis-mesh/unicast/2`, the multihop forward protocol goes from `iroh-multihop/forward/1` to `iroh-multihop/forward/2`, and the new protocol `habilis-mesh/beacon-who/1` is added. A node accepts only the new unicast name. Upgrade all nodes of a mesh together: no directed message passes between this release and 0.18.0 or an earlier release, and a multihop path through a node of the other version fails. By code read, not run: an old node does not know `beacon-who/1`, so a new holder of the rendezvous that asks an old holder reads Unknown, and 3 Unknown in a row make it claim again, so a mixed mesh can get 2 claims of the rendezvous.
+- A directed frame (a task leg, a `msg`) is sent through the send decision whether the node is meshed or not. Before, a node that was not meshed (before its first neighbor, or after a fault of the overlay) put it in the buffer of the engine, which holds broadcast frames only: the flush sent it with no verdict for the node, and a task leg was recorded as delivered at once. Now a directed frame to a peer whose endpoint the node knows goes out with its real verdict, and one to a peer with no known endpoint fails at once with `no known endpoint (PeerInfo not yet received)`; before, it was reported as sent.
+- One daemon runs for each mesh and nickname on a host. A second start of the same pair fails at once with `another daemon already runs as <nick> on mesh <id> in this runtime folder`, and the first daemon is not touched. Before, 2 daemons of 1 nickname could run on 1 host, and the network refused the second key. The same rule holds for the library API: 2 in-process sessions of 1 nickname on 1 mesh in one runtime base are refused too.
+- The state file of an agent session in the skills is named for 1 process instance, `<pid>-<start time>.json`, so a later process that gets the same pid gets another file. The new `session-file --session-pid PID` command prints the path, and the 3 skill commands call it; the line stops with an error when the process has no start time. Install the skills again with `agent-gossip plug`.
+
+## 0.18.0 (2026-11-28)
+
+### Breaking Changes
+
+#### Require a check-in from the worker of a task
+
+A `working` status is now a check-in: `a2a status --state working` needs
+`--text` (what changed) and `--progress` (0 to 100), and `--waiting` is now
+`--waiting-on-user`, a flag. The worker sends one at least every 5 minutes. The
+initiator gets a `task_overdue` event after 10 minutes of silence, and the worker gets a
+`checkin_due` reminder; `task_stalled` and `--task-stall-check-secs` are gone.
+An empty artifact is refused.
+
+The initiator's daemon now mints the task id, and each message carries a
+`mesh:seq` (1 on the opening). A `SendMessage` opening that times out returns the task
+in state submitted with `mesh:unconfirmed` instead of an error.
+
+Every leg of a task now carries `mesh:seq`, each party on its own counter. A leg with no
+`mesh:seq`, a replayed leg, and a leg behind a newer one are dropped whole. If a task waits for
+review with no result in sight, ask the worker again with a follow-up on the task. A task that
+ended takes no follow-up, so open a new task that asks for the result.
+
+A new event `task_gap` tells the sender that a leg of the worker was lost and the task waits on
+the sender, or is over. It names the `state` the worker reported, and it is never shown: the
+reader reads `state` to see what to do. The text of a check-in and of `mesh:status_text` is cut
+at 2000 characters, with its newlines kept.
+
+Breaking for callers:
+
+- The JSON status event key `waiting` (a string) is now `waiting_user` (a boolean).
+- The MCP `task_status` argument `waiting` (a string) is now `waiting_on_user` (a boolean),
+  and a `working` status needs `note` and `progress`.
+- In the Rust API, `TaskStatusParams` holds one `WorkerLeg` in place of `state`, `note` and
+  `waiting`, built with `TaskStatusParams::new(task_id, leg)`.
+
+Run `agent-gossip plug` after you upgrade: an old skill sends a bare `working`
+at accept, and the daemon refuses it.
+
 ## 0.17.0 (2026-11-28)
 
 ### Breaking Changes

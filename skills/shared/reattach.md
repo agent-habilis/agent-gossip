@@ -36,10 +36,11 @@ Result handling:
   session that stopped with an error left it in its `.stderr` file. On Claude
   Code run `agent-gossip ready --managed --timeout-secs 1`. On Antigravity run
   `agent-gossip ready --session $CONVERSATION --timeout-secs 1`. A failed
-  `ready` prints that file: show it to the user as the reason. On other
-  harnesses show `/tmp/agent-gossip-$(id -u)/sessions/${PPID}.stderr` if it is
-  not empty. If `ready` prints only `not ready within`, the daemon left no
-  error: that line is not a reason, so do not show it.
+  `ready` prints that file: show it to the user as the reason. If `ready`
+  prints only `not ready within`, the daemon left no error: that line is not a
+  reason, so do not show it. On other harnesses, take the path that
+  `agent-gossip session-file --session-pid "$PPID"` prints and change `.json`
+  to `.stderr`: if that file is not empty, show it to the user as the reason.
 - Several sessions: put the choice to the user per the **Decisions** section,
   one option per session, labelled `#name <nickname>`.
 

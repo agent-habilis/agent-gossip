@@ -10,7 +10,7 @@
 
 pub use self::a2a_call_params::{A2aCallParams, TaskArtifactParams, TaskStatusParams};
 pub(crate) use self::advertiser::{
-    DIRECTORY_ADVERTISER_COHOST, initial_live_count, spawn_advertiser,
+    DIRECTORY_ADVERTISER_COHOST, DirectoryRoute, initial_live_count, spawn_advertiser,
 };
 pub use self::create_error::{CreateError, JoinError};
 pub use self::directory::{Directory, DirectoryEvent, MeshListing};
@@ -19,6 +19,8 @@ pub(crate) use self::in_process_session::InProcessSession;
 pub use self::join_config::{CreateConfig, JoinConfig, TopicConfig};
 pub use self::mesh_session::MeshSession;
 pub use self::session_error::SessionError;
+pub use crate::a2a::WorkerLeg;
+pub use crate::a2a::status_update_params::Progress;
 
 mod a2a_call_params;
 pub(crate) mod advertiser;
