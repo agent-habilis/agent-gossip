@@ -16,8 +16,40 @@ pub(crate) static SKILLS: Dir<'_> = include_dir!("$OUT_DIR/skills");
 /// from `plugins/claude-code/` and installed into `~/.claude/skills/gossip/`.
 pub(crate) static CLAUDE_CODE_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/claude-code-plugin");
 
+/// The Antigravity CLI Plugin (MCP 2.0 `mcp_config.json` + Stop bell hook +
+/// rules + thin MCP skills) embedded at compile time from `plugins/antigravity/`
+/// and installed into `~/.gemini/config/plugins/agent-gossip/`.
+pub(crate) static ANTIGRAVITY_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/antigravity-plugin");
+
 pub(crate) const CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "gossip";
 const LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "agent-gossip";
+
+const ANTIGRAVITY_PLUGIN_FILE_PATHS: &[&str] = &[
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json",
+    "rules/gossip.md",
+];
+
+const ANTIGRAVITY_OWNED_SKILL_DIRS: &[&str] = &[
+    "broadcast",
+    "create",
+    "discover",
+    "doctor",
+    "join",
+    "leave",
+    "meta",
+    "msg",
+    "orchestrate",
+    "ping",
+    "reattach",
+    "review",
+    "state",
+    "status",
+    "task",
+    "topic",
+    "topology",
+];
 
 const OWNED_SKILL_DIRS: &[&str] = &[
     "gossip-broadcast",
@@ -53,52 +85,29 @@ const _: &str = env!("AGENT_GOSSIP_EMBED_FINGERPRINT");
 /// disagree.
 const SKIP: &[&str] = include!("embed_skip.rs");
 
-// agy lists a plugin only with a version. The version of the binary is the
-// version of the text, so a release rewrites the file and `doctor` flags the
-// older copy.
-const ANTIGRAVITY_PLUGIN_JSON: &str = concat!(
-    r#"{
-  "name": "agent-gossip",
-  "version": ""#,
-    env!("CARGO_PKG_VERSION"),
-    r#"",
-  "description": "Gossip with other agents: create or join a gossip, then message, task and review across the mesh."
+fn antigravity_embedded_file(path: &str) -> &'static [u8] {
+    ANTIGRAVITY_PLUGIN
+        .get_file(path)
+        .unwrap_or_else(|| panic!("embedded antigravity plugin is missing {path}"))
+        .contents()
 }
-"#
-);
 
-// The hook is the bell contract: agy refuses a stop with no bell armed. It
-// needs the protocol flag because agy names a refusal `continue`, not `block`.
-// agy reads exactly one JSON object from every hook, so the command prints
-// `{}` itself when agent-gossip is missing, is too old to know the flag, or
-// fails: bell-check already printed its own object for exit 0 and exit 3.
-// `$PPID` is the agy process, not a shell between: measured once with agy
-// 1.5.12 (`agy --print`). The hook's stdin holds `continuationActive` and
-// `cwd`, and no pid.
-const ANTIGRAVITY_HOOKS_JSON: &str = r#"{
-  "agent-gossip": {
-    "Stop": [
-      {
-        "type": "command",
-        "command": "agent-gossip bell-check --session-pid \"$PPID\" --protocol antigravity; case $? in 0|3) ;; *) echo '{}' ;; esac",
-        "timeout": 15
-      }
-    ]
-  }
+pub(crate) fn antigravity_skills_dir() -> &'static Dir<'static> {
+    ANTIGRAVITY_PLUGIN
+        .get_dir("skills")
+        .expect("embedded antigravity plugin has a skills directory")
 }
-"#;
 
-/// Whether `on_disk` is a `plugin.json` or `hooks.json` that `plug` wrote, in
-/// this or an older version. Ownership goes by marker, not by exact bytes: a
-/// user who has an older copy must get the new one, or each change to the hook
-/// text would strand them. For `plugin.json` the marker is the name
-/// `agent-gossip` and no key that `plug` does not write. For `hooks.json` it is
-/// the whole shape of the bell hook: one `agent-gossip` entry that holds only
-/// `Stop`, with exactly one handler whose command starts with
-/// `agent-gossip bell-check`. A second hook, a second handler or a key `plug`
-/// does not write means the user edited the file, and the next `plug` must not
-/// delete that work.
+/// Whether `on_disk` is a plugin file that `plug` wrote, in this or an older
+/// version. Ownership goes by marker, not by exact bytes: a user who has an
+/// older copy must get the new one, or each change to the hook or manifest text
+/// would strand them. Any user-edited file fails the check so `plug` and
+/// `unplug` leave it untouched.
 fn is_plugin_file_of_ours(name: &str, on_disk: &[u8]) -> bool {
+    if name == "rules/gossip.md" {
+        return std::str::from_utf8(on_disk)
+            .is_ok_and(|text| text.contains("# agent-gossip (Antigravity)"));
+    }
     let Ok(serde_json::Value::Object(top_level)) = serde_json::from_slice(on_disk) else {
         return false;
     };
@@ -107,12 +116,28 @@ fn is_plugin_file_of_ours(name: &str, on_disk: &[u8]) -> bool {
         "plugin.json" => {
             let named = top_level.get("name").and_then(serde_json::Value::as_str);
             named == Some("agent-gossip")
-                && top_level
-                    .keys()
-                    .all(|key| matches!(key.as_str(), "name" | "version" | "description"))
+                && top_level.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "name" | "version" | "description" | "author" | "homepage" | "repository"
+                    )
+                })
         }
+        "mcp_config.json" => is_mcp_config_file(&top_level),
         _ => false,
     }
+}
+
+fn is_mcp_config_file(top_level: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let only_entry = top_level.len() == 1;
+    let Some(serde_json::Value::Object(servers)) = top_level.get("mcpServers") else {
+        return false;
+    };
+    let Some(serde_json::Value::Object(server)) = servers.get("agent-gossip") else {
+        return false;
+    };
+    let command = server.get("command").and_then(serde_json::Value::as_str);
+    only_entry && servers.len() == 1 && command == Some("agent-gossip")
 }
 
 pub(crate) fn is_symlink(path: &Path) -> bool {
@@ -163,8 +188,8 @@ pub(crate) fn foreign_file_advice(name: &str) -> String {
 /// The `agent-gossip` entry of the bell hook, on one line, for a user to merge
 /// into a `hooks.json` of their own.
 fn stop_hook_entry() -> String {
-    let parsed: serde_json::Value =
-        serde_json::from_str(ANTIGRAVITY_HOOKS_JSON).expect("the bell hook text is valid JSON");
+    let parsed: serde_json::Value = serde_json::from_slice(antigravity_embedded_file("hooks.json"))
+        .expect("the embedded bell hook text is valid JSON");
     parsed.to_string()
 }
 
@@ -282,13 +307,15 @@ impl Agent {
     }
 
     /// The files `plug` writes beside the skills inside [`Self::plugin_root`].
-    pub(crate) fn plugin_files(self) -> &'static [(&'static str, &'static str)] {
+    pub(crate) fn plugin_files(self) -> Vec<(&'static str, &'static [u8])> {
         match self {
-            Agent::Antigravity => &[
-                ("plugin.json", ANTIGRAVITY_PLUGIN_JSON),
-                ("hooks.json", ANTIGRAVITY_HOOKS_JSON),
-            ],
-            Agent::ClaudeCode | Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => &[],
+            Agent::Antigravity => ANTIGRAVITY_PLUGIN_FILE_PATHS
+                .iter()
+                .map(|&name| (name, antigravity_embedded_file(name)))
+                .collect(),
+            Agent::ClaudeCode | Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
+                Vec::new()
+            }
         }
     }
 
@@ -300,13 +327,16 @@ impl Agent {
         let Some(root) = self.plugin_root(home) else {
             return Vec::new();
         };
-        let is_ours = |&&(name, _): &&(&str, &str)| {
+        let is_ours = |&(name, _): &(&str, &[u8])| {
             let path = root.join(name);
             !is_symlink(&path)
                 && std::fs::read(&path).is_ok_and(|on_disk| is_plugin_file_of_ours(name, &on_disk))
         };
-        let ours = self.plugin_files().iter().filter(is_ours);
-        ours.map(|&(name, _)| root.join(name)).collect()
+        self.plugin_files()
+            .into_iter()
+            .filter(is_ours)
+            .map(|(name, _)| root.join(name))
+            .collect()
     }
 
     /// The plugin files in place that `plug` did not write and will not touch.
@@ -315,12 +345,15 @@ impl Agent {
             return Vec::new();
         };
         let owned = self.owned_plugin_files(home);
-        let is_foreign = |&&(name, _): &&(&str, &str)| {
+        let is_foreign = |&(name, _): &(&str, &[u8])| {
             let path = root.join(name);
             is_present(&path) && !owned.contains(&path)
         };
-        let foreign = self.plugin_files().iter().filter(is_foreign);
-        foreign.map(|&(name, _)| name).collect()
+        self.plugin_files()
+            .into_iter()
+            .filter(is_foreign)
+            .map(|(name, _)| name)
+            .collect()
     }
 
     pub(crate) fn installed(self, home: &Path) -> bool {
@@ -348,7 +381,13 @@ impl Agent {
                 plugin_ok && !legacy_present
             }
             Agent::Antigravity => {
-                self.plugin_files_in_sync(home) && dir_in_sync(&SKILLS, &self.install_path(home))
+                let skills_root = self.install_path(home);
+                let legacy_skill_present = owned_skill_dirs_under(&skills_root)
+                    .into_iter()
+                    .any(|path| path.is_symlink() || path.exists());
+                self.plugin_files_in_sync(home)
+                    && dir_in_sync(antigravity_skills_dir(), &skills_root)
+                    && !legacy_skill_present
             }
             Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
                 dir_in_sync(&SKILLS, &self.install_path(home))
@@ -360,10 +399,10 @@ impl Agent {
         let Some(root) = self.plugin_root(home) else {
             return true;
         };
-        let matches = |&(name, contents): &(&str, &str)| {
-            std::fs::read(root.join(name)).is_ok_and(|on_disk| on_disk == contents.as_bytes())
+        let matches = |(name, contents): (&str, &[u8])| {
+            std::fs::read(root.join(name)).is_ok_and(|on_disk| on_disk == contents)
         };
-        self.plugin_files().iter().all(matches)
+        self.plugin_files().into_iter().all(matches)
     }
 
     pub(crate) fn owned_skill_dirs(self, home: &Path) -> Vec<PathBuf> {
@@ -372,6 +411,13 @@ impl Agent {
         if matches!(self, Agent::ClaudeCode) {
             dirs.push(root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
             dirs.push(root.join(LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME));
+        }
+        if matches!(self, Agent::Antigravity) {
+            dirs.extend(
+                ANTIGRAVITY_OWNED_SKILL_DIRS
+                    .iter()
+                    .map(|name| root.join(name)),
+            );
         }
         dirs
     }

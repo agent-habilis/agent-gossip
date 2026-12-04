@@ -50,6 +50,7 @@ pub(crate) enum SessionRequest {
         response: oneshot::Sender<Result<Authored>>,
     },
     /// The author key of this member. The slot of its meta entry is the hex of that key.
+    #[cfg(feature = "test-node")]
     OwnKey {
         response: oneshot::Sender<habilis_network::protocol::AuthorKey>,
     },

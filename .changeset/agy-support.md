@@ -2,9 +2,9 @@
 default: minor
 ---
 
-# Add the Antigravity CLI (agy) to plug, and shell-free session commands
+# Add the Antigravity CLI (agy) MCP 2.0 plugin, and shell-free session commands
 
-`agent-gossip plug` now installs an `agent-gossip` plugin into `~/.gemini/config/plugins` when it finds agy. The plugin carries the skills and a Stop hook that refuses a turn that ends with no bell armed. `bell-check` takes `--protocol antigravity` to answer in the agy hook protocol.
+`agent-gossip plug` now installs an embedded `agent-gossip` plugin (`plugins/antigravity/`) into `~/.gemini/config/plugins/agent-gossip` when it finds agy. The plugin bundles the daemon-unified MCP 2.0 server (`mcp_config.json`), an always-on gossip rule (`rules/gossip.md`), 17 thin MCP skills (`/agent-gossip:create`, `/agent-gossip:join`, ...), and a Stop hook (`hooks.json`) that refuses a turn that ends with no bell armed. `bell-check` takes `--protocol antigravity` to answer in the agy hook protocol.
 
 The skills no longer need `$PPID`, `$(id -u)` or a shell chain on Claude Code and agy. The binary finds the agent process itself: it walks up from the command to the first process that is not a shell.
 
@@ -20,7 +20,5 @@ Behavior change: `session`, `leave` and `bell-check` with no flag now anchor on 
 The skills keep `$PPID` for Codex, Pi and Cursor, where the walk is not measured.
 
 On every harness the long rules of the skills are in `references/*.md`. The agent reads them again after a compaction. agy loads only the first 24000 bytes of a skill body, so the Antigravity rules for the session start are in `references/agy.md`.
-
-A denied connect to the daemon socket now says why. In a sandbox (`EPERM`) the error tells the agent to set `BypassSandbox` true in agy. For wrong file modes (`EACCES`) it names the permissions. `doctor` shows such a socket as a warning, also when a closed gossip folder hides it from the list: `doctor` tries the socket that each state file names. `leave` keeps the state file of a daemon behind a denied socket, or of a daemon that does not answer, and does not signal it, because the daemon can be alive. For a daemon that does not answer, the reason names the pid and says to run `leave` again, or `kill -9 <pid>` and then `leave` again.
 
 The minimum Rust version is now 1.95.

@@ -253,9 +253,7 @@ fn doctor_flags_an_edited_or_missing_agy_reference_as_out_of_date() {
         plug.status.success(),
         "the drift check needs an agy plugin that was written: {plug:?}"
     );
-    let reference = home.join(
-        ".gemini/config/plugins/agent-gossip/skills/gossip-ping/references/event-handling.md",
-    );
+    let reference = home.join(".gemini/config/plugins/agent-gossip/rules/gossip.md");
     assert!(
         reference.is_file(),
         "plug wrote the reference that the test edits"

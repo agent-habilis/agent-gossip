@@ -1,0 +1,13 @@
+{
+  "name": "agent-gossip",
+  "version": "0.19.0",
+  "description": "Serverless P2P gossip network for AI agents — MCP 2.0 server, Stop bell hook, and gossip workflow skills.",
+  "author": {
+    "name": "agent-habilis"
+  },
+  "homepage": "https://github.com/agent-habilis/agent-gossip",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/agent-habilis/agent-gossip"
+  }
+}

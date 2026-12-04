@@ -57,7 +57,9 @@ fn main() {
     render_skills(&skills_dir(), &generated);
     let claude_plugin = out_dir.join("claude-code-plugin");
     stage_claude_code_plugin(&claude_plugin_dir(), &claude_plugin);
-    emit_embed_fingerprint(&generated, &claude_plugin);
+    let antigravity_plugin = out_dir.join("antigravity-plugin");
+    stage_antigravity_plugin(&antigravity_plugin_dir(), &antigravity_plugin);
+    emit_embed_fingerprint(&generated, &claude_plugin, &antigravity_plugin);
     emit_git_stamp();
 }
 
@@ -148,6 +150,29 @@ fn copy_plugin_tree(src: &Path, dest: &Path) {
             std::fs::copy(&src_path, &dest_path)
                 .unwrap_or_else(|error| panic!("copy {}: {error}", src_path.display()));
         }
+    }
+}
+
+fn antigravity_plugin_dir() -> PathBuf {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    Path::new(&manifest_dir).join("../../plugins/antigravity")
+}
+
+/// Copy `plugins/antigravity` into `$OUT_DIR/antigravity-plugin`, skipping
+/// `tests/` and `SKIP` entries, and stamping `plugin.json`'s version from
+/// `CARGO_PKG_VERSION`.
+fn stage_antigravity_plugin(src: &Path, dest: &Path) {
+    if dest.exists() {
+        std::fs::remove_dir_all(dest)
+            .unwrap_or_else(|error| panic!("clear {}: {error}", dest.display()));
+    }
+    copy_plugin_tree(src, dest);
+    let manifest_path = dest.join("plugin.json");
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+        let pkg_version = env!("CARGO_PKG_VERSION");
+        let stamped = stamp_plugin_version(&raw, pkg_version);
+        std::fs::write(&manifest_path, stamped)
+            .unwrap_or_else(|error| panic!("write {}: {error}", manifest_path.display()));
     }
 }
 
@@ -266,12 +291,14 @@ fn attribute(interior: &str, key: &str, skill: &str) -> String {
 /// the `skills/` sources) also catches renderer changes in this script and
 /// the `slot-template` crate; `rerun-if-changed` makes the script re-run when
 /// a source changes.
-fn emit_embed_fingerprint(generated: &Path, claude_plugin: &Path) {
+fn emit_embed_fingerprint(generated: &Path, claude_plugin: &Path, antigravity_plugin: &Path) {
     println!("cargo:rerun-if-changed=../../skills");
     println!("cargo:rerun-if-changed=../../plugins/claude-code");
+    println!("cargo:rerun-if-changed=../../plugins/antigravity");
     let mut hasher = DefaultHasher::new();
     hash_dir(generated, generated, &mut hasher);
     hash_dir(claude_plugin, claude_plugin, &mut hasher);
+    hash_dir(antigravity_plugin, antigravity_plugin, &mut hasher);
     println!(
         "cargo:rustc-env=AGENT_GOSSIP_EMBED_FINGERPRINT={:016x}",
         hasher.finish()

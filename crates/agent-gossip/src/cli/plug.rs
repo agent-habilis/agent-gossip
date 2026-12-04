@@ -126,29 +126,43 @@ fn install(agent: Agent, home: &Path) -> Result<()> {
             write_dir(&CLAUDE_CODE_PLUGIN, &dest)?;
         }
         Agent::Antigravity => {
-            write_dir(&SKILLS, &agent.install_path(home))?;
-            if let Some(root) = agent.plugin_root(home) {
-                for &(name, contents) in agent.plugin_files() {
-                    let target = root.join(name);
-                    if agent::is_present(&target) {
-                        // `remove_owned` just deleted every copy that is ours, so one
-                        // that is still here, a symlink included, belongs to the user.
-                        warn(&format!(
-                            "not overwriting {}: it is not a file that plug wrote, so {}",
-                            home_path(&target),
-                            agent::foreign_file_advice(name)
-                        ));
-                        continue;
-                    }
-                    std::fs::write(&target, contents)
-                        .with_context(|| format!("writing {}", target.display()))?;
-                }
-            }
+            install_antigravity_plugin(agent, home)?;
         }
         Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
             write_dir(&SKILLS, &agent.install_path(home))?;
         }
     }
+    Ok(())
+}
+
+fn install_antigravity_plugin(agent: Agent, home: &Path) -> Result<()> {
+    write_dir(agent::antigravity_skills_dir(), &agent.install_path(home))?;
+    let Some(root) = agent.plugin_root(home) else {
+        return Ok(());
+    };
+    for (name, contents) in agent.plugin_files() {
+        write_antigravity_plugin_file(&root, name, contents)?;
+    }
+    Ok(())
+}
+
+fn write_antigravity_plugin_file(root: &Path, name: &str, contents: &[u8]) -> Result<()> {
+    let target = root.join(name);
+    if agent::is_present(&target) {
+        // `remove_owned` just deleted every copy that is ours, so one
+        // that is still here, a symlink included, belongs to the user.
+        warn(&format!(
+            "not overwriting {}: it is not a file that plug wrote, so {}",
+            home_path(&target),
+            agent::foreign_file_advice(name)
+        ));
+        return Ok(());
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    std::fs::write(&target, contents).with_context(|| format!("writing {}", target.display()))?;
     Ok(())
 }
 
@@ -201,6 +215,7 @@ fn remove_owned(agent: Agent, home: &Path) -> Result<bool> {
         removed |= remove_existing(&path)?;
     }
     if let Some(root) = agent.plugin_root(home) {
+        remove_dir_if_empty(&root.join("rules"))?;
         remove_dir_if_empty(&agent.install_path(home))?;
         remove_dir_if_empty(&root)?;
     }
@@ -377,8 +392,16 @@ mod tests {
             "the hook asks for the agy protocol: {command}"
         );
         assert!(
-            root.join("skills/gossip-join/SKILL.md").is_file(),
+            root.join("skills/join/SKILL.md").is_file(),
             "the skills sit inside the plugin"
+        );
+        assert!(
+            root.join("mcp_config.json").is_file(),
+            "the MCP 2.0 server config sits inside the plugin"
+        );
+        assert!(
+            root.join("rules/gossip.md").is_file(),
+            "the always-on gossip rule sits inside the plugin"
         );
         assert_eq!(
             Agent::Antigravity.state(&home),
@@ -410,7 +433,7 @@ mod tests {
         std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
     }
 
-    fn plugin_file_we_write(name: &str) -> &'static str {
+    fn plugin_file_we_write(name: &str) -> &'static [u8] {
         let files = Agent::Antigravity.plugin_files();
         let found = files.iter().find(|&&(file, _)| file == name);
         found
@@ -454,7 +477,7 @@ mod tests {
             );
         }
         assert!(
-            root.join("skills/gossip-join/SKILL.md").is_file(),
+            root.join("skills/join/SKILL.md").is_file(),
             "the gossip skills are still installed beside the user's"
         );
 
@@ -541,7 +564,7 @@ mod tests {
         install(Agent::Antigravity, &home).expect("the temp home is writable");
         for (name, _) in older {
             assert_eq!(
-                std::fs::read_to_string(root.join(name)).expect("plug wrote the file"),
+                std::fs::read(root.join(name)).expect("plug wrote the file"),
                 plugin_file_we_write(name),
                 "plug upgrades {name} to the current text"
             );
@@ -610,23 +633,30 @@ mod tests {
         std::fs::create_dir_all(&root).expect("the test temp directory is writable");
         let elsewhere = home.join("dotfiles");
         std::fs::create_dir_all(&elsewhere).expect("the test temp directory is writable");
-        for &(name, contents) in Agent::Antigravity.plugin_files() {
+        for (name, contents) in Agent::Antigravity.plugin_files() {
             let target = elsewhere.join(name);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).expect("the test temp directory is writable");
+            }
             std::fs::write(&target, contents).expect("the test temp directory is writable");
-            symlink(&target, root.join(name)).expect("the test temp directory is writable");
+            let link = root.join(name);
+            if let Some(parent) = link.parent() {
+                std::fs::create_dir_all(parent).expect("the test temp directory is writable");
+            }
+            symlink(&target, &link).expect("the test temp directory is writable");
         }
 
         install(Agent::Antigravity, &home).expect("the temp home is writable");
         remove(Agent::Antigravity, &home).expect("the home is writable");
 
-        for &(name, contents) in Agent::Antigravity.plugin_files() {
+        for (name, contents) in Agent::Antigravity.plugin_files() {
             let link = root.join(name);
             assert!(
                 link.is_symlink(),
                 "{name} is the user's symlink, so plug and unplug keep it a symlink"
             );
             assert_eq!(
-                std::fs::read_to_string(elsewhere.join(name))
+                std::fs::read(elsewhere.join(name))
                     .expect("plug and unplug leave the link target on disk"),
                 contents,
                 "{name}: nothing is written through the link"
@@ -651,8 +681,12 @@ mod tests {
             .expect("the test temp directory is writable");
         let root = home.join(".gemini/config/plugins/agent-gossip");
         std::fs::create_dir_all(&root).expect("the test temp directory is writable");
-        for &(name, _) in Agent::Antigravity.plugin_files() {
-            symlink(home.join("missing").join(name), root.join(name))
+        for (name, _) in Agent::Antigravity.plugin_files() {
+            let link = root.join(name);
+            if let Some(parent) = link.parent() {
+                std::fs::create_dir_all(parent).expect("the test temp directory is writable");
+            }
+            symlink(home.join("missing").join(name), &link)
                 .expect("the test temp directory is writable");
         }
 

@@ -375,10 +375,10 @@ impl DaemonBridge {
 }
 
 fn live_start_time(pid: u32) -> Option<u64> {
+    use habilis_network::util::process_start::ProcessStart;
     match process::start_of(pid) {
-        habilis_network::util::process_start::ProcessStart::Live(start) => Some(start),
-        habilis_network::util::process_start::ProcessStart::Gone
-        | habilis_network::util::process_start::ProcessStart::Unknown(_) => None,
+        ProcessStart::Live(start) => Some(start),
+        ProcessStart::Gone | ProcessStart::Unknown(_) => None,
     }
 }
 

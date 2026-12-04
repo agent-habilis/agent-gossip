@@ -256,7 +256,10 @@ impl InProcessSession {
     }
 
     /// The author key of this member.
-    pub(crate) async fn own_key(&self) -> Result<habilis_network::protocol::AuthorKey, SessionError> {
+    #[cfg(feature = "test-node")]
+    pub(crate) async fn own_key(
+        &self,
+    ) -> Result<habilis_network::protocol::AuthorKey, SessionError> {
         self.call(|response| SessionRequest::OwnKey { response })
             .await
     }

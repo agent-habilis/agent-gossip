@@ -2439,6 +2439,7 @@ pub(crate) async fn handle_session_request(
         SessionRequest::MetaMerge { merge, response } => {
             session_merge(SessionMerge(Channel::Meta, merge, response), scope, state).await
         }
+        #[cfg(feature = "test-node")]
         SessionRequest::OwnKey { response } => {
             let _ = response.send(state.identity().author_key());
             false

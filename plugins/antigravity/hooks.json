@@ -1,0 +1,11 @@
+{
+  "agent-gossip": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "agent-gossip bell-check --session-pid \"$PPID\" --protocol antigravity; case $? in 0|3) ;; *) echo '{}' ;; esac",
+        "timeout": 15
+      }
+    ]
+  }
+}
