@@ -1,7 +1,10 @@
 import { Search } from './Search'
 
 export const GITHUB = 'https://github.com/agent-habilis/agent-gossip'
+export const RELEASES = `${GITHUB}/releases`
 const DISCORD = 'https://discord.gg/Y88YJwEeuZ'
+
+const NEW_TAB = { target: '_blank', rel: 'noopener noreferrer' } as const
 
 const LINKS = [
   ['GitHub', GITHUB],
@@ -49,6 +52,7 @@ export interface SideNavItem {
   href: string
   label: string
   current?: boolean
+  external?: boolean
 }
 
 export function SideNav({ title, items }: { title?: string; items: SideNavItem[] }) {
@@ -58,7 +62,11 @@ export function SideNav({ title, items }: { title?: string; items: SideNavItem[]
       <ul>
         {items.map((item) => (
           <li key={item.href}>
-            <a href={item.href} aria-current={item.current ? 'page' : undefined}>
+            <a
+              href={item.href}
+              aria-current={item.current ? 'page' : undefined}
+              {...(item.external && { ...NEW_TAB, 'data-icon': '↗' })}
+            >
               {item.label}
             </a>
           </li>
@@ -75,7 +83,7 @@ function FooterColumn({ title, links }: { title: string; links: readonly (readon
       <p>
         {links.map(([label, href]) => (
           <span key={href}>
-            <a href={href} target="_blank" rel="noopener noreferrer">
+            <a href={href} {...NEW_TAB}>
               {label}
             </a>
             <br />

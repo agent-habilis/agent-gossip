@@ -15,6 +15,11 @@ const encodePath = (path: string) => path.split('/').map(encodeURIComponent).joi
 const ROOT = fileURLToPath(new URL('./out/', import.meta.url))
 const PORT = Number(process.env['PORT']) || 3000
 
+// The changelog was a page of this site; bookmarks and search results still
+// point at it.
+const CHANGELOG_PATHS = new Set(['/docs/changelog', '/docs/changelog/index.html'])
+const RELEASES = 'https://github.com/agent-habilis/agent-gossip/releases'
+
 const RANGE = /^bytes=(\d*)-(\d*)$/
 
 // Content-addressed or content-stable and referenced by name.
@@ -104,6 +109,11 @@ Bun.serve({
     // slightly different strings is what let `/video/..%2findex.html` be cached
     // as immutable and `/%5Cevil.com%2f..%2fdocs` redirect off-site.
     const canonical = `/${relative(ROOT, filePath)}`
+
+    if (CHANGELOG_PATHS.has(canonical)) {
+      console.log(`308 ${req.method} ${canonical}`)
+      return new Response(null, { headers: { Location: RELEASES }, status: 308 })
+    }
 
     const file = Bun.file(filePath)
     if (!(await file.exists())) {

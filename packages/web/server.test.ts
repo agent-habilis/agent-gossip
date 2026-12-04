@@ -53,6 +53,14 @@ describe('server', () => {
     expect(await res.text()).toBe('<p>fixture</p>')
   })
 
+  test('redirects the old changelog page to the GitHub releases', async () => {
+    for (const path of ['/docs/changelog', '/docs/changelog/', '/docs/changelog/index.html']) {
+      const res = await get(path)
+      expect({ path, status: res.status }).toEqual({ path, status: 308 })
+      expect(res.headers.get('location')).toBe('https://github.com/agent-habilis/agent-gossip/releases')
+    }
+  })
+
   test('still 404s a path with neither a file nor an index', async () => {
     expect((await get(`/${FIXTURE}/nope`)).status).toBe(404)
   })

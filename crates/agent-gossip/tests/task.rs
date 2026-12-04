@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use agent_gossip::a2a::status_update_params::Progress;
+use agent_gossip::a2a::status_update_params::{self, Progress};
 use agent_gossip::output_event::{OutputEvent, TaskGoneReason};
 use agent_gossip::{TaskId, TaskState};
 use agent_gossip_test_fixtures as common;
@@ -327,6 +327,65 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
 
     alice.leave().await;
     bob.leave().await;
+}
+
+/// A cancel is recorded by the canceller at the call, whether or not its leg reaches the worker, so
+/// the task is then canceled and a second `CancelTask` is refused as not cancelable, with no second
+/// leg. A worker that missed the first leg is not repaired by a repeat of the cancel: the repair is
+/// the owed end, which the canceller sends again when the worker beats on a task that it ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg() {
+    let mut alice = InProcNode::create("t-cancel-twice").await;
+    let mut bob = InProcNode::join(&alice.mesh, "t-cancel-twice-bob").await;
+    common::warm_up(&alice, &mut [&mut bob]).await;
+    let task_id = task_id_of(&alice.create_task("t-cancel-twice-bob", "never mind").await);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+    let alice_nick = alice.nickname.clone();
+    let cancel = serde_json::json!({ "id": task_id.as_str() });
+
+    let first = bob
+        .a2a_call(&alice_nick, "CancelTask", cancel.clone())
+        .await;
+    // The canceller records the cancel at the call, so the repeat below mends a leg and not a record.
+    assert_eq!(
+        first["result"]["status"]["state"], "TASK_STATE_CANCELED",
+        "the first cancel answers from the record that it has just changed: {first}"
+    );
+    assert!(
+        alice
+            .wait_for(MSG_TIMEOUT, |events| canceled_legs(events) >= 1)
+            .await,
+        "the first cancel sends its leg"
+    );
+    let second = bob.a2a_call(&alice_nick, "CancelTask", cancel).await;
+
+    assert_eq!(
+        second["error"]["code"], -32002,
+        "the repeat of a cancel on a canceled task is refused as not cancelable: {second}"
+    );
+    assert!(
+        !alice
+            .wait_for(Duration::from_secs(1), |events| canceled_legs(events) >= 2)
+            .await,
+        "the task is over, so a refused cancel owes no leg: the owed end mends a leg that the worker missed"
+    );
+
+    alice.leave().await;
+    bob.leave().await;
+}
+
+/// How many canceled legs the node sent, counted by the echo that it prints once the peer has the
+/// leg.
+fn canceled_legs(events: &[OutputEvent]) -> usize {
+    let is_canceled = |event: &&OutputEvent| {
+        matches!(event, OutputEvent::Task { message, .. }
+            if status_update_params::frame_task_state(message)
+                == Some(TaskState::Canceled))
+    };
+    events.iter().filter(is_canceled).count()
 }
 
 /// Two tasks created to the same worker get **distinct** ids and advance independently.

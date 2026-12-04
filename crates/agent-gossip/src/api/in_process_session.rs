@@ -1,5 +1,5 @@
 use habilis_network::embed::RosterSnapshot;
-#[cfg(feature = "adversarial")]
+#[cfg(any(feature = "adversarial", feature = "test-node"))]
 use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{MeshId, MeshName, MessageBody, Nickname};
@@ -255,6 +255,13 @@ impl InProcessSession {
             .await
     }
 
+    /// The author key of this member.
+    #[cfg(feature = "test-node")]
+    pub(crate) async fn own_key(&self) -> Result<AuthorKey, SessionError> {
+        self.call(|response| SessionRequest::OwnKey { response })
+            .await
+    }
+
     /// `meta`-channel counterpart of [`state_get`](Self::state_get).
     pub(crate) async fn meta_get(&self) -> Result<MetaView, SessionError> {
         self.call(|response| SessionRequest::MetaGet { response })
@@ -327,11 +334,14 @@ impl InProcessSession {
             .await
     }
 
-    /// Clean shutdown: ask the loop to broadcast `Left` and wind down,
-    /// waiting up to 3s. On timeout returns `Ok(())` and `Drop` detaches.
+    /// Clean shutdown: ask the loop to broadcast `Left` and wind down, and
+    /// wait until it has ended and closed the endpoints. `Ok(())` means the
+    /// node is closed.
     ///
     /// # Errors
-    /// Returns an error if the event-loop task panicked or returned an error.
+    /// Returns an error if the event-loop task panicked or returned an error,
+    /// or if it did not end within the leave bound of the engine
+    /// (`NODE_LEAVE`): the text says so, and the node is not closed.
     pub(crate) async fn leave(self) -> Result<(), SessionError> {
         let Self {
             node, advertiser, ..

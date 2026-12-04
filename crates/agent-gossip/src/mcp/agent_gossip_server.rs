@@ -26,9 +26,9 @@ use super::skill_catalog::SkillCatalog;
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, DiscoverMeshesArgs,
     DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, GossipOptArgs,
-    JoinMeshArgs, LeaveResult, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs,
-    SendBroadcastArgs, SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult,
-    mcp_app, ok_json, parse_nickname, parse_task_id, parse_task_state, worker_leg_message,
+    JoinMeshArgs, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs, SendBroadcastArgs,
+    SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult, mcp_app, ok_json,
+    parse_nickname, parse_task_id, parse_task_state, worker_leg_message,
 };
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::status_update_params::Progress;
@@ -225,14 +225,13 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Leave an active gossip (pass `gossip` if multiple are active). No-op if not in one. After leaving, reply with ONLY `💬 left `#$NAME`` (or `💬 left topic `$TOPIC`` for a topic gossip, or `💬 not in a gossip.` if not in one)."
+        description = "Leave an active gossip (pass `gossip` if multiple are active). No-op if not in one. Answers `ok: false` with the error when the daemon did not confirm its stop in time. After leaving, reply with ONLY `💬 left `#$NAME`` (or `💬 left topic `$TOPIC`` for a topic gossip, or `💬 not in a gossip.` if not in one)."
     )]
     async fn leave_gossip(
         &self,
         Parameters(args): Parameters<GossipOptArgs>,
     ) -> Result<CallToolResult, McpError> {
-        self.bridge.leave(args.gossip.as_deref()).await?;
-        ok_json(LeaveResult { ok: true })
+        ok_json(self.bridge.leave(args.gossip.as_deref()).await?)
     }
 
     #[tool(
@@ -645,7 +644,9 @@ impl AgentGossipServer {
         ipc_state_merge_result(&raw)
     }
 
-    #[tool(description = "Return the gossip's current `meta` channel document and absent keys.")]
+    #[tool(
+        description = "Return the gossip's current `meta` channel document, the absent keys, and `members`: the stable member key behind each slot, or null when no proof of it was verified."
+    )]
     async fn get_meta(
         &self,
         Parameters(args): Parameters<GossipOptArgs>,
@@ -667,6 +668,7 @@ impl AgentGossipServer {
         ok_json(serde_json::json!({
             "document": parsed["document"],
             "absent": parsed["absent"],
+            "members": parsed["members"],
         }))
     }
 }

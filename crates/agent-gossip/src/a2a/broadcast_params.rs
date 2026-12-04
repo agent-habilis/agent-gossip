@@ -8,10 +8,10 @@ use std::time::Instant;
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::blob::{ContentId, OffloadRequest};
 use habilis_network::ops::{
-    Delivered, MergeCtx, MeshSender, PendingSend, StateMergeParams, blob, broadcast_state_merge,
-    seal_broadcast_body,
+    Delivered, MergeCtx, MeshSender, PendingSend, SendVerdict, StateMergeParams, blob,
+    broadcast_state_merge, seal_broadcast_body,
 };
-use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
+use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
 use habilis_network::protocol::{
     AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageBody, MessageId,
     MessageKind, Nickname, Shard, ShardGroup, reassembly,
@@ -23,6 +23,7 @@ use tokio::sync::oneshot::Sender;
 use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening, UnsentLeg};
+use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::rpc_error::{PeerRef, RpcError, is_send_message};
 use crate::a2a::session_request::SessionRequest;
@@ -31,7 +32,7 @@ use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, WorkerLeg, ipc_command, node, receipt, served, status_update_params, task_record,
-    tuning, wire,
+    wire,
 };
 use crate::emission;
 
@@ -143,15 +144,15 @@ fn build_msg(frame: ChatFrameParams<'_>, shard: Option<Shard>, signer: &Identity
     message.shard(shard).sign(signer)
 }
 
-/// Wait for the sends that run on a task of their own. The first failure is the verdict.
-async fn settle(pending: Vec<PendingSend>, deadline: tokio::time::Instant) -> anyhow::Result<()> {
-    for handle in pending {
-        tokio::time::timeout_at(deadline, handle)
-            .await
-            .map_err(|_| anyhow::anyhow!("a send gave no outcome by its deadline"))?
-            .map_err(|_| anyhow::anyhow!("a send task ended before it gave its outcome"))??;
+/// The verdict as the error of a caller that goes on with `?`: its text says `not delivered` or
+/// `not confirmed`, never `failed`, because an unconfirmed frame can have arrived.
+fn delivered_or_error(verdict: SendVerdict) -> anyhow::Result<()> {
+    match verdict {
+        SendVerdict::Delivered => Ok(()),
+        not_delivered @ (SendVerdict::NotDelivered(_) | SendVerdict::Unconfirmed(_)) => {
+            Err(anyhow::Error::new(not_delivered))
+        }
     }
-    Ok(())
 }
 
 /// Whether a leg waits in `A2aApp::unsent_legs` until every shard has a verdict: only a content leg
@@ -183,52 +184,70 @@ fn unsent_leg_bytes(body: &str) -> usize {
     body.len().saturating_mul(2)
 }
 
-/// The moment by which the sends of one layer must have an outcome. A layer takes it where it is
-/// built, not where its task first runs, so a layer that wraps another one is built later and
-/// never expires before it. Two layers built in the same instant can fire in the same tick, and
-/// then the outer layer can answer with its own timeout instead of the verdict of the inner one:
-/// both are a failure, so the caller and the log still agree.
-fn send_deadline() -> tokio::time::Instant {
-    tokio::time::Instant::now()
-        + std::time::Duration::from_secs(tuning::send_outcome_timeout_secs())
-}
-
 /// Give the verdict of the sends to `then`, off the event loop. With nothing pending the verdict
-/// is known now, and `then` runs at once.
+/// is known now, and `then` runs at once. The sends are decided already, with their deadline.
 pub(crate) fn when_sent(
-    pending: Vec<PendingSend>,
+    pending: Vec<Decided>,
     then: impl FnOnce(anyhow::Result<()>) + Send + 'static,
 ) {
     if pending.is_empty() {
         then(Ok(()));
         return;
     }
-    let deadline = send_deadline();
-    tokio::spawn(async move { then(settle(pending, deadline).await) });
+    tokio::spawn(async move { then(delivered_or_error(first_verdict(pending).await)) });
+}
+
+/// How loudly a send that did not end as delivered is logged. A query that the next call repeats
+/// (the reader ask of `peers`) fails with no harm to the user, so it is logged at debug.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureLog {
+    Warn,
+    Debug,
+}
+
+impl FailureLog {
+    /// The level for a request of `method` and for the reply that answers it.
+    pub(crate) fn of(method: &str) -> Self {
+        if method == served::READER_GET {
+            Self::Debug
+        } else {
+            Self::Warn
+        }
+    }
 }
 
 /// For a caller with no one to tell: a failure of a send on a task is only logged.
-pub(crate) fn log_pending(pending: Vec<PendingSend>) {
+pub(crate) fn log_pending(pending: Vec<Decided>, failure_log: FailureLog) {
     if pending.is_empty() {
         return;
     }
-    let deadline = send_deadline();
-    tokio::spawn(async move {
-        if let Err(error) = settle(pending, deadline).await {
-            tracing::warn!(target: "agent_gossip::a2a", %error, "directed send failed");
-        }
-    });
+    tokio::spawn(log_failure(pending, failure_log));
 }
 
-fn log_unless_done(delivered: Delivered) {
-    if let Delivered::Pending(pending) = delivered {
-        log_pending(vec![pending]);
+/// Wait for the verdict of a send and log it when the send did not end as delivered. A test awaits
+/// this function itself, so that it reads the log after the line is written and not after a guess.
+async fn log_failure(pending: Vec<Decided>, failure_log: FailureLog) {
+    if let Err(error) = delivered_or_error(first_verdict(pending).await) {
+        match failure_log {
+            FailureLog::Warn => {
+                tracing::warn!(target: "agent_gossip::a2a", %error, "directed send did not end as delivered");
+            }
+            FailureLog::Debug => {
+                tracing::debug!(target: "agent_gossip::a2a", %error, "directed send did not end as delivered");
+            }
+        }
+    }
+}
+
+fn log_unless_done(delivered: Delivered, failure_log: FailureLog) {
+    if let Delivered::Pending(raw) = delivered {
+        log_pending(vec![Decided::decide(vec![raw], |_| {})], failure_log);
     }
 }
 
 /// Answer a session request once its sends have an outcome. Returns whether a send started.
 fn answer_when_sent(
-    outcome: anyhow::Result<(Authored, Vec<PendingSend>)>,
+    outcome: anyhow::Result<(Authored, Vec<Decided>)>,
     response: Sender<anyhow::Result<Authored>>,
 ) -> bool {
     match outcome {
@@ -254,6 +273,39 @@ struct OutboundPart<'source> {
     echo: bool,
 }
 
+/// What a node does with a frame that it sends: it goes through the send decision, or it waits in the
+/// buffer of the engine until the node is meshed.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum OutboundRoute {
+    Deliver,
+    Buffer,
+}
+
+/// The route of a frame that this node sends now. A directed frame is always delivered: the send
+/// decision needs no mesh for it (it goes to the endpoint of its addressee, or it fails at once), and
+/// its verdict is real. The buffer of the engine holds broadcast frames only, because its flush gives
+/// the node no verdict.
+fn outbound_route(kind: &MessageKind, meshed: bool) -> OutboundRoute {
+    if meshed || sole_addressee(kind).is_some() {
+        OutboundRoute::Deliver
+    } else {
+        OutboundRoute::Buffer
+    }
+}
+
+/// Fail fast on a directed send when the engine reports the peer is proven relay-only on a
+/// lookup-only mesh with no warm connection, multihop route, or pending `WebRTC` rescue.
+async fn check_relay_only(state: &EventLoopState, kind: &MessageKind) -> anyhow::Result<()> {
+    if let Some(target) = sole_addressee(kind)
+        && state.is_unrescuable_relay_only(target).await
+    {
+        return Err(anyhow::anyhow!(
+            "relay-only path refused: the relay is lookup only on this mesh"
+        ));
+    }
+    Ok(())
+}
+
 /// Broadcast (or buffer, while unmeshed) one fully-built `Msg` and commit it to
 /// the per-author chain + log. `echo` gates the operator print so the raw shards
 /// of a split body commit silently. Errors if the unmeshed buffer is full.
@@ -268,13 +320,17 @@ async fn send_msg_part(
         bytes,
         echo,
     } = part;
-    if state.is_meshed() {
+    if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
+        check_relay_only(state, &message.kind).await?;
         commit_outbound_part(state, message, out, echo);
         // Single send decision: a directed message goes point-to-point over
         // unicast, a broadcast over gossip (see `transport::deliver`). Inline,
         // not `deliver_in_background`: the CLI needs the delivery verdict to
         // report an unreachable peer, and each IPC send is one-shot.
-        log_unless_done(habilis_network::ops::deliver(message, bytes, state, sender).await?);
+        log_unless_done(
+            habilis_network::ops::deliver(message, bytes, state, sender).await?,
+            FailureLog::Warn,
+        );
     } else if state.pending_outbound_mut().push((message.clone(), bytes)) {
         // Buffered until the meshed edge flushes it through the send decision.
         commit_outbound_part(state, message, out, echo);
@@ -692,7 +748,7 @@ async fn broadcast_directed_frame(
     state: &mut EventLoopState,
     sender: &MeshSender,
     out: &emission::Output,
-) -> anyhow::Result<(MessageId, Authored, Vec<PendingSend>)> {
+) -> anyhow::Result<(MessageId, Authored, Vec<Decided>)> {
     let DirectedFrameParams {
         mesh,
         author,
@@ -734,7 +790,7 @@ async fn broadcast_directed_frame(
         let echo = single
             .open_with(|_| Some(echo_body))
             .expect("a frame opens to the twin it was signed for");
-        let pending = send_directed_leg(
+        let raw = send_directed_leg(
             state,
             sender,
             out,
@@ -747,8 +803,13 @@ async fn broadcast_directed_frame(
             },
         )
         .await?;
-        let pending =
-            ingest_own_leg_when_sent(app, OwnLeg { echo, task_id }, pending.into_iter().collect());
+        let own_echo = OwnEcho {
+            message: echo.clone(),
+            echo_as,
+            addressee: addressee_name(state, &echo),
+        };
+        let decided = decide_single_leg(raw, out, own_echo);
+        let pending = ingest_own_leg_when_sent(app, OwnLeg { echo, task_id }, decided);
         return Ok((id, single.authored(), pending));
     }
     // Only content legs are ever large enough to split; the beat is a tiny
@@ -773,7 +834,6 @@ async fn broadcast_directed_frame(
             payload_body.as_str().len()
         )
     })?;
-    ensure_buffer_room(state, chunks.len(), "task leg")?;
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     let mut frames = Vec::new();
@@ -942,7 +1002,7 @@ pub(crate) async fn emit_task_status(
     state: &mut EventLoopState,
     sender: &MeshSender,
     out: &emission::Output,
-) -> anyhow::Result<(Authored, Vec<PendingSend>)> {
+) -> anyhow::Result<(Authored, Vec<Decided>)> {
     let TaskStatusParams {
         mesh,
         author,
@@ -1017,7 +1077,7 @@ pub(crate) async fn emit_task_artifact(
     state: &mut EventLoopState,
     sender: &MeshSender,
     out: &emission::Output,
-) -> anyhow::Result<(Authored, Vec<PendingSend>)> {
+) -> anyhow::Result<(Authored, Vec<Decided>)> {
     let TaskArtifactEmitParams {
         mesh,
         author,
@@ -1168,7 +1228,7 @@ pub(crate) async fn send_msg(
     state: &mut EventLoopState,
     sender: &MeshSender,
     out: &emission::Output,
-) -> anyhow::Result<(MessageId, Authored, Vec<PendingSend>)> {
+) -> anyhow::Result<(MessageId, Authored, Vec<Decided>)> {
     let MsgParams {
         mesh,
         author,
@@ -1369,9 +1429,10 @@ struct DirectedLegPart<'source> {
     content: bool,
 }
 
-/// Broadcast (or buffer, while unmeshed) one fully-built task leg. `echo` carries the
-/// plaintext twin whose operator line surfaces (`None` for the raw shards of a split
-/// leg, which commit silently). Errors if the unmeshed buffer is full.
+/// Send one fully-built task leg to its peer. `echo` carries the plaintext twin whose operator
+/// line surfaces (`None` for the raw shards of a split leg, which commit silently). A task leg is
+/// directed, so it always goes through the send decision, meshed or not (see [`outbound_route`]):
+/// it is never buffered, and its verdict is the real one.
 async fn send_directed_leg(
     state: &mut EventLoopState,
     sender: &MeshSender,
@@ -1385,49 +1446,46 @@ async fn send_directed_leg(
         content,
         echo_as,
     } = part;
-    if state.is_meshed() {
-        // Meshed: a leg is logged, and its shards are cached for repair, only once
-        // it was sent (see `A2aApp::unsent_legs`). Directed legs go unicast, broadcasts
-        // gossip (see `transport::deliver`).
-        return match habilis_network::ops::deliver(message, bytes, state, sender).await? {
-            Delivered::Done => {
-                retain_leg(message, content);
-                if let Some(echo) = echo {
-                    print_echo(out, echo, echo_as, addressee_name(state, echo).as_ref());
-                }
-                Ok(None)
+    debug_assert_eq!(
+        outbound_route(&message.kind, state.is_meshed()),
+        OutboundRoute::Deliver,
+        "a task leg is a directed frame, and a directed frame is never buffered"
+    );
+    // A leg is logged, and its shards are cached for repair, only once it was sent (see
+    // `A2aApp::unsent_legs`). A directed leg goes unicast (see `transport::deliver`).
+    check_relay_only(state, &message.kind).await?;
+    match habilis_network::ops::deliver(message, bytes, state, sender).await? {
+        Delivered::Done => {
+            retain_leg(message, content);
+            if let Some(echo) = echo {
+                print_echo(out, echo, echo_as, addressee_name(state, echo).as_ref());
             }
-            Delivered::Pending(pending) => {
-                retain_leg(message, content);
-                let pending = match echo {
-                    Some(echo) => {
-                        let addressee = addressee_name(state, echo);
-                        let own_echo = OwnEcho {
-                            message: echo.clone(),
-                            echo_as,
-                            addressee,
-                        };
-                        echo_when_sent(out, own_echo, vec![pending])
-                    }
-                    None => vec![pending],
-                };
-                Ok(pending.into_iter().next())
-            }
-            _ => Err(anyhow::anyhow!("unsupported delivery outcome")),
-        };
-    } else if state.pending_outbound_mut().push((message.clone(), bytes)) {
-        // Buffered until the meshed edge flushes it through the send decision.
-        retain_leg(message, content);
-        if let Some(echo) = echo {
-            print_echo(out, echo, echo_as, addressee_name(state, echo).as_ref());
+            Ok(None)
         }
-    } else {
-        tracing::warn!("pending outbound buffer full; outbound message dropped");
-        return Err(anyhow::anyhow!(
-            "pending outbound buffer full; message dropped"
-        ));
+        // The raw handle goes to the caller, who decides it once for the whole send and prints
+        // the echo after that verdict.
+        Delivered::Pending(pending) => {
+            retain_leg(message, content);
+            Ok(Some(pending))
+        }
+        _ => Err(anyhow::anyhow!("unsupported delivery outcome")),
     }
-    Ok(None)
+}
+
+/// Decide the raw handle of a leg that went out in 1 frame, once, and print its echo after that verdict.
+/// A send with no handle is done, and its echo is printed already.
+fn decide_single_leg(
+    raw: Option<PendingSend>,
+    out: &emission::Output,
+    own_echo: OwnEcho,
+) -> Vec<Decided> {
+    match raw {
+        Some(handle) => {
+            let decided = Decided::decide(vec![handle], |_| {});
+            echo_when_sent(out, own_echo, vec![decided])
+        }
+        None => Vec::new(),
+    }
 }
 
 /// Write the dev log of a task leg. Content legs log; the beat doesn't. The echo
@@ -1440,34 +1498,29 @@ fn retain_leg(message: &Verified, content: bool) {
 
 /// Queue the shards of one leg for the dev log and the shard cache, as one group: they
 /// enter only when every shard was sent. One shard in the cache lets `shard/repair`
-/// rebuild a leg whose send failed. `pending` holds the handle of each shard,
-/// `None` for a shard already sent. The handles are replaced by one that gives the verdict of
-/// the whole leg.
+/// rebuild a leg whose send failed. `raw` holds the handle of each shard, `None` for a shard
+/// already sent. The handles are decided together, with 1 deadline, and the sent flag and the caller
+/// get the same verdict.
 fn queue_sharded_leg(
     app: &mut A2aApp,
     frames: Vec<Verified>,
     cache: Option<(ShardGroup, Vec<WireFrame>)>,
-    pending: Vec<Option<PendingSend>>,
-) -> Vec<PendingSend> {
-    let pending: Vec<PendingSend> = pending.into_iter().flatten().collect();
+    raw: Vec<Option<PendingSend>>,
+) -> Vec<Decided> {
+    let raw: Vec<PendingSend> = raw.into_iter().flatten().collect();
     let (sent_tx, sent) = oneshot::channel();
     app.unsent_legs.push(UnsentLeg {
         frames,
         cache,
         sent,
     });
-    if pending.is_empty() {
+    if raw.is_empty() {
         let _ = sent_tx.send(true);
-        return pending;
+        return Vec::new();
     }
-    let (verdict_tx, verdict_rx) = oneshot::channel();
-    let deadline = send_deadline();
-    tokio::spawn(async move {
-        let verdict = settle(pending, deadline).await;
-        let _ = sent_tx.send(verdict.is_ok());
-        let _ = verdict_tx.send(verdict);
-    });
-    vec![verdict_rx]
+    vec![Decided::decide(raw, move |verdict| {
+        let _ = sent_tx.send(*verdict == SendVerdict::Delivered);
+    })]
 }
 
 /// Take the own legs whose send has an outcome. The legs that failed are dropped.
@@ -1513,11 +1566,7 @@ struct OwnEcho {
 /// to the caller. A failed send prints nothing: the sender must not read a
 /// message that never arrived as sent. With nothing pending the verdict is known
 /// now, and the echo prints at once.
-fn echo_when_sent(
-    out: &emission::Output,
-    echo: OwnEcho,
-    pending: Vec<PendingSend>,
-) -> Vec<PendingSend> {
+fn echo_when_sent(out: &emission::Output, echo: OwnEcho, pending: Vec<Decided>) -> Vec<Decided> {
     let OwnEcho {
         message,
         echo_as,
@@ -1528,16 +1577,11 @@ fn echo_when_sent(
         return pending;
     }
     let out = out.clone();
-    let (verdict_tx, verdict_rx) = oneshot::channel();
-    let deadline = send_deadline();
-    tokio::spawn(async move {
-        let verdict = settle(pending, deadline).await;
-        if verdict.is_ok() {
+    vec![Decided::follow(pending, move |verdict| {
+        if *verdict == SendVerdict::Delivered {
             print_echo(&out, &message, echo_as, addressee.as_ref());
         }
-        let _ = verdict_tx.send(verdict);
-    });
-    vec![verdict_rx]
+    })]
 }
 
 /// Advance our own coarse task state machine for a leg we just sent. `msg`
@@ -1563,16 +1607,16 @@ struct OwnLeg<'source> {
     task_id: Option<&'source crate::a2a::TaskId>,
 }
 
-/// Queue an own task leg for the task record, behind the legs sent before it. The record takes a
-/// leg when the peer got it, and in send order: a leg to a cold peer that waits on its dial holds
-/// back the later legs, and a leg whose dial failed leaves no record. A leg with nothing pending
+/// Queue an own task leg for the task record, behind the legs of its task sent before it. The record
+/// takes a leg when the peer got it, and in send order inside 1 task: a leg to a cold peer that waits
+/// on its dial holds back the later legs of its task, and a leg whose dial failed leaves no record. A leg with nothing pending
 /// is delivered already. The handles are replaced by one that gives the same verdict, after the
 /// queue has it: the answer to the caller then comes after the record can take the leg.
 fn ingest_own_leg_when_sent(
     app: &mut A2aApp,
     leg: OwnLeg<'_>,
-    pending: Vec<PendingSend>,
-) -> Vec<PendingSend> {
+    pending: Vec<Decided>,
+) -> Vec<Decided> {
     let OwnLeg { echo, task_id } = leg;
     let Some(task_id) = task_id else {
         return pending;
@@ -1589,15 +1633,10 @@ fn ingest_own_leg_when_sent(
         return pending;
     }
     let (queue_tx, queue_rx) = oneshot::channel();
-    let (verdict_tx, verdict_rx) = oneshot::channel();
     app.queue_own_leg(delivered, queue_rx);
-    let deadline = send_deadline();
-    tokio::spawn(async move {
-        let verdict = settle(pending, deadline).await;
-        let _ = queue_tx.send(verdict.is_ok());
-        let _ = verdict_tx.send(verdict);
-    });
-    vec![verdict_rx]
+    vec![Decided::follow(pending, move |verdict| {
+        let _ = queue_tx.send(*verdict == SendVerdict::Delivered);
+    })]
 }
 
 /// Ask the authors of our stalled big (unlogged) partial groups to re-send the
@@ -1917,6 +1956,7 @@ pub(crate) async fn broadcast_a2a_call(
         unregistered.send_response(&rpc_error(-32603, "too many in-flight a2a calls"));
         return;
     }
+    let failure_log = FailureLog::of(method);
     // Directed request over the shared RPC sender: unicast per frame,
     // transparently splitting a large sealed body into shard frames.
     let sent = send_directed_rpc(
@@ -1925,6 +1965,7 @@ pub(crate) async fn broadcast_a2a_call(
             author,
             kind,
             body,
+            failure_log,
         },
         state,
         sender,
@@ -2004,10 +2045,13 @@ fn settle_dispatch(
         Err(error) => {
             // A call whose request never left is answered now, with the task of an opening taken
             // back: parked, it would wait out its deadline for a reply that cannot come.
-            if method == served::READER_GET {
-                tracing::debug!(target: "agent_gossip::a2a", %error, "reader query send failed");
-            } else {
-                tracing::warn!(target: "agent_gossip::a2a", %error, "a2a request send failed");
+            match FailureLog::of(method) {
+                FailureLog::Debug => {
+                    tracing::debug!(target: "agent_gossip::a2a", %error, "reader query send failed");
+                }
+                FailureLog::Warn => {
+                    tracing::warn!(target: "agent_gossip::a2a", %error, "a2a request send failed");
+                }
             }
             if let Some(waiter) = app.take_a2a_waiter(corr) {
                 let refusal = serde_json::json!({
@@ -2027,6 +2071,7 @@ pub(crate) struct DirectedRpcParams<'caller> {
     pub(crate) author: &'caller Nickname,
     pub(crate) kind: MessageKind,
     pub(crate) body: MessageBody,
+    pub(crate) failure_log: FailureLog,
 }
 
 /// Send one directed RPC frame (an `App` request/response), transparently
@@ -2051,13 +2096,18 @@ pub(crate) async fn send_directed_rpc(
         author,
         kind,
         body,
+        failure_log,
     } = params;
     let signer = state.identity().clone();
+    check_relay_only(state, &kind).await?;
     let single = Message::new_frame(mesh, author, kind.clone(), body.clone()).sign(&signer);
     if single.wire_len() <= MAX_MESSAGE_SIZE {
         logging::log_out(&single);
         let bytes = single.serialize()?;
-        log_unless_done(habilis_network::ops::deliver(&single, bytes, state, sender).await?);
+        log_unless_done(
+            habilis_network::ops::deliver(&single, bytes, state, sender).await?,
+            failure_log,
+        );
         return Ok(());
     }
     // The RPC body is already sealed — gate on the sealed length of the largest
@@ -2080,7 +2130,6 @@ pub(crate) async fn send_directed_rpc(
     let chunks = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
         anyhow::anyhow!("rpc body too large: needs more than {MAX_SHARD_TOTAL} shards")
     })?;
-    ensure_buffer_room(state, chunks.len(), "rpc")?;
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -2089,7 +2138,10 @@ pub(crate) async fn send_directed_rpc(
         logging::log_out(&message);
         let bytes = message.serialize()?;
         cache_frames.push(bytes.clone());
-        log_unless_done(habilis_network::ops::deliver(&message, bytes, state, sender).await?);
+        log_unless_done(
+            habilis_network::ops::deliver(&message, bytes, state, sender).await?,
+            failure_log,
+        );
     }
     if !cache_frames.is_empty() {
         state.shard_cache_mut().insert(series.group, cache_frames);
@@ -2387,6 +2439,11 @@ pub(crate) async fn handle_session_request(
         SessionRequest::MetaMerge { merge, response } => {
             session_merge(SessionMerge(Channel::Meta, merge, response), scope, state).await
         }
+        #[cfg(feature = "test-node")]
+        SessionRequest::OwnKey { response } => {
+            let _ = response.send(state.identity().author_key());
+            false
+        }
         SessionRequest::MetaGet { response } => {
             let _ = response.send(ipc_command::meta_view(state));
             false
@@ -2527,6 +2584,418 @@ mod split_body_tests {
 }
 
 #[cfg(test)]
+mod echo_when_sent_tests {
+    use habilis_network::protocol::messages::Authored;
+    use habilis_network::protocol::{
+        AuthorKey, MeshId, Message, MessageBody, MessageKind, Nickname,
+    };
+    use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::sync::oneshot;
+
+    use super::{EchoAs, OwnEcho, PendingSend, SendVerdict, echo_when_sent};
+    use crate::a2a::decided::{Decided, first_verdict};
+    use crate::a2a::wire;
+    use crate::emission;
+    use crate::output_event::OutputEvent;
+
+    fn echo() -> Authored {
+        echo_raw()
+            .sign(&habilis_network::protocol::Identity::generate())
+            .authored()
+    }
+
+    fn echo_raw() -> Message {
+        Message::new_frame(
+            &MeshId::from("test"),
+            &Nickname::from("alice"),
+            MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None),
+            MessageBody::try_new("hi").expect("valid body"),
+        )
+    }
+
+    fn echoes(events: &mut UnboundedReceiver<OutputEvent>) -> usize {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| matches!(event, OutputEvent::Message { is_self: true, .. }))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_delivered_send_prints_the_echo() {
+        let (out, mut events) = emission::capture_events::capture_events();
+        let (verdict_tx, verdict_rx): (_, PendingSend) = oneshot::channel();
+
+        let own_echo = OwnEcho {
+            message: echo(),
+            echo_as: EchoAs::Chat,
+            addressee: None,
+        };
+        let decided = Decided::decide(vec![verdict_rx], |_| {});
+        let pending = echo_when_sent(&out, own_echo, vec![decided]);
+        verdict_tx
+            .send(SendVerdict::Delivered)
+            .expect("receiver is held");
+        let outcome = first_verdict(pending).await;
+
+        assert_eq!(
+            outcome,
+            SendVerdict::Delivered,
+            "the echo task passes the verdict on unchanged"
+        );
+
+        assert_eq!(echoes(&mut events), 1, "one echo is sent");
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_prints_no_echo_and_passes_the_error_on() {
+        let (out, mut events) = emission::capture_events::capture_events();
+        let (verdict_tx, verdict_rx): (_, PendingSend) = oneshot::channel();
+
+        let own_echo = OwnEcho {
+            message: echo(),
+            echo_as: EchoAs::Chat,
+            addressee: None,
+        };
+        let decided = Decided::decide(vec![verdict_rx], |_| {});
+        let pending = echo_when_sent(&out, own_echo, vec![decided]);
+        verdict_tx
+            .send(SendVerdict::NotDelivered("unicast dial failed".to_owned()))
+            .expect("receiver is held");
+        let verdict = first_verdict(pending).await;
+
+        assert_eq!(
+            verdict,
+            SendVerdict::NotDelivered("unicast dial failed".to_owned()),
+            "the caller still sees the failure"
+        );
+        assert_eq!(echoes(&mut events), 0, "no echo follows a failure");
+    }
+}
+
+#[cfg(test)]
+mod sharded_leg_tests {
+    use habilis_network::protocol::messages::Verified;
+    use habilis_network::protocol::{
+        AuthorKey, MeshId, Message, MessageBody, MessageKind, Nickname,
+    };
+    use tokio::sync::oneshot;
+
+    use super::{
+        MAX_MESSAGE_SIZE, OwnLeg, PendingSend, SendVerdict, delivered_or_error,
+        ingest_own_leg_when_sent, needs_unsent_slot, queue_sharded_leg, take_sent_legs,
+    };
+    use crate::a2a::a2a_app::{A2aApp, UnsentLeg};
+    use crate::a2a::decided::{Decided, first_verdict};
+    use crate::a2a::{tuning, wire};
+
+    fn shard(text: &str) -> Verified {
+        shard_raw(text).sign(&habilis_network::protocol::Identity::generate())
+    }
+
+    fn shard_raw(text: &str) -> Message {
+        Message::new_frame(
+            &MeshId::from("test"),
+            &Nickname::from("alice"),
+            MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None),
+            MessageBody::try_new(text).expect("valid body"),
+        )
+    }
+
+    fn verdict(outcome: SendVerdict) -> PendingSend {
+        let (verdict_tx, verdict_rx) = oneshot::channel();
+        verdict_tx.send(outcome).expect("receiver is held");
+        verdict_rx
+    }
+
+    #[test]
+    fn only_a_content_leg_that_does_not_fit_one_frame_takes_a_slot() {
+        assert!(
+            needs_unsent_slot(MAX_MESSAGE_SIZE + 1, true),
+            "a content leg that must be split waits for the verdict of every shard"
+        );
+        assert!(
+            !needs_unsent_slot(MAX_MESSAGE_SIZE, true),
+            "a content leg of one frame has its verdict at once, so a full list cannot refuse it"
+        );
+        assert!(
+            !needs_unsent_slot(MAX_MESSAGE_SIZE + 1, false),
+            "a beat is never split, so it takes no slot"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sharded_leg_with_one_failed_shard_enters_no_log() {
+        let mut app = A2aApp::new();
+        let pending = vec![
+            Some(verdict(SendVerdict::Delivered)),
+            Some(verdict(SendVerdict::NotDelivered("dial failed".to_owned()))),
+        ];
+
+        let handles = queue_sharded_leg(&mut app, vec![shard("a"), shard("b")], None, pending);
+        assert_eq!(
+            first_verdict(handles).await,
+            SendVerdict::NotDelivered("dial failed".to_owned()),
+            "one lost shard makes the receiver unable to reassemble the whole payload"
+        );
+
+        let logged: usize = take_sent_legs(&mut app)
+            .iter()
+            .map(|leg| leg.frames.len())
+            .sum();
+        assert_eq!(logged, 0, "no shard of a failed leg may enter the log");
+    }
+
+    #[tokio::test]
+    async fn a_leg_whose_send_task_ended_without_a_verdict_is_dropped() {
+        let mut app = A2aApp::new();
+        let (sent_tx, sent) = oneshot::channel::<bool>();
+        drop(sent_tx);
+        app.unsent_legs.push(UnsentLeg {
+            frames: vec![shard("a")],
+            cache: None,
+            sent,
+        });
+
+        assert!(
+            take_sent_legs(&mut app).is_empty(),
+            "nothing enters the log"
+        );
+        assert!(app.unsent_legs.is_empty(), "the leg is not kept waiting");
+    }
+
+    #[tokio::test]
+    async fn a_sharded_leg_whose_shards_were_all_sent_enters_the_log_whole() {
+        let mut app = A2aApp::new();
+        let pending = vec![None, Some(verdict(SendVerdict::Delivered))];
+
+        let handles = queue_sharded_leg(&mut app, vec![shard("a"), shard("b")], None, pending);
+        assert_eq!(
+            first_verdict(handles).await,
+            SendVerdict::Delivered,
+            "every shard has a verdict, so the leg can enter the log"
+        );
+
+        let logged: usize = take_sent_legs(&mut app)
+            .iter()
+            .map(|leg| leg.frames.len())
+            .sum();
+        assert_eq!(logged, 2, "two shards are logged");
+    }
+
+    fn verdict_after(delay: std::time::Duration) -> PendingSend {
+        let (verdict_tx, verdict_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = verdict_tx.send(SendVerdict::Delivered);
+        });
+        verdict_rx
+    }
+
+    /// The limit is for the whole leg, not for each send in it: the first shard answers late and
+    /// the second never does.
+    #[tokio::test(start_paused = true)]
+    async fn the_timeout_covers_all_the_shards_of_a_leg_together() {
+        let mut app = A2aApp::new();
+        let (_held, silent) = oneshot::channel::<SendVerdict>();
+        let late = verdict_after(std::time::Duration::from_secs(60));
+        let handles = queue_sharded_leg(
+            &mut app,
+            vec![shard("a"), shard("b")],
+            None,
+            vec![Some(late), Some(silent)],
+        );
+        let limit = tuning::SEND_BACKSTOP + std::time::Duration::from_secs(5);
+
+        let outcome = tokio::time::timeout(limit, first_verdict(handles)).await;
+
+        assert!(
+            matches!(outcome, Ok(SendVerdict::Unconfirmed(_))),
+            "the leg must end unconfirmed at the limit, not at the limit of each shard"
+        );
+    }
+
+    /// The layers of one leg wrap each other's verdict. When the caller was told that the leg
+    /// failed, the shard cache must not keep it: a repair ask would send a leg that the user thinks is lost.
+    #[tokio::test(start_paused = true)]
+    async fn a_leg_that_the_caller_was_told_failed_is_not_logged_by_a_late_shard() {
+        let mut app = A2aApp::new();
+        let early = verdict_after(std::time::Duration::from_secs(50));
+        let late = verdict_after(std::time::Duration::from_secs(130));
+        let inner = queue_sharded_leg(
+            &mut app,
+            vec![shard("a"), shard("b")],
+            None,
+            vec![Some(early), Some(late)],
+        );
+        let task = crate::a2a::TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let outer = ingest_own_leg_when_sent(
+            &mut app,
+            OwnLeg {
+                echo: shard("echo").authored(),
+                task_id: Some(&task),
+            },
+            inner,
+        );
+        let limit = tuning::SEND_BACKSTOP + std::time::Duration::from_secs(5);
+
+        let outcome = tokio::time::timeout(limit, first_verdict(outer)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(100)).await;
+
+        assert!(
+            matches!(outcome, Ok(SendVerdict::Unconfirmed(_))),
+            "the caller must hear that the leg is not confirmed at the limit"
+        );
+        assert!(
+            take_sent_legs(&mut app).is_empty(),
+            "a leg that the caller was told failed must not enter the log"
+        );
+    }
+
+    #[test]
+    fn the_error_of_a_verdict_says_what_the_node_knows() {
+        assert!(
+            delivered_or_error(SendVerdict::Delivered).is_ok(),
+            "a caller that goes on with ? continues after a delivered frame"
+        );
+        let not_delivered = delivered_or_error(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect_err("only a delivered frame is no error")
+            .to_string();
+        let not_confirmed = delivered_or_error(SendVerdict::Unconfirmed("no answer".to_owned()))
+            .expect_err("an unconfirmed frame is still no success")
+            .to_string();
+
+        assert_eq!(
+            not_delivered, "not delivered: no dial",
+            "a frame that the peer never took says so, and a resend is safe"
+        );
+        assert_eq!(
+            not_confirmed, "not confirmed: no answer",
+            "an unconfirmed frame is not said to have failed, because the peer can hold it"
+        );
+    }
+
+    /// The raw handle of a send, decided: what a layer above the decision holds.
+    fn decided(outcome: SendVerdict) -> Vec<Decided> {
+        vec![Decided::decide(vec![verdict(outcome)], |_| {})]
+    }
+
+    /// The record of an own task leg is a function of what the node knows: it takes a leg that the
+    /// peer confirmed and no other. The resend of a leg that was not confirmed is a new leg, and it
+    /// enters the record when the peer confirms it.
+    #[tokio::test]
+    async fn a_leg_that_is_not_confirmed_stays_out_of_the_record_and_its_resend_enters_it() {
+        let mut app = A2aApp::new();
+        let task = crate::a2a::TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let own_leg = |text: &str| OwnLeg {
+            echo: shard(text).authored(),
+            task_id: Some(&task),
+        };
+
+        let first = ingest_own_leg_when_sent(
+            &mut app,
+            own_leg("first"),
+            decided(SendVerdict::Unconfirmed("no answer".to_owned())),
+        );
+        assert_eq!(
+            first_verdict(first).await,
+            SendVerdict::Unconfirmed("no answer".to_owned()),
+            "the caller hears the verdict that the send had"
+        );
+        assert!(
+            app.take_delivered_legs().is_empty(),
+            "a leg that the peer did not confirm must not advance the record"
+        );
+
+        let resend =
+            ingest_own_leg_when_sent(&mut app, own_leg("resend"), decided(SendVerdict::Delivered));
+        assert_eq!(
+            first_verdict(resend).await,
+            SendVerdict::Delivered,
+            "the peer confirmed the resend"
+        );
+        assert_eq!(
+            app.take_delivered_legs().len(),
+            1,
+            "the resend that the peer confirmed enters the record"
+        );
+    }
+
+    /// A peer that confirmed is a peer that confirmed, at any instant of the window: a `Delivered` that
+    /// is read exactly at the deadline is `Delivered` for the caller, and the leg enters the record
+    /// that it advances.
+    #[tokio::test(start_paused = true)]
+    async fn a_delivered_that_is_read_at_the_deadline_is_delivered_and_recorded() {
+        let mut app = A2aApp::new();
+        let task = crate::a2a::TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let own = OwnLeg {
+            echo: shard("at-the-deadline").authored(),
+            task_id: Some(&task),
+        };
+        let handles = ingest_own_leg_when_sent(&mut app, own, decided(SendVerdict::Delivered));
+
+        tokio::time::advance(tuning::SEND_BACKSTOP).await;
+
+        assert_eq!(
+            first_verdict(handles).await,
+            SendVerdict::Delivered,
+            "the peer confirmed, and the caller hears it"
+        );
+        assert_eq!(
+            app.take_delivered_legs().len(),
+            1,
+            "the leg that the peer confirmed enters the record"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_send_that_gives_no_outcome_is_not_confirmed_after_the_timeout() {
+        let (_held, silent) = oneshot::channel::<SendVerdict>();
+        let limit = tuning::SEND_BACKSTOP + std::time::Duration::from_secs(5);
+        let handles = vec![Decided::decide(vec![silent], |_| {})];
+
+        let outcome = tokio::time::timeout(limit, first_verdict(handles)).await;
+
+        assert!(
+            matches!(outcome, Ok(SendVerdict::Unconfirmed(_))),
+            "a send with no outcome must end as not confirmed, not wait for ever"
+        );
+    }
+}
+
+#[cfg(test)]
+mod leg_bytes_tests {
+    #[test]
+    fn an_own_content_leg_holds_its_body_twice() {
+        assert_eq!(
+            super::unsent_leg_bytes("abcd"),
+            8,
+            "sealed frames and shard cache"
+        );
+        assert_eq!(
+            super::unsent_leg_bytes(&"x".repeat(16)),
+            32,
+            "the estimate scales with the body"
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_holder_tests {
+    use habilis_network::protocol::Nickname;
+
+    #[test]
+    fn a_name_held_by_two_live_keys_counts_twice() {
+        let shared = Nickname::from("dup-name");
+        let other = Nickname::from("other-name");
+        let live = [&shared, &other, &shared];
+        assert_eq!(
+            super::live_holders(live.into_iter(), &shared),
+            2,
+            "two live keys under one name are two holders"
+        );
+    }
+}
+
+#[cfg(test)]
 mod open_task_gate_tests {
     use std::collections::HashMap;
     use std::time::Instant;
@@ -2585,6 +3054,152 @@ mod open_task_gate_tests {
             other_name, None,
             "a call that names another peer is not redirected"
         );
+    }
+}
+
+#[cfg(test)]
+mod outbound_route_tests {
+    use habilis_network::protocol::{AuthorKey, MessageKind};
+
+    use super::{OutboundRoute, outbound_route};
+    use crate::a2a::wire;
+
+    fn directed_task_leg() -> MessageKind {
+        MessageKind::app_to(wire::STATUS, AuthorKey::from([0xb0; 32]), None)
+    }
+
+    fn directed_msg() -> MessageKind {
+        MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None)
+    }
+
+    fn broadcast() -> MessageKind {
+        MessageKind::App {
+            tag: wire::app_tag(wire::BROADCAST),
+            to: None,
+            corr: None,
+        }
+    }
+
+    #[test]
+    fn a_directed_frame_is_never_buffered_because_its_verdict_is_lost() {
+        for (name, kind) in [("task leg", directed_task_leg()), ("msg", directed_msg())] {
+            assert_eq!(
+                outbound_route(&kind, false),
+                OutboundRoute::Deliver,
+                "a directed {name} that waits in the buffer is flushed with no verdict for the node"
+            );
+        }
+    }
+
+    #[test]
+    fn a_broadcast_waits_in_the_buffer_until_the_node_is_meshed() {
+        assert_eq!(
+            outbound_route(&broadcast(), false),
+            OutboundRoute::Buffer,
+            "the buffer of the engine holds broadcast frames"
+        );
+    }
+
+    #[test]
+    fn a_meshed_node_delivers_every_kind_of_frame() {
+        for kind in [directed_task_leg(), directed_msg(), broadcast()] {
+            assert_eq!(
+                outbound_route(&kind, true),
+                OutboundRoute::Deliver,
+                "a meshed node sends a frame through the send decision: {kind:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod failure_log_tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::sync::oneshot;
+    use tracing::level_filters::LevelFilter;
+
+    use super::{FailureLog, SendVerdict, log_failure};
+    use crate::a2a::decided::Decided;
+
+    #[derive(Clone)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .expect("the test is the only user of the buffer")
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What a send that ended as not delivered writes to the log at warn level or above.
+    async fn warnings_of_a_send_that_was_not_delivered(failure_log: FailureLog) -> String {
+        let captured = Captured(Arc::default());
+        let writer = captured.clone();
+        let builder = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_max_level(LevelFilter::WARN);
+        let subscriber = builder.with_ansi(false).finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let (verdict_tx, verdict_rx) = oneshot::channel();
+        verdict_tx
+            .send(SendVerdict::NotDelivered("unicast dial failed".to_owned()))
+            .expect("the receiver is alive");
+        log_failure(vec![Decided::decide(vec![verdict_rx], |_| {})], failure_log).await;
+        let bytes = captured
+            .0
+            .lock()
+            .expect("the test is the only user of the buffer")
+            .clone();
+        String::from_utf8(bytes).expect("the log is text")
+    }
+
+    #[tokio::test]
+    async fn a_reader_ask_that_was_not_delivered_leaves_no_warning() {
+        let log = warnings_of_a_send_that_was_not_delivered(FailureLog::Debug).await;
+        assert_eq!(
+            log, "",
+            "a failed reader ask is a debug line, not a warning"
+        );
+    }
+
+    #[tokio::test]
+    async fn any_other_send_that_was_not_delivered_still_warns() {
+        let log = warnings_of_a_send_that_was_not_delivered(FailureLog::Warn).await;
+        assert!(
+            log.contains("directed send did not end as delivered"),
+            "a send with a person waiting for it is a warning: {log:?}"
+        );
+    }
+
+    #[test]
+    fn only_the_reader_ask_is_logged_at_debug() {
+        assert_eq!(
+            FailureLog::of("mesh/reader.get"),
+            FailureLog::Debug,
+            "the ask of `peers` is repeated by the next call, and no user waits for it"
+        );
+        for method in [
+            "message/send",
+            "tasks/get",
+            "tasks/cancel",
+            "shard/repair",
+            "",
+        ] {
+            assert_eq!(
+                FailureLog::of(method),
+                FailureLog::Warn,
+                "a send of {method:?} has a person or a task behind it"
+            );
+        }
     }
 }
 
