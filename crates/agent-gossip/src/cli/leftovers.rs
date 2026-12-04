@@ -123,7 +123,7 @@ fn try_lock_key_file(state_file: &Path) -> Option<File> {
 }
 
 /// Whether `daemon_lock` already records a different, still-live daemon than `exited`.
-fn new_daemon_started(daemon_lock: &Path, exited: (u32, u64)) -> bool {
+fn has_replacement_daemon(daemon_lock: &Path, exited: (u32, u64)) -> bool {
     let record = read_record(daemon_lock).ok().flatten();
     record.is_some_and(|record| {
         (record.pid, record.start) != exited && record.state() != DaemonState::Gone
@@ -179,7 +179,7 @@ pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exi
         match lock_file.try_lock() {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {
-                if new_daemon_started(daemon_lock, exited)
+                if has_replacement_daemon(daemon_lock, exited)
                     || state_file.exists()
                     || Instant::now() >= deadline
                 {
@@ -190,7 +190,7 @@ pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exi
             Err(TryLockError::Error(_)) => return,
         }
     }
-    if new_daemon_started(daemon_lock, exited) || state_file.exists() {
+    if has_replacement_daemon(daemon_lock, exited) || state_file.exists() {
         drop(lock_file);
         return;
     }
