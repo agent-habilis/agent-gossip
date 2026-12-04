@@ -609,7 +609,11 @@ impl A2aApp {
         let owed = task_record::owed_cancels_for_peer(&self.tasks, &self.closed_tasks, peer_key);
         let mut queued = 0;
         for task_id in owed {
-            if !self.sync_cancel_cooldown.on_cooldown(&task_id, now) {
+            let in_flight = self
+                .pending_cancel_acks
+                .iter()
+                .any(|(pending_id, _)| pending_id == &task_id);
+            if !in_flight && !self.sync_cancel_cooldown.on_cooldown(&task_id, now) {
                 self.owe_end(&task_id, peer_key);
                 queued += 1;
             }

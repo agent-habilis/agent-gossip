@@ -49,8 +49,8 @@ fn the_state_file_help_says_that_a_crash_leaves_the_file() {
         .expect("`create` takes --state-file");
     let help = flag.get_help().map(ToString::to_string).unwrap_or_default();
     assert!(
-        help.contains("no command removes it"),
-        "the --state-file help is silent about the file that a crash leaves: {help}"
+        help.contains("swept by the next") && help.contains("removes `.key` and `.run`"),
+        "the --state-file help must describe stale-file sweep on crash and key removal on leave: {help}"
     );
 }
 

@@ -122,12 +122,11 @@ fn try_lock_key_file(state_file: &Path) -> Option<File> {
     Some(lock_file)
 }
 
-/// Whether `daemon_lock` already records a different, still-live daemon than `exited`.
+/// Whether `daemon_lock` already records a different daemon than `exited` (even if it already
+/// crashed, its identity files belong to that replacement run).
 fn has_replacement_daemon(daemon_lock: &Path, exited: (u32, u64)) -> bool {
     let record = read_record(daemon_lock).ok().flatten();
-    record.is_some_and(|record| {
-        (record.pid, record.start) != exited && record.state() != DaemonState::Gone
-    })
+    record.is_some_and(|record| (record.pid, record.start) != exited)
 }
 
 /// Remove a crashed daemon's stale state file (regular file only, never a symlink) without
@@ -180,7 +179,7 @@ pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exi
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {
                 if has_replacement_daemon(daemon_lock, exited)
-                    || state_file.exists()
+                    || std::fs::symlink_metadata(state_file).is_ok()
                     || Instant::now() >= deadline
                 {
                     return;
@@ -190,7 +189,8 @@ pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exi
             Err(TryLockError::Error(_)) => return,
         }
     }
-    if has_replacement_daemon(daemon_lock, exited) || state_file.exists() {
+    if has_replacement_daemon(daemon_lock, exited) || std::fs::symlink_metadata(state_file).is_ok()
+    {
         drop(lock_file);
         return;
     }

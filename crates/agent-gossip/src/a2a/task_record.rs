@@ -541,9 +541,10 @@ pub(crate) fn apply_leg(
         };
     }
     if reach == Reach::Finished
+        && !mine
+        && !non_terminal
         && let Some(record) = tasks.get_mut(task_id)
-        && ((mine && matches!(facts.kind, LegKind::Status(TaskState::Canceled)))
-            || (!mine && !non_terminal && record.peer_key == *peer_key))
+        && record.peer_key == *peer_key
     {
         record.cancel_delivery = CancelDelivery::Confirmed;
     }
@@ -5179,8 +5180,10 @@ mod tests {
             "sync resend collects only unconfirmed cancels for the syncing peer, got: {owed:?}"
         );
 
-        // Once our cancel leg is confirmed delivered, sync resend stops for that task.
-        let delivered_cancel = authored_by("alice", &status_frame(TaskState::Canceled, None));
+        // Our own echo (`mine: true`) does NOT prove the peer received the cancel, so the task
+        // remains owed until delivery is confirmed (`SendVerdict::Delivered`) or the peer sends
+        // a terminal leg.
+        let own_echo = authored_by("alice", &status_frame(TaskState::Canceled, None));
         super::apply_leg(
             &mut tasks,
             &reaped,
@@ -5188,15 +5191,35 @@ mod tests {
                 task_id: &tid(),
                 peer_key: &target_peer,
                 peer: None,
-                source: super::LegSource::Frame(&delivered_cancel),
+                source: super::LegSource::Frame(&own_echo),
                 mine: true,
+                now: start,
+            },
+        );
+        let after_echo = super::owed_cancels_for_peer(&tasks, &reaped, &target_peer);
+        assert!(
+            after_echo.contains(&tid()) && after_echo.contains(&reaped_tid),
+            "our own cancel echo must not clear unconfirmed delivery, got: {after_echo:?}"
+        );
+
+        // A terminal leg from the counterparty clears unconfirmed delivery on the live task.
+        let peer_cancel_ack = authored_by("calm-otter", &status_frame(TaskState::Canceled, None));
+        super::apply_leg(
+            &mut tasks,
+            &reaped,
+            super::Leg {
+                task_id: &tid(),
+                peer_key: &target_peer,
+                peer: None,
+                source: super::LegSource::Frame(&peer_cancel_ack),
+                mine: false,
                 now: start,
             },
         );
         let after_delivery = super::owed_cancels_for_peer(&tasks, &reaped, &target_peer);
         assert!(
             !after_delivery.contains(&tid()) && after_delivery == vec![reaped_tid.clone()],
-            "confirmed cancel must not be resent on subsequent syncs, got: {after_delivery:?}"
+            "counterparty terminal leg must clear unconfirmed cancel, got: {after_delivery:?}"
         );
 
         // A terminal leg from the counterparty clears cancel_unconfirmed on a reaped task too;
