@@ -26,6 +26,7 @@ use habilis_network::ops::blob::ContentId;
 use habilis_network::ops::{Delivered, SendVerdict};
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Message, MessageKind, Nickname, UnixSecs};
+use tokio::sync::oneshot;
 
 use super::extensions::META_SEQ;
 use super::status_update_params::{BeatExtras, Progress};
@@ -540,9 +541,9 @@ pub(crate) fn apply_leg(
         };
     }
     if reach == Reach::Finished
-        && ((mine && matches!(facts.kind, LegKind::Status(TaskState::Canceled)))
-            || (!mine && !non_terminal))
         && let Some(record) = tasks.get_mut(task_id)
+        && ((mine && matches!(facts.kind, LegKind::Status(TaskState::Canceled)))
+            || (!mine && !non_terminal && record.peer_key == *peer_key))
     {
         record.cancel_delivery = CancelDelivery::Confirmed;
     }
@@ -952,6 +953,13 @@ impl ClosedTasks {
             cap,
             order: VecDeque::new(),
             by_id: HashMap::new(),
+        }
+    }
+
+    /// Clear `cancel_unconfirmed` on a reaped task once a resent cancel is confirmed delivered.
+    pub(crate) fn confirm_delivered(&mut self, id: &TaskId) {
+        if let Some(reaped) = self.by_id.get_mut(id) {
+            reaped.cancel_unconfirmed = false;
         }
     }
 
@@ -1510,32 +1518,31 @@ pub(crate) fn owed_cancels_for_peer(
     ids
 }
 
-/// Outcome of delivering a directed status frame in `send_owed_ends`.
+/// Outcome of starting delivery of a directed status frame in `send_owed_ends`.
 struct StatusDelivery {
     started: bool,
     confirmed: bool,
+    pending: Option<oneshot::Receiver<SendVerdict>>,
 }
 
-/// Build, sign, and deliver a directed status frame, awaiting a pending unicast verdict so
-/// `send_owed_ends` confirms cancel delivery only on `Delivered::Done` or
-/// `SendVerdict::Delivered`.
+/// Build, sign, and start delivering a directed status frame without awaiting `Delivered::Pending`
+/// inline on the event loop (which would freeze the loop and deadlock `state.send_started`).
 async fn deliver_status(
     state: &EventLoopState,
     context: &HandlerCtx<'_>,
     peer_key: &AuthorKey,
     update: &super::TaskStatusUpdate,
 ) -> StatusDelivery {
+    let failed = StatusDelivery {
+        started: false,
+        confirmed: false,
+        pending: None,
+    };
     let Ok(body) = status_update_params::payload_body(update) else {
-        return StatusDelivery {
-            started: false,
-            confirmed: false,
-        };
+        return failed;
     };
     let Ok(body) = broadcast_params::seal_directed(state, peer_key, &body) else {
-        return StatusDelivery {
-            started: false,
-            confirmed: false,
-        };
+        return failed;
     };
     let kind = MessageKind::App {
         tag: wire::app_tag(wire::STATUS),
@@ -1545,31 +1552,25 @@ async fn deliver_status(
     let message =
         Message::new_frame(context.mesh, context.author, kind, body).sign(state.identity());
     let Ok(bytes) = message.serialize() else {
-        return StatusDelivery {
-            started: false,
-            confirmed: false,
-        };
+        return failed;
     };
     match habilis_network::ops::deliver(&message, bytes, state, context.sender).await {
         Ok(Delivered::Done) => StatusDelivery {
             started: true,
             confirmed: true,
+            pending: None,
         },
-        Ok(Delivered::Pending(outcome)) => {
-            let confirmed = matches!(outcome.await, Ok(SendVerdict::Delivered));
-            StatusDelivery {
-                started: true,
-                confirmed,
-            }
-        }
+        Ok(Delivered::Pending(outcome)) => StatusDelivery {
+            started: true,
+            confirmed: false,
+            pending: Some(outcome),
+        },
         Ok(_) => StatusDelivery {
             started: true,
             confirmed: false,
+            pending: None,
         },
-        Err(_) => StatusDelivery {
-            started: false,
-            confirmed: false,
-        },
+        Err(_) => failed,
     }
 }
 
@@ -1585,6 +1586,7 @@ pub(crate) async fn send_owed_ends(
     let now = Instant::now();
     let mut started_cancels = Vec::new();
     let mut confirmed_cancels = Vec::new();
+    let mut pending_cancels = Vec::new();
     for (task_id, peer_key, ended, seq) in &legs {
         let mut metadata = serde_json::json!({});
         metadata[META_SEQ] = (*seq).into();
@@ -1600,6 +1602,9 @@ pub(crate) async fn send_owed_ends(
             if result.confirmed {
                 confirmed_cancels.push(task_id.clone());
             }
+            if let Some(outcome) = result.pending {
+                pending_cancels.push((task_id.clone(), outcome));
+            }
         } else {
             let _ = broadcast_status(state, context, peer_key, &update).await;
         }
@@ -1611,9 +1616,10 @@ pub(crate) async fn send_owed_ends(
         if let Some(rec) = app.tasks.get_mut(&task_id) {
             rec.cancel_delivery = CancelDelivery::Confirmed;
         }
-        if let Some(reaped) = app.closed_tasks.by_id.get_mut(&task_id) {
-            reaped.cancel_unconfirmed = false;
-        }
+        app.closed_tasks.confirm_delivered(&task_id);
+    }
+    for (task_id, outcome) in pending_cancels {
+        app.track_pending_cancel_ack(task_id, outcome);
     }
 }
 
@@ -5189,8 +5195,23 @@ mod tests {
         );
         let after_delivery = super::owed_cancels_for_peer(&tasks, &reaped, &target_peer);
         assert!(
-            !after_delivery.contains(&tid()) && after_delivery == vec![reaped_tid],
+            !after_delivery.contains(&tid()) && after_delivery == vec![reaped_tid.clone()],
             "confirmed cancel must not be resent on subsequent syncs, got: {after_delivery:?}"
+        );
+
+        // A terminal leg from the counterparty clears cancel_unconfirmed on a reaped task too;
+        // a terminal leg from a foreign peer does not.
+        let peer_done = authored_by("calm-otter", &status_frame(TaskState::Completed, None));
+        reaped.confirm_peer_terminal(&reaped_tid, &other_peer, &peer_done);
+        assert_eq!(
+            super::owed_cancels_for_peer(&tasks, &reaped, &target_peer),
+            vec![reaped_tid.clone()],
+            "a terminal leg from a foreign peer must not clear cancel_unconfirmed"
+        );
+        reaped.confirm_peer_terminal(&reaped_tid, &target_peer, &peer_done);
+        assert!(
+            super::owed_cancels_for_peer(&tasks, &reaped, &target_peer).is_empty(),
+            "a terminal leg from the counterparty clears cancel_unconfirmed on the reaped task"
         );
     }
 

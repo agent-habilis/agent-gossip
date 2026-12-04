@@ -151,9 +151,12 @@ pub(super) fn remove_clean_leave_keys(state_file: &Path) {
     let Some(key_lock) = try_lock_key_file(state_file) else {
         return;
     };
+    let euid = rustix::process::geteuid().as_raw();
     for extension in ["key", "run", "run.tmp"] {
         let target = state_file.with_extension(extension);
-        if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_file()) {
+        if std::fs::symlink_metadata(&target)
+            .is_ok_and(|meta| meta.file_type().is_file() && meta.uid() == euid)
+        {
             let _ = std::fs::remove_file(&target);
         }
     }

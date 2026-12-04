@@ -115,6 +115,7 @@ impl NodeDriver for A2aApp {
     }
 
     async fn on_tick(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
+        self.drain_pending_cancel_acks();
         // Clone the render sink into a local so it doesn't alias the `&mut self`
         // passed alongside it.
         let out = self.output.clone();

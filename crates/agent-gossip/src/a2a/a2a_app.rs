@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup};
@@ -151,6 +152,9 @@ pub(crate) struct A2aApp {
     /// Per-task cooldown for resending owed cancel legs on peer sync, so back-to-back sync ticks
     /// do not spam the peer.
     sync_cancel_cooldown: Cooldown<TaskId>,
+    /// In-flight unicast delivery verdicts for sync-resent cancels, polled non-blockingly so
+    /// `send_owed_ends` never awaits `Delivered::Pending` inline on the event loop.
+    pending_cancel_acks: Vec<(TaskId, Receiver<SendVerdict>)>,
     /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
     /// the receive path asks each worker for its task after the frame that showed it, so the Vec
     /// holds one frame's pushes at most.
@@ -307,6 +311,7 @@ impl A2aApp {
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
             sync_cancel_cooldown: Cooldown::new(Duration::from_secs(10)),
+            pending_cancel_acks: Vec::new(),
             to_ask: Vec::new(),
             a2a_port: None,
             a2a_token: None,
@@ -600,6 +605,7 @@ impl A2aApp {
     /// sync with that peer delivers a missed cancel without waiting for a 30 s beat. Cooldown is
     /// stamped only once `send_owed_ends` actually starts delivery (`note_sync_cancel_sent`).
     pub(crate) fn queue_sync_cancels(&mut self, peer_key: &AuthorKey, now: Instant) -> usize {
+        self.drain_pending_cancel_acks();
         let owed = task_record::owed_cancels_for_peer(&self.tasks, &self.closed_tasks, peer_key);
         let mut queued = 0;
         for task_id in owed {
@@ -615,6 +621,40 @@ impl A2aApp {
     /// per-task cooldown window.
     pub(crate) fn note_sync_cancel_sent(&mut self, task_id: &TaskId, now: Instant) {
         self.sync_cancel_cooldown.note(task_id.clone(), now);
+    }
+
+    /// Track an in-flight unicast delivery verdict for a resent cancel without blocking the event
+    /// loop.
+    pub(crate) fn track_pending_cancel_ack(
+        &mut self,
+        task_id: TaskId,
+        outcome: Receiver<SendVerdict>,
+    ) {
+        self.drain_pending_cancel_acks();
+        if self.pending_cancel_acks.len() < tuning::TASKS_CAP {
+            self.pending_cancel_acks.push((task_id, outcome));
+        }
+    }
+
+    /// Non-blockingly settle any resolved unicast cancel verdicts, confirming delivery only on
+    /// `SendVerdict::Delivered`.
+    pub(crate) fn drain_pending_cancel_acks(&mut self) {
+        let mut confirmed = Vec::new();
+        self.pending_cancel_acks
+            .retain_mut(|(task_id, rx)| match rx.try_recv() {
+                Ok(SendVerdict::Delivered) => {
+                    confirmed.push(task_id.clone());
+                    false
+                }
+                Ok(_) | Err(TryRecvError::Closed) => false,
+                Err(TryRecvError::Empty) => true,
+            });
+        for task_id in confirmed {
+            if let Some(rec) = self.tasks.get_mut(&task_id) {
+                rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
+            }
+            self.closed_tasks.confirm_delivered(&task_id);
+        }
     }
 
     /// Ask the worker `peer_key` for `task_id` after this frame.
