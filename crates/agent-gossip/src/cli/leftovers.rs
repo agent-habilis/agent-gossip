@@ -22,6 +22,10 @@ const CLEAN_LEAVE_KEY_LOCK_WAIT: Duration = Duration::from_millis(500);
 /// Poll interval while waiting for an exiting daemon's `key.lock` descriptor to close.
 const CLEAN_LEAVE_KEY_LOCK_POLL: Duration = Duration::from_millis(5);
 
+/// Maximum size of a daemon readiness JSON snapshot read during stale-file cleanup. A legitimate
+/// state file is a few hundred bytes; anything larger is left untouched rather than buffered.
+const MAX_STATE_FILE_BYTES: usize = 64 * 1024;
+
 /// Remove the tracing logs in the runtime base that are old and have no member behind them, and the mesh
 /// folder that this removal emptied. It takes no lock and asks no daemon: it reads only the age of a file
 /// and whether a socket sits beside it.
@@ -142,7 +146,7 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
     let flags = i32::try_from(no_link).unwrap_or(0);
     let mut open_opts = std::fs::OpenOptions::new();
     open_opts.read(true).custom_flags(flags);
-    let Ok(mut state_file) = open_opts.open(path) else {
+    let Ok(state_file) = open_opts.open(path) else {
         return;
     };
     let Ok(meta) = state_file.metadata() else {
@@ -151,11 +155,15 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
     if !meta.is_file() || meta.uid() != euid {
         return;
     }
-    let mut text = String::new();
-    if state_file.read_to_string(&mut text).is_err() {
+    let limit = u64::try_from(MAX_STATE_FILE_BYTES + 1).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    if state_file.take(limit).read_to_end(&mut bytes).is_err() {
         return;
     }
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+    if bytes.len() > MAX_STATE_FILE_BYTES {
+        return;
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return;
     };
     let pid = json.get("pid").and_then(serde_json::Value::as_u64);

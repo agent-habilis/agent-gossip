@@ -502,7 +502,7 @@ fn surface_receipt(message: &Authored, app: &mut A2aApp) {
         );
         return;
     }
-    if matches!(receipt.state, ReceiptState::Delivered) {
+    if matches!(receipt.state, ReceiptState::Delivered | ReceiptState::Read) {
         app.confirm_cancel_receipt(&receipt.ref_id, message.key());
     }
     let out = &app.output;

@@ -1584,7 +1584,6 @@ pub(crate) async fn send_owed_ends(
 ) {
     let owed = app.take_owed_ends();
     let legs = owed_end_legs(&app.tasks, &app.closed_tasks, &owed);
-    let now = Instant::now();
     let mut started_cancels = Vec::new();
     let mut confirmed_cancels = Vec::new();
     let mut pending_cancels = Vec::new();
@@ -1596,9 +1595,10 @@ pub(crate) async fn send_owed_ends(
             status_update_params::StatusUpdateParams::new(task_id, *ended).with_metadata(metadata),
         );
         if *ended == TaskState::Canceled {
+            let sent_at = Instant::now();
             let result = deliver_status(state, context, peer_key, &update).await;
             if result.started {
-                started_cancels.push(task_id.clone());
+                started_cancels.push((task_id.clone(), sent_at));
             }
             if result.confirmed {
                 confirmed_cancels.push(task_id.clone());
@@ -1610,8 +1610,8 @@ pub(crate) async fn send_owed_ends(
             let _ = broadcast_status(state, context, peer_key, &update).await;
         }
     }
-    for task_id in started_cancels {
-        app.note_sync_cancel_sent(&task_id, now);
+    for (task_id, sent_at) in started_cancels {
+        app.note_sync_cancel_sent(&task_id, sent_at);
     }
     for task_id in confirmed_cancels {
         if let Some(rec) = app.tasks.get_mut(&task_id) {

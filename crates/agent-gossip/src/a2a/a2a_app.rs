@@ -645,14 +645,26 @@ impl A2aApp {
         }
     }
 
-    /// Record a sent `CancelTask` status frame id so a `ReceiptState::Delivered` from `peer_key`
-    /// confirms cancel delivery without firing a redundant resend on the next peer sync.
+    /// Record a sent `CancelTask` status frame id so a `ReceiptState::Delivered` or
+    /// `ReceiptState::Read` receipt from `peer_key` confirms cancel delivery without firing a
+    /// redundant resend on the next peer sync.
     pub(crate) fn track_cancel_receipt(
         &mut self,
         msg_id: String,
         peer_key: AuthorKey,
         task_id: TaskId,
     ) {
+        self.cancel_receipt_refs.retain(|_, tracked_id| {
+            let live_unconfirmed = self
+                .tasks
+                .get(tracked_id)
+                .is_some_and(|rec| rec.cancel_delivery == task_record::CancelDelivery::Unconfirmed);
+            let closed_unconfirmed = self
+                .closed_tasks
+                .get(tracked_id)
+                .is_some_and(|reaped| reaped.cancel_unconfirmed);
+            live_unconfirmed || closed_unconfirmed
+        });
         if self.cancel_receipt_refs.len() < tuning::TASKS_CAP {
             self.cancel_receipt_refs.insert((msg_id, peer_key), task_id);
         }
