@@ -49,8 +49,8 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
     if let Some(state_file) = shared.state_file.as_deref() {
         validate_state_file(state_file)?;
     }
-    leftovers::sweep_dead_members(&crate::runtime_base());
     detach_if_owned(&shared)?;
+    leftovers::sweep_dead_members(&crate::runtime_base());
     let state_file = shared.state_file.clone();
     let ready_seen = Arc::new(AtomicBool::new(false));
     let result = serve(resolved, shared, &ready_seen).await;

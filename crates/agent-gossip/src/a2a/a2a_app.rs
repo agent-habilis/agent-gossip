@@ -597,7 +597,7 @@ impl A2aApp {
     }
 
     /// Queue any owed `canceled` task ends for `peer_key` that are not on cooldown so the next
-    /// sync with that peer delivers a missed cancel without waiting for a 120 s beat.
+    /// sync with that peer delivers a missed cancel without waiting for a 30 s beat.
     pub(crate) fn queue_sync_cancels(&mut self, peer_key: &AuthorKey, now: Instant) -> usize {
         let owed = task_record::owed_cancels_for_peer(&self.tasks, &self.closed_tasks, peer_key);
         let mut queued = 0;
@@ -1011,6 +1011,7 @@ mod tests {
                 state: TaskState::Canceled,
                 seq: 3,
                 owes_end: true,
+                cancel_unconfirmed: true,
             },
         );
 
@@ -1019,21 +1020,32 @@ mod tests {
             1,
             "first sync queues the missed cancel immediately"
         );
-        assert_eq!(app.take_owed_ends(), vec![(task_id.clone(), peer)]);
+        assert_eq!(
+            app.take_owed_ends(),
+            vec![(task_id.clone(), peer)],
+            "the queued cancel names the task and its counterparty"
+        );
 
         assert_eq!(
             app.queue_sync_cancels(&peer, start + super::Duration::from_secs(2)),
             0,
             "a second sync within the cooldown window does not spam"
         );
-        assert!(app.take_owed_ends().is_empty());
+        assert!(
+            app.take_owed_ends().is_empty(),
+            "cooldown leaves the owed-ends queue empty"
+        );
 
         assert_eq!(
             app.queue_sync_cancels(&peer, start + super::Duration::from_secs(11)),
             1,
             "after the cooldown expires, the next sync resends the cancel"
         );
-        assert_eq!(app.take_owed_ends(), vec![(task_id, peer)]);
+        assert_eq!(
+            app.take_owed_ends(),
+            vec![(task_id, peer)],
+            "the post-cooldown resend queues the task again"
+        );
     }
 
     #[test]

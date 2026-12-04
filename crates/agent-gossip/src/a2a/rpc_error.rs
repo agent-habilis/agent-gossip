@@ -544,6 +544,7 @@ mod cancel_tests {
                 state: TaskState::Failed,
                 seq: 3,
                 owes_end: false,
+                cancel_unconfirmed: false,
             },
         );
 

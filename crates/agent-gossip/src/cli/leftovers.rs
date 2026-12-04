@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -60,7 +60,7 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
     if read_record(lock).ok().flatten().as_ref() != Some(&record) {
         return;
     }
-    remove_stale_state_file(&record.state_file);
+    remove_stale_state_file(&record.state_file, record.pid);
     let dir = mesh_runtime_dir(base, record.mesh.as_str());
     // A link in the place of the mesh folder points at files that are not of this member, and the
     // paths below would follow it. The scan of old logs skips such a folder in the same way.
@@ -73,34 +73,79 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
     remove_set_aside(&dir, record.nickname.as_str());
 }
 
+/// Acquire a non-blocking exclusive lock on `<state_file>.key.lock` after verifying the parent
+/// folder is owned by this user (or root) and not group/other writable without the sticky bit,
+/// opening the lock with `O_NOFOLLOW | O_NONBLOCK` and checking `fstat` ownership.
+fn try_lock_key_file(state_file: &Path) -> Option<File> {
+    let euid = rustix::process::geteuid().as_raw();
+    let named_parent = state_file
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let parent = named_parent.unwrap_or_else(|| Path::new("."));
+    let parent_meta = std::fs::symlink_metadata(parent).ok()?;
+    if !parent_meta.file_type().is_dir() {
+        return None;
+    }
+    let foreign_owner = parent_meta.uid() != euid && parent_meta.uid() != 0;
+    let writable_without_sticky =
+        parent_meta.mode() & 0o022 != 0 && parent_meta.mode() & 0o1000 == 0;
+    if foreign_owner || writable_without_sticky {
+        return None;
+    }
+    let lock_path = state_file.with_extension("key.lock");
+    let no_link = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+    let flags = i32::try_from(no_link).unwrap_or(0);
+    let mut lock_options = std::fs::OpenOptions::new();
+    lock_options.read(true).write(true).create(true);
+    lock_options.truncate(false).mode(0o600).custom_flags(flags);
+    let lock_file = lock_options.open(&lock_path).ok()?;
+    let lock_meta = lock_file.metadata().ok()?;
+    if !lock_meta.is_file() || lock_meta.uid() != euid {
+        return None;
+    }
+    lock_file.try_lock().ok()?;
+    Some(lock_file)
+}
+
 /// Remove a crashed daemon's stale state file (regular file only, never a symlink) without
-/// touching its `.key` or `.run` files, and only when no live starter/daemon holds the beside
-/// `.key.lock`.
-fn remove_stale_state_file(path: &Path) {
+/// touching its `.key` or `.run` files, only while holding `<state>.key.lock` and only when the
+/// JSON snapshot's `"pid"` matches `expected_pid` (so a fresh `ready: false` `start_failure`
+/// snapshot or a restarted daemon's state file is never unlinked).
+fn remove_stale_state_file(path: &Path, expected_pid: u32) {
+    let Some(key_lock) = try_lock_key_file(path) else {
+        return;
+    };
     let is_regular_file =
         std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
     if !is_regular_file {
         return;
     }
-    let key_lock_path = path.with_extension("key.lock");
-    let key_lock = match std::fs::symlink_metadata(&key_lock_path) {
-        Ok(meta) if meta.file_type().is_file() => {
-            let Ok(lock_file) = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&key_lock_path)
-            else {
-                return;
-            };
-            if lock_file.try_lock().is_err() {
-                return;
-            }
-            Some(lock_file)
-        }
-        Ok(_) => return,
-        Err(_) => None,
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
     };
-    let _ = std::fs::remove_file(path);
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let pid = json.get("pid").and_then(serde_json::Value::as_u64);
+    if pid == Some(u64::from(expected_pid)) {
+        let _ = std::fs::remove_file(path);
+    }
+    drop(key_lock);
+}
+
+/// Remove the `.key` and `.run` files beside `state_file` after an explicit `agent-gossip leave`
+/// confirmed that the daemon exited cleanly. Acquires `<state>.key.lock` first so a racing
+/// restart is never stripped of its identity files.
+pub(super) fn remove_clean_leave_keys(state_file: &Path) {
+    let Some(key_lock) = try_lock_key_file(state_file) else {
+        return;
+    };
+    for extension in ["key", "run", "run.tmp"] {
+        let target = state_file.with_extension(extension);
+        if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_file()) {
+            let _ = std::fs::remove_file(&target);
+        }
+    }
     drop(key_lock);
 }
 
@@ -358,15 +403,22 @@ mod tests {
     #[test]
     fn a_sweep_removes_the_state_file_of_a_dead_member_while_keeping_its_key_and_respecting_locks()
     {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let base = scratch("dead-state-file");
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp base is owned by this user");
         let mesh = MeshId::from("AbCdEf1234");
         let locks = base.join("locks");
         std::fs::create_dir_all(&locks).expect("writable");
 
-        // 1. Dead member with a regular state file (outside mesh dir, like sessions/ or --state-file).
-        let state_file = base.join("sessions").join("dead-session.json");
-        std::fs::create_dir_all(state_file.parent().expect("parent")).expect("writable");
-        std::fs::write(&state_file, r#"{"ready":true}"#).expect("writable");
+        // 1. Dead member with a regular state file whose pid matches the dead record.
+        let sessions = base.join("sessions");
+        std::fs::create_dir_all(&sessions).expect("writable");
+        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700))
+            .expect("the sessions folder is owned by this user");
+        let state_file = sessions.join("dead-session.json");
+        std::fs::write(&state_file, r#"{"ready":true,"pid":2000000000}"#).expect("writable");
         let key_file = state_file.with_extension("key");
         let run_file = state_file.with_extension("run");
         std::fs::write(&key_file, b"key-bytes").expect("writable");
@@ -381,11 +433,27 @@ mod tests {
         std::fs::write(locks.join("dead-regular.lock"), format!("{dead_record}\n"))
             .expect("writable");
 
-        // 2. Dead member whose state_file path is a symlink — must never be removed.
+        // 2. Dead member whose state_file holds a start_failure snapshot (no pid) — must stay.
+        let failure_state = sessions.join("start-failure.json");
+        std::fs::write(&failure_state, r#"{"ready":false,"error":"failed"}"#).expect("writable");
+        let failure_record = serde_json::json!({
+            "pid": 2_000_000_003_u32,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "amber-brook",
+            "state_file": failure_state,
+        });
+        std::fs::write(
+            locks.join("dead-failure.lock"),
+            format!("{failure_record}\n"),
+        )
+        .expect("writable");
+
+        // 3. Dead member whose state_file path is a symlink — must never be removed.
         let real_target = base.join("target.json");
-        std::fs::write(&real_target, "keep").expect("writable");
+        std::fs::write(&real_target, r#"{"ready":true,"pid":2000000001}"#).expect("writable");
         let linked_state = base.join("linked-state.json");
-        symlink(&real_target, &linked_state).expect("symlink");
+        symlink(&real_target, &linked_state).expect("the test creates the link");
         let linked_record = serde_json::json!({
             "pid": 2_000_000_001_u32,
             "start": 1,
@@ -396,17 +464,21 @@ mod tests {
         std::fs::write(locks.join("dead-link.lock"), format!("{linked_record}\n"))
             .expect("writable");
 
-        // 3. Dead member whose state_file is now held by another live daemon via key.lock.
+        // 4. Dead member whose state_file is now held by another live daemon via key.lock.
         let reused_state = base.join("reused.json");
-        std::fs::write(&reused_state, r#"{"ready":true}"#).expect("writable");
-        let key_lock = std::fs::OpenOptions::new()
+        std::fs::write(&reused_state, r#"{"ready":true,"pid":2000000002}"#).expect("writable");
+        let mut lock_opts = std::fs::OpenOptions::new();
+        lock_opts
             .read(true)
             .write(true)
             .create(true)
-            .truncate(false)
+            .truncate(false);
+        let key_lock: std::fs::File = lock_opts
             .open(reused_state.with_extension("key.lock"))
-            .expect("lock file");
-        key_lock.lock().expect("hold key lock");
+            .expect("the temp dir accepts a lock file");
+        key_lock
+            .lock()
+            .expect("no other process holds this test lock");
         let reused_record = serde_json::json!({
             "pid": 2_000_000_002_u32,
             "start": 1,
@@ -421,7 +493,11 @@ mod tests {
 
         assert!(
             !state_file.exists(),
-            "a dead member's regular state file is removed by the sweep"
+            "a dead member's regular state file with matching pid is removed by the sweep"
+        );
+        assert!(
+            failure_state.exists(),
+            "a start_failure snapshot with no pid must not be deleted by a dead-member sweep"
         );
         assert!(
             key_file.exists() && run_file.exists(),

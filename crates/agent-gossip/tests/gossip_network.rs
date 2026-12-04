@@ -2381,11 +2381,13 @@ fn test_orphaned_daemon_self_terminates() {
     // `Child` has no kill-on-drop, so guard the intermediate
     // shell: if an assertion panics before the explicit kill below, this drop
     // still reaps it (which orphans the daemon → the watcher terminates it).
+    let mut parent_cmd = Command::new("sh");
+    parent_cmd
+        .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
+        .arg("-c")
+        .arg(&script);
     let mut parent = KillOnDrop::new(
-        Command::new("sh")
-            .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
-            .arg("-c")
-            .arg(&script)
+        parent_cmd
             .spawn()
             .expect("failed to spawn the intermediate parent shell"),
     );
@@ -3534,12 +3536,12 @@ fn spawn_decoy(name: &str) -> (Child, String, String, String, PathBuf) {
         common::test_log_dir(),
         log.display(),
     );
-    let decoy: Child = Command::new("sh")
+    let mut decoy_cmd = Command::new("sh");
+    decoy_cmd
         .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
         .arg("-c")
-        .arg(script)
-        .spawn()
-        .expect("failed to spawn decoy shell");
+        .arg(script);
+    let decoy: Child = decoy_cmd.spawn().expect("failed to spawn decoy shell");
     let decoy_pid = decoy.id().to_string();
 
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -5074,15 +5076,15 @@ fn clean_leave_removes_key_and_run_files() {
 
     assert!(
         !daemon.state_file.exists(),
-        "clean leave removes the state file"
+        "an explicit leave leaves no stale readiness snapshot behind"
     );
     assert!(
         !daemon.state_file.with_extension("key").exists(),
-        "clean leave removes the .key file"
+        "private member key material must not linger on disk after an explicit leave"
     );
     assert!(
         !daemon.state_file.with_extension("run").exists(),
-        "clean leave removes the .run file"
+        "the run counter beside the removed key must not linger either"
     );
 }
 

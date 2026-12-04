@@ -55,6 +55,16 @@ impl TaskRole {
 }
 
 /// One in-flight task this node is a party to.
+/// Delivery state of a cancel initiated by this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelDelivery {
+    /// No unconfirmed cancel is pending (either not canceled by us, or delivery was confirmed).
+    Confirmed,
+    /// We canceled the task and have not yet observed delivery of the cancel leg or a terminal
+    /// leg from the peer; eligible for resend on peer sync.
+    Unconfirmed,
+}
+
 #[derive(Debug)]
 pub(crate) struct TaskRecord {
     /// The other party's key. It is the identity: a nickname is a label that two live keys can
@@ -133,6 +143,9 @@ pub(crate) struct TaskRecord {
     /// One ask is in flight per task: the reply clears it, and one whose reply never came
     /// (refused, timed out, or lost) lapses after one call timeout, so a later beat asks again.
     pub asked_at: Option<Instant>,
+    /// Whether this node canceled the task and has not yet seen delivery of the cancel leg or a
+    /// terminal leg from the peer. Only unconfirmed cancels are resent on peer sync.
+    pub cancel_delivery: CancelDelivery,
 }
 
 /// What the worker's last beat said about its agent, and when it arrived.
@@ -177,6 +190,7 @@ impl TaskRecord {
             applied_seq: 0,
             peer_seq: 0,
             asked_at: None,
+            cancel_delivery: CancelDelivery::Confirmed,
         }
     }
 
@@ -523,6 +537,13 @@ pub(crate) fn apply_leg(
             beat: resend.then_some(BeatAction::Resend),
             ..Applied::NONE
         };
+    }
+    if reach == Reach::Finished
+        && ((mine && matches!(facts.kind, LegKind::Status(TaskState::Canceled)))
+            || (!mine && !non_terminal))
+        && let Some(record) = tasks.get_mut(task_id)
+    {
+        record.cancel_delivery = CancelDelivery::Confirmed;
     }
     if matches!(reach, Reach::Foreign | Reach::Finished | Reach::Ignored) {
         return Applied::NONE;
@@ -911,6 +932,9 @@ pub(crate) struct ClosedTask {
     /// Whether this node ended the task by a leg of its own, which a peer that still beats never
     /// got: see [`owes_end`].
     pub owes_end: bool,
+    /// Whether a cancel initiated by this node is still unconfirmed and eligible for resend on
+    /// peer sync.
+    pub cancel_unconfirmed: bool,
 }
 
 /// The reaped tasks, oldest dropped first once `cap` is reached. A map, because
@@ -1106,6 +1130,7 @@ pub(crate) fn record_own_cancel(
     );
     if let Some(rec) = tasks.get_mut(task_id) {
         rec.take_seq_applied(seq);
+        rec.cancel_delivery = CancelDelivery::Unconfirmed;
     }
 }
 
@@ -1434,8 +1459,9 @@ fn owed_end_legs(
         .collect()
 }
 
-/// Collect every task (live or reaped) whose terminal `canceled` end is owed to `peer_key`,
-/// so `on_peer_sync` can resend it on the next sync with that peer instead of waiting for a beat.
+/// Collect every task (live or reaped) with an unconfirmed cancel owed to `peer_key`, so
+/// `on_peer_sync` can resend it on the next sync with that peer without resending delivered or
+/// peer-initiated cancels.
 pub(crate) fn owed_cancels_for_peer(
     tasks: &HashMap<TaskId, TaskRecord>,
     closed: &ClosedTasks,
@@ -1444,12 +1470,16 @@ pub(crate) fn owed_cancels_for_peer(
     let mut ids: Vec<TaskId> = tasks
         .iter()
         .filter(|(_, rec)| {
-            rec.state == TaskState::Canceled && owes_end(rec) && rec.peer_key == *peer_key
+            rec.state == TaskState::Canceled
+                && rec.cancel_delivery == CancelDelivery::Unconfirmed
+                && owes_end(rec)
+                && rec.peer_key == *peer_key
         })
         .map(|(id, _)| id.clone())
         .collect();
     for (id, reaped) in &closed.by_id {
         if reaped.state == TaskState::Canceled
+            && reaped.cancel_unconfirmed
             && reaped.owes_end
             && reaped.peer_key == *peer_key
             && !ids.contains(id)
@@ -1469,17 +1499,28 @@ pub(crate) async fn send_owed_ends(
 ) {
     let owed = app.take_owed_ends();
     let legs = owed_end_legs(&app.tasks, &app.closed_tasks, &owed);
-    let ends: Vec<End<'_>> = legs
-        .iter()
-        .map(|(task_id, peer_key, ended, seq)| End {
-            task_id,
-            peer_key,
-            state: *ended,
-            reason: None,
-            seq: Some(*seq),
-        })
-        .collect();
-    send_ends(state, context, ends).await;
+    let mut sent_cancels = Vec::new();
+    for (task_id, peer_key, ended, seq) in &legs {
+        let mut metadata = serde_json::json!({});
+        metadata[META_SEQ] = (*seq).into();
+        let update = status_update_params::status_update(
+            context.mesh,
+            status_update_params::StatusUpdateParams::new(task_id, *ended).with_metadata(metadata),
+        );
+        if broadcast_status(state, context, peer_key, &update).await
+            && *ended == TaskState::Canceled
+        {
+            sent_cancels.push(task_id.clone());
+        }
+    }
+    for task_id in sent_cancels {
+        if let Some(rec) = app.tasks.get_mut(&task_id) {
+            rec.cancel_delivery = CancelDelivery::Confirmed;
+        }
+        if let Some(reaped) = app.closed_tasks.by_id.get_mut(&task_id) {
+            reaped.cancel_unconfirmed = false;
+        }
+    }
 }
 
 /// Sweep the registry for tasks idle past the debounce timeout, then
@@ -1576,6 +1617,7 @@ fn sweep_registry(
         let peer_silent = now.duration_since(rec.last_peer_activity) > timeout;
         if !rec.state.is_terminal() && peer_silent {
             rec.close(TaskState::Canceled, now);
+            rec.cancel_delivery = CancelDelivery::Unconfirmed;
             expired.push((task_id.clone(), rec.peer_key));
         }
     }
@@ -1601,6 +1643,7 @@ fn sweep_registry(
                     state: rec.state,
                     seq: rec.applied_seq,
                     owes_end: owes,
+                    cancel_unconfirmed: rec.cancel_delivery == CancelDelivery::Unconfirmed,
                 },
             );
         }
@@ -3566,6 +3609,7 @@ mod tests {
                     state: TaskState::Failed,
                     seq: 0,
                     owes_end: false,
+                    cancel_unconfirmed: false,
                 },
             );
         }
@@ -4959,6 +5003,7 @@ mod tests {
                 state: TaskState::Canceled,
                 seq: 4,
                 owes_end: true,
+                cancel_unconfirmed: false,
             },
         );
         assert_eq!(
@@ -4977,10 +5022,7 @@ mod tests {
     fn owed_cancels_for_peer_collects_live_and_reaped_cancels_for_that_peer_only() {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
-        tasks
-            .get_mut(&tid())
-            .expect("the test inserted this task earlier")
-            .close(TaskState::Canceled, start);
+        super::record_own_cancel(&mut tasks, &tid(), start);
         let target_peer = peer_key("calm-otter");
         let other_peer = peer_key("bright-fox");
 
@@ -4994,6 +5036,18 @@ mod tests {
                 state: TaskState::Canceled,
                 seq: 3,
                 owes_end: true,
+                cancel_unconfirmed: true,
+            },
+        );
+        reaped.insert(
+            TaskId::random(),
+            super::ClosedTask {
+                peer_key: target_peer,
+                peer: Nickname::from("calm-otter"),
+                state: TaskState::Canceled,
+                seq: 3,
+                owes_end: true,
+                cancel_unconfirmed: false,
             },
         );
         reaped.insert(
@@ -5004,6 +5058,7 @@ mod tests {
                 state: TaskState::Canceled,
                 seq: 2,
                 owes_end: true,
+                cancel_unconfirmed: true,
             },
         );
         reaped.insert(
@@ -5014,13 +5069,34 @@ mod tests {
                 state: TaskState::Completed,
                 seq: 2,
                 owes_end: true,
+                cancel_unconfirmed: false,
             },
         );
 
         let owed = super::owed_cancels_for_peer(&tasks, &reaped, &target_peer);
         assert!(
             owed.contains(&tid()) && owed.contains(&reaped_tid) && owed.len() == 2,
-            "sync resend collects live and reaped cancels for the syncing peer only, got: {owed:?}"
+            "sync resend collects only unconfirmed cancels for the syncing peer, got: {owed:?}"
+        );
+
+        // Once our cancel leg is confirmed delivered, sync resend stops for that task.
+        let delivered_cancel = authored_by("alice", &status_frame(TaskState::Canceled, None));
+        super::apply_leg(
+            &mut tasks,
+            &reaped,
+            super::Leg {
+                task_id: &tid(),
+                peer_key: &target_peer,
+                peer: None,
+                source: super::LegSource::Frame(&delivered_cancel),
+                mine: true,
+                now: start,
+            },
+        );
+        let after_delivery = super::owed_cancels_for_peer(&tasks, &reaped, &target_peer);
+        assert!(
+            !after_delivery.contains(&tid()) && after_delivery == vec![reaped_tid],
+            "confirmed cancel must not be resent on subsequent syncs, got: {after_delivery:?}"
         );
     }
 
@@ -5039,6 +5115,7 @@ mod tests {
                 state: TaskState::Completed,
                 seq: 8,
                 owes_end: true,
+                cancel_unconfirmed: false,
             },
         );
         let applied = receive_with(&mut tasks, &reaped, &tid(), &beat_with_progress(10, 3));
@@ -5387,6 +5464,7 @@ mod tests {
                 state: TaskState::Completed,
                 seq: 0,
                 owes_end: false,
+                cancel_unconfirmed: false,
             },
         );
 
