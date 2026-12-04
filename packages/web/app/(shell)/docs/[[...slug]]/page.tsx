@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation'
 import { importPage } from 'nextra/pages'
 
-import { SideNav, SiteNav } from '@/components/Shell'
+import { RELEASES, SideNav, SiteNav } from '@/components/Shell'
 import meta from '@/content/docs/_meta'
 
 const BASE = '/docs'
@@ -47,7 +47,10 @@ export default async function DocsPage(props: Props) {
       <div className="p-grid docs">
         <SideNav
           title="Docs"
-          items={PAGES.map((page) => ({ href: href(page.slug), label: page.title, current: page.slug === current }))}
+          items={[
+            ...PAGES.map((page) => ({ href: href(page.slug), label: page.title, current: page.slug === current })),
+            { href: RELEASES, label: 'Changelog', external: true },
+          ]}
         />
 
         <article data-span="4-9" data-span-s="row" data-pagefind-body>

@@ -1,6 +1,7 @@
 import { Search } from './Search'
 
 export const GITHUB = 'https://github.com/agent-habilis/agent-gossip'
+export const RELEASES = `${GITHUB}/releases`
 const DISCORD = 'https://discord.gg/Y88YJwEeuZ'
 
 const LINKS = [
@@ -49,6 +50,7 @@ export interface SideNavItem {
   href: string
   label: string
   current?: boolean
+  external?: boolean
 }
 
 export function SideNav({ title, items }: { title?: string; items: SideNavItem[] }) {
@@ -58,7 +60,11 @@ export function SideNav({ title, items }: { title?: string; items: SideNavItem[]
       <ul>
         {items.map((item) => (
           <li key={item.href}>
-            <a href={item.href} aria-current={item.current ? 'page' : undefined}>
+            <a
+              href={item.href}
+              aria-current={item.current ? 'page' : undefined}
+              {...(item.external && { target: '_blank', rel: 'noopener noreferrer', 'data-icon': '↗' })}
+            >
               {item.label}
             </a>
           </li>

@@ -1,4 +1,3 @@
-import { changelogHref } from '@/components/changelog'
 import { crateVersion } from '@/components/crateVersion'
 import { GITHUB, SideNav, SiteFooter, SiteNav } from '@/components/Shell'
 import { VersionChip } from '@/components/VersionChip'
@@ -27,7 +26,6 @@ const external = { target: '_blank', rel: 'noopener' } as const
 
 export default async function Landing() {
   const version = await crateVersion()
-  const releaseNotes = await changelogHref(version)
   return (
     <>
       <SiteNav current="home" />
@@ -40,7 +38,7 @@ export default async function Landing() {
             <div className="p-grid">
               <div data-span="6" data-span-s="row">
                 <p className="chip">
-                  <VersionChip fallback={version} href={releaseNotes} />
+                  <VersionChip fallback={version} />
                 </p>
                 <h1>
                   <span className="hero-brand">agent-gossip</span>

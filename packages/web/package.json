@@ -4,9 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "portless",
-    "predev:next": "NODE_ENV=development bun scripts/build-webapp.ts && bun scripts/copy-changelog.ts",
+    "predev:next": "NODE_ENV=development bun scripts/build-webapp.ts",
     "dev:next": "next dev",
-    "prebuild": "bun scripts/build-webapp.ts && bun scripts/copy-changelog.ts",
+    "prebuild": "bun scripts/build-webapp.ts",
     "build": "next build",
     "postbuild": "pagefind --site out --output-subdir _pagefind",
     "build:webapp": "bun scripts/build-webapp.ts",

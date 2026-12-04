@@ -3,17 +3,16 @@ import { useEffect, useState } from 'react'
 import { preconnect } from 'react-dom'
 
 import { FORMULA_ORIGIN, fetchFormulaVersion } from './formulaVersion'
+import { RELEASES } from './Shell'
 
 const TIMEOUT_MS = 3000
 
 interface Props {
   /** The crate version at build time: shown when the formula cannot be read. */
   fallback: string
-  /** Its release on the changelog page. */
-  href: string
 }
 
-export function VersionChip({ fallback, href }: Props) {
+export function VersionChip({ fallback }: Props) {
   // The fetch starts only after hydration; a warm connection shortens the
   // time the chip stays blank.
   preconnect(FORMULA_ORIGIN, { crossOrigin: 'anonymous' })
@@ -41,10 +40,16 @@ export function VersionChip({ fallback, href }: Props) {
   // The formula is the truth, even when the tap lags this build: the chip names
   // what `brew install` gives today.
   const shown = version ?? fallback
-  // A release newer than this build has no anchor on the deployed page yet.
-  const releaseNotes = shown === fallback ? href : href.replace(/#.*/, '')
   return (
-    <a className="p-button" data-variant="secondary" data-size="small" href={releaseNotes}>
+    <a
+      className="p-button"
+      data-variant="secondary"
+      data-size="small"
+      data-icon="↗"
+      href={RELEASES}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
       {/* The fallback holds the slot's width until the fetch settles, hidden
           rather than absent, so the chip never resizes the hero. */}
       <span className="version-slot" data-pending={version === undefined ? '' : undefined}>
