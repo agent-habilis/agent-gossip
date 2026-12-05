@@ -309,17 +309,45 @@ export function shouldHideCompletedTasks(
   return now - allTasksClosedAt >= COMPLETED_TASKS_HIDE_MS;
 }
 
-function syncTasksClosedTimestamp(now = Date.now()): void {
-  const allTasks = Array.from(runtime.tasks.values());
+export interface TaskBoard {
+  tasks: Map<string, TrackedTask>;
+  allTasksClosedAt: number | null;
+  tasksAutoHidden: boolean;
+}
+
+function syncTasksClosedTimestamp(board: TaskBoard = runtime, now = Date.now()): void {
+  const allTasks = Array.from(board.tasks.values());
   if (allTasks.length === 0 || allTasks.some((task) => task.status === 'open')) {
-    runtime.allTasksClosedAt = null;
-    runtime.tasksAutoHidden = false;
+    board.allTasksClosedAt = null;
+    board.tasksAutoHidden = false;
     return;
   }
-  if (runtime.allTasksClosedAt === null) {
-    runtime.allTasksClosedAt = now;
-    runtime.tasksAutoHidden = false;
+  if (board.allTasksClosedAt === null) {
+    board.allTasksClosedAt = now;
+    board.tasksAutoHidden = false;
   }
+}
+
+/**
+ * Track a batch of events on the board, and answer whether a task changed. The closure time follows each
+ * event in order: a task that opens and closes in one batch must restart the hide timer, as it does
+ * when its events come in separate batches.
+ */
+export function applyTaskEvents(
+  board: TaskBoard,
+  events: SurfacedEvent[],
+  gossip: string,
+  nickname: string,
+  now = Date.now(),
+): boolean {
+  let taskChanged = false;
+  for (const ev of events) {
+    if (trackTaskEvent(board.tasks, ev, gossip, nickname)) {
+      syncTasksClosedTimestamp(board, now);
+      taskChanged = true;
+    }
+  }
+  return taskChanged;
 }
 
 function toStopFn(handle: unknown): (() => void) | null {
@@ -489,6 +517,27 @@ export function formatPushPrompt(room: RoomEntry, events: SurfacedEvent[]): stri
   return lines.join('\n');
 }
 
+/** The events of a poll answer, or `null` when the answer is not a JSON array. */
+function parseEventArray(stdout: string | undefined): SurfacedEvent[] | null {
+  if (!stdout) return null;
+  try {
+    const raw = JSON.parse(stdout) as unknown;
+    return Array.isArray(raw) ? (raw as SurfacedEvent[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function maxSeqOf(events: SurfacedEvent[], floor: number): number {
+  let maxSeq = floor;
+  for (const ev of events) {
+    if (typeof ev.seq === 'number' && ev.seq > maxSeq) {
+      maxSeq = ev.seq;
+    }
+  }
+  return maxSeq;
+}
+
 function daemonWatcherKey(room: { gossip: string; nickname?: string; pid?: number }): string {
   return `${room.gossip}:${room.nickname ?? ''}:${room.pid ?? ''}`;
 }
@@ -504,40 +553,33 @@ async function watchRoom(
   let lastLoggedPassiveSeq = 0;
   try {
     if (seedHistoryOnly && !runtime.lastSeqByGossip.has(key)) {
-      const seed = await runCli($, [
-        'poll',
-        '--gossip',
-        gossip,
-        '--nickname',
-        nickname,
-        '--after',
-        '0',
-      ]);
-      if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) return;
-      if (seed.ok && seed.stdout) {
-        try {
-          const raw = JSON.parse(seed.stdout) as unknown;
-          const parsed = Array.isArray(raw) ? (raw as SurfacedEvent[]) : [];
-          let maxSeq = 0;
-          let taskChanged = false;
-          for (const ev of parsed) {
-            if (typeof ev.seq === 'number' && ev.seq > maxSeq) {
-              maxSeq = ev.seq;
-            }
-            if (trackTaskEvent(runtime.tasks, ev, gossip, nickname)) {
-              taskChanged = true;
-            }
-          }
-          setRoomCursor(key, maxSeq);
-          lastLoggedPassiveSeq = maxSeq;
-          if (taskChanged) {
-            syncTasksClosedTimestamp();
-            syncTaskShimmer($);
-            await $.ui.invalidate('ui.render');
-          }
-        } catch {
-          // Ignore malformed history snapshot and fall through to long-poll.
+      // Without a cursor, the long poll answers every retained event at once and replays old messages
+      // as new prompts: so the seed repeats until the daemon gives a snapshot.
+      let snapshot: SurfacedEvent[] | null = null;
+      while (snapshot === null) {
+        const seed = await runCli($, [
+          'poll',
+          '--gossip',
+          gossip,
+          '--nickname',
+          nickname,
+          '--after',
+          '0',
+        ]);
+        if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) return;
+        snapshot = seed.ok ? parseEventArray(seed.stdout) : null;
+        if (snapshot === null) {
+          await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
+          if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) return;
         }
+      }
+      const maxSeq = maxSeqOf(snapshot, 0);
+      const taskChanged = applyTaskEvents(runtime, snapshot, gossip, nickname);
+      setRoomCursor(key, maxSeq);
+      lastLoggedPassiveSeq = maxSeq;
+      if (taskChanged) {
+        syncTaskShimmer($);
+        await $.ui.invalidate('ui.render');
       }
     }
     while (runtime.sessionAlive && runtime.activeWatchers.get(key)) {
@@ -574,18 +616,8 @@ async function watchRoom(
       }
       if (parsed.length === 0) continue;
 
-      let maxSeq = cursor;
-      let taskChanged = false;
-      for (const ev of parsed) {
-        if (typeof ev.seq === 'number' && ev.seq > maxSeq) {
-          maxSeq = ev.seq;
-        }
-        if (trackTaskEvent(runtime.tasks, ev, gossip, nickname)) {
-          taskChanged = true;
-        }
-      }
-      if (taskChanged) {
-        syncTasksClosedTimestamp();
+      const maxSeq = maxSeqOf(parsed, cursor);
+      if (applyTaskEvents(runtime, parsed, gossip, nickname)) {
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
       }
@@ -613,12 +645,20 @@ async function watchRoom(
           nickname,
         };
       await $.ui.invalidate('ui.render');
+      // The cursor moves only when the prompt entered: a dropped or failed submit keeps the batch
+      // pending, and the next poll answers it again.
+      let entered = false;
       try {
-        await $.prompt.submit({
+        const result = await $.prompt.submit({
           text: formatPushPrompt(room, waking),
         });
-        setRoomCursor(key, maxSeq);
+        entered = result.drop === undefined;
       } catch {
+        entered = false;
+      }
+      if (entered) {
+        setRoomCursor(key, maxSeq);
+      } else {
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
       }
     }
@@ -657,15 +697,31 @@ function syncRoomWatchers($: EngineInterface, seedHistoryOnly = false): void {
     const key = daemonWatcherKey(room);
     if (runtime.activeWatchers.has(key)) continue;
     if (runtime.activeWatchers.size >= MAX_WATCHERS) break;
-    void watchRoom($, key, room.gossip, room.nickname, seedHistoryOnly);
+    // An unload of the plugin aborts the pending `$` call of a watcher, and the watcher ends with it.
+    watchRoom($, key, room.gossip, room.nickname, seedHistoryOnly).catch(() => undefined);
   }
+}
+
+/**
+ * The `session` call names the Claude Code process as the session. The MCP server records that process as
+ * the anchor of the daemons it starts, and a bare `session` would take the parent of this child instead,
+ * which the host does not promise to be Claude Code or a child of it.
+ */
+async function sessionArgs($: EngineInterface): Promise<string[]> {
+  let claudePid: string | undefined;
+  try {
+    claudePid = (await $.process.hookEnv()).CLAUDE_PID;
+  } catch {
+    claudePid = undefined;
+  }
+  return claudePid ? ['session', '--session-pid', claudePid] : ['session'];
 }
 
 async function refreshRooms(
   $: EngineInterface,
   options?: { seedHistoryOnly?: boolean },
 ): Promise<void> {
-  const res = await runCli($, ['session']);
+  const res = await runCli($, await sessionArgs($));
   if (!res.ok) {
     return;
   }
@@ -882,7 +938,7 @@ export function register(on: On): void {
     await refreshRooms($, { seedHistoryOnly: true });
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
-        void refreshRooms($);
+        refreshRooms($).catch(() => undefined);
       });
       runtime.stopPolling = toStopFn(stop);
     }

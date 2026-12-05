@@ -1,6 +1,6 @@
 use anyhow::Result;
 use habilis_network::embed::RosterSnapshot;
-#[cfg(feature = "adversarial")]
+#[cfg(any(feature = "adversarial", feature = "test-node"))]
 use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{MessageBody, Nickname};
@@ -52,7 +52,7 @@ pub(crate) enum SessionRequest {
     /// The author key of this member. The slot of its meta entry is the hex of that key.
     #[cfg(feature = "test-node")]
     OwnKey {
-        response: oneshot::Sender<habilis_network::protocol::AuthorKey>,
+        response: oneshot::Sender<AuthorKey>,
     },
     /// Snapshot the live peer roster (active + quiet, recency-sorted).
     Peers {

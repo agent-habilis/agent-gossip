@@ -2,18 +2,18 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
-use std::time::Duration;
 
 use habilis_network::protocol::{MeshId, Nickname};
 use habilis_network::runtime::state_file;
 use habilis_network::util::process;
+use habilis_network::util::process_start::ProcessStart;
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
-use super::{GossipSummary, MeshRef, not_in_mesh_error};
+use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::cli::info_response::{self, InfoResponse};
-use crate::cli::{ready_state_file, send};
+use crate::cli::{ready_state_file, send, session};
 
 /// Maximum number of per-gossip fetch cursors held in memory. When full, the
 /// oldest entry is evicted so memory stays bounded over year-long runs.
@@ -24,7 +24,6 @@ const MAX_CURSORS: usize = 64;
 const MAX_SPAWNED: usize = 64;
 
 const READY_TIMEOUT_SECS: u64 = 30;
-const LEAVE_TIMEOUT_SECS: u64 = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedDaemon {
@@ -300,10 +299,10 @@ impl DaemonBridge {
         })
     }
 
-    pub(crate) async fn leave(&self, gossip: Option<&str>) -> Result<(), McpError> {
+    pub(crate) async fn leave(&self, gossip: Option<&str>) -> Result<LeaveResult, McpError> {
         let daemons = self.session_daemons().await;
         if daemons.is_empty() {
-            return Ok(());
+            return Ok(LeaveResult::left());
         }
         let target: Option<InfoResponse> = match gossip {
             Some(wanted) => select_matching_daemon(daemons, wanted)?,
@@ -316,27 +315,26 @@ impl DaemonBridge {
             }
         };
         let Some(info) = target else {
-            return Ok(());
+            return Ok(LeaveResult::left());
         };
-        let _ = process::terminate(info.pid);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(LEAVE_TIMEOUT_SECS);
-        let mut confirmed_gone = false;
-        while tokio::time::Instant::now() < deadline {
-            let live = info_response::live_daemons().await;
-            let still_live = live.into_iter().any(|item| item.pid == info.pid);
-            if !still_live {
-                confirmed_gone = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        if confirmed_gone && let Ok(mut spawned) = self.spawned.lock() {
-            spawned.retain(|entry| entry.pid != info.pid);
+        let confirmed = session::stop_daemon(&info.gossip, &info.nickname, info.pid).await;
+        // An unconfirmed stop keeps the cursor and the spawned record: the daemon can still run, and a
+        // second leave or a fetch picks up from them.
+        if !confirmed {
+            return Ok(LeaveResult::unconfirmed(format!(
+                "the daemon of gossip {} (pid {}) did not confirm its stop in {} s",
+                info.gossip,
+                info.pid,
+                session::LEAVE_CONFIRM_SECS
+            )));
         }
         if let Ok(mut cursors) = self.cursors.lock() {
             cursors.remove(&info.gossip);
         }
-        Ok(())
+        if let Ok(mut spawned) = self.spawned.lock() {
+            spawned.retain(|entry| entry.pid != info.pid);
+        }
+        Ok(LeaveResult::left())
     }
 
     pub(crate) async fn send_ipc(
@@ -360,7 +358,7 @@ impl DaemonBridge {
     }
 
     fn record_spawned(&self, pid: u32, state_file: PathBuf) {
-        let start_time = live_start_time(pid);
+        let start_time = live_start(pid);
         if let Ok(mut guard) = self.spawned.lock() {
             if guard.len() >= MAX_SPAWNED {
                 guard.pop_front();
@@ -371,14 +369,6 @@ impl DaemonBridge {
                 state_file,
             });
         }
-    }
-}
-
-fn live_start_time(pid: u32) -> Option<u64> {
-    use habilis_network::util::process_start::ProcessStart;
-    match process::start_of(pid) {
-        ProcessStart::Live(start) => Some(start),
-        ProcessStart::Gone | ProcessStart::Unknown(_) => None,
     }
 }
 
@@ -396,12 +386,19 @@ impl Drop for DaemonBridge {
         for entry in guard.drain(..) {
             let same_process = entry
                 .start_time
-                .is_some_and(|recorded| live_start_time(entry.pid) == Some(recorded));
+                .is_some_and(|recorded| live_start(entry.pid) == Some(recorded));
             if same_process {
                 let _ = process::terminate(entry.pid);
             }
             let _ = std::fs::remove_file(&entry.state_file);
         }
+    }
+}
+
+fn live_start(pid: u32) -> Option<u64> {
+    match process::start_of(pid) {
+        ProcessStart::Live(start) => Some(start),
+        ProcessStart::Gone | ProcessStart::Unknown(_) => None,
     }
 }
 

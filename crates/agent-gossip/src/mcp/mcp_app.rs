@@ -6,7 +6,8 @@ pub(crate) const DISCOVER_APP_URI: &str = "ui://agent-gossip/discover.html";
 pub(crate) const STATUS_APP_URI: &str = "ui://agent-gossip/status.html";
 const MCP_APP_MIME: &str = "text/html;profile=mcp-app";
 
-const DISCOVER_HTML: &str = r#"<!doctype html>
+const DISCOVER_HTML: &str = concat!(
+    r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>agent-gossip · Discover</title>
 <style>
@@ -74,14 +75,19 @@ const DISCOVER_HTML: &str = r#"<!doctype html>
       notify('ui/notifications/initialized', {});
       return;
     }
-    const raw = msg.params?.result || msg.result || msg.data;
+    // A notification carries the `CallToolResult` as its params; a reply to our own call, as its result.
+    const raw = msg.method === 'ui/notifications/tool-result' ? msg.params : msg.result;
     const payload = decodePayload(raw);
     if (payload && Array.isArray(payload.gossips)) { rooms = payload.gossips; render(); }
   });
-  initId = post('ui/initialize', { protocolVersion: '2026-01-26', capabilities: {} });
-</script></body></html>"#;
+  initId = post('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'agent-gossip', version: '"#,
+    env!("CARGO_PKG_VERSION"),
+    r#"' }, appCapabilities: {} });
+</script></body></html>"#
+);
 
-const STATUS_HTML: &str = r#"<!doctype html>
+const STATUS_HTML: &str = concat!(
+    r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>agent-gossip · Active Gossips</title>
 <style>
@@ -96,6 +102,7 @@ const STATUS_HTML: &str = r#"<!doctype html>
 <script>
   const root = document.getElementById('root');
   let initId = null;
+  const leaveIds = new Set();
   function post(method, params) {
     const id = Date.now() + Math.floor(Math.random() * 1000);
     window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
@@ -128,7 +135,7 @@ const STATUS_HTML: &str = r#"<!doctype html>
         <button data-leave="${g.gossip}">Leave</button>
       </div>`).join('');
     root.querySelectorAll('button[data-leave]').forEach(btn => {
-      btn.onclick = () => post('tools/call', { name: 'leave_gossip', arguments: { gossip: btn.dataset.leave } });
+      btn.onclick = () => leaveIds.add(post('tools/call', { name: 'leave_gossip', arguments: { gossip: btn.dataset.leave } }));
     });
   }
   window.addEventListener('message', (ev) => {
@@ -138,12 +145,20 @@ const STATUS_HTML: &str = r#"<!doctype html>
       notify('ui/notifications/initialized', {});
       return;
     }
-    const raw = msg.params?.result || msg.result || msg.data;
+    // A notification carries the `CallToolResult` as its params; a reply to our own call, as its result.
+    const raw = msg.method === 'ui/notifications/tool-result' ? msg.params : msg.result;
+    if (leaveIds.delete(msg.id)) {
+      post('tools/call', { name: 'list_gossips', arguments: {} });
+      return;
+    }
     const payload = decodePayload(raw);
     if (payload && (Array.isArray(payload.gossips) || payload.gossip)) render(payload);
   });
-  initId = post('ui/initialize', { protocolVersion: '2026-01-26', capabilities: {} });
-</script></body></html>"#;
+  initId = post('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'agent-gossip', version: '"#,
+    env!("CARGO_PKG_VERSION"),
+    r#"' }, appCapabilities: {} });
+</script></body></html>"#
+);
 
 pub(crate) fn list_resources() -> ListResourcesResult {
     let discover_base = Resource::new(DISCOVER_APP_URI, "discover-gossips-ui")

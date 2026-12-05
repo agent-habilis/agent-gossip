@@ -46,7 +46,7 @@ pub(crate) mod ready_state_file;
 mod reply;
 mod run_session;
 pub(crate) mod send;
-mod session;
+pub(crate) mod session;
 mod session_file;
 mod session_key;
 mod signal;

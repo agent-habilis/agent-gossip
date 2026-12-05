@@ -1,5 +1,5 @@
 use habilis_network::embed::RosterSnapshot;
-#[cfg(feature = "adversarial")]
+#[cfg(any(feature = "adversarial", feature = "test-node"))]
 use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{MeshId, MeshName, MessageBody, Nickname};
@@ -257,9 +257,7 @@ impl InProcessSession {
 
     /// The author key of this member.
     #[cfg(feature = "test-node")]
-    pub(crate) async fn own_key(
-        &self,
-    ) -> Result<habilis_network::protocol::AuthorKey, SessionError> {
+    pub(crate) async fn own_key(&self) -> Result<AuthorKey, SessionError> {
         self.call(|response| SessionRequest::OwnKey { response })
             .await
     }

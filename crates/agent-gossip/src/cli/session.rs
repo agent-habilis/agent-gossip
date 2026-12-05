@@ -21,7 +21,7 @@ use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to end before reporting it unconfirmed. Outlasts the engine's
 /// own leave budget.
-pub(super) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
+pub(crate) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
 
 /// The daemons of the runtime base that run. The registry holds a lock file for each mesh and nickname
 /// that was used, and a daemon that runs has a record in it whose pid and start name a live process.
@@ -247,9 +247,47 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         owned_sessions(live, &Selector::resolve(session, session_pid)?)
     };
 
+    let stopped = stop(matched).await;
+    let left_json: Vec<serde_json::Value> = stopped
+        .iter()
+        .map(|(target, confirmed)| {
+            let mut obj = target_json(target);
+            obj["confirmed"] = (*confirmed).into();
+            obj
+        })
+        .collect();
+
+    leftovers::sweep_dead_members(&base);
+    leftovers::sweep_logs(&base);
+
+    let report = serde_json::json!({
+        "ok": true,
+        "left": left_json,
+        "other_sessions": other_sessions,
+    });
+    println!("{report}");
+    Ok(())
+}
+
+/// Stop the daemon of `mesh` and `nickname` whose process is `pid`, through its record in the registry, and
+/// answer whether the stop is confirmed. A daemon with no record runs no more, so its stop is confirmed.
+pub(crate) async fn stop_daemon(mesh: &str, nickname: &str, pid: u32) -> bool {
+    let named = discover(&runtime_base())
+        .into_iter()
+        .filter(|target| target.mesh == mesh && target.nickname == nickname && target.pid == pid);
+    let targets: Vec<Target> = named.collect();
+    if targets.is_empty() {
+        return true;
+    }
+    stop(targets).await.iter().all(|(_, confirmed)| *confirmed)
+}
+
+/// Signal each target and wait, with 1 shared limit, until its daemon has ended. The `bool` says whether
+/// the stop is confirmed.
+async fn stop(targets: Vec<Target>) -> Vec<(Target, bool)> {
     // A failed SIGTERM (EPERM/vanished pid) is reported per entry, not a hard error: the other matches
     // must still be signalled.
-    let signalled: Vec<(Target, bool)> = matched
+    let signalled: Vec<(Target, bool)> = targets
         .into_iter()
         .map(|target| {
             // A daemon that ended on its own between the discovery and this check is gone, and
@@ -265,27 +303,15 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     for (target, sent) in &signalled {
         waits.push(sent.then(|| wait_for_stop(target.lock.clone())));
     }
-    let mut left_json = Vec::new();
-    for ((target, _), wait) in signalled.iter().zip(waits) {
+    let mut stopped = Vec::new();
+    for ((target, _), wait) in signalled.into_iter().zip(waits) {
         let confirmed = match wait {
             Some(wait) => stopped_before(wait, deadline).await,
             None => false,
         };
-        let mut obj = target_json(target);
-        obj["confirmed"] = confirmed.into();
-        left_json.push(obj);
+        stopped.push((target, confirmed));
     }
-
-    leftovers::sweep_dead_members(&base);
-    leftovers::sweep_logs(&base);
-
-    let report = serde_json::json!({
-        "ok": true,
-        "left": left_json,
-        "other_sessions": other_sessions,
-    });
-    println!("{report}");
-    Ok(())
+    stopped
 }
 
 /// Whether the record of the target says, now, that its daemon runs. The pid is signalled on this word
