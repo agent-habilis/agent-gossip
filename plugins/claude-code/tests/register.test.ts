@@ -1,5 +1,5 @@
 import type { On } from 'claude-code';
-import { expect, mock, test } from 'claude-code/testing';
+import { type Engine, expect, mock, test } from 'claude-code/testing';
 import {
   applyTaskEvents,
   COMPLETED_TASKS_HIDE_MS,
@@ -9,7 +9,9 @@ import {
   formatTaskRow,
   formatTaskSummaryHeader,
   formatToolSummary,
+  graphRoleOf,
   isGossipToolName,
+  isHeaderHidden,
   isWorkingTask,
   parseSessionList,
   register,
@@ -145,6 +147,43 @@ test('formats AbovePrompt status band only when rooms are active', () => {
       { gossip: 'abc123', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
     ]),
   ).toBe('💬 on #swift-cedar as <alice> with 3 peers');
+});
+
+test('the header names the graph role and instance when the agent holds a node', () => {
+  const rooms = [{ gossip: 'abc123', name: 'dawn-abyss', nickname: 'equal-stoop', peer_count: 4 }];
+  expect(formatAbovePromptText(rooms, { node: 'worker', instance: '1df4656' })).toBe(
+    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker in graph 1df4656',
+  );
+  expect(formatAbovePromptText(rooms, { node: 'worker' })).toBe(
+    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker',
+  );
+});
+
+test('the graph role is read from the own meta entry, by pubkey or else by nickname', () => {
+  const document = {
+    k1: { nickname: 'foam-stair', node: 'leader', instance: '1df4656', leader: true },
+    k2: { node: 'worker', instance: '1df4656' },
+    k3: { nickname: 'loner' },
+  };
+  expect(graphRoleOf(document, { gossip: 'g', nickname: 'x', pubkey: 'k2' })).toEqual({
+    node: 'worker',
+    instance: '1df4656',
+  });
+  expect(graphRoleOf(document, { gossip: 'g', nickname: 'foam-stair' })).toEqual({
+    node: 'leader',
+    instance: '1df4656',
+  });
+  expect(graphRoleOf(document, { gossip: 'g', nickname: 'loner' })).toBeNull();
+  expect(graphRoleOf(null, { gossip: 'g', nickname: 'loner' })).toBeNull();
+});
+
+test('only 1 and true hide the header', () => {
+  expect(isHeaderHidden('1')).toBe(true);
+  expect(isHeaderHidden(' TRUE ')).toBe(true);
+  expect(isHeaderHidden(undefined)).toBe(false);
+  expect(isHeaderHidden('')).toBe(false);
+  expect(isHeaderHidden('0')).toBe(false);
+  expect(isHeaderHidden('yes')).toBe(false);
 });
 
 test('parses session list JSON shapes', () => {
@@ -492,7 +531,8 @@ test('a task that opens and completes in one batch restarts the hide timer', () 
   expect(shouldHideCompletedTasks(Array.from(board.tasks.values()), board.allTasksClosedAt, now)).toBe(false);
 });
 
-function answerSessionLifecycle(on: On): void {
+function answerSessionLifecycle(on: On, env: Record<string, string> = {}): void {
+  on('env.get', (_$, event) => ({ value: env[event.name] }));
   on('command.register', (_$, event) => ({ value: { command: event.name } }));
   on('ui.invalidate', () => ({ value: undefined }));
   on('session.start', (_$, event) => ({ cwd: event.cwd }));
@@ -539,6 +579,78 @@ test('the room list falls back to the caller as the session when the host gives 
   await $.session.end({ sessionId: 'session-no-pid' } as never);
 
   expect(sessionCalls[0]).toEqual(['agent-gossip', 'session']);
+});
+
+async function mountBand($: Engine) {
+  return $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 3,
+      bodyColumns: 120,
+      scroll: DEFAULT_SCROLL,
+      view: { columns: 120, rows: 3 },
+    } as never,
+    viewport: { columns: 120, rows: 3 },
+  });
+}
+
+function answerGraphRoom(on: On, env: Record<string, string> = {}): void {
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(
+        JSON.stringify({
+          sessions: [
+            { gossip: 'graphroom01', name: 'dawn-abyss', nickname: 'equal-stoop', pubkey: 'k2', peer_count: 4, pid: 80 },
+          ],
+        }),
+      );
+    }
+    if (argv[1] === 'meta') {
+      return ran(JSON.stringify({ ok: true, document: { k2: { node: 'worker', instance: '1df4656' } } }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+    return ran('', 1);
+  });
+  answerSessionLifecycle(on, env);
+}
+
+test('the band header shows the graph role from the room meta', async ($, on) => {
+  const clock = mock.clock(on);
+  answerGraphRoom(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'graph' } as never);
+
+  expect(drawn).toContain('#dawn-abyss');
+  expect(drawn).toContain('"worker"');
+  expect(drawn).toContain(' in graph ');
+  expect(drawn).toContain('"1df4656"');
+});
+
+test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
+  const clock = mock.clock(on);
+  answerGraphRoom(on, { AGENT_GOSSIP_HIDE_HEADER: '1' });
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'hidden' } as never);
+
+  expect(drawn).not.toContain('#dawn-abyss');
+  expect(drawn).not.toContain('1df4656');
 });
 
 test('the long poll starts only after a seed snapshot succeeds', async ($, on) => {

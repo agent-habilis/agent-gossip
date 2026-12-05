@@ -97,6 +97,16 @@ interface RuntimeState {
   tasks: Map<string, TrackedTask>;
   allTasksClosedAt: number | null;
   tasksAutoHidden: boolean;
+  /** `AGENT_GOSSIP_HIDE_HEADER`: a statusline that already shows the room makes the header a duplicate. */
+  hideHeader: boolean;
+  /** This agent's role in a graph, from the meta of the room the header shows. */
+  primaryGraph: GraphRole | null;
+}
+
+/** This agent's place in an agent-graph: its node, and the name of the graph instance. */
+export interface GraphRole {
+  node: string;
+  instance?: string;
 }
 
 const runtime: RuntimeState = {
@@ -111,6 +121,8 @@ const runtime: RuntimeState = {
   tasks: new Map(),
   allTasksClosedAt: null,
   tasksAutoHidden: false,
+  hideHeader: false,
+  primaryGraph: null,
 };
 
 async function runCli(
@@ -760,9 +772,11 @@ async function refreshRooms($: EngineInterface): Promise<void> {
   }
   const rooms = parseSessionList(res.stdout ?? '');
   runtime.rooms = rooms;
-  const fp = JSON.stringify(
+  runtime.primaryGraph = runtime.hideHeader ? null : await readPrimaryGraph($, rooms[0]);
+  const fp = JSON.stringify([
     rooms.map((room) => [room.gossip, room.name, room.peer_count, room.nickname]),
-  );
+    runtime.primaryGraph,
+  ]);
   if (fp !== runtime.lastFingerprint) {
     runtime.lastFingerprint = fp;
     await $.ui.invalidate('ui.render');
@@ -867,14 +881,61 @@ export function formatToolSummary(
   }
 }
 
-export function formatAbovePromptText(rooms: RoomEntry[]): string | null {
+export function formatAbovePromptText(
+  rooms: RoomEntry[],
+  graph: GraphRole | null = null,
+): string | null {
   if (!Array.isArray(rooms) || rooms.length === 0 || !rooms[0]) return null;
   const primary = rooms[0];
   const label = formatRoomRef(primary, 10);
   const peers = primary.peer_count ?? 1;
   const extra = rooms.length > 1 ? ` +${rooms.length - 1}` : '';
   const nick = primary.nickname ? ` as ${formatNickRef(primary.nickname)}` : '';
-  return `💬 on ${label}${extra}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}`;
+  const role = graph
+    ? ` · ${graph.node}${graph.instance ? ` in graph ${graph.instance}` : ''}`
+    : '';
+  return `💬 on ${label}${extra}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`;
+}
+
+/** Only `1` and `true` hide the header, so a typo or an empty value leaves it shown. */
+export function isHeaderHidden(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+/**
+ * This agent's graph role from a gossip meta document: its own entry is keyed by its pubkey, or
+ * carries its nickname where the session gave no pubkey. `null` when the agent holds no node.
+ */
+export function graphRoleOf(document: unknown, room: RoomEntry): GraphRole | null {
+  if (!document || typeof document !== 'object') return null;
+  const entries = document as Record<string, unknown>;
+  const byKey = room.pubkey ? entries[room.pubkey] : undefined;
+  const own =
+    byKey ??
+    Object.values(entries).find(
+      (entry) =>
+        Boolean(room.nickname) &&
+        typeof entry === 'object' &&
+        entry !== null &&
+        (entry as { nickname?: unknown }).nickname === room.nickname,
+    );
+  if (!own || typeof own !== 'object') return null;
+  const { node, instance } = own as { node?: unknown; instance?: unknown };
+  if (typeof node !== 'string' || !node) return null;
+  return typeof instance === 'string' && instance ? { node, instance } : { node };
+}
+
+async function readPrimaryGraph($: EngineInterface, room: RoomEntry | undefined): Promise<GraphRole | null> {
+  if (!room?.nickname) return null;
+  const res = await runCli($, ['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname]);
+  if (!res.ok || !res.stdout) return null;
+  try {
+    const parsed = JSON.parse(res.stdout) as { document?: unknown };
+    return graphRoleOf(parsed.document, room);
+  } catch {
+    return null;
+  }
 }
 
 function truncate(text: string, max: number): string {
@@ -976,6 +1037,12 @@ export function register(on: On): void {
       // Skip if the user already defines /gossip-doctor.
     }
     runtime.sessionAlive = true;
+    try {
+      runtime.hideHeader = isHeaderHidden(await $.env.get('AGENT_GOSSIP_HIDE_HEADER'));
+    } catch {
+      // A host that cannot read the variable keeps the header shown.
+      runtime.hideHeader = false;
+    }
     await refreshRooms($);
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
@@ -1026,10 +1093,11 @@ export function register(on: On): void {
     const showTasks =
       allTasks.length > 0 &&
       !shouldHideCompletedTasks(allTasks, runtime.allTasksClosedAt, Date.now());
-    if (!primary && !showTasks) return next(event);
+    const showHeader = Boolean(primary) && !runtime.hideHeader;
+    if (!showHeader && !showTasks) return next(event);
     const { Box, Text } = await $.ui.resolve(event);
     const rows = [];
-    if (primary) {
+    if (primary && showHeader) {
       const roomLabel = formatRoomRef(primary, 10);
       const peers = primary.peer_count ?? 1;
       const extra = runtime.rooms.length > 1 ? ` +${runtime.rooms.length - 1}` : '';
@@ -1045,10 +1113,19 @@ export function register(on: On): void {
         headerChildren.push(Text({ color: 'blue', children: [formatNickRef(primary.nickname)] }));
       }
       headerChildren.push(` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`);
+      const graph = runtime.primaryGraph;
+      if (graph) {
+        headerChildren.push(' · ');
+        headerChildren.push(Text({ color: 'blue', children: [graph.node] }));
+        if (graph.instance) {
+          headerChildren.push(' in graph ');
+          headerChildren.push(Text({ color: 'blue', children: [graph.instance] }));
+        }
+      }
       rows.push(Text({ children: headerChildren }));
     }
     if (showTasks) {
-      if (primary) {
+      if (showHeader) {
         rows.push(Text({ children: [' '] }));
       }
       rows.push(Text({ dimColor: true, children: [formatTaskSummaryHeader(allTasks)] }));
