@@ -248,12 +248,20 @@ impl McpClient {
     }
 }
 
+/// Stop every daemon that keeps its state in `runtime_base`. A detached daemon writes its state file at
+/// the default path, `<runtime_base>/<gossip prefix>/<nickname>.state.json`, and outlives the server
+/// while the test process, its session, runs.
 fn cleanup_spawned_daemons(runtime_base: &std::path::Path) {
-    let Ok(entries) = fs::read_dir(runtime_base.join("mcp-sessions")) else {
+    let Ok(folders) = fs::read_dir(runtime_base) else {
         return;
     };
-    for entry in entries.flatten() {
-        let Ok(raw) = fs::read_to_string(entry.path()) else {
+    let gossip_folders = folders
+        .flatten()
+        .filter_map(|folder| fs::read_dir(folder.path()).ok());
+    let paths = gossip_folders.flat_map(|entries| entries.flatten().map(|entry| entry.path()));
+    let state_files = paths.filter(|path| path.to_string_lossy().ends_with(".state.json"));
+    for path in state_files {
+        let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -2099,24 +2107,31 @@ fn run_cli(base: &std::path::Path, args: &[&str]) -> std::process::Output {
         .expect("the built binary exists next to the test executable, so the process starts")
 }
 
-/// Start a detached loopback room with the CLI `create` and `extra`, wait
-/// until it is ready, and return its state file.
-fn start_cli_room(base: &std::path::Path, extra: &[&str]) -> serde_json::Value {
-    let sessions = base.join("sessions");
-    fs::create_dir_all(&sessions).expect("the test temp dir is writable");
-    let state_file = sessions.join("cli-room.json");
+/// Start a detached loopback room of the session `session_pid` with the CLI `create` and `extra`, on
+/// a state file that the CLI chose, and return the state file once the daemon is ready.
+fn start_cli_room(base: &std::path::Path, session_pid: &str, extra: &[&str]) -> serde_json::Value {
+    let state_file = base.join("cli-room.json");
     let state_arg = state_file.display().to_string();
     let mut create = vec!["create", "--lookup", "loopback", "--state-file", &state_arg];
+    create.extend_from_slice(&["--session-pid", session_pid, "--detach"]);
     create.extend_from_slice(extra);
     let created = run_cli(base, &create);
     assert!(
         created.status.success(),
-        "the CLI create launches a detached daemon: {created:?}"
+        "the detached launcher exits 0 once the daemon serves: {created:?}"
     );
+    let identity: serde_json::Value = serde_json::from_slice(&created.stdout)
+        .expect("the launcher prints the identity of the daemon as one JSON line");
     let ready = run_cli(base, &["ready", "--state-file", &state_arg]);
     assert!(ready.status.success(), "the daemon gets ready: {ready:?}");
     let text = fs::read_to_string(&state_file).expect("the ready daemon wrote its state file");
-    serde_json::from_str(&text).expect("the state file holds JSON written by the daemon")
+    let state: serde_json::Value =
+        serde_json::from_str(&text).expect("the state file holds JSON written by the daemon");
+    assert_eq!(
+        identity["pid"], state["pid"],
+        "the launcher prints the identity of the daemon that serves, not its own"
+    );
+    state
 }
 
 /// A room that the CLI started in this session has its state file where the
@@ -2126,7 +2141,7 @@ fn gossip_info_finds_the_key_of_a_room_that_the_cli_started() {
     let mut client = McpClient::spawn();
     let base = client.runtime_base.clone();
     let owner = std::process::id().to_string();
-    let room = start_cli_room(&base, &["--name", "cli-room", "--owner-pid", &owner]);
+    let room = start_cli_room(&base, &owner, &["--name", "cli-room"]);
 
     let info = tool_result_json(&client.tool_call(
         10,
@@ -2231,16 +2246,7 @@ fn a_second_join_with_one_invite_starts_no_second_daemon() {
         .parse()
         .expect("the shell prints the pid of the orphan sleep");
     let owner = host_owner.to_string();
-    let host = start_cli_room(
-        &base,
-        &[
-            "--name",
-            "invite-host",
-            "--invite-only",
-            "--owner-pid",
-            &owner,
-        ],
-    );
+    let host = start_cli_room(&base, &owner, &["--name", "invite-host", "--invite-only"]);
     let host_pid = host["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
     let gossip = host["gossip"]
         .as_str()
@@ -2329,11 +2335,11 @@ fn a_room_outlives_its_mcp_server_and_the_next_server_adopts_it() {
     );
 }
 
-/// A host can start the MCP server through a wrapper process, and a plugin can
-/// call the CLI with no session pid. The CLI then names its parent, the
-/// harness, as the session, and the room of the wrapped server is below it.
+/// A host can start the MCP server through a wrapper process. The server records its parent, the
+/// wrapper, as the session of its rooms, and ownership is that record and not the process tree: the
+/// wrapper's pid lists the room, and the harness above the wrapper does not.
 #[test]
-fn a_bare_session_call_from_the_harness_lists_the_room_of_a_wrapped_server() {
+fn a_wrapped_server_records_its_wrapper_as_the_session_of_its_room() {
     let seq = RUNTIME_BASE_SEQ.fetch_add(1, Ordering::Relaxed);
     let runtime_base = PathBuf::from(format!("/tmp/agw-{}-{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&runtime_base);
@@ -2363,11 +2369,18 @@ fn a_bare_session_call_from_the_harness_lists_the_room_of_a_wrapped_server() {
         .expect("create_gossip result must include the room id")
         .to_owned();
 
-    let listed = run_cli(&runtime_base, &["session"]);
-    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let wrapper_pid = client.child.id().to_string();
+    let named = run_cli(&runtime_base, &["session", "--session-pid", &wrapper_pid]);
+    let named_stdout = String::from_utf8_lossy(&named.stdout);
     assert!(
-        stdout.contains(&gossip),
-        "the test process is the harness, and the wrapped server runs below it: {stdout}"
+        named_stdout.contains(&gossip),
+        "the wrapper is the parent of the server, so it is the session the room records: {named:?}"
+    );
+    let bare = run_cli(&runtime_base, &["session"]);
+    let bare_stdout = String::from_utf8_lossy(&bare.stdout);
+    assert!(
+        bare.status.success() && !bare_stdout.contains(&gossip),
+        "the test process is an ancestor of the room but not its recorded session: {bare:?}"
     );
 }
 
@@ -2442,8 +2455,8 @@ fn session_lists_an_mcp_room_for_the_named_session_pid_from_outside_its_process_
         "session --session-pid must list the room that the MCP server created: {named}"
     );
 
-    // Without the pid, the caller names its own parent, which is not in the
-    // tree of the MCP server, so the room is counted as another session.
+    // Without the pid, the caller names its own parent, init, which is no
+    // session, so the room is not claimed.
     let (bare, _) = session_from_orphan(&client.runtime_base, &[]);
     assert!(
         !bare.contains(&gossip),

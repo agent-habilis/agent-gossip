@@ -51,16 +51,31 @@ pub(crate) struct SharedServerOpts {
     #[arg(long)]
     pub state_file: Option<std::path::PathBuf>,
 
-    /// Run the daemon detached from the launching process, owned by this pid.
-    /// The launcher exits at once; the daemon stops within seconds after the
-    /// owner process exits. Use the pid of the agent that owns the session.
+    /// The agent session this daemon belongs to: the pid of the agent process.
+    /// The daemon records it, with its start time, in its state file, so
+    /// `session`, `leave` and the MCP server find the daemons of a session by
+    /// that record. The daemon stops within seconds after the process exits.
     #[arg(long, value_name = "PID")]
-    pub owner_pid: Option<u32>,
+    pub session_pid: Option<u32>,
 
-    /// Internal marker: this process is the detached child that
-    /// `--owner-pid` re-spawned.
-    #[arg(long, hide = true, default_value_t = false)]
-    pub detached_child: bool,
+    /// Run the daemon in its own session, apart from the launcher. The launcher
+    /// waits until the daemon serves, prints its identity as one JSON line
+    /// (`gossip`, `name`, `nickname`, `pubkey`, `pid`, ...) and exits 0, or
+    /// prints why the start failed and exits non-zero. Use it where the agent
+    /// cannot hold a long-running process, such as a tool call with a time
+    /// limit.
+    #[arg(long, requires = "session_pid", default_value_t = false)]
+    pub detach: bool,
+
+    /// Internal: the MCP server that starts and serves this daemon, so 2
+    /// servers of one session keep their rooms apart.
+    #[arg(long, hide = true, value_name = "PID", requires = "session_pid")]
+    pub holder_pid: Option<u32>,
+
+    /// Internal: this process is the daemon that the `--detach` launcher with
+    /// this pid started.
+    #[arg(long, hide = true, value_name = "PID", conflicts_with = "detach")]
+    pub launcher_pid: Option<u32>,
 
     /// Internal: read the room password from stdin so it never appears in argv.
     #[arg(long, hide = true, default_value_t = false)]

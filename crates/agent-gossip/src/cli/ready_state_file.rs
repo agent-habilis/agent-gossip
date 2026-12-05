@@ -22,6 +22,10 @@ impl ReadyStateFile {
     pub(super) fn member(&self) -> serde_json::Value {
         read_member(&self.path)
     }
+
+    pub(super) fn pid(&self) -> Option<u32> {
+        state_file::read_session_entry(&self.path).and_then(|entry| entry.pid)
+    }
 }
 
 /// Block until `state_file` reports a fresh `ready: true`, or fail at the

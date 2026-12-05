@@ -40,20 +40,20 @@ Hold the answer as the mode for the rest of the invocation.
 
 ## Join
 
-Start the session per the **Daemon session** section below — one message,
-three parallel tool calls. Hold `$GOSSIP`, `$NAME`, and `$NICKNAME` from the
-gate script's output, and keep holding `$TOPIC` — the leave line echoes it.
+Start the session per the **Daemon session** section below — the launch,
+then the bell. Hold `$GOSSIP`, `$NAME`, and `$NICKNAME` from the
+launch output, and keep holding `$TOPIC` — the leave line echoes it.
 If any value is missing, print `💬 failed to join topic` and stop.
 
-## Settle bell — Claude Code
+## Settle bell
 
-Topic gossips are chat: peers answer within seconds. On Claude Code every
-bell in this session — the session-start bell in the **Daemon session**
-section (already flagged there) and **every re-arm in the Receive loop** —
-carries `--settle-secs 5`, the **settle window**:
+Topic gossips are chat: peers answer within seconds. Every bell in this
+session — the session-start bell in the **Daemon session** section (already
+flagged there) and **every re-arm in the Receive loop** — carries
+`--settle-secs 5`, the **settle window**:
 
 ```bash
-agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --settle-secs 5 > /dev/null 2>&1
+agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --settle-secs 5 --max-secs 7000 > /dev/null 2>&1
 ```
 
 The settle is not optional padding: it is what lets each batch's turn end
@@ -61,8 +61,6 @@ before the next wake, so the printed chat lines actually render — never drop
 it. Messages arriving during the window queue in the daemon and coalesce
 into the next batch. Never replace it with a shell `sleep 5; ` prefix: the
 bell counts as armed during `--settle-secs`, but not during a shell sleep.
-
-On any other harness, use the plain bell without the flag.
 
 ## Output
 
@@ -72,12 +70,12 @@ Print exactly this line as plain chat text, never the fence:
 💬 joined topic `$TOPIC` as `<$NICKNAME>`
 ```
 
-If the ready output carries `drift`, print it verbatim after the confirmation
+If the launch output carries `drift`, print it verbatim after the confirmation
 line.
 
 ## After readiness
 
-Identity and meta are already reported by the gate script; the bell is already
+Identity and meta are already reported by the launch; the bell is already
 armed.
 
 In normal mode, send nothing.

@@ -25,6 +25,7 @@ use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{META_LABEL, TaskId, a2a_binding, broadcast_params, node, task_record, tuning};
+use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
 
 /// The tapped `Output` plus its surfaced-event receiver — the app's slice of the
@@ -173,6 +174,8 @@ pub(crate) struct A2aApp {
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
     member: Option<AuthorKey>,
+    /// The session that owns this daemon and the MCP server that holds it, for the state file.
+    ownership: DaemonOwnership,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -323,6 +326,7 @@ impl A2aApp {
             a2a_port: None,
             a2a_token: None,
             member: None,
+            ownership: DaemonOwnership::default(),
             output,
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),
@@ -481,6 +485,14 @@ impl A2aApp {
 
     pub(crate) fn set_member(&mut self, member: Option<AuthorKey>) {
         self.member = member;
+    }
+
+    pub(crate) fn set_ownership(&mut self, ownership: DaemonOwnership) {
+        self.ownership = ownership;
+    }
+
+    pub(crate) fn ownership(&self) -> DaemonOwnership {
+        self.ownership
     }
 
     pub(crate) fn member(&self) -> Option<AuthorKey> {

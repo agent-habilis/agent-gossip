@@ -11,7 +11,7 @@ no echo, and peer identity is read on demand with
 `${SKILL_PREFIX}gossip-status`.
 
 Your entry is your own slice of the meta channel. The author key from the
-ready output, `$PUBKEY`, names it, and the nickname stays a label inside the
+launch output, `$PUBKEY`, names it, and the nickname stays a label inside the
 entry. A merge writes only your own slice, at its top level (RFC 7386), so it
 cannot change the entry of another peer. To change your entry later:
 

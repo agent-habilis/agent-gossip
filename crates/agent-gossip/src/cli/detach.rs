@@ -1,0 +1,141 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use tokio::time::Instant;
+
+use super::args::SharedServerOpts;
+use super::print_ready_identity::print_ready_identity;
+use super::{ready_state_file, session};
+
+/// The folder under the runtime base for the stderr of a daemon while its launcher waits. The file is
+/// the launch's own: it holds the reason of a failed start, and the launcher removes it once the daemon
+/// serves.
+const LAUNCH_DIR: &str = "launches";
+
+/// How long the launcher waits for the daemon to serve. A start reaches its lookups and binds its
+/// endpoint in a few seconds; past this the launch reports a failure instead of hanging its caller.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often the launcher looks for the daemon's record and checks whether the daemon ended.
+const CHECK_EVERY: Duration = Duration::from_millis(100);
+
+/// With `--detach`, start this command again as a daemon in its own session, wait until it serves,
+/// print its identity, and exit. The caller runs it after every argument is resolved, so an argument
+/// error exits from the launcher, and before the mesh is set up. The daemon itself only takes its
+/// own session and goes on.
+pub(super) async fn detach_if_asked(
+    shared: &SharedServerOpts,
+    stdin_secret: Option<&str>,
+) -> Result<()> {
+    if shared.launcher_pid.is_some() {
+        // Claude Code walks processes by session id, so a process group alone is not enough. Failing
+        // here means a session is already led, which is fine.
+        let _ = rustix::process::setsid();
+        return Ok(());
+    }
+    if !shared.detach {
+        return Ok(());
+    }
+    let stderr_file = launch_stderr_file()?;
+    let launched = launch(shared, stdin_secret, &stderr_file).await;
+    let _ = std::fs::remove_file(&stderr_file);
+    print_ready_identity(&launched?);
+    std::process::exit(0)
+}
+
+async fn launch(
+    shared: &SharedServerOpts,
+    stdin_secret: Option<&str>,
+    stderr_file: &Path,
+) -> Result<ready_state_file::ReadyStateFile> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let mut child = spawn_daemon(shared, stdin_secret, stderr_file)?;
+    // The daemon writes its state file where it would in the foreground, beside its member key, so a
+    // relaunch with the same nickname is the same member. Its record in the registry names the file.
+    let state_file = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(failed_start(stderr_file, status));
+        }
+        if let Some(path) = session::state_file_of_pid(child.id()) {
+            break path;
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "the daemon did not start within {} s",
+                READY_TIMEOUT.as_secs()
+            );
+        }
+        tokio::time::sleep(CHECK_EVERY).await;
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    tokio::select! {
+        ready = ready_state_file::wait_for_ready(&state_file, remaining.as_secs().max(1)) => ready,
+        status = ended(&mut child) => Err(failed_start(stderr_file, status)),
+    }
+}
+
+fn launch_stderr_file() -> Result<PathBuf> {
+    let folder = crate::runtime_base().join(LAUNCH_DIR);
+    std::fs::create_dir_all(&folder)
+        .with_context(|| format!("create the launch folder {}", folder.display()))?;
+    Ok(folder.join(format!("{}.stderr", uuid::Uuid::new_v4().simple())))
+}
+
+fn spawn_daemon(
+    shared: &SharedServerOpts,
+    stdin_secret: Option<&str>,
+    stderr_file: &Path,
+) -> Result<std::process::Child> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    // The daemon gets the launcher's arguments, with its own side of the start in place of `--detach`.
+    command.args(std::env::args_os().skip(1).filter(|arg| arg != "--detach"));
+    command
+        .arg("--launcher-pid")
+        .arg(std::process::id().to_string());
+    let pipe_secret = shared.password_stdin && stdin_secret.is_some();
+    command.stdin(if pipe_secret {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    });
+    // The event stream carries message bodies and has no reader once the launcher exits. Errors go
+    // to a file of this launch only, so a failed start can say why; the daemon logs to its log file.
+    let stderr = std::fs::File::create(stderr_file)
+        .with_context(|| format!("create {}", stderr_file.display()))?;
+    command.stdout(std::process::Stdio::null()).stderr(stderr);
+    let mut child = command
+        .spawn()
+        .map_err(|error| anyhow::anyhow!("failed to start the detached daemon: {error}"))?;
+    if pipe_secret
+        && let Some(secret) = stdin_secret
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        use std::io::Write as _;
+        stdin.write_all(secret.as_bytes()).map_err(|error| {
+            anyhow::anyhow!("failed to pass password to detached daemon: {error}")
+        })?;
+    }
+    Ok(child)
+}
+
+/// The error of a daemon that ended before it served: what it wrote on stderr, or its exit status.
+fn failed_start(stderr_file: &Path, status: std::process::ExitStatus) -> anyhow::Error {
+    let written = std::fs::read_to_string(stderr_file).unwrap_or_default();
+    let reason = written.trim();
+    if reason.is_empty() {
+        anyhow::anyhow!("the daemon exited ({status}) before it was ready")
+    } else {
+        anyhow::anyhow!("the daemon ended before it was ready: {reason}")
+    }
+}
+
+/// Resolve when the daemon process ends, with its exit status.
+async fn ended(child: &mut std::process::Child) -> std::process::ExitStatus {
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return status;
+        }
+        tokio::time::sleep(CHECK_EVERY).await;
+    }
+}

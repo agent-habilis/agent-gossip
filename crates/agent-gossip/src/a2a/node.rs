@@ -111,6 +111,10 @@ impl NodeDriver for A2aApp {
         }
         let member = self.member().map(|key| key.to_string());
         fields.insert("member".to_owned(), member.into());
+        // `session` and the MCP server find the daemons of a session by these two, not by the path.
+        if let Ok(serde_json::Value::Object(ownership)) = serde_json::to_value(self.ownership()) {
+            fields.extend(ownership);
+        }
         state_file.set_discovery(fields);
     }
 

@@ -422,10 +422,7 @@ mod tests {
     }
 
     fn is_bell(line: &str) -> bool {
-        let command = line
-            .strip_prefix(r#"S=$(agent-gossip session-file --session-pid "$PPID") && "#)
-            .unwrap_or(line);
-        command.starts_with("agent-gossip poll ") && command.contains("--long")
+        line.starts_with("agent-gossip poll ") && line.contains("--long")
     }
 
     fn frontmatter(body: &str) -> &str {
@@ -537,7 +534,8 @@ mod tests {
             }
         }
         assert!(
-            rendered("gossip-topic").contains("--long --settle-secs 5 > /dev/null 2>&1"),
+            rendered("gossip-topic")
+                .contains("--long --settle-secs 5 --max-secs 7000 > /dev/null 2>&1"),
             "gossip-topic must poll with a long settle wait and silence its output"
         );
     }
@@ -556,121 +554,49 @@ mod tests {
         }
     }
 
-    /// The detached launch is the only one that carries `--owner-pid`; it
-    /// must not `exec`, or the foreground call would never return. The
-    /// generic launch keeps `exec` so Pi, Codex and Cursor do not change.
-    fn assert_launch_shape(path: &str, line: &str) {
-        if line.contains("--owner-pid") {
-            assert!(
-                !line.contains("exec ") && !line.contains("--detach"),
-                "{path}: the detached launch must not exec or use --detach: {line}"
-            );
-        } else {
-            assert!(
-                line.contains("exec agent-gossip"),
-                "{path}: the generic launch must stay `exec agent-gossip`: {line}"
-            );
-        }
-    }
-
-    /// A harness writes a background command's output to a file. The daemon's
-    /// `--output json` stdout carries every message body, so the
-    /// `> /dev/null` on each such line is the only thing keeping bodies
-    /// off disk; dropping one would reintroduce the leak silently, so pin
-    /// it here rather than trust review. stderr must never land in a
-    /// harness-persisted file either: bells discard it (`2>&1`), and the
-    /// daemon launch routes it to the session's own `.stderr` file —
-    /// agent-gossip's private path, errors only, never message bodies.
-    ///
-    /// Backgrounding leaves no trace in the rendered text to match on — the
-    /// harness's background facility owns it, and the launches carry no trailing
-    /// `&`. So key off what is still visible: the two commands that run long, and
-    /// are therefore the only ones ever handed to that facility.
+    /// The launch captures the launcher's stdout, which is the identity line alone: the daemon's event
+    /// stream carries every message body and never reaches a tool. A harness writes a background
+    /// command's output to a file, so the bell, the one command that runs long, discards stdout and
+    /// stderr. Pinned here rather than left to review: dropping either would leak bodies silently.
     #[test]
-    fn long_running_gossip_commands_discard_stdout_and_stderr() {
-        fn is_daemon_launch(line: &str) -> bool {
-            ["create", "join", "topic"].iter().any(|sub| {
-                line.contains(&format!("agent-gossip {sub} ")) && line.contains("--state-file")
-            })
-        }
-        fn assert_launch_shapes(path: &str, long_running: &[&str]) {
-            let launches = long_running.iter().filter(|line| is_daemon_launch(line));
-            for line in launches {
-                assert_launch_shape(path, line);
-            }
-        }
-
+    fn the_launch_prints_only_the_identity_and_the_bell_discards_everything() {
         let mut daemon_starters_checked = 0;
         for skill in OWNED_SKILL_DIRS {
             let path = format!("{skill}/SKILL.md");
             let body = rendered(skill);
-
-            // `trim`, not `trim_end`: the re-armed bell sits inside a numbered
-            // list, so it is indented in every skill that runs the receive loop.
-            let long_running: Vec<&str> = body
-                .lines()
-                .map(str::trim)
-                .filter(|line| is_daemon_launch(line) || is_bell(line))
-                .collect();
-
-            for line in &long_running {
-                let discards = line.ends_with("> /dev/null 2>&1")
-                    || (is_daemon_launch(line)
-                        && line.contains("> /dev/null 2> ")
-                        && line.ends_with(r#".stderr""#));
+            for retired in ["--state-file", "session-file", "--owner-pid", ".stderr"] {
                 assert!(
-                    discards,
-                    "{path}: a long-running command must discard stdout and keep \
-                     stderr out of harness files (`> /dev/null 2>&1`, or the daemon \
-                     launch's `> /dev/null 2> …/<pid>.stderr`), or the harness \
-                     writes message bodies and the gossip id to a file: {line}"
+                    !body.contains(retired),
+                    "{path}: `{retired}` belongs to the retired launch, which kept per-session files"
                 );
             }
-
+            // `trim`: the re-armed bell sits inside a numbered list, so it is indented.
+            let lines: Vec<&str> = body.lines().map(str::trim).collect();
+            for bell in lines.iter().filter(|line| is_bell(line)) {
+                assert!(
+                    bell.ends_with("--max-secs 7000 > /dev/null 2>&1"),
+                    "{path}: a bell must discard its output, or the harness writes message bodies \
+                     to a file, and end itself before a 2-hour task limit: {bell}"
+                );
+            }
             if ["gossip-create", "gossip-join", "gossip-topic"].contains(skill) {
+                let launches: Vec<&&str> = lines
+                    .iter()
+                    .filter(|line| line.starts_with("out=$(agent-gossip "))
+                    .collect();
                 assert_eq!(
-                    long_running
-                        .iter()
-                        .filter(|line| is_daemon_launch(line))
-                        .count(),
-                    2,
-                    "{path}: expected two daemon launches (generic and Claude Code), \
-                     found {long_running:?}"
-                );
-                // Only the Claude Code launch detaches. The generic one stays a
-                // harness task, so Pi, Codex and Cursor keep the old behaviour.
-                assert_eq!(
-                    long_running
-                        .iter()
-                        .filter(|line| is_daemon_launch(line)
-                            && line.contains(r#"--owner-pid "$PPID""#))
-                        .count(),
+                    launches.len(),
                     1,
-                    "{path}: exactly one launch carries --owner-pid \"$PPID\": {long_running:?}"
+                    "{path}: one launch serves every harness: {launches:?}"
                 );
-                assert_launch_shapes(&path, &long_running);
                 assert!(
-                    long_running.iter().any(|line| is_bell(line)),
-                    "{path}: expected a poll bell, found {long_running:?}"
+                    launches[0].ends_with(r#" --session-pid "$PPID" --detach) || exit 1"#),
+                    "{path}: the launch records this agent as the owner and waits for the daemon: {}",
+                    launches[0]
                 );
-                // A relaunch truncates the stderr file, which erased the only
-                // trace of a daemon that died. The launch keeps the previous
-                // file as `.stderr.prev`.
                 assert!(
-                    long_running
-                        .iter()
-                        .filter(|line| is_daemon_launch(line))
-                        .all(|line| line.contains(".stderr.prev")),
-                    "{path}: the daemon launch must keep the previous stderr file: {long_running:?}"
-                );
-                // A move that fails must stop the launch: carrying on lets the
-                // `2>` below truncate the file the move was meant to keep.
-                assert!(
-                    long_running
-                        .iter()
-                        .filter(|line| is_daemon_launch(line))
-                        .all(|line| !line.contains("|| true")),
-                    "{path}: a failed stderr move must not be swallowed: {long_running:?}"
+                    lines.iter().any(|line| is_bell(line)),
+                    "{path}: the session start arms a bell"
                 );
                 daemon_starters_checked += 1;
             }
@@ -679,13 +605,18 @@ mod tests {
             daemon_starters_checked, 3,
             "three skills start a daemon, so all three must be checked"
         );
+        assert!(
+            rendered("gossip-reattach")
+                .lines()
+                .map(str::trim)
+                .any(is_bell),
+            "gossip-reattach re-arms a bell"
+        );
     }
 
-    /// Pi, Codex and Cursor must keep the launch text they have today, so the
-    /// snapshot covers only the Daemon session section, with the Claude Code
-    /// block cut out.
+    /// The Daemon session section is the contract every harness runs, so a change to it shows here.
     #[test]
-    fn generic_and_pi_daemon_text_is_unchanged() {
+    fn daemon_session_text_is_pinned() {
         for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
             let body = rendered(skill);
             let start = body
@@ -694,65 +625,8 @@ mod tests {
             let end = body[start..]
                 .find("## Meta channel")
                 .map_or(body.len(), |offset| start + offset);
-            let section = &body[start..end];
-            let shared = match section.find("### Claude Code") {
-                Some(block) => {
-                    let after = section[block..]
-                        .find("**Tool call 1 — the daemon**")
-                        .unwrap_or_else(|| panic!("{skill}: Claude Code block has no end"));
-                    format!("{}{}", &section[..block], &section[block + after..])
-                }
-                None => section.to_owned(),
-            };
-            insta::assert_snapshot!(skill, shared);
+            insta::assert_snapshot!(skill, &body[start..end]);
         }
-    }
-
-    /// The harness stops a Claude Code background task at its `timeout`, with a
-    /// notice the agent must not see. Every Claude Code bell therefore ends
-    /// itself first with `--max-secs 7000`. The worst case is 7000 s, plus one
-    /// 60 s park, plus the 1 s minimum cycle: under the 7200000 ms limit. The
-    /// generic bell keeps its old text.
-    #[test]
-    fn claude_code_bells_end_before_the_harness_limit() {
-        let bells: fn(&str) -> Vec<&'static str> = |skill| {
-            rendered(skill)
-                .lines()
-                .map(str::trim)
-                .filter(|line| is_bell(line))
-                .collect()
-        };
-        for skill in OWNED_SKILL_DIRS {
-            for line in bells(skill)
-                .iter()
-                .filter(|line| line.contains("--max-secs"))
-            {
-                assert!(
-                    line.ends_with("--max-secs 7000 > /dev/null 2>&1"),
-                    "{skill}: a Claude Code bell must end with `--max-secs 7000`: {line}"
-                );
-            }
-        }
-        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
-            let ending: Vec<_> = bells(skill)
-                .into_iter()
-                .filter(|line| line.contains("--max-secs 7000"))
-                .collect();
-            assert!(
-                ending.iter().any(|line| line.contains("--state-file")),
-                "{skill}: the first Claude Code bell has no --max-secs 7000: {ending:?}"
-            );
-            assert!(
-                ending.iter().any(|line| line.contains("--gossip")),
-                "{skill}: the Claude Code re-arm has no --max-secs 7000: {ending:?}"
-            );
-        }
-        assert!(
-            bells("gossip-reattach")
-                .iter()
-                .any(|line| line.contains("--gossip") && line.contains("--max-secs 7000")),
-            "gossip-reattach: the Claude Code re-arm has no --max-secs 7000"
-        );
     }
 
     /// The binary never self-reports `cwd`; only the ready gate's merge puts it

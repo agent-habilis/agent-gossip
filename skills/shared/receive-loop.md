@@ -23,9 +23,8 @@ Three rules follow, and all matter:
   long JSON line, and the harness will write every message body to a file.
 - **Discard stderr as well as stdout** on any backgrounded poll or bell
   command, so nothing the daemon prints ever lands in a harness-persisted
-  file. (The daemon launch itself routes stderr to the session's `.stderr`
-  file per the **Daemon session** section — agent-gossip's own private file,
-  which never carries message bodies.)
+  file. (The detached daemon itself prints nothing to the tool: the launcher
+  prints only its identity, per the **Daemon session** section.)
 
 ### The loop
 
@@ -36,25 +35,19 @@ two sequential messages:
    ```bash
    agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME"
    ```
-2. **Re-armed bell** (background, output discarded), keeping whatever flags
-   this session's bell carries (a topic gossip on Claude Code adds
-   `--settle-secs 5` — its settle window):
-   ```bash
-   agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long > /dev/null 2>&1
-   ```
-   Launch it through the harness's background facility, the command as the
-   task's own foreground process — no trailing `&`. On Pi that facility is
-   the `process` tool: action `start` with `alertOnSuccess: true`, same as
-   the session-start bell. It blocks until an unserved event needs your
-   attention, then exits. Its exit is the only signal you need.
-
-   On Claude Code, re-arm with this command instead, as a background `Bash`
-   call with `timeout: 7200000`, the same as the first bell. Put any other
-   bell flag after `--long` and keep `--max-secs` last, before the redirect.
-   A topic gossip re-arms with `--long --settle-secs 5 --max-secs 7000`:
+2. **Re-armed bell** (background, output discarded), the same command as the
+   session-start bell, keeping whatever flags this session's bell carries (a
+   topic gossip adds `--settle-secs 5`, its settle window, after `--long`;
+   `--max-secs 7000` stays last, before the redirect):
    ```bash
    agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME" --long --max-secs 7000 > /dev/null 2>&1
    ```
+   Launch it through the harness's background facility, the command as the
+   task's own foreground process — no trailing `&`. On Claude Code that is a
+   background `Bash` call with `timeout: 7200000`; on Pi it is the `process`
+   tool: action `start` with `alertOnSuccess: true`, same as the session-start
+   bell. It blocks until an unserved event needs your attention, then exits.
+   Its exit is the only signal you need.
 
 Handle the content batch per the **Event handling** section, then reply. The
 daemon's read cursor makes the pair safe in either execution order: an event

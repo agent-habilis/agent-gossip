@@ -102,6 +102,7 @@ mod ensure_runtime_base;
 mod flush_log_if_pending;
 mod install_log_sink;
 mod log_filter;
+mod process_ref;
 mod product;
 #[cfg(test)]
 pub(crate) mod proptest_support;

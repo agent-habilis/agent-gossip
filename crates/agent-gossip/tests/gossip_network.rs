@@ -415,8 +415,9 @@ fn the_help_of_max_connections_names_the_lowest_value_and_the_default() {
     );
 }
 
-/// A detached start that the engine refuses leaves `ready` with the reason at once: the launcher
-/// returns, the daemon has ended with its error, and `ready --state-file` says so without its wait.
+/// A detached start that the engine refuses fails the launcher with the reason, since it waits for
+/// the daemon to serve. The daemon has ended with its error in the state file, so `ready
+/// --state-file` says so too, without its wait.
 #[test]
 fn ready_reports_a_refused_detached_start_at_once() {
     let dir = std::env::temp_dir().join(format!("ready-refused-{}", std::process::id()));
@@ -432,15 +433,18 @@ fn ready_reports_a_refused_detached_start_at_once() {
         "4",
         "--nickname",
         "ready-refused",
-        "--owner-pid",
+        "--session-pid",
         &owner.to_string(),
+        "--detach",
         "--state-file",
     ]);
     launch.arg(&state_file);
     let launched: std::process::Output = output_within(&mut launch, QUERY_LIMIT);
+    let text = "max connections is 4: the lowest value is 8 (the default is 16)";
+    let launch_stderr = String::from_utf8_lossy(&launched.stderr);
     assert!(
-        launched.status.success(),
-        "the detached launcher returns 0 before the daemon is checked: {launched:?}"
+        !launched.status.success() && launch_stderr.contains(text) && launched.stdout.is_empty(),
+        "the launcher waits for the daemon, so a refused start fails it with `{text}` and no identity: {launched:?}"
     );
 
     let started = Instant::now();
@@ -450,7 +454,6 @@ fn ready_reports_a_refused_detached_start_at_once() {
     let out: std::process::Output = output_within(&mut ready, Duration::from_secs(30));
     let waited = started.elapsed();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let text = "max connections is 4: the lowest value is 8 (the default is 16)";
     assert!(
         !out.status.success() && stderr.contains(text) && waited < Duration::from_secs(10),
         "ready must fail within 10 s with `{text}`, and it gave {out:?} after {waited:?}"
@@ -3522,16 +3525,20 @@ fn leave_report_carries_the_full_topic_string() {
     let _ = fs::remove_file(&log);
 }
 
-/// A daemon under a stand-in agent process: a shell that runs `create`, so a
+/// A daemon of a stand-in agent process: a shell that runs `create --session-pid $$`, so a
 /// test can pass the shell's pid as `--session-pid`. Returns the shell, its
 /// pid, the gossip id, the nickname, and the daemon's log.
 fn spawn_decoy(name: &str) -> (Child, String, String, String, PathBuf) {
+    spawn_shell_daemon(name, "--session-pid $$")
+}
+
+/// A shell that runs `create` in the foreground with `flags`, and waits until the daemon is ready.
+fn spawn_shell_daemon(name: &str, flags: &str) -> (Child, String, String, String, PathBuf) {
     let log = tmp_log(name);
-    // The trailing `:` defeats the shell's exec-of-last-command optimization,
-    // keeping the shell alive as the daemon's parent — the ancestry link the
-    // session scope matches on.
+    // The trailing `:` defeats the shell's exec-of-last-command optimization, so the shell stays
+    // a process of its own, apart from the daemon, for as long as the daemon runs.
     let script = format!(
-        "{} --log-dir {} create --name {name} > {} 2>&1; :",
+        "{} --log-dir {} create --name {name} {flags} > {} 2>&1; :",
         bin().display(),
         common::test_log_dir(),
         log.display(),
@@ -3541,7 +3548,9 @@ fn spawn_decoy(name: &str) -> (Child, String, String, String, PathBuf) {
         .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
         .arg("-c")
         .arg(script);
-    let decoy: Child = decoy_cmd.spawn().expect("failed to spawn decoy shell");
+    let decoy: Child = decoy_cmd
+        .spawn()
+        .expect("sh is on every unix host, so it spawns");
     let decoy_pid = decoy.id().to_string();
 
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -3616,8 +3625,8 @@ fn session_report(session_pid: &str) -> serde_json::Value {
         .expect("the session command prints JSON on success")
 }
 
-/// Session scope end to end: a daemon spawned under a decoy "agent" shell is
-/// owned by that shell's pid. `agent-gossip session --session-pid <shell>` reports it
+/// Session scope end to end: a daemon that a decoy "agent" shell starts with
+/// `--session-pid $$` is owned by that shell's pid. `agent-gossip session --session-pid <shell>` reports it
 /// without touching it; `agent-gossip leave --session-pid <shell>` stops it. Daemons
 /// belonging to other tests (children of this test binary, not of the decoy
 /// shell) must never match.
@@ -3685,6 +3694,65 @@ fn leave_session_scope_via_decoy_parent() {
 
     let _ = decoy.wait();
     let _ = fs::remove_file(&log);
+}
+
+/// Ownership is the `owner` that a daemon records from `--session-pid`, never its process tree: a
+/// daemon that a shell starts without the flag is a child of that shell and still belongs to no
+/// session, so neither `session` nor `leave` by the pid of the shell or of the test reaches it.
+#[test]
+fn a_daemon_started_without_session_pid_belongs_to_no_session() {
+    let _serial = serial_guard();
+    let (mut shell, shell_pid, mesh, nickname, log) = spawn_shell_daemon("no-session", "");
+    let test_pid = std::process::id().to_string();
+
+    for session_pid in [&shell_pid, &test_pid] {
+        let report = session_report(session_pid);
+        assert_eq!(
+            report["sessions"].as_array().map(Vec::len),
+            Some(0),
+            "an ancestor of the daemon does not own it without --session-pid, pid {session_pid}: {report}"
+        );
+        let left = leave_by_owner(session_pid);
+        assert_eq!(
+            left["left"].as_array().map(Vec::len),
+            Some(0),
+            "leave by an ancestor pid {session_pid} must not stop a daemon of no session: {left}"
+        );
+    }
+    assert!(
+        default_state_file(&mesh, &nickname).exists(),
+        "the daemon still serves after the session queries"
+    );
+
+    let mut command = common::test_cmd();
+    command.args(["leave", &mesh, "--nickname", &nickname]);
+    let out: std::process::Output = output_within(&mut command, QUERY_LIMIT);
+    assert!(
+        out.status.success(),
+        "a daemon of no session is still left by its gossip and nickname: {out:?}"
+    );
+    let _ = shell.wait();
+    let _ = fs::remove_file(&log);
+}
+
+/// `--detach` needs a session to tie the daemon to, or nothing would ever stop it, so clap refuses
+/// it alone before any daemon starts.
+#[test]
+fn detach_without_a_session_pid_is_a_usage_error() {
+    let mut command = common::test_cmd();
+    command.args(["create", "--name", "detach-alone", "--detach"]);
+    command.stdin(Stdio::null());
+    let out: std::process::Output = output_within(&mut command, QUERY_LIMIT);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "clap exits 2 on a missing required flag: {out:?}"
+    );
+    assert!(
+        stderr.contains("--session-pid") && out.stdout.is_empty(),
+        "the refusal names the flag that --detach needs and prints no identity: {out:?}"
+    );
 }
 
 /// A session that owns no daemon gets an empty `left` and exit 0 — never an
@@ -3913,67 +3981,102 @@ struct DetachedDaemon {
     state_file: PathBuf,
     launcher_pid: u32,
     launcher_stderr: String,
-    launch_time: Duration,
+    /// The one JSON line that the launcher prints once the daemon serves.
+    identity: serde_json::Value,
 }
 
-/// Launch `create --owner-pid` for a `sleep` owner and wait for the launcher
-/// to exit. The state file sits in the runtime base, where `session` discovery
-/// walks for it.
+/// Launch `create --session-pid --detach` for a `sleep` owner and wait for the launcher to exit. The
+/// daemon keeps its state file at the default path of its gossip and nickname.
 fn launch_detached_daemon(name: &str) -> DetachedDaemon {
-    launch_detached_daemon_in(name, &common::runtime_base().join("sessions"))
+    launch_detached(name, None)
 }
 
-/// Like [`launch_detached_daemon`], with the state file in `state_dir`.
+/// Like [`launch_detached_daemon`], with the state file in `state_dir` through `--state-file`.
 fn launch_detached_daemon_in(name: &str, state_dir: &std::path::Path) -> DetachedDaemon {
+    launch_detached(name, Some(state_dir))
+}
+
+fn launch_detached(name: &str, state_dir: Option<&std::path::Path>) -> DetachedDaemon {
     let owner = KillOnDrop::new(
         Command::new("sleep")
             .arg("600")
             .spawn()
             .expect("a long sleep stands in for the owner process and exists on every unix host"),
     );
-    fs::create_dir_all(state_dir).expect("the test temp dir is writable");
-    let state_file = state_dir.join(format!("{}.json", owner.id()));
-    let stderr_file = tmp_log(&format!("{name}-stderr"));
-
-    let started = Instant::now();
     let owner_pid = owner.id().to_string();
-    let stderr = File::create(&stderr_file).expect("the test temp dir is writable");
     let mut command = common::test_cmd();
-    command
-        .args([
-            "create",
-            "--name",
-            name,
-            "--lookup",
-            "loopback",
-            "--owner-pid",
-        ])
-        .arg(owner_pid)
-        .arg("--state-file")
-        .arg(&state_file);
-    command.stdin(Stdio::null()).stdout(Stdio::null());
-    let mut launcher: Child = command
-        .stderr(stderr)
-        .spawn()
-        .expect("the test binary is built before the suite runs, so its path always spawns");
-    let launcher_pid = launcher.id();
-    let status = launcher
-        .wait()
-        .expect("the launcher child can be waited on");
-    let launch_time = started.elapsed();
-    let launcher_stderr = fs::read_to_string(&stderr_file).unwrap_or_default();
-    assert!(
-        status.success(),
-        "launcher failed: {status}\nstderr:\n{launcher_stderr}"
-    );
-    let _ = fs::remove_file(&stderr_file);
+    command.args([
+        "create",
+        "--name",
+        name,
+        "--lookup",
+        "loopback",
+        "--session-pid",
+        &owner_pid,
+        "--detach",
+    ]);
+    let chosen = state_dir.map(|dir| {
+        fs::create_dir_all(dir).expect("the test temp dir is writable");
+        dir.join(format!("{}.json", owner.id()))
+    });
+    if let Some(path) = &chosen {
+        command.arg("--state-file").arg(path);
+    }
+    let (launcher_pid, launcher_stderr, identity) = run_launcher(&mut command);
+    let state_file = chosen.unwrap_or_else(|| identity_state_file(&identity));
     DetachedDaemon {
         owner,
         state_file,
         launcher_pid,
         launcher_stderr,
-        launch_time,
+        identity,
     }
+}
+
+/// Run a `--detach` launcher to its end and parse the one identity line it prints. Returns the pid of
+/// the launcher, its stderr and the identity.
+fn run_launcher(command: &mut Command) -> (u32, String, serde_json::Value) {
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let launcher: Child = command
+        .spawn()
+        .expect("the test binary is built before the suite runs, so its path always spawns");
+    let launcher_pid = launcher.id();
+    let out = launcher
+        .wait_with_output()
+        .expect("the launcher child can be waited on");
+    let launcher_stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "a start on loopback serves, so the launcher exits 0: {out:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut lines = stdout.lines();
+    let identity: serde_json::Value = serde_json::from_str(
+        lines
+            .next()
+            .expect("the launcher prints the identity of the daemon it waited for"),
+    )
+    .expect("the launcher prints its identity as one JSON object");
+    assert!(
+        lines.next().is_none(),
+        "the launcher prints one line, so a caller reads it whole: {stdout}"
+    );
+    (launcher_pid, launcher_stderr, identity)
+}
+
+/// Where a detached daemon with no `--state-file` keeps its state: the default path of its gossip and
+/// nickname, beside its socket and member key, as a foreground daemon does.
+fn identity_state_file(identity: &serde_json::Value) -> PathBuf {
+    let text_of = |field: &str| {
+        identity[field]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("the identity of a served daemon names its {field}: {identity}")
+            })
+            .to_owned()
+    };
+    default_state_file(&text_of("gossip"), &text_of("nickname"))
 }
 
 fn wait_until_gone(path: &std::path::Path, within: Duration) -> bool {
@@ -3984,23 +4087,35 @@ fn wait_until_gone(path: &std::path::Path, within: Duration) -> bool {
     !path.exists()
 }
 
-/// `--owner-pid` detaches the daemon from its launcher and ties its life to
-/// the owner: the launcher returns at once, the daemon survives it, `session`
-/// and `bell-check` find it through the owner, and it stops with the owner.
+/// `--detach` starts the daemon apart from its launcher and ties its life to the session: the
+/// launcher waits until the daemon serves, prints its identity and exits 0, the daemon survives it,
+/// `session` and `bell-check` find it through the owner its state file records, and it stops with
+/// the owner.
 #[test]
 fn detached_daemon_follows_its_owner() {
     let _serial = serial_guard();
     let mut daemon = launch_detached_daemon("detach-owner");
 
     assert!(
-        daemon.launch_time < Duration::from_secs(2),
-        "the launcher took {:?}",
-        daemon.launch_time
+        daemon.launcher_stderr.is_empty(),
+        "stderr carries only a failed start: {}",
+        daemon.launcher_stderr
+    );
+    for field in ["gossip", "name", "nickname", "pubkey", "pid", "member"] {
+        assert!(
+            daemon.identity.get(field).is_some(),
+            "a caller of the launcher reads `{field}` from the identity: {}",
+            daemon.identity
+        );
+    }
+    assert_eq!(
+        daemon.identity["name"], "detach-owner",
+        "the identity is of the daemon this launch started"
     );
     assert!(
-        daemon.launcher_stderr.is_empty(),
-        "the launcher wrote to stderr: {}",
-        daemon.launcher_stderr
+        daemon.state_file.exists(),
+        "with no --state-file the daemon keeps its state at the default path, beside its member key: {}",
+        daemon.state_file.display()
     );
 
     let mut command = common::test_cmd();
@@ -4019,6 +4134,15 @@ fn detached_daemon_follows_its_owner() {
     )
     .expect("the state file holds JSON written by the daemon");
     let daemon_pid = state["pid"].as_u64().expect("state file carries the pid");
+    assert_eq!(
+        daemon.identity["pid"], daemon_pid,
+        "the launcher prints the pid of the daemon that serves, not its own"
+    );
+    assert_eq!(
+        state["owner"]["pid"],
+        daemon.owner.id(),
+        "the daemon records its session as data in its state file"
+    );
     let ps_field = |field: &str| {
         let out = Command::new("ps")
             .args(["-o", field, "-p", &daemon_pid.to_string()])
@@ -4061,8 +4185,8 @@ fn detached_daemon_follows_its_owner() {
     );
 }
 
-/// `leave --session-pid <owner>` reaches a detached daemon, which is no
-/// longer a descendant of any agent process.
+/// `leave --session-pid <owner>` reaches a detached daemon through the owner its state file
+/// records, since it is no descendant of any agent process.
 #[test]
 fn detached_daemon_leaves_by_owner() {
     let _serial = serial_guard();
@@ -4189,7 +4313,7 @@ fn a_relative_state_file_is_found_from_another_directory() {
     let mut command = common::test_cmd();
     command.current_dir(&workdir);
     command.args(["create", "--name", "relative-state", "--lookup", "loopback"]);
-    command.args(["--owner-pid", &owner_pid]);
+    command.args(["--session-pid", &owner_pid, "--detach"]);
     command.args(["--state-file", "daemon.json"]);
     command.stdin(Stdio::null()).stdout(Stdio::null());
     let launcher = command
@@ -4197,7 +4321,7 @@ fn a_relative_state_file_is_found_from_another_directory() {
         .expect("the test binary is built before the suite runs, so its path always spawns");
     assert!(
         launcher.success(),
-        "create detaches and exits zero: {launcher}"
+        "the launcher exits zero once the daemon serves: {launcher}"
     );
     let state_file = workdir.join("daemon.json");
     wait_ready(&state_file);
@@ -4671,7 +4795,8 @@ fn leave_reports_the_member_key_of_the_daemon_it_stopped() {
 }
 
 /// The refusal of a second start of one mesh and nickname comes from the host while the event loop runs,
-/// before the daemon is ready. `ready` says it at once, as it does for a refusal that comes before the loop.
+/// before the daemon is ready. The detached launcher fails with it, and `ready` says it at once, as it does
+/// for a refusal that comes before the loop.
 #[test]
 fn ready_reports_a_second_start_of_one_member_at_once() {
     let _serial = serial_guard();
@@ -4699,8 +4824,9 @@ fn ready_reports_a_second_start_of_one_member_at_once() {
         &mesh,
         "--nickname",
         "ready-member",
-        "--owner-pid",
+        "--session-pid",
         &owner.to_string(),
+        "--detach",
         "--state-file",
     ]);
     launch.arg(&second_state);
@@ -4713,9 +4839,12 @@ fn ready_reports_a_second_start_of_one_member_at_once() {
     let waited = started.elapsed();
     crash(first);
 
+    let launch_message = String::from_utf8_lossy(&launched.stderr);
     assert!(
-        launched.status.success(),
-        "the detached launcher returns 0 before the daemon is checked: {launched:?}"
+        !launched.status.success()
+            && launch_message.contains("another daemon already runs as ready-member")
+            && launched.stdout.is_empty(),
+        "the launcher waits for the daemon, so the refusal of the host fails it with no identity: {launched:?}"
     );
     let message = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -4890,6 +5019,16 @@ fn start_keyed_node(
     wrapped: bool,
     stderr_file: &std::path::Path,
 ) -> KeyedNode {
+    start_keyed_node_with(spec, wrapped, stderr_file, &[])
+}
+
+/// Like [`start_keyed_node`], with `extra` flags after the others of `join`.
+fn start_keyed_node_with(
+    spec: &NodeSpec<'_>,
+    wrapped: bool,
+    stderr_file: &std::path::Path,
+    extra: &[&str],
+) -> KeyedNode {
     let NodeSpec {
         mesh,
         nickname,
@@ -4903,18 +5042,18 @@ fn start_keyed_node(
         command.env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base());
         command.args([
             "-c",
-            r#""$1" --log-dir "$2" join "$3" --nickname "$4" --state-file "$5"; true"#,
+            r#"bin="$1" logs="$2" mesh="$3" nick="$4" state="$5"; shift 5; "$bin" --log-dir "$logs" join "$mesh" --nickname "$nick" --state-file "$state" "$@"; true"#,
             "sh",
         ]);
         command.arg(bin()).arg(common::test_log_dir());
-        command.args([mesh, nickname]).arg(state);
+        command.args([mesh, nickname]).arg(state).args(extra);
         command.stdin(Stdio::null()).stdout(Stdio::null());
         command.stderr(stderr);
         command.spawn().expect("sh is on every unix host")
     } else {
         let mut command = common::test_cmd();
         command.args(["join", mesh, "--nickname", nickname, "--state-file"]);
-        command.arg(state);
+        command.arg(state).args(extra);
         command.stdin(Stdio::null()).stdout(Stdio::null());
         command.stderr(stderr);
         command
@@ -5132,129 +5271,61 @@ fn startup_sweep_removes_sigkilled_state_file_without_session_or_leave() {
     leave_by_owner(&second_owner);
 }
 
-fn session_file_output(pid: &str) -> std::process::Output {
-    let mut command = common::test_cmd();
-    command.args(["session-file", "--session-pid", pid]);
-    output_within(&mut command, QUERY_LIMIT)
-}
-
-/// The path that `session-file` prints for a pid, or a failed test when it exits non-zero.
-fn session_file_path_of(pid: u32) -> PathBuf {
-    let out = session_file_output(&pid.to_string());
-    assert!(out.status.success(), "a live pid names a file: {out:?}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        stdout.lines().count(),
-        1,
-        "one line, and no more: {stdout:?}"
-    );
-    PathBuf::from(stdout.trim())
-}
-
-/// A session file is named for one process instance: the same live pid prints the same path twice, and the
-/// path is in the sessions folder of the runtime base, whose folder and file the command does not make.
+/// Each detached start with no `--state-file` keeps its state at the default path of its own room, so
+/// 2 rooms of one session never share one file, and the session finds both through the owner each
+/// file records.
 #[test]
-fn session_file_prints_one_path_in_the_sessions_folder_for_a_live_pid() {
-    // The daemon test below starts a node on the same path, because both name this process, so this test
-    // must not run while that state file exists.
+fn two_detached_starts_of_one_session_get_their_own_state_files() {
     let _serial = serial_guard();
-    let pid = std::process::id();
-
-    let first = session_file_path_of(pid);
-    let second = session_file_path_of(pid);
-
-    assert_eq!(first, second, "one process instance has one name");
-    assert_eq!(
-        first.parent(),
-        Some(common::runtime_base().join("sessions").as_path()),
-        "the path is where the skills keep the state file of one agent session"
+    let owner = KillOnDrop::new(
+        Command::new("sleep")
+            .arg("600")
+            .spawn()
+            .expect("a long sleep stands in for the owner process and exists on every unix host"),
     );
-    assert!(!first.exists(), "the command makes no file");
-}
+    let owner_pid = owner.id().to_string();
+    let identities: Vec<serde_json::Value> = ["two-files-one", "two-files-two"]
+        .into_iter()
+        .map(|name| {
+            let mut command = common::test_cmd();
+            command.args(["create", "--name", name, "--lookup", "loopback"]);
+            command.args(["--session-pid", &owner_pid, "--detach"]);
+            run_launcher(&mut command).2
+        })
+        .collect();
+    assert_ne!(
+        identities[0]["pid"], identities[1]["pid"],
+        "each launch prints the identity of its own daemon: {identities:?}"
+    );
 
-/// Init, the pid 0 and a pid with no process name no file. The command prints nothing on stdout, so a skill line
-/// that builds `--state-file` from it stops where it would have taken an empty path.
-#[test]
-fn session_file_refuses_init_and_a_dead_pid_and_prints_nothing() {
-    let mut gone = Command::new("sleep")
-        .arg("0")
-        .spawn()
-        .expect("sleep is on PATH on every unix host");
-    let dead_pid = gone.id();
-    gone.wait().expect("a gone child can be waited on");
-
-    for pid in ["0", "1", &dead_pid.to_string()] {
-        let out = session_file_output(pid);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "pid {pid} names no file: {out:?}");
-        assert!(out.stdout.is_empty(), "pid {pid} printed a path: {out:?}");
-        // The CLI prints an `anyhow` error with its backtrace when RUST_BACKTRACE is set, as CI does, so the
-        // reason is the first line and not the only one.
-        assert!(
-            stderr
-                .lines()
-                .next()
-                .is_some_and(|line| line.starts_with("Error: ")),
-            "the reason is the first line on stderr: {stderr:?}"
+    let files: Vec<PathBuf> = identities.iter().map(identity_state_file).collect();
+    assert_ne!(
+        files[0], files[1],
+        "2 rooms of one session in one file would overwrite each other"
+    );
+    for file in &files {
+        let state: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(file).expect("the daemon served, so its state file exists"),
+        )
+        .expect("the state file holds JSON written by the daemon");
+        assert_eq!(
+            state["owner"]["pid"],
+            owner.id(),
+            "the session is data in each file, not a name shared by both: {state}"
         );
     }
-}
-
-/// Removes the files that a daemon keeps beside its state file, when it drops. A test that fails after the
-/// daemon wrote them must not leave the session file of its process, which the next test of the file looks at.
-/// Declare it before the node: the node is killed first, and then the files go.
-struct StateFilesGuard<'path>(&'path std::path::Path);
-
-impl Drop for StateFilesGuard<'_> {
-    fn drop(&mut self) {
-        for extension in ["json", "key", "run", "run.tmp", "key.lock", "run.lock"] {
-            let _ = fs::remove_file(self.0.with_extension(extension));
-        }
-    }
-}
-
-/// The contract of the skills: a daemon that starts on the printed path is found by `ready` and by `session`.
-#[test]
-fn a_daemon_on_the_printed_session_file_is_found_by_ready_and_session() {
-    let _serial = serial_guard();
-    let (anchor, anchor_log, mesh, _) = spawn_discoverable_daemon("session-file-anchor");
-    let state = session_file_path_of(std::process::id());
-    // The command makes no folder, and the engine does not make the folder of a state file: the launch line of
-    // the skills runs `mkdir -p` first, and a fresh CI runner has no sessions folder yet.
-    fs::create_dir_all(state.parent().expect("a state file has a folder"))
-        .expect("the runtime base is writable");
-    let stderr = tmp_log("session-file");
-    let _files = StateFilesGuard(&state);
-
-    let node = start_keyed_node(
-        &NodeSpec {
-            mesh: &mesh,
-            nickname: "session-file-node",
-            state: &state,
-        },
-        false,
-        &stderr,
-    );
-    let ready = ready_json(&state);
-    let report = session_report(&std::process::id().to_string());
-    let sessions = report["sessions"]
-        .as_array()
-        .expect("session prints a list of sessions");
-    let listed = sessions
-        .iter()
-        .find(|row| row["nickname"] == "session-file-node");
-    crash(node);
-
+    let report = session_report(&owner_pid);
     assert_eq!(
-        ready["nickname"], "session-file-node",
-        "ready names the node that started on the printed path: {ready}"
+        report["sessions"].as_array().map(Vec::len),
+        Some(2),
+        "the session lists both rooms through the owner their files record: {report}"
     );
-    assert!(
-        listed.is_some(),
-        "session finds a daemon that runs under this process on that path: {report}"
+    let left = leave_by_owner(&owner_pid);
+    assert_eq!(
+        left["left"].as_array().map(Vec::len),
+        Some(2),
+        "leave by the session stops both rooms: {left}"
     );
-    drop(anchor);
-    let _ = fs::remove_file(anchor_log);
 }
 
 /// The JSON that `command` prints, or a failed test when it exits non-zero.
@@ -5318,7 +5389,8 @@ fn the_member_key_is_shown_in_peers_ready_session_and_the_state_file() {
     fs::create_dir_all(&dir).expect("the test temp dir is writable");
     let state = dir.join("node.json");
     let stderr = tmp_log("member-shown");
-    let node = start_keyed_node(
+    let test_pid = std::process::id().to_string();
+    let node = start_keyed_node_with(
         &NodeSpec {
             mesh: &mesh,
             nickname: "member-node",
@@ -5326,6 +5398,7 @@ fn the_member_key_is_shown_in_peers_ready_session_and_the_state_file() {
         },
         false,
         &stderr,
+        &["--session-pid", &test_pid],
     );
 
     let ready = ready_json(&state);
@@ -5345,14 +5418,14 @@ fn the_member_key_is_shown_in_peers_ready_session_and_the_state_file() {
         file["member"], own,
         "the state file shows the same member key"
     );
-    let session = session_report(&std::process::id().to_string());
+    let session = session_report(&test_pid);
     let sessions = session["sessions"]
         .as_array()
         .expect("session prints a list of sessions");
     let listed = sessions
         .iter()
         .find(|row| row["nickname"] == "member-node")
-        .expect("the node is a descendant of this test, so session lists it");
+        .expect("the node records this test as its session, so session lists it");
     assert_eq!(listed["member"], own, "session shows the same member key");
 
     let (row, reply) = proved_row(&mesh, &anchor_nick, "member-node");
@@ -5525,7 +5598,7 @@ fn session_keeps_the_files_of_live_and_silent_members() {
 
 /// A caller that captures the launcher's output reads it to EOF. The detached
 /// daemon must not hold the write end of that pipe, or the caller blocks until
-/// the daemon exits and gets the daemon's JSON stdout as well.
+/// the daemon exits and gets the daemon's JSON stdout after the identity line.
 #[test]
 fn detached_daemon_releases_a_captured_pipe() {
     let _serial = serial_guard();
@@ -5535,24 +5608,22 @@ fn detached_daemon_releases_a_captured_pipe() {
             .spawn()
             .expect("a long sleep stands in for the owner process and exists on every unix host"),
     );
-    let sessions_dir = common::runtime_base().join("sessions");
-    fs::create_dir_all(&sessions_dir).expect("the test temp directory is writable");
-    let state_file = sessions_dir.join(format!("{}.json", owner.id()));
-
     let owner_pid = owner.id().to_string();
     let mut command = common::test_cmd();
-    command
-        .args([
-            "create",
-            "--name",
-            "detach-pipe",
-            "--lookup",
-            "loopback",
-            "--owner-pid",
-        ])
-        .arg(owner_pid)
-        .arg("--state-file")
-        .arg(&state_file);
+    command.args([
+        "create",
+        "--name",
+        "detach-pipe",
+        "--lookup",
+        "loopback",
+        "--session-pid",
+        &owner_pid,
+        "--detach",
+    ]);
+    // A path of the test's own, so the test reads the state file without the identity line, which
+    // its pipe check discards.
+    let state_file = std::env::temp_dir().join(format!("detach-pipe-{}.json", owner.id()));
+    command.arg("--state-file").arg(&state_file);
     command.stdin(Stdio::null());
     let mut launcher: Child = command
         .stdout(Stdio::piped())
@@ -5609,10 +5680,11 @@ fn detached_daemon_releases_a_captured_pipe() {
     );
 }
 
-/// An owner of 1 (init), a dead process or a zombie would end the daemon at once or
-/// never, so the start refuses all with one line on stderr.
+/// A session of 1 (init), a dead process or a zombie would end the daemon at once or
+/// never, so the start refuses all with one line on stderr, in the foreground and from the
+/// detached launcher.
 #[test]
-fn owner_pid_rejects_init_and_dead_owner() {
+fn session_pid_rejects_init_and_dead_owner() {
     let mut dead = Command::new("true")
         .spawn()
         .expect("`true` is on PATH on every unix host, so it spawns");
@@ -5629,12 +5701,19 @@ fn owner_pid_rejects_init_and_dead_owner() {
         std::thread::sleep(POLL);
     }
 
-    for owner in ["1", dead_pid.as_str(), zombie_pid.as_str()] {
+    let owners = ["1", dead_pid.as_str(), zombie_pid.as_str()];
+    for (owner, detach) in owners
+        .into_iter()
+        .flat_map(|owner| [(owner, false), (owner, true)])
+    {
         // CI sets RUST_BACKTRACE, which makes anyhow append a backtrace to the
         // error; the one-line check is about the output a user sees by default.
         let mut command = common::test_cmd();
         command.args(["create", "--name", "owner-reject", "--lookup", "loopback"]);
-        command.args(["--owner-pid", owner]);
+        command.args(["--session-pid", owner]);
+        if detach {
+            command.arg("--detach");
+        }
         command
             .env_remove("RUST_BACKTRACE")
             .env_remove("RUST_LIB_BACKTRACE")
@@ -5643,22 +5722,26 @@ fn owner_pid_rejects_init_and_dead_owner() {
         assert_eq!(
             out.status.code(),
             Some(1),
-            "an owner pid that is init or dead is a usage error and exits one, owner {owner}: {out:?}"
+            "a session pid that is init or dead is a usage error and exits one, owner {owner}, detach {detach}: {out:?}"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
             stderr.trim().lines().count(),
             1,
-            "owner {owner}: expected one stderr line, got: {stderr}"
+            "owner {owner}, detach {detach}: a user reads the refusal on one stderr line, got: {stderr}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "a refused start prints no identity, owner {owner}, detach {detach}: {out:?}"
         );
     }
     let _ = zombie.wait();
 }
 
-/// A flag error must reach the caller from the launcher itself: once the
-/// launcher has exited 0, the child's error only shows as a `ready` timeout.
+/// A flag error must reach the caller from the launcher itself, as a non-zero exit, and never as an
+/// identity line: a caller that reads exit 0 trusts that a daemon serves.
 #[test]
-fn owner_pid_launcher_reports_flag_errors() {
+fn detach_launcher_reports_flag_errors() {
     let mut owner = KillOnDrop::new(
         Command::new("sleep")
             .arg("60")
@@ -5681,14 +5764,16 @@ fn owner_pid_launcher_reports_flag_errors() {
     ];
     for args in bad_invocations {
         let mut command = common::test_cmd();
-        command.args(args).args(["--owner-pid", &owner_pid]);
+        command
+            .args(args)
+            .args(["--session-pid", &owner_pid, "--detach"]);
         let out: std::process::Output = command
             .stdin(Stdio::null())
             .output()
             .expect("failed to run the launcher");
         assert!(
-            !out.status.success(),
-            "the launcher hid a flag error behind exit 0 for {args:?}: {out:?}"
+            !out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty(),
+            "the launcher hid a flag error behind exit 0 or an identity for {args:?}: {out:?}"
         );
     }
     let _ = owner.kill();

@@ -66,9 +66,9 @@ new gossip does not require reattach unless the guard is ambiguous.
 
 ## Create
 
-Start the session per the **Daemon session** section below — one message,
-three parallel tool calls. Hold `$GOSSIP`, `$NAME`, and `$NICKNAME` from the
-gate script's output. If any value is missing, print `💬 failed to create
+Start the session per the **Daemon session** section below — the launch,
+then the bell. Hold `$GOSSIP`, `$NAME`, and `$NICKNAME` from the launch
+output. If any value is missing, print `💬 failed to create
 gossip` and stop.
 
 ## Output
@@ -96,11 +96,11 @@ The last two lines are conditional:
 - `joiners must also pass …` only when `--password` was used. Never print the
   password itself — it is shared out of band.
 
-If the ready output carries `drift`, print it verbatim after the confirmation
+If the launch output carries `drift`, print it verbatim after the confirmation
 block.
 
 ## After readiness
 
-Identity and meta are already reported by the gate script; the bell is already
+Identity and meta are already reported by the launch; the bell is already
 armed. Handle every later daemon event per the **Receive loop** and **Event
 handling** sections.

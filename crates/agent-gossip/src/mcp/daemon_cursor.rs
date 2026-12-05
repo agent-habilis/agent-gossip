@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::mcp_session_file::{self, MCP_SESSIONS_DIR};
+use crate::process_ref::ProcessRef;
 
-const CURSORS_DIR: &str = "cursors";
+/// The folder under the runtime base that holds the cursor of each daemon an MCP server reads.
+const CURSORS_DIR: &str = "mcp-cursors";
 const CURSOR_EXTENSION: &str = "seq";
 const STAGED_EXTENSION: &str = "tmp";
 /// A staged write is renamed in microseconds. One older than this was left by a server that died
@@ -22,7 +23,7 @@ pub(crate) struct DaemonCursor {
 impl DaemonCursor {
     /// The cursor of the daemon `pid`, or `None` if it does not run.
     pub(crate) fn of(pid: u32) -> Option<Self> {
-        let (_, start) = mcp_session_file::live(pid)?;
+        let start = ProcessRef::live(pid)?.start;
         Some(Self {
             path: cursors_dir(&crate::runtime_base()).join(file_name(pid, start)),
         })
@@ -111,8 +112,7 @@ pub(crate) fn prune_stale(runtime_base: &Path) {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(parse_file_stem);
-        let live =
-            daemon.is_some_and(|(pid, start)| mcp_session_file::live(pid) == Some((pid, start)));
+        let live = daemon.is_some_and(|(pid, start)| ProcessRef { pid, start }.runs());
         if !live {
             let _ = std::fs::remove_file(&path);
         }
@@ -120,7 +120,7 @@ pub(crate) fn prune_stale(runtime_base: &Path) {
 }
 
 fn cursors_dir(runtime_base: &Path) -> PathBuf {
-    runtime_base.join(MCP_SESSIONS_DIR).join(CURSORS_DIR)
+    runtime_base.join(CURSORS_DIR)
 }
 
 fn file_name(pid: u32, start: u64) -> String {
@@ -186,7 +186,8 @@ mod tests {
     fn pruning_removes_the_cursor_of_a_daemon_that_ended() {
         let dir = scratch("prune");
         let own_pid = std::process::id();
-        let (_, own_start) = super::mcp_session_file::live(own_pid)
+        let own_start = crate::process_ref::ProcessRef::live(own_pid)
+            .map(|process| process.start)
             .expect("the test process runs, so its start time is readable");
         let live = cursor_in(&dir, &file_name(own_pid, own_start));
         let ended = cursor_in(&dir, &file_name(own_pid, own_start + 1));

@@ -12,9 +12,13 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
+use super::daemon_ownership::DaemonOwnership;
+use super::owned_daemon::OwnedDaemon;
 use super::read_member::read_member;
 use super::target::Target;
+use super::viewer::Viewer;
 use super::{bell, leftovers};
+use crate::process_ref::ProcessRef;
 use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to end before reporting it unconfirmed. Outlasts the engine's
@@ -49,7 +53,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     let entry = read_session_entry(&record.state_file);
     let name = entry.as_ref().and_then(|entry| entry.name.clone());
     let topic = entry.as_ref().and_then(|entry| entry.topic.clone());
-    let owner_pid = entry.and_then(|entry| entry.owner_pid);
+    let ownership = DaemonOwnership::read(&record.state_file);
     let pubkey = read_identity(&record.state_file).pubkey;
     let member = read_member(&record.state_file);
     let mesh = record.mesh.as_str().to_owned();
@@ -59,7 +63,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         member,
         name,
         topic,
-        owner_pid,
+        ownership,
         lock: lock.to_path_buf(),
         mesh,
         nickname,
@@ -69,17 +73,30 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     }
 }
 
-/// Whether the daemon of `anchor`'s session owns this daemon: the daemon is
-/// its descendant, or the daemon named the anchor, or one of its descendants,
-/// as its owner.
-fn owned_by(target: &Target, anchor: u32) -> bool {
-    let mcp_anchor_matches = crate::mcp::mcp_session_anchor(&target.path)
-        .is_some_and(|recorded| recorded == anchor || process::ancestry_contains(anchor, recorded));
-    mcp_anchor_matches
-        || process::ancestry_contains(target.pid, anchor)
-        || target
-            .owner_pid
-            .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
+fn owned_by(target: &Target, viewer: Viewer) -> bool {
+    viewer.owns(target.ownership)
+}
+
+/// The state file of the live daemon whose process is `pid`, from its record in the registry. The
+/// record is written as the daemon takes its member lock, before it serves.
+pub(crate) fn state_file_of_pid(pid: u32) -> Option<PathBuf> {
+    discover(&runtime_base())
+        .into_iter()
+        .find(|target| target.pid == pid)
+        .map(|target| target.path)
+}
+
+/// The live daemons that `viewer` owns, found through the registry and the owner each state file records.
+pub(crate) fn owned_daemons(viewer: Viewer) -> Vec<OwnedDaemon> {
+    discover(&runtime_base())
+        .into_iter()
+        .filter(|target| owned_by(target, viewer))
+        .map(|target| OwnedDaemon {
+            gossip: target.mesh,
+            pid: target.pid,
+            state_file: target.path,
+        })
+        .collect()
 }
 
 /// The state file of the live daemon of `mesh` and `nickname`, from its record in the registry, so it is
@@ -128,10 +145,10 @@ fn select_explicit(live: Vec<Target>, mesh: &str, nickname: Option<&str>) -> Vec
 /// script), that parent *is* the shell whose parent is the agent — so skills pass `$PPID` explicitly
 /// instead of relying on this.
 ///
-/// Pid 0 and pid 1 name no session: init is an ancestor of every process, so a daemon is "owned" by
-/// it, and a command that selected by it would stop the daemons of every session on the host. They
-/// are refused as `--owner-pid` is, and so is a parent that is unknown or is init (an orphaned shell).
-pub(super) fn session_anchor(session_pid: Option<u32>, parent: Option<u32>) -> Result<u32> {
+/// Pid 0 and pid 1 name no agent session, and neither does a parent that is unknown or is init (an
+/// orphaned shell), so all are refused. The anchor carries the start time of the process, which a
+/// daemon's recorded owner must match.
+pub(super) fn session_anchor(session_pid: Option<u32>, parent: Option<u32>) -> Result<ProcessRef> {
     let Some(pid) = session_pid.or(parent) else {
         anyhow::bail!(
             "the parent process of this command is unknown, so no session is named: pass --session-pid"
@@ -139,10 +156,11 @@ pub(super) fn session_anchor(session_pid: Option<u32>, parent: Option<u32>) -> R
     };
     if pid <= 1 {
         anyhow::bail!(
-            "session pid {pid} is init or invalid: it is an ancestor of every process, so it would select the daemons of every session. Pass the pid of the agent process"
+            "session pid {pid} is init or invalid, and no agent process: pass the pid of the agent process"
         );
     }
-    Ok(pid)
+    ProcessRef::live(pid)
+        .ok_or_else(|| anyhow::anyhow!("no live process has pid {pid}, so it names no session"))
 }
 
 fn target_json(target: &Target) -> serde_json::Value {
@@ -189,7 +207,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         )
     } else {
         let anchor = session_anchor(session_pid, parent)?;
-        split_owned(live, |target| owned_by(target, anchor))
+        split_owned(live, |target| owned_by(target, Viewer::Session(anchor)))
     };
 
     let stopped = stop(matched).await;
@@ -333,8 +351,8 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
     Ok(())
 }
 
-fn owned_sessions(live: Vec<Target>, anchor: u32) -> (Vec<Target>, usize) {
-    split_owned(live, |target| owned_by(target, anchor))
+fn owned_sessions(live: Vec<Target>, anchor: ProcessRef) -> (Vec<Target>, usize) {
+    split_owned(live, |target| owned_by(target, Viewer::Session(anchor)))
 }
 
 /// The sessions that are serving but have no bell armed. A session still
@@ -414,6 +432,9 @@ mod tests {
         Target, discover, may_signal, owned_by, runs_now, select_explicit, session_anchor,
         split_owned, unarmed,
     };
+    use crate::cli::daemon_ownership::DaemonOwnership;
+    use crate::cli::viewer::Viewer;
+    use crate::process_ref::ProcessRef;
 
     /// A mesh id that the engine accepts, for the records that these tests write.
     const MESH: &str = "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm";
@@ -430,7 +451,7 @@ mod tests {
             topic: None,
             pid,
             start: 0,
-            owner_pid: None,
+            ownership: DaemonOwnership::default(),
         }
     }
 
@@ -493,7 +514,7 @@ mod tests {
         let state = base.join("one-two.state.json");
         std::fs::write(
             &state,
-            r#"{"gossip":"x","pid":1,"name":"cool-team","nickname":"one-two","owner_pid":5}"#,
+            r#"{"gossip":"x","pid":1,"name":"cool-team","nickname":"one-two","owner":{"pid":5,"start":6}}"#,
         )
         .expect("the temp dir is writable");
         write_record(&base, "one-two", (std::process::id(), own_start()), &state);
@@ -509,9 +530,9 @@ mod tests {
             "the state file adds the name"
         );
         assert_eq!(
-            listed[0].owner_pid,
-            Some(5),
-            "and the owner of a detached daemon"
+            listed[0].ownership.owner,
+            Some(ProcessRef { pid: 5, start: 6 }),
+            "and the session that owns it"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -668,16 +689,18 @@ mod tests {
 
     #[test]
     fn owned_by_follows_the_recorded_owner() {
-        let own = std::process::id();
-        let parent = process::parent_of(own).expect("test process has a parent");
-        let mut detached = target("aaaa", "one-two", u32::MAX);
+        let own = ProcessRef::live(std::process::id())
+            .expect("the test process runs, so its start time is readable");
+        let mut daemon = target("aaaa", "one-two", u32::MAX);
         assert!(
-            !owned_by(&detached, own),
-            "a detached session was never claimed, so no pid can own it"
+            !owned_by(&daemon, Viewer::Session(own)),
+            "a daemon that records no owner belongs to no session"
         );
-        detached.owner_pid = Some(own);
-        assert!(owned_by(&detached, own), "the owner itself");
-        assert!(owned_by(&detached, parent), "an ancestor of the owner");
+        daemon.ownership.owner = Some(own);
+        assert!(
+            owned_by(&daemon, Viewer::Session(own)),
+            "the session the daemon recorded owns it"
+        );
     }
 
     #[test]
@@ -754,15 +777,25 @@ mod tests {
 
     #[test]
     fn a_real_session_pid_is_the_anchor_and_the_flag_wins_over_the_parent() {
+        let own = std::process::id();
+        let parent = process::parent_of(own).expect("the test process has a parent");
         assert_eq!(
-            session_anchor(None, Some(500)).expect("a normal parent names the session"),
-            500,
+            session_anchor(None, Some(parent))
+                .expect("a live parent names the session")
+                .pid,
+            parent,
             "without the flag the parent names the session"
         );
         assert_eq!(
-            session_anchor(Some(700), Some(500)).expect("a normal pid names the session"),
-            700,
+            session_anchor(Some(own), Some(parent))
+                .expect("a live pid names the session")
+                .pid,
+            own,
             "the flag names the session before the parent does"
+        );
+        assert!(
+            session_anchor(Some(u32::MAX), None).is_err(),
+            "a pid with no live process names no session"
         );
     }
 }

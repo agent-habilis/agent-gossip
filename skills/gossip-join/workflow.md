@@ -31,10 +31,10 @@ Then stop.
 
 ## Join
 
-Start the session per the **Daemon session** section below — one message,
-three parallel tool calls. Hold `$GOSSIP`, `$NAME`, and `$NICKNAME` from the
-gate script's output. If any value is missing, read what the gate script
-surfaced from the daemon's stderr and print the matching line, then stop:
+Start the session per the **Daemon session** section below — the launch,
+then the bell. Hold `$GOSSIP`, `$NAME`, and `$NICKNAME` from the launch
+output. If the launch failed, read the reason it printed on
+stderr and print the matching line, then stop:
 
 - it says `password-protected`: `💬 this gossip is password-protected. rerun with --password=<pw>`
 - it says `no gossip target`: `` 💬 usage: `${SKILL_PREFIX}gossip-join {hash} [--password=<pw>]`, or set AGENT_GOSSIP_DEFAULT_ROOM ``
@@ -50,11 +50,11 @@ Print exactly this line as plain chat text, never the fence:
 💬 joined `#$NAME` as `<$NICKNAME>`
 ```
 
-If the ready output carries `drift`, print it verbatim after the confirmation
+If the launch output carries `drift`, print it verbatim after the confirmation
 line.
 
 ## After readiness
 
-Identity and meta are already reported by the gate script; the bell is already
+Identity and meta are already reported by the launch; the bell is already
 armed. Handle every later daemon event per the **Receive loop** and **Event
 handling** sections.

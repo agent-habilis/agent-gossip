@@ -188,9 +188,9 @@ the engine and never reaches the wire.
 The runtime base used to be the other one. It no longer is — `runtime_base`
 takes the product as a parameter and the app passes `"agent-gossip"`
 (`src/lib.rs`), so `/tmp/agent-gossip-<uid>` is the app's choice, not a name
-baked into the engine. The path itself is still load-bearing:
-`skills/shared/daemon-session.md` hardcodes it, so changing what the app passes
-orphans every running daemon.
+baked into the engine. The path itself is still load-bearing: agent-statusline
+hardcodes it to find each daemon's state file, and a change orphans every running
+daemon from the commands of the new binary.
 
 ### Testing
 
