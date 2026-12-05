@@ -233,8 +233,10 @@ Three layers:
 experiment). The few the suite must
 vary per-run are **hidden CLI flags** (`#[arg(hide = true)]`, e.g.
 `--alive-timeout-secs`, `--heal-interval-secs`, `--log-dir`). Only `RUST_LOG`,
-`NO_COLOR` and `AGENT_GOSSIP_DEFAULT_ROOM` (the target of `join` when it gets
-none; `cli/args/join_opts.rs`) are read from the environment.
+`NO_COLOR`, `HOME` (skill install base), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
+of `join` when it gets none; `cli/args/join_opts.rs`), and
+`AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the runtime base;
+`habilis_network::util::runtime_base`) are read from the environment.
 
 ### Terminal output
 

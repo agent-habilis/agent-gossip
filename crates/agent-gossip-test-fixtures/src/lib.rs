@@ -17,7 +17,7 @@
 //! init_test_tracing();
 //! ```
 
-pub use agent_gossip::{PresenceSubtype, runtime_base};
+pub use agent_gossip::PresenceSubtype;
 
 mod apply_flags;
 mod assert_bell_parked;
@@ -72,6 +72,7 @@ mod parse_messages;
 mod poll;
 mod recovery_timeout;
 mod rpc_attempt;
+mod runtime_base;
 mod scan_create_log;
 mod serial_gate;
 mod serial_guard;
@@ -142,6 +143,7 @@ pub(crate) use self::parse_messages::parse_messages;
 pub use self::poll::POLL;
 pub use self::recovery_timeout::RECOVERY_TIMEOUT;
 pub(crate) use self::rpc_attempt::RPC_ATTEMPT;
+pub use self::runtime_base::runtime_base;
 pub(crate) use self::scan_create_log::scan_create_log;
 pub(crate) use self::serial_gate::SERIAL_GATE;
 pub use self::serial_guard::serial_guard;

@@ -10,7 +10,7 @@ use habilis_network::util::logging;
 
 use super::args::SharedServerOpts;
 use super::detach_if_owned::detach_if_owned;
-use super::{agent, start_failure};
+use super::{agent, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
 use crate::api;
@@ -50,6 +50,7 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
         validate_state_file(state_file)?;
     }
     detach_if_owned(&shared)?;
+    leftovers::sweep_dead_members(&crate::runtime_base());
     let state_file = shared.state_file.clone();
     let ready_seen = Arc::new(AtomicBool::new(false));
     let result = serve(resolved, shared, &ready_seen).await;
