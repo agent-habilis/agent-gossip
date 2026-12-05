@@ -21,6 +21,7 @@ use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::{RoleServer, ServerHandler, tool, tool_router};
 
 use super::daemon_bridge::{DaemonBridge, DaemonTuning};
+use super::daemon_cursor::DaemonCursor;
 use super::mcp_task_registry::McpTaskRegistry;
 use super::skill_catalog::SkillCatalog;
 use super::{
@@ -134,7 +135,7 @@ impl AgentGossipServer {
         }
 
         let _membership = self.bridge.lock_membership().await;
-        let result = self
+        let (result, _) = self
             .bridge
             .spawn_daemon("create", &cli_args, args.password.as_deref())
             .await?;
@@ -180,7 +181,7 @@ impl AgentGossipServer {
             cli_args.push(nick.as_str().to_owned());
         }
 
-        let joined = self
+        let (joined, pid) = self
             .bridge
             .spawn_daemon("join", &cli_args, args.password.as_deref())
             .await?;
@@ -188,7 +189,7 @@ impl AgentGossipServer {
         let result = if matches!(target, JoinTarget::Mesh(_)) {
             joined
         } else {
-            self.bridge.keep_first_membership(joined).await?
+            self.bridge.keep_first_membership(joined, pid).await?
         };
         ok_json(result)
     }
@@ -230,7 +231,7 @@ impl AgentGossipServer {
             cli_args.push(nick.as_str().to_owned());
         }
 
-        let result = self.bridge.spawn_daemon("topic", &cli_args, None).await?;
+        let (result, _) = self.bridge.spawn_daemon("topic", &cli_args, None).await?;
         ok_json(result)
     }
 
@@ -311,9 +312,10 @@ impl AgentGossipServer {
         Parameters(args): Parameters<FetchMessagesArgs>,
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let tracked = DaemonCursor::of(daemon.pid);
         let cursor = args
             .after
-            .unwrap_or_else(|| self.bridge.cursor_for(daemon.mesh.as_str()));
+            .unwrap_or_else(|| tracked.as_ref().map_or(0, DaemonCursor::read));
         let raw = self
             .bridge
             .send_ipc(
@@ -334,6 +336,10 @@ impl AgentGossipServer {
                 lost_bytes: None,
             });
         }
+        let reply: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
+            McpError::internal_error(format!("parse poll reply: {error}"), None)
+        })?;
+        check_ipc_error(&reply)?;
         let mut entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(&raw)
             .map_err(|error| {
                 McpError::internal_error(format!("parse poll reply: {error}"), None)
@@ -359,8 +365,11 @@ impl AgentGossipServer {
             .and_then(serde_json::Value::as_u64);
         if args.after.is_none()
             && let Some(seq) = current_seq
+            && let Some(tracked) = tracked
         {
-            self.bridge.advance_cursor(daemon.mesh.as_str(), seq);
+            tracked.advance(seq).map_err(|error| {
+                McpError::internal_error(format!("save the fetch cursor: {error}"), None)
+            })?;
         }
         ok_json(FetchMessagesResult {
             messages: entries,
@@ -746,11 +755,21 @@ impl ServerHandler for AgentGossipServer {
             return Ok(CallToolResponse::Task(created));
         }
 
-        if request.name == "join_gossip"
-            && let Some(password) = extract_elicited_password(&request)
-        {
-            let args = request.arguments.get_or_insert_with(serde_json::Map::new);
-            args.insert("password".to_owned(), serde_json::Value::String(password));
+        if request.name == "join_gossip" {
+            match elicited_password(&request) {
+                ElicitedPassword::NotAsked => {}
+                ElicitedPassword::Given(password) => {
+                    let args = request.arguments.get_or_insert_with(serde_json::Map::new);
+                    args.insert("password".to_owned(), serde_json::Value::String(password));
+                }
+                // Asking again would loop: the user said no, so the join ends here.
+                ElicitedPassword::Refused => {
+                    return Err(McpError::invalid_params(
+                        "join cancelled: this gossip is password-protected and no password was given",
+                        None,
+                    ));
+                }
+            }
         }
 
         let password_value = request
@@ -923,16 +942,34 @@ fn password_elicitation_result() -> InputRequiredResult {
     InputRequiredResult::new(Some(requests), Some("join_gossip_password".to_owned()))
 }
 
-fn extract_elicited_password(request: &CallToolRequestParams) -> Option<String> {
-    let responses = request.input_responses.as_ref()?;
-    let reply = responses.get(PASSWORD_ELICIT_KEY)?;
-    let action = reply.get("action").and_then(serde_json::Value::as_str);
-    if action != Some("accept") {
-        return None;
+/// The answer of the user to the password prompt of a `join_gossip` retry.
+enum ElicitedPassword {
+    /// The call carries no answer: it is not a retry after a prompt.
+    NotAsked,
+    Given(String),
+    /// The user declined or cancelled the prompt, or accepted it with no password.
+    Refused,
+}
+
+fn elicited_password(request: &CallToolRequestParams) -> ElicitedPassword {
+    let Some(reply) = request
+        .input_responses
+        .as_ref()
+        .and_then(|responses| responses.get(PASSWORD_ELICIT_KEY))
+    else {
+        return ElicitedPassword::NotAsked;
+    };
+    let accepted = reply.get("action").and_then(serde_json::Value::as_str) == Some("accept");
+    let field: Option<&serde_json::Value> = reply
+        .get("content")
+        .and_then(|content| content.get("password"));
+    let password = field
+        .and_then(serde_json::Value::as_str)
+        .filter(|password| !password.is_empty());
+    match password {
+        Some(password) if accepted => ElicitedPassword::Given(password.to_owned()),
+        Some(_) | None => ElicitedPassword::Refused,
     }
-    let content = reply.get("content")?;
-    let password = content.get("password")?;
-    password.as_str().map(str::to_owned)
 }
 
 fn is_password_required_error(message: &str) -> bool {

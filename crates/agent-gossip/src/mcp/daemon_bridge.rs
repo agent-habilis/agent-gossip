@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
@@ -9,15 +9,12 @@ use habilis_network::util::process;
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
+use super::daemon_cursor::{self, DaemonCursor};
 use super::mcp_session_file::{self, MCP_SESSIONS_DIR, McpSessionFile};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::{ready_state_file, send, session};
-
-/// Maximum number of per-gossip fetch cursors held in memory. When full, the
-/// oldest entry is evicted so memory stays bounded over year-long runs.
-const MAX_CURSORS: usize = 64;
 
 /// Maximum number of MCP-spawned daemon records tracked for test teardown.
 /// When full, the oldest record is evicted.
@@ -32,6 +29,7 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) nickname: Nickname,
     pub(crate) pubkey: Option<String>,
     pub(crate) peer_count: usize,
+    pub(crate) pid: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -39,41 +37,6 @@ pub(crate) struct DaemonTuning {
     pub(crate) directory_private: bool,
     pub(crate) ping_window_secs: u64,
     pub(crate) longpoll_max_ms: u64,
-}
-
-struct BoundedCursors {
-    map: HashMap<String, u64>,
-    order: VecDeque<String>,
-}
-
-impl BoundedCursors {
-    fn new() -> Self {
-        Self {
-            map: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    fn get(&self, mesh: &str) -> u64 {
-        self.map.get(mesh).copied().unwrap_or(0)
-    }
-
-    fn set(&mut self, mesh: String, seq: u64) {
-        if !self.map.contains_key(&mesh) {
-            if self.map.len() >= MAX_CURSORS
-                && let Some(oldest) = self.order.pop_front()
-            {
-                self.map.remove(&oldest);
-            }
-            self.order.push_back(mesh.clone());
-        }
-        self.map.insert(mesh, seq);
-    }
-
-    fn remove(&mut self, mesh: &str) {
-        self.map.remove(mesh);
-        self.order.retain(|entry| entry != mesh);
-    }
 }
 
 struct SpawnedDaemon {
@@ -84,7 +47,6 @@ struct SpawnedDaemon {
 
 pub(crate) struct DaemonBridge {
     tuning: DaemonTuning,
-    cursors: StdMutex<BoundedCursors>,
     spawned: StdMutex<VecDeque<SpawnedDaemon>>,
     /// Held across the check and the spawn of a create or a join, so 2 calls at once cannot both
     /// start a daemon in 1 gossip.
@@ -93,9 +55,9 @@ pub(crate) struct DaemonBridge {
 
 impl DaemonBridge {
     pub(crate) fn new(tuning: DaemonTuning) -> Self {
+        daemon_cursor::prune_stale(&crate::runtime_base());
         Self {
             tuning,
-            cursors: StdMutex::new(BoundedCursors::new()),
             spawned: StdMutex::new(VecDeque::new()),
             membership: tokio::sync::Mutex::new(()),
         }
@@ -107,26 +69,34 @@ impl DaemonBridge {
 
     /// Keep 1 daemon per gossip after a join whose gossip id was not known before it ran (an
     /// invite). If the session was already in that gossip, stop the new daemon and answer the old.
-    pub(crate) async fn keep_first_membership(&self, joined: MeshRef) -> Result<MeshRef, McpError> {
+    /// The new daemon is named by the pid from its state file, not found through a live probe: a
+    /// probe that misses it would leave 2 daemons in 1 gossip.
+    pub(crate) async fn keep_first_membership(
+        &self,
+        joined: MeshRef,
+        new_pid: u32,
+    ) -> Result<MeshRef, McpError> {
         let gossip = joined.gossip.to_string();
-        let members: Vec<InfoResponse> = self
+        let first = self
             .session_daemons()
             .await
             .into_iter()
-            .filter(|info| info.gossip == gossip)
-            .collect();
-        let new_nickname = joined.nickname.as_str();
-        let (new, old): (Vec<InfoResponse>, Vec<InfoResponse>) = members
-            .into_iter()
-            .partition(|info| info.nickname == new_nickname);
-        let Some(first) = old.into_iter().next() else {
+            .find(|info| info.gossip == gossip && info.pid != new_pid);
+        let Some(first) = first else {
             return Ok(joined);
         };
-        for info in new {
-            let _ = session::stop_daemon(&info.gossip, &info.nickname, info.pid).await;
-            if let Ok(mut spawned) = self.spawned.lock() {
-                spawned.retain(|entry| entry.pid != info.pid);
-            }
+        if !session::stop_daemon(&gossip, joined.nickname.as_str(), new_pid).await {
+            return Err(McpError::internal_error(
+                format!(
+                    "already in gossip {gossip} as `{}`, and the second daemon (pid {new_pid}) did not confirm its stop in {} s",
+                    first.nickname,
+                    session::LEAVE_CONFIRM_SECS
+                ),
+                None,
+            ));
+        }
+        if let Ok(mut spawned) = self.spawned.lock() {
+            spawned.retain(|entry| entry.pid != new_pid);
         }
         Ok(MeshRef::from(&resolved_from_info(first)?))
     }
@@ -199,7 +169,7 @@ impl DaemonBridge {
         subcommand: &str,
         extra_args: &[String],
         stdin_secret: Option<&str>,
-    ) -> Result<MeshRef, McpError> {
+    ) -> Result<(MeshRef, u32), McpError> {
         let exe = std::env::current_exe().map_err(|error| {
             McpError::internal_error(format!("locate agent-gossip binary: {error}"), None)
         })?;
@@ -305,28 +275,37 @@ impl DaemonBridge {
         })?;
         let pubkey = identity.pubkey.unwrap_or_default();
 
-        if let Some(directory) = state_file::read_session_entry(&state_file)
-            && let Some(pid) = directory.pid
-        {
-            self.record_spawned(pid, state_file);
-        }
+        let pid = state_file::read_session_entry(&state_file)
+            .and_then(|entry| entry.pid)
+            .ok_or_else(|| {
+                McpError::internal_error("ready state file missing daemon pid".to_owned(), None)
+            })?;
+        self.record_spawned(pid, state_file);
 
-        Ok(MeshRef {
-            gossip,
-            name,
-            nickname,
-            pubkey,
-        })
+        Ok((
+            MeshRef {
+                gossip,
+                name,
+                nickname,
+                pubkey,
+            },
+            pid,
+        ))
     }
 
     pub(crate) async fn leave(&self, gossip: Option<&str>) -> Result<LeaveResult, McpError> {
         let daemons = self.session_daemons().await;
-        if daemons.is_empty() {
-            return Ok(LeaveResult::left());
-        }
         let targets: Vec<InfoResponse> = match gossip {
             Some(wanted) => {
                 let matches = matching_daemons(daemons, wanted);
+                // A leave that stops nothing must not answer `ok`: the agent would report a room as
+                // left while its daemon still runs.
+                if matches.is_empty() {
+                    return Err(McpError::invalid_params(
+                        format!("no active gossip matching `{wanted}`"),
+                        None,
+                    ));
+                }
                 // A full gossip id names the gossip, so the leave stops each daemon of it. A prefix
                 // must name 1 gossip.
                 let one_gossip = matches.iter().all(|info| info.gossip == wanted);
@@ -335,7 +314,7 @@ impl DaemonBridge {
                 }
                 matches
             }
-            None if daemons.len() == 1 => daemons,
+            None if daemons.len() <= 1 => daemons,
             None => {
                 return Err(McpError::invalid_params(
                     "multiple active gossips running — pass `gossip` to choose which to leave",
@@ -344,6 +323,8 @@ impl DaemonBridge {
             }
         };
         for info in targets {
+            // The cursor is named by the start time of the daemon, which is gone once it stops.
+            let cursor = DaemonCursor::of(info.pid);
             let confirmed = session::stop_daemon(&info.gossip, &info.nickname, info.pid).await;
             // An unconfirmed stop keeps the cursor and the spawned record: the daemon can still run,
             // and a second leave or a fetch picks up from them.
@@ -355,8 +336,8 @@ impl DaemonBridge {
                     session::LEAVE_CONFIRM_SECS
                 )));
             }
-            if let Ok(mut cursors) = self.cursors.lock() {
-                cursors.remove(&info.gossip);
+            if let Some(cursor) = cursor {
+                cursor.remove();
             }
             if let Ok(mut spawned) = self.spawned.lock() {
                 spawned.retain(|entry| entry.pid != info.pid);
@@ -375,27 +356,18 @@ impl DaemonBridge {
             .map_err(|error| McpError::internal_error(error.to_string(), None))
     }
 
-    pub(crate) fn cursor_for(&self, mesh: &str) -> u64 {
-        self.cursors.lock().map_or(0, |guard| guard.get(mesh))
-    }
-
-    pub(crate) fn advance_cursor(&self, mesh: &str, seq: u64) {
-        if let Ok(mut guard) = self.cursors.lock() {
-            guard.set(mesh.to_owned(), seq);
-        }
-    }
-
     fn record_spawned(&self, pid: u32, state_file: PathBuf) {
         let start_time = live_start(pid);
         if let Ok(mut guard) = self.spawned.lock() {
-            if guard.len() >= MAX_SPAWNED {
-                guard.pop_front();
-            }
-            guard.push_back(SpawnedDaemon {
-                pid,
-                start_time,
-                state_file,
-            });
+            push_evicting_oldest(
+                &mut guard,
+                SpawnedDaemon {
+                    pid,
+                    start_time,
+                    state_file,
+                },
+                MAX_SPAWNED,
+            );
         }
     }
 }
@@ -421,6 +393,13 @@ impl Drop for DaemonBridge {
             let _ = std::fs::remove_file(&entry.state_file);
         }
     }
+}
+
+fn push_evicting_oldest<T>(queue: &mut VecDeque<T>, item: T, cap: usize) {
+    while queue.len() >= cap {
+        queue.pop_front();
+    }
+    queue.push_back(item);
 }
 
 fn live_start(pid: u32) -> Option<u64> {
@@ -470,6 +449,7 @@ fn resolved_from_info(info: InfoResponse) -> Result<ResolvedDaemon, McpError> {
         nickname,
         pubkey,
         peer_count: info.peer_count,
+        pid: info.pid,
     })
 }
 
@@ -583,4 +563,28 @@ fn is_owned_by_mcp_session(
     process::ancestry_contains(daemon_pid, anchor)
         || owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    #[test]
+    fn the_spawned_queue_holds_its_cap_and_drops_the_oldest() {
+        let cap = 64;
+        let mut queue = VecDeque::new();
+        for item in 0..cap * 10 {
+            super::push_evicting_oldest(&mut queue, item, cap);
+        }
+        assert_eq!(
+            queue.len(),
+            cap,
+            "a year of spawns must not grow the queue past its cap"
+        );
+        assert_eq!(
+            queue.front().copied(),
+            Some(cap * 9),
+            "the oldest records go first, the newest stay"
+        );
+    }
 }

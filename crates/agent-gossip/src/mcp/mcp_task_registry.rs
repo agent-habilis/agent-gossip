@@ -198,3 +198,80 @@ fn format_unix_secs_iso8601(secs: i64) -> String {
     }
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
+
+#[cfg(test)]
+mod tests {
+    use rmcp::model::{CallToolResult, ErrorData as McpError};
+
+    use super::{MAX_TASKS, McpTaskRegistry};
+
+    fn done() -> std::future::Ready<Result<CallToolResult, McpError>> {
+        std::future::ready(Ok(CallToolResult::success(Vec::new())))
+    }
+
+    /// The task runs on the runtime, so it must finish before the next spawn can evict it.
+    async fn wait_until_all_finished(registry: &McpTaskRegistry) {
+        loop {
+            let inner = registry.inner.lock().await;
+            if inner
+                .tasks
+                .values()
+                .all(|entry| entry.detail.status().is_terminal())
+            {
+                return;
+            }
+            drop(inner);
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn task_count(registry: &McpTaskRegistry) -> usize {
+        registry.inner.lock().await.tasks.len()
+    }
+
+    #[tokio::test]
+    async fn finished_tasks_are_evicted_oldest_first_at_the_cap() {
+        let registry = McpTaskRegistry::new();
+        let mut first_id = None;
+        for _ in 0..MAX_TASKS * 10 {
+            let created = registry
+                .spawn(done())
+                .await
+                .expect("a finished task frees its slot");
+            first_id.get_or_insert(created.task.task_id);
+            wait_until_all_finished(&registry).await;
+        }
+        assert_eq!(
+            task_count(&registry).await,
+            MAX_TASKS,
+            "10 times the cap of tasks must not grow the registry past it"
+        );
+        let first = first_id.expect("the loop spawned at least 1 task");
+        assert!(
+            registry.get(&first).await.is_err(),
+            "the oldest finished task is the one evicted"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_registry_of_running_tasks_refuses_a_new_one() {
+        let registry = McpTaskRegistry::new();
+        for _ in 0..MAX_TASKS {
+            registry
+                .spawn(std::future::pending())
+                .await
+                .expect("a registry below its cap takes a task");
+        }
+        for _ in 0..MAX_TASKS * 9 {
+            assert!(
+                registry.spawn(std::future::pending()).await.is_err(),
+                "a running task is never evicted, so a full registry refuses"
+            );
+        }
+        assert_eq!(
+            task_count(&registry).await,
+            MAX_TASKS,
+            "a refused task leaves no entry behind"
+        );
+    }
+}

@@ -582,14 +582,15 @@ async function watchRoom(
   key: string,
   gossip: string,
   nickname: string,
-  seedHistoryOnly = false,
 ): Promise<void> {
   runtime.activeWatchers.set(key, true);
   let lastLoggedPassiveSeq = 0;
   try {
-    if (seedHistoryOnly && !runtime.lastSeqByGossip.has(key)) {
+    if (!runtime.lastSeqByGossip.has(key)) {
       // Without a cursor, the long poll answers every retained event at once and replays old messages
-      // as new prompts: so the seed repeats until the daemon gives a snapshot.
+      // as new prompts: so the seed repeats until the daemon gives a snapshot. A room found at session
+      // start and one joined later both start here, since both hold history the agent has seen or
+      // does not need pushed.
       let snapshot: SurfacedEvent[] | null = null;
       while (snapshot === null) {
         const seed = await runCli($, [
@@ -702,7 +703,7 @@ async function watchRoom(
   }
 }
 
-function syncRoomWatchers($: EngineInterface, seedHistoryOnly = false): void {
+function syncRoomWatchers($: EngineInterface): void {
   const activeGossips = new Set(runtime.rooms.map((room) => room.gossip));
   const activeKeys = new Set(
     runtime.rooms
@@ -733,7 +734,7 @@ function syncRoomWatchers($: EngineInterface, seedHistoryOnly = false): void {
     if (runtime.activeWatchers.has(key)) continue;
     if (runtime.activeWatchers.size >= MAX_WATCHERS) break;
     // An unload of the plugin aborts the pending `$` call of a watcher, and the watcher ends with it.
-    watchRoom($, key, room.gossip, room.nickname, seedHistoryOnly).catch(() => undefined);
+    watchRoom($, key, room.gossip, room.nickname).catch(() => undefined);
   }
 }
 
@@ -752,10 +753,7 @@ async function sessionArgs($: EngineInterface): Promise<string[]> {
   return claudePid ? ['session', '--session-pid', claudePid] : ['session'];
 }
 
-async function refreshRooms(
-  $: EngineInterface,
-  options?: { seedHistoryOnly?: boolean },
-): Promise<void> {
+async function refreshRooms($: EngineInterface): Promise<void> {
   const res = await runCli($, await sessionArgs($));
   if (!res.ok) {
     return;
@@ -776,7 +774,7 @@ async function refreshRooms(
     runtime.tasksAutoHidden = true;
     await $.ui.invalidate('ui.render');
   }
-  syncRoomWatchers($, options?.seedHistoryOnly ?? false);
+  syncRoomWatchers($);
 }
 
 export function parseSessionList(stdout: string): RoomEntry[] {
@@ -978,7 +976,7 @@ export function register(on: On): void {
       // Skip if the user already defines /gossip-doctor.
     }
     runtime.sessionAlive = true;
-    await refreshRooms($, { seedHistoryOnly: true });
+    await refreshRooms($);
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
         refreshRooms($).catch(() => undefined);

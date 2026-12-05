@@ -391,27 +391,33 @@ impl IpcRequest<'_> {
         let Self {
             resp_tx,
             state,
+            app,
             context,
             ..
         } = self;
+        // A new round would drop the responder of the waited round in flight, so a ping while one
+        // runs joins it: its `ping_report` and its reply serve both callers.
+        if app.waited_ping.runs() {
+            if wait {
+                app.waited_ping
+                    .join(resp_tx, json_error("ping round canceled"));
+            } else {
+                let _ = resp_tx.send(json_ack());
+            }
+            tracing::debug!(wait, "IPC ping command joined the waited round in flight");
+            return false;
+        }
         if wait {
             let (tx, rx) = oneshot::channel();
             start_ping_round(state, context, Some(tx)).await;
+            app.waited_ping.arm(rx, format_ping_reply);
+            app.waited_ping
+                .join(resp_tx, json_error("ping round canceled"));
             tracing::debug!("IPC ping (wait) command received; round armed");
-            tokio::spawn(async move {
-                let reply = match rx.await {
-                    Ok(rows) => format_ping_reply(rows),
-                    Err(_) => json_error("ping round canceled or superseded"),
-                };
-                let _ = resp_tx.send(reply);
-            });
             return true;
         }
-        // Start a fresh round (replacing any in flight): the engine arms
-        // it and broadcasts the first probe, and its event loop sends the
-        // second. Pongs are collected by the gossip receive path; the
-        // round's deadline drives the `ping_report` emission. CLI/IPC
-        // consumes that event, not a channel, so there is no responder.
+        // The engine arms the round and broadcasts the first probe, and its event loop sends the
+        // second. CLI/IPC consumes the round's `ping_report` event, so there is no responder.
         start_ping_round(state, context, None).await;
         tracing::debug!("IPC ping command received; round armed");
         let _ = resp_tx.send(json_ack());

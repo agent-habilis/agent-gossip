@@ -36,6 +36,7 @@ mod apply_meta_merge_args;
 mod apply_state_merge_args;
 mod create_mesh_args;
 mod daemon_bridge;
+mod daemon_cursor;
 mod default_a2a_timeout_secs;
 mod discover_meshes_args;
 mod discover_result;

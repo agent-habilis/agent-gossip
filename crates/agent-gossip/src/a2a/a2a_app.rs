@@ -23,6 +23,7 @@ use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
+use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{META_LABEL, TaskId, a2a_binding, broadcast_params, node, task_record, tuning};
 use crate::emission::{Output, OutputEvent, SurfacedTap};
 
@@ -180,6 +181,7 @@ pub(crate) struct A2aApp {
     /// The surfaced-events ring + long-poll waiters (the `poll`/`fetch`
     /// history). Held here so the daemon engine never names its element type.
     pub(crate) surfaced: SurfacedState,
+    pub(crate) waited_ping: WaitedPingRound,
     /// Receiver end of the `Output` tap, drained into [`surfaced`](Self::surfaced)
     /// each loop iteration. `None` for a detached test `A2aApp` (no live loop).
     pub(crate) surfaced_rx: Option<mpsc::Receiver<OutputEvent>>,
@@ -323,6 +325,7 @@ impl A2aApp {
             member: None,
             output,
             surfaced: SurfacedState::new(),
+            waited_ping: WaitedPingRound::default(),
             surfaced_rx,
             surfaced_tap,
             own_legs: HashMap::new(),

@@ -575,6 +575,47 @@ test('the long poll starts only after a seed snapshot succeeds', async ($, on) =
   expect(longPollAfter[0]).toBe('7');
 });
 
+test('a room joined mid-session is seeded, so its history is not pushed as new', async ($, on) => {
+  const clock = mock.clock(on);
+  let joined = false;
+  const longPollAfter: string[] = [];
+  const submitted: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      const sessions = joined ? [{ gossip: 'lateroom0001', nickname: 'alice', pid: 79 }] : [];
+      return ran(JSON.stringify({ sessions }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) {
+      return ran(
+        JSON.stringify([
+          { seq: 200, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: old' },
+        ]),
+      );
+    }
+    if (argv[1] === 'poll') {
+      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  on('prompt.submit', (_$, event) => {
+    submitted.push(event.text);
+    return { drop: 'old history must not be submitted' };
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  joined = true;
+  await clock.advance(5000);
+  await $.session.end({ sessionId: 'late' } as never);
+
+  expect(submitted).toEqual([]);
+  expect(longPollAfter[0]).toBe('200');
+});
+
 test('a waking batch that Claude Code drops stays pending', async ($, on) => {
   const clock = mock.clock(on);
   const longPollAfter: string[] = [];
