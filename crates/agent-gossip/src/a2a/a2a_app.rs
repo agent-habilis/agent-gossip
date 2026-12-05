@@ -1,12 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use habilis_network::util::cooldown::Cooldown;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender};
@@ -147,6 +149,16 @@ pub(crate) struct A2aApp {
     /// as if it never got that leg. The receive path sends them after the frame that owed one, and
     /// the task sweep drains the whole Vec, so it holds one frame's pushes at most.
     owed_ends: Vec<(TaskId, AuthorKey)>,
+    /// Per-task cooldown for resending owed cancel legs on peer sync, so back-to-back sync ticks
+    /// do not spam the peer.
+    sync_cancel_cooldown: Cooldown<TaskId>,
+    /// In-flight unicast delivery verdicts for sync-resent cancels, polled non-blockingly so
+    /// `send_owed_ends` never awaits `Delivered::Pending` inline on the event loop.
+    pending_cancel_acks: Vec<(TaskId, Receiver<SendVerdict>)>,
+    /// Sent `CancelTask` frame ids mapped to their task id so a worker's `ReceiptState::Delivered`
+    /// settles `CancelDelivery::Unconfirmed` without needing a redundant sync resend on healthy
+    /// cancels.
+    cancel_receipt_refs: HashMap<(String, AuthorKey), TaskId>,
     /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
     /// the receive path asks each worker for its task after the frame that showed it, so the Vec
     /// holds one frame's pushes at most.
@@ -302,6 +314,9 @@ impl A2aApp {
             blob_server: None,
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
+            sync_cancel_cooldown: Cooldown::new(Duration::from_secs(10)),
+            pending_cancel_acks: Vec::new(),
+            cancel_receipt_refs: HashMap::new(),
             to_ask: Vec::new(),
             a2a_port: None,
             a2a_token: None,
@@ -589,6 +604,108 @@ impl A2aApp {
 
     pub(crate) fn take_owed_ends(&mut self) -> Vec<(TaskId, AuthorKey)> {
         std::mem::take(&mut self.owed_ends)
+    }
+
+    /// Queue any owed `canceled` task ends for `peer_key` that are not on cooldown so the next
+    /// sync with that peer delivers a missed cancel without waiting for a 30 s beat. Cooldown is
+    /// stamped only once `send_owed_ends` actually starts delivery (`note_sync_cancel_sent`).
+    pub(crate) fn queue_sync_cancels(&mut self, peer_key: &AuthorKey, now: Instant) -> usize {
+        self.drain_pending_cancel_acks();
+        let owed = task_record::owed_cancels_for_peer(&self.tasks, &self.closed_tasks, peer_key);
+        let mut queued = 0;
+        for task_id in owed {
+            let in_flight = self
+                .pending_cancel_acks
+                .iter()
+                .any(|(pending_id, _)| pending_id == &task_id);
+            if !in_flight && !self.sync_cancel_cooldown.on_cooldown(&task_id, now) {
+                self.owe_end(&task_id, peer_key);
+                queued += 1;
+            }
+        }
+        queued
+    }
+
+    /// Record that a sync-triggered cancel resend actually started delivery, starting its
+    /// per-task cooldown window.
+    pub(crate) fn note_sync_cancel_sent(&mut self, task_id: &TaskId, now: Instant) {
+        self.sync_cancel_cooldown.note(task_id.clone(), now);
+    }
+
+    /// Track an in-flight unicast delivery verdict for a resent cancel without blocking the event
+    /// loop.
+    pub(crate) fn track_pending_cancel_ack(
+        &mut self,
+        task_id: TaskId,
+        outcome: Receiver<SendVerdict>,
+    ) {
+        self.drain_pending_cancel_acks();
+        if self.pending_cancel_acks.len() < tuning::TASKS_CAP {
+            self.pending_cancel_acks.push((task_id, outcome));
+        }
+    }
+
+    /// Record a sent `CancelTask` status frame id so a `ReceiptState::Delivered` or
+    /// `ReceiptState::Read` receipt from `peer_key` confirms cancel delivery without firing a
+    /// redundant resend on the next peer sync.
+    pub(crate) fn track_cancel_receipt(
+        &mut self,
+        msg_id: String,
+        peer_key: AuthorKey,
+        task_id: TaskId,
+    ) {
+        self.cancel_receipt_refs.retain(|_, tracked_id| {
+            let live_unconfirmed = self
+                .tasks
+                .get(tracked_id)
+                .is_some_and(|rec| rec.cancel_delivery == task_record::CancelDelivery::Unconfirmed);
+            let closed_unconfirmed = self
+                .closed_tasks
+                .get(tracked_id)
+                .is_some_and(|reaped| reaped.cancel_unconfirmed);
+            live_unconfirmed || closed_unconfirmed
+        });
+        if self.cancel_receipt_refs.len() < tuning::TASKS_CAP {
+            self.cancel_receipt_refs.insert((msg_id, peer_key), task_id);
+        }
+    }
+
+    /// Settle `CancelDelivery::Unconfirmed` when the counterparty acknowledges delivery of the
+    /// `CancelTask` status frame with a `ReceiptState::Delivered` receipt.
+    pub(crate) fn confirm_cancel_receipt(&mut self, ref_id: &str, peer_key: AuthorKey) {
+        let Some(task_id) = self
+            .cancel_receipt_refs
+            .remove(&(ref_id.to_owned(), peer_key))
+        else {
+            return;
+        };
+        if let Some(rec) = self.tasks.get_mut(&task_id) {
+            rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
+        }
+        self.closed_tasks.confirm_delivered(&task_id);
+    }
+
+    /// Non-blockingly settle any resolved unicast cancel verdicts, confirming delivery only on
+    /// `SendVerdict::Delivered`.
+    pub(crate) fn drain_pending_cancel_acks(&mut self) {
+        let mut confirmed = Vec::new();
+        self.pending_cancel_acks
+            .retain_mut(|(task_id, rx)| match rx.try_recv() {
+                Ok(SendVerdict::Delivered) => {
+                    confirmed.push(task_id.clone());
+                    false
+                }
+                Ok(_) | Err(TryRecvError::Closed) => false,
+                Err(TryRecvError::Empty) => true,
+            });
+        for task_id in confirmed {
+            if let Some(rec) = self.tasks.get_mut(&task_id) {
+                rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
+            }
+            self.closed_tasks.confirm_delivered(&task_id);
+            self.cancel_receipt_refs
+                .retain(|_, tracked_id| tracked_id != &task_id);
+        }
     }
 
     /// Ask the worker `peer_key` for `task_id` after this frame.
@@ -975,6 +1092,86 @@ mod tests {
             app.owe_end(&task_id, &bob_key());
         }
         assert_eq!(app.take_owed_ends().len(), 1, "one beat or five, one end");
+    }
+
+    #[test]
+    fn queue_sync_cancels_resends_on_sync_and_respects_cooldown() {
+        let mut app = super::A2aApp::new();
+        let peer = bob_key();
+        let task_id = TaskId::random();
+        let start = Instant::now();
+        app.closed_tasks.insert(
+            task_id.clone(),
+            super::task_record::ClosedTask {
+                peer_key: peer,
+                peer: Nickname::from("bob"),
+                state: TaskState::Canceled,
+                seq: 3,
+                owes_end: true,
+                cancel_unconfirmed: true,
+            },
+        );
+
+        assert_eq!(
+            app.queue_sync_cancels(&peer, start),
+            1,
+            "first sync queues the missed cancel immediately"
+        );
+        assert_eq!(
+            app.take_owed_ends(),
+            vec![(task_id.clone(), peer)],
+            "the queued cancel names the task and its counterparty"
+        );
+        app.note_sync_cancel_sent(&task_id, start);
+
+        assert_eq!(
+            app.queue_sync_cancels(&peer, start + super::Duration::from_secs(2)),
+            0,
+            "a second sync within the cooldown window does not spam"
+        );
+        assert!(
+            app.take_owed_ends().is_empty(),
+            "cooldown leaves the owed-ends queue empty"
+        );
+
+        assert_eq!(
+            app.queue_sync_cancels(&peer, start + super::Duration::from_secs(11)),
+            1,
+            "after the cooldown expires, the next sync resends the cancel"
+        );
+        assert_eq!(
+            app.take_owed_ends(),
+            vec![(task_id, peer)],
+            "the post-cooldown resend queues the task again"
+        );
+    }
+
+    #[test]
+    fn confirm_cancel_receipt_prevents_redundant_sync_resend() {
+        let mut app = super::A2aApp::new();
+        let peer = bob_key();
+        let task_id = TaskId::random();
+        let start = Instant::now();
+        app.closed_tasks.insert(
+            task_id.clone(),
+            super::task_record::ClosedTask {
+                peer_key: peer,
+                peer: Nickname::from("bob"),
+                state: TaskState::Canceled,
+                seq: 3,
+                owes_end: true,
+                cancel_unconfirmed: true,
+            },
+        );
+        app.track_cancel_receipt("cancel-msg-1".to_owned(), peer, task_id);
+
+        app.confirm_cancel_receipt("cancel-msg-1", peer);
+
+        assert_eq!(
+            app.queue_sync_cancels(&peer, start),
+            0,
+            "a delivered receipt from the counterparty settles the cancel so sync does not resend"
+        );
     }
 
     #[test]

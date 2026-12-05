@@ -76,6 +76,17 @@ impl NodeApp for A2aApp {
     ) {
         self.peer_left((key, nickname));
     }
+
+    async fn on_peer_sync(
+        &mut self,
+        peer: &AuthorKey,
+        state: &mut EventLoopState,
+        context: &HandlerCtx<'_>,
+    ) {
+        if self.queue_sync_cancels(peer, Instant::now()) > 0 {
+            task_record::send_owed_ends(state, self, context).await;
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -104,6 +115,7 @@ impl NodeDriver for A2aApp {
     }
 
     async fn on_tick(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
+        self.drain_pending_cancel_acks();
         // Clone the render sink into a local so it doesn't alias the `&mut self`
         // passed alongside it.
         let out = self.output.clone();
@@ -475,7 +487,7 @@ fn parse_receipt(message: &Authored) -> Option<Receipt> {
 
 /// A receipt we did not author reaches this hook only: the engine drops our own
 /// frames by pubkey before it, and `route_content` checks the addressee.
-fn surface_receipt(message: &Authored, app: &A2aApp) {
+fn surface_receipt(message: &Authored, app: &mut A2aApp) {
     let Some(receipt) = parse_receipt(message) else {
         return;
     };
@@ -489,6 +501,9 @@ fn surface_receipt(message: &Authored, app: &A2aApp) {
             "receipt for a frame we did not send to its author dropped"
         );
         return;
+    }
+    if matches!(receipt.state, ReceiptState::Delivered | ReceiptState::Read) {
+        app.confirm_cancel_receipt(&receipt.ref_id, message.key());
     }
     let out = &app.output;
     let state = match receipt.state {
@@ -597,6 +612,10 @@ fn handle_task_leg(
         replay = !applied.news;
         quarter_moved = applied.quarter_moved;
         let peer_key = message.key();
+        if !known {
+            app.closed_tasks
+                .confirm_peer_terminal(&task_id, &peer_key, message);
+        }
         match applied.beat {
             Some(task_record::BeatAction::Ask) => app.ask_for_task(&task_id, &peer_key),
             Some(task_record::BeatAction::Resend) => app.owe_end(&task_id, &peer_key),

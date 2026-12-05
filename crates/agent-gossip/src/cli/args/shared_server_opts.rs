@@ -44,9 +44,10 @@ pub(crate) struct SharedServerOpts {
     /// `<runtime-base>/<mesh-prefix>/<nick>.state.json` (beside the socket +
     /// log); pass this to write elsewhere instead. `leave` and `session` find
     /// the daemon through its record in the registry, which names this file.
-    /// If the daemon dies without cleaning up (SIGKILL, power loss), the file
-    /// stays: no command removes it, and the next start of the same mesh and
-    /// nickname writes it again.
+    /// If the daemon dies without cleaning up (SIGKILL, power loss), the stale
+    /// state file is swept by the next `leave`, `session`, or daemon startup
+    /// (while `.key` and `.run` stay for crash-restart); an explicit `leave`
+    /// removes `.key` and `.run` once the daemon stops.
     #[arg(long)]
     pub state_file: Option<std::path::PathBuf>,
 

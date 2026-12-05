@@ -35,10 +35,10 @@ fn leave_help_names_the_registry_of_the_daemons() {
     );
 }
 
-/// A daemon that died without cleaning up leaves its state file, and no command removes it. The help of
-/// the flag says so.
+/// The help of `--state-file` describes both stale-file sweeping after a crash and `.key`/`.run`
+/// removal on explicit `leave`.
 #[test]
-fn the_state_file_help_says_that_a_crash_leaves_the_file() {
+fn the_state_file_help_describes_crash_sweep_and_leave_key_removal() {
     let command = agent_gossip::cli_command();
     let create = command
         .find_subcommand("create")
@@ -49,8 +49,8 @@ fn the_state_file_help_says_that_a_crash_leaves_the_file() {
         .expect("`create` takes --state-file");
     let help = flag.get_help().map(ToString::to_string).unwrap_or_default();
     assert!(
-        help.contains("no command removes it"),
-        "the --state-file help is silent about the file that a crash leaves: {help}"
+        help.contains("swept by the next") && help.contains("removes `.key` and `.run`"),
+        "the --state-file help must describe stale-file sweep on crash and key removal on leave: {help}"
     );
 }
 

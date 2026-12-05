@@ -245,6 +245,13 @@ async fn stop(targets: Vec<Target>) -> Vec<(Target, bool)> {
             Some(wait) => stopped_before(wait, deadline).await,
             None => false,
         };
+        if confirmed {
+            leftovers::remove_clean_leave_keys(
+                &target.path,
+                &target.lock,
+                (target.pid, target.start),
+            );
+        }
         stopped.push((target, confirmed));
     }
     stopped
