@@ -10,7 +10,7 @@ use habilis_network::util::logging;
 
 use super::args::SharedServerOpts;
 use super::detach_if_owned::detach_if_owned;
-use super::{agent, leftovers, start_failure};
+use super::{agent, leftovers, managed_launch, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
 use crate::api;
@@ -47,9 +47,10 @@ fn validate_state_file(path: &Path) -> Result<()> {
 /// and advertise directory (see [`habilis_network::runtime::Resolved`]).
 pub(super) async fn run_session(
     resolved: Resolved,
-    shared: SharedServerOpts,
+    mut shared: SharedServerOpts,
     stdin_secret: Option<&str>,
 ) -> Result<()> {
+    managed_launch::prepare(&mut shared)?;
     if let Some(state_file) = shared.state_file.as_deref() {
         validate_state_file(state_file)?;
     }
@@ -119,6 +120,9 @@ async fn serve(
     });
     let sink = io.sink();
     let mut app = A2aApp::new_with_io(io);
+    if let Some(key) = &shared.launch.session {
+        app.set_session_key(key.to_string());
+    }
     let http_rx = binding.map(|bound| app.serve_a2a(bound));
     // Advertising needs a live-peer counter shared with the re-broadcast task.
     // Built before setup so the config is complete when it is returned, rather

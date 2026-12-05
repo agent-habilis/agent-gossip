@@ -76,7 +76,7 @@ fn the_module_doc_lists_every_tool() {
             "an undocumented tool is invisible to anyone reading the module header, so each declared tool needs an entry"
         );
     }
-    let spelled = ["eighteen", "nineteen", "twenty"]
+    let spelled = ["twenty-one", "eighteen", "nineteen", "twenty"]
         .into_iter()
         .find(|word| doc.contains(*word))
         .expect("the module doc spells out how many tools there are");
@@ -84,6 +84,7 @@ fn the_module_doc_lists_every_tool() {
         18 => "eighteen",
         19 => "nineteen",
         20 => "twenty",
+        21 => "twenty-one",
         other => panic!("no spelled-out numeral for {other} tools — update this test"),
     };
     assert_eq!(

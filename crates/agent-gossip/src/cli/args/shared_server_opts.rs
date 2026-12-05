@@ -8,6 +8,7 @@
 use clap::Parser;
 use habilis_network::util::tuning as defaults;
 
+use super::launch_opts::LaunchOpts;
 use super::tuning_opts::TuningOpts;
 
 /// Shared options for the daemon commands.
@@ -50,6 +51,9 @@ pub(crate) struct SharedServerOpts {
     /// removes `.key` and `.run` once the daemon stops.
     #[arg(long)]
     pub state_file: Option<std::path::PathBuf>,
+
+    #[command(flatten)]
+    pub launch: LaunchOpts,
 
     /// Run the daemon detached from the launching process, owned by this pid.
     /// The launcher exits at once; the daemon stops within seconds after the

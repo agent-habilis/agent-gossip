@@ -7,7 +7,7 @@
 
 pub(crate) use self::a2a_action::A2aAction;
 pub(crate) use self::artifact_args::ArtifactArgs;
-pub(crate) use self::bell_check_opts::BellCheckOpts;
+pub(crate) use self::bell_check_opts::{BellCheckOpts, StopProtocol};
 pub(crate) use self::call_args::CallArgs;
 pub(crate) use self::cli::Cli;
 pub(crate) use self::commands::Commands;
@@ -44,6 +44,7 @@ mod doctor_opts;
 mod expose_args;
 mod invite_opts;
 mod join_opts;
+mod launch_opts;
 mod leave_opts;
 pub(crate) mod lookup;
 mod meta_action;

@@ -63,12 +63,12 @@ impl<T: Evictable> EventSink<T> {
                 .position(|queued| !queued.is_lost())
                 .unwrap_or(0);
             queue.remove(evicted);
-            let _ =
-                self.shared
-                    .dropped
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
-                        Some(total.saturating_add(1))
-                    });
+            let _ = self
+                .shared
+                .dropped
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+                    Some(total.saturating_add(1))
+                });
         }
         queue.push_back(event);
         drop(queue);

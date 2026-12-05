@@ -36,6 +36,7 @@ use crate::a2a::{WorkerLeg, surfaced_event};
 use crate::api::Directory;
 use crate::cli::args::{lookup, resolved};
 use crate::topic;
+use crate::topology_doc::{TopologyDoc, render, warnings};
 
 const PASSWORD_ELICIT_KEY: &str = "password";
 
@@ -659,6 +660,48 @@ impl AgentGossipServer {
             "document": parsed["document"],
             "absent": parsed["absent"],
             "members": parsed["members"],
+        }))
+    }
+
+    #[tool(
+        description = "Draw the multihop routing topology of an active gossip as box-drawing text alongside any warnings and raw topology JSON. Omit `gossip` when only one gossip is active."
+    )]
+    async fn gossip_topology(
+        &self,
+        Parameters(args): Parameters<GossipOptArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let topo_raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Topology {
+                    mesh: daemon.mesh.clone(),
+                },
+            )
+            .await?;
+        let topo_json: serde_json::Value = serde_json::from_str(&topo_raw).map_err(|error| {
+            McpError::internal_error(format!("parse topology reply: {error}"), None)
+        })?;
+        check_ipc_error(&topo_json)?;
+        let peers_raw = self
+            .bridge
+            .send_ipc(
+                &daemon,
+                &IpcCommand::Peers {
+                    mesh: daemon.mesh.clone(),
+                },
+            )
+            .await?;
+        let peers_json: serde_json::Value = serde_json::from_str(&peers_raw).map_err(|error| {
+            McpError::internal_error(format!("parse peers reply: {error}"), None)
+        })?;
+        check_ipc_error(&peers_json)?;
+        let doc = TopologyDoc::assemble(daemon.nickname.as_str(), &peers_json, &topo_json);
+        ok_json(serde_json::json!({
+            "drawn": render(&doc),
+            "warnings": warnings(&doc),
+            "topology": topo_json,
         }))
     }
 }

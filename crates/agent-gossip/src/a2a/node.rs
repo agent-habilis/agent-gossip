@@ -102,12 +102,16 @@ impl NodeDriver for A2aApp {
         // The `a2a_port` / `a2a_token` keys are a documented contract — the
         // manual specifies them and the skills read them — so they are named
         // here, in the layer that owns A2A, and merged into a state file the
-        // engine writes without interpreting. `member` is always there: `null` means that
-        // no key is kept for this node.
+        // engine writes without interpreting. `session` is the same kind of
+        // key, for a managed session. `member` is always there: `null` means
+        // that no key is kept for this node.
         let mut fields = serde_json::Map::new();
         if let Some((port, token)) = self.a2a_discovery() {
             fields.insert("a2a_port".to_owned(), port.into());
             fields.insert("a2a_token".to_owned(), token.to_owned().into());
+        }
+        if let Some(key) = self.session_key() {
+            fields.insert("session".to_owned(), key.to_owned().into());
         }
         let member = self.member().map(|key| key.to_string());
         fields.insert("member".to_owned(), member.into());

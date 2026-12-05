@@ -1,5 +1,7 @@
 use clap::Parser;
 
+use crate::cli::session_key::SessionKey;
+
 #[derive(Parser, Debug)]
 pub(crate) struct SessionOpts {
     /// The agent-session process to report for: a daemon counts as this
@@ -9,6 +11,12 @@ pub(crate) struct SessionOpts {
     /// init owns every daemon.
     #[arg(long)]
     pub session_pid: Option<u32>,
+
+    /// Act on the daemon that holds this session key (what `create` and `join`
+    /// took as `--session`). Without a key or a pid, the anchor is the agent
+    /// process that runs this command.
+    #[arg(long, value_name = "KEY", conflicts_with = "session_pid")]
+    pub session: Option<SessionKey>,
 }
 
 #[cfg(test)]

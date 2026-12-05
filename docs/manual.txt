@@ -10,20 +10,24 @@ SYNOPSIS
                   [--relay-url URLS] [--transport TRANSPORT]
                   [--advertise[=DIRECTORY]] [--password[=PW]] [--invite-only]
                   [--state-file PATH] [--owner-pid PID]
+                  [--managed] [--session KEY] [--detach]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
 
        agent-gossip join [GOSSIP] [--nickname NAME] [--password[=PW]]
                   [--state-file PATH] [--owner-pid PID]
+                  [--managed] [--session KEY] [--detach]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
 
        agent-gossip invite --gossip GOSSIP --nickname NAME [--ttl DUR]
 
        agent-gossip topic STRING [--nickname NAME]
                   [--state-file PATH] [--owner-pid PID]
+                  [--managed] [--session KEY] [--detach]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
 
        agent-gossip poll --gossip GOSSIP --nickname NAME [--long [--settle-secs N] [--max-secs N]]
        agent-gossip poll --state-file PATH [--long [--settle-secs N] [--max-secs N]]
+       agent-gossip poll (--managed | --session KEY) [--long] [--quiet]
 
        agent-gossip ping --gossip GOSSIP --nickname NAME
 
@@ -54,10 +58,10 @@ SYNOPSIS
                   [--lookup LOOKUPS] [--relay-url URLS]
        agent-gossip a2a fetch TICKET [--nickname NAME] [--output PATH] [--password PW]
 
-       agent-gossip leave [GOSSIP | --gossip GOSSIP] [--nickname NAME] [--session-pid PID]
+       agent-gossip leave [GOSSIP | --gossip GOSSIP] [--nickname NAME] [--session-pid PID | --session KEY]
 
 
-       agent-gossip session [--session-pid PID]
+       agent-gossip session [--session-pid PID | --session KEY]
 
        agent-gossip state merge --gossip GOSSIP --nickname NAME --merge MERGE
        agent-gossip state get   --gossip GOSSIP --nickname NAME
@@ -65,7 +69,8 @@ SYNOPSIS
        agent-gossip meta merge  --gossip GOSSIP --nickname NAME --merge MERGE
        agent-gossip meta get    --gossip GOSSIP --nickname NAME
 
-       agent-gossip ready --state-file PATH [--timeout-secs N]
+       agent-gossip ready (--state-file PATH | --managed | --session KEY)
+                  [--model MODEL] [--harness HARNESS] [--timeout-secs N]
 
        agent-gossip discover [--directory DIRECTORY] [--window-secs N]
                   [--lookup LOOKUPS] [--relay-url URLS]
@@ -76,8 +81,8 @@ SYNOPSIS
 
        agent-gossip man
 
-       agent-gossip plug   [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
-       agent-gossip unplug [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
+       agent-gossip plug   [--agent claude-code|pi|codex|cursor|opencode|antigravity] [--path DIR]
+       agent-gossip unplug [--agent claude-code|pi|codex|cursor|opencode|antigravity] [--path DIR]
        agent-gossip doctor [--gossip GOSSIP] [--no-probe] [--output human|json]
 
        agent-gossip --help | --version
@@ -289,6 +294,31 @@ COMMANDS
                      The daemon records PID in its --state-file, and
                      `leave`, `session` and the bell check use it (see
                      leave).
+
+              --managed
+                     Keep the session files under the key of the agent
+                     process that runs the command. The agent is the first
+                     ancestor of the command that is not a shell. The daemon
+                     writes the state file `<runtime>/sessions/<key>.json`,
+                     sends its errors to `<key>.stderr`, and prints nothing
+                     on stdout. The old `<key>.stderr` moves to
+                     `<key>.stderr.prev`. The state file holds the key as
+                     `session`. Conflicts with --state-file.
+                     --managed is for an agent harness, where each agent has
+                     its own process. Two sessions in one tmux or screen
+                     share one agent process, so they share one key: give
+                     each of them its own --session KEY.
+
+              --session KEY
+                     Like --managed, with a key that the caller gives: 1 to
+                     128 of letters, digits, dot, underscore and dash. Use it
+                     when the agent has an id of its own, or when the walk
+                     to the agent fails. Conflicts with --state-file.
+
+              --detach
+                     Like --owner-pid, with the pid of the agent that the
+                     walk finds. The launcher prints nothing; `ready` names
+                     the agent. Conflicts with --owner-pid.
 
               --max-connections N
                      Cap on direct connections, gossip neighbors included.
@@ -639,6 +669,7 @@ COMMANDS
 
        poll --gossip GOSSIP --nickname NAME [--long [--settle-secs N] [--max-secs N]]
        poll --state-file PATH [--long [--settle-secs N] [--max-secs N]]
+       poll (--managed | --session KEY) [--long] [--quiet]
               Retrieve buffered surfaced events from a running daemon.
               Short-lived. Prints a JSON array whose objects are the **same**
               shape the live JSON stream emits — chat, presence
@@ -712,6 +743,19 @@ COMMANDS
                      bell be armed in the same breath as the daemon launch,
                      before the daemon has minted its identity. Conflicts
                      with --gossip/--nickname.
+
+              --managed, --session KEY
+                     Poll the daemon that `create`/`join`/`topic` started
+                     with the same flag: the state file is
+                     <runtime>/sessions/<key>.json. --managed takes the
+                     pid of the agent that runs the command as the key;
+                     --session gives the key. Waits for the daemon like
+                     --state-file. Conflicts with --state-file and
+                     --gossip/--nickname.
+
+              --quiet
+                     Print nothing on stdout and nothing on stderr. The bell
+                     needs only its exit.
 
               Each member keeps the most recent ~1000 surfaced events; a single
               poll returns at most that many. Only events from your join onward
@@ -900,7 +944,7 @@ COMMANDS
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.
 
-       leave [GOSSIP | --gossip GOSSIP] [--nickname NAME] [--session-pid PID]
+       leave [GOSSIP | --gossip GOSSIP] [--nickname NAME] [--session-pid PID | --session KEY]
               Leave a gossip: stop the local create/join/topic daemon.
               Discovery reads the registry of the daemons: each mesh and
               nickname that ran has a lock file in /tmp/agent-gossip/locks,
@@ -961,9 +1005,13 @@ COMMANDS
 
               With no GOSSIP, only daemons OWNED BY THE CALLING SESSION are
               stopped: a daemon is session-owned when --session-pid (default:
-              this command's parent process) appears among its process
-              ancestors, or when the daemon's owner pid (see create
-              --owner-pid) is that pid or a descendant of it. Other sessions'
+              the agent process that runs this command, the first ancestor
+              that is not a shell) appears among its process
+              ancestors, when the daemon's owner pid (see create
+              --owner-pid) is that pid or a descendant of it, or when the key
+              in its state file (see create --managed) is that pid. With
+              --session KEY, the one daemon that holds that key is stopped.
+              Other sessions'
               daemons are only counted in
               `other_sessions`, never touched. Agent skills pass their
               shell's $PPID — the agent process — so a session can leave its
@@ -1003,11 +1051,11 @@ COMMANDS
                           "confirmed":true}],
                  "other_sessions":0}
 
-       session [--session-pid PID]
+       session [--session-pid PID | --session KEY]
               Report the gossip the calling session is joined to — the
               read-only sibling of leave, with the same discovery and the
-              same session-ownership rule (process ancestors, or the owner pid
-              of a detached daemon). This is how an agent that lost
+              same session-ownership rule (process ancestors, the owner pid
+              of a detached daemon, or its key) and the same --session KEY. This is how an agent that lost
               its conversation context (a context clear or compaction)
               re-learns the gossip id, name, nickname, and pubkey of a session it is
               still joined to, instead of concluding it is not in a gossip.
@@ -1201,7 +1249,8 @@ COMMANDS
               model/harness/host/cwd from here. See state merge / state get
               above for the full semantics: they apply to meta.
 
-       ready --state-file PATH [--timeout-secs N]
+       ready (--state-file PATH | --managed | --session KEY)
+                  [--model MODEL] [--harness HARNESS] [--timeout-secs N]
               Block until the daemon writing PATH reports it is serving, then
               exit 0; non-zero on timeout. A start that failed (a cap under
               8, a wrong password) ends the wait at once, with the error of
@@ -1209,11 +1258,27 @@ COMMANDS
               ready that began later waits its limit. A flag that the command
               refuses before the daemon starts (a bare --password) fails the
               command itself and writes no state file, so a ready for it waits
-              its limit. Pass the SAME --state-file path you gave create/join. On success it prints {gossip,name,nickname,
-              pubkey,member} — plus `topic` for a topic gossip, and `drift` when an installed
+              its limit. Pass the SAME --state-file path you gave create/join,
+              or the same --managed or --session. On success it prints
+              {gossip,name,nickname,pubkey,member} — plus `topic` for a topic
+              gossip, `session`, `owner_pid` and `agent` for a managed session,
+              and `drift` when an installed
               skill set has fallen behind this binary — so the gate doubles as
               the identity read. See "READINESS AND POLLING" for the full
               contract.
+
+              --managed, --session KEY
+                     Wait for the daemon of a managed session (see create).
+                     When the wait fails, the session's `<key>.stderr` file
+                     goes to stderr, so the reason of a failed launch (a
+                     wrong password, a protected gossip) is shown.
+
+              --model MODEL, --harness HARNESS
+                     Also report this agent in the meta channel before the
+                     command prints: nickname, host, cwd (home as ~),
+                     `status: idle`, and the model and harness that are
+                     given. A flag that is absent leaves its key out. With
+                     neither flag, nothing is reported.
 
               --timeout-secs N
                      Max seconds to wait before giving up. Default 30.
@@ -1252,12 +1317,18 @@ COMMANDS
        man
               Print this manual to stdout and exit.
 
-       plug [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
+       plug [--agent claude-code|pi|codex|cursor|opencode|antigravity] [--path DIR]
               Install the embedded gossip Agent Skills into your agents:
               ~/.claude/skills, ~/.pi/agent/skills, ~/.codex/skills,
-              ~/.cursor/skills, and ~/.config/opencode/skills. The same
-              portable skill tree is used for every
-              target, so no repo checkout is needed. Writes immediately
+              ~/.cursor/skills, ~/.config/opencode/skills, and, for the
+              Antigravity CLI (agy), the embedded plugin
+              ~/.gemini/config/plugins/agent-gossip, which holds the MCP 2.0
+              server config (mcp_config.json), the always-on rule
+              (rules/gossip.md), the thin skills, and the Stop hook that keeps
+              the bell armed. agy expands only the namespaced form of a plugin
+              skill command, so its commands are /agent-gossip:create and so
+              on. The portable skill tree is used for every other target, so no
+              repo checkout is needed. Writes immediately
               (reversible with unplug). With no --agent, the detected agents are
               used; repeat --agent to select several. An agent that is not on
               this machine (its config dir is missing) is skipped, never
@@ -1266,9 +1337,11 @@ COMMANDS
               detection); repeat for several. plug ends by listing every
               supported agent and whether it was installed.
 
-       unplug [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
+       unplug [--agent claude-code|pi|codex|cursor|opencode|antigravity] [--path DIR]
               Remove what plug installed (symmetric). With no --agent, the
-              agents that have it installed are used. --path DIR removes only
+              agents that have it installed are used. For agy it removes only
+              what plug wrote, and the plugin folder once it is empty: your own
+              files in it stay. --path DIR removes only
               the installed skill dirs, leaving the folder and anything else in
               it.
 
@@ -1277,7 +1350,7 @@ COMMANDS
               line a check with a [OK]/[!]/[x] verdict; a hard failure exits
               non-zero. With no --gossip, a machine-health report in four
               sections: Environment (version, OS/arch, log + socket dirs);
-              Integrations (per agent — claude-code, pi, codex, cursor, opencode —
+              Integrations (per agent — claude-code, pi, codex, cursor, opencode, antigravity —
               whether the installed skill is up to date, out of date, not set
               up, or absent, with its path); Network (local bind, UDP, NAT/hole-punch behavior,
               public address, relay latency); and Active gossips (each daemon

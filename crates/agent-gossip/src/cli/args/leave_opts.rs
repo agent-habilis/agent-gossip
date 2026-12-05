@@ -1,6 +1,8 @@
 use clap::{ArgGroup, Parser};
 use habilis_network::protocol::{MeshId, Nickname};
 
+use crate::cli::session_key::SessionKey;
+
 /// The gossip to leave is named once: as GOSSIP, or as `--gossip`, the spelling of `peers`,
 /// `topology` and `poll`. The group makes the two conflict and lets `--nickname` follow either.
 #[derive(Parser, Debug)]
@@ -26,6 +28,11 @@ pub(crate) struct LeaveOpts {
     /// refused: init owns every daemon.
     #[arg(long)]
     pub session_pid: Option<u32>,
+
+    /// Leave the daemon that holds this session key (what `create` and `join`
+    /// took as `--session`).
+    #[arg(long, value_name = "KEY", conflicts_with_all = ["session_pid", "gossip", "gossip_flag"])]
+    pub session: Option<SessionKey>,
 }
 
 #[cfg(test)]
