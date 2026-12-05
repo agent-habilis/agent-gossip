@@ -1,7 +1,9 @@
 use anyhow::Result;
 use habilis_network::embed::RosterSnapshot;
+#[cfg(any(feature = "adversarial", feature = "test-node"))]
+use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, MessageBody, Nickname};
+use habilis_network::protocol::{MessageBody, Nickname};
 use tokio::sync::oneshot;
 
 use crate::a2a::TaskId;
@@ -48,6 +50,7 @@ pub(crate) enum SessionRequest {
         response: oneshot::Sender<Result<Authored>>,
     },
     /// The author key of this member. The slot of its meta entry is the hex of that key.
+    #[cfg(feature = "test-node")]
     OwnKey {
         response: oneshot::Sender<AuthorKey>,
     },

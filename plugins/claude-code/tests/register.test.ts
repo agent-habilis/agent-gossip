@@ -1,0 +1,914 @@
+import type { On } from 'claude-code';
+import { type Engine, expect, mock, test } from 'claude-code/testing';
+import {
+  applyTaskEvents,
+  COMPLETED_TASKS_HIDE_MS,
+  filterPushableEvents,
+  formatAbovePromptText,
+  formatPushPrompt,
+  formatTaskRow,
+  formatTaskSummaryHeader,
+  formatToolSummary,
+  graphRoleOf,
+  isGossipToolName,
+  isHeaderHidden,
+  isWorkingTask,
+  parseSessionList,
+  register,
+  selectVisibleTasks,
+  shouldHideCompletedTasks,
+  splitInboundEvents,
+  splitShimmerSegments,
+  trackTaskEvent,
+  type TaskBoard,
+  type TrackedTask,
+} from '../hooks/register';
+
+const DEFAULT_SCROLL = {
+  offset: 0,
+  total: 0,
+  visible: 30,
+  atTop: true,
+  atBottom: true,
+} as const;
+
+test('session.start registers commands and returns cleanly even on conflict', async ($, on) => {
+  const registered: string[] = [];
+  on('command.register', (_$, event) => {
+    if (event.name === 'gossip-status') {
+      throw new Error('"/gossip-status" refused: it is the user\'s /gossip-status');
+    }
+    registered.push(event.name);
+    return { value: { command: event.name } };
+  });
+  on('process.run', () => ({
+    value: {
+      stdout: '{"sessions":[]}',
+      stderr: '',
+      exitCode: 0,
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('session.start', (_$, event) => ({ cwd: event.cwd }));
+  on('session.end', (_$, event) => ({ sessionId: event.sessionId }));
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await $.session.end({ sessionId: 'test-session' } as never);
+  expect(registered).not.toContain('gossip');
+  expect(registered).toContain('gossip-doctor');
+  expect(registered).not.toContain('gossip-list');
+});
+
+test('renders AbovePrompt status band after refreshing active rooms', async ($, on) => {
+  on('process.run', () => ({
+    value: {
+      stdout: JSON.stringify([
+        { gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
+      ]),
+      stderr: '',
+      exitCode: 0,
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }));
+  on('ui.invalidate', () => ({ value: undefined }));
+
+  await $.command.run({
+    command: 'gossip-status',
+    args: '',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+
+  const bar = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 3,
+      bodyColumns: 100,
+      scroll: DEFAULT_SCROLL,
+      view: { columns: 100, rows: 3 },
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  const barJson = JSON.stringify(await bar.drawn());
+  expect(barJson).toContain('#swift-cedar');
+  expect(barJson).toContain('3 peers');
+  bar.unmount();
+});
+
+test('identifies and formats agent-gossip MCP tool rows compactly', () => {
+  expect(isGossipToolName('mcp__agent-gossip__send_broadcast')).toBe(true);
+  expect(isGossipToolName('mcp__other__tool')).toBe(false);
+
+  expect(
+    formatToolSummary(
+      'mcp__agent-gossip__send_broadcast',
+      { text: 'hello peers' },
+      '{"ok":true}',
+    ),
+  ).toBe('gossip: broadcast sent ("hello peers")');
+
+  expect(
+    formatToolSummary('mcp__agent-gossip__send_msg', { to: 'apex-raven' }, '{"ok":true}'),
+  ).toBe('gossip: msg → <apex-raven>');
+
+  expect(
+    formatToolSummary('mcp__agent-gossip__create_gossip', { name: 'swift-cedar' }, '{}'),
+  ).toBe('gossip: created #swift-cedar');
+
+  expect(
+    formatToolSummary(
+      'mcp__agent-gossip__discover_gossips',
+      {},
+      JSON.stringify({ gossips: [{ gossip: 'a' }, { gossip: 'b' }] }),
+    ),
+  ).toBe('gossip: discovered 2 rooms');
+
+  expect(
+    formatToolSummary(
+      'mcp__agent-gossip__list_gossips',
+      {},
+      JSON.stringify({ gossips: [{ gossip: 'a' }] }),
+    ),
+  ).toBe('gossip: 1 active room');
+});
+
+test('formats AbovePrompt status band only when rooms are active', () => {
+  expect(formatAbovePromptText([])).toBeNull();
+  expect(
+    formatAbovePromptText([
+      { gossip: 'abc123', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
+    ]),
+  ).toBe('💬 on #swift-cedar as <alice> with 3 peers');
+});
+
+test('the header names the graph role and instance when the agent holds a node', () => {
+  const rooms = [{ gossip: 'abc123', name: 'dawn-abyss', nickname: 'equal-stoop', peer_count: 4 }];
+  expect(formatAbovePromptText(rooms, { node: 'worker', instance: '1df4656' })).toBe(
+    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker in graph 1df4656',
+  );
+  expect(formatAbovePromptText(rooms, { node: 'worker' })).toBe(
+    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker',
+  );
+});
+
+test('the graph role is read from the own meta entry, by pubkey or else by nickname', () => {
+  const document = {
+    k1: { nickname: 'foam-stair', node: 'leader', instance: '1df4656', leader: true },
+    k2: { node: 'worker', instance: '1df4656' },
+    k3: { nickname: 'loner' },
+  };
+  expect(graphRoleOf(document, { gossip: 'g', nickname: 'x', pubkey: 'k2' })).toEqual({
+    node: 'worker',
+    instance: '1df4656',
+  });
+  expect(graphRoleOf(document, { gossip: 'g', nickname: 'foam-stair' })).toEqual({
+    node: 'leader',
+    instance: '1df4656',
+  });
+  expect(graphRoleOf(document, { gossip: 'g', nickname: 'loner' })).toBeNull();
+  expect(graphRoleOf(null, { gossip: 'g', nickname: 'loner' })).toBeNull();
+});
+
+test('only 1 and true hide the header', () => {
+  expect(isHeaderHidden('1')).toBe(true);
+  expect(isHeaderHidden(' TRUE ')).toBe(true);
+  expect(isHeaderHidden(undefined)).toBe(false);
+  expect(isHeaderHidden('')).toBe(false);
+  expect(isHeaderHidden('0')).toBe(false);
+  expect(isHeaderHidden('yes')).toBe(false);
+});
+
+test('parses session list JSON shapes', () => {
+  expect(parseSessionList('')).toEqual([]);
+  expect(parseSessionList('not json')).toEqual([]);
+  expect(
+    parseSessionList(JSON.stringify([{ gossip: 'g1', name: 'alpha', peer_count: 2 }])),
+  ).toHaveLength(1);
+});
+
+test('registers session, command, and ui.render hooks', () => {
+  const registered: Array<{ event: string; filter?: unknown }> = [];
+  const fakeOn = ((event: string, filterOrFn: unknown) => {
+    registered.push({
+      event,
+      filter: typeof filterOrFn === 'function' ? undefined : filterOrFn,
+    });
+  }) as unknown as On;
+  register(fakeOn);
+
+  const events = registered.map((entry) => entry.event);
+  expect(events).toContain('session.start');
+  expect(events).toContain('session.end');
+  expect(events).toContain('command.run');
+  expect(events).toContain('ui.render');
+});
+
+test('filters and formats inbound gossip events for push delivery', () => {
+  const inbound = filterPushableEvents(
+    [
+      {
+        seq: 1,
+        event: 'message',
+        author: 'wager-honey',
+        display: '💬️ <wager-honey>: my own echo',
+        visible: true,
+      },
+      {
+        seq: 2,
+        event: 'message',
+        author: 'apex-raven',
+        display: '💬️ <apex-raven> → <wager-honey>: hi',
+        visible: true,
+      },
+      {
+        seq: 3,
+        event: 'receipt',
+        author: 'apex-raven',
+        is_visible: false,
+      },
+      {
+        seq: 4,
+        event: 'task',
+        author: 'apex-raven',
+        task_id: 't-1',
+        kind: 'status-update',
+        state: 'working',
+        is_visible: false,
+      },
+      {
+        seq: 5,
+        event: 'task',
+        author: 'apex-raven',
+        task_id: 't-1',
+        kind: 'status-update',
+        state: 'completed',
+        is_visible: false,
+      },
+    ],
+    'wager-honey',
+  );
+  expect(inbound).toHaveLength(1);
+  expect(inbound[0]?.author).toBe('apex-raven');
+
+  const prompt = formatPushPrompt(
+    { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'wager-honey' },
+    inbound,
+  );
+  expect(prompt).toContain('💬️ <apex-raven> → <wager-honey>: hi');
+});
+
+test('routes passive presence events to ui.log instead of prompt.submit', () => {
+  const { passive, waking } = splitInboundEvents(
+    [
+      {
+        seq: 1,
+        event: 'message',
+        type: 'presence',
+        author: 'canopy-alloy',
+        display: '💬 <canopy-alloy> has joined',
+        is_visible: true,
+      },
+      {
+        seq: 2,
+        event: 'message',
+        type: 'msg',
+        author: 'canopy-alloy',
+        display: '💬 <canopy-alloy> → <alice>: hi',
+        is_visible: true,
+      },
+    ],
+    'alice',
+  );
+  expect(passive).toHaveLength(1);
+  expect(passive[0]?.type).toBe('presence');
+  expect(waking).toHaveLength(1);
+  expect(waking[0]?.type).toBe('msg');
+});
+
+test('zero-turn /gossip-status and /gossip-doctor commands execute cleanly', async ($, on) => {
+  on('process.run', (_$, event) => {
+    const sub = event.argv[1];
+    let stdout = '';
+    if (sub === 'session') {
+      stdout = JSON.stringify({
+        sessions: [
+          {
+            gossip: 'abc123456789',
+            name: 'swift-cedar',
+            nickname: 'alice',
+            pubkey: 'pk-alice',
+            peer_count: 2,
+          },
+        ],
+      });
+    } else if (sub === 'peers') {
+      stdout = JSON.stringify({
+        peers: [{ nickname: 'bob', pubkey: 'pk-bob', path: 'direct', last_seen_secs_ago: 2 }],
+      });
+    } else if (sub === 'meta') {
+      stdout = JSON.stringify({ document: {} });
+    } else if (sub === 'doctor') {
+      stdout = 'agent-gossip doctor: ok';
+    }
+    return {
+      value: {
+        stdout,
+        stderr: '',
+        exitCode: 0,
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    };
+  });
+  on('ui.invalidate', () => ({ value: undefined }));
+
+  const statusRes = await $.command.run({
+    command: 'gossip-status',
+    args: '',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  expect(statusRes.isTextDisplayOnly).toBe(true);
+  expect(statusRes.text).toContain('#swift-cedar');
+  expect(statusRes.text).toContain('<alice> (you)');
+  expect(statusRes.text).toContain('<bob>');
+
+  const doctorRes = await $.command.run({
+    command: 'gossip-doctor',
+    args: '--no-probe',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  expect(doctorRes.isTextDisplayOnly).toBe(true);
+  expect(doctorRes.text).toContain('ok');
+});
+
+test('mounts ToolUse and ToolResult hooks cleanly on terminal surface', async ($) => {
+  const toolUse = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'ToolUse',
+    props: {
+      toolName: 'mcp__plugin_gossip_mcp__send_msg',
+      input: { to: 'apex-raven', text: 'hi' },
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  expect(JSON.stringify(await toolUse.drawn())).toContain('<apex-raven>');
+  toolUse.unmount();
+
+  const toolResult = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'ToolResult',
+    props: {
+      toolName: 'mcp__plugin_gossip_mcp__create_gossip',
+      input: { name: 'swift-cedar' },
+      output: '{}',
+    } as never,
+    viewport: { columns: 100, rows: 3 },
+  });
+  expect(JSON.stringify(await toolResult.drawn())).toContain('#swift-cedar');
+  toolResult.unmount();
+});
+
+test('tracks open and done tasks from task events and formats rows like native todo', () => {
+  const tasks = new Map<string, TrackedTask>();
+  expect(
+    trackTaskEvent(
+      tasks,
+      {
+        event: 'task',
+        task_id: 't-1',
+        author: 'alice',
+        to: 'stack-mast',
+        kind: 'message',
+        label: 'calculate 10!',
+        is_self: true,
+      },
+      'room-1',
+      'alice',
+    ),
+  ).toBe(true);
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast> · waiting · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'working',
+      progress: 50,
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 50% · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task_progress',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      progress: 75,
+      self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 75% · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'artifact-update',
+      state: 'input-required',
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · result · calculate 10!');
+
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'stack-mast',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'completed',
+      is_self: false,
+    },
+    'room-1',
+    'alice',
+  );
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('✅ <stack-mast> · calculate 10!');
+
+  for (let idx = 2; idx <= 7; idx += 1) {
+    trackTaskEvent(
+      tasks,
+      {
+        event: 'task',
+        task_id: `t-${idx}`,
+        author: 'stack-mast',
+        to: 'alice',
+        kind: 'status-update',
+        state: idx === 7 ? 'working' : 'completed',
+        label: `task ${idx}`,
+        is_self: false,
+      },
+      'room-1',
+      'alice',
+    );
+  }
+  const all = Array.from(tasks.values());
+  expect(formatTaskSummaryHeader(all)).toBe('6/7 tasks done · 1 in progress');
+  const { visible, overflowFooter } = selectVisibleTasks(all);
+  expect(visible).toHaveLength(5);
+  expect(visible[0]?.taskId).toBe('t-7');
+  expect(isWorkingTask(visible[0]!)).toBe(true);
+  expect(isWorkingTask(tasks.get('t-1')!)).toBe(false);
+  expect(splitShimmerSegments('working · calc', 0)).toEqual([{ text: 'working · calc', dim: false }]);
+  expect(splitShimmerSegments('working · calc', 6)).toEqual([
+    { text: 'wo', dim: false },
+    { text: 'rkin', dim: true },
+    { text: 'g · calc', dim: false },
+  ]);
+  expect(overflowFooter).toBe('… +2 tasks (2 done)');
+
+  const closedOnly = all.filter((task) => task.status !== 'open');
+  expect(shouldHideCompletedTasks(all, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(false);
+  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS - 1)).toBe(
+    false,
+  );
+  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(true);
+});
+
+test('a task that opens and completes in one batch restarts the hide timer', () => {
+  const longAgo = 0;
+  const now = longAgo + 10 * COMPLETED_TASKS_HIDE_MS;
+  const board: TaskBoard = { tasks: new Map(), allTasksClosedAt: null, tasksAutoHidden: false };
+  applyTaskEvents(
+    board,
+    [{ event: 'task', task_id: 'old', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' }],
+    'room-1',
+    'alice',
+    longAgo,
+  );
+  expect(board.allTasksClosedAt).toBe(longAgo);
+
+  applyTaskEvents(
+    board,
+    [
+      { event: 'task', task_id: 'new', author: 'alice', to: 'bob', kind: 'message', label: 'sum 2+2', is_self: true },
+      { event: 'task', task_id: 'new', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' },
+    ],
+    'room-1',
+    'alice',
+    now,
+  );
+  expect(board.allTasksClosedAt).toBe(now);
+  expect(shouldHideCompletedTasks(Array.from(board.tasks.values()), board.allTasksClosedAt, now)).toBe(false);
+});
+
+function answerSessionLifecycle(on: On, env: Record<string, string> = {}): void {
+  on('env.get', (_$, event) => ({ value: env[event.name] }));
+  on('command.register', (_$, event) => ({ value: { command: event.name } }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('session.start', (_$, event) => ({ cwd: event.cwd }));
+  on('session.end', (_$, event) => ({ sessionId: event.sessionId }));
+}
+
+function ran(stdout: string, exitCode = 0) {
+  return {
+    value: { stdout, stderr: '', exitCode, isStdoutTruncated: false, isStderrTruncated: false },
+  };
+}
+
+test('the room list names the Claude Code process as the session', async ($, on) => {
+  const clock = mock.clock(on);
+  const sessionCalls: string[][] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    if (event.argv[1] === 'session') sessionCalls.push([...event.argv]);
+    return ran(JSON.stringify({ sessions: [] }));
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await $.session.end({ sessionId: 'session-pid' } as never);
+
+  expect(sessionCalls[0]).toEqual(['agent-gossip', 'session', '--session-pid', '4242']);
+});
+
+test('the room list falls back to the caller as the session when the host gives no pid', async ($, on) => {
+  const clock = mock.clock(on);
+  const sessionCalls: string[][] = [];
+  on('process.hookEnv', () => {
+    throw new Error('no hook environment');
+  });
+  on('process.run', (_$, event) => {
+    if (event.argv[1] === 'session') sessionCalls.push([...event.argv]);
+    return ran(JSON.stringify({ sessions: [] }));
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await $.session.end({ sessionId: 'session-no-pid' } as never);
+
+  expect(sessionCalls[0]).toEqual(['agent-gossip', 'session']);
+});
+
+async function mountBand($: Engine) {
+  return $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 3,
+      bodyColumns: 120,
+      scroll: DEFAULT_SCROLL,
+      view: { columns: 120, rows: 3 },
+    } as never,
+    viewport: { columns: 120, rows: 3 },
+  });
+}
+
+function answerGraphRoom(on: On, env: Record<string, string> = {}): void {
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(
+        JSON.stringify({
+          sessions: [
+            { gossip: 'graphroom01', name: 'dawn-abyss', nickname: 'equal-stoop', pubkey: 'k2', peer_count: 4, pid: 80 },
+          ],
+        }),
+      );
+    }
+    if (argv[1] === 'meta') {
+      return ran(JSON.stringify({ ok: true, document: { k2: { node: 'worker', instance: '1df4656' } } }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+    return ran('', 1);
+  });
+  answerSessionLifecycle(on, env);
+}
+
+test('the band header shows the graph role from the room meta', async ($, on) => {
+  const clock = mock.clock(on);
+  answerGraphRoom(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'graph' } as never);
+
+  expect(drawn).toContain('#dawn-abyss');
+  expect(drawn).toContain('"worker"');
+  expect(drawn).toContain(' in graph ');
+  expect(drawn).toContain('"1df4656"');
+});
+
+test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
+  const clock = mock.clock(on);
+  answerGraphRoom(on, { AGENT_GOSSIP_HIDE_HEADER: '1' });
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'hidden' } as never);
+
+  expect(drawn).not.toContain('#dawn-abyss');
+  expect(drawn).not.toContain('1df4656');
+});
+
+test('the long poll starts only after a seed snapshot succeeds', async ($, on) => {
+  const clock = mock.clock(on);
+  let seedAttempts = 0;
+  const longPollAfter: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(JSON.stringify({ sessions: [{ gossip: 'seedroom0001', nickname: 'alice', pid: 77 }] }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) {
+      seedAttempts += 1;
+      return seedAttempts === 1 ? ran('', 1) : ran(JSON.stringify([{ seq: 7, event: 'message', type: 'msg' }]));
+    }
+    if (argv[1] === 'poll') {
+      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  expect(seedAttempts).toBe(1);
+  expect(longPollAfter).toEqual([]);
+
+  await clock.advance(1000);
+  await $.session.end({ sessionId: 'seed' } as never);
+
+  expect(seedAttempts).toBe(2);
+  expect(longPollAfter[0]).toBe('7');
+});
+
+test('a room joined mid-session is seeded, so its history is not pushed as new', async ($, on) => {
+  const clock = mock.clock(on);
+  let joined = false;
+  const longPollAfter: string[] = [];
+  const submitted: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      const sessions = joined ? [{ gossip: 'lateroom0001', nickname: 'alice', pid: 79 }] : [];
+      return ran(JSON.stringify({ sessions }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) {
+      return ran(
+        JSON.stringify([
+          { seq: 200, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: old' },
+        ]),
+      );
+    }
+    if (argv[1] === 'poll') {
+      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  on('prompt.submit', (_$, event) => {
+    submitted.push(event.text);
+    return { drop: 'old history must not be submitted' };
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  joined = true;
+  await clock.advance(5000);
+  await $.session.end({ sessionId: 'late' } as never);
+
+  expect(submitted).toEqual([]);
+  expect(longPollAfter[0]).toBe('200');
+});
+
+test('a waking batch that Claude Code drops stays pending', async ($, on) => {
+  const clock = mock.clock(on);
+  const longPollAfter: string[] = [];
+  const submitted: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(JSON.stringify({ sessions: [{ gossip: 'droproom0001', nickname: 'alice', pid: 78 }] }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+    if (argv[1] === 'poll') {
+      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
+      if (longPollAfter.length === 1) {
+        return ran(
+          JSON.stringify([
+            { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi' },
+          ]),
+        );
+      }
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  on('prompt.submit', (_$, event) => {
+    submitted.push(event.text);
+    return { drop: 'a Stop stands' };
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await clock.advance(1000);
+  await $.session.end({ sessionId: 'drop' } as never);
+
+  expect(submitted).toHaveLength(1);
+  expect(longPollAfter[1]).toBe('0');
+});
+
+test('a task that a peer ends as failed, rejected or canceled wakes Claude', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const ended = ['failed', 'rejected', 'canceled'].map((state, index) => ({
+    seq: index + 1,
+    event: 'task',
+    author: 'bob-ray',
+    task_id: `t-${state}`,
+    kind: 'status-update',
+    state,
+    text: `could not do it (${state})`,
+    is_visible: false,
+  }));
+  const { waking } = splitInboundEvents(ended, 'alice');
+  expect(waking.map((ev) => ev.state)).toEqual(['failed', 'rejected', 'canceled']);
+
+  const prompt = formatPushPrompt(room, waking);
+  expect(prompt).toContain('task failed from <bob-ray> in #cairn-trace (task_id=t-failed): could not do it (failed)');
+  expect(prompt).toContain('task rejected from <bob-ray> in #cairn-trace (task_id=t-rejected)');
+  expect(prompt).toContain('task canceled from <bob-ray> in #cairn-trace (task_id=t-canceled)');
+});
+
+test('task_timeout, checkin_due and task_gap wake Claude with a readable line', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const events = [
+    { seq: 1, event: 'task_timeout', task_id: 't-1', reason: 'peer-left', is_visible: false },
+    {
+      seq: 2,
+      event: 'checkin_due',
+      task_id: 't-2',
+      peer: 'carol-fen',
+      display: '💬️ check-in due · `<carol-fen>`',
+      is_visible: false,
+    },
+    {
+      seq: 3,
+      event: 'task_gap',
+      task_id: 't-3',
+      peer: 'dave-oak',
+      state: 'failed',
+      display: '💬️ task gap · `<dave-oak>`',
+      is_visible: false,
+    },
+  ];
+  const { waking } = splitInboundEvents(events, 'alice');
+  expect(waking.map((ev) => ev.event)).toEqual(['task_timeout', 'checkin_due', 'task_gap']);
+
+  const prompt = formatPushPrompt(room, waking);
+  expect(prompt).toContain('task_id=t-1');
+  expect(prompt).toContain('peer-left');
+  expect(prompt).toContain('check-in due');
+  expect(prompt).toContain('task_id=t-2');
+  expect(prompt).toContain('task gap');
+  expect(prompt).toContain('task_id=t-3');
+  expect(prompt).toContain('failed');
+});
+
+test('nickname_held wakes Claude and events_lost is logged', () => {
+  const { passive, waking } = splitInboundEvents(
+    [
+      {
+        seq: 1,
+        event: 'nickname_held',
+        nickname: 'calm-otter',
+        display: '`calm-otter` is held by another member',
+        is_visible: true,
+      },
+      {
+        seq: 2,
+        event: 'events_lost',
+        lost: 9,
+        display: '💬️ 9 events were lost before the poll history',
+        is_visible: true,
+      },
+    ],
+    'alice',
+  );
+  expect(waking.map((ev) => ev.event)).toEqual(['nickname_held']);
+  expect(passive.map((ev) => ev.event)).toEqual(['events_lost']);
+});
+
+test('a task_progress beat keeps the badge and updates the progress', () => {
+  const tasks = new Map<string, TrackedTask>();
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'bob-ray',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'input-required',
+      label: 'calculate 10!',
+    },
+    'room-1',
+    'alice',
+  );
+  expect(tasks.get('t-1')?.badge).toBe('question');
+
+  trackTaskEvent(
+    tasks,
+    { event: 'task_progress', task_id: 't-1', author: 'bob-ray', to: 'alice', progress: 40 },
+    'room-1',
+    'alice',
+  );
+  expect(tasks.get('t-1')?.badge).toBe('question');
+  expect(tasks.get('t-1')?.progress).toBe(40);
+});
+
+test('/gossip-status keeps nicknames in code spans and peer meta inside its cell', async ($, on) => {
+  on('process.run', (_$, event) => {
+    const sub = event.argv[1];
+    let stdout = '';
+    if (sub === 'session') {
+      stdout = JSON.stringify({
+        sessions: [{ gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', pubkey: 'pk-alice' }],
+      });
+    } else if (sub === 'peers') {
+      stdout = JSON.stringify({ peers: [{ nickname: 'bob', pubkey: 'pk-bob', path: 'direct' }] });
+    } else if (sub === 'meta') {
+      stdout = JSON.stringify({
+        document: {
+          'pk-bob': { model: 'a|b', harness: { nested: true }, host: 'line1\nline2', cwd: 7 },
+        },
+      });
+    }
+    return ran(stdout);
+  });
+  on('ui.invalidate', () => ({ value: undefined }));
+
+  const res = await $.command.run({
+    command: 'gossip-status',
+    args: '',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  const text = res.text ?? '';
+  const bobRow = text.split('\n').find((line: string) => line.includes('<bob>')) ?? '';
+  expect(bobRow).toContain('`<bob>`');
+  expect(text).toContain('`<alice> (you)`');
+  expect(bobRow).toContain('a\\|b');
+  expect(bobRow).toContain('line1 line2');
+  expect(bobRow).not.toContain('[object Object]');
+  expect(bobRow).toContain('| 7 |');
+  expect(bobRow.split(/(?<!\\)\|/).length).toBe(10);
+});

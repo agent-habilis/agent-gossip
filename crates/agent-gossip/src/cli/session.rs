@@ -19,7 +19,7 @@ use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to end before reporting it unconfirmed. Outlasts the engine's
 /// own leave budget.
-pub(super) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
+pub(crate) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
 
 /// The daemons of the runtime base that run. The registry holds a lock file for each mesh and nickname
 /// that was used, and a daemon that runs has a record in it whose pid and start name a live process.
@@ -73,10 +73,22 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
 /// its descendant, or the daemon named the anchor, or one of its descendants,
 /// as its owner.
 fn owned_by(target: &Target, anchor: u32) -> bool {
-    process::ancestry_contains(target.pid, anchor)
+    let mcp_anchor_matches = crate::mcp::mcp_session_anchor(&target.path)
+        .is_some_and(|recorded| recorded == anchor || process::ancestry_contains(anchor, recorded));
+    mcp_anchor_matches
+        || process::ancestry_contains(target.pid, anchor)
         || target
             .owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
+}
+
+/// The state file of the live daemon of `mesh` and `nickname`, from its record in the registry, so it is
+/// found wherever its launcher put it.
+pub(crate) fn state_file_of(mesh: &str, nickname: &str) -> Option<PathBuf> {
+    discover(&runtime_base())
+        .into_iter()
+        .find(|target| target.mesh == mesh && target.nickname == nickname)
+        .map(|target| target.path)
 }
 
 /// Resolve a live session's mesh id from its nickname — for commands that need
@@ -180,9 +192,47 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         split_owned(live, |target| owned_by(target, anchor))
     };
 
+    let stopped = stop(matched).await;
+    let left_json: Vec<serde_json::Value> = stopped
+        .iter()
+        .map(|(target, confirmed)| {
+            let mut obj = target_json(target);
+            obj["confirmed"] = (*confirmed).into();
+            obj
+        })
+        .collect();
+
+    leftovers::sweep_dead_members(&base);
+    leftovers::sweep_logs(&base);
+
+    let report = serde_json::json!({
+        "ok": true,
+        "left": left_json,
+        "other_sessions": other_sessions,
+    });
+    println!("{report}");
+    Ok(())
+}
+
+/// Stop the daemon of `mesh` and `nickname` whose process is `pid`, through its record in the registry, and
+/// answer whether the stop is confirmed. A daemon with no record runs no more, so its stop is confirmed.
+pub(crate) async fn stop_daemon(mesh: &str, nickname: &str, pid: u32) -> bool {
+    let named = discover(&runtime_base())
+        .into_iter()
+        .filter(|target| target.mesh == mesh && target.nickname == nickname && target.pid == pid);
+    let targets: Vec<Target> = named.collect();
+    if targets.is_empty() {
+        return true;
+    }
+    stop(targets).await.iter().all(|(_, confirmed)| *confirmed)
+}
+
+/// Signal each target and wait, with 1 shared limit, until its daemon has ended. The `bool` says whether
+/// the stop is confirmed.
+async fn stop(targets: Vec<Target>) -> Vec<(Target, bool)> {
     // A failed SIGTERM (EPERM/vanished pid) is reported per entry, not a hard error: the other matches
     // must still be signalled.
-    let signalled: Vec<(Target, bool)> = matched
+    let signalled: Vec<(Target, bool)> = targets
         .into_iter()
         .map(|target| {
             // A daemon that ended on its own between the discovery and this check is gone, and
@@ -198,8 +248,8 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     for (target, sent) in &signalled {
         waits.push(sent.then(|| wait_for_stop(target.lock.clone())));
     }
-    let mut left_json = Vec::new();
-    for ((target, _), wait) in signalled.iter().zip(waits) {
+    let mut stopped = Vec::new();
+    for ((target, _), wait) in signalled.into_iter().zip(waits) {
         let confirmed = match wait {
             Some(wait) => stopped_before(wait, deadline).await,
             None => false,
@@ -211,21 +261,9 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
                 (target.pid, target.start),
             );
         }
-        let mut obj = target_json(target);
-        obj["confirmed"] = confirmed.into();
-        left_json.push(obj);
+        stopped.push((target, confirmed));
     }
-
-    leftovers::sweep_dead_members(&base);
-    leftovers::sweep_logs(&base);
-
-    let report = serde_json::json!({
-        "ok": true,
-        "left": left_json,
-        "other_sessions": other_sessions,
-    });
-    println!("{report}");
-    Ok(())
+    stopped
 }
 
 /// Whether the record of the target says, now, that its daemon runs. The pid is signalled on this word
@@ -280,6 +318,9 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
         .map(|target| {
             let mut json = target_json(target);
             json["bell"] = bell::is_armed(&target.mesh, &target.nickname).into();
+            if let Some(peer_count) = read_peer_count(&target.path) {
+                json["peer_count"] = peer_count.into();
+            }
             json
         })
         .collect();
@@ -308,6 +349,12 @@ fn unarmed(
         .iter()
         .filter(|target| !is_armed(&target.mesh, &target.nickname) && is_ready(target));
     deaf.map(|target| target.nickname.as_str()).collect()
+}
+
+fn read_peer_count(path: &Path) -> Option<u64> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value.get("peer_count")?.as_u64()
 }
 
 fn is_ready(target: &Target) -> bool {

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{AgentGossipServer, MCP_INSTRUCTIONS};
+use crate::cli::agent::CLAUDE_CODE_PLUGIN;
 
 fn declared_tools() -> BTreeSet<String> {
     let tools = AgentGossipServer::tool_router().list_all();
@@ -58,6 +59,41 @@ fn the_instructions_name_only_tools_that_exist() {
     );
 }
 
+/// The plugin skills drive the agent through these tools too, and a skill
+/// that names a missing tool fails the same silent way.
+#[test]
+fn the_plugin_skills_name_only_tools_that_exist() {
+    let tools = declared_tools();
+    let mut unknown: Vec<String> = Vec::new();
+    let skills = CLAUDE_CODE_PLUGIN
+        .get_dir("skills")
+        .expect("the plugin carries its skills");
+    for skill in skills.dirs() {
+        let skill_file = skill.path().join("SKILL.md");
+        let Some(text) = skill
+            .get_file(skill_file)
+            .and_then(|file| file.contents_utf8())
+        else {
+            continue;
+        };
+        for chunk in text.split('`').skip(1).step_by(2) {
+            let tool_shaped = chunk.contains('_')
+                && chunk
+                    .chars()
+                    .all(|character| character.is_ascii_lowercase() || character == '_');
+            if tool_shaped && !NOT_TOOLS.contains(&chunk) && !tools.contains(chunk) {
+                unknown.push(format!("{}: {chunk}", skill.path().display()));
+            }
+        }
+    }
+    unknown.sort_unstable();
+    unknown.dedup();
+    assert!(
+        unknown.is_empty(),
+        "the plugin skills name tools that do not exist: {unknown:?}\ndeclared: {tools:?}"
+    );
+}
+
 /// The module doc is the list a reader trusts before running anything, and
 /// it drifted twice over: a stale count and a tool it never gained an entry
 /// for.
@@ -76,7 +112,7 @@ fn the_module_doc_lists_every_tool() {
             "an undocumented tool is invisible to anyone reading the module header, so each declared tool needs an entry"
         );
     }
-    let spelled = ["eighteen", "nineteen", "twenty"]
+    let spelled = ["eighteen", "nineteen", "twenty-one", "twenty"]
         .into_iter()
         .find(|word| doc.contains(*word))
         .expect("the module doc spells out how many tools there are");
@@ -84,6 +120,7 @@ fn the_module_doc_lists_every_tool() {
         18 => "eighteen",
         19 => "nineteen",
         20 => "twenty",
+        21 => "twenty-one",
         other => panic!("no spelled-out numeral for {other} tools — update this test"),
     };
     assert_eq!(

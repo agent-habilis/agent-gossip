@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use include_dir::Dir;
 
-use super::agent::{self, Agent, AgentState, SKILLS, home_dir, owned_skill_dirs_under, skipped};
+use super::agent::{
+    self, Agent, AgentState, CLAUDE_CODE_PLUGIN, CLAUDE_CODE_PLUGIN_DIR_NAME, SKILLS, home_dir,
+    owned_skill_dirs_under, skipped,
+};
 use crate::status::{home_path, status, status_warn, warn};
 
 /// Which operation a default selection is for.
@@ -29,7 +32,7 @@ pub(crate) fn plug(agents: &[Agent], paths: &[PathBuf]) -> Result<()> {
         install(agent, &home)?;
     }
     for path in dedup(paths) {
-        install_root(&path)?;
+        install_root(&path, &home)?;
         status("Installed", &format!("{} (path)", home_path(&path)));
     }
     // Always list every supported agent and where it landed.
@@ -115,7 +118,15 @@ fn install(agent: Agent, home: &Path) -> Result<()> {
         return Ok(());
     }
     remove_owned(agent, home)?;
-    write_dir(&SKILLS, &agent.install_path(home))?;
+    match agent {
+        Agent::ClaudeCode => {
+            let dest = agent.install_path(home).join(CLAUDE_CODE_PLUGIN_DIR_NAME);
+            write_dir(&CLAUDE_CODE_PLUGIN, &dest)?;
+        }
+        Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
+            write_dir(&SKILLS, &agent.install_path(home))?;
+        }
+    }
     Ok(())
 }
 
@@ -141,11 +152,17 @@ fn remove(agent: Agent, home: &Path) -> Result<bool> {
 
 /// Install into an explicit directory as a skill root: clear the skill dirs
 /// we own under it, then write fresh. No detection gate — the path is intent.
-fn install_root(root: &Path) -> Result<()> {
+/// The Claude Code skill root gets the plugin, because that is the layout
+/// `doctor` checks there.
+fn install_root(root: &Path, home: &Path) -> Result<()> {
     for dir in owned_skill_dirs_under(root) {
         remove_existing(&dir)?;
     }
-    write_dir(&SKILLS, root)?;
+    if root == Agent::ClaudeCode.install_path(home) {
+        write_dir(&CLAUDE_CODE_PLUGIN, &root.join(CLAUDE_CODE_PLUGIN_DIR_NAME))?;
+    } else {
+        write_dir(&SKILLS, root)?;
+    }
     Ok(())
 }
 
@@ -251,7 +268,8 @@ mod tests {
         std::fs::write(root.join("shared/old.md"), "mine too")
             .expect("the test temp directory is writable");
 
-        install_root(&root).expect("the test root is writable");
+        let home = root.join("home");
+        install_root(&root, &home).expect("the test root is writable");
         assert!(
             root.join("gossip-create/SKILL.md").is_file(),
             "install writes the per-command skills under the path"

@@ -1,7 +1,7 @@
 use habilis_network::protocol::{MeshId, Nickname};
 use serde::Serialize;
 
-use super::session::Session;
+use super::daemon_bridge::ResolvedDaemon;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct MeshRef {
@@ -13,16 +13,13 @@ pub(crate) struct MeshRef {
     pub(crate) pubkey: String,
 }
 
-impl From<&Session> for MeshRef {
-    fn from(session: &Session) -> Self {
-        // `MeshRef` is the serialized tool output; the wire shape
-        // keeps `name` a plain string.
-        let name: String = session.core.name().as_str().to_owned();
-        let pubkey = session.own_key().to_string();
+impl From<&ResolvedDaemon> for MeshRef {
+    fn from(daemon: &ResolvedDaemon) -> Self {
+        let pubkey = daemon.pubkey.as_deref().unwrap_or_default().to_owned();
         MeshRef {
-            gossip: session.core.mesh_id().clone(),
-            name,
-            nickname: session.core.nickname().clone(),
+            gossip: daemon.mesh.clone(),
+            name: daemon.name.clone(),
+            nickname: daemon.nickname.clone(),
             pubkey,
         }
     }

@@ -33,18 +33,19 @@ rust-version = "1.93"
 # The gossip-network engine, developed in its own repo and shared with
 # agent-share and mallorca.
 #
-# Pinned by **rev**, not a path to a sibling checkout. The path dep was faster to
-# iterate on — no push-and-bump round trip when the engine and this repo change
-# together — but it made "which habilis-network is this built against?" unanswerable
-# except by looking at what happened to be on disk. A rev states it, so every
-# consumer can be checked for agreement instead of assumed to agree.
+# Pinned by a release **tag**, not a path to a sibling checkout. The path dep was
+# faster to iterate on — no push-and-bump round trip when the engine and this repo
+# change together — but it made "which habilis-network is this built against?"
+# unanswerable except by looking at what happened to be on disk. A tag states it,
+# and `Cargo.lock` records the commit, so every consumer can be checked for
+# agreement instead of assumed to agree.
 #
-# The cost is real and deliberate: an engine change is now push-then-bump here.
+# The cost is real and deliberate: an engine change is now release-then-bump here.
 # That is the trade, not an oversight — don't quietly restore the path dep.
 #
 # Bumping this is what carries an engine fix into the app; keep it in step with
-# agent-share, which pins the same rev.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "96f2ffa0f3979e5c73eeb89389f4b4615a1f2a42" }
+# agent-share, which pins the same tag. Bump the wasm client's pins with it.
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.6.1" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

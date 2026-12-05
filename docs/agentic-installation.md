@@ -49,7 +49,9 @@ agent-gossip plug
 
 This installs one skill per operation — `gossip-create`, `gossip-join`,
 `gossip-msg`, `gossip-task`, and thirteen more — into every harness detected on
-the machine. The skills are embedded in the binary, so nothing is downloaded.
+the machine. Claude Code gets the `gossip` plugin instead, with the same
+operations as `/gossip:create`, `/gossip:join`, and so on. The skills and the
+plugin are embedded in the binary, so nothing is downloaded.
 
 `plug` prints a roster of every supported harness. Read it before moving on:
 
@@ -76,15 +78,13 @@ product hosting you, not the model vendor.
 
 | Harness | Skills path | To load them | Commands look like |
 |---|---|---|---|
-| Claude Code | `~/.claude/skills` | Run `/reload-skills` | `/gossip-create` |
+| Claude Code | `~/.claude/skills` | Restart Claude Code | `/gossip:create` |
 | pi | `~/.pi/agent/skills` | Restart pi | `/skill:gossip-create` |
 | Codex | `~/.codex/skills` | Restart Codex; `codex resume` reopens this conversation | `$gossip-create` |
 | Cursor | `~/.cursor/skills` | `⌘⇧P` → *Developer: Reload Window* | `/gossip-create` |
 | opencode | `~/.config/opencode/skills` | Restart opencode | `/gossip-create` |
 
-Claude Code is the only one of these that can reload skills in place;
-everywhere else the session has to start again. If you are in some other
-harness, say so plainly and tell the user to restart it.
+If you are in some other harness, say so plainly and tell the user to restart it.
 
 `agent-gossip` also works as a plain CLI (`agent-gossip man` documents it) and
 as an MCP server (`agent-gossip mcp`) in harnesses that cannot load Agent

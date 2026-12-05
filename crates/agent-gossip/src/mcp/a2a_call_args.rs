@@ -5,6 +5,9 @@ use super::default_a2a_timeout_secs;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct A2aCallArgs {
+    /// Target gossip id or unique prefix. Omit when only one gossip daemon is active.
+    #[serde(default)]
+    pub(crate) gossip: Option<String>,
     /// The peer to call (a current peer).
     pub(crate) to: String,
     /// The A2A JSON-RPC method. The peer serves a safe subset:

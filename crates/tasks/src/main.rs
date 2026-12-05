@@ -15,6 +15,7 @@ mod install;
 mod lint;
 mod logs;
 mod man;
+mod plugin_test;
 mod proptest;
 mod release;
 mod run;
@@ -90,6 +91,8 @@ enum Task {
     Logs,
     /// Generate roff man pages into `target/man/` (needs `clap_mangen`).
     Man,
+    /// Validate and test the Claude Code plugin (`claude plugin validate` + `test`).
+    PluginTest,
     /// Run property-based tests.
     Proptest,
     /// Internal: cargo-zigbuild's `zig cc`/`c++`/`ar` shim. cargo-zigbuild's
@@ -130,6 +133,7 @@ fn main() -> ExitCode {
         Task::Clean => clean::run(),
         Task::Logs => logs::run(),
         Task::Man => man::run(),
+        Task::PluginTest => plugin_test::run(),
         Task::Proptest => proptest::run(),
         Task::Zig(zig) => zig
             .execute()

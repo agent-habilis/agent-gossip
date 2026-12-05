@@ -27,6 +27,9 @@ use crate::a2a::tuning::Tuning as A2aTuning;
 /// Propagates any error from the selected subcommand — mesh setup
 /// failure, join timeout, IPC errors, invalid mesh-mode flags, etc.
 pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
+    if let Some(base) = cli.runtime_base {
+        crate::runtime_base::set_override(base);
+    }
     // Install the log-path config from the global flags before any
     // subcommand resolves its log file (the buffered sink flushes at
     // `logging::attach`, after this). Replaces the old AHS_LOG_DIR /
@@ -110,7 +113,12 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
                 longpoll_max_ms,
                 ..A2aTuning::DEFAULTS
             });
-            Box::pin(crate::mcp::run()).await
+            let daemon_tuning = crate::mcp::DaemonTuning {
+                directory_private,
+                ping_window_secs,
+                longpoll_max_ms,
+            };
+            Box::pin(crate::mcp::run(daemon_tuning)).await
         }
         // The manual is embedded at compile time (`include_str!`), so the
         // binary documents itself with no repo checkout.

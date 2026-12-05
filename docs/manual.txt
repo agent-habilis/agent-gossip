@@ -2132,6 +2132,14 @@ ENVIRONMENT
               argument. An argument always wins. Unset or empty means no
               default.
 
+       AGENT_GOSSIP_HIDE_HEADER
+              Read by the Claude Code plugin, not by this binary. 1 or true
+              hides the room header above the prompt (the room, nickname,
+              peer count, and graph role), for a statusline that already
+              shows it. The task list still shows. Unset or any other value
+              keeps the header. Set it in the shell or in the env of
+              Claude Code's settings.json, then restart Claude Code.
+
        RUST_LOG
               Tracing filter for developer logs (e.g. info, debug, or a
               per-module filter). Logs are additive and never touch the

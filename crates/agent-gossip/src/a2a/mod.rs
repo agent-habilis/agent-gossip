@@ -31,6 +31,7 @@ pub use self::frame_payload_error::FramePayloadError;
 pub(crate) mod surfaced_event;
 pub(crate) mod task_record;
 pub(crate) mod tuning;
+pub(crate) mod waited_ping_round;
 pub(crate) mod wire;
 mod worker_leg;
 mod worker_leg_error;
