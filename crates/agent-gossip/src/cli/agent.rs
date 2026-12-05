@@ -29,6 +29,7 @@ const ANTIGRAVITY_PLUGIN_FILE_PATHS: &[&str] = &[
     "hooks.json",
     "mcp_config.json",
     "rules/gossip.md",
+    "assets/logo.svg",
 ];
 
 const ANTIGRAVITY_OWNED_SKILL_DIRS: &[&str] = &[
@@ -108,6 +109,9 @@ fn is_plugin_file_of_ours(name: &str, on_disk: &[u8]) -> bool {
         return std::str::from_utf8(on_disk)
             .is_ok_and(|text| text.contains("# agent-gossip (Antigravity)"));
     }
+    if name == "assets/logo.svg" {
+        return on_disk == antigravity_embedded_file("assets/logo.svg");
+    }
     let Ok(serde_json::Value::Object(top_level)) = serde_json::from_slice(on_disk) else {
         return false;
     };
@@ -115,13 +119,19 @@ fn is_plugin_file_of_ours(name: &str, on_disk: &[u8]) -> bool {
         "hooks.json" => is_bell_hook_file(&top_level),
         "plugin.json" => {
             let named = top_level.get("name").and_then(serde_json::Value::as_str);
-            named == Some("agent-gossip")
-                && top_level.keys().all(|key| {
-                    matches!(
-                        key.as_str(),
-                        "name" | "version" | "description" | "author" | "homepage" | "repository"
-                    )
-                })
+            let allowed_key = |key: &String| {
+                matches!(
+                    key.as_str(),
+                    "name"
+                        | "version"
+                        | "description"
+                        | "logo"
+                        | "author"
+                        | "homepage"
+                        | "repository"
+                )
+            };
+            named == Some("agent-gossip") && top_level.keys().all(allowed_key)
         }
         "mcp_config.json" => is_mcp_config_file(&top_level),
         _ => false,
@@ -332,11 +342,9 @@ impl Agent {
             !is_symlink(&path)
                 && std::fs::read(&path).is_ok_and(|on_disk| is_plugin_file_of_ours(name, &on_disk))
         };
-        self.plugin_files()
-            .into_iter()
-            .filter(is_ours)
-            .map(|(name, _)| root.join(name))
-            .collect()
+        let files = self.plugin_files();
+        let ours = files.into_iter().filter(is_ours);
+        ours.map(|(name, _)| root.join(name)).collect()
     }
 
     /// The plugin files in place that `plug` did not write and will not touch.
@@ -349,7 +357,8 @@ impl Agent {
             let path = root.join(name);
             is_present(&path) && !owned.contains(&path)
         };
-        self.plugin_files()
+        let files = self.plugin_files();
+        files
             .into_iter()
             .filter(is_foreign)
             .map(|(name, _)| name)
@@ -382,7 +391,8 @@ impl Agent {
             }
             Agent::Antigravity => {
                 let skills_root = self.install_path(home);
-                let legacy_skill_present = owned_skill_dirs_under(&skills_root)
+                let legacy_dirs = owned_skill_dirs_under(&skills_root);
+                let legacy_skill_present = legacy_dirs
                     .into_iter()
                     .any(|path| path.is_symlink() || path.exists());
                 self.plugin_files_in_sync(home)
@@ -1956,6 +1966,78 @@ mod tests {
         for subdir in dir.dirs() {
             let name = subdir.path().file_name().expect("embedded dir has a name");
             write_embedded_dir(subdir, &dest.join(name));
+        }
+    }
+
+    /// The embedded Antigravity plugin must stay in sync with
+    /// `ANTIGRAVITY_OWNED_SKILL_DIRS`, never cite removed flags or wrong MCP
+    /// parameter names, and every `agent-gossip poll` line it shows must parse
+    /// through the real CLI.
+    #[test]
+    fn antigravity_plugin_skills_and_commands_stay_valid() {
+        let skills_dir = super::antigravity_skills_dir();
+        let mut embedded_names: Vec<&str> = Vec::new();
+        for dir in skills_dir.dirs() {
+            let file_name = dir.path().file_name();
+            let name = file_name
+                .and_then(|segment| segment.to_str())
+                .expect("every plugin directory on disk carries a UTF-8 name");
+            embedded_names.push(name);
+        }
+        for skill in super::ANTIGRAVITY_OWNED_SKILL_DIRS {
+            assert!(
+                embedded_names.contains(skill),
+                "ANTIGRAVITY_OWNED_SKILL_DIRS claims `{skill}`, missing from plugins/antigravity/skills"
+            );
+            let skill_file = skills_dir
+                .get_file(format!("skills/{skill}/SKILL.md"))
+                .unwrap_or_else(|| panic!("plugins/antigravity/skills/{skill}/SKILL.md missing"));
+            let body = skill_file.contents_utf8().unwrap_or_else(|| {
+                panic!("markdown files in the plugin must decode as UTF-8: {skill}")
+            });
+            assert_antigravity_doc_clean(&format!("skills/{skill}/SKILL.md"), body);
+        }
+        assert_eq!(
+            embedded_names.len(),
+            super::ANTIGRAVITY_OWNED_SKILL_DIRS.len(),
+            "embedded Antigravity skills and ANTIGRAVITY_OWNED_SKILL_DIRS disagree: {embedded_names:?}"
+        );
+
+        let rule_text = std::str::from_utf8(super::antigravity_embedded_file("rules/gossip.md"))
+            .expect("the bundled markdown rule must decode cleanly as UTF-8");
+        assert_antigravity_doc_clean("rules/gossip.md", rule_text);
+    }
+
+    fn assert_antigravity_doc_clean(source: &str, text: &str) {
+        const SAMPLE_GOSSIP: &str =
+            "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm";
+        for (banned, why) in [
+            ("--settle-ms", "poll takes --settle-secs, not --settle-ms"),
+            ("long_poll", "fetch_messages takes `long`, not `long_poll`"),
+        ] {
+            assert!(
+                !text.contains(banned),
+                "{source}: found banned token `{banned}` ({why})"
+            );
+        }
+        for line in text.lines().map(str::trim) {
+            if !line.starts_with("agent-gossip poll ") {
+                continue;
+            }
+            let tokens = line.split_whitespace();
+            let argv: Vec<&str> = tokens
+                .map(|token| match token {
+                    "$GOSSIP" => SAMPLE_GOSSIP,
+                    "$NICKNAME" => "swift-cedar",
+                    other => other,
+                })
+                .collect();
+            let parsed = crate::cli_command().try_get_matches_from(&argv);
+            assert!(
+                parsed.is_ok(),
+                "{source}: `{line}` does not parse through the real CLI: {:?}",
+                parsed.err()
+            );
         }
     }
 }

@@ -81,7 +81,7 @@ product hosting you, not the model vendor.
 | Codex | `~/.codex/skills` | Restart Codex; `codex resume` reopens this conversation | `$gossip-create` |
 | Cursor | `~/.cursor/skills` | `⌘⇧P` → *Developer: Reload Window* | `/gossip-create` |
 | opencode | `~/.config/opencode/skills` | Restart opencode | `/gossip-create` |
-| Antigravity (agy) | `~/.gemini/config/plugins/agent-gossip/skills` | Restart agy | `/agent-gossip:gossip-create` |
+| Antigravity (agy) | `~/.gemini/config/plugins/agent-gossip/skills` | Restart agy | `/agent-gossip:create` |
 
 If you are in some other harness, say so plainly and tell the user to restart it.
 

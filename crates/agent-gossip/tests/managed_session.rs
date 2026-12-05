@@ -5,7 +5,6 @@
 //! between, so the walk to the agent finds the test process.
 
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
@@ -24,6 +23,7 @@ fn sessions_dir() -> PathBuf {
 /// The engine refuses a folder that others can write to, and `create_dir_all`
 /// follows the umask: 002 (the user default of Debian and Ubuntu) gives 775.
 fn make_sessions_dir() {
+    use std::os::unix::fs::DirBuilderExt as _;
     let mut folder = DirBuilder::new();
     folder.recursive(true).mode(0o700);
     folder

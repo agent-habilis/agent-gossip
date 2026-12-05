@@ -215,6 +215,7 @@ fn remove_owned(agent: Agent, home: &Path) -> Result<bool> {
         removed |= remove_existing(&path)?;
     }
     if let Some(root) = agent.plugin_root(home) {
+        remove_dir_if_empty(&root.join("assets"))?;
         remove_dir_if_empty(&root.join("rules"))?;
         remove_dir_if_empty(&agent.install_path(home))?;
         remove_dir_if_empty(&root)?;

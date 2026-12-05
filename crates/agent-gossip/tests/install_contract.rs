@@ -306,9 +306,8 @@ fn doctor_flags_an_edited_or_missing_agy_reference_as_out_of_date() {
     std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
 }
 
-/// In agy 1.5.12 only the namespaced form of a plugin skill expands, so every
-/// place that tells a user what to type must give `/agent-gossip:gossip-*` for
-/// agy.
+/// In agy only the namespaced form of a plugin skill expands, so every place
+/// that tells a user what to type must give `/agent-gossip:create` for agy.
 #[test]
 fn the_docs_name_the_agy_command_prefix() {
     let manual = include_str!("../../../docs/manual.txt");
@@ -320,7 +319,7 @@ fn the_docs_name_the_agy_command_prefix() {
         ("skills page", skills_page),
     ] {
         assert!(
-            text.contains("/agent-gossip:gossip-"),
+            text.contains("/agent-gossip:create"),
             "the {name} never gives the namespaced agy command"
         );
     }
@@ -329,7 +328,7 @@ fn the_docs_name_the_agy_command_prefix() {
         .find(|line| line.starts_with("| Antigravity"))
         .expect("the installation doc has an Antigravity row");
     assert!(
-        row.contains("`/agent-gossip:gossip-create`"),
+        row.contains("`/agent-gossip:create`"),
         "the agy row must show the namespaced command: {row}"
     );
 }

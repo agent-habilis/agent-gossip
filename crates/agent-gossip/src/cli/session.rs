@@ -76,11 +76,14 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
 /// Whether the session anchored at `anchor` owns this daemon: the daemon is
 /// its descendant, the daemon named the anchor (or one of its descendants) as
 /// its owner, or an MCP state file under `mcp-sessions/p<pid>-*.json` names the
-/// anchor (or an ancestor of the anchor, e.g. when a plugin runs
-/// `agent-gossip session` through a wrapper or after an MCP server restart).
+/// anchor, an ancestor of the anchor (e.g. a plugin wrapper), or a descendant
+/// of the anchor (e.g. a language server spawned by the harness).
 fn owned_by(target: &Target, anchor: u32) -> bool {
-    let mcp_anchor_matches = crate::mcp::mcp_session_anchor(&target.path)
-        .is_some_and(|recorded| recorded == anchor || process::ancestry_contains(anchor, recorded));
+    let mcp_anchor_matches = crate::mcp::mcp_session_anchor(&target.path).is_some_and(|recorded| {
+        recorded == anchor
+            || process::ancestry_contains(anchor, recorded)
+            || process::ancestry_contains(recorded, anchor)
+    });
     mcp_anchor_matches
         || process::ancestry_contains(target.pid, anchor)
         || target
@@ -1070,6 +1073,24 @@ mod tests {
         detached.owner_pid = Some(own);
         assert!(owned_by(&detached, own), "the owner itself");
         assert!(owned_by(&detached, parent), "an ancestor of the owner");
+    }
+
+    #[test]
+    fn owned_by_matches_mcp_anchor_across_ancestor_and_descendant() {
+        let own = std::process::id();
+        let parent = process::parent_of(own).expect("the running test binary has a parent pid");
+        let mut by_child_anchor = target("aaaa", "one-two", u32::MAX);
+        by_child_anchor.path = PathBuf::from(format!("/tmp/rt/mcp-sessions/p{own}-1111.json"));
+        assert!(
+            owned_by(&by_child_anchor, parent),
+            "a harness hook anchored on the parent must still match an MCP server anchored on a child language server"
+        );
+        let mut by_parent_anchor = target("aaaa", "one-two", u32::MAX);
+        by_parent_anchor.path = PathBuf::from(format!("/tmp/rt/mcp-sessions/p{parent}-2222.json"));
+        assert!(
+            owned_by(&by_parent_anchor, own),
+            "a wrapper hook running below the MCP anchor must still match that session"
+        );
     }
 
     #[test]

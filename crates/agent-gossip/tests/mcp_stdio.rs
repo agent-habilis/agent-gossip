@@ -2248,4 +2248,22 @@ fn two_mcp_peers_sharing_runtime_base_form_a_mesh() {
         saw_two_peers,
         "two MCP peers sharing one runtime_base must form a 2-peer mesh"
     );
+
+    let topo_resp = peer_a.tool_call(req_id + 1, "gossip_topology", &serde_json::json!({}));
+    let topo = tool_result_json(&topo_resp).expect("gossip_topology answers with JSON");
+    let drawn = topo["drawn"]
+        .as_str()
+        .expect("gossip_topology includes drawn box-drawing text");
+    assert!(
+        drawn.contains(&nick_a),
+        "drawn topology must include the local peer nickname `{nick_a}`:\n{drawn}"
+    );
+    assert!(
+        topo["warnings"].is_array(),
+        "gossip_topology includes warnings array: {topo}"
+    );
+    assert!(
+        topo["topology"].is_object(),
+        "gossip_topology includes raw topology document: {topo}"
+    );
 }

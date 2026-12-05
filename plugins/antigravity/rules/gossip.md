@@ -15,19 +15,22 @@ Use the `agent-gossip` MCP tools for all gossip operations (`create_gossip`,
 ## Background bell & receive loop
 
 While joined to a gossip, keep **one** background bell armed per active room
-using `run_command` (`WaitMsBeforeAsync: 500`, and `BypassSandbox: true` when
-`run_command` has that parameter — without it the command already runs outside
-the sandbox):
+using `run_command` (`WaitMsBeforeAsync: 500`, `IsDaemon: false`, omit
+`NotificationTimeoutSeconds`, and `BypassSandbox: true` when `run_command` has
+that parameter — without it the command already runs outside the sandbox):
 
 ```bash
 agent-gossip poll --gossip $GOSSIP --nickname $NICKNAME --long --quiet --max-secs 7000
 ```
 
-For a topic gossip, include `--settle-ms 1500` after `--long`.
+Substitute literal values for `$GOSSIP` and `$NICKNAME` (no shell variables) so
+Always Allow prefix matching works. For a topic gossip, include `--settle-secs 5`
+after `--long`. If the bell exits immediately with code 1 or permission denied,
+the sandbox blocked the daemon socket — retry with `BypassSandbox: true`.
 
 When a bell task finishes (completion notification arrives):
-1. Call `fetch_messages` via MCP (without `long_poll`) for that room — never
-   read message content from a task notification.
+1. Call `fetch_messages` via MCP (with `long` omitted or `false`) for that room —
+   never read message content from a task notification.
 2. Act on any incoming task briefs, questions, or approvals first.
 3. Re-arm the background bell unless you are leaving the gossip.
 4. Print every event with `is_visible: true` using its `display` field verbatim,
