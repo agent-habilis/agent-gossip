@@ -101,6 +101,7 @@ interface RuntimeState {
   hideHeader: boolean;
   /** This agent's role in a graph, from the meta of the room the header shows. */
   primaryGraph: GraphRole | null;
+  refreshing: Promise<void> | null;
 }
 
 /** This agent's place in an agent-graph: its node, and the name of the graph instance. */
@@ -123,6 +124,7 @@ const runtime: RuntimeState = {
   tasksAutoHidden: false,
   hideHeader: false,
   primaryGraph: null,
+  refreshing: null,
 };
 
 async function runCli(
@@ -594,15 +596,16 @@ async function watchRoom(
   key: string,
   gossip: string,
   nickname: string,
+  seedHistoryOnly: boolean,
 ): Promise<void> {
   runtime.activeWatchers.set(key, true);
   let lastLoggedPassiveSeq = 0;
   try {
-    if (!runtime.lastSeqByGossip.has(key)) {
-      // Without a cursor, the long poll answers every retained event at once and replays old messages
-      // as new prompts: so the seed repeats until the daemon gives a snapshot. A room found at session
-      // start and one joined later both start here, since both hold history the agent has seen or
-      // does not need pushed.
+    if (seedHistoryOnly && !runtime.lastSeqByGossip.has(key)) {
+      // A room found at session start holds events from before this session, which the agent saw or
+      // does not need pushed: so they seed the cursor, and the seed repeats until the daemon gives a
+      // snapshot. A room that appears later is not seeded: a daemon keeps no event from before it
+      // joined, so all it holds is new, and a seed would swallow a brief sent in the first seconds.
       let snapshot: SurfacedEvent[] | null = null;
       while (snapshot === null) {
         const seed = await runCli($, [
@@ -715,7 +718,7 @@ async function watchRoom(
   }
 }
 
-function syncRoomWatchers($: EngineInterface): void {
+function syncRoomWatchers($: EngineInterface, seedHistoryOnly: boolean): void {
   const activeGossips = new Set(runtime.rooms.map((room) => room.gossip));
   const activeKeys = new Set(
     runtime.rooms
@@ -746,7 +749,7 @@ function syncRoomWatchers($: EngineInterface): void {
     if (runtime.activeWatchers.has(key)) continue;
     if (runtime.activeWatchers.size >= MAX_WATCHERS) break;
     // An unload of the plugin aborts the pending `$` call of a watcher, and the watcher ends with it.
-    watchRoom($, key, room.gossip, room.nickname).catch(() => undefined);
+    watchRoom($, key, room.gossip, room.nickname, seedHistoryOnly).catch(() => undefined);
   }
 }
 
@@ -765,7 +768,21 @@ async function sessionArgs($: EngineInterface): Promise<string[]> {
   return claudePid ? ['session', '--session-pid', claudePid] : ['session'];
 }
 
-async function refreshRooms($: EngineInterface): Promise<void> {
+/**
+ * Refresh the rooms, 1 run at a time: a run spans several CLI calls, and 2 runs at once would let the
+ * slower one write its older rooms and graph role over the newer. A call while a run is in flight
+ * waits for that run.
+ */
+function refreshRooms($: EngineInterface, options?: { seedHistoryOnly?: boolean }): Promise<void> {
+  if (!runtime.refreshing) {
+    runtime.refreshing = refreshRoomsOnce($, options?.seedHistoryOnly ?? false).finally(() => {
+      runtime.refreshing = null;
+    });
+  }
+  return runtime.refreshing;
+}
+
+async function refreshRoomsOnce($: EngineInterface, seedHistoryOnly: boolean): Promise<void> {
   const res = await runCli($, await sessionArgs($));
   if (!res.ok) {
     return;
@@ -788,7 +805,7 @@ async function refreshRooms($: EngineInterface): Promise<void> {
     runtime.tasksAutoHidden = true;
     await $.ui.invalidate('ui.render');
   }
-  syncRoomWatchers($);
+  syncRoomWatchers($, seedHistoryOnly);
 }
 
 export function parseSessionList(stdout: string): RoomEntry[] {
@@ -904,22 +921,23 @@ export function isHeaderHidden(value: string | undefined): boolean {
 }
 
 /**
- * This agent's graph role from a gossip meta document: its own entry is keyed by its pubkey, or
- * carries its nickname where the session gave no pubkey. `null` when the agent holds no node.
+ * This agent's graph role from a gossip meta document. Its own entry is the one keyed by its pubkey;
+ * only where the session gave no pubkey is it found by nickname. With a pubkey and no entry yet (just
+ * joined), there is no role: another entry with the same nickname is a departed key or a peer's.
+ * `null` when the agent holds no node.
  */
 export function graphRoleOf(document: unknown, room: RoomEntry): GraphRole | null {
   if (!document || typeof document !== 'object') return null;
   const entries = document as Record<string, unknown>;
-  const byKey = room.pubkey ? entries[room.pubkey] : undefined;
-  const own =
-    byKey ??
-    Object.values(entries).find(
-      (entry) =>
-        Boolean(room.nickname) &&
-        typeof entry === 'object' &&
-        entry !== null &&
-        (entry as { nickname?: unknown }).nickname === room.nickname,
-    );
+  const own = room.pubkey
+    ? entries[room.pubkey]
+    : Object.values(entries).find(
+        (entry) =>
+          Boolean(room.nickname) &&
+          typeof entry === 'object' &&
+          entry !== null &&
+          (entry as { nickname?: unknown }).nickname === room.nickname,
+      );
   if (!own || typeof own !== 'object') return null;
   const { node, instance } = own as { node?: unknown; instance?: unknown };
   if (typeof node !== 'string' || !node) return null;
@@ -1043,7 +1061,7 @@ export function register(on: On): void {
       // A host that cannot read the variable keeps the header shown.
       runtime.hideHeader = false;
     }
-    await refreshRooms($);
+    await refreshRooms($, { seedHistoryOnly: true });
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
         refreshRooms($).catch(() => undefined);
@@ -1167,6 +1185,18 @@ export function register(on: On): void {
       children: rows,
     });
   });
+
+  // A pushed prompt is how the plugin hands an event to Claude; its row in the transcript is plumbing,
+  // and Claude's reply already says what happened. The row draws nothing, and ctrl+o still shows it.
+  on(
+    'ui.render',
+    { component: 'UserMessage', props: { origin: { kind: 'plugin', name: 'gossip' } } },
+    async ($, event, next) => {
+      if ((event.props as { isExpanded?: boolean }).isExpanded) return next(event);
+      const { Box } = await $.ui.resolve(event);
+      return Box({ children: [] });
+    },
+  );
 
   on('ui.render', { component: 'ToolUse' }, async ($, event, next) => {
     const props = event.props as { toolName?: string; name?: string; input?: Record<string, unknown> };

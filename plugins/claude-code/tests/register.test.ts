@@ -103,6 +103,43 @@ test('renders AbovePrompt status band after refreshing active rooms', async ($, 
   bar.unmount();
 });
 
+for (const isExpanded of [false, true]) {
+  test(`a pushed prompt row ${isExpanded ? 'shows in ctrl+o' : 'draws nothing in the transcript'}`, async ($) => {
+    const row = await $.ui.mount({
+      plugin: 'gossip',
+      surface: 'terminal',
+      component: 'UserMessage',
+      props: {
+        text: '💬 check-in due · <foam-stair> in #dawn-abyss',
+        origin: { kind: 'plugin', name: 'gossip' },
+        isExpanded,
+      } as never,
+      viewport: { columns: 100, rows: 10 },
+    });
+    const drawn = JSON.stringify(await row.drawn());
+    row.unmount();
+    if (isExpanded) {
+      expect(drawn).toContain('"type":"engine"');
+    } else {
+      expect(drawn).not.toContain('"type":"engine"');
+      expect(drawn).toContain('"type":"Box"');
+    }
+  });
+}
+
+test('a prompt the person typed is drawn as usual', async ($) => {
+  const row = await $.ui.mount({
+    plugin: 'gossip',
+    surface: 'terminal',
+    component: 'UserMessage',
+    props: { text: 'there is a pending task', origin: { kind: 'composer' }, isExpanded: false } as never,
+    viewport: { columns: 100, rows: 10 },
+  });
+  const drawn = JSON.stringify(await row.drawn());
+  row.unmount();
+  expect(drawn).toContain('"type":"engine"');
+});
+
 test('identifies and formats agent-gossip MCP tool rows compactly', () => {
   expect(isGossipToolName('mcp__agent-gossip__send_broadcast')).toBe(true);
   expect(isGossipToolName('mcp__other__tool')).toBe(false);
@@ -174,6 +211,9 @@ test('the graph role is read from the own meta entry, by pubkey or else by nickn
     instance: '1df4656',
   });
   expect(graphRoleOf(document, { gossip: 'g', nickname: 'loner' })).toBeNull();
+  expect(
+    graphRoleOf(document, { gossip: 'g', nickname: 'foam-stair', pubkey: 'k-new' }),
+  ).toBeNull();
   expect(graphRoleOf(null, { gossip: 'g', nickname: 'loner' })).toBeNull();
 });
 
@@ -653,6 +693,24 @@ test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
   expect(drawn).not.toContain('1df4656');
 });
 
+test('two refreshes at once share one run, so a slow one cannot write stale rooms', async ($, on) => {
+  let sessionCalls = 0;
+  on('process.run', (_$, event) => {
+    if (event.argv[1] === 'session') {
+      sessionCalls += 1;
+      return ran(JSON.stringify({ sessions: [] }));
+    }
+    return ran('');
+  });
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('process.hookEnv', () => ({ value: {} }));
+
+  const status = { command: 'gossip-status', args: '', origin: 'user', presentation: 'command' } as never;
+  await Promise.all([$.command.run(status), $.command.run(status)]);
+
+  expect(sessionCalls).toBe(1);
+});
+
 test('the long poll starts only after a seed snapshot succeeds', async ($, on) => {
   const clock = mock.clock(on);
   let seedAttempts = 0;
@@ -687,9 +745,10 @@ test('the long poll starts only after a seed snapshot succeeds', async ($, on) =
   expect(longPollAfter[0]).toBe('7');
 });
 
-test('a room joined mid-session is seeded, so its history is not pushed as new', async ($, on) => {
+test('a room joined mid-session is not seeded, so a brief in its first seconds wakes Claude', async ($, on) => {
   const clock = mock.clock(on);
   let joined = false;
+  let seedPolls = 0;
   const longPollAfter: string[] = [];
   const submitted: string[] = [];
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
@@ -700,21 +759,25 @@ test('a room joined mid-session is seeded, so its history is not pushed as new',
       return ran(JSON.stringify({ sessions }));
     }
     if (argv[1] === 'poll' && !argv.includes('--long')) {
-      return ran(
-        JSON.stringify([
-          { seq: 200, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: old' },
-        ]),
-      );
+      seedPolls += 1;
+      return ran('[]');
     }
     if (argv[1] === 'poll') {
       longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
+      if (longPollAfter.length === 1) {
+        return ran(
+          JSON.stringify([
+            { seq: 2, event: 'message', type: 'msg', author: 'lead', display: '💬 <lead> → <alice>: your part' },
+          ]),
+        );
+      }
       return ran('', 1);
     }
     return ran('');
   });
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
-    return { drop: 'old history must not be submitted' };
+    return { drop: 'recorded by the test' };
   });
   answerSessionLifecycle(on);
 
@@ -724,8 +787,10 @@ test('a room joined mid-session is seeded, so its history is not pushed as new',
   await clock.advance(5000);
   await $.session.end({ sessionId: 'late' } as never);
 
-  expect(submitted).toEqual([]);
-  expect(longPollAfter[0]).toBe('200');
+  expect(seedPolls).toBe(0);
+  expect(longPollAfter[0]).toBe('0');
+  expect(submitted).toHaveLength(1);
+  expect(submitted[0]).toContain('your part');
 });
 
 test('a waking batch that Claude Code drops stays pending', async ($, on) => {

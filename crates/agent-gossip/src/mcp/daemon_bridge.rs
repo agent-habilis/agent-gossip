@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
@@ -9,7 +9,7 @@ use habilis_network::util::process;
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
-use super::daemon_cursor::{self, DaemonCursor};
+use super::daemon_cursor::{self, CursorWrites, DaemonCursor};
 use super::mcp_session_file::{self, MCP_SESSIONS_DIR, McpSessionFile};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
@@ -47,6 +47,7 @@ struct SpawnedDaemon {
 
 pub(crate) struct DaemonBridge {
     tuning: DaemonTuning,
+    cursor_writes: CursorWrites,
     spawned: StdMutex<VecDeque<SpawnedDaemon>>,
     /// Held across the check and the spawn of a create or a join, so 2 calls at once cannot both
     /// start a daemon in 1 gossip.
@@ -58,6 +59,7 @@ impl DaemonBridge {
         daemon_cursor::prune_stale(&crate::runtime_base());
         Self {
             tuning,
+            cursor_writes: CursorWrites::new(),
             spawned: StdMutex::new(VecDeque::new()),
             membership: tokio::sync::Mutex::new(()),
         }
@@ -68,28 +70,36 @@ impl DaemonBridge {
     }
 
     /// Keep 1 daemon per gossip after a join whose gossip id was not known before it ran (an
-    /// invite). If the session was already in that gossip, stop the new daemon and answer the old.
-    /// The new daemon is named by the pid from its state file, not found through a live probe: a
-    /// probe that misses it would leave 2 daemons in 1 gossip.
+    /// invite). If the session was already in that gossip, stop the new daemon, then answer the old
+    /// membership, or refuse a different nickname the way a join by id does. Both daemons are found
+    /// through their state files, not a live probe: a probe that misses either would leave 2 daemons
+    /// in 1 gossip.
     pub(crate) async fn keep_first_membership(
         &self,
         joined: MeshRef,
         new_pid: u32,
+        wanted_nickname: Option<&str>,
     ) -> Result<MeshRef, McpError> {
         let gossip = joined.gossip.to_string();
-        let first = self
-            .session_daemons()
-            .await
-            .into_iter()
-            .find(|info| info.gossip == gossip && info.pid != new_pid);
+        let mut first: Option<state_file::SessionIdentity> = None;
+        for (pid, path) in owned_session_files() {
+            if pid == new_pid || live_start(pid).is_none() {
+                continue;
+            }
+            let identity = state_file::read_identity(&path);
+            if identity.mesh.as_deref() == Some(gossip.as_str()) {
+                first = Some(identity);
+                break;
+            }
+        }
         let Some(first) = first else {
             return Ok(joined);
         };
+        let first_nickname = first.nickname.clone().unwrap_or_default();
         if !session::stop_daemon(&gossip, joined.nickname.as_str(), new_pid).await {
             return Err(McpError::internal_error(
                 format!(
-                    "already in gossip {gossip} as `{}`, and the second daemon (pid {new_pid}) did not confirm its stop in {} s",
-                    first.nickname,
+                    "already in gossip {gossip} as `{first_nickname}`, and the second daemon (pid {new_pid}) did not confirm its stop in {} s",
                     session::LEAVE_CONFIRM_SECS
                 ),
                 None,
@@ -98,7 +108,23 @@ impl DaemonBridge {
         if let Ok(mut spawned) = self.spawned.lock() {
             spawned.retain(|entry| entry.pid != new_pid);
         }
-        Ok(MeshRef::from(&resolved_from_info(first)?))
+        if wanted_nickname.is_some_and(|wanted| wanted != first_nickname) {
+            return Err(McpError::invalid_params(
+                format!(
+                    "already in gossip {gossip} as `{first_nickname}` — leave first to rejoin under a different nickname"
+                ),
+                None,
+            ));
+        }
+        let nickname = Nickname::try_new(&first_nickname).map_err(|error| {
+            McpError::internal_error(format!("invalid daemon nickname: {error}"), None)
+        })?;
+        Ok(MeshRef {
+            gossip: joined.gossip,
+            name: first.name.unwrap_or_default(),
+            nickname,
+            pubkey: first.pubkey.unwrap_or_default(),
+        })
     }
 
     async fn session_daemons(&self) -> Vec<InfoResponse> {
@@ -356,6 +382,10 @@ impl DaemonBridge {
             .map_err(|error| McpError::internal_error(error.to_string(), None))
     }
 
+    pub(crate) fn save_cursor(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
+        self.cursor_writes.advance(cursor, seq)
+    }
+
     fn record_spawned(&self, pid: u32, state_file: PathBuf) {
         let start_time = live_start(pid);
         if let Ok(mut guard) = self.spawned.lock() {
@@ -482,13 +512,19 @@ fn classify_spawn_error(detail: &str) -> McpError {
 }
 
 fn owned_session_pids() -> HashSet<u32> {
+    owned_session_files().into_keys().collect()
+}
+
+/// The state file of each daemon this session owns, by daemon pid. It reads only files, never a daemon
+/// socket, so a daemon slow to answer an `Info` probe is still found.
+fn owned_session_files() -> HashMap<u32, PathBuf> {
     let self_pid = std::process::id();
     let caller = SessionCaller {
         self_pid,
         server: mcp_session_file::live(self_pid),
         parent_pid: process::parent_of(self_pid).filter(|pid| *pid > 1),
     };
-    let mut owned = HashSet::new();
+    let mut owned = HashMap::new();
     let Ok(mesh_dirs) = std::fs::read_dir(crate::runtime_base()) else {
         return owned;
     };
@@ -512,7 +548,7 @@ fn owned_session_pids() -> HashSet<u32> {
                 continue;
             };
             if is_owned_by_mcp_session(&path, daemon_pid, entry.owner_pid, caller) {
-                owned.insert(daemon_pid);
+                owned.insert(daemon_pid, path);
             }
         }
     }

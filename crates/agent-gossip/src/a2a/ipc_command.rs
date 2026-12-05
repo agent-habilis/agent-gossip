@@ -400,7 +400,7 @@ impl IpcRequest<'_> {
         if app.waited_ping.runs() {
             if wait {
                 app.waited_ping
-                    .join(resp_tx, json_error("ping round canceled"));
+                    .join(resp_tx, json_error("too many pings wait on this round"));
             } else {
                 let _ = resp_tx.send(json_ack());
             }
@@ -410,9 +410,10 @@ impl IpcRequest<'_> {
         if wait {
             let (tx, rx) = oneshot::channel();
             start_ping_round(state, context, Some(tx)).await;
-            app.waited_ping.arm(rx, format_ping_reply);
             app.waited_ping
-                .join(resp_tx, json_error("ping round canceled"));
+                .arm(rx, format_ping_reply, json_error("ping round canceled"));
+            app.waited_ping
+                .join(resp_tx, json_error("too many pings wait on this round"));
             tracing::debug!("IPC ping (wait) command received; round armed");
             return true;
         }

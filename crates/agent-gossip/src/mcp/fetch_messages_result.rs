@@ -26,4 +26,9 @@ pub(crate) struct FetchMessagesResult {
     pub(crate) lost_to_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lost_bytes: Option<u64>,
+    /// Set when the cursor could not be saved: `messages` is still the whole batch, and the next
+    /// cursor-less fetch repeats it. A repeat is safe to skip by `seq`; a batch dropped for the error
+    /// would be lost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cursor_error: Option<String>,
 }

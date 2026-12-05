@@ -176,7 +176,7 @@ impl AgentGossipServer {
         }
 
         let mut cli_args = vec![args.gossip];
-        if let Some(nick) = nickname {
+        if let Some(nick) = &nickname {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
         }
@@ -189,7 +189,9 @@ impl AgentGossipServer {
         let result = if matches!(target, JoinTarget::Mesh(_)) {
             joined
         } else {
-            self.bridge.keep_first_membership(joined, pid).await?
+            self.bridge
+                .keep_first_membership(joined, pid, nickname.as_ref().map(Nickname::as_str))
+                .await?
         };
         ok_json(result)
     }
@@ -334,6 +336,7 @@ impl AgentGossipServer {
                 missed_before: None,
                 lost_to_bytes: None,
                 lost_bytes: None,
+                cursor_error: None,
             });
         }
         let reply: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
@@ -363,13 +366,13 @@ impl AgentGossipServer {
             .as_ref()
             .and_then(|value| value.get("seq"))
             .and_then(serde_json::Value::as_u64);
+        let mut cursor_error = None;
         if args.after.is_none()
             && let Some(seq) = current_seq
             && let Some(tracked) = tracked
+            && let Err(error) = self.bridge.save_cursor(&tracked, seq)
         {
-            tracked.advance(seq).map_err(|error| {
-                McpError::internal_error(format!("save the fetch cursor: {error}"), None)
-            })?;
+            cursor_error = Some(format!("save the fetch cursor: {error}"));
         }
         ok_json(FetchMessagesResult {
             messages: entries,
@@ -377,6 +380,7 @@ impl AgentGossipServer {
             missed_before,
             lost_to_bytes,
             lost_bytes,
+            cursor_error,
         })
     }
 

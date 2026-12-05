@@ -238,7 +238,10 @@ vary per-run are **hidden CLI flags** (`#[arg(hide = true)]`, e.g.
 `NO_COLOR`, `HOME` (skill install base), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
 of `join` when it gets none; `cli/args/join_opts.rs`), and
 `AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the runtime base;
-`habilis_network::util::runtime_base`) are read from the environment.
+`habilis_network::util::runtime_base`) are read from the environment. The Claude
+Code plugin reads one more, `AGENT_GOSSIP_HIDE_HEADER` (`1` or `true` hides the
+header above the prompt, for a statusline that already shows the room;
+`plugins/claude-code/hooks/register.ts`); the binary never reads it.
 
 ### Terminal output
 
