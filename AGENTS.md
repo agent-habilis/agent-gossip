@@ -95,16 +95,18 @@ dropping any of them changes the build silently:
 
 The gossip engine is **`habilis-network`**, developed at
 `github.com/agent-habilis/habilis-network` and consumed here as a **git
-dependency pinned by rev** (`[workspace.dependencies]` in the root
+dependency pinned by a release tag** (`[workspace.dependencies]` in the root
 `Cargo.toml`). Two other consumers share it — `agent-share` (Rust) and
 `mallorca` (through `habilis-network-ffi`'s C ABI) — so an engine change is
 never just an agent-gossip change.
 
 **The pin is the sharp edge.** Editing a local sibling checkout of
-`habilis-network` changes nothing here: the build resolves the pinned rev from
+`habilis-network` changes nothing here: the build resolves the pinned tag from
 the git cache, so your change compiles against nothing and the app silently
-keeps the old behaviour. Carrying an engine fix across means pushing it and bumping the `rev`
-in `Cargo.toml`, in step with `agent-share`, which pins the same rev.
+keeps the old behaviour. Carrying an engine fix across means releasing a new
+engine tag and bumping the `tag` in `Cargo.toml` and in
+`crates/agent-gossip-wasm-client/Cargo.toml`, in step with `agent-share`, which
+pins the same tag.
 
 There is **no `[patch.crates-io]` table**, and re-adding one is the mistake to
 avoid rather than the rule to follow. `50bdc88` dropped the direct `iroh`
@@ -264,7 +266,7 @@ agent API — always raw, a separate path from the file sink.
 
 Every log line carries an explicit `target:`, one per subsystem:
 `habilis_network::{lookup,gossip,lifecycle,beacon,messages}`, plus `directory`,
-which the engine pins but no line emits at the pinned rev
+which the engine pins but no line emits at the pinned tag
 (`EnvFilter` prefix-matches). Override at runtime, e.g.
 `RUST_LOG=habilis_network::gossip=trace cargo run -- create`.
 
