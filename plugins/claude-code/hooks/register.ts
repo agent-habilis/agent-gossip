@@ -62,6 +62,10 @@ export interface SurfacedEvent {
   text?: string;
   is_visible?: boolean;
   visible?: boolean;
+  reason?: string;
+  peer?: string;
+  nickname?: string;
+  lost?: number;
 }
 
 export interface TrackedTask {
@@ -153,9 +157,14 @@ const PASSIVE_EVENTS = new Set([
   'ping_report',
   'peer_timeout',
   'peer_return',
-  'task_timeout',
   'task_overdue',
+  'events_lost',
 ]);
+
+// The daemon hides these from a printed poll, but each one asks the agent to act on a task.
+const HIDDEN_WAKING_EVENTS = new Set(['task_timeout', 'checkin_due', 'task_gap']);
+
+const ENDED_TASK_STATES = new Set(['failed', 'rejected', 'canceled']);
 
 export function splitInboundEvents(
   events: SurfacedEvent[],
@@ -168,9 +177,17 @@ export function splitInboundEvents(
       ev.self === true || ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
     if (isSelf) continue;
     if (ev.event === 'task') {
-      if (ev.kind === 'message' || ev.state === 'input-required') {
+      if (
+        ev.kind === 'message' ||
+        ev.state === 'input-required' ||
+        ENDED_TASK_STATES.has(ev.state ?? '')
+      ) {
         waking.push(ev);
       }
+      continue;
+    }
+    if (ev.event && HIDDEN_WAKING_EVENTS.has(ev.event)) {
+      waking.push(ev);
       continue;
     }
     if (ev.is_visible === false || ev.visible === false) continue;
@@ -182,7 +199,7 @@ export function splitInboundEvents(
       }
       continue;
     }
-    if (ev.event === 'message') {
+    if (ev.event === 'message' || ev.event === 'nickname_held') {
       if (ev.display || ev.body || ev.text) {
         waking.push(ev);
       }
@@ -247,7 +264,7 @@ export function trackTaskEvent(
     badge = ev.waiting_user ? 'waiting-user' : 'overdue';
     status = 'open';
   } else if (ev.event === 'task_progress') {
-    badge = 'working';
+    badge = existing?.badge ?? 'working';
     status = 'open';
   } else if (ev.state === 'completed') {
     badge = 'done';
@@ -509,7 +526,25 @@ export function formatPushPrompt(room: RoomEntry, events: SurfacedEvent[]): stri
         lines.push(
           `💬 task question from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`,
         );
+      } else if (ENDED_TASK_STATES.has(ev.state ?? '')) {
+        lines.push(
+          `💬 task ${ev.state} from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`,
+        );
       }
+      continue;
+    }
+    if (ev.event === 'task_timeout') {
+      lines.push(
+        `💬 task timeout in ${formatRoomRef(room)} (task_id=${ev.task_id ?? ''}): ${ev.reason ?? 'unknown'}`,
+      );
+      continue;
+    }
+    if (ev.event === 'checkin_due' || ev.event === 'task_gap') {
+      const state = ev.state ? `, state=${ev.state}` : '';
+      const text = ev.text ? `: ${ev.text}` : '';
+      lines.push(
+        `${formatEventLine(ev)} in ${formatRoomRef(room)} (task_id=${ev.task_id ?? ''}${state})${text}`,
+      );
       continue;
     }
     lines.push(formatEventLine(ev));
@@ -850,11 +885,19 @@ function truncate(text: string, max: number): string {
 }
 
 interface MetaSlot {
-  model?: string;
-  harness?: string;
-  host?: string;
-  cwd?: string;
-  status?: string;
+  model?: unknown;
+  harness?: unknown;
+  host?: unknown;
+  cwd?: unknown;
+  status?: unknown;
+}
+
+/** A peer-written meta value as one markdown table cell: a scalar only, with no pipe or line break. */
+function tableCell(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+    return '';
+  }
+  return String(value).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
 }
 
 async function buildStatusReport($: EngineInterface, rooms: RoomEntry[]): Promise<string> {
@@ -897,7 +940,7 @@ async function buildStatusReport($: EngineInterface, rooms: RoomEntry[]): Promis
     const rows: string[] = [
       '| peer | transport | model | harness | host | cwd | status | last seen |',
       '| ---- | --------- | ----- | ------- | ---- | --- | ------ | --------- |',
-      `| ${formatNickRef(room.nickname)} (you) | — | ${ownMeta.model ?? ''} | ${ownMeta.harness ?? ''} | ${ownMeta.host ?? ''} | ${ownMeta.cwd ?? ''} | ${ownMeta.status ?? ''} | — |`,
+      `| \`${formatNickRef(room.nickname)} (you)\` | — | ${tableCell(ownMeta.model)} | ${tableCell(ownMeta.harness)} | ${tableCell(ownMeta.host)} | ${tableCell(ownMeta.cwd)} | ${tableCell(ownMeta.status)} | — |`,
     ];
     for (const peer of roster) {
       const slot = peer.pubkey ? (metaDoc[peer.pubkey] ?? {}) : {};
@@ -906,7 +949,7 @@ async function buildStatusReport($: EngineInterface, rooms: RoomEntry[]): Promis
         typeof peer.last_seen_secs_ago === 'number' ? `${peer.last_seen_secs_ago}s ago` : '—';
       const lastSeen = peer.quiet ? `quiet · ${seenBase}` : seenBase;
       rows.push(
-        `| ${formatNickRef(peer.nickname)} | ${transport} | ${slot.model ?? ''} | ${slot.harness ?? ''} | ${slot.host ?? ''} | ${slot.cwd ?? ''} | ${slot.status ?? ''} | ${lastSeen} |`,
+        `| \`${formatNickRef(peer.nickname)}\` | ${transport} | ${tableCell(slot.model)} | ${tableCell(slot.harness)} | ${tableCell(slot.host)} | ${tableCell(slot.cwd)} | ${tableCell(slot.status)} | ${lastSeen} |`,
       );
     }
     sections.push(`${headerLine}\n\n${rows.join('\n')}`);

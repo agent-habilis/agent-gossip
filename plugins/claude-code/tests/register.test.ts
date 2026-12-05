@@ -613,3 +613,149 @@ test('a waking batch that Claude Code drops stays pending', async ($, on) => {
   expect(submitted).toHaveLength(1);
   expect(longPollAfter[1]).toBe('0');
 });
+
+test('a task that a peer ends as failed, rejected or canceled wakes Claude', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const ended = ['failed', 'rejected', 'canceled'].map((state, index) => ({
+    seq: index + 1,
+    event: 'task',
+    author: 'bob-ray',
+    task_id: `t-${state}`,
+    kind: 'status-update',
+    state,
+    text: `could not do it (${state})`,
+    is_visible: false,
+  }));
+  const { waking } = splitInboundEvents(ended, 'alice');
+  expect(waking.map((ev) => ev.state)).toEqual(['failed', 'rejected', 'canceled']);
+
+  const prompt = formatPushPrompt(room, waking);
+  expect(prompt).toContain('task failed from <bob-ray> in #cairn-trace (task_id=t-failed): could not do it (failed)');
+  expect(prompt).toContain('task rejected from <bob-ray> in #cairn-trace (task_id=t-rejected)');
+  expect(prompt).toContain('task canceled from <bob-ray> in #cairn-trace (task_id=t-canceled)');
+});
+
+test('task_timeout, checkin_due and task_gap wake Claude with a readable line', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const events = [
+    { seq: 1, event: 'task_timeout', task_id: 't-1', reason: 'peer-left', is_visible: false },
+    {
+      seq: 2,
+      event: 'checkin_due',
+      task_id: 't-2',
+      peer: 'carol-fen',
+      display: '💬️ check-in due · `<carol-fen>`',
+      is_visible: false,
+    },
+    {
+      seq: 3,
+      event: 'task_gap',
+      task_id: 't-3',
+      peer: 'dave-oak',
+      state: 'failed',
+      display: '💬️ task gap · `<dave-oak>`',
+      is_visible: false,
+    },
+  ];
+  const { waking } = splitInboundEvents(events, 'alice');
+  expect(waking.map((ev) => ev.event)).toEqual(['task_timeout', 'checkin_due', 'task_gap']);
+
+  const prompt = formatPushPrompt(room, waking);
+  expect(prompt).toContain('task_id=t-1');
+  expect(prompt).toContain('peer-left');
+  expect(prompt).toContain('check-in due');
+  expect(prompt).toContain('task_id=t-2');
+  expect(prompt).toContain('task gap');
+  expect(prompt).toContain('task_id=t-3');
+  expect(prompt).toContain('failed');
+});
+
+test('nickname_held wakes Claude and events_lost is logged', () => {
+  const { passive, waking } = splitInboundEvents(
+    [
+      {
+        seq: 1,
+        event: 'nickname_held',
+        nickname: 'calm-otter',
+        display: '`calm-otter` is held by another member',
+        is_visible: true,
+      },
+      {
+        seq: 2,
+        event: 'events_lost',
+        lost: 9,
+        display: '💬️ 9 events were lost before the poll history',
+        is_visible: true,
+      },
+    ],
+    'alice',
+  );
+  expect(waking.map((ev) => ev.event)).toEqual(['nickname_held']);
+  expect(passive.map((ev) => ev.event)).toEqual(['events_lost']);
+});
+
+test('a task_progress beat keeps the badge and updates the progress', () => {
+  const tasks = new Map<string, TrackedTask>();
+  trackTaskEvent(
+    tasks,
+    {
+      event: 'task',
+      task_id: 't-1',
+      author: 'bob-ray',
+      to: 'alice',
+      kind: 'status-update',
+      state: 'input-required',
+      label: 'calculate 10!',
+    },
+    'room-1',
+    'alice',
+  );
+  expect(tasks.get('t-1')?.badge).toBe('question');
+
+  trackTaskEvent(
+    tasks,
+    { event: 'task_progress', task_id: 't-1', author: 'bob-ray', to: 'alice', progress: 40 },
+    'room-1',
+    'alice',
+  );
+  expect(tasks.get('t-1')?.badge).toBe('question');
+  expect(tasks.get('t-1')?.progress).toBe(40);
+});
+
+test('/gossip-status keeps nicknames in code spans and peer meta inside its cell', async ($, on) => {
+  on('process.run', (_$, event) => {
+    const sub = event.argv[1];
+    let stdout = '';
+    if (sub === 'session') {
+      stdout = JSON.stringify({
+        sessions: [{ gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', pubkey: 'pk-alice' }],
+      });
+    } else if (sub === 'peers') {
+      stdout = JSON.stringify({ peers: [{ nickname: 'bob', pubkey: 'pk-bob', path: 'direct' }] });
+    } else if (sub === 'meta') {
+      stdout = JSON.stringify({
+        document: {
+          'pk-bob': { model: 'a|b', harness: { nested: true }, host: 'line1\nline2', cwd: 7 },
+        },
+      });
+    }
+    return ran(stdout);
+  });
+  on('ui.invalidate', () => ({ value: undefined }));
+
+  const res = await $.command.run({
+    command: 'gossip-status',
+    args: '',
+    origin: 'user',
+    presentation: 'command',
+  } as never);
+  const text = res.text ?? '';
+  const bobRow = text.split('\n').find((line: string) => line.includes('<bob>')) ?? '';
+  expect(bobRow).toContain('`<bob>`');
+  expect(text).toContain('`<alice> (you)`');
+  expect(bobRow).toContain('a\\|b');
+  expect(bobRow).toContain('line1 line2');
+  expect(bobRow).not.toContain('[object Object]');
+  expect(bobRow).toContain('| 7 |');
+  expect(bobRow.split(/(?<!\\)\|/).length).toBe(10);
+});

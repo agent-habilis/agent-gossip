@@ -6,10 +6,10 @@ use std::sync::Mutex as StdMutex;
 use habilis_network::protocol::{MeshId, Nickname};
 use habilis_network::runtime::state_file;
 use habilis_network::util::process;
-use habilis_network::util::process_start::ProcessStart;
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
+use super::mcp_session_file::{self, MCP_SESSIONS_DIR, McpSessionFile};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::cli::info_response::{self, InfoResponse};
@@ -86,6 +86,9 @@ pub(crate) struct DaemonBridge {
     tuning: DaemonTuning,
     cursors: StdMutex<BoundedCursors>,
     spawned: StdMutex<VecDeque<SpawnedDaemon>>,
+    /// Held across the check and the spawn of a create or a join, so 2 calls at once cannot both
+    /// start a daemon in 1 gossip.
+    membership: tokio::sync::Mutex<()>,
 }
 
 impl DaemonBridge {
@@ -94,7 +97,38 @@ impl DaemonBridge {
             tuning,
             cursors: StdMutex::new(BoundedCursors::new()),
             spawned: StdMutex::new(VecDeque::new()),
+            membership: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub(crate) async fn lock_membership(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.membership.lock().await
+    }
+
+    /// Keep 1 daemon per gossip after a join whose gossip id was not known before it ran (an
+    /// invite). If the session was already in that gossip, stop the new daemon and answer the old.
+    pub(crate) async fn keep_first_membership(&self, joined: MeshRef) -> Result<MeshRef, McpError> {
+        let gossip = joined.gossip.to_string();
+        let members: Vec<InfoResponse> = self
+            .session_daemons()
+            .await
+            .into_iter()
+            .filter(|info| info.gossip == gossip)
+            .collect();
+        let new_nickname = joined.nickname.as_str();
+        let (new, old): (Vec<InfoResponse>, Vec<InfoResponse>) = members
+            .into_iter()
+            .partition(|info| info.nickname == new_nickname);
+        let Some(first) = old.into_iter().next() else {
+            return Ok(joined);
+        };
+        for info in new {
+            let _ = session::stop_daemon(&info.gossip, &info.nickname, info.pid).await;
+            if let Ok(mut spawned) = self.spawned.lock() {
+                spawned.retain(|entry| entry.pid != info.pid);
+            }
+        }
+        Ok(MeshRef::from(&resolved_from_info(first)?))
     }
 
     async fn session_daemons(&self) -> Vec<InfoResponse> {
@@ -122,10 +156,7 @@ impl DaemonBridge {
         let daemons = self.session_daemons().await;
         let selected = match gossip {
             Some(wanted) => {
-                let mut matches: Vec<InfoResponse> = daemons
-                    .into_iter()
-                    .filter(|info| info.gossip == wanted || info.gossip.starts_with(wanted))
-                    .collect();
+                let mut matches = matching_daemons(daemons, wanted);
                 match matches.len() {
                     0 => {
                         return Err(McpError::invalid_params(
@@ -136,19 +167,7 @@ impl DaemonBridge {
                     1 => matches
                         .pop()
                         .expect("matches has length 1 so pop returns Some"),
-                    count => {
-                        let ids: Vec<String> = matches
-                            .iter()
-                            .map(|info| format!("{} ({})", info.gossip, info.name))
-                            .collect();
-                        return Err(McpError::invalid_params(
-                            format!(
-                                "ambiguous gossip prefix `{wanted}` matches {count} active gossips: {}",
-                                ids.join(", ")
-                            ),
-                            None,
-                        ));
-                    }
+                    _ => return Err(ambiguous(wanted, &matches)),
                 }
             }
             None => match daemons.len() {
@@ -184,14 +203,16 @@ impl DaemonBridge {
         let exe = std::env::current_exe().map_err(|error| {
             McpError::internal_error(format!("locate agent-gossip binary: {error}"), None)
         })?;
-        let sessions_dir = crate::runtime_base().join("mcp-sessions");
+        let sessions_dir = crate::runtime_base().join(MCP_SESSIONS_DIR);
         std::fs::create_dir_all(&sessions_dir).map_err(|error| {
             McpError::internal_error(format!("create {}: {error}", sessions_dir.display()), None)
         })?;
-        let session_anchor =
-            process::parent_of(std::process::id()).unwrap_or_else(std::process::id);
-        let state_file =
-            sessions_dir.join(format!("p{session_anchor}-{}.json", uuid::Uuid::new_v4()));
+        let session_file = McpSessionFile::for_server(std::process::id()).ok_or_else(|| {
+            McpError::internal_error("read the start time of this MCP server".to_owned(), None)
+        })?;
+        let unique = uuid::Uuid::new_v4().to_string();
+        let state_file = sessions_dir.join(session_file.file_name(&unique));
+        let (owner_pid, _) = session_file.anchor;
 
         let mut command = Command::new(exe);
         if let Some(base) = crate::runtime_base::override_path() {
@@ -203,9 +224,8 @@ impl DaemonBridge {
             command.arg("--password-stdin");
         }
         command.arg("--state-file").arg(&state_file);
-        command
-            .arg("--owner-pid")
-            .arg(std::process::id().to_string());
+        // The harness owns the daemon, so the room outlives a restart of this server.
+        command.arg("--owner-pid").arg(owner_pid.to_string());
         command
             .arg("--ping-window-secs")
             .arg(self.tuning.ping_window_secs.to_string());
@@ -304,9 +324,18 @@ impl DaemonBridge {
         if daemons.is_empty() {
             return Ok(LeaveResult::left());
         }
-        let target: Option<InfoResponse> = match gossip {
-            Some(wanted) => select_matching_daemon(daemons, wanted)?,
-            None if daemons.len() == 1 => daemons.into_iter().next(),
+        let targets: Vec<InfoResponse> = match gossip {
+            Some(wanted) => {
+                let matches = matching_daemons(daemons, wanted);
+                // A full gossip id names the gossip, so the leave stops each daemon of it. A prefix
+                // must name 1 gossip.
+                let one_gossip = matches.iter().all(|info| info.gossip == wanted);
+                if matches.len() > 1 && !one_gossip {
+                    return Err(ambiguous(wanted, &matches));
+                }
+                matches
+            }
+            None if daemons.len() == 1 => daemons,
             None => {
                 return Err(McpError::invalid_params(
                     "multiple active gossips running — pass `gossip` to choose which to leave",
@@ -314,25 +343,24 @@ impl DaemonBridge {
                 ));
             }
         };
-        let Some(info) = target else {
-            return Ok(LeaveResult::left());
-        };
-        let confirmed = session::stop_daemon(&info.gossip, &info.nickname, info.pid).await;
-        // An unconfirmed stop keeps the cursor and the spawned record: the daemon can still run, and a
-        // second leave or a fetch picks up from them.
-        if !confirmed {
-            return Ok(LeaveResult::unconfirmed(format!(
-                "the daemon of gossip {} (pid {}) did not confirm its stop in {} s",
-                info.gossip,
-                info.pid,
-                session::LEAVE_CONFIRM_SECS
-            )));
-        }
-        if let Ok(mut cursors) = self.cursors.lock() {
-            cursors.remove(&info.gossip);
-        }
-        if let Ok(mut spawned) = self.spawned.lock() {
-            spawned.retain(|entry| entry.pid != info.pid);
+        for info in targets {
+            let confirmed = session::stop_daemon(&info.gossip, &info.nickname, info.pid).await;
+            // An unconfirmed stop keeps the cursor and the spawned record: the daemon can still run,
+            // and a second leave or a fetch picks up from them.
+            if !confirmed {
+                return Ok(LeaveResult::unconfirmed(format!(
+                    "the daemon of gossip {} (pid {}) did not confirm its stop in {} s",
+                    info.gossip,
+                    info.pid,
+                    session::LEAVE_CONFIRM_SECS
+                )));
+            }
+            if let Ok(mut cursors) = self.cursors.lock() {
+                cursors.remove(&info.gossip);
+            }
+            if let Ok(mut spawned) = self.spawned.lock() {
+                spawned.retain(|entry| entry.pid != info.pid);
+            }
         }
         Ok(LeaveResult::left())
     }
@@ -396,37 +424,36 @@ impl Drop for DaemonBridge {
 }
 
 fn live_start(pid: u32) -> Option<u64> {
-    match process::start_of(pid) {
-        ProcessStart::Live(start) => Some(start),
-        ProcessStart::Gone | ProcessStart::Unknown(_) => None,
-    }
+    mcp_session_file::live(pid).map(|(_, start)| start)
 }
 
-fn select_matching_daemon(
-    daemons: Vec<InfoResponse>,
-    wanted: &str,
-) -> Result<Option<InfoResponse>, McpError> {
-    let mut matches: Vec<InfoResponse> = daemons
-        .into_iter()
-        .filter(|info| info.gossip == wanted || info.gossip.starts_with(wanted))
-        .collect();
-    match matches.len() {
-        0 => Ok(None),
-        1 => Ok(matches.pop()),
-        count => {
-            let ids: Vec<String> = matches
-                .iter()
-                .map(|info| format!("{} ({})", info.gossip, info.name))
-                .collect();
-            Err(McpError::invalid_params(
-                format!(
-                    "ambiguous gossip prefix `{wanted}` matches {count} active gossips: {}",
-                    ids.join(", ")
-                ),
-                None,
-            ))
-        }
+/// The daemons that `wanted` names: the ones whose gossip id is `wanted` if any is, else the ones whose
+/// id starts with it. An exact id never also matches a longer id that it prefixes.
+fn matching_daemons(daemons: Vec<InfoResponse>, wanted: &str) -> Vec<InfoResponse> {
+    let (exact, others): (Vec<InfoResponse>, Vec<InfoResponse>) =
+        daemons.into_iter().partition(|info| info.gossip == wanted);
+    if !exact.is_empty() {
+        return exact;
     }
+    others
+        .into_iter()
+        .filter(|info| info.gossip.starts_with(wanted))
+        .collect()
+}
+
+fn ambiguous(wanted: &str, matches: &[InfoResponse]) -> McpError {
+    let ids: Vec<String> = matches
+        .iter()
+        .map(|info| format!("{} ({} as {})", info.gossip, info.name, info.nickname))
+        .collect();
+    McpError::invalid_params(
+        format!(
+            "ambiguous gossip `{wanted}` matches {} active daemons: {}",
+            matches.len(),
+            ids.join(", ")
+        ),
+        None,
+    )
 }
 
 fn resolved_from_info(info: InfoResponse) -> Result<ResolvedDaemon, McpError> {
@@ -447,33 +474,8 @@ fn resolved_from_info(info: InfoResponse) -> Result<ResolvedDaemon, McpError> {
 }
 
 fn find_pubkey_for_daemon(gossip: &str, nickname: &str) -> Option<String> {
-    let base = crate::runtime_base();
-    let prefix_chars = gossip.chars().take(12);
-    let prefix: String = prefix_chars.collect();
-    let file_name = format!("{nickname}.state.json");
-    let candidate: PathBuf = base.join(&prefix).join(file_name);
-    if candidate.is_file()
-        && let Some(pubkey) = state_file::read_identity(&candidate).pubkey
-    {
-        return Some(pubkey);
-    }
-    let sessions = base.join("mcp-sessions");
-    let entries = std::fs::read_dir(&sessions).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if is_matching_state_file(&path, gossip, nickname)
-            && let Some(pubkey) = state_file::read_identity(&path).pubkey
-        {
-            return Some(pubkey);
-        }
-    }
-    None
-}
-
-fn is_matching_state_file(path: &Path, gossip: &str, nickname: &str) -> bool {
-    state_file::read_session_entry(path).is_some_and(|entry| {
-        entry.mesh.as_deref() == Some(gossip) && entry.nickname.as_deref() == Some(nickname)
-    })
+    let state_file = session::state_file_of(gossip, nickname)?;
+    state_file::read_identity(&state_file).pubkey
 }
 
 async fn read_stderr(stderr: Option<tokio::process::ChildStderr>) -> String {
@@ -501,7 +503,11 @@ fn classify_spawn_error(detail: &str) -> McpError {
 
 fn owned_session_pids() -> HashSet<u32> {
     let self_pid = std::process::id();
-    let parent_pid = process::parent_of(self_pid);
+    let caller = SessionCaller {
+        self_pid,
+        server: mcp_session_file::live(self_pid),
+        parent_pid: process::parent_of(self_pid).filter(|pid| *pid > 1),
+    };
     let mut owned = HashSet::new();
     let Ok(mesh_dirs) = std::fs::read_dir(crate::runtime_base()) else {
         return owned;
@@ -525,10 +531,6 @@ fn owned_session_pids() -> HashSet<u32> {
             let Some(daemon_pid) = entry.pid else {
                 continue;
             };
-            let caller = SessionCaller {
-                self_pid,
-                parent_pid,
-            };
             if is_owned_by_mcp_session(&path, daemon_pid, entry.owner_pid, caller) {
                 owned.insert(daemon_pid);
             }
@@ -540,21 +542,16 @@ fn owned_session_pids() -> HashSet<u32> {
 #[derive(Clone, Copy)]
 struct SessionCaller {
     self_pid: u32,
+    /// This server as a pid with its start time.
+    server: Option<(u32, u64)>,
+    /// The harness that runs this server. Init is never one.
     parent_pid: Option<u32>,
 }
 
-/// Extract the harness anchor PID from an MCP state file named
-/// `mcp-sessions/p<pid>-<uuid>.json`, so a replacement MCP server or sibling
-/// plugin CLI under the same harness can still find daemons after an MCP
-/// server restart.
+/// The pid of the harness that owns the daemon of an MCP state file, if that harness still runs.
+/// A replacement MCP server, or a plugin CLI under the same harness, finds the daemon through it.
 pub(crate) fn mcp_session_anchor(path: &Path) -> Option<u32> {
-    if path.parent()?.file_name()?.to_str()? != "mcp-sessions" {
-        return None;
-    }
-    let stem = path.file_stem()?.to_str()?;
-    let rest = stem.strip_prefix('p')?;
-    let (pid_str, _) = rest.split_once('-')?;
-    pid_str.parse().ok()
+    McpSessionFile::parse(path)?.live_anchor()
 }
 
 fn is_owned_by_mcp_session(
@@ -563,27 +560,26 @@ fn is_owned_by_mcp_session(
     owner_pid: Option<u32>,
     caller: SessionCaller,
 ) -> bool {
+    if let Some(file) = McpSessionFile::parse(state_path) {
+        if caller.server == Some(file.server) {
+            return true;
+        }
+        // A live sibling server keeps its rooms, even under the same harness. When that server has
+        // ended, the next server under its harness adopts them.
+        if file.server_runs() {
+            return false;
+        }
+        return file
+            .live_anchor()
+            .is_some_and(|anchor| caller.parent_pid == Some(anchor));
+    }
     if owner_pid == Some(caller.self_pid) || process::ancestry_contains(daemon_pid, caller.self_pid)
     {
         return true;
     }
-    // A daemon explicitly owned by a *live* sibling `agent-gossip` MCP server
-    // belongs to that server, even when both servers share a parent process.
-    // Once that predecessor exits, a replacement MCP server under the same
-    // harness `parent_pid` may adopt it via the recorded session anchor.
-    if let Some(owner) = owner_pid
-        && owner != caller.self_pid
-        && process::is_alive(owner)
-        && process::comm_of(owner).as_deref() == Some("agent-gossip")
-    {
-        return false;
-    }
     let Some(anchor) = caller.parent_pid else {
         return false;
     };
-    if mcp_session_anchor(state_path) == Some(anchor) {
-        return true;
-    }
     process::ancestry_contains(daemon_pid, anchor)
         || owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))

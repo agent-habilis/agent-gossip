@@ -3,14 +3,17 @@ use rmcp::model::{
     Skill, SkillFrontmatter, SkillResource, SkillResources,
 };
 
-use crate::cli::agent::SKILLS;
+use crate::cli::agent::CLAUDE_CODE_PLUGIN;
 
 const SKILL_URI_PREFIX: &str = "skill://agent-gossip/";
 
-/// Workflow playbooks served over MCP Skills (SEP-2640). Human browsing/admin
-/// skills (`gossip-status`, `gossip-discover`, `gossip-create`, `gossip-join`,
-/// `gossip-leave`) stay out of the MCP catalog because MCP tools, MCP Apps,
-/// and client UIs cover them directly.
+/// Workflow playbooks served over MCP Skills (SEP-2640), each the plugin skill
+/// of the same name without the `gossip-` prefix. The plugin skills drive the
+/// MCP tools, and the standalone skills drive the CLI in a shell, which an MCP
+/// host can lack. Human browsing/admin skills (`gossip-status`,
+/// `gossip-discover`, `gossip-create`, `gossip-join`, `gossip-leave`) stay out
+/// of the MCP catalog because MCP tools, MCP Apps, and client UIs cover them
+/// directly.
 const MCP_WORKFLOW_SKILLS: &[&str] = &[
     "gossip-meta",
     "gossip-orchestrate",
@@ -34,8 +37,9 @@ impl SkillCatalog {
     pub(crate) fn embedded() -> Self {
         let mut entries = Vec::with_capacity(MCP_WORKFLOW_SKILLS.len());
         for name in MCP_WORKFLOW_SKILLS {
-            let rel_path = format!("{name}/SKILL.md");
-            let Some(file) = SKILLS.get_file(&rel_path) else {
+            let plugin_name = name.trim_start_matches("gossip-");
+            let rel_path = format!("skills/{plugin_name}/SKILL.md");
+            let Some(file) = CLAUDE_CODE_PLUGIN.get_file(&rel_path) else {
                 continue;
             };
             let Some(markdown) = file.contents_utf8() else {
@@ -95,4 +99,31 @@ fn parse_frontmatter_description(markdown: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MCP_WORKFLOW_SKILLS, SkillCatalog};
+
+    /// An MCP host can have no shell, and on Claude Code the plugin already
+    /// delivers events. A skill served over MCP drives the MCP tools only.
+    #[test]
+    fn the_served_skills_drive_the_mcp_tools_and_no_shell() {
+        let catalog = SkillCatalog::embedded();
+        assert_eq!(
+            catalog.entries.len(),
+            MCP_WORKFLOW_SKILLS.len(),
+            "each named workflow has a source, so none is dropped from the catalog"
+        );
+        for entry in &catalog.entries {
+            let runs_the_cli: bool = entry.markdown.lines().any(|line| {
+                line.trim_start().starts_with("agent-gossip ") || line.contains("`agent-gossip ")
+            });
+            assert!(
+                !runs_the_cli,
+                "{} tells the agent to run the CLI, which an MCP host cannot do",
+                entry.uri
+            );
+        }
+    }
 }

@@ -82,6 +82,15 @@ fn owned_by(target: &Target, anchor: u32) -> bool {
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
 }
 
+/// The state file of the live daemon of `mesh` and `nickname`, from its record in the registry, so it is
+/// found wherever its launcher put it.
+pub(crate) fn state_file_of(mesh: &str, nickname: &str) -> Option<PathBuf> {
+    discover(&runtime_base())
+        .into_iter()
+        .find(|target| target.mesh == mesh && target.nickname == nickname)
+        .map(|target| target.path)
+}
+
 /// Resolve a live session's mesh id from its nickname — for commands that need
 /// the session's runtime dir without retyping the mesh id (e.g. `a2a fetch`
 /// landing a blob under `<nick>.recv`). `None` if no live session claims it.

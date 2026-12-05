@@ -308,6 +308,38 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The doc's fallback for an undetected Claude Code is `plug --path
+/// ~/.claude/skills`. That path is the Claude Code skill root, so it must get
+/// the plugin, the layout that `doctor` checks there.
+#[test]
+fn plug_path_into_the_claude_code_root_installs_the_plugin() {
+    let home =
+        std::env::temp_dir().join(format!("agent-gossip-path-claude-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("the temp dir is writable");
+    let root = home.join(".claude/skills");
+
+    let mut command = common::test_cmd();
+    command
+        .env("HOME", &home)
+        .arg("plug")
+        .arg("--path")
+        .arg(&root);
+    let plug = command
+        .output()
+        .expect("failed to run `agent-gossip plug --path`");
+    assert!(plug.status.success(), "`plug` failed: {:?}", plug.status);
+    let roster = String::from_utf8(plug.stdout)
+        .expect("the plug report is human text written by our own printer");
+    assert!(
+        roster.contains("Installed claude-code (~/.claude/skills)"),
+        "the doc tells the agent to expect claude-code installed after the fallback:\n{roster}"
+    );
+    assert_claude_code_plugin_installed(&home);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 fn assert_claude_code_plugin_installed(home: &std::path::Path) {
     assert!(
         !home.join(".claude/skills/gossip-create").exists(),

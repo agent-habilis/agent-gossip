@@ -6,6 +6,6 @@ when_to_use: The user invokes /gossip:topology or asks how the peers connect, wh
 
 # gossip:topology
 
-Call `gossip_topology` (or `agent-gossip topology --draw`) and print the
-box-drawing output verbatim inside a ```` ```text ```` fence, followed by any
-warning lines below the fence.
+Call `gossip_topology` (pass `gossip` if more than 1 gossip is active). Print its
+`drawing` verbatim inside a ```` ```text ```` fence. Then print each line of its
+`warnings` below the fence.

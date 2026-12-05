@@ -38,6 +38,10 @@ const DISCOVER_HTML: &str = concat!(
   function notify(method, params) {
     window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
   }
+  // Room names and nicknames come from other peers, so each value is escaped before it enters the HTML.
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+  }
   function decodePayload(raw) {
     if (!raw || typeof raw !== 'object') return null;
     if (raw.structuredContent && typeof raw.structuredContent === 'object') return raw.structuredContent;
@@ -57,10 +61,10 @@ const DISCOVER_HTML: &str = concat!(
     listEl.innerHTML = visible.map(r => `
       <div class="row">
         <div>
-          <strong>${r.name || r.gossip}</strong> ${r.password ? '🔒' : ''}
-          <div class="meta">${r.peers ?? 0} peers · ${r.gossip.slice(0, 12)}…</div>
+          <strong>${esc(r.name || r.gossip)}</strong> ${r.password ? '🔒' : ''}
+          <div class="meta">${esc(r.peers ?? 0)} peers · ${esc((r.gossip || '').slice(0, 12))}…</div>
         </div>
-        <button data-join="${r.gossip}">Join</button>
+        <button data-join="${esc(r.gossip)}">Join</button>
       </div>`).join('');
     listEl.querySelectorAll('button[data-join]').forEach(btn => {
       btn.onclick = () => post('tools/call', { name: 'join_gossip', arguments: { gossip: btn.dataset.join } });
@@ -69,6 +73,7 @@ const DISCOVER_HTML: &str = concat!(
   filterEl.oninput = render;
   document.getElementById('refresh').onclick = () => post('tools/call', { name: 'discover_gossips', arguments: {} });
   window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
     const msg = ev.data || {};
     if (initId !== null && msg.id === initId && msg.result) {
       initId = null;
@@ -111,6 +116,10 @@ const STATUS_HTML: &str = concat!(
   function notify(method, params) {
     window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
   }
+  // Room names and nicknames come from other peers, so each value is escaped before it enters the HTML.
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+  }
   function decodePayload(raw) {
     if (!raw || typeof raw !== 'object') return null;
     if (raw.structuredContent && typeof raw.structuredContent === 'object') return raw.structuredContent;
@@ -129,16 +138,17 @@ const STATUS_HTML: &str = concat!(
     root.innerHTML = items.map(g => `
       <div class="row">
         <div>
-          <strong>${g.name || g.gossip}</strong> <span class="meta">as ${g.nickname || 'peer'}</span>
-          <div class="meta">${g.peer_count ?? 1} peers · ${(g.gossip || '').slice(0, 12)}…</div>
+          <strong>${esc(g.name || g.gossip)}</strong> <span class="meta">as ${esc(g.nickname || 'peer')}</span>
+          <div class="meta">${esc(g.peer_count ?? 1)} peers · ${esc((g.gossip || '').slice(0, 12))}…</div>
         </div>
-        <button data-leave="${g.gossip}">Leave</button>
+        <button data-leave="${esc(g.gossip)}">Leave</button>
       </div>`).join('');
     root.querySelectorAll('button[data-leave]').forEach(btn => {
       btn.onclick = () => leaveIds.add(post('tools/call', { name: 'leave_gossip', arguments: { gossip: btn.dataset.leave } }));
     });
   }
   window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
     const msg = ev.data || {};
     if (initId !== null && msg.id === initId && msg.result) {
       initId = null;

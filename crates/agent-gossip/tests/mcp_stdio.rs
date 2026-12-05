@@ -63,6 +63,31 @@ impl McpClient {
             .arg(&runtime_base)
             .arg("mcp")
             .args(extra);
+        Self::start(command, runtime_base, owns_runtime_base)
+    }
+
+    /// Spawn and initialize the MCP server the way a harness runs it: the
+    /// runtime folder comes from the environment, so no test override is set,
+    /// and the server leaves its daemons running when it exits.
+    fn spawn_as_installed(runtime_base: PathBuf) -> Self {
+        let mut command = test_cmd();
+        command
+            .env("AGENT_GOSSIP_RUNTIME_DIR", &runtime_base)
+            .arg("mcp");
+        let mut client = Self::start(command, runtime_base, false);
+        client.send(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
+        );
+        let _ = client.recv_until_response(1);
+        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        client
+    }
+
+    fn start(
+        mut command: std::process::Command,
+        runtime_base: PathBuf,
+        owns_runtime_base: bool,
+    ) -> Self {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child: Child = command
             .stderr(Stdio::piped())
@@ -141,6 +166,39 @@ impl McpClient {
             }
             // Otherwise it's a notification — skip.
         }
+    }
+
+    /// Send each tool call without a wait, then wait for all of the responses,
+    /// so the server handles the calls at the same time.
+    fn tool_calls_at_once(&mut self, calls: &[(u64, &str, serde_json::Value)]) -> usize {
+        for (id, name, args) in calls {
+            let request = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            self.send(&request.to_string());
+        }
+        let mut pending: Vec<u64> = calls.iter().map(|(id, _, _)| *id).collect();
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !pending.is_empty() {
+            assert!(
+                Instant::now() <= deadline,
+                "the server answers each call in 40 s, but {pending:?} got no answer"
+            );
+            let mut line = String::new();
+            let read = self.reader.read_line(&mut line).expect("stdout read");
+            assert!(
+                read > 0,
+                "server closed stdout while calls {pending:?} were open"
+            );
+            let parsed: Option<serde_json::Value> = serde_json::from_str(line.trim()).ok();
+            let answered =
+                parsed.and_then(|value| value.get("id").and_then(serde_json::Value::as_u64));
+            pending.retain(|id| Some(*id) != answered);
+        }
+        calls.len()
     }
 
     /// Simple tool call: send and return the matching response,
@@ -1964,8 +2022,8 @@ fn mcp_2026_07_28_capabilities_skills_and_mcp_apps() {
         .as_str()
         .expect("reading a skill URI must return its rendered markdown text");
     assert!(
-        markdown.contains("gossip-review"),
-        "skill resource must contain the rendered gossip-review playbook"
+        markdown.contains("# gossip:review") && markdown.contains("a2a_call"),
+        "skill resource must contain the review playbook that drives the MCP tools: {markdown}"
     );
 }
 
@@ -2028,6 +2086,288 @@ fn mcp_2026_07_28_list_gossips_and_multi_room() {
     assert_eq!(
         info_two["name"], "room-two",
         "gossip_info must route to room-two when its handle is passed"
+    );
+}
+
+/// Run the CLI against the runtime folder `base` and wait for it to end.
+fn run_cli(base: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let mut command = test_cmd();
+    command.arg("--runtime-base").arg(base).args(args);
+    command
+        .stdin(Stdio::null())
+        .output()
+        .expect("the built binary exists next to the test executable, so the process starts")
+}
+
+/// Start a detached loopback room with the CLI `create` and `extra`, wait
+/// until it is ready, and return its state file.
+fn start_cli_room(base: &std::path::Path, extra: &[&str]) -> serde_json::Value {
+    let sessions = base.join("sessions");
+    fs::create_dir_all(&sessions).expect("the test temp dir is writable");
+    let state_file = sessions.join("cli-room.json");
+    let state_arg = state_file.display().to_string();
+    let mut create = vec!["create", "--lookup", "loopback", "--state-file", &state_arg];
+    create.extend_from_slice(extra);
+    let created = run_cli(base, &create);
+    assert!(
+        created.status.success(),
+        "the CLI create launches a detached daemon: {created:?}"
+    );
+    let ready = run_cli(base, &["ready", "--state-file", &state_arg]);
+    assert!(ready.status.success(), "the daemon gets ready: {ready:?}");
+    let text = fs::read_to_string(&state_file).expect("the ready daemon wrote its state file");
+    serde_json::from_str(&text).expect("the state file holds JSON written by the daemon")
+}
+
+/// A room that the CLI started in this session has its state file where the
+/// CLI chose, and `gossip_info` must still find the key of this peer there.
+#[test]
+fn gossip_info_finds_the_key_of_a_room_that_the_cli_started() {
+    let mut client = McpClient::spawn();
+    let base = client.runtime_base.clone();
+    let owner = std::process::id().to_string();
+    let room = start_cli_room(&base, &["--name", "cli-room", "--owner-pid", &owner]);
+
+    let info = tool_result_json(&client.tool_call(
+        10,
+        "gossip_info",
+        &serde_json::json!({ "gossip": room["gossip"] }),
+    ));
+    if let Some(pid) = room["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) {
+        let _ = process::terminate(pid);
+    }
+    let info = info.expect("this session owns the CLI room, so gossip_info answers");
+    assert_eq!(
+        info["pubkey"], room["pubkey"],
+        "the key is in the state file of the room, wherever the CLI put it: {info}"
+    );
+}
+
+/// `/gossip:topology` draws the mesh through this tool, so a host with no
+/// shell still gets the drawing.
+#[test]
+fn gossip_topology_draws_the_mesh() {
+    let mut client = McpClient::spawn();
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "drawn", "nickname": "draw-one" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let drawn = tool_result_json(&client.tool_call(11, "gossip_topology", &serde_json::json!({})))
+        .unwrap_or_else(|| panic!("gossip_topology answers with JSON for {created}"));
+    let drawing = drawn["drawing"].as_str().unwrap_or_default();
+    assert!(
+        drawing.contains("draw-one"),
+        "the drawing has a box for this peer: {drawn}"
+    );
+    assert!(
+        drawn["warnings"].is_array(),
+        "the warnings come apart from the drawing, as the CLI prints them on stderr: {drawn}"
+    );
+}
+
+/// 2 joins of 1 room that arrive at the same time must start 1 daemon: a second
+/// daemon in the same gossip makes the gossip id match 2 rooms.
+#[test]
+fn joins_of_one_room_at_once_start_one_daemon() {
+    let mut peer_a = McpClient::spawn();
+    let shared_base = peer_a.runtime_base.clone();
+    let mut peer_b = McpClient::spawn_in_runtime_base(shared_base);
+    let created = tool_result_json(&peer_a.tool_call(
+        2,
+        "create_gossip",
+        &serde_json::json!({ "lookup": ["loopback"] }),
+    ))
+    .expect("peer_a create_gossip returns JSON");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip returns gossip id")
+        .to_owned();
+
+    let join = serde_json::json!({ "gossip": gossip });
+    peer_b.tool_calls_at_once(&[(3, "join_gossip", join.clone()), (4, "join_gossip", join)]);
+    let listed = tool_result_json(&peer_b.tool_call(5, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers with JSON");
+    let rooms: usize = listed["gossips"].as_array().map_or(0, |rooms| {
+        rooms
+            .iter()
+            .filter(|room| room["gossip"] == gossip.as_str())
+            .count()
+    });
+    assert_eq!(
+        rooms, 1,
+        "the second join must find the first one: {listed}"
+    );
+
+    let left = tool_result_json(&peer_b.tool_call(
+        6,
+        "leave_gossip",
+        &serde_json::json!({ "gossip": gossip }),
+    ));
+    assert_eq!(
+        left.as_ref().map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "the full gossip id names the room, so the leave stops it"
+    );
+}
+
+/// An invite hides its gossip id until the join redeems it. A second join
+/// with the same invite must still find the room that the first join started.
+#[test]
+fn a_second_join_with_one_invite_starts_no_second_daemon() {
+    let mut peer_b = McpClient::spawn();
+    let base = peer_b.runtime_base.clone();
+    // The host belongs to another session: its owner is an orphan, outside the
+    // process tree of this test, so only the joins count in this session.
+    let orphan = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 600 >/dev/null 2>&1 & echo $!")
+        .output()
+        .expect("sh is on every test host");
+    let orphan_pid = String::from_utf8_lossy(&orphan.stdout);
+    let host_owner: u32 = orphan_pid
+        .trim()
+        .parse()
+        .expect("the shell prints the pid of the orphan sleep");
+    let owner = host_owner.to_string();
+    let host = start_cli_room(
+        &base,
+        &[
+            "--name",
+            "invite-host",
+            "--invite-only",
+            "--owner-pid",
+            &owner,
+        ],
+    );
+    let host_pid = host["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+    let gossip = host["gossip"]
+        .as_str()
+        .expect("the state file names the gossip");
+    let nickname = host["nickname"]
+        .as_str()
+        .expect("the state file names the host");
+    let minted = run_cli(
+        &base,
+        &["invite", "--gossip", gossip, "--nickname", nickname],
+    );
+    let minted_json: serde_json::Value =
+        serde_json::from_slice(&minted.stdout).expect("the invite command prints JSON");
+    let token = minted_json["invite"]
+        .as_str()
+        .expect("the creator holds the issuer key, so the invite is minted")
+        .to_owned();
+
+    let join = serde_json::json!({ "gossip": token });
+    let first = peer_b.tool_call(3, "join_gossip", &join);
+    let second = peer_b.tool_call(4, "join_gossip", &join);
+    let listed = tool_result_json(&peer_b.tool_call(5, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers with JSON");
+    if let Some(pid) = host_pid {
+        let _ = process::terminate(pid);
+    }
+    let _ = process::terminate(host_owner);
+    assert!(
+        tool_result_json(&first).is_some() && tool_result_json(&second).is_some(),
+        "a valid invite admits, and a second join is idempotent: {first} {second}"
+    );
+    let joined = listed["gossips"].as_array().map_or(0, Vec::len);
+    assert_eq!(
+        joined, 1,
+        "both joins name 1 room, so 1 daemon joins it: {listed}"
+    );
+}
+
+/// A harness reconnect ends the MCP server but not the harness. The room must
+/// outlive the server, and the next server under the same harness must list it.
+#[test]
+fn a_room_outlives_its_mcp_server_and_the_next_server_adopts_it() {
+    let seq = RUNTIME_BASE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let runtime_base = PathBuf::from(format!("/tmp/agr-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&runtime_base);
+    fs::create_dir_all(&runtime_base).expect("the temp folder is writable");
+
+    let mut first = McpClient::spawn_as_installed(runtime_base.clone());
+    let created = tool_result_json(&first.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "restart", "nickname": "alpha-one" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip result must include the room id")
+        .to_owned();
+    drop(first);
+    // Without a live owner, the engine stops a daemon within a few seconds.
+    std::thread::sleep(Duration::from_secs(6));
+
+    let mut second = McpClient::spawn_as_installed(runtime_base.clone());
+    let listed = tool_result_json(&second.tool_call(11, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers with JSON");
+    let rooms = listed["gossips"].as_array();
+    let adopted =
+        rooms.is_some_and(|rooms| rooms.iter().any(|room| room["gossip"] == gossip.as_str()));
+    let left = tool_result_json(&second.tool_call(
+        12,
+        "leave_gossip",
+        &serde_json::json!({ "gossip": gossip }),
+    ));
+    drop(second);
+    cleanup_spawned_daemons(&runtime_base);
+    let _ = fs::remove_dir_all(&runtime_base);
+
+    assert!(
+        adopted,
+        "the room of the first server must survive it and belong to the next server: {listed}"
+    );
+    assert_eq!(
+        left.as_ref().map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "the adopting server owns the room, so its leave stops the daemon"
+    );
+}
+
+/// A host can start the MCP server through a wrapper process, and a plugin can
+/// call the CLI with no session pid. The CLI then names its parent, the
+/// harness, as the session, and the room of the wrapped server is below it.
+#[test]
+fn a_bare_session_call_from_the_harness_lists_the_room_of_a_wrapped_server() {
+    let seq = RUNTIME_BASE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let runtime_base = PathBuf::from(format!("/tmp/agw-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&runtime_base);
+    fs::create_dir_all(&runtime_base).expect("the temp folder is writable");
+    let mut wrapper = std::process::Command::new("sh");
+    // The trailing command keeps the shell alive as the parent of the server.
+    wrapper.arg("-c").arg("\"$@\"; exit $?").arg("sh");
+    wrapper
+        .arg(common::bin())
+        .arg("--runtime-base")
+        .arg(&runtime_base)
+        .arg("mcp");
+    let mut client = McpClient::start(wrapper, runtime_base.clone(), true);
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
+    );
+    let _ = client.recv_until_response(1);
+    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "wrapped", "nickname": "wrap-one" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip result must include the room id")
+        .to_owned();
+
+    let listed = run_cli(&runtime_base, &["session"]);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        stdout.contains(&gossip),
+        "the test process is the harness, and the wrapped server runs below it: {stdout}"
     );
 }
 

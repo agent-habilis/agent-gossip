@@ -36,6 +36,7 @@ use crate::a2a::{WorkerLeg, surfaced_event};
 use crate::api::Directory;
 use crate::cli::args::{lookup, resolved};
 use crate::topic;
+use crate::topology_doc::{TopologyDoc, render, warnings};
 
 const PASSWORD_ELICIT_KEY: &str = "password";
 
@@ -58,7 +59,7 @@ impl AgentGossipServer {
 #[tool_router(vis = "pub(crate)")]
 impl AgentGossipServer {
     #[tool(
-        description = "List all live agent-gossip daemons running on this machine (shared across CLI, Claude Code Mod, Antigravity, and MCP). Returns each room's gossip id, name, nickname, peer count, and pid."
+        description = "List the live agent-gossip daemons of this session: the ones that this MCP server, an earlier server under the same harness, or the CLI under that harness started. Daemons of other sessions on this machine are not listed. Returns each room's gossip id, name, nickname, peer count, and pid."
     )]
     async fn list_gossips(
         &self,
@@ -69,7 +70,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and `` `/gossip:join $GOSSIP` `` on line 3 (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
+        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and the bare gossip id `$GOSSIP` in a code span on line 3 (a harness skill can give its own join command instead) (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
     )]
     async fn create_gossip(
         &self,
@@ -132,6 +133,7 @@ impl AgentGossipServer {
             }
         }
 
+        let _membership = self.bridge.lock_membership().await;
         let result = self
             .bridge
             .spawn_daemon("create", &cli_args, args.password.as_deref())
@@ -151,6 +153,7 @@ impl AgentGossipServer {
         })?;
         let nickname = parse_nickname(args.nickname)?;
 
+        let _membership = self.bridge.lock_membership().await;
         if let JoinTarget::Mesh(ref mesh_id) = target {
             let live = self.bridge.list_live().await;
             if let Some(existing) = live.iter().find(|item| item.gossip == mesh_id.as_str()) {
@@ -177,10 +180,16 @@ impl AgentGossipServer {
             cli_args.push(nick.as_str().to_owned());
         }
 
-        let result = self
+        let joined = self
             .bridge
             .spawn_daemon("join", &cli_args, args.password.as_deref())
             .await?;
+        // A join by id was checked above. Any other target names its gossip only once the join ran.
+        let result = if matches!(target, JoinTarget::Mesh(_)) {
+            joined
+        } else {
+            self.bridge.keep_first_membership(joined).await?
+        };
         ok_json(result)
     }
 
@@ -196,6 +205,7 @@ impl AgentGossipServer {
         let nickname = parse_nickname(args.nickname)?;
 
         let derived_id = derived.to_string();
+        let _membership = self.bridge.lock_membership().await;
         let live = self.bridge.list_live().await;
         if let Some(existing) = live.iter().find(|item| item.gossip == derived_id) {
             let nick_matches = nickname
@@ -661,6 +671,32 @@ impl AgentGossipServer {
             "members": parsed["members"],
         }))
     }
+
+    #[tool(
+        description = "Draw the mesh topology of a gossip as text: one box per peer, the path each peer uses, and the links between the other peers. Returns `{drawing, warnings}`; print `drawing` verbatim inside a `text` fence and each warning line below it."
+    )]
+    async fn gossip_topology(
+        &self,
+        Parameters(args): Parameters<GossipOptArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let mesh = daemon.mesh.clone();
+        let topology_raw = self
+            .bridge
+            .send_ipc(&daemon, &IpcCommand::Topology { mesh: mesh.clone() })
+            .await?;
+        let peers_raw = self
+            .bridge
+            .send_ipc(&daemon, &IpcCommand::Peers { mesh })
+            .await?;
+        let topology = parse_ipc_reply(&topology_raw)?;
+        let peers = parse_ipc_reply(&peers_raw)?;
+        let doc = TopologyDoc::assemble(daemon.nickname.as_str(), &peers, &topology);
+        ok_json(serde_json::json!({
+            "drawing": render(&doc),
+            "warnings": warnings(&doc),
+        }))
+    }
 }
 
 impl ServerHandler for AgentGossipServer {
@@ -914,6 +950,13 @@ fn check_ipc_error(value: &serde_json::Value) -> Result<(), McpError> {
         return Err(McpError::internal_error(message.to_owned(), None));
     }
     Ok(())
+}
+
+fn parse_ipc_reply(raw: &str) -> Result<serde_json::Value, McpError> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|error| McpError::internal_error(format!("parse daemon reply: {error}"), None))?;
+    check_ipc_error(&parsed)?;
+    Ok(parsed)
 }
 
 fn ipc_ok_result(raw: &str) -> Result<CallToolResult, McpError> {

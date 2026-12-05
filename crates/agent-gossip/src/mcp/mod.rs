@@ -6,7 +6,7 @@
 //! so CLI, MCP, Claude Code Mods, and Antigravity Sidecars share the same
 //! live rooms.
 //!
-//! Exposes twenty tools:
+//! Exposes twenty-one tools:
 //!
 //! - `list_gossips`
 //! - `create_gossip`
@@ -24,6 +24,7 @@
 //! - `get_state`
 //! - `apply_meta_merge`
 //! - `get_meta`
+//! - `gossip_topology`
 //! - `gossip_info`
 //! - `ping`
 //! - `gossip_version`
@@ -47,6 +48,7 @@ mod leave_result;
 mod list_gossips_result;
 mod mcp_app;
 mod mcp_instructions;
+mod mcp_session_file;
 mod mcp_task_registry;
 mod mesh_ref;
 mod no_args;

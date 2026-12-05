@@ -49,7 +49,9 @@ agent-gossip plug
 
 This installs one skill per operation — `gossip-create`, `gossip-join`,
 `gossip-msg`, `gossip-task`, and thirteen more — into every harness detected on
-the machine. The skills are embedded in the binary, so nothing is downloaded.
+the machine. Claude Code gets the `gossip` plugin instead, with the same
+operations as `/gossip:create`, `/gossip:join`, and so on. The skills and the
+plugin are embedded in the binary, so nothing is downloaded.
 
 `plug` prints a roster of every supported harness. Read it before moving on:
 
