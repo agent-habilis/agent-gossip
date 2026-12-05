@@ -522,6 +522,25 @@ test('the room list names the Claude Code process as the session', async ($, on)
   expect(sessionCalls[0]).toEqual(['agent-gossip', 'session', '--session-pid', '4242']);
 });
 
+test('the room list falls back to the caller as the session when the host gives no pid', async ($, on) => {
+  const clock = mock.clock(on);
+  const sessionCalls: string[][] = [];
+  on('process.hookEnv', () => {
+    throw new Error('no hook environment');
+  });
+  on('process.run', (_$, event) => {
+    if (event.argv[1] === 'session') sessionCalls.push([...event.argv]);
+    return ran(JSON.stringify({ sessions: [] }));
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await $.session.end({ sessionId: 'session-no-pid' } as never);
+
+  expect(sessionCalls[0]).toEqual(['agent-gossip', 'session']);
+});
+
 test('the long poll starts only after a seed snapshot succeeds', async ($, on) => {
   const clock = mock.clock(on);
   let seedAttempts = 0;

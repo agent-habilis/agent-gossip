@@ -2031,6 +2031,86 @@ fn mcp_2026_07_28_list_gossips_and_multi_room() {
     );
 }
 
+/// Run `agent-gossip session` from an orphan, whose parent is init, the way a
+/// host helper outside the agent's process tree runs it, and return its stdout
+/// and its exit success.
+fn session_from_orphan(runtime_base: &std::path::Path, extra: &[String]) -> (String, bool) {
+    let out = runtime_base.join(format!("orphan-{}.out", extra.len()));
+    let code = runtime_base.join(format!("orphan-{}.code", extra.len()));
+    let mut argv: Vec<String> = vec![common::bin().display().to_string()];
+    argv.push("--runtime-base".to_owned());
+    argv.push(runtime_base.display().to_string());
+    argv.push("session".to_owned());
+    argv.extend_from_slice(extra);
+    // The subshell outlives the shell that started it, so init adopts it
+    // before the sleep ends and the command starts.
+    let script = format!(
+        r#"( sleep 1; "$@" > '{}'; echo $? > '{}' ) &"#,
+        out.display(),
+        code.display()
+    );
+    let mut shell = std::process::Command::new("sh");
+    shell.arg("-c").arg(script).arg("sh").args(&argv);
+    let status = shell
+        .status()
+        .expect("sh is on every test host, so the orphan shell starts");
+    assert!(
+        status.success(),
+        "the outer shell only starts the subshell, so it exits 0"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut exit_code = String::new();
+    while exit_code.is_empty() {
+        assert!(
+            Instant::now() <= deadline,
+            "the orphan writes its exit code when the session command ends, and it must end in 20 s"
+        );
+        std::thread::sleep(POLL);
+        exit_code = fs::read_to_string(&code).unwrap_or_default();
+        exit_code.truncate(exit_code.trim_end().len());
+    }
+    (
+        fs::read_to_string(&out).unwrap_or_default(),
+        exit_code == "0",
+    )
+}
+
+#[test]
+fn session_lists_an_mcp_room_for_the_named_session_pid_from_outside_its_process_tree() {
+    let mut client = McpClient::spawn();
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "anchored", "nickname": "alpha" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip result must include the room id")
+        .to_owned();
+
+    // The MCP server records its parent, this test process, as the session.
+    let anchor = std::process::id().to_string();
+    let (named, named_ok) =
+        session_from_orphan(&client.runtime_base, &["--session-pid".to_owned(), anchor]);
+    assert!(
+        named_ok,
+        "a named session pid that is alive and not init is valid, so the command exits 0: {named}"
+    );
+    assert!(
+        named.contains(&gossip),
+        "session --session-pid must list the room that the MCP server created: {named}"
+    );
+
+    // Without the pid, the caller names its own parent, which is not in the
+    // tree of the MCP server, so the room is counted as another session.
+    let (bare, _) = session_from_orphan(&client.runtime_base, &[]);
+    assert!(
+        !bare.contains(&gossip),
+        "a bare session call from outside the process tree must not claim the room: {bare}"
+    );
+}
+
 #[test]
 fn mcp_2026_07_28_elicitation_and_pi_fallback() {
     let mut host = McpClient::spawn();
