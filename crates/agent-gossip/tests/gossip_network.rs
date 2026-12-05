@@ -2381,10 +2381,13 @@ fn test_orphaned_daemon_self_terminates() {
     // `Child` has no kill-on-drop, so guard the intermediate
     // shell: if an assertion panics before the explicit kill below, this drop
     // still reaps it (which orphans the daemon → the watcher terminates it).
+    let mut parent_cmd = Command::new("sh");
+    parent_cmd
+        .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
+        .arg("-c")
+        .arg(&script);
     let mut parent = KillOnDrop::new(
-        Command::new("sh")
-            .arg("-c")
-            .arg(&script)
+        parent_cmd
             .spawn()
             .expect("failed to spawn the intermediate parent shell"),
     );
@@ -3533,11 +3536,12 @@ fn spawn_decoy(name: &str) -> (Child, String, String, String, PathBuf) {
         common::test_log_dir(),
         log.display(),
     );
-    let decoy: Child = Command::new("sh")
+    let mut decoy_cmd = Command::new("sh");
+    decoy_cmd
+        .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
         .arg("-c")
-        .arg(script)
-        .spawn()
-        .expect("failed to spawn decoy shell");
+        .arg(script);
+    let decoy: Child = decoy_cmd.spawn().expect("failed to spawn decoy shell");
     let decoy_pid = decoy.id().to_string();
 
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -5144,6 +5148,7 @@ fn start_keyed_node(
     let child = if wrapped {
         // The paths are arguments of the shell, and not words of its program: a path with a space is one word.
         let mut command = Command::new("sh");
+        command.env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base());
         command.args([
             "-c",
             r#""$1" --log-dir "$2" join "$3" --nickname "$4" --state-file "$5"; true"#,
@@ -5243,9 +5248,9 @@ fn a_state_file_that_the_user_chose_keeps_its_member_under_another_parent() {
     let _ = fs::remove_file(anchor_log);
 }
 
-/// The member key and the run counter are the identity of a node across a restart. `session` and `leave`
-/// remove nothing of a crashed daemon: its state file stays until the same member starts again, and nothing
-/// in the app may remove the key or the counter.
+/// The member key and the run counter are the identity of a node across a crash restart.
+/// `session` and `leave` sweep the stale state file of a `SIGKILL`ed daemon (Item #9) while
+/// keeping its `.key` and `.run` files byte-for-byte so a restart keeps its member identity.
 #[test]
 fn session_and_leave_keep_the_member_key_of_a_crashed_daemon() {
     let _serial = serial_guard();
@@ -5275,12 +5280,16 @@ fn session_and_leave_keep_the_member_key_of_a_crashed_daemon() {
         "the signal reaches the daemon that the test started"
     );
     std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        daemon.state_file.exists(),
+        "right after SIGKILL, the stale state file is still on disk until a sweep runs"
+    );
     session_report(&owner_pid);
     leave_by_owner(&owner_pid);
 
     assert!(
-        daemon.state_file.exists(),
-        "the stale state file of the crashed daemon stays: no command cleans it"
+        !daemon.state_file.exists(),
+        "the sweep removes the stale state file of a crashed daemon"
     );
     assert_eq!(
         kept_key(&daemon.state_file),
@@ -5292,6 +5301,83 @@ fn session_and_leave_keep_the_member_key_of_a_crashed_daemon() {
         run,
         "the run counter is still there, byte for byte"
     );
+}
+
+/// A clean `leave` removes the member `.key` and `.run` files beside the state file (Item #4),
+/// so private key material does not linger on disk until reboot.
+#[test]
+fn clean_leave_removes_key_and_run_files() {
+    let _serial = serial_guard();
+    let dir = std::env::temp_dir().join(format!("clean-leave-keys-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let daemon = launch_detached_daemon_in("clean-leave-keys", &dir);
+    wait_ready(&daemon.state_file);
+    let owner_pid = daemon.owner.id().to_string();
+    assert!(
+        daemon.state_file.with_extension("key").exists()
+            && daemon.state_file.with_extension("run").exists(),
+        "a running daemon creates its .key and .run files"
+    );
+
+    let report = leave_by_owner(&owner_pid);
+    assert_eq!(
+        report["left"][0]["confirmed"],
+        serde_json::Value::Bool(true),
+        "clean leave must confirm the daemon stopped: {report}"
+    );
+
+    assert!(
+        !daemon.state_file.exists(),
+        "an explicit leave leaves no stale readiness snapshot behind"
+    );
+    assert!(
+        !daemon.state_file.with_extension("key").exists(),
+        "private member key material must not linger on disk after an explicit leave"
+    );
+    assert!(
+        !daemon.state_file.with_extension("run").exists(),
+        "the run counter beside the removed key must not linger either"
+    );
+}
+
+/// Launching a second daemon sweeps the stale state file left by a `SIGKILL`ed daemon on startup
+/// without requiring `session` or `leave` in between (Item #9).
+#[test]
+fn startup_sweep_removes_sigkilled_state_file_without_session_or_leave() {
+    let _serial = serial_guard();
+    let dir = std::env::temp_dir().join(format!("startup-sweep-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let first = launch_detached_daemon_in("startup-sweep-one", &dir);
+    wait_ready(&first.state_file);
+    let first_owner = first.owner.id().to_string();
+    let first_member = member_files(&first_owner);
+
+    let status = Command::new("kill")
+        .args(["-KILL", &first_member.pid])
+        .status()
+        .expect("kill is on PATH on every unix host");
+    assert!(status.success(), "SIGKILL reaches the first daemon");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        first.state_file.exists(),
+        "right after SIGKILL, the first daemon's stale state file is still present"
+    );
+
+    let second = launch_detached_daemon_in("startup-sweep-two", &dir);
+    wait_ready(&second.state_file);
+    let second_owner = second.owner.id().to_string();
+
+    assert!(
+        !first.state_file.exists(),
+        "starting the second daemon sweeps the SIGKILLed daemon's stale state file on startup"
+    );
+    assert!(
+        first.state_file.with_extension("key").exists(),
+        "the SIGKILLed daemon's .key file stays for crash-restart"
+    );
+    leave_by_owner(&second_owner);
 }
 
 fn session_file_output(pid: &str) -> std::process::Output {

@@ -160,8 +160,9 @@ Two features, both off by default and never in a release build: `bench`
 > `util::consts` — edit and commit to experiment. The few the suite must vary
 > per-run are hidden CLI flags (`#[arg(hide = true)]`: `--alive-timeout-secs`,
 > `--heal-interval-secs`, `--log-dir`, `--log-raw`). Only `RUST_LOG`,
-> `NO_COLOR` and `AGENT_GOSSIP_DEFAULT_ROOM` (the target of `join` when it gets
-> none) are read from the environment.
+> `NO_COLOR`, `HOME`, `AGENT_GOSSIP_DEFAULT_ROOM` (the target of `join` when it
+> gets none), and `AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the
+> runtime base) are read from the environment.
 
 Daemon logs land in `<log_dir>/<mesh_prefix>-<nick>.log` (default: the
 `agent-gossip/logs` subdir of the OS temp dir; `cargo task logs` prints the

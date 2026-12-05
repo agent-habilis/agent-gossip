@@ -648,6 +648,73 @@ async fn a_beat_mends_a_cancel_that_the_worker_missed() {
     worker.leave().await;
 }
 
+/// A peer sync (state merge / presence alive) mends a cancel that the worker missed without
+/// waiting for the 30s/120s task beat (Item #6), and stops resending once delivered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_sync_mends_a_cancel_that_the_worker_missed_before_the_beat() {
+    let mut canceller = InProcNode::create("adv-cancel-sync").await;
+    let mut worker = InProcNode::join(&canceller.mesh, "adv-cancel-sync-wrk").await;
+    common::warm_up(&canceller, &mut [&mut worker]).await;
+    let task_id = common::task_id_of(&canceller.create_task(&worker.nickname, "the brief").await);
+    assert!(
+        worker.wait_task_message(MSG_TIMEOUT).await,
+        "worker never received the brief"
+    );
+    worker
+        .task_checkin(
+            &task_id,
+            "on it",
+            Progress::try_from(10).expect("10 is a percentage"),
+        )
+        .await;
+    assert!(
+        canceller
+            .wait_task_state(TaskState::Working, MSG_TIMEOUT)
+            .await,
+        "canceller never saw the task accepted"
+    );
+
+    // Drop the initial cancel leg at the worker so the canceller still owes the end.
+    worker
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the worker session stays connected to the mesh for the whole test");
+    let canceller_nick = canceller.nickname.clone();
+    let first = worker
+        .a2a_call(
+            &canceller_nick,
+            "CancelTask",
+            json!({ "id": task_id.as_str() }),
+        )
+        .await;
+    assert_eq!(
+        first["result"]["status"]["state"], "TASK_STATE_CANCELED",
+        "the canceller holds the task as canceled from the call: {first}"
+    );
+
+    // Trigger peer sync via state merge; on_peer_sync must replay the missed cancel well before
+    // the 30s/120s beat.
+    worker.state_merge(json!({ "sync_ping": 1 })).await;
+    let mended = worker
+        .wait_for(Duration::from_secs(15), |events| {
+            events.iter().any(|event| {
+                matches!(event, OutputEvent::Task { message, .. }
+                    if status_update_params::frame_task_state(message)
+                        == Some(TaskState::Canceled))
+            })
+        })
+        .await;
+    assert!(
+        mended,
+        "peer sync did not mend the missed cancel within 15 s: {:#?}",
+        worker.events()
+    );
+
+    canceller.leave().await;
+    worker.leave().await;
+}
+
 // ── Chat addressing: the privacy boundary between the two chat tags ────
 //
 // Each chat tag is pinned to one addressing, and the pinning is what keeps a

@@ -2080,7 +2080,7 @@ async fn test_call_file_to_unknown_peer_spools_nothing() {
         "stdout: {}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let spool = agent_gossip::ensure_mesh_runtime_dir(&mesh)
+    let spool = habilis_network::util::ensure_mesh_runtime_dir(&common::runtime_base(), &mesh)
         .expect("the daemon of this mesh already made its runtime dir, so the lookup only reads it")
         .join(format!("{}.blobs", creator.nickname));
     let spooled = fs::read_dir(&spool).map_or(0, Iterator::count);
@@ -2247,7 +2247,7 @@ async fn test_same_file_on_two_tasks_outlives_the_first() {
 
     // When the last task that holds the blob is reaped too, the spool is empty.
     decline(&mesh, "tf-share-b", &task_ids[1]);
-    let spool = agent_gossip::ensure_mesh_runtime_dir(&mesh)
+    let spool = habilis_network::util::ensure_mesh_runtime_dir(&common::runtime_base(), &mesh)
         .expect("the daemon of this mesh already made its runtime dir, so the lookup only reads it")
         .join(format!("{}.blobs", creator.nickname));
     let spool_deadline = Instant::now() + Duration::from_secs(15);

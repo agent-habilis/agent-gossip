@@ -1,4 +1,4 @@
-use agent_gossip::runtime_base;
+use crate::runtime_base;
 
 /// The IPC socket path of daemon `nickname` in `mesh`, the same path the daemon binds.
 #[must_use]

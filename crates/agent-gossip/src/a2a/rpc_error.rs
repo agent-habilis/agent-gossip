@@ -361,7 +361,7 @@ pub(crate) async fn handle_op(
             if let Some(refusal) = cancel_refusal(app, &task_id) {
                 return Err(refusal);
             }
-            let (_echo, pending) = emit_task_status(
+            let (echo, pending) = emit_task_status(
                 crate::a2a::broadcast_params::TaskStatusParams {
                     mesh,
                     author,
@@ -387,6 +387,9 @@ pub(crate) async fn handle_op(
             // The owed end mends the loss instead: when the worker beats on the task that
             // this node canceled, the cancel is sent again with its seq.
             task_record::record_own_cancel(&mut app.tasks, &task_id, std::time::Instant::now());
+            if let Some(peer_key) = app.tasks.get(&task_id).map(|rec| rec.peer_key) {
+                app.track_cancel_receipt(echo.id.as_str().to_owned(), peer_key, task_id.clone());
+            }
             log_pending(pending, FailureLog::Warn);
             app.tasks
                 .get(&task_id)
@@ -544,6 +547,7 @@ mod cancel_tests {
                 state: TaskState::Failed,
                 seq: 3,
                 owes_end: false,
+                cancel_unconfirmed: false,
             },
         );
 

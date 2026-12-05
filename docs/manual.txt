@@ -277,10 +277,12 @@ COMMANDS
                      is the daemon's own process id. `leave` and `session`
                      read the registry of the daemons, not this file, to find
                      a running daemon. A stale file whose pid is gone (SIGKILL,
-                     power loss) stays: no command removes it, and the next
-                     start of the same mesh and nickname writes it again (see
-                     `leave`). Gate on the `ready` flag with `agent-gossip
-                     ready` (see "READINESS AND POLLING").
+                     power loss) is swept by the next `leave`, `session`, or
+                     daemon startup while `.key` and `.run` stay for
+                     crash-restart; an explicit `leave` removes `.key` and
+                     `.run` once the daemon stops (see `leave`). Gate on the
+                     `ready` flag with `agent-gossip ready` (see "READINESS AND
+                     POLLING").
 
               --owner-pid PID
                      Detach the daemon and tie its life to process PID. The
@@ -965,16 +967,16 @@ COMMANDS
               that has no socket beside it and is 7 days old, and the
               folder that this removal empties. A daemon that dies by
               SIGKILL (or power loss) leaves its socket, its chunk folder
-              and its state file. leave and session remove the socket and
-              the chunk folder of each such member of any gossip in the
-              runtime folder: the record in its lock file names a process
-              that is gone (or a process with another start time, when the
-              pid was reused). They try the lock of the member without
-              waiting, and they remove nothing when someone holds it, so a
-              daemon that starts at that moment keeps its files. The state
-              file stays: the next start of the same mesh and nickname
-              writes it again, and if it starts with another --state-file,
-              the old state file stays until the host restarts. The lock
+              and its state file. leave, session, and daemon startup remove
+              the socket, the chunk folder, and the stale state file of each
+              such member of any gossip in the runtime folder: the record in
+              its lock file names a process that is gone (or a process with
+              another start time, when the pid was reused). They try the
+              locks of the member without waiting, verify the state file is a
+              regular file whose pid matches the dead record, and remove
+              nothing when someone holds a lock, so a daemon that starts at
+              that moment keeps its files. The `.key` and `.run` files stay
+              after a crash so a restart keeps its member identity. The lock
               file of the registry stays too.
 
               A daemon stops within about 0.5 s. When a peer does not
@@ -991,13 +993,15 @@ COMMANDS
               process creates and locks a new file, and two processes hold
               the lock. The next daemon on that state path reuses them.
 
-              A run that keeps its member key also leaves the key file
-              `<state>.key` and the run counter `<state>.run` beside the
-              state file. A run keeps its member key when the state file is
-              a path that you chose with --state-file, or when the run has
-              an owner (--owner-pid). The next start on that state path, in
-              the same mesh, is the same member, with a new pubkey. A run
-              with the default state path and no owner removes both files.
+              After a crash (SIGKILL or power loss) or raw SIGTERM on a run
+              with --state-file or --owner-pid, `<state>.key` and
+              `<state>.run` stay beside the state file so the next start on
+              that state path, in the same mesh, is the same member, with a
+              new pubkey. An explicit `agent-gossip leave` removes
+              `<state>.key` and `<state>.run` once the daemon stops cleanly
+              so private key material does not linger on disk. A run with
+              the default state path and no owner removes both files on any
+              clean stop.
 
               With no GOSSIP, only daemons OWNED BY THE CALLING SESSION are
               stopped: a daemon is session-owned when --session-pid (default:
@@ -2190,6 +2194,12 @@ EXIT STATUS
        non-0  An error occurred. Fatal errors are printed to stderr.
 
 ENVIRONMENT
+       AGENT_GOSSIP_RUNTIME_DIR
+              Absolute directory path overriding the default runtime base
+              (where sockets, logs, registry locks, and default state files
+              live). Ignored if empty or relative. Useful for isolating
+              tests or parallel runs from live user sessions.
+
        AGENT_GOSSIP_DEFAULT_ROOM
               Gossip identifier that join uses when it gets no GOSSIP
               argument. An argument always wins. Unset or empty means no
