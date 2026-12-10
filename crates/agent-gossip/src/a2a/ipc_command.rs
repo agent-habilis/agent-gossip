@@ -23,7 +23,7 @@ use crate::a2a::decided::Decided;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
-use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
+use crate::a2a::surfaced_event::{PollFrom, PollOrRegisterParams, PollResponder};
 use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
 use crate::emission;
 
@@ -373,7 +373,7 @@ impl IpcRequest<'_> {
             receipt::send_read_receipts(app, state, context, after).await;
         }
         app.surfaced.poll_or_register(PollOrRegisterParams {
-            after,
+            from: PollFrom::explicit(after),
             long,
             now: tokio::time::Instant::now(),
             responder: PollResponder::Json(resp_tx),

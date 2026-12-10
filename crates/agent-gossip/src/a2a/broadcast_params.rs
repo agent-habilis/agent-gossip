@@ -28,7 +28,7 @@ use crate::a2a::extensions::META_SEQ;
 use crate::a2a::rpc_error::{PeerRef, RpcError, is_send_message};
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
-use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
+use crate::a2a::surfaced_event::{PollBatch, PollFrom, PollOrRegisterParams};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, WorkerLeg, ipc_command, node, receipt, served, status_update_params, task_record,
@@ -2271,7 +2271,7 @@ async fn session_task_artifact(
 }
 
 /// The fields of a [`SessionRequest::Poll`].
-struct SessionPoll(Option<u64>, bool, Sender<PollBatch>);
+struct SessionPoll(PollFrom, bool, Sender<PollBatch>);
 
 /// Same policy as the CLI/IPC `Poll` arm: respond now if events are buffered,
 /// else (with `long`) park a typed waiter the loop fulfills/expires. A parked
@@ -2282,12 +2282,12 @@ async fn session_poll(
     app: &mut A2aApp,
     state: &mut EventLoopState,
 ) {
-    let SessionPoll(after, long, response) = request;
+    let SessionPoll(from, long, response) = request;
     if !long {
-        receipt::send_read_receipts(app, state, context, after).await;
+        receipt::send_read_receipts(app, state, context, from.seq()).await;
     }
     app.surfaced.poll_or_register(PollOrRegisterParams {
-        after,
+        from,
         long,
         now: tokio::time::Instant::now(),
         responder: Typed(response),
@@ -2401,11 +2401,11 @@ pub(crate) async fn handle_session_request(
             session_msg(SessionMsg(to, body, response), scope, app, state).await
         }
         SessionRequest::Poll {
-            after,
+            from,
             long,
             response,
         } => {
-            session_poll(SessionPoll(after, long, response), context, app, state).await;
+            session_poll(SessionPoll(from, long, response), context, app, state).await;
             false
         }
         SessionRequest::TaskStatus {

@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 use crate::a2a::TaskId;
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
-use crate::a2a::surfaced_event::PollBatch;
+use crate::a2a::surfaced_event::{PollBatch, PollFrom};
 
 /// A typed in-process request from an in-process session to the event
 /// loop — the shared alternative to the CLI's `IpcCommand`-over-socket
@@ -26,7 +26,7 @@ pub(crate) enum SessionRequest {
         response: oneshot::Sender<Result<Authored>>,
     },
     Poll {
-        after: Option<u64>,
+        from: PollFrom,
         /// Long-poll: park the read up to the server cap, returning early on
         /// the first new event. `false` is an immediate read.
         long: bool,

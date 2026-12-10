@@ -14,7 +14,7 @@ use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::session_request::SessionRequest;
-use crate::a2a::surfaced_event::PollBatch;
+use crate::a2a::surfaced_event::{PollBatch, PollFrom};
 use crate::emission::Output;
 
 /// The in-process session core shared by the public [`MeshSession`](crate::api::MeshSession) and the MCP
@@ -182,7 +182,7 @@ impl InProcessSession {
             .await
     }
 
-    /// Poll the surfaced-event history after the `after` seq cursor
+    /// Poll the surfaced-event history from the `from` cursor
     /// (join-horizon filtered). Returns the seq-tagged surfaced events — the
     /// same events the live stream shows, ready to render via
     /// [`crate::emission::surfaced_event_json`].
@@ -191,11 +191,11 @@ impl InProcessSession {
     /// Fails if the event loop has stopped or dropped the response.
     pub(crate) async fn fetch(
         &self,
-        after: Option<u64>,
+        from: PollFrom,
         long: bool,
     ) -> Result<PollBatch, SessionError> {
         self.call(|response| SessionRequest::Poll {
-            after,
+            from,
             long,
             response,
         })

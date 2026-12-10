@@ -9,7 +9,7 @@ use anyhow::Result;
 use habilis_network::protocol::AuthorKey;
 use serde_json::value::RawValue;
 
-use crate::a2a::surfaced_event::{PollBatch, SurfacedEvent};
+use crate::a2a::surfaced_event::{PollBatch, PollFrom, SurfacedEvent};
 use crate::api::{
     CreateConfig, CreateError, InProcessSession, JoinConfig, JoinError, SessionError, TopicConfig,
 };
@@ -20,8 +20,8 @@ use crate::api::{
 pub(crate) struct Session {
     pub(super) core: InProcessSession,
     own_key: AuthorKey,
-    /// Implicit `after` seq cursor for [`Session::fetch_messages`]. It starts at 0, the
-    /// before-anything cursor.
+    /// The seq that the cursor-less [`Session::fetch_rendered`] has read up to. It starts at 0,
+    /// the before-anything cursor.
     last_delivered_seq: AtomicU64,
 }
 
@@ -127,11 +127,13 @@ impl Session {
     /// # Errors
     /// Fails if the event loop has stopped.
     pub(super) async fn fetch_rendered(&self, after: Option<u64>, long: bool) -> Result<Fetched> {
-        // Never `None`: MCP keeps its own per-session cursor, so it always speaks the
-        // explicit-seq protocol. The daemon-side read cursor and its waking-only bell
-        // semantics belong to the cursor-less CLI `poll` alone.
-        let cursor = after.unwrap_or_else(|| self.last_delivered_seq.load(Ordering::Relaxed));
-        let batch = self.core.fetch(Some(cursor), long).await?;
+        // Never `PollFrom::Served`: MCP keeps its own per-session cursor. The daemon-side read
+        // cursor and its waking-only bell semantics belong to the cursor-less CLI `poll` alone.
+        let from = after.map_or_else(
+            || PollFrom::Cursor(self.last_delivered_seq.load(Ordering::Relaxed)),
+            PollFrom::After,
+        );
+        let batch = self.core.fetch(from, long).await?;
         let (messages, current_seq) = render_events(&batch.events);
         if after.is_none()
             && let Some(seq) = current_seq
@@ -177,6 +179,7 @@ mod tests {
     use super::Session;
     use crate::a2a::status_update_params::chat_text;
     use crate::a2a::surfaced_event::SurfacedEvent;
+    use crate::a2a::tuning;
     use crate::api::{CreateConfig, JoinConfig};
 
     // All tests use the private network (loopback) so they work on
@@ -751,6 +754,49 @@ mod tests {
         );
         alice
             .leave()
+            .await
+            .expect("a quiet loopback session closes within the leave bound");
+    }
+
+    /// The cursor of a session that has fetched nothing is 0. The events that left the ring
+    /// before its first fetch are a loss, and the fetch must say so.
+    #[tokio::test]
+    async fn a_first_fetch_after_a_ring_overflow_reports_the_gap() {
+        let alice = Session::create(create_cfg("flood", "alice-flood"))
+            .await
+            .expect("a loopback create needs no network and cannot fail");
+        // A session with no peer buffers its broadcasts and refuses them when the buffer is full.
+        let bob = Session::join(join_cfg(alice.core.mesh_id(), "bob-flood"))
+            .await
+            .expect("the creator is alive and its mesh id is valid, so a loopback join succeeds");
+        establish_link(&alice, &bob, "alice-flood").await;
+        for _ in 0..tuning::SURFACED_EVENTS_CAP + 50 {
+            alice
+                .core
+                .broadcast(MessageBody::from("x"))
+                .await
+                .expect("a live session accepts a broadcast");
+        }
+
+        let batch = alice
+            .fetch_messages(None, false)
+            .await
+            .expect("a live session answers a one-shot fetch");
+
+        let oldest = batch.events.first().map(|item| item.seq);
+        assert!(
+            oldest.is_some_and(|seq| seq > 50),
+            "at least 50 events left the ring unread, the window starts at {oldest:?}"
+        );
+        assert_eq!(
+            batch.missed_before, oldest,
+            "the fetch must say that the events below its window were lost"
+        );
+        alice
+            .leave()
+            .await
+            .expect("a quiet loopback session closes within the leave bound");
+        bob.leave()
             .await
             .expect("a quiet loopback session closes within the leave bound");
     }
