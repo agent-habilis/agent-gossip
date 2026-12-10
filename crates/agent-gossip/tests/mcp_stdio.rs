@@ -108,6 +108,41 @@ impl McpClient {
         }
     }
 
+    /// Wait for the responses to two requests that are in flight at the same time. The server
+    /// can answer them in either order.
+    fn recv_both_responses(
+        &mut self,
+        first: u64,
+        second: u64,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let mut answers: [Option<serde_json::Value>; 2] = [None, None];
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let [Some(one), Some(other)] = &answers {
+                return (one.clone(), other.clone());
+            }
+            assert!(
+                Instant::now() <= deadline,
+                "timed out waiting for the responses id={first} and id={second}"
+            );
+            let mut line = String::new();
+            let read = self
+                .reader
+                .read_line(&mut line)
+                .expect("the stdout of the server is a readable pipe");
+            assert!(read > 0, "server closed stdout while two calls were open");
+            let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                continue;
+            };
+            let id = parsed.get("id").and_then(serde_json::Value::as_u64);
+            if id == Some(first) {
+                answers[0] = Some(parsed);
+            } else if id == Some(second) {
+                answers[1] = Some(parsed);
+            }
+        }
+    }
+
     /// Simple tool call: send and return the matching response,
     /// skipping any notifications that arrive in the meantime. A
     /// `create_gossip` that names no lookup and no advertise stays on loopback,
@@ -1117,6 +1152,86 @@ fn fetch_messages_long_parks_then_times_out_empty() {
         }
     }
     panic!("startup traffic never drained after 8 long-polls");
+}
+
+/// A lone session whose start traffic is read, so that the next long fetch parks for the whole
+/// window (6 s here).
+fn client_with_a_drained_session(base_id: u64) -> McpClient {
+    let mut client = McpClient::spawn_with_args(&["--longpoll-max-ms", "6000"]);
+    client.create_and_get_mesh(base_id);
+    // The daemon publishes its own agent card a moment after the create.
+    std::thread::sleep(Duration::from_secs(2));
+    client.tool_call(base_id + 1, "fetch_messages", &serde_json::json!({}));
+    client
+}
+
+fn send_long_fetch(client: &mut McpClient, id: u64) {
+    let long = serde_json::json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": "fetch_messages", "arguments": { "long": true } }
+    });
+    client.send(&long.to_string());
+    // Give the server time to park the fetch before the next call arrives.
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+#[test]
+fn a_parked_long_fetch_does_not_block_a_send() {
+    let mut client = client_with_a_drained_session(900);
+    send_long_fetch(&mut client, 902);
+
+    let started = Instant::now();
+    let sent = client.tool_call(
+        903,
+        "send_broadcast",
+        &serde_json::json!({ "text": "hello" }),
+    );
+    let waited = started.elapsed();
+
+    assert!(
+        tool_error(&sent).is_none(),
+        "a send next to a parked fetch is a normal send: {sent}"
+    );
+    assert!(
+        waited < Duration::from_secs(2),
+        "send_broadcast waited {waited:?} behind a parked long fetch (park cap 6 s)"
+    );
+}
+
+#[test]
+fn leave_gossip_ends_a_parked_long_fetch_at_once() {
+    let mut client = client_with_a_drained_session(910);
+    send_long_fetch(&mut client, 912);
+
+    let started = Instant::now();
+    let leave = serde_json::json!({
+        "jsonrpc": "2.0", "id": 913, "method": "tools/call",
+        "params": { "name": "leave_gossip", "arguments": {} }
+    });
+    client.send(&leave.to_string());
+    let (fetched, left) = client.recv_both_responses(912, 913);
+    let waited = started.elapsed();
+
+    assert!(
+        waited < Duration::from_secs(3),
+        "the leave and the parked fetch took {waited:?} to answer (park cap 6 s)"
+    );
+    assert_eq!(
+        tool_result_json(&left).map(|json| json["ok"].clone()),
+        Some(serde_json::json!(true)),
+        "a leave next to a parked fetch still closes the node: {left}"
+    );
+    let messages = tool_result_json(&fetched).map(|json| json["messages"].clone());
+    assert_eq!(
+        messages,
+        Some(serde_json::json!([])),
+        "the loop answers a parked fetch with an empty window when it winds down: {fetched}"
+    );
+    let after = client.tool_call(914, "fetch_messages", &serde_json::json!({}));
+    assert!(
+        tool_error(&after).is_some_and(|error| error.contains("not in a gossip")),
+        "a fetch after the leave has no session to read: {after}"
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@ use habilis_network::embed::RosterSnapshot;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MeshId, MeshName, MessageBody, Nickname};
 use habilis_network::runtime::{EventLoopConfig, Node, SignalHandling};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use super::a2a_call_params::{A2aCallParams, TaskArtifactParams, TaskStatusParams};
 use super::advertiser::Advertiser;
@@ -25,6 +25,18 @@ use crate::emission::Output;
 
 #[derive(Debug)]
 pub(crate) struct InProcessSession {
+    mesh_id: MeshId,
+    name: MeshName,
+    nickname: Nickname,
+    /// A request needs only this sender, so a call that waits for its answer does not hold
+    /// what `leave` takes.
+    requests: mpsc::Sender<SessionRequest>,
+    /// `None` after [`Self::leave`] took the loop to close it.
+    running: Mutex<Option<Running>>,
+}
+
+#[derive(Debug)]
+struct Running {
     node: Node<A2aApp>,
     /// Directory re-broadcast task (when created with `advertise`). Aborts on
     /// drop — see [`Advertiser`].
@@ -52,9 +64,17 @@ impl InProcessSession {
         // same tap. Build the app from that same `io` so surfaced events reach
         // the app-side ring the in-process `Poll` drains.
         let app = A2aApp::new_with_io(io);
+        let node = Node::spawn(elc, app, push, handle_signals);
+        let mesh_id = node.mesh_id().clone();
+        let name = node.name().clone();
+        let nickname = node.nickname().clone();
+        let requests = node.sender();
         Self {
-            node: Node::spawn(elc, app, push, handle_signals),
-            advertiser,
+            mesh_id,
+            name,
+            nickname,
+            requests,
+            running: Mutex::new(Some(Running { node, advertiser })),
         }
     }
 
@@ -75,7 +95,7 @@ impl InProcessSession {
         build: impl FnOnce(oneshot::Sender<T>) -> SessionRequest,
     ) -> Result<T, SessionError> {
         let (resp_tx, resp_rx) = oneshot::channel();
-        self.node
+        self.requests
             .send(build(resp_tx))
             .await
             .map_err(|_| SessionError::Stopped)?;
@@ -125,15 +145,15 @@ impl InProcessSession {
     }
 
     pub(crate) fn mesh_id(&self) -> &MeshId {
-        self.node.mesh_id()
+        &self.mesh_id
     }
 
     pub(crate) fn name(&self) -> &MeshName {
-        self.node.name()
+        &self.name
     }
 
     pub(crate) fn nickname(&self) -> &Nickname {
-        self.node.nickname()
+        &self.nickname
     }
 
     /// Build, sign and gossip-broadcast a message; returns the canonical
@@ -328,7 +348,7 @@ impl InProcessSession {
     /// Fails if the event loop has stopped.
     #[cfg(feature = "adversarial")]
     pub(crate) async fn sever_gossip(&self) -> Result<(), SessionError> {
-        self.node
+        self.requests
             .send(SessionRequest::SeverGossip)
             .await
             .map_err(|_| SessionError::Stopped)
@@ -380,14 +400,17 @@ impl InProcessSession {
     /// wait until it has ended and closed the endpoints. `Ok(())` means the
     /// node is closed.
     ///
+    /// It takes `&self` so that a request that waits for its answer does not delay it: the loop
+    /// answers each parked request when it winds down. A second call has no loop to close.
+    ///
     /// # Errors
     /// Returns an error if the event-loop task panicked or returned an error,
     /// or if it did not end within the leave bound of the engine
     /// (`NODE_LEAVE`): the text says so, and the node is not closed.
-    pub(crate) async fn leave(self) -> Result<(), SessionError> {
-        let Self {
-            node, advertiser, ..
-        } = self;
+    pub(crate) async fn leave(&self) -> Result<(), SessionError> {
+        let Some(Running { node, advertiser }) = self.running.lock().await.take() else {
+            return Ok(());
+        };
         // Stop advertising first — we're leaving, so the listing should age out
         // rather than keep being re-broadcast while the loop winds down.
         drop(advertiser);
