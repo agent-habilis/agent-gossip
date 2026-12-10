@@ -69,6 +69,9 @@ export interface SurfacedEvent {
   peer?: string;
   nickname?: string;
   lost?: number;
+  missed_before?: number;
+  lost_to_bytes?: number;
+  lost_bytes?: number;
 }
 
 export interface TrackedTask {
@@ -96,7 +99,8 @@ interface RuntimeState {
   shimmerStep: number;
   sessionAlive: boolean;
   lastSeqByGossip: Map<string, number>;
-  activeWatchers: Map<string, boolean>;
+  /** The token of the watcher that owns each daemon key: a watcher whose token was replaced or removed stops. */
+  activeWatchers: Map<string, symbol>;
   tasks: Map<string, TrackedTask>;
   allTasksClosedAt: number | null;
   tasksAutoHidden: boolean;
@@ -105,6 +109,8 @@ interface RuntimeState {
   /** This agent's role in a graph, from the meta of the room the header shows. */
   primaryGraph: GraphRole | null;
   refreshing: Promise<void> | null;
+  /** True until a room list is read after session start: the rooms in that first list hold old events to skip. */
+  seedPending: boolean;
 }
 
 /** This agent's place in an agent-graph: its node, and the name of the graph instance. */
@@ -128,6 +134,7 @@ const runtime: RuntimeState = {
   hideHeader: false,
   primaryGraph: null,
   refreshing: null,
+  seedPending: false,
 };
 
 async function runCli(
@@ -181,7 +188,7 @@ const PASSIVE_EVENTS = new Set([
 // The daemon hides these from a printed poll, but each one asks the agent to act on a task.
 const HIDDEN_WAKING_EVENTS = new Set(['task_timeout', 'checkin_due', 'task_gap']);
 
-const ENDED_TASK_STATES = new Set(['failed', 'rejected', 'canceled']);
+const ENDED_TASK_STATES = new Set(['completed', 'failed', 'rejected', 'canceled']);
 
 export function splitInboundEvents(
   events: SurfacedEvent[],
@@ -580,6 +587,18 @@ function parseEventArray(stdout: string | undefined): SurfacedEvent[] | null {
   }
 }
 
+/**
+ * The line that reports a `gap` marker: the cursor aged out of the daemon's ring, so the events below
+ * `missed_before` are gone. The marker has no seq: it is a statement about missing events, not one of them.
+ */
+function formatGapLine(room: { name?: string; gossip?: string }, gap: SurfacedEvent): string {
+  const bytes =
+    typeof gap.lost_to_bytes === 'number' && typeof gap.lost_bytes === 'number'
+      ? ` (${gap.lost_to_bytes} events, ${gap.lost_bytes} bytes, dropped for the size cap)`
+      : '';
+  return `💬️ ${formatRoomRef(room)}: the events before seq ${gap.missed_before ?? '?'} were lost${bytes}`;
+}
+
 function maxSeqOf(events: SurfacedEvent[], floor: number): number {
   let maxSeq = floor;
   for (const ev of events) {
@@ -601,7 +620,10 @@ async function watchRoom(
   nickname: string,
   seedHistoryOnly: boolean,
 ): Promise<void> {
-  runtime.activeWatchers.set(key, true);
+  const token = Symbol(key);
+  runtime.activeWatchers.set(key, token);
+  // Each await can outlive the room: a refresh can remove it, or start a successor under the same key.
+  const owns = () => runtime.sessionAlive && runtime.activeWatchers.get(key) === token;
   let lastLoggedPassiveSeq = 0;
   try {
     if (seedHistoryOnly && !runtime.lastSeqByGossip.has(key)) {
@@ -620,11 +642,11 @@ async function watchRoom(
           '--after',
           '0',
         ]);
-        if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) return;
+        if (!owns()) return;
         snapshot = seed.ok ? parseEventArray(seed.stdout) : null;
         if (snapshot === null) {
           await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
-          if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) return;
+          if (!owns()) return;
         }
       }
       const maxSeq = maxSeqOf(snapshot, 0);
@@ -634,9 +656,10 @@ async function watchRoom(
       if (taskChanged) {
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
+        if (!owns()) return;
       }
     }
-    while (runtime.sessionAlive && runtime.activeWatchers.get(key)) {
+    while (owns()) {
       const cursor = runtime.lastSeqByGossip.get(key) ?? 0;
       const res = await runCli(
         $,
@@ -654,19 +677,23 @@ async function watchRoom(
         ],
         LONG_POLL_TIMEOUT_MS,
       );
-      if (!runtime.sessionAlive || !runtime.activeWatchers.get(key)) break;
-      if (!res.ok) {
+      if (!owns()) break;
+      // An error object, such as a mesh that ended, is not an event array: wait as for a failed poll.
+      const answer = res.ok ? parseEventArray(res.stdout) : null;
+      if (answer === null) {
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
         continue;
       }
-      if (!res.stdout) continue;
-
-      let parsed: SurfacedEvent[];
-      try {
-        const raw = JSON.parse(res.stdout) as unknown;
-        parsed = Array.isArray(raw) ? (raw as SurfacedEvent[]) : [];
-      } catch {
-        continue;
+      const gap = answer[0]?.event === 'gap' ? answer[0] : null;
+      const parsed = gap ? answer.slice(1) : answer;
+      const room =
+        runtime.rooms.find((item) => item.gossip === gossip && item.nickname === nickname) ?? {
+          gossip,
+          nickname,
+        };
+      if (gap) {
+        await logLine($, formatGapLine(room, gap));
+        if (!owns()) break;
       }
       if (parsed.length === 0) continue;
 
@@ -674,16 +701,14 @@ async function watchRoom(
       if (applyTaskEvents(runtime, parsed, gossip, nickname)) {
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
+        if (!owns()) break;
       }
 
       const { passive, waking } = splitInboundEvents(parsed, nickname);
       for (const ev of passive) {
         if (typeof ev.seq === 'number' && ev.seq <= lastLoggedPassiveSeq) continue;
-        const line = formatEventLine(ev);
-        await $.ui.log(line);
-        await $.session.append({
-          message: { type: 'system', content: [{ type: 'text', text: line }] },
-        });
+        await logLine($, formatEventLine(ev));
+        if (!owns()) return;
         if (typeof ev.seq === 'number' && ev.seq > lastLoggedPassiveSeq) {
           lastLoggedPassiveSeq = ev.seq;
         }
@@ -693,12 +718,8 @@ async function watchRoom(
         continue;
       }
 
-      const room =
-        runtime.rooms.find((item) => item.gossip === gossip && item.nickname === nickname) ?? {
-          gossip,
-          nickname,
-        };
       await $.ui.invalidate('ui.render');
+      if (!owns()) break;
       // The cursor moves only when the prompt entered: a dropped or failed submit keeps the batch
       // pending, and the next poll answers it again.
       let entered = false;
@@ -710,6 +731,7 @@ async function watchRoom(
       } catch {
         entered = false;
       }
+      if (!owns()) break;
       if (entered) {
         setRoomCursor(key, maxSeq);
       } else {
@@ -717,8 +739,18 @@ async function watchRoom(
       }
     }
   } finally {
-    runtime.activeWatchers.delete(key);
+    if (runtime.activeWatchers.get(key) === token) {
+      runtime.activeWatchers.delete(key);
+    }
   }
+}
+
+/** Write a line to the log and to the transcript, without waking Claude. */
+async function logLine($: EngineInterface, line: string): Promise<void> {
+  await $.ui.log(line);
+  await $.session.append({
+    message: { type: 'system', content: [{ type: 'text', text: line }] },
+  });
 }
 
 function syncRoomWatchers($: EngineInterface, seedHistoryOnly: boolean): void {
@@ -776,20 +808,24 @@ async function sessionArgs($: EngineInterface): Promise<string[]> {
  * slower one write its older rooms and graph role over the newer. A call while a run is in flight
  * waits for that run.
  */
-function refreshRooms($: EngineInterface, options?: { seedHistoryOnly?: boolean }): Promise<void> {
+function refreshRooms($: EngineInterface): Promise<void> {
   if (!runtime.refreshing) {
-    runtime.refreshing = refreshRoomsOnce($, options?.seedHistoryOnly ?? false).finally(() => {
+    runtime.refreshing = refreshRoomsOnce($).finally(() => {
       runtime.refreshing = null;
     });
   }
   return runtime.refreshing;
 }
 
-async function refreshRoomsOnce($: EngineInterface, seedHistoryOnly: boolean): Promise<void> {
+async function refreshRoomsOnce($: EngineInterface): Promise<void> {
   const res = await runCli($, await sessionArgs($));
   if (!res.ok) {
     return;
   }
+  // A failed lookup keeps the seed pending: the first list read after session start is the one whose
+  // rooms hold events from before the session.
+  const seedHistoryOnly = runtime.seedPending;
+  runtime.seedPending = false;
   const rooms = parseSessionList(res.stdout ?? '');
   runtime.rooms = rooms;
   runtime.primaryGraph = runtime.hideHeader ? null : await readPrimaryGraph($, rooms[0]);
@@ -1064,7 +1100,8 @@ export function register(on: On): void {
       // A host that cannot read the variable keeps the header shown.
       runtime.hideHeader = false;
     }
-    await refreshRooms($, { seedHistoryOnly: true });
+    runtime.seedPending = true;
+    await refreshRooms($);
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
         refreshRooms($).catch(() => undefined);

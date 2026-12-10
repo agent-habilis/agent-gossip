@@ -1,6 +1,7 @@
 use anyhow::Result;
 use habilis_network::runtime::state_file::SessionIdentity;
 use habilis_network::runtime::{state_file, tuning};
+use tokio::sync::oneshot;
 
 use super::args::ReadyOpts;
 use super::print_ready_identity::print_ready_identity;
@@ -43,24 +44,18 @@ pub(crate) async fn wait_for_ready(
         .checked_add(std::time::Duration::from_secs(timeout_secs))
         .unwrap_or_else(|| now + tuning::READY_MAX);
     loop {
-        // Read off the runtime's blocking pool: a `--state-file` on a hung
-        // mount must not block a worker thread. A read error (malformed/torn/
-        // old-schema file) is treated as not-ready, not a hard failure — the
-        // daemon may be mid-overwrite. A *persistent* error (e.g. a bad path)
-        // can't self-heal and just spins to the deadline, so log it so the
-        // cause is recoverable.
-        let path = state_file.to_path_buf();
-        let (read, failure) = tokio::task::spawn_blocking(move || {
-            let read = state_file::read_snapshot(&path);
-            // A snapshot that is ready is no failed start, so the happy path reads the file once.
-            let failure = if matches!(&read, Ok(Some(snapshot)) if snapshot.ready) {
-                None
-            } else {
-                start_failure::read(&path, began)
-            };
-            (read, failure)
-        })
-        .await?;
+        // A read error (malformed/torn/old-schema file) is treated as not-ready,
+        // not a hard failure — the daemon may be mid-overwrite. A *persistent*
+        // error (e.g. a bad path) can't self-heal and just spins to the
+        // deadline, so log it so the cause is recoverable.
+        let Ok(Ok((read, failure))) =
+            tokio::time::timeout_at(deadline, read_off_runtime(state_file, began)).await
+        else {
+            anyhow::bail!(
+                "daemon at {} not ready within {timeout_secs}s",
+                state_file.display()
+            );
+        };
         match read {
             Ok(Some(snapshot)) if snapshot.ready && ready_is_fresh(snapshot.last_updated) => {
                 return Ok(ReadyStateFile {
@@ -88,6 +83,31 @@ pub(crate) async fn wait_for_ready(
         }
         tokio::time::sleep(tuning::READY_POLL_INTERVAL).await;
     }
+}
+
+/// What 1 check of the state file found: the snapshot, and the error of a start that failed.
+type Check = (
+    Result<Option<state_file::ReadySnapshot>, state_file::StateFileError>,
+    Option<String>,
+);
+
+/// Read the state file on a plain thread. A file on a mount that hangs blocks its read with no end, and the
+/// runtime waits for its blocking tasks when it drops, so a read in its pool would keep the process from
+/// exiting. A plain thread dies with the process.
+fn read_off_runtime(state_file: &std::path::Path, began: u64) -> oneshot::Receiver<Check> {
+    let path = state_file.to_path_buf();
+    let (sender, receiver) = oneshot::channel();
+    std::thread::spawn(move || {
+        let read = state_file::read_snapshot(&path);
+        // A snapshot that is ready is no failed start, so the happy path reads the file once.
+        let failure = if matches!(&read, Ok(Some(snapshot)) if snapshot.ready) {
+            None
+        } else {
+            start_failure::read(&path, began)
+        };
+        let _ = sender.send((read, failure));
+    });
+    receiver
 }
 
 /// True when a `ready: true` state-file write is recent enough to trust —
@@ -161,5 +181,40 @@ mod tests {
             "the error of the failed start reaches the caller: {error}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn keep_opening_for_write(fifo: &std::path::Path) {
+        while std::fs::OpenOptions::new().write(true).open(fifo).is_ok() {}
+    }
+
+    /// A FIFO with no writer blocks every open for read, as a state file on a mount that hangs does.
+    #[tokio::test]
+    async fn a_read_that_blocks_ends_at_the_deadline() {
+        let dir = std::env::temp_dir().join(format!("ready-blocked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir is writable");
+        let fifo = dir.join("session.json");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo is on PATH on every unix host");
+        assert!(made.success(), "a FIFO can be made in the temp dir");
+
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(4), super::wait_for_ready(&fifo, 1)).await;
+
+        // A writer that opens and closes ends each read that blocks, so the test runtime can stop. 1 check
+        // opens the file more than once, and each open for write waits for a reader, so a thread of its
+        // own opens it until the process exits. The FIFO stays, as a removed path would strand a reader.
+        let writer_fifo = fifo.clone();
+        std::thread::spawn(move || keep_opening_for_write(&writer_fifo));
+        let error = outcome
+            .expect("the 1 s deadline ends the wait before the 4 s limit of the test")
+            .err()
+            .expect("a state file that cannot be read is not ready");
+        assert!(
+            error.to_string().contains("not ready within"),
+            "the deadline names the wait: {error}"
+        );
     }
 }

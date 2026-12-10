@@ -191,8 +191,7 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
         "legacy skill",
     )
     .expect("seeding legacy claude-code SKILL.md");
-    std::fs::create_dir_all(home.join(".claude/skills/agent-gossip"))
-        .expect("seeding legacy claude-code plugin dir");
+    seed_plugin_manifest(&home.join(".claude/skills/agent-gossip"), "agent-gossip");
     std::fs::create_dir_all(home.join(".codex")).expect("seeding a fake codex");
 
     let plug = common::test_cmd()
@@ -367,4 +366,143 @@ fn assert_claude_code_plugin_installed(home: &std::path::Path) {
         claude_plugin.join("skills/create/SKILL.md").is_file(),
         "plug installs the bundled plugin skills"
     );
+}
+
+/// A fresh temp `$HOME` for one test. The name carries the test's tag, so
+/// tests that run at the same time never share a directory.
+fn scratch_home(tag: &str) -> std::path::PathBuf {
+    let home = std::env::temp_dir().join(format!("agent-gossip-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("the temp dir is writable");
+    home
+}
+
+fn run_in(home: &std::path::Path, args: &[&std::ffi::OsStr]) -> String {
+    let mut command = common::test_cmd();
+    command.env("HOME", home).current_dir(home).args(args);
+    let output = command
+        .output()
+        .expect("the agent-gossip binary under test runs");
+    assert!(output.status.success(), "{args:?} failed: {output:?}");
+    String::from_utf8(output.stdout)
+        .expect("the plug report is human text written by our own printer")
+}
+
+fn seed_plugin_manifest(dir: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(dir.join(".claude-plugin")).expect("the temp dir is writable");
+    std::fs::write(
+        dir.join(".claude-plugin/plugin.json"),
+        format!(r#"{{ "name": "{name}" }}"#),
+    )
+    .expect("the temp dir is writable");
+}
+
+/// A skill of the user that happens to be named `gossip` is not ours: `plug`
+/// reports the conflict and `unplug` leaves the skill alone.
+#[test]
+fn plug_and_unplug_leave_a_foreign_gossip_skill_alone() {
+    let home = scratch_home("foreign-gossip");
+    let foreign = home.join(".claude/skills/gossip");
+    std::fs::create_dir_all(&foreign).expect("the temp dir is writable");
+    std::fs::write(foreign.join("SKILL.md"), "mine").expect("the temp dir is writable");
+
+    let roster = run_in(&home, &["plug".as_ref()]);
+    assert!(
+        roster.contains("Skipped claude-code (conflict at ~/.claude/skills/gossip)"),
+        "plug must report the foreign skill as a conflict:\n{roster}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(foreign.join("SKILL.md"))
+            .ok()
+            .as_deref(),
+        Some("mine"),
+        "plug must not delete or overwrite a skill it did not install"
+    );
+
+    run_in(&home, &["unplug".as_ref()]);
+    assert_eq!(
+        std::fs::read_to_string(foreign.join("SKILL.md"))
+            .ok()
+            .as_deref(),
+        Some("mine"),
+        "unplug must not delete a skill it did not install"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `plug --path` on the Claude Code root replaces an older install the same
+/// way `plug` does: the legacy plugin dir goes, and so does a file that the
+/// new plugin no longer ships.
+#[test]
+fn plug_path_into_the_claude_code_root_replaces_an_older_install() {
+    let home = scratch_home("path-migrate");
+    let root = home.join(".claude/skills");
+    seed_plugin_manifest(&root.join("agent-gossip"), "agent-gossip");
+    seed_plugin_manifest(&root.join("gossip"), "gossip");
+    let stale = root.join("gossip/skills/stale");
+    std::fs::create_dir_all(&stale).expect("the temp dir is writable");
+    std::fs::write(stale.join("SKILL.md"), "old").expect("the temp dir is writable");
+
+    let roster = run_in(
+        &home,
+        &["plug".as_ref(), "--path".as_ref(), root.as_os_str()],
+    );
+    assert!(
+        roster.contains("Installed claude-code (~/.claude/skills)"),
+        "the older install must not leave claude-code out of date:\n{roster}"
+    );
+    assert_claude_code_plugin_installed(&home);
+    assert!(
+        !stale.exists(),
+        "a skill the new plugin does not ship must go"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A relative `--path` that names the Claude Code root gets the plugin, not
+/// the standalone skills.
+#[test]
+fn plug_path_accepts_a_relative_claude_code_root() {
+    let home = scratch_home("path-relative");
+    run_in(
+        &home,
+        &[
+            "plug".as_ref(),
+            "--path".as_ref(),
+            ".claude/skills".as_ref(),
+        ],
+    );
+    assert_claude_code_plugin_installed(&home);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `unplug --path` undoes `plug --path` on the Claude Code root, and keeps
+/// the files of the user in that folder.
+#[test]
+fn unplug_path_removes_the_plugin_that_plug_path_installed() {
+    let home = scratch_home("path-unplug");
+    let root = home.join(".claude/skills");
+    run_in(
+        &home,
+        &["plug".as_ref(), "--path".as_ref(), root.as_os_str()],
+    );
+    std::fs::write(root.join("keep.txt"), "mine").expect("the temp dir is writable");
+
+    let report = run_in(
+        &home,
+        &["unplug".as_ref(), "--path".as_ref(), root.as_os_str()],
+    );
+    assert!(
+        !root.join("gossip").exists(),
+        "unplug --path must remove the plugin:\n{report}"
+    );
+    assert!(
+        root.join("keep.txt").is_file(),
+        "unplug --path keeps the files of the user"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
 }

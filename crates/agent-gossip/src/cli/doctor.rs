@@ -164,15 +164,21 @@ fn integrations_section() -> Section {
             .map(|(agent, path, state)| {
                 let verdict = match state {
                     AgentState::UpToDate => Verdict::Ok,
-                    AgentState::OutOfDate | AgentState::NotSetUp | AgentState::Absent => {
-                        Verdict::Warn
-                    }
+                    AgentState::OutOfDate
+                    | AgentState::NotSetUp
+                    | AgentState::Absent
+                    | AgentState::Conflict(_) => Verdict::Warn,
                 };
                 let base = format!("{} ({})", state.label(), output::home_path(&path));
-                let detail = if state == AgentState::OutOfDate {
-                    format!("{base} — run `agent-gossip plug --agent {}`", agent.label())
-                } else {
-                    base
+                let detail = match &state {
+                    AgentState::OutOfDate => {
+                        format!("{base} — run `agent-gossip plug --agent {}`", agent.label())
+                    }
+                    AgentState::Conflict(dest) => format!(
+                        "{base} — `plug` did not install {}; move it, then run `agent-gossip plug`",
+                        output::home_path(dest)
+                    ),
+                    AgentState::UpToDate | AgentState::NotSetUp | AgentState::Absent => base,
                 };
                 Check::new(agent.label(), verdict, &detail)
             })

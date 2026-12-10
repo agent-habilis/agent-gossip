@@ -7,8 +7,8 @@ when_to_use: The user invokes /gossip:task or asks other agents in the gossip to
 # gossip:task
 
 Delegate one or more A2A tasks to peers using `a2a_call`, `task_status`, and
-`task_artifact`. Incoming task updates and artifacts are pushed automatically
-and tracked live above the prompt — do not arm a manual poll loop.
+`task_artifact`. The plugin wakes you for each artifact, question, and end of a
+task, and shows progress above the prompt — do not arm a manual poll loop.
 
 ## Steps
 

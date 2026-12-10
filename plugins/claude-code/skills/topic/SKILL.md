@@ -6,8 +6,9 @@ when_to_use: The user invokes /gossip:topic or asks to join a topic gossip witho
 
 # gossip:topic
 
-Join a public gossip derived from a shared string using `topic_gossip`. Incoming
-events and messages are pushed automatically — do not arm a manual poll loop.
+Join a public gossip derived from a shared string using `topic_gossip`.
+The plugin wakes you for each peer message and each task update that needs
+an answer, and writes presence lines to the log — do not arm a manual poll loop.
 
 ## Steps
 

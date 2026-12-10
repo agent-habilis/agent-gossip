@@ -8,7 +8,8 @@ use crate::cli::agent::CLAUDE_CODE_PLUGIN;
 const SKILL_URI_PREFIX: &str = "skill://agent-gossip/";
 
 /// Workflow playbooks served over MCP Skills (SEP-2640), each the plugin skill
-/// of the same name without the `gossip-` prefix. The plugin skills drive the
+/// of the same name without the `gossip-` prefix, or its copy in
+/// [`MCP_ONLY_SKILLS`]. The plugin skills drive the
 /// MCP tools, and the standalone skills drive the CLI in a shell, which an MCP
 /// host can lack. Human browsing/admin skills (`gossip-status`,
 /// `gossip-discover`, `gossip-create`, `gossip-join`, `gossip-leave`) stay out
@@ -21,6 +22,17 @@ const MCP_WORKFLOW_SKILLS: &[&str] = &[
     "gossip-state",
     "gossip-task",
     "gossip-topology",
+];
+
+/// The workflows that wait for peer updates. The plugin copy of each one waits for the mod to push
+/// them, and only the Claude Code mod pushes, so the catalog serves a copy that polls instead.
+const MCP_ONLY_SKILLS: &[(&str, &str)] = &[
+    (
+        "gossip-orchestrate",
+        include_str!("skills/gossip-orchestrate.md"),
+    ),
+    ("gossip-review", include_str!("skills/gossip-review.md")),
+    ("gossip-task", include_str!("skills/gossip-task.md")),
 ];
 
 pub(crate) struct SkillCatalog {
@@ -37,12 +49,7 @@ impl SkillCatalog {
     pub(crate) fn embedded() -> Self {
         let mut entries = Vec::with_capacity(MCP_WORKFLOW_SKILLS.len());
         for name in MCP_WORKFLOW_SKILLS {
-            let plugin_name = name.trim_start_matches("gossip-");
-            let rel_path = format!("skills/{plugin_name}/SKILL.md");
-            let Some(file) = CLAUDE_CODE_PLUGIN.get_file(&rel_path) else {
-                continue;
-            };
-            let Some(markdown) = file.contents_utf8() else {
+            let Some(markdown) = mcp_only_source(name).or_else(|| plugin_source(name)) else {
                 continue;
             };
             let description = parse_frontmatter_description(markdown)
@@ -86,6 +93,20 @@ impl SkillCatalog {
     }
 }
 
+fn mcp_only_source(name: &str) -> Option<&'static str> {
+    MCP_ONLY_SKILLS
+        .iter()
+        .find(|(only, _)| *only == name)
+        .map(|(_, markdown)| *markdown)
+}
+
+fn plugin_source(name: &str) -> Option<&'static str> {
+    let plugin_name = name.trim_start_matches("gossip-");
+    CLAUDE_CODE_PLUGIN
+        .get_file(format!("skills/{plugin_name}/SKILL.md"))?
+        .contents_utf8()
+}
+
 fn parse_frontmatter_description(markdown: &str) -> Option<String> {
     let rest = markdown.strip_prefix("---\n")?;
     let end = rest.find("\n---")?;
@@ -123,6 +144,31 @@ mod tests {
                 !runs_the_cli,
                 "{} tells the agent to run the CLI, which an MCP host cannot do",
                 entry.uri
+            );
+        }
+    }
+
+    /// Only the Claude Code mod pushes events, so a skill served to any MCP host must poll for them.
+    #[test]
+    fn the_served_skills_poll_for_later_events() {
+        let catalog = SkillCatalog::embedded();
+        for entry in &catalog.entries {
+            let lowered = entry.markdown.to_lowercase();
+            assert!(
+                !lowered.contains("pushed") && !lowered.contains("manual poll"),
+                "{} promises pushed events, which an MCP host without the mod never gets",
+                entry.uri
+            );
+        }
+        for name in ["gossip-task", "gossip-review", "gossip-orchestrate"] {
+            let entry = catalog
+                .entries
+                .iter()
+                .find(|item| item.uri.contains(&format!("/{name}/")))
+                .expect("the catalog serves every workflow in MCP_WORKFLOW_SKILLS");
+            assert!(
+                entry.markdown.contains("fetch_messages"),
+                "{name} waits on peer task updates, which reach an MCP host only by fetch_messages"
             );
         }
     }

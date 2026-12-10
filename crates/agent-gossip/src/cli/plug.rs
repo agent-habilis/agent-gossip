@@ -32,8 +32,9 @@ pub(crate) fn plug(agents: &[Agent], paths: &[PathBuf]) -> Result<()> {
         install(agent, &home)?;
     }
     for path in dedup(paths) {
-        install_root(&path, &home)?;
-        status("Installed", &format!("{} (path)", home_path(&path)));
+        if install_root(&path, &home)? {
+            status("Installed", &format!("{} (path)", home_path(&path)));
+        }
     }
     // Always list every supported agent and where it landed.
     print_roster(&home);
@@ -54,7 +55,7 @@ pub(crate) fn unplug(agents: &[Agent], paths: &[PathBuf]) -> Result<()> {
         }
     }
     for path in dedup(paths) {
-        if remove_root(&path)? {
+        if remove_root(&path, &home)? {
             status("Unplugging", &format!("{} (path)", home_path(&path)));
             acted += 1;
         } else {
@@ -117,6 +118,17 @@ fn install(agent: Agent, home: &Path) -> Result<()> {
     if !agent.detected(home) {
         return Ok(());
     }
+    write_agent(agent, home)?;
+    Ok(())
+}
+
+/// Replace the agent's integration with the embedded one, with no detection
+/// gate. Returns `false` and changes nothing when a directory that `plug` did
+/// not install is in the place of the integration: [`print_roster`] reports it.
+fn write_agent(agent: Agent, home: &Path) -> Result<bool> {
+    if agent.conflict(home).is_some() {
+        return Ok(false);
+    }
     remove_owned(agent, home)?;
     match agent {
         Agent::ClaudeCode => {
@@ -127,7 +139,7 @@ fn install(agent: Agent, home: &Path) -> Result<()> {
             write_dir(&SKILLS, &agent.install_path(home))?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Remove the integration for one agent — logs each removal for `unplug`.
@@ -152,28 +164,50 @@ fn remove(agent: Agent, home: &Path) -> Result<bool> {
 
 /// Install into an explicit directory as a skill root: clear the skill dirs
 /// we own under it, then write fresh. No detection gate — the path is intent.
-/// The Claude Code skill root gets the plugin, because that is the layout
-/// `doctor` checks there.
-fn install_root(root: &Path, home: &Path) -> Result<()> {
+/// The Claude Code skill root gets the Claude Code install, because that is the
+/// layout `doctor` checks there. Returns whether it installed.
+fn install_root(root: &Path, home: &Path) -> Result<bool> {
+    if is_claude_code_root(root, home) {
+        return write_agent(Agent::ClaudeCode, home);
+    }
     for dir in owned_skill_dirs_under(root) {
         remove_existing(&dir)?;
     }
-    if root == Agent::ClaudeCode.install_path(home) {
-        write_dir(&CLAUDE_CODE_PLUGIN, &root.join(CLAUDE_CODE_PLUGIN_DIR_NAME))?;
-    } else {
-        write_dir(&SKILLS, root)?;
-    }
-    Ok(())
+    write_dir(&SKILLS, root)?;
+    Ok(true)
 }
 
 /// Remove the skill dirs we own under an explicit directory, leaving the folder
 /// and anything else in it untouched. Returns whether anything was removed.
-fn remove_root(root: &Path) -> Result<bool> {
+fn remove_root(root: &Path, home: &Path) -> Result<bool> {
+    if is_claude_code_root(root, home) {
+        return remove_owned(Agent::ClaudeCode, home);
+    }
     let mut removed = false;
     for dir in owned_skill_dirs_under(root) {
         removed |= remove_existing(&dir)?;
     }
     Ok(removed)
+}
+
+/// Whether `root` names the Claude Code skill root. A relative path or a
+/// symlink alias names it too, so it gets the same install as `--agent
+/// claude-code`.
+fn is_claude_code_root(root: &Path, home: &Path) -> bool {
+    let claude_root = Agent::ClaudeCode.install_path(home);
+    resolved(root).is_some_and(|given| Some(given) == resolved(&claude_root))
+}
+
+/// `path` made absolute with every symlink in it followed, also when the end of
+/// it does not exist yet: the deepest ancestor that exists is canonicalized,
+/// and the rest is joined to it.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(path).ok()?;
+    absolute.ancestors().find_map(|ancestor| {
+        let canonical = ancestor.canonicalize().ok()?;
+        let rest = absolute.strip_prefix(ancestor).ok()?;
+        Some(canonical.join(rest))
+    })
 }
 
 fn remove_owned(agent: Agent, home: &Path) -> Result<bool> {
@@ -204,6 +238,10 @@ fn print_roster(home: &Path) {
             AgentState::Absent => {
                 status_warn("Skipped", &format!("{} (not detected)", agent.label()));
             }
+            AgentState::Conflict(dest) => status_warn(
+                "Skipped",
+                &format!("{} (conflict at {})", agent.label(), home_path(&dest)),
+            ),
         }
     }
 }
@@ -279,7 +317,7 @@ mod tests {
             "install never renders shared/ as a skill"
         );
 
-        let removed = remove_root(&root).expect("the test root is writable");
+        let removed = remove_root(&root, &home).expect("the test root is writable");
         assert!(removed, "unplug reports it removed something");
         assert!(
             !root.join("gossip-create").exists(),
@@ -294,7 +332,7 @@ mod tests {
 
         // A second unplug is a no-op (nothing owned remains).
         assert!(
-            !remove_root(&root).expect("the test root is writable"),
+            !remove_root(&root, &home).expect("the test root is writable"),
             "a second unplug finds nothing to remove"
         );
 

@@ -24,10 +24,13 @@ const DISCOVER_HTML: &str = concat!(
   <input id="filter" placeholder="Filter gossips by name or id..." />
   <button id="refresh">Refresh</button>
 </header>
+<div id="status" class="meta" role="status"></div>
 <div id="list" class="empty">Waiting for discovery results...</div>
 <script>
   let rooms = [];
   const listEl = document.getElementById('list');
+  const statusEl = document.getElementById('status');
+  const joinIds = new Set();
   const filterEl = document.getElementById('filter');
   let initId = null;
   function post(method, params) {
@@ -67,7 +70,10 @@ const DISCOVER_HTML: &str = concat!(
         <button data-join="${esc(r.gossip)}">Join</button>
       </div>`).join('');
     listEl.querySelectorAll('button[data-join]').forEach(btn => {
-      btn.onclick = () => post('tools/call', { name: 'join_gossip', arguments: { gossip: btn.dataset.join } });
+      btn.onclick = () => {
+        statusEl.textContent = 'Joining...';
+        joinIds.add(post('tools/call', { name: 'join_gossip', arguments: { gossip: btn.dataset.join } }));
+      };
     });
   }
   filterEl.oninput = render;
@@ -78,6 +84,22 @@ const DISCOVER_HTML: &str = concat!(
     if (initId !== null && msg.id === initId && msg.result) {
       initId = null;
       notify('ui/notifications/initialized', {});
+      return;
+    }
+    // A join that failed says why, and for a protected room the error gives the command to run in a
+    // terminal. The text goes in as text, so nothing in it runs.
+    if (joinIds.delete(msg.id)) {
+      const failed = msg.error || (msg.result && msg.result.isError);
+      if (failed) {
+        const textItem = msg.result && Array.isArray(msg.result.content)
+          ? msg.result.content.find(c => c && c.type === 'text' && typeof c.text === 'string')
+          : null;
+        const reason = msg.error ? msg.error.message : (textItem ? textItem.text : 'unknown error');
+        statusEl.textContent = 'Join failed: ' + reason;
+      } else {
+        const joined = decodePayload(msg.result) || {};
+        statusEl.textContent = 'Joined ' + (joined.name || joined.gossip || 'the gossip') + '.';
+      }
       return;
     }
     // A notification carries the `CallToolResult` as its params; a reply to our own call, as its result.

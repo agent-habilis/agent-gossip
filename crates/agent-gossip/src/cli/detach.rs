@@ -88,11 +88,7 @@ fn spawn_daemon(
     stderr_file: &Path,
 ) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(std::env::current_exe()?);
-    // The daemon gets the launcher's arguments, with its own side of the start in place of `--detach`.
-    command.args(std::env::args_os().skip(1).filter(|arg| arg != "--detach"));
-    command
-        .arg("--launcher-pid")
-        .arg(std::process::id().to_string());
+    command.args(daemon_args(std::env::args_os().skip(1), std::process::id()));
     let pipe_secret = shared.password_stdin && stdin_secret.is_some();
     command.stdin(if pipe_secret {
         std::process::Stdio::piped()
@@ -119,6 +115,27 @@ fn spawn_daemon(
     Ok(child)
 }
 
+/// The daemon gets the launcher's arguments, with its own side of the start in place of `--detach`. The
+/// values after `--` are positional, so they are copied as they are, and the flag goes before them.
+fn daemon_args(
+    launcher_args: impl Iterator<Item = std::ffi::OsString>,
+    launcher_pid: u32,
+) -> Vec<std::ffi::OsString> {
+    let mut options: Vec<std::ffi::OsString> = Vec::new();
+    let mut positional: Vec<std::ffi::OsString> = Vec::new();
+    for arg in launcher_args {
+        if !positional.is_empty() || arg == "--" {
+            positional.push(arg);
+        } else if arg != "--detach" {
+            options.push(arg);
+        }
+    }
+    options.push("--launcher-pid".into());
+    options.push(launcher_pid.to_string().into());
+    options.extend(positional);
+    options
+}
+
 /// The error of a daemon that ended before it served: what it wrote on stderr, or its exit status.
 fn failed_start(stderr_file: &Path, status: std::process::ExitStatus) -> anyhow::Error {
     let written = std::fs::read_to_string(stderr_file).unwrap_or_default();
@@ -137,5 +154,35 @@ async fn ended(child: &mut std::process::Child) -> std::process::ExitStatus {
             return status;
         }
         tokio::time::sleep(CHECK_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_flags_of_the_daemon_go_before_the_positional_values() {
+        let launcher = args(&["topic", "--detach", "--session-pid", "9", "--", "--detach"]);
+
+        let daemon = super::daemon_args(launcher.into_iter(), 42);
+
+        assert_eq!(
+            daemon,
+            args(&[
+                "topic",
+                "--session-pid",
+                "9",
+                "--launcher-pid",
+                "42",
+                "--",
+                "--detach"
+            ]),
+            "a topic named like a flag stays the topic, and the launcher flag stays a flag"
+        );
     }
 }

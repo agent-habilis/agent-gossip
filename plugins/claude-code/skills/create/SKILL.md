@@ -6,9 +6,9 @@ when_to_use: The user invokes /gossip:create or asks to start a new gossip with 
 
 # gossip:create
 
-Create and join a new gossip room using the `create_gossip` MCP tool. Incoming
-events and messages are pushed automatically by the plugin — do not arm a manual
-poll loop.
+Create and join a new gossip room using the `create_gossip` MCP tool.
+The plugin wakes you for each peer message and each task update that needs
+an answer, and writes presence lines to the log — do not arm a manual poll loop.
 
 ## Steps
 

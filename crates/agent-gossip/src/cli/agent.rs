@@ -19,6 +19,11 @@ pub(crate) static CLAUDE_CODE_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/claude-co
 pub(crate) const CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "gossip";
 const LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "agent-gossip";
 
+/// The `name` in `.claude-plugin/plugin.json` of every Claude Code plugin that
+/// `plug` installed, the current one and the legacy one. A directory without
+/// one of these names belongs to the user, so `plug` and `unplug` never touch it.
+const OUR_PLUGIN_NAMES: &[&str] = &["gossip", "agent-gossip"];
+
 const OWNED_SKILL_DIRS: &[&str] = &[
     "gossip-broadcast",
     "gossip-create",
@@ -71,7 +76,7 @@ pub(crate) enum Agent {
 }
 
 /// Whether the mesh integration is set up for an agent, as `doctor` reports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentState {
     /// Set up, and the installed copy matches the one embedded in this binary.
     UpToDate,
@@ -82,15 +87,19 @@ pub(crate) enum AgentState {
     NotSetUp,
     /// The agent isn't present on this machine.
     Absent,
+    /// A directory that `plug` did not install is in the place of the
+    /// integration, so `plug` leaves it and installs nothing.
+    Conflict(PathBuf),
 }
 
 impl AgentState {
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             AgentState::UpToDate => "up to date",
             AgentState::OutOfDate => "out of date",
             AgentState::NotSetUp => "not set up",
             AgentState::Absent => "absent",
+            AgentState::Conflict(_) => "conflict",
         }
     }
 }
@@ -164,8 +173,7 @@ impl Agent {
                 let legacy_skill_present = legacy_skills
                     .into_iter()
                     .any(|path| path.is_symlink() || path.exists());
-                let legacy_present =
-                    legacy_plugin.is_symlink() || legacy_plugin.exists() || legacy_skill_present;
+                let legacy_present = is_our_plugin(&legacy_plugin) || legacy_skill_present;
                 plugin_ok && !legacy_present
             }
             Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
@@ -178,15 +186,34 @@ impl Agent {
         let root = self.install_path(home);
         let mut dirs = owned_skill_dirs_under(&root);
         if matches!(self, Agent::ClaudeCode) {
-            dirs.push(root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
-            dirs.push(root.join(LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME));
+            let plugin_dirs = [
+                CLAUDE_CODE_PLUGIN_DIR_NAME,
+                LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME,
+            ]
+            .map(|name| root.join(name));
+            dirs.extend(plugin_dirs.into_iter().filter(|dir| is_our_plugin(dir)));
         }
         dirs
     }
 
+    /// The directory in the place of this agent's integration that `plug` did
+    /// not install, if one is there.
+    pub(crate) fn conflict(self, home: &Path) -> Option<PathBuf> {
+        match self {
+            Agent::ClaudeCode => {
+                let dest = self.install_path(home).join(CLAUDE_CODE_PLUGIN_DIR_NAME);
+                let present = dest.is_symlink() || dest.exists();
+                (present && !is_our_plugin(&dest)).then_some(dest)
+            }
+            Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => None,
+        }
+    }
+
     /// Up to date / out of date / not set up / absent for this agent.
     pub(crate) fn state(self, home: &Path) -> AgentState {
-        if self.installed(home) {
+        if let Some(dest) = self.conflict(home) {
+            AgentState::Conflict(dest)
+        } else if self.installed(home) {
             if self.in_sync(home) {
                 AgentState::UpToDate
             } else {
@@ -209,6 +236,19 @@ pub(crate) fn owned_skill_dirs_under(root: &Path) -> Vec<PathBuf> {
         .iter()
         .map(|name| root.join(name))
         .collect()
+}
+
+/// Whether `dir` holds a Claude Code plugin that `plug` installed, by the
+/// `name` in its manifest.
+fn is_our_plugin(dir: &Path) -> bool {
+    let Ok(manifest) = std::fs::read(dir.join(".claude-plugin/plugin.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&manifest) else {
+        return false;
+    };
+    let name = value.get("name").and_then(serde_json::Value::as_str);
+    name.is_some_and(|name| OUR_PLUGIN_NAMES.contains(&name))
 }
 
 /// Is this embedded path's final component in the skip list? Shared by the

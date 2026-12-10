@@ -23,10 +23,14 @@ pub(crate) struct DaemonCursor {
 impl DaemonCursor {
     /// The cursor of the daemon `pid`, or `None` if it does not run.
     pub(crate) fn of(pid: u32) -> Option<Self> {
-        let start = ProcessRef::live(pid)?.start;
-        Some(Self {
-            path: cursors_dir(&crate::runtime_base()).join(file_name(pid, start)),
-        })
+        ProcessRef::live(pid).map(Self::of_process)
+    }
+
+    /// The cursor of the daemon process `daemon`, whether or not it still runs.
+    pub(crate) fn of_process(daemon: ProcessRef) -> Self {
+        Self {
+            path: cursors_dir(&crate::runtime_base()).join(file_name(daemon.pid, daemon.start)),
+        }
     }
 
     /// The last seq read, or 0 before the first read.
