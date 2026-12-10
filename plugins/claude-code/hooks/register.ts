@@ -37,6 +37,11 @@ export interface RoomEntry {
   password?: boolean;
 }
 
+/** A room of `agent-gossip session`, with the wall-clock start of its daemon in milliseconds since the epoch. */
+export interface SessionRoom extends RoomEntry {
+  started_at_ms: number;
+}
+
 export interface PeerEntry {
   nickname: string;
   pubkey?: string;
@@ -92,7 +97,7 @@ interface CliResult {
 }
 
 interface RuntimeState {
-  rooms: RoomEntry[];
+  rooms: SessionRoom[];
   lastFingerprint: string;
   stopPolling: (() => void) | null;
   stopShimmer: (() => void) | null;
@@ -106,11 +111,17 @@ interface RuntimeState {
   tasksAutoHidden: boolean;
   /** `AGENT_GOSSIP_HIDE_HEADER`: a statusline that already shows the room makes the header a duplicate. */
   hideHeader: boolean;
-  /** This agent's role in a graph, from the meta of the room the header shows. */
-  primaryGraph: GraphRole | null;
+  /** What the header shows. A refresh replaces it whole, so the header never pairs one room with another room's role. */
+  header: HeaderSnapshot;
   refreshing: Promise<void> | null;
-  /** True until a room list is read after session start: the rooms in that first list hold old events to skip. */
-  seedPending: boolean;
+  /** The time of session start, in `$.clock.now()` milliseconds: a daemon that started before it holds old events to skip. */
+  sessionStartedAt: number;
+}
+
+interface HeaderSnapshot {
+  rooms: RoomEntry[];
+  /** This agent's role in a graph, from the meta of the first room. */
+  graph: GraphRole | null;
 }
 
 /** This agent's place in an agent-graph: its node, and the name of the graph instance. */
@@ -132,9 +143,10 @@ const runtime: RuntimeState = {
   allTasksClosedAt: null,
   tasksAutoHidden: false,
   hideHeader: false,
-  primaryGraph: null,
+  header: { rooms: [], graph: null },
   refreshing: null,
-  seedPending: false,
+  // No watcher starts before `session.start` sets the real value.
+  sessionStartedAt: 0,
 };
 
 async function runCli(
@@ -625,12 +637,14 @@ async function watchRoom(
   // Each await can outlive the room: a refresh can remove it, or start a successor under the same key.
   const owns = () => runtime.sessionAlive && runtime.activeWatchers.get(key) === token;
   let lastLoggedPassiveSeq = 0;
+  // A dropped prompt keeps the cursor, so the next poll answers the same gap marker again.
+  let lastGapLine = '';
   try {
     if (seedHistoryOnly && !runtime.lastSeqByGossip.has(key)) {
-      // A room found at session start holds events from before this session, which the agent saw or
-      // does not need pushed: so they seed the cursor, and the seed repeats until the daemon gives a
-      // snapshot. A room that appears later is not seeded: a daemon keeps no event from before it
-      // joined, so all it holds is new, and a seed would swallow a brief sent in the first seconds.
+      // A daemon that started before this session holds events that the agent saw or does not need
+      // pushed: so they seed the cursor, and the seed repeats until the daemon gives a snapshot. A
+      // daemon that started later is not seeded: it keeps no event from before it joined, so all it
+      // holds is new, and a seed would swallow a brief sent in the first seconds.
       let snapshot: SurfacedEvent[] | null = null;
       while (snapshot === null) {
         const seed = await runCli($, [
@@ -691,9 +705,11 @@ async function watchRoom(
           gossip,
           nickname,
         };
-      if (gap) {
-        await logLine($, formatGapLine(room, gap));
+      const gapLine = gap ? formatGapLine(room, gap) : '';
+      if (gapLine && gapLine !== lastGapLine) {
+        await logLine($, gapLine);
         if (!owns()) break;
+        lastGapLine = gapLine;
       }
       if (parsed.length === 0) continue;
 
@@ -753,7 +769,15 @@ async function logLine($: EngineInterface, line: string): Promise<void> {
   });
 }
 
-function syncRoomWatchers($: EngineInterface, seedHistoryOnly: boolean): void {
+/**
+ * Whether the daemon of a room started before this session, so its events are old. A record with no start
+ * time compares as false: the room is not seeded, and a brief in it still wakes Claude.
+ */
+function startedBeforeSession(room: SessionRoom): boolean {
+  return room.started_at_ms < runtime.sessionStartedAt;
+}
+
+function syncRoomWatchers($: EngineInterface): void {
   const activeGossips = new Set(runtime.rooms.map((room) => room.gossip));
   const activeKeys = new Set(
     runtime.rooms
@@ -784,7 +808,9 @@ function syncRoomWatchers($: EngineInterface, seedHistoryOnly: boolean): void {
     if (runtime.activeWatchers.has(key)) continue;
     if (runtime.activeWatchers.size >= MAX_WATCHERS) break;
     // An unload of the plugin aborts the pending `$` call of a watcher, and the watcher ends with it.
-    watchRoom($, key, room.gossip, room.nickname, seedHistoryOnly).catch(() => undefined);
+    watchRoom($, key, room.gossip, room.nickname, startedBeforeSession(room)).catch(
+      () => undefined,
+    );
   }
 }
 
@@ -822,16 +848,15 @@ async function refreshRoomsOnce($: EngineInterface): Promise<void> {
   if (!res.ok) {
     return;
   }
-  // A failed lookup keeps the seed pending: the first list read after session start is the one whose
-  // rooms hold events from before the session.
-  const seedHistoryOnly = runtime.seedPending;
-  runtime.seedPending = false;
   const rooms = parseSessionList(res.stdout ?? '');
   runtime.rooms = rooms;
-  runtime.primaryGraph = runtime.hideHeader ? null : await readPrimaryGraph($, rooms[0]);
+  // Before the meta lookup: a watcher of a room that left must not wake Claude while the lookup runs.
+  syncRoomWatchers($);
+  const graph = runtime.hideHeader ? null : await readPrimaryGraph($, rooms[0]);
+  runtime.header = { rooms, graph };
   const fp = JSON.stringify([
     rooms.map((room) => [room.gossip, room.name, room.peer_count, room.nickname]),
-    runtime.primaryGraph,
+    graph,
   ]);
   if (fp !== runtime.lastFingerprint) {
     runtime.lastFingerprint = fp;
@@ -844,15 +869,14 @@ async function refreshRoomsOnce($: EngineInterface): Promise<void> {
     runtime.tasksAutoHidden = true;
     await $.ui.invalidate('ui.render');
   }
-  syncRoomWatchers($, seedHistoryOnly);
 }
 
-export function parseSessionList(stdout: string): RoomEntry[] {
+export function parseSessionList(stdout: string): SessionRoom[] {
   if (!stdout) return [];
   try {
     const parsed = JSON.parse(stdout) as
-      | RoomEntry[]
-      | { sessions?: RoomEntry[]; gossips?: RoomEntry[] };
+      | SessionRoom[]
+      | { sessions?: SessionRoom[]; gossips?: SessionRoom[] };
     if (Array.isArray(parsed)) return parsed;
     if (Array.isArray(parsed?.sessions)) return parsed.sessions;
     if (Array.isArray(parsed?.gossips)) return parsed.gossips;
@@ -1100,7 +1124,7 @@ export function register(on: On): void {
       // A host that cannot read the variable keeps the header shown.
       runtime.hideHeader = false;
     }
-    runtime.seedPending = true;
+    runtime.sessionStartedAt = await $.clock.now();
     await refreshRooms($);
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
@@ -1146,7 +1170,9 @@ export function register(on: On): void {
   });
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, event, next) => {
-    const primary = runtime.rooms[0];
+    // One read: a refresh during `ui.resolve` below must not mix its room with the role read before it.
+    const { rooms, graph } = runtime.header;
+    const primary = rooms[0];
     const allTasks = Array.from(runtime.tasks.values());
     const showTasks =
       allTasks.length > 0 &&
@@ -1158,7 +1184,7 @@ export function register(on: On): void {
     if (primary && showHeader) {
       const roomLabel = formatRoomRef(primary, 10);
       const peers = primary.peer_count ?? 1;
-      const extra = runtime.rooms.length > 1 ? ` +${runtime.rooms.length - 1}` : '';
+      const extra = rooms.length > 1 ? ` +${rooms.length - 1}` : '';
       const headerChildren: Array<string | ReturnType<typeof Text>> = [
         '💬 on ',
         Text({ color: INLINE_CODE_COLOR, children: [roomLabel] }),
@@ -1171,7 +1197,6 @@ export function register(on: On): void {
         headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [formatNickRef(primary.nickname)] }));
       }
       headerChildren.push(` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`);
-      const graph = runtime.primaryGraph;
       if (graph) {
         headerChildren.push(' · ');
         headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [graph.node] }));

@@ -19,10 +19,27 @@ impl ProcessRef {
         }
     }
 
-    /// Whether this process instance still runs: its pid is live with the same start.
     pub(crate) fn runs(self) -> bool {
-        Self::live(self.pid) == Some(self)
+        self.life() == ProcessLife::Runs
     }
+
+    pub(crate) fn life(self) -> ProcessLife {
+        match process::start_of(self.pid) {
+            ProcessStart::Live(start) if start == self.start => ProcessLife::Runs,
+            ProcessStart::Live(_) | ProcessStart::Gone => ProcessLife::Ended,
+            ProcessStart::Unknown(_) => ProcessLife::Unknown,
+        }
+    }
+}
+
+/// What the system says about one process instance. A pid with another start is a later process, so
+/// the instance has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProcessLife {
+    Runs,
+    Ended,
+    /// The read of its start failed, so the instance can still run.
+    Unknown,
 }
 
 #[cfg(test)]

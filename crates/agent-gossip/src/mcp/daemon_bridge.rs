@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use habilis_network::protocol::{MeshId, Nickname};
@@ -327,7 +327,14 @@ impl DaemonBridge {
     /// Stop the daemons that `gossip` names, or the only daemon of this session. The targets come from the
     /// registry records, not from a probe: a daemon that does not answer `Info` still runs.
     pub(crate) async fn leave(&self, gossip: Option<&str>) -> Result<LeaveResult, McpError> {
-        let daemons = owned_daemons();
+        let daemons = match session::try_owned_daemons(server_viewer()?) {
+            Ok(daemons) => daemons,
+            Err(error) => {
+                return Ok(LeaveResult::unconfirmed(format!(
+                    "read the registry of daemons: {error}"
+                )));
+            }
+        };
         let targets: Vec<OwnedDaemon> = match gossip {
             Some(wanted) => {
                 let matches = matching(daemons, wanted, |daemon| &daemon.gossip);
@@ -405,8 +412,28 @@ pub(crate) fn terminal_join_error(
             None,
         ));
     };
+    let command = terminal_join_command(
+        crate::runtime_base::override_path().map(PathBuf::as_path),
+        gossip,
+        nickname,
+        session,
+    );
+    Ok(McpError::invalid_params(
+        format!(
+            "this gossip is password-protected. The password must not pass through this chat: ask the user to run `{command}` in their own terminal, type the password, and press Ctrl-D. The room is then in `list_gossips`."
+        ),
+        None,
+    ))
+}
+
+fn terminal_join_command(
+    runtime_base: Option<&Path>,
+    gossip: &str,
+    nickname: Option<&str>,
+    session: ProcessRef,
+) -> String {
     let mut command = vec!["agent-gossip".to_owned()];
-    if let Some(base) = crate::runtime_base::override_path() {
+    if let Some(base) = runtime_base {
         command.push("--runtime-base".to_owned());
         command.push(base.display().to_string());
     }
@@ -421,13 +448,20 @@ pub(crate) fn terminal_join_error(
     command.push("--password-stdin".to_owned());
     command.push("--".to_owned());
     command.push(gossip.to_owned());
-    Ok(McpError::invalid_params(
-        format!(
-            "this gossip is password-protected. The password must not pass through this chat: ask the user to run `{}` in their own terminal, type the password, and press Ctrl-D. The room is then in `list_gossips`.",
-            command.join(" ")
-        ),
-        None,
-    ))
+    let quoted: Vec<String> = command.iter().map(|word| shell_quoted(word)).collect();
+    quoted.join(" ")
+}
+
+/// `word` as 1 word of a POSIX shell. A word of only safe characters stays bare, so the common command
+/// reads as typed.
+fn shell_quoted(word: &str) -> String {
+    let safe =
+        |character: char| character.is_ascii_alphanumeric() || "-_./=:,@%+".contains(character);
+    if !word.is_empty() && word.chars().all(safe) {
+        return word.to_owned();
+    }
+    let pieces: Vec<&str> = word.split('\'').collect();
+    format!("'{}'", pieces.join(r"'\''"))
 }
 
 /// What the `--detach` launcher prints once the daemon serves.
@@ -532,7 +566,55 @@ fn classify_spawn_error(detail: &str) -> McpError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use crate::process_ref::ProcessRef;
+
+    /// The words that a POSIX shell makes of `command`, after the program name.
+    fn shell_words(command: &str) -> Vec<String> {
+        let script = format!("set -- {command}; shift; printf '%s\\n' \"$@\"");
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("sh is on every unix host");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The user pastes the command into a shell, so a runtime folder with a space must stay 1 argument.
+    #[test]
+    fn the_terminal_command_keeps_each_argument_whole_in_a_shell() {
+        let session = ProcessRef {
+            pid: 4242,
+            start: 7,
+        };
+        let command = super::terminal_join_command(
+            Some(Path::new("/tmp/my gossip")),
+            "gossip-id",
+            Some("it's-me"),
+            session,
+        );
+        assert_eq!(
+            shell_words(&command),
+            [
+                "--runtime-base",
+                "/tmp/my gossip",
+                "join",
+                "--nickname",
+                "it's-me",
+                "--session-pid",
+                "4242",
+                "--detach",
+                "--password-stdin",
+                "--",
+                "gossip-id",
+            ],
+            "a split path joins another runtime folder: {command}"
+        );
+    }
 
     /// A server that runs as init, such as the entrypoint of a container, has no harness above it, and
     /// pid 1 names no session that a daemon can record.

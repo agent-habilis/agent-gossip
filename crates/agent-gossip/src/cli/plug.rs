@@ -133,7 +133,7 @@ fn write_agent(agent: Agent, home: &Path) -> Result<bool> {
     match agent {
         Agent::ClaudeCode => {
             let dest = agent.install_path(home).join(CLAUDE_CODE_PLUGIN_DIR_NAME);
-            write_dir(&CLAUDE_CODE_PLUGIN, &dest)?;
+            publish_plugin(&CLAUDE_CODE_PLUGIN, &dest)?;
         }
         Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
             write_dir(&SKILLS, &agent.install_path(home))?;
@@ -246,6 +246,25 @@ fn print_roster(home: &Path) {
     }
 }
 
+/// Write `plugin` beside `dest`, then move it in place with one rename. A write that fails leaves no
+/// partial plugin at `dest`: [`Agent::conflict`] would take it for a folder of the user, and refuse
+/// every retry.
+fn publish_plugin(plugin: &Dir<'_>, dest: &Path) -> Result<()> {
+    let name = dest
+        .file_name()
+        .with_context(|| format!("{} has no folder name", dest.display()))?;
+    let staged = dest.with_file_name(format!(".{}.partial", name.to_string_lossy()));
+    remove_existing(&staged)?;
+    let published = write_dir(plugin, &staged).and_then(|()| {
+        std::fs::rename(&staged, dest)
+            .with_context(|| format!("moving {} to {}", staged.display(), dest.display()))
+    });
+    if published.is_err() {
+        let _ = remove_existing(&staged);
+    }
+    published
+}
+
 /// Recursively write an embedded `Dir` to `dest`, skipping [`skipped`] names.
 fn write_dir(dir: &Dir<'_>, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
@@ -283,7 +302,51 @@ fn remove_existing(path: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{install_root, remove_root};
+    use include_dir::{Dir, DirEntry, File};
+
+    use super::{Agent, CLAUDE_CODE_PLUGIN_DIR_NAME, install_root, publish_plugin, remove_root};
+
+    /// A plugin whose first file cannot be written, as on a full disk: a NUL byte is in no file name.
+    static UNWRITABLE_PLUGIN: Dir<'static> = Dir::new(
+        "gossip",
+        &[
+            DirEntry::File(File::new("gossip/bad\0name", b"{}")),
+            DirEntry::Dir(Dir::new(
+                "gossip/.claude-plugin",
+                &[DirEntry::File(File::new(
+                    "gossip/.claude-plugin/plugin.json",
+                    br#"{"name":"gossip"}"#,
+                ))],
+            )),
+        ],
+    );
+
+    /// A write that fails leaves nothing in the place of the plugin, so a retry of `plug` is not refused
+    /// as a conflict with a folder that the user owns.
+    #[test]
+    fn a_failed_plugin_write_leaves_no_conflict() {
+        let home =
+            std::env::temp_dir().join(format!("agent-gossip-publish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let skills = Agent::ClaudeCode.install_path(&home);
+        std::fs::create_dir_all(&skills).expect("the test temp directory is writable");
+
+        let written = publish_plugin(
+            &UNWRITABLE_PLUGIN,
+            &skills.join(CLAUDE_CODE_PLUGIN_DIR_NAME),
+        );
+
+        let conflict = Agent::ClaudeCode.conflict(&home);
+        let entries = std::fs::read_dir(&skills).expect("the skill root is read");
+        let left: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            written.is_err(),
+            "a file name with a NUL byte is not written"
+        );
+        assert_eq!(conflict, None, "a retry of plug sees no foreign folder");
+        assert!(left.is_empty(), "no staged copy is left behind: {left:?}");
+    }
 
     /// `--path` install writes the skill tree into the directory as a root, and
     /// `--path` unplug removes only the skill dirs — never the folder or files

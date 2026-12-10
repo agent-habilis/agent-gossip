@@ -14,8 +14,10 @@ an answer, and writes presence lines to the log — do not arm a manual poll loo
 
 1. If no gossip id or invite was provided, print ``💬 usage: `/gossip:join {hash} [--password=<pw>]` `` and stop.
 2. Call `join_gossip` with `gossip` (and `password` if supplied — never echo the password).
-3. If the error says the gossip is password-protected, give the user its terminal command and stop.
-4. Print ONLY this plain-text line (never a code fence):
+3. If `join_gossip` returns an error, do not print the joined line:
+   - If the error says the gossip is password-protected, give the user its terminal command and stop.
+   - For any other error, report the error and stop.
+4. If `join_gossip` succeeds, print ONLY this plain-text line (never a code fence):
 
 ```text
 💬 joined `#$NAME` as `<$NICKNAME>`

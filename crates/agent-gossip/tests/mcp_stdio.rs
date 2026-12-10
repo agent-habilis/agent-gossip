@@ -119,14 +119,7 @@ impl McpClient {
     /// The next line of stdout before `deadline`. A server that closed stdout fails the test, and so does
     /// one that writes no whole line in time.
     fn next_line(&self, deadline: Instant, waiting_for: &str) -> String {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match self.lines.recv_timeout(left) {
-            Ok(line) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for {waiting_for}"),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                panic!("server closed stdout while waiting for {waiting_for}")
-            }
-        }
+        line_before(&self.lines, deadline, waiting_for)
     }
 
     /// Close stdin, as a harness that exits does, and wait for the server to end.
@@ -275,6 +268,31 @@ impl McpClient {
 }
 
 /// Send each line of `stdout` to `sender` until the server closes it or the client is gone.
+fn line_before(lines: &mpsc::Receiver<String>, deadline: Instant, waiting_for: &str) -> String {
+    let now = Instant::now();
+    assert!(now < deadline, "timed out waiting for {waiting_for}");
+    match lines.recv_timeout(deadline - now) {
+        Ok(line) => line,
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for {waiting_for}"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("server closed stdout while waiting for {waiting_for}")
+        }
+    }
+}
+
+/// A server that writes lines faster than the test reads them always has one queued, and a receive with
+/// no time left still takes it. Only a check of the deadline before the read ends such a wait.
+#[test]
+#[should_panic(expected = "timed out waiting for a response")]
+fn a_wait_past_its_deadline_times_out_while_lines_are_queued() {
+    let (sender, lines) = mpsc::channel();
+    sender
+        .send("{}".to_owned())
+        .expect("the receiver lives until the end of the test");
+
+    let _ = line_before(&lines, Instant::now(), "a response");
+}
+
 fn forward_lines(stdout: std::process::ChildStdout, sender: &mpsc::Sender<String>) {
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
         if sender.send(line).is_err() {
@@ -883,6 +901,46 @@ fn leave_without_session_is_noop() {
         json["ok"],
         serde_json::json!(true),
         "leave without a session must report ok"
+    );
+}
+
+/// A registry record that cannot be read hides a daemon that still runs. A leave that finds no daemon
+/// only because the read failed must not report the room as left.
+#[test]
+fn a_leave_that_cannot_read_the_registry_is_not_ok() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut client = McpClient::spawn();
+    tool_result_json(&client.tool_call(
+        70,
+        "create_gossip",
+        &serde_json::json!({ "name": "hidden", "nickname": "hidden-one" }),
+    ))
+    .expect("a loopback create needs no network and cannot fail");
+    let registry = fs::read_dir(client.runtime_base.join("locks"))
+        .expect("a daemon that serves has a lock in the registry");
+    let locks: Vec<PathBuf> = registry
+        .map(|entry| entry.expect("the locks folder is readable").path())
+        .collect();
+    let set_mode = |mode: u32| {
+        for lock in &locks {
+            fs::set_permissions(lock, fs::Permissions::from_mode(mode))
+                .expect("the test owns the runtime folder");
+        }
+    };
+    set_mode(0o000);
+    let blind = client.tool_call(71, "leave_gossip", &serde_json::json!({}));
+    set_mode(0o600);
+    let confirmed = tool_result_json(&client.tool_call(72, "leave_gossip", &serde_json::json!({})));
+    assert_ne!(
+        tool_result_json(&blind).map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "the daemon still runs, so the leave must not answer ok: {blind}"
+    );
+    assert_eq!(
+        confirmed.map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "a readable registry lets the next leave stop the daemon"
     );
 }
 

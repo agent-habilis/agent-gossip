@@ -19,9 +19,13 @@ Result handling:
   `$NAME`, and `$NICKNAME`, and its `pubkey` as `$PUBKEY` (the author key, the
   slot of your meta entry); when it carries `topic`, hold that too — the bell
   guard's re-arm needs it.
-- No sessions: report that this session is not in a gossip. A daemon that
-  stopped with an error left the reason in its log, in the `agent-gossip/logs`
-  folder of the system temp folder.
+- No sessions: report that this session is not in a gossip. If a daemon
+  stopped with an error after it started its log, the reason is in that log:
+  `<nickname>.tracing.log`, in the folder of its gossip (the first 16
+  characters of the gossip id), in the runtime base
+  (`$AGENT_GOSSIP_RUNTIME_DIR`, else `/tmp/agent-gossip-<uid>`). A start that
+  failed before the log started, for example in the mesh setup, wrote no log:
+  the start command printed the reason.
 - Several sessions: put the choice to the user per the **Decisions** section,
   one option per session, labelled `#name <nickname>`.
 

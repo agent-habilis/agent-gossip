@@ -733,7 +733,7 @@ test('the long poll starts only after a seed snapshot succeeds', async ($, on) =
   on('process.run', (_$, event) => {
     const argv = event.argv;
     if (argv[1] === 'session') {
-      return ran(JSON.stringify({ sessions: [{ gossip: 'seedroom0001', nickname: 'alice', pid: 77 }] }));
+      return ran(JSON.stringify({ sessions: [{ gossip: 'seedroom0001', nickname: 'alice', pid: 77, started_at_ms: -1 }] }));
     }
     if (argv[1] === 'poll' && !argv.includes('--long')) {
       seedAttempts += 1;
@@ -1015,7 +1015,7 @@ test('a failed startup lookup still seeds a preexisting room', async ($, on) => 
     if (argv[1] === 'session') {
       sessionCalls += 1;
       if (sessionCalls === 1) return ran('', 1);
-      return ran(JSON.stringify({ sessions: [{ gossip: 'oldroom00001', nickname: 'alice', pid: 90 }] }));
+      return ran(JSON.stringify({ sessions: [{ gossip: 'oldroom00001', nickname: 'alice', pid: 90, started_at_ms: -1 }] }));
     }
     if (argv[1] === 'poll' && !argv.includes('--long')) {
       seedPolls += 1;
@@ -1119,6 +1119,7 @@ test('a gap marker logs the loss and is not an event', async ($, on) => {
   const clock = mock.clock(on);
   let longPolls = 0;
   const logged: string[] = [];
+  const appended: string[] = [];
   const submitted: string[] = [];
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
@@ -1143,7 +1144,11 @@ test('a gap marker logs the loss and is not an event', async ($, on) => {
     logged.push(String((event as { text?: unknown }).text ?? JSON.stringify(event)));
     return { value: undefined };
   });
-  on('session.append', (_$, event, next) => next(event));
+  on('session.append', (_$, event, next) => {
+    const content = (event.message as { content?: Array<{ text?: string }> }).content;
+    appended.push(content?.[0]?.text ?? '');
+    return next(event);
+  });
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
     return { text: event.text };
@@ -1160,6 +1165,7 @@ test('a gap marker logs the loss and is not an event', async ($, on) => {
   expect(gapLine).toContain('2 events');
   expect(gapLine).toContain('900 bytes');
   expect(submitted).toEqual([]);
+  expect(appended).toEqual([gapLine, '💬 <bob> has joined']);
 });
 
 test('a dropped batch is submitted again and the cursor moves once Claude takes it', async ($, on) => {
@@ -1203,6 +1209,7 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
   const clock = mock.clock(on);
   let longPolls = 0;
   const logged: string[] = [];
+  const appended: string[] = [];
   const submitted: string[] = [];
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
@@ -1227,7 +1234,11 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
     logged.push(String((event as { text?: unknown }).text ?? JSON.stringify(event)));
     return { value: undefined };
   });
-  on('session.append', (_$, event, next) => next(event));
+  on('session.append', (_$, event, next) => {
+    const content = (event.message as { content?: Array<{ text?: string }> }).content;
+    appended.push(content?.[0]?.text ?? '');
+    return next(event);
+  });
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
     return { text: event.text };
@@ -1240,4 +1251,209 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
 
   expect(logged).toEqual(['💬 <bob> has joined', '💬️ 9 events were lost before the poll history']);
   expect(submitted).toEqual([]);
+  expect(appended).toEqual(['💬 <bob> has joined', '💬️ 9 events were lost before the poll history']);
+});
+
+test('a gap notice is logged once while its waking batch waits for Claude', async ($, on) => {
+  const clock = mock.clock(on);
+  const longPollAfter: string[] = [];
+  const logged: string[] = [];
+  const submitted: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(JSON.stringify({ sessions: [{ gossip: 'gapretry0001', nickname: 'alice', pid: 96 }] }));
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+    if (argv[1] === 'poll') {
+      const after = argv[argv.indexOf('--after') + 1] ?? '';
+      longPollAfter.push(after);
+      // The bound ends a cursor that never moves, so the test fails and does not hang.
+      if (after !== '0' || longPollAfter.length > 3) return ran('', 1);
+      return ran(
+        JSON.stringify([
+          { event: 'gap', missed_before: 40 },
+          { seq: 40, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi' },
+        ]),
+      );
+    }
+    return ran('');
+  });
+  on('ui.log', (_$, event) => {
+    logged.push(String((event as { text?: unknown }).text ?? JSON.stringify(event)));
+    return { value: undefined };
+  });
+  on('session.append', (_$, event, next) => next(event));
+  on('prompt.submit', (_$, event) => {
+    submitted.push(event.text);
+    return submitted.length === 1 ? { drop: 'a Stop stands' } : { text: event.text };
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await clock.advance(1000);
+  await $.session.end({ sessionId: 'gap-retry' } as never);
+
+  expect(submitted).toHaveLength(2);
+  expect(logged.filter((line) => line.includes('before seq 40'))).toHaveLength(1);
+});
+
+function answerLateDaemon(on: On, startedAtMs: number, seen: { seedPolls: number; submitted: string[] }): void {
+  let sessionCalls = 0;
+  const brief = JSON.stringify([
+    { seq: 1, event: 'message', type: 'msg', author: 'lead', display: '💬 <lead> → <alice>: your part' },
+  ]);
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      sessionCalls += 1;
+      if (sessionCalls === 1) return ran('', 1);
+      return ran(
+        JSON.stringify({
+          sessions: [{ gossip: 'lateroom0002', nickname: 'alice', pid: 98, started_at_ms: startedAtMs }],
+        }),
+      );
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) {
+      seen.seedPolls += 1;
+      return ran(brief);
+    }
+    if (argv[1] === 'poll') {
+      return argv[argv.indexOf('--after') + 1] === '0' ? ran(brief) : ran('', 1);
+    }
+    return ran('');
+  });
+  on('prompt.submit', (_$, event) => {
+    seen.submitted.push(event.text);
+    return { text: event.text };
+  });
+  answerSessionLifecycle(on);
+}
+
+test('after a failed startup lookup, a room whose daemon started after session start is not seeded', async ($, on) => {
+  const sessionStart = 1_000_000;
+  const clock = mock.clock(on, { now: sessionStart });
+  const seen = { seedPolls: 0, submitted: [] as string[] };
+  answerLateDaemon(on, sessionStart + 500, seen);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await clock.advance(3000);
+  await $.session.end({ sessionId: 'late-after-failure' } as never);
+
+  expect(seen.seedPolls).toBe(0);
+  expect(seen.submitted).toHaveLength(1);
+  expect(seen.submitted[0]).toContain('your part');
+});
+
+test('after a failed startup lookup, a room whose daemon started before session start is seeded', async ($, on) => {
+  const sessionStart = 1_000_000;
+  const clock = mock.clock(on, { now: sessionStart });
+  const seen = { seedPolls: 0, submitted: [] as string[] };
+  answerLateDaemon(on, sessionStart - 500, seen);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await clock.advance(3000);
+  await $.session.end({ sessionId: 'old-after-failure' } as never);
+
+  expect(seen.seedPolls).toBe(1);
+  expect(seen.submitted).toEqual([]);
+});
+
+function answerRoomSwitch(
+  on: On,
+  state: { room: 'a' | 'b' },
+  replies: { longPollA: Promise<ReturnType<typeof ran>>; metaB: Promise<ReturnType<typeof ran>> },
+  submitted: string[],
+): void {
+  let longPollsA = 0;
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      const sessions =
+        state.room === 'a'
+          ? [{ gossip: 'roomaaaa0001', name: 'room-a', nickname: 'alice', pubkey: 'k2', pid: 99 }]
+          : [{ gossip: 'roombbbb0001', name: 'room-b', nickname: 'alice', pubkey: 'k2', pid: 100 }];
+      return ran(JSON.stringify({ sessions }));
+    }
+    if (argv[1] === 'meta') {
+      if (argv.includes('roombbbb0001')) return replies.metaB;
+      return ran(JSON.stringify({ ok: true, document: { k2: { node: 'worker', instance: '1df4656' } } }));
+    }
+    if (argv[1] === 'peers') return ran(JSON.stringify({ peers: [] }));
+    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+    if (argv[1] === 'poll') {
+      if (argv.includes('roomaaaa0001')) {
+        longPollsA += 1;
+        if (longPollsA === 1) return replies.longPollA;
+      }
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  on('prompt.submit', (_$, event) => {
+    submitted.push(event.text);
+    return { text: event.text };
+  });
+  answerSessionLifecycle(on);
+}
+
+test('a refresh revokes the watcher of a removed room before it reads the graph role of the new room', async ($, on) => {
+  const clock = mock.clock(on);
+  const state = { room: 'a' as 'a' | 'b' };
+  const longPollA = deferred<ReturnType<typeof ran>>();
+  const metaB = deferred<ReturnType<typeof ran>>();
+  const submitted: string[] = [];
+  answerRoomSwitch(on, state, { longPollA: longPollA.promise, metaB: metaB.promise }, submitted);
+  const status = { command: 'gossip-status', args: '', origin: 'user', presentation: 'command' } as never;
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  state.room = 'b';
+  const refresh = $.command.run(status);
+  await clock.settle();
+  longPollA.resolve(
+    ran(JSON.stringify([{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: late' }])),
+  );
+  await clock.settle();
+  metaB.resolve(ran(JSON.stringify({ ok: true, document: {} })));
+  await refresh;
+  await $.session.end({ sessionId: 'revoke-first' } as never);
+
+  expect(submitted).toEqual([]);
+});
+
+test('the header never pairs a new room with the graph role of the old room', async ($, on) => {
+  const clock = mock.clock(on);
+  const state = { room: 'a' as 'a' | 'b' };
+  const longPollA = deferred<ReturnType<typeof ran>>();
+  const metaB = deferred<ReturnType<typeof ran>>();
+  answerRoomSwitch(on, state, { longPollA: longPollA.promise, metaB: metaB.promise }, []);
+  const status = { command: 'gossip-status', args: '', origin: 'user', presentation: 'command' } as never;
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  state.room = 'b';
+  const refresh = $.command.run(status);
+  await clock.settle();
+  const during = await mountBand($);
+  const drawnDuring = JSON.stringify(await during.drawn());
+  during.unmount();
+  metaB.resolve(ran(JSON.stringify({ ok: true, document: {} })));
+  await refresh;
+  const after = await mountBand($);
+  const drawnAfter = JSON.stringify(await after.drawn());
+  after.unmount();
+  await $.session.end({ sessionId: 'header-snapshot' } as never);
+
+  expect(drawnDuring).toContain('#room-a');
+  expect(drawnDuring).toContain('"worker"');
+  expect(drawnDuring).not.toContain('#room-b');
+  expect(drawnAfter).toContain('#room-b');
+  expect(drawnAfter).not.toContain('"worker"');
 });

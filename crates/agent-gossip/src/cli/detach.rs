@@ -50,7 +50,30 @@ async fn launch(
     stderr_file: &Path,
 ) -> Result<ready_state_file::ReadyStateFile> {
     let deadline = Instant::now() + READY_TIMEOUT;
-    let mut child = spawn_daemon(shared, stdin_secret, stderr_file)?;
+    let child = spawn_daemon(shared, stdin_secret, stderr_file)?;
+    serve_or_end(child, stderr_file, deadline).await
+}
+
+async fn serve_or_end(
+    mut child: std::process::Child,
+    stderr_file: &Path,
+    deadline: Instant,
+) -> Result<ready_state_file::ReadyStateFile> {
+    let served = serves(&mut child, stderr_file, deadline).await;
+    if served.is_err() {
+        // A dropped `Child` keeps its process running, and a daemon that serves after its launcher
+        // reported a failure has no caller that knows it.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    served
+}
+
+async fn serves(
+    child: &mut std::process::Child,
+    stderr_file: &Path,
+    deadline: Instant,
+) -> Result<ready_state_file::ReadyStateFile> {
     // The daemon writes its state file where it would in the foreground, beside its member key, so a
     // relaunch with the same nickname is the same member. Its record in the registry names the file.
     let state_file = loop {
@@ -71,7 +94,7 @@ async fn launch(
     let remaining = deadline.saturating_duration_since(Instant::now());
     tokio::select! {
         ready = ready_state_file::wait_for_ready(&state_file, remaining.as_secs().max(1)) => ready,
-        status = ended(&mut child) => Err(failed_start(stderr_file, status)),
+        status = ended(child) => Err(failed_start(stderr_file, status)),
     }
 }
 
@@ -160,6 +183,43 @@ async fn ended(child: &mut std::process::Child) -> std::process::ExitStatus {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::process::Command;
+    use std::time::Duration;
+
+    use habilis_network::util::process;
+    use habilis_network::util::process_start::ProcessStart;
+    use tokio::time::Instant;
+
+    /// The caller gets a failure and no identity, so a daemon that starts later serves nobody.
+    #[tokio::test]
+    async fn a_start_that_fails_ends_the_daemon() {
+        let stderr_file =
+            std::env::temp_dir().join(format!("detach-{}.stderr", std::process::id()));
+        let child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+        let pid = child.id();
+
+        let started = super::serve_or_end(
+            child,
+            &stderr_file,
+            Instant::now() + Duration::from_millis(300),
+        )
+        .await;
+
+        let left = process::start_of(pid);
+        if matches!(left, ProcessStart::Live(_))
+            && let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed())
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        assert!(started.is_err(), "a child with no record never serves");
+        assert!(
+            matches!(left, ProcessStart::Gone),
+            "the launcher ends and reaps the child of a failed start: {left:?}"
+        );
+    }
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()

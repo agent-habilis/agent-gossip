@@ -1,5 +1,5 @@
 use crate::cli::daemon_ownership::DaemonOwnership;
-use crate::process_ref::ProcessRef;
+use crate::process_ref::{ProcessLife, ProcessRef};
 
 /// The caller that asks which daemons are its own.
 #[derive(Clone, Copy, Debug)]
@@ -26,7 +26,7 @@ impl Viewer {
         }
         match (server, ownership.holder) {
             (None, _) | (Some(_), None) => true,
-            (Some(server), Some(holder)) => holder == server || !holder.runs(),
+            (Some(server), Some(holder)) => holder == server || holder.life() == ProcessLife::Ended,
         }
     }
 }
@@ -107,6 +107,35 @@ mod tests {
         assert!(
             server.owns(cli),
             "the CLI's rooms of the session serve every server"
+        );
+    }
+
+    /// macOS refuses a pid above `pid_t::MAX` with an error that is not "no such process", so the start
+    /// of that holder is unknown. Linux reads `/proc` and says gone, so it has no such holder.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_keeps_apart_a_holder_whose_start_is_unknown() {
+        use habilis_network::util::process_start::ProcessStart;
+
+        let session = own();
+        let server = Viewer::Server {
+            session,
+            server: session,
+        };
+        let unknown = DaemonOwnership {
+            owner: Some(session),
+            holder: Some(ProcessRef {
+                pid: u32::MAX,
+                start: 1,
+            }),
+        };
+        assert!(
+            matches!(process::start_of(u32::MAX), ProcessStart::Unknown(_)),
+            "the start of this holder cannot be read"
+        );
+        assert!(
+            !server.owns(unknown),
+            "a holder that can still run keeps its rooms"
         );
     }
 }
