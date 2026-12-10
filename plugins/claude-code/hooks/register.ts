@@ -21,6 +21,9 @@ const MAX_WATCHERS = 64;
 const MAX_TRACKED_TASKS = 64;
 const MAX_VISIBLE_TASKS = 5;
 export const COMPLETED_TASKS_HIDE_MS = 2 * 60 * 1000;
+// The theme key Claude Code draws inline code in, so a room or nickname above the prompt
+// has the same color as the one the model prints in its reply.
+const INLINE_CODE_COLOR = 'permission';
 
 export interface RoomEntry {
   gossip: string;
@@ -1121,23 +1124,23 @@ export function register(on: On): void {
       const extra = runtime.rooms.length > 1 ? ` +${runtime.rooms.length - 1}` : '';
       const headerChildren: Array<string | ReturnType<typeof Text>> = [
         '💬 on ',
-        Text({ color: 'blue', children: [roomLabel] }),
+        Text({ color: INLINE_CODE_COLOR, children: [roomLabel] }),
       ];
       if (extra) {
         headerChildren.push(extra);
       }
       if (primary.nickname) {
         headerChildren.push(' as ');
-        headerChildren.push(Text({ color: 'blue', children: [formatNickRef(primary.nickname)] }));
+        headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [formatNickRef(primary.nickname)] }));
       }
       headerChildren.push(` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`);
       const graph = runtime.primaryGraph;
       if (graph) {
         headerChildren.push(' · ');
-        headerChildren.push(Text({ color: 'blue', children: [graph.node] }));
+        headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [graph.node] }));
         if (graph.instance) {
           headerChildren.push(' in graph ');
-          headerChildren.push(Text({ color: 'blue', children: [graph.instance] }));
+          headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [graph.instance] }));
         }
       }
       rows.push(Text({ children: headerChildren }));
@@ -1170,7 +1173,7 @@ export function register(on: On): void {
           Text({
             children: [
               Text({ dimColor: isClosed, children: [iconPrefix] }),
-              Text({ color: 'blue', dimColor: isClosed, children: [nickText] }),
+              Text({ color: INLINE_CODE_COLOR, dimColor: isClosed, children: [nickText] }),
               ...bodyNodes,
             ],
           }),

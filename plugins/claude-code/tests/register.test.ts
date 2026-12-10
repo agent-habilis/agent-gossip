@@ -100,6 +100,10 @@ test('renders AbovePrompt status band after refreshing active rooms', async ($, 
   const barJson = JSON.stringify(await bar.drawn());
   expect(barJson).toContain('#swift-cedar');
   expect(barJson).toContain('3 peers');
+  // Claude Code draws inline code in the `permission` theme color; the header
+  // names must match the room and nickname the model prints as inline code.
+  expect(barJson).toContain('{"color":"permission"},"children":["#swift-cedar"]');
+  expect(barJson).toContain('{"color":"permission"},"children":["<alice>"]');
   bar.unmount();
 });
 
