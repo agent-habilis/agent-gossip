@@ -39,12 +39,13 @@ pub(crate) fn run() -> TaskOutcome {
     // `serial_guard()` is a process-local mutex, so two processes of the same
     // binary would each take their own gate and not serialize at all.
     //
-    // `--workspace`, not `-p agent-gossip`: the engine crate holds the wire
-    // version, every crypto byte-domain and `runtime_base()`, and its snapshots
-    // pin the frame format. Scoped to the app, none of that was ever tested and a
-    // stale engine snapshot stayed green. `--no-fail-fast` because cargo otherwise
-    // stops at the first failing binary and leaves every later one unreported,
-    // which reads as "only one thing broke".
+    // `--workspace --exclude tasks`, the same set as the CI test job: it covers the
+    // shared test harness (`agent-gossip-test-fixtures`) and `slot-template`, whose
+    // renderer decides the bytes of every embedded skill. The engine is a git
+    // dependency now and its own repo runs its tests. `tasks` has no tests, and
+    // under `--profile ci` it would only build `clap_mangen` with optimizations.
+    // `--no-fail-fast` because cargo otherwise stops at the first failing binary
+    // and leaves every later one unreported, which reads as "only one thing broke".
     //
     // Both runs always happen and a red in either fails the task at the end. A
     // `?` after the first run once returned early on a red there, so the
@@ -52,6 +53,8 @@ pub(crate) fn run() -> TaskOutcome {
     let workspace = Invocation::cargo([
         "test",
         "--workspace",
+        "--exclude",
+        "tasks",
         "--profile",
         "ci",
         "--no-fail-fast",
