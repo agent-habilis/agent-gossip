@@ -16,7 +16,8 @@ pub(crate) enum A2aCallRequest<'caller> {
     TaskById {
         task_id: &'caller crate::a2a::TaskId,
     },
-    /// A method the CLI has no sugar for; `--params` is its only input.
+    /// A method the CLI has no sugar for; `--params` is its only input, so sugar given to it is
+    /// refused rather than dropped: a misspelled `GetTask` would else send `{}`.
     Unsugared,
 }
 
@@ -40,6 +41,9 @@ impl<'a> A2aCallRequest<'a> {
                 .ok_or_else(|| anyhow::anyhow!(
                     "method {method} requires a task id (`--task-id` on the CLI, `task_id` in MCP)"
                 )),
+            _ if text.is_some() || task_id.is_some() || label.is_some() => Err(anyhow::anyhow!(
+                "method {method} takes no text, task id or label: pass its params (`--params` on the CLI, `params` in MCP), or name a method that takes them (SendMessage, GetTask, CancelTask, SubscribeToTask)"
+            )),
             _ => Ok(Self::Unsugared),
         }
     }

@@ -7,7 +7,7 @@ use super::default_a2a_timeout_secs;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct A2aCallArgs {
     /// Target gossip id or unique prefix. Omit when only one gossip daemon is active.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
     pub(crate) gossip: Option<String>,
     /// The peer to call: its bare nickname (a current peer).
     pub(crate) to: String,
@@ -30,14 +30,14 @@ pub(crate) struct A2aCallArgs {
     pub(crate) method: String,
     /// The task brief or follow-up text for "`SendMessage`": the server builds the A2A
     /// Message. Prefer it to `params`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
     pub(crate) text: Option<String>,
     /// The task id (uuid): the follow-up target for "`SendMessage`" (omit to open a new
     /// task), or the task for "`GetTask`" / "`CancelTask`".
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
     pub(crate) task_id: Option<String>,
     /// A one-line name for a new task, shown to both parties.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
     pub(crate) label: Option<String>,
     /// The raw JSON-RPC params object, only for what `text` / `task_id` / `label` cannot say.
     /// Overrides them. For "`SendMessage`": `{"message": {"messageId": "<uuid>", "role":
@@ -89,6 +89,24 @@ mod tests {
             .expect("a filler params is accepted");
             assert!(args.params.is_none(), "{params} leaves the sugar in charge");
         }
+    }
+
+    /// A weak model fills each unused field with `""`. A method with no sugar refuses sugar, so
+    /// a blank `text` must read as no text, as the blank `task_id` and `label` do.
+    #[test]
+    fn blank_sugar_reads_as_left_out() {
+        let args: A2aCallArgs = serde_json::from_value(json!({
+            "to": "worker",
+            "method": "ListTasks",
+            "text": "",
+            "task_id": "",
+            "label": " ",
+        }))
+        .expect("blank strings are accepted");
+        assert!(
+            args.text.is_none() && args.task_id.is_none() && args.label.is_none(),
+            "every blank sugar field is left out: {args:?}"
+        );
     }
 
     #[test]

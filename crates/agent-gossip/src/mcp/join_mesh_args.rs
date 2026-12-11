@@ -7,7 +7,7 @@ pub(crate) struct JoinMeshArgs {
     /// gossip — use the `topic` command — and is not a valid join target.
     pub(crate) gossip: String,
     /// Optional nickname in `word-word` form. Random if omitted.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
     pub(crate) nickname: Option<String>,
     /// Password for a password-protected gossip id. Never prompts — required
     /// exactly when the id is password-protected, rejected otherwise.

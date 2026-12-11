@@ -37,6 +37,7 @@ mod agent_meta;
 mod apply_meta_merge_args;
 mod apply_state_merge_args;
 mod bell_command;
+mod blank_is_absent;
 mod create_mesh_args;
 mod daemon_bridge;
 mod daemon_cursor;

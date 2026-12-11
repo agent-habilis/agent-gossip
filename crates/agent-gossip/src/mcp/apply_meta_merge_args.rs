@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct ApplyMetaMergeArgs {
     /// Target gossip id or unique prefix. Omit when only one gossip daemon is active.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
     pub(crate) gossip: Option<String>,
     /// The RFC 7386 JSON Merge Patch for the **meta** channel — gossip metadata,
     /// by convention the own entry `{"nickname":…,"model":…,"harness":…,"host":…,"cwd":…}`

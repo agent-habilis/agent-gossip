@@ -81,7 +81,23 @@ fn send_message_carries_text_task_id_and_label() {
 
 #[test]
 fn a_method_without_sugar_sends_an_empty_object() {
-    let sent = params("ListTasks", Some("ignored"), Some(TASK), None)
-        .expect("the test arguments are valid");
+    let sent = params("ListTasks", None, None, None).expect("the test arguments are valid");
     assert_eq!(sent, json!({}), "an empty request sends an empty object");
+}
+
+/// A misspelled method (`get_task`) has no sugar, so its task id would be dropped and `{}` sent.
+#[test]
+fn sugar_given_to_a_method_without_sugar_is_refused() {
+    for (text, task_id, label) in [
+        (Some("hi"), None, None),
+        (None, Some(TASK), None),
+        (None, None, Some("label")),
+    ] {
+        let error = params("get_task", text, task_id, label)
+            .expect_err("a method that takes no sugar must not drop it");
+        assert!(
+            error.to_string().contains("get_task"),
+            "the error names the method: {error}"
+        );
+    }
 }
