@@ -1166,7 +1166,8 @@ fn fetch_messages_long_parks_then_times_out_empty() {
 /// A lone session whose start traffic is read, so that the next long fetch parks for the whole
 /// window (6 s here).
 fn client_with_a_drained_session(base_id: u64) -> McpClient {
-    let mut client = McpClient::spawn_with_args(&["--longpoll-max-ms", "6000"]);
+    let mut client =
+        McpClient::spawn_with_args(&["--longpoll-max-ms", "6000", "--ping-window-secs", "2"]);
     client.create_and_get_mesh(base_id);
     // The daemon publishes its own agent card a moment after the create.
     std::thread::sleep(Duration::from_secs(2));
