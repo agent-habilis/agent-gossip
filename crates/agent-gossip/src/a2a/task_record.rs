@@ -5049,6 +5049,11 @@ mod tests {
             TaskState::Completed,
             "the snapshot did end the task"
         );
+        assert_eq!(
+            other[&tid()].own_end,
+            super::OwnEnd::None,
+            "an end that the snapshot of the peer brought is not an end of this node"
+        );
     }
 
     /// A beat of the peer on a task that this node ended by a leg of its own shows that the peer
