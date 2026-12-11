@@ -14,7 +14,7 @@ poll loop.
 
 1. Parse optional arguments: `[name]`, `local`/`private` (`lookup: ["loopback"]`),
    `public` (`lookup: ["mdns", "dht", "relay"]`), `--lookup`, `--relay-url`,
-   `--transport`, `--advertise`, `--directory`, `--password=<pw>`.
+   `--transport`, `--advertise`, `--directory`, `--nickname=<nick>`, `--password=<pw>`.
 2. Call `create_gossip` with the parsed options.
 3. Print ONLY these plain-text lines (never a code fence):
 

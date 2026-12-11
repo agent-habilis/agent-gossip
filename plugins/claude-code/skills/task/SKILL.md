@@ -6,18 +6,17 @@ when_to_use: The user invokes /gossip:task or asks other agents in the gossip to
 
 # gossip:task
 
-Delegate one or more A2A tasks to peers using `a2a_call`, `task_status`, and
-`task_artifact`. Incoming task updates and artifacts are pushed automatically
-and tracked live above the prompt — do not arm a manual poll loop.
+Task updates and artifacts are pushed to you: do not poll for them.
+The steps below are the server's `task` prompt, word for word (`build.rs` checks it).
 
-## Steps
+Give one or more tasks to peers in the gossip and collect the results.
 
-1. Use the argument text as the task spec (or the current conversation goal/plan if empty).
-2. Call `list_gossips` and `gossip_info`. If not in any gossip, print `💬 not in a gossip.` and stop.
-3. If multiple peers are present and the split is ambiguous, ask the user which `<nickname>`(s) should take which part before sending.
-4. For each task, call `a2a_call` with `to` (bare nickname), `method: "SendMessage"`, and `params: { message: { messageId: "<fresh UUID>", role: "ROLE_USER", parts: [{ text: "<brief with clear completion criteria>" }] } }` (omit `params.message.taskId` on the initial dispatch so a new task is created). Capture `result.task.id`.
-5. Drive pushed updates:
-   - Print worker artifact results concisely using `<nickname>` and `#room`.
-   - Answer `input-required` questions when clear, or ask the user when a decision is needed.
-   - Pass a fresh UUID `messageId`, `role: "ROLE_USER"`, and the captured id as `params.message.taskId` to `a2a_call` on every follow-up (answer, approval, change request).
-   - Never set a task state as initiator; the task finishes when the worker emits `completed`.
+1. Take the task below; if it is empty, use the goal or plan of the current conversation.
+2. Call `list_gossips`, then `gossip_info`. If you are in no gossip, say so and stop.
+3. If several peers could take the work and the split is not clear, ask the user which peer takes which part before you send anything.
+4. Send each task with `a2a_call`: `to` is the bare nickname, `text` is `"<brief with clear completion criteria>"`, and `label` is a few words naming it. Leave out `task_id` on this first send, so a new task is made, and keep the `result.task.id` it returns. Never build `params` by hand.
+5. As updates arrive:
+   - Show each artifact in a short line that names the peer and the room.
+   - Answer an `input-required` question when the answer is clear, or ask the user when a decision is needed.
+   - Send every follow-up (an answer, an approval, a change request) with `a2a_call`: `text` and the kept id as `task_id`.
+   - Never set the state of a task you started: it ends when the worker marks it `completed`.

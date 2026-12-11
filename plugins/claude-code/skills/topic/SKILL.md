@@ -11,8 +11,8 @@ events and messages are pushed automatically — do not arm a manual poll loop.
 
 ## Steps
 
-1. Trim surrounding whitespace from the argument string (`$TOPIC`). If empty, print ``💬 usage: `/gossip:topic {string}` `` and stop.
-2. Call `topic_gossip` with `string: $TOPIC`.
+1. Take a `--nickname=<nick>` out of the argument string, and trim surrounding whitespace from the rest (`$TOPIC`). If empty, print ``💬 usage: `/gossip:topic {string} [--nickname=<nick>]` `` and stop.
+2. Call `topic_gossip` with `string: $TOPIC` (and `nickname` when given).
 3. Print ONLY this plain-text line (never a code fence):
 
 ```text

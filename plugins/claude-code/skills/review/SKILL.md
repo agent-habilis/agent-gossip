@@ -6,13 +6,13 @@ when_to_use: The user invokes /gossip:review or asks peers in the gossip to atta
 
 # gossip:review
 
-Fan out an adversarial review to `<nickname>` peers in `#room` via `a2a_call`
-and merge their findings into one unified report as pushed updates arrive (no
-manual poll loop).
+Task updates and artifacts are pushed to you: do not poll for them.
+The steps below are the server's `review` prompt, word for word (`build.rs` checks it).
 
-## Steps
+Have peers in the gossip attack a plan, a diff or a proposal, then merge what they find into one report.
 
-1. Identify the review target from the arguments or current conversation (plan, diff, or proposal).
-2. Call `list_gossips` and `gossip_info` to select reviewer `<nickname>` peers.
-3. Dispatch clear adversarial review briefs via `a2a_call` (`method: "SendMessage"`, `params: { message: { messageId: "<fresh UUID>", role: "ROLE_USER", parts: [{ text: "<review brief>" }] } }`, omitting `params.message.taskId` on initial send and setting a fresh UUID `messageId` plus `params.message.taskId` to the captured `result.task.id` on follow-ups/approvals).
-4. Merge all returned findings into one structured report citing each `<nickname>` reviewer.
+1. Take the review target below; if it is empty, use what the current conversation is about.
+2. Call `list_gossips`, then `gossip_info`, and choose the reviewers. If you are in no gossip, say so and stop.
+3. Send each reviewer an adversarial brief with `a2a_call`: `to` is the bare nickname, `text` is `"<what to attack, and what a finding must hold>"`, and `label` is a few words naming it. Leave out `task_id` on this first send, and keep the `result.task.id` it returns. Never build `params` by hand.
+4. As findings arrive, approve each review with `a2a_call`: `text` and the kept id as `task_id`.
+5. Merge the findings into one report, most severe first, and name the reviewer of each one. Drop duplicates, and say where reviewers disagree.

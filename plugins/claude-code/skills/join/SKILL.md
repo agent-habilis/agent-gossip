@@ -12,8 +12,8 @@ loop.
 
 ## Steps
 
-1. If no gossip id or invite was provided, print ``💬 usage: `/gossip:join {hash} [--password=<pw>]` `` and stop.
-2. Call `join_gossip` with `gossip` (and `password` if supplied — never echo the password).
+1. If no gossip id or invite was provided, print ``💬 usage: `/gossip:join {hash} [--nickname=<nick>] [--password=<pw>]` `` and stop.
+2. Call `join_gossip` with `gossip` (and `nickname` from `--nickname=<nick>`, and `password` from `--password=<pw>` — never echo the password).
 3. Print ONLY this plain-text line (never a code fence):
 
 ```text

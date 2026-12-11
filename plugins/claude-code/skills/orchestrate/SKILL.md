@@ -6,15 +6,15 @@ when_to_use: The user invokes /gossip:orchestrate or asks to run work as an orch
 
 # gossip:orchestrate
 
-Break a goal into independent parallel subtasks, delegate them to `<nickname>`
-peers in `#room` via `a2a_call`, coordinate shared state with
-`apply_state_merge`, and verify results as pushed updates arrive (no manual
-poll loop).
+Task updates and artifacts are pushed to you: do not poll for them.
+The steps below are the server's `orchestrate` prompt, word for word (`build.rs` checks it).
 
-## Steps
+Run this goal as an orchestra: you plan, delegate and verify, and peers in the gossip do the subtasks in parallel.
 
-1. Use the argument text as the goal (or the current conversation goal if empty).
-2. Call `list_gossips` and `gossip_info` to see available `<nickname>` peers.
-3. Propose the subtask split and ask the user if the assignment is ambiguous.
-4. Dispatch each subtask with `a2a_call`: `to` (bare nickname), `method: "SendMessage"`, and `params: { message: { messageId: "<fresh UUID>", role: "ROLE_USER", parts: [{ text: "<brief with clear completion criteria>" }] } }`. Omit `params.message.taskId` on the initial dispatch, so a new task is created, and capture `result.task.id`. On every follow-up (answer, approval, change request), send a fresh `messageId` and the captured id as `params.message.taskId`.
-5. Verify returned artifacts and approve each worker so they emit `completed`.
+1. Take the goal below; if it is empty, use the goal of the current conversation.
+2. Call `list_gossips`, then `gossip_info`, to see which peers are in the room. If you are in no gossip, say so and stop.
+3. Split the goal into independent subtasks with clear completion criteria. If who should take which part is not clear, ask the user before you send anything.
+4. Send each subtask with `a2a_call`: `to` is the peer's bare nickname, `text` is `"<brief>"`, and `label` is a few words naming it. Leave out `task_id` on this first send, so a new task is made, and keep the `result.task.id` it returns. Never build `params` by hand.
+5. Keep shared facts that all workers need in the shared state with `apply_state_merge`.
+6. As updates arrive, answer each worker's question, check each artifact against its criteria, and approve it: `a2a_call` with `text` and the kept id as `task_id`. The worker then marks its task `completed`. Never set the state of a task you started.
+7. When every subtask is done, report the result to the user, naming each peer and what it did.

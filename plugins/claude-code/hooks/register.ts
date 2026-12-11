@@ -1,9 +1,47 @@
 import type { EngineInterface, On } from 'claude-code';
 
+import {
+  MAX_TRACKED_CURSORS,
+  MAX_WATCHERS,
+  TASK_SHIMMER_INTERVAL_MS,
+  type GraphRole,
+  type RoomEntry,
+  type SurfacedEvent,
+  type TaskBoard,
+  type TrackedTask,
+  agentGossipBin,
+  applyTaskEvents,
+  noticeSegments,
+  paintSegments,
+  formatNickRef,
+  formatPushPrompt,
+  formatRoomRef,
+  formatStatusSection,
+  formatTaskMiddle,
+  formatTaskSummaryHeader,
+  getTaskIcon,
+  graphRoleOf,
+  hasWorkingTasks,
+  isHiddenByEnv,
+  isWorkingTask,
+  maxSeqOf,
+  parseEventArray,
+  parseMetaDocument,
+  parsePeers,
+  parseSessionList,
+  pruneTasks,
+  selectVisibleTasks,
+  shouldHideCompletedTasks,
+  splitPolledEvents,
+  splitShimmerSegments,
+  syncRefreshed,
+  truncate,
+  watcherKey,
+} from './gossip-core';
+
+const PLAIN_PAINT = { ref: (text: string) => text, code: (text: string) => text };
+
 const ROOM_SYNC_INTERVAL_MS = 3000;
-const TASK_SHIMMER_INTERVAL_MS = 130;
-const TASK_SHIMMER_BAND_WIDTH = 4;
-const TASK_SHIMMER_PAUSE_STEPS = 12;
 const CLI_TIMEOUT_MS = 8000;
 const LONG_POLL_MAX_SECS = 55;
 const LONG_POLL_TIMEOUT_MS = 70000;
@@ -16,68 +54,6 @@ const GOSSIP_TOOL_PREFIXES = [
   'agent-gossip:',
   'gossip:',
 ] as const;
-const MAX_TRACKED_CURSORS = 64;
-const MAX_WATCHERS = 64;
-const MAX_TRACKED_TASKS = 64;
-const MAX_VISIBLE_TASKS = 5;
-export const COMPLETED_TASKS_HIDE_MS = 2 * 60 * 1000;
-
-export interface RoomEntry {
-  gossip: string;
-  name?: string;
-  nickname?: string;
-  pubkey?: string;
-  topic?: string;
-  peer_count?: number;
-  peers?: number;
-  pid?: number;
-  password?: boolean;
-}
-
-export interface PeerEntry {
-  nickname: string;
-  pubkey?: string;
-  path?: string | null;
-  last_seen_secs_ago?: number | null;
-  quiet?: boolean;
-}
-
-export interface SurfacedEvent {
-  seq?: number;
-  event?: string;
-  type?: string;
-  gossip?: string;
-  author?: string;
-  to?: string;
-  task_id?: string;
-  kind?: string;
-  state?: string;
-  label?: string;
-  waiting_user?: boolean;
-  progress?: number | null;
-  self?: boolean;
-  is_self?: boolean;
-  display?: string;
-  body?: string;
-  text?: string;
-  is_visible?: boolean;
-  visible?: boolean;
-  reason?: string;
-  peer?: string;
-  nickname?: string;
-  lost?: number;
-}
-
-export interface TrackedTask {
-  taskId: string;
-  gossip: string;
-  counterparty: string;
-  label: string;
-  badge: string;
-  status: 'open' | 'done' | 'dropped';
-  progress?: number;
-  updatedAt: number;
-}
 
 interface CliResult {
   ok: boolean;
@@ -85,7 +61,7 @@ interface CliResult {
   error?: string;
 }
 
-interface RuntimeState {
+interface RuntimeState extends TaskBoard {
   rooms: RoomEntry[];
   lastFingerprint: string;
   stopPolling: (() => void) | null;
@@ -99,15 +75,11 @@ interface RuntimeState {
   tasksAutoHidden: boolean;
   /** `AGENT_GOSSIP_HIDE_HEADER`: a statusline that already shows the room makes the header a duplicate. */
   hideHeader: boolean;
+  /** `AGENT_GOSSIP_HIDE_TASK_LIST`: the same choice for the task list under the header. */
+  hideTaskList: boolean;
   /** This agent's role in a graph, from the meta of the room the header shows. */
   primaryGraph: GraphRole | null;
   refreshing: Promise<void> | null;
-}
-
-/** This agent's place in an agent-graph: its node, and the name of the graph instance. */
-export interface GraphRole {
-  node: string;
-  instance?: string;
 }
 
 const runtime: RuntimeState = {
@@ -123,9 +95,19 @@ const runtime: RuntimeState = {
   allTasksClosedAt: null,
   tasksAutoHidden: false,
   hideHeader: false,
+  hideTaskList: false,
   primaryGraph: null,
   refreshing: null,
 };
+
+// After a binary upgrade, the installed plugin still holds the old binary's copy until the binary
+// rewrites it; Claude Code loads the new copy on /reload-plugins.
+async function syncInstall($: EngineInterface): Promise<void> {
+  const res = await runCli($, ['plug', '--sync']);
+  if (res.ok && syncRefreshed(res.stdout, 'claude-code')) {
+    $.ui.toast('agent-gossip updated its plugin: run /reload-plugins to load it');
+  }
+}
 
 async function runCli(
   $: EngineInterface,
@@ -133,7 +115,7 @@ async function runCli(
   timeoutMs = CLI_TIMEOUT_MS,
 ): Promise<CliResult> {
   try {
-    const res = await $.process.run(['agent-gossip', ...args], { timeoutMs });
+    const res = await $.process.run([agentGossipBin(), ...args], { timeoutMs });
     const stdout = res && typeof res.stdout === 'string' ? res.stdout : '';
     const stderr = res && typeof res.stderr === 'string' ? res.stderr : '';
     const exitCode = res && typeof res.exitCode === 'number' ? res.exitCode : 0;
@@ -166,221 +148,6 @@ function setRoomCursor(gossip: string, seq: number): void {
   runtime.lastSeqByGossip.set(gossip, seq);
 }
 
-const PASSIVE_EVENTS = new Set([
-  'presence',
-  'ping_report',
-  'peer_timeout',
-  'peer_return',
-  'task_overdue',
-  'events_lost',
-]);
-
-// The daemon hides these from a printed poll, but each one asks the agent to act on a task.
-const HIDDEN_WAKING_EVENTS = new Set(['task_timeout', 'checkin_due', 'task_gap']);
-
-const ENDED_TASK_STATES = new Set(['failed', 'rejected', 'canceled']);
-
-export function splitInboundEvents(
-  events: SurfacedEvent[],
-  ownNickname: string | undefined,
-): { passive: SurfacedEvent[]; waking: SurfacedEvent[] } {
-  const passive: SurfacedEvent[] = [];
-  const waking: SurfacedEvent[] = [];
-  for (const ev of events) {
-    const isSelf =
-      ev.self === true || ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
-    if (isSelf) continue;
-    if (ev.event === 'task') {
-      if (
-        ev.kind === 'message' ||
-        ev.state === 'input-required' ||
-        ENDED_TASK_STATES.has(ev.state ?? '')
-      ) {
-        waking.push(ev);
-      }
-      continue;
-    }
-    if (ev.event && HIDDEN_WAKING_EVENTS.has(ev.event)) {
-      waking.push(ev);
-      continue;
-    }
-    if (ev.is_visible === false || ev.visible === false) continue;
-    const isPassive =
-      ev.type === 'presence' || (Boolean(ev.event) && PASSIVE_EVENTS.has(ev.event!));
-    if (isPassive) {
-      if (ev.display || ev.body || ev.text) {
-        passive.push(ev);
-      }
-      continue;
-    }
-    if (ev.event === 'message' || ev.event === 'nickname_held') {
-      if (ev.display || ev.body || ev.text) {
-        waking.push(ev);
-      }
-      continue;
-    }
-  }
-  return { passive, waking };
-}
-
-export function filterPushableEvents(
-  events: SurfacedEvent[],
-  ownNickname: string | undefined,
-): SurfacedEvent[] {
-  return splitInboundEvents(events, ownNickname).waking;
-}
-
-function formatRoomRef(room: { name?: string; gossip?: string }, maxLen = 12): string {
-  return `#${room.name || truncate(room.gossip || '', maxLen)}`;
-}
-
-function formatNickRef(nickname: string | undefined): string {
-  return `<${nickname || 'peer'}>`;
-}
-
-let taskUpdateSeq = 0;
-
-export function trackTaskEvent(
-  tasks: Map<string, TrackedTask>,
-  ev: SurfacedEvent,
-  gossip: string,
-  ownNickname: string | undefined,
-): boolean {
-  const taskId = ev.task_id;
-  if (!taskId) return false;
-  if (
-    ev.event !== 'task' &&
-    ev.event !== 'task_progress' &&
-    ev.event !== 'task_timeout' &&
-    ev.event !== 'task_overdue'
-  ) {
-    return false;
-  }
-
-  const existing = tasks.get(taskId);
-  const isSelf =
-    ev.self === true || ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
-  const counterparty = isSelf
-    ? ev.to || existing?.counterparty || 'peer'
-    : ev.author || existing?.counterparty || 'peer';
-  const rawLabel = (ev.label || existing?.label || ev.body || ev.text || taskId)
-    .replace(/\s+/g, ' ')
-    .trim();
-  const label = rawLabel.length > 512 ? rawLabel.slice(0, 512) : rawLabel;
-
-  let badge = existing?.badge ?? 'waiting';
-  let status: 'open' | 'done' | 'dropped' = existing?.status ?? 'open';
-
-  if (ev.event === 'task_timeout') {
-    badge = 'dropped';
-    status = 'dropped';
-  } else if (ev.event === 'task_overdue') {
-    badge = ev.waiting_user ? 'waiting-user' : 'overdue';
-    status = 'open';
-  } else if (ev.event === 'task_progress') {
-    badge = existing?.badge ?? 'working';
-    status = 'open';
-  } else if (ev.state === 'completed') {
-    badge = 'done';
-    status = 'done';
-  } else if (ev.state === 'failed' || ev.state === 'canceled' || ev.state === 'rejected') {
-    badge = 'dropped';
-    status = 'dropped';
-  } else if (ev.state === 'input-required') {
-    if (ev.kind === 'artifact-update') {
-      badge = isSelf ? 'sent' : 'result';
-    } else if (ev.kind === 'status-update') {
-      badge = isSelf ? 'asked' : 'question';
-    }
-    status = 'open';
-  } else if (ev.state === 'working') {
-    badge = ev.waiting_user ? 'waiting-user' : 'working';
-    status = 'open';
-  } else if (ev.kind === 'message') {
-    badge = isSelf ? (existing ? existing.badge : 'waiting') : 'working';
-    status = 'open';
-  }
-
-  const progress =
-    typeof ev.progress === 'number'
-      ? Math.max(0, Math.min(100, Math.round(ev.progress)))
-      : existing?.progress;
-
-  if (!tasks.has(taskId) && tasks.size >= MAX_TRACKED_TASKS) {
-    const oldest = tasks.keys().next().value;
-    if (oldest !== undefined) {
-      tasks.delete(oldest);
-    }
-  }
-  taskUpdateSeq += 1;
-  tasks.set(taskId, {
-    taskId,
-    gossip,
-    counterparty,
-    label,
-    badge,
-    status,
-    progress,
-    updatedAt: taskUpdateSeq,
-  });
-  return true;
-}
-
-export function isWorkingTask(task: TrackedTask): boolean {
-  return task.status === 'open' && task.badge === 'working';
-}
-
-export function shouldHideCompletedTasks(
-  tasks: TrackedTask[],
-  allTasksClosedAt: number | null,
-  now: number,
-): boolean {
-  if (tasks.length === 0 || allTasksClosedAt === null) return false;
-  if (tasks.some((task) => task.status === 'open')) return false;
-  return now - allTasksClosedAt >= COMPLETED_TASKS_HIDE_MS;
-}
-
-export interface TaskBoard {
-  tasks: Map<string, TrackedTask>;
-  allTasksClosedAt: number | null;
-  tasksAutoHidden: boolean;
-}
-
-function syncTasksClosedTimestamp(board: TaskBoard = runtime, now = Date.now()): void {
-  const allTasks = Array.from(board.tasks.values());
-  if (allTasks.length === 0 || allTasks.some((task) => task.status === 'open')) {
-    board.allTasksClosedAt = null;
-    board.tasksAutoHidden = false;
-    return;
-  }
-  if (board.allTasksClosedAt === null) {
-    board.allTasksClosedAt = now;
-    board.tasksAutoHidden = false;
-  }
-}
-
-/**
- * Track a batch of events on the board, and answer whether a task changed. The closure time follows each
- * event in order: a task that opens and closes in one batch must restart the hide timer, as it does
- * when its events come in separate batches.
- */
-export function applyTaskEvents(
-  board: TaskBoard,
-  events: SurfacedEvent[],
-  gossip: string,
-  nickname: string,
-  now = Date.now(),
-): boolean {
-  let taskChanged = false;
-  for (const ev of events) {
-    if (trackTaskEvent(board.tasks, ev, gossip, nickname)) {
-      syncTasksClosedTimestamp(board, now);
-      taskChanged = true;
-    }
-  }
-  return taskChanged;
-}
-
 function toStopFn(handle: unknown): (() => void) | null {
   if (typeof handle === 'function') {
     return handle as () => void;
@@ -397,42 +164,11 @@ function toStopFn(handle: unknown): (() => void) | null {
   return null;
 }
 
-export function splitShimmerSegments(
-  text: string,
-  step: number,
-): Array<{ text: string; dim: boolean }> {
-  if (!text) return [];
-  const chars = Array.from(text);
-  const cycle = chars.length + TASK_SHIMMER_BAND_WIDTH + TASK_SHIMMER_PAUSE_STEPS;
-  const pos = (((step % cycle) + cycle) % cycle) - TASK_SHIMMER_BAND_WIDTH;
-  const start = Math.max(0, pos);
-  const end = Math.min(chars.length, pos + TASK_SHIMMER_BAND_WIDTH);
-  if (start >= end) {
-    return [{ text, dim: false }];
-  }
-  const segments: Array<{ text: string; dim: boolean }> = [];
-  if (start > 0) {
-    segments.push({ text: chars.slice(0, start).join(''), dim: false });
-  }
-  segments.push({ text: chars.slice(start, end).join(''), dim: true });
-  if (end < chars.length) {
-    segments.push({ text: chars.slice(end).join(''), dim: false });
-  }
-  return segments;
-}
-
-function hasWorkingTasks(): boolean {
-  for (const task of runtime.tasks.values()) {
-    if (isWorkingTask(task)) return true;
-  }
-  return false;
-}
-
 function syncTaskShimmer($: EngineInterface): void {
-  const shouldShimmer = runtime.sessionAlive && hasWorkingTasks();
+  const shouldShimmer = runtime.sessionAlive && hasWorkingTasks(runtime);
   if (shouldShimmer && !runtime.stopShimmer) {
     const stop = $.clock.every(TASK_SHIMMER_INTERVAL_MS, () => {
-      if (!runtime.sessionAlive || !hasWorkingTasks()) {
+      if (!runtime.sessionAlive || !hasWorkingTasks(runtime)) {
         if (runtime.stopShimmer) {
           runtime.stopShimmer();
           runtime.stopShimmer = null;
@@ -451,146 +187,6 @@ function syncTaskShimmer($: EngineInterface): void {
   }
 }
 
-export function formatTaskMiddle(task: TrackedTask): string {
-  if (task.status !== 'open') {
-    return ' · ';
-  }
-  const progress =
-    task.badge === 'working' && typeof task.progress === 'number' ? ` ${task.progress}%` : '';
-  return ` · ${task.badge}${progress} · `;
-}
-
-export function getTaskIcon(task: TrackedTask): string {
-  if (task.status === 'done') return '✅';
-  if (task.status === 'dropped') return '❌';
-  if (task.badge === 'working') return '🔄';
-  if (
-    task.badge === 'waiting' ||
-    task.badge === 'sent' ||
-    task.badge === 'asked' ||
-    task.badge === 'waiting-user'
-  ) {
-    return '⏳';
-  }
-  return '⬜';
-}
-
-export function formatTaskRow(task: TrackedTask): string {
-  return `${getTaskIcon(task)} ${formatNickRef(task.counterparty)}${formatTaskMiddle(task)}${task.label}`;
-}
-
-export function formatTaskSummaryHeader(tasks: TrackedTask[]): string {
-  const total = tasks.length;
-  const doneCount = tasks.filter((task) => task.status === 'done').length;
-  const openCount = tasks.filter((task) => task.status === 'open').length;
-  const base = `${doneCount}/${total} tasks done`;
-  return openCount > 0 ? `${base} · ${openCount} in progress` : base;
-}
-
-export function selectVisibleTasks(tasks: TrackedTask[]): {
-  visible: TrackedTask[];
-  overflowFooter: string | null;
-} {
-  const openTasks = tasks
-    .filter((task) => task.status === 'open')
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  const closedTasks = tasks
-    .filter((task) => task.status !== 'open')
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  const ordered = [...openTasks, ...closedTasks];
-  const visible = ordered.slice(0, MAX_VISIBLE_TASKS);
-  const hidden = ordered.slice(MAX_VISIBLE_TASKS);
-  if (hidden.length === 0) {
-    return { visible, overflowFooter: null };
-  }
-  const hiddenOpen = hidden.filter((task) => task.status === 'open').length;
-  const hiddenDone = hidden.filter((task) => task.status === 'done').length;
-  const hiddenDropped = hidden.filter((task) => task.status === 'dropped').length;
-  const buckets: string[] = [];
-  if (hiddenOpen > 0) buckets.push(`${hiddenOpen} in progress`);
-  if (hiddenDone > 0) buckets.push(`${hiddenDone} done`);
-  if (hiddenDropped > 0) buckets.push(`${hiddenDropped} dropped`);
-  const detail = buckets.length > 0 ? ` (${buckets.join(', ')})` : '';
-  return {
-    visible,
-    overflowFooter: `… +${hidden.length} ${hidden.length === 1 ? 'task' : 'tasks'}${detail}`,
-  };
-}
-
-export function formatEventLine(ev: SurfacedEvent): string {
-  if (ev.display) return ev.display;
-  const who = ev.author ? `${formatNickRef(ev.author)}: ` : '';
-  return `💬 ${who}${ev.body ?? ev.text ?? ''}`;
-}
-
-export function formatPushPrompt(room: RoomEntry, events: SurfacedEvent[]): string {
-  const lines: string[] = [];
-  for (const ev of events) {
-    if (ev.event === 'task') {
-      const from = formatNickRef(ev.author);
-      const taskId = ev.task_id ?? '';
-      const body = ev.body ?? ev.text ?? '';
-      if (ev.kind === 'message') {
-        lines.push(`💬 task from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`);
-      } else if (ev.state === 'input-required' && ev.kind === 'artifact-update') {
-        lines.push(
-          `💬 task result from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`,
-        );
-      } else if (ev.state === 'input-required' && ev.kind === 'status-update') {
-        lines.push(
-          `💬 task question from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`,
-        );
-      } else if (ENDED_TASK_STATES.has(ev.state ?? '')) {
-        lines.push(
-          `💬 task ${ev.state} from ${from} in ${formatRoomRef(room)} (task_id=${taskId}): ${body}`,
-        );
-      }
-      continue;
-    }
-    if (ev.event === 'task_timeout') {
-      lines.push(
-        `💬 task timeout in ${formatRoomRef(room)} (task_id=${ev.task_id ?? ''}): ${ev.reason ?? 'unknown'}`,
-      );
-      continue;
-    }
-    if (ev.event === 'checkin_due' || ev.event === 'task_gap') {
-      const state = ev.state ? `, state=${ev.state}` : '';
-      const text = ev.text ? `: ${ev.text}` : '';
-      lines.push(
-        `${formatEventLine(ev)} in ${formatRoomRef(room)} (task_id=${ev.task_id ?? ''}${state})${text}`,
-      );
-      continue;
-    }
-    lines.push(formatEventLine(ev));
-  }
-  return lines.join('\n');
-}
-
-/** The events of a poll answer, or `null` when the answer is not a JSON array. */
-function parseEventArray(stdout: string | undefined): SurfacedEvent[] | null {
-  if (!stdout) return null;
-  try {
-    const raw = JSON.parse(stdout) as unknown;
-    return Array.isArray(raw) ? (raw as SurfacedEvent[]) : null;
-  } catch {
-    return null;
-  }
-}
-
-function maxSeqOf(events: SurfacedEvent[], floor: number): number {
-  let maxSeq = floor;
-  for (const ev of events) {
-    if (typeof ev.seq === 'number' && ev.seq > maxSeq) {
-      maxSeq = ev.seq;
-    }
-  }
-  return maxSeq;
-}
-
-function daemonWatcherKey(room: { gossip: string; nickname?: string; pid?: number }): string {
-  return `${room.gossip}:${room.nickname ?? ''}:${room.pid ?? ''}`;
-}
-
 async function watchRoom(
   $: EngineInterface,
   key: string,
@@ -599,7 +195,7 @@ async function watchRoom(
   seedHistoryOnly: boolean,
 ): Promise<void> {
   runtime.activeWatchers.set(key, true);
-  let lastLoggedPassiveSeq = 0;
+  let lastLoggedNoticeSeq = 0;
   try {
     if (seedHistoryOnly && !runtime.lastSeqByGossip.has(key)) {
       // A room found at session start holds events from before this session, which the agent saw or
@@ -627,7 +223,7 @@ async function watchRoom(
       const maxSeq = maxSeqOf(snapshot, 0);
       const taskChanged = applyTaskEvents(runtime, snapshot, gossip, nickname);
       setRoomCursor(key, maxSeq);
-      lastLoggedPassiveSeq = maxSeq;
+      lastLoggedNoticeSeq = maxSeq;
       if (taskChanged) {
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
@@ -658,14 +254,8 @@ async function watchRoom(
       }
       if (!res.stdout) continue;
 
-      let parsed: SurfacedEvent[];
-      try {
-        const raw = JSON.parse(res.stdout) as unknown;
-        parsed = Array.isArray(raw) ? (raw as SurfacedEvent[]) : [];
-      } catch {
-        continue;
-      }
-      if (parsed.length === 0) continue;
+      const parsed = parseEventArray(res.stdout);
+      if (!parsed || parsed.length === 0) continue;
 
       const maxSeq = maxSeqOf(parsed, cursor);
       if (applyTaskEvents(runtime, parsed, gossip, nickname)) {
@@ -673,36 +263,36 @@ async function watchRoom(
         await $.ui.invalidate('ui.render');
       }
 
-      const { passive, waking } = splitInboundEvents(parsed, nickname);
-      for (const ev of passive) {
-        if (typeof ev.seq === 'number' && ev.seq <= lastLoggedPassiveSeq) continue;
-        const line = formatEventLine(ev);
-        await $.ui.log(line);
-        await $.session.append({
-          message: { type: 'system', content: [{ type: 'text', text: line }] },
-        });
-        if (typeof ev.seq === 'number' && ev.seq > lastLoggedPassiveSeq) {
-          lastLoggedPassiveSeq = ev.seq;
-        }
-      }
-      if (waking.length === 0) {
-        setRoomCursor(key, maxSeq);
-        continue;
-      }
-
+      const { notices, waking } = splitPolledEvents(parsed, nickname);
       const room =
         runtime.rooms.find((item) => item.gossip === gossip && item.nickname === nickname) ?? {
           gossip,
           nickname,
         };
+      for (const ev of notices) {
+        if (typeof ev.seq === 'number' && ev.seq <= lastLoggedNoticeSeq) continue;
+        // A transcript row is plain text: the line is built from the event's fields, so no
+        // markdown backtick of the daemon's `display` shows.
+        const line = paintSegments(noticeSegments(ev, room), PLAIN_PAINT);
+        await $.ui.log(line);
+        await $.session.append({
+          message: { type: 'system', content: [{ type: 'text', text: line }] },
+        });
+        if (typeof ev.seq === 'number' && ev.seq > lastLoggedNoticeSeq) {
+          lastLoggedNoticeSeq = ev.seq;
+        }
+      }
+      const text = formatPushPrompt(room, waking);
+      if (!text) {
+        setRoomCursor(key, maxSeq);
+        continue;
+      }
       await $.ui.invalidate('ui.render');
       // The cursor moves only when the prompt entered: a dropped or failed submit keeps the batch
       // pending, and the next poll answers it again.
       let entered = false;
       try {
-        const result = await $.prompt.submit({
-          text: formatPushPrompt(room, waking),
-        });
+        const result = await $.prompt.submit({ text });
         entered = result.drop === undefined;
       } catch {
         entered = false;
@@ -719,11 +309,10 @@ async function watchRoom(
 }
 
 function syncRoomWatchers($: EngineInterface, seedHistoryOnly: boolean): void {
-  const activeGossips = new Set(runtime.rooms.map((room) => room.gossip));
   const activeKeys = new Set(
     runtime.rooms
       .filter((room) => Boolean(room.gossip && room.nickname))
-      .map((room) => daemonWatcherKey(room)),
+      .map((room) => watcherKey(room)),
   );
   for (const key of Array.from(runtime.activeWatchers.keys())) {
     if (!activeKeys.has(key)) {
@@ -735,17 +324,12 @@ function syncRoomWatchers($: EngineInterface, seedHistoryOnly: boolean): void {
       runtime.lastSeqByGossip.delete(key);
     }
   }
-  for (const [taskId, task] of Array.from(runtime.tasks.entries())) {
-    if (!activeGossips.has(task.gossip)) {
-      runtime.tasks.delete(taskId);
-    }
-  }
-  syncTasksClosedTimestamp();
+  pruneTasks(runtime, new Set(runtime.rooms.map((room) => room.gossip)));
   syncTaskShimmer($);
   if (!runtime.sessionAlive) return;
   for (const room of runtime.rooms) {
     if (!room.gossip || !room.nickname) continue;
-    const key = daemonWatcherKey(room);
+    const key = watcherKey(room);
     if (runtime.activeWatchers.has(key)) continue;
     if (runtime.activeWatchers.size >= MAX_WATCHERS) break;
     // An unload of the plugin aborts the pending `$` call of a watcher, and the watcher ends with it.
@@ -800,27 +384,12 @@ async function refreshRoomsOnce($: EngineInterface, seedHistoryOnly: boolean): P
   } else if (
     runtime.allTasksClosedAt !== null &&
     !runtime.tasksAutoHidden &&
-    shouldHideCompletedTasks(Array.from(runtime.tasks.values()), runtime.allTasksClosedAt, Date.now())
+    shouldHideCompletedTasks(runtime, Date.now())
   ) {
     runtime.tasksAutoHidden = true;
     await $.ui.invalidate('ui.render');
   }
   syncRoomWatchers($, seedHistoryOnly);
-}
-
-export function parseSessionList(stdout: string): RoomEntry[] {
-  if (!stdout) return [];
-  try {
-    const parsed = JSON.parse(stdout) as
-      | RoomEntry[]
-      | { sessions?: RoomEntry[]; gossips?: RoomEntry[] };
-    if (Array.isArray(parsed)) return parsed;
-    if (Array.isArray(parsed?.sessions)) return parsed.sessions;
-    if (Array.isArray(parsed?.gossips)) return parsed.gossips;
-    return [];
-  } catch {
-    return [];
-  }
 }
 
 export function isGossipToolName(name: unknown): boolean {
@@ -914,123 +483,31 @@ export function formatAbovePromptText(
   return `💬 on ${label}${extra}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`;
 }
 
-/** Only `1` and `true` hide the header, so a typo or an empty value leaves it shown. */
-export function isHeaderHidden(value: string | undefined): boolean {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true';
-}
-
-/**
- * This agent's graph role from a gossip meta document. Its own entry is the one keyed by its pubkey;
- * only where the session gave no pubkey is it found by nickname. With a pubkey and no entry yet (just
- * joined), there is no role: another entry with the same nickname is a departed key or a peer's.
- * `null` when the agent holds no node.
- */
-export function graphRoleOf(document: unknown, room: RoomEntry): GraphRole | null {
-  if (!document || typeof document !== 'object') return null;
-  const entries = document as Record<string, unknown>;
-  const own = room.pubkey
-    ? entries[room.pubkey]
-    : Object.values(entries).find(
-        (entry) =>
-          Boolean(room.nickname) &&
-          typeof entry === 'object' &&
-          entry !== null &&
-          (entry as { nickname?: unknown }).nickname === room.nickname,
-      );
-  if (!own || typeof own !== 'object') return null;
-  const { node, instance } = own as { node?: unknown; instance?: unknown };
-  if (typeof node !== 'string' || !node) return null;
-  return typeof instance === 'string' && instance ? { node, instance } : { node };
-}
-
 async function readPrimaryGraph($: EngineInterface, room: RoomEntry | undefined): Promise<GraphRole | null> {
   if (!room?.nickname) return null;
   const res = await runCli($, ['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname]);
-  if (!res.ok || !res.stdout) return null;
-  try {
-    const parsed = JSON.parse(res.stdout) as { document?: unknown };
-    return graphRoleOf(parsed.document, room);
-  } catch {
-    return null;
-  }
+  return res.ok ? graphRoleOf(parseMetaDocument(res.stdout), room) : null;
 }
 
-function truncate(text: string, max: number): string {
-  if (typeof text !== 'string') return '';
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
-
-interface MetaSlot {
-  model?: unknown;
-  harness?: unknown;
-  host?: unknown;
-  cwd?: unknown;
-  status?: unknown;
-}
-
-/** A peer-written meta value as one markdown table cell: a scalar only, with no pipe or line break. */
-function tableCell(value: unknown): string {
-  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
-    return '';
-  }
-  return String(value).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
-}
-
+/** The `/gossip-status` report: one section per room, the rooms asked at once. */
 async function buildStatusReport($: EngineInterface, rooms: RoomEntry[]): Promise<string> {
   if (!rooms.length) {
     return '💬 not in a gossip.';
   }
-  const sections: string[] = [];
-  for (const room of rooms) {
-    const label = room.topic ? room.topic : formatRoomRef(room);
-    let roster: PeerEntry[] = [];
-    let metaDoc: Record<string, MetaSlot> = {};
-    if (room.nickname) {
+  const sections = await Promise.all(
+    rooms.map(async (room) => {
+      if (!room.nickname) return formatStatusSection(room, [], {});
       const [peersRes, metaRes] = await Promise.all([
         runCli($, ['peers', '--gossip', room.gossip, '--nickname', room.nickname]),
         runCli($, ['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname]),
       ]);
-      if (peersRes.ok && peersRes.stdout) {
-        try {
-          const parsed = JSON.parse(peersRes.stdout) as { peers?: PeerEntry[] };
-          roster = Array.isArray(parsed.peers) ? parsed.peers : [];
-        } catch {
-          roster = [];
-        }
-      }
-      if (metaRes.ok && metaRes.stdout) {
-        try {
-          const parsed = JSON.parse(metaRes.stdout) as { document?: Record<string, MetaSlot> };
-          metaDoc = parsed.document && typeof parsed.document === 'object' ? parsed.document : {};
-        } catch {
-          metaDoc = {};
-        }
-      }
-    }
-    const activeCount = roster.filter((peer) => !peer.quiet).length + 1;
-    const quietCount = roster.filter((peer) => peer.quiet).length;
-    const quietPart = quietCount > 0 ? ` · ${quietCount} quiet` : '';
-    const headerLine = `💬 \`${label}\` · ${activeCount} ${activeCount === 1 ? 'peer' : 'peers'}${quietPart} · join \`${room.gossip}\``;
-
-    const ownMeta = room.pubkey ? (metaDoc[room.pubkey] ?? {}) : {};
-    const rows: string[] = [
-      '| peer | transport | model | harness | host | cwd | status | last seen |',
-      '| ---- | --------- | ----- | ------- | ---- | --- | ------ | --------- |',
-      `| \`${formatNickRef(room.nickname)} (you)\` | — | ${tableCell(ownMeta.model)} | ${tableCell(ownMeta.harness)} | ${tableCell(ownMeta.host)} | ${tableCell(ownMeta.cwd)} | ${tableCell(ownMeta.status)} | — |`,
-    ];
-    for (const peer of roster) {
-      const slot = peer.pubkey ? (metaDoc[peer.pubkey] ?? {}) : {};
-      const transport = peer.quiet ? '—' : (peer.path ?? '—');
-      const seenBase =
-        typeof peer.last_seen_secs_ago === 'number' ? `${peer.last_seen_secs_ago}s ago` : '—';
-      const lastSeen = peer.quiet ? `quiet · ${seenBase}` : seenBase;
-      rows.push(
-        `| \`${formatNickRef(peer.nickname)}\` | ${transport} | ${tableCell(slot.model)} | ${tableCell(slot.harness)} | ${tableCell(slot.host)} | ${tableCell(slot.cwd)} | ${tableCell(slot.status)} | ${lastSeen} |`,
+      return formatStatusSection(
+        room,
+        peersRes.ok ? parsePeers(peersRes.stdout) : [],
+        metaRes.ok ? parseMetaDocument(metaRes.stdout) : {},
       );
-    }
-    sections.push(`${headerLine}\n\n${rows.join('\n')}`);
-  }
+    }),
+  );
   return sections.join('\n\n');
 }
 
@@ -1056,11 +533,14 @@ export function register(on: On): void {
     }
     runtime.sessionAlive = true;
     try {
-      runtime.hideHeader = isHeaderHidden(await $.env.get('AGENT_GOSSIP_HIDE_HEADER'));
+      runtime.hideHeader = isHiddenByEnv(await $.env.get('AGENT_GOSSIP_HIDE_HEADER'));
+      runtime.hideTaskList = isHiddenByEnv(await $.env.get('AGENT_GOSSIP_HIDE_TASK_LIST'));
     } catch {
-      // A host that cannot read the variable keeps the header shown.
+      // A host that cannot read the variables keeps the whole band shown.
       runtime.hideHeader = false;
+      runtime.hideTaskList = false;
     }
+    syncInstall($).catch(() => undefined);
     await refreshRooms($, { seedHistoryOnly: true });
     if (!runtime.stopPolling) {
       const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
@@ -1109,8 +589,9 @@ export function register(on: On): void {
     const primary = runtime.rooms[0];
     const allTasks = Array.from(runtime.tasks.values());
     const showTasks =
+      !runtime.hideTaskList &&
       allTasks.length > 0 &&
-      !shouldHideCompletedTasks(allTasks, runtime.allTasksClosedAt, Date.now());
+      !shouldHideCompletedTasks(runtime, Date.now());
     const showHeader = Boolean(primary) && !runtime.hideHeader;
     if (!showHeader && !showTasks) return next(event);
     const { Box, Text } = await $.ui.resolve(event);
@@ -1168,6 +649,8 @@ export function register(on: On): void {
             : [Text({ dimColor: isClosed, children: [bodyText] })];
         rows.push(
           Text({
+            // One row per task: the label is fitted above, and the edge cuts anything wider still.
+            wrap: 'truncate-end',
             children: [
               Text({ dimColor: isClosed, children: [iconPrefix] }),
               Text({ color: 'blue', dimColor: isClosed, children: [nickText] }),
@@ -1187,12 +670,12 @@ export function register(on: On): void {
   });
 
   // A pushed prompt is how the plugin hands an event to Claude; its row in the transcript is plumbing,
-  // and Claude's reply already says what happened. The row draws nothing, and ctrl+o still shows it.
+  // and Claude's reply already says what happened. The row draws nothing even when `isExpanded`: the
+  // engine sets it for a short body under the plugin's speaker label too, not only for ctrl+o.
   on(
     'ui.render',
     { component: 'UserMessage', props: { origin: { kind: 'plugin', name: 'gossip' } } },
     async ($, event, next) => {
-      if ((event.props as { isExpanded?: boolean }).isExpanded) return next(event);
       const { Box } = await $.ui.resolve(event);
       return Box({ children: [] });
     },

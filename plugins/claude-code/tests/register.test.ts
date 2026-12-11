@@ -1,28 +1,26 @@
 import type { On } from 'claude-code';
 import { type Engine, expect, mock, test } from 'claude-code/testing';
 import {
+  agentGossipBin,
   applyTaskEvents,
   COMPLETED_TASKS_HIDE_MS,
-  filterPushableEvents,
-  formatAbovePromptText,
   formatPushPrompt,
   formatTaskRow,
   formatTaskSummaryHeader,
-  formatToolSummary,
   graphRoleOf,
-  isGossipToolName,
-  isHeaderHidden,
+  isHiddenByEnv,
   isWorkingTask,
   parseSessionList,
-  register,
   selectVisibleTasks,
   shouldHideCompletedTasks,
-  splitInboundEvents,
+  splitPolledEvents,
   splitShimmerSegments,
+  syncRefreshed,
   trackTaskEvent,
   type TaskBoard,
   type TrackedTask,
-} from '../hooks/register';
+} from '../hooks/gossip-core';
+import { formatAbovePromptText, formatToolSummary, isGossipToolName, register } from '../hooks/register';
 
 const DEFAULT_SCROLL = {
   offset: 0,
@@ -104,7 +102,7 @@ test('renders AbovePrompt status band after refreshing active rooms', async ($, 
 });
 
 for (const isExpanded of [false, true]) {
-  test(`a pushed prompt row ${isExpanded ? 'shows in ctrl+o' : 'draws nothing in the transcript'}`, async ($) => {
+  test(`a pushed prompt row draws nothing (isExpanded ${isExpanded})`, async ($) => {
     const row = await $.ui.mount({
       plugin: 'gossip',
       surface: 'terminal',
@@ -118,12 +116,8 @@ for (const isExpanded of [false, true]) {
     });
     const drawn = JSON.stringify(await row.drawn());
     row.unmount();
-    if (isExpanded) {
-      expect(drawn).toContain('"type":"engine"');
-    } else {
-      expect(drawn).not.toContain('"type":"engine"');
-      expect(drawn).toContain('"type":"Box"');
-    }
+    expect(drawn).not.toContain('"type":"engine"');
+    expect(drawn).toContain('"type":"Box"');
   });
 }
 
@@ -218,12 +212,12 @@ test('the graph role is read from the own meta entry, by pubkey or else by nickn
 });
 
 test('only 1 and true hide the header', () => {
-  expect(isHeaderHidden('1')).toBe(true);
-  expect(isHeaderHidden(' TRUE ')).toBe(true);
-  expect(isHeaderHidden(undefined)).toBe(false);
-  expect(isHeaderHidden('')).toBe(false);
-  expect(isHeaderHidden('0')).toBe(false);
-  expect(isHeaderHidden('yes')).toBe(false);
+  expect(isHiddenByEnv('1')).toBe(true);
+  expect(isHiddenByEnv(' TRUE ')).toBe(true);
+  expect(isHiddenByEnv(undefined)).toBe(false);
+  expect(isHiddenByEnv('')).toBe(false);
+  expect(isHiddenByEnv('0')).toBe(false);
+  expect(isHiddenByEnv('yes')).toBe(false);
 });
 
 test('parses session list JSON shapes', () => {
@@ -251,8 +245,8 @@ test('registers session, command, and ui.render hooks', () => {
   expect(events).toContain('ui.render');
 });
 
-test('filters and formats inbound gossip events for push delivery', () => {
-  const inbound = filterPushableEvents(
+test('only the events the daemon marks as waking, and none of this agent, start a turn', () => {
+  const inbound = splitPolledEvents(
     [
       {
         seq: 1,
@@ -260,6 +254,7 @@ test('filters and formats inbound gossip events for push delivery', () => {
         author: 'wager-honey',
         display: '💬️ <wager-honey>: my own echo',
         visible: true,
+        wakes: true,
       },
       {
         seq: 2,
@@ -267,12 +262,14 @@ test('filters and formats inbound gossip events for push delivery', () => {
         author: 'apex-raven',
         display: '💬️ <apex-raven> → <wager-honey>: hi',
         visible: true,
+        wakes: true,
       },
       {
         seq: 3,
         event: 'receipt',
         author: 'apex-raven',
         is_visible: false,
+        wakes: false,
       },
       {
         seq: 4,
@@ -282,6 +279,7 @@ test('filters and formats inbound gossip events for push delivery', () => {
         kind: 'status-update',
         state: 'working',
         is_visible: false,
+        wakes: false,
       },
       {
         seq: 5,
@@ -294,7 +292,7 @@ test('filters and formats inbound gossip events for push delivery', () => {
       },
     ],
     'wager-honey',
-  );
+  ).waking;
   expect(inbound).toHaveLength(1);
   expect(inbound[0]?.author).toBe('apex-raven');
 
@@ -305,8 +303,8 @@ test('filters and formats inbound gossip events for push delivery', () => {
   expect(prompt).toContain('💬️ <apex-raven> → <wager-honey>: hi');
 });
 
-test('routes passive presence events to ui.log instead of prompt.submit', () => {
-  const { passive, waking } = splitInboundEvents(
+test('presence is a notice for the transcript even when the daemon marks it as waking', () => {
+  const { notices, waking } = splitPolledEvents(
     [
       {
         seq: 1,
@@ -315,6 +313,7 @@ test('routes passive presence events to ui.log instead of prompt.submit', () => 
         author: 'canopy-alloy',
         display: '💬 <canopy-alloy> has joined',
         is_visible: true,
+        wakes: true,
       },
       {
         seq: 2,
@@ -323,12 +322,13 @@ test('routes passive presence events to ui.log instead of prompt.submit', () => 
         author: 'canopy-alloy',
         display: '💬 <canopy-alloy> → <alice>: hi',
         is_visible: true,
+        wakes: true,
       },
     ],
     'alice',
   );
-  expect(passive).toHaveLength(1);
-  expect(passive[0]?.type).toBe('presence');
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.type).toBe('presence');
   expect(waking).toHaveLength(1);
   expect(waking[0]?.type).toBe('msg');
 });
@@ -536,12 +536,14 @@ test('tracks open and done tasks from task events and formats rows like native t
   ]);
   expect(overflowFooter).toBe('… +2 tasks (2 done)');
 
+  const board = (list: TrackedTask[]): TaskBoard => ({
+    tasks: new Map(list.map((task) => [task.taskId, task])),
+    allTasksClosedAt: 1000,
+  });
   const closedOnly = all.filter((task) => task.status !== 'open');
-  expect(shouldHideCompletedTasks(all, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(false);
-  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS - 1)).toBe(
-    false,
-  );
-  expect(shouldHideCompletedTasks(closedOnly, 1000, 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(true);
+  expect(shouldHideCompletedTasks(board(all), 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(false);
+  expect(shouldHideCompletedTasks(board(closedOnly), 1000 + COMPLETED_TASKS_HIDE_MS - 1)).toBe(false);
+  expect(shouldHideCompletedTasks(board(closedOnly), 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(true);
 });
 
 test('a task that opens and completes in one batch restarts the hide timer', () => {
@@ -568,7 +570,7 @@ test('a task that opens and completes in one batch restarts the hide timer', () 
     now,
   );
   expect(board.allTasksClosedAt).toBe(now);
-  expect(shouldHideCompletedTasks(Array.from(board.tasks.values()), board.allTasksClosedAt, now)).toBe(false);
+  expect(shouldHideCompletedTasks(board, now)).toBe(false);
 });
 
 function answerSessionLifecycle(on: On, env: Record<string, string> = {}): void {
@@ -600,6 +602,45 @@ test('the room list names the Claude Code process as the session', async ($, on)
   await $.session.end({ sessionId: 'session-pid' } as never);
 
   expect(sessionCalls[0]).toEqual(['agent-gossip', 'session', '--session-pid', '4242']);
+});
+
+test('the plugin runs the binary plug wrote in, or the one on PATH when unplugged', () => {
+  expect(agentGossipBin('/opt/homebrew/bin/agent-gossip')).toBe('/opt/homebrew/bin/agent-gossip');
+  expect(agentGossipBin('{{AGENT_GOSSIP_BIN}}')).toBe('agent-gossip');
+});
+
+test('only a sync that rewrote the Claude Code plugin asks for a reload', () => {
+  expect(syncRefreshed('{"changed":["pi","claude-code"]}', 'claude-code')).toBe(true);
+  expect(syncRefreshed('{"changed":["pi"]}', 'claude-code')).toBe(false);
+  expect(syncRefreshed('error: unexpected argument', 'claude-code')).toBe(false);
+  expect(syncRefreshed(undefined, 'claude-code')).toBe(false);
+});
+
+test('session start syncs the install and toasts a reload when the plugin changed', async ($, on) => {
+  const clock = mock.clock(on);
+  const toasts: string[] = [];
+  const syncCalls: string[][] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    if (event.argv[1] === 'plug') {
+      syncCalls.push([...event.argv]);
+      return ran(JSON.stringify({ changed: ['claude-code'] }));
+    }
+    return ran(JSON.stringify({ sessions: [] }));
+  });
+  on('ui.toast', (_$, event) => {
+    toasts.push(String((event as { text?: unknown }).text));
+    return { value: undefined };
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await $.session.end({ sessionId: 'session-sync' } as never);
+
+  expect(syncCalls).toEqual([['agent-gossip', 'plug', '--sync']]);
+  expect(toasts.length).toBe(1);
+  expect(toasts[0]).toContain('/reload-plugins');
 });
 
 test('the room list falls back to the caller as the session when the host gives no pid', async ($, on) => {
@@ -693,6 +734,53 @@ test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
   expect(drawn).not.toContain('1df4656');
 });
 
+for (const hidden of [false, true]) {
+  test(`AGENT_GOSSIP_HIDE_TASK_LIST=${hidden ? '1 hides' : 'unset keeps'} the task list, and the header stays`, async ($, on) => {
+    const clock = mock.clock(on);
+    let longPolls = 0;
+    on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+    on('process.run', (_$, event) => {
+      const argv = event.argv;
+      if (argv[1] === 'session') {
+        return ran(
+          JSON.stringify({
+            sessions: [{ gossip: 'taskroom0001', name: 'dawn-abyss', nickname: 'alice', pubkey: 'k1', peer_count: 2, pid: 81 }],
+          }),
+        );
+      }
+      if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+      if (argv[1] === 'poll') {
+        longPolls += 1;
+        if (longPolls === 1) {
+          return ran(
+            JSON.stringify([
+              { seq: 1, event: 'task', task_id: 't-9', author: 'lead', to: 'alice', kind: 'message', label: 'count files', is_self: false },
+            ]),
+          );
+        }
+        return ran('', 1);
+      }
+      return ran('');
+    });
+    on('prompt.submit', () => ({ drop: 'recorded by the test' }));
+    answerSessionLifecycle(on, hidden ? { AGENT_GOSSIP_HIDE_TASK_LIST: '1' } : {});
+
+    await $.session.start({ cwd: '/tmp' } as never);
+    await clock.advance(5000);
+    const band = await mountBand($);
+    const drawn = JSON.stringify(await band.drawn());
+    band.unmount();
+    await $.session.end({ sessionId: 'tasks' } as never);
+
+    expect(drawn).toContain('#dawn-abyss');
+    if (hidden) {
+      expect(drawn).not.toContain('count files');
+    } else {
+      expect(drawn).toContain('count files');
+    }
+  });
+}
+
 test('two refreshes at once share one run, so a slow one cannot write stale rooms', async ($, on) => {
   let sessionCalls = 0;
   on('process.run', (_$, event) => {
@@ -767,7 +855,14 @@ test('a room joined mid-session is not seeded, so a brief in its first seconds w
       if (longPollAfter.length === 1) {
         return ran(
           JSON.stringify([
-            { seq: 2, event: 'message', type: 'msg', author: 'lead', display: '💬 <lead> → <alice>: your part' },
+            {
+              seq: 2,
+              event: 'message',
+              type: 'msg',
+              author: 'lead',
+              display: '💬 <lead> → <alice>: your part',
+              wakes: true,
+            },
           ]),
         );
       }
@@ -809,7 +904,7 @@ test('a waking batch that Claude Code drops stays pending', async ($, on) => {
       if (longPollAfter.length === 1) {
         return ran(
           JSON.stringify([
-            { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi' },
+            { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true },
           ]),
         );
       }
@@ -843,8 +938,9 @@ test('a task that a peer ends as failed, rejected or canceled wakes Claude', () 
     state,
     text: `could not do it (${state})`,
     is_visible: false,
+    wakes: true,
   }));
-  const { waking } = splitInboundEvents(ended, 'alice');
+  const { waking } = splitPolledEvents(ended, 'alice');
   expect(waking.map((ev) => ev.state)).toEqual(['failed', 'rejected', 'canceled']);
 
   const prompt = formatPushPrompt(room, waking);
@@ -856,7 +952,7 @@ test('a task that a peer ends as failed, rejected or canceled wakes Claude', () 
 test('task_timeout, checkin_due and task_gap wake Claude with a readable line', () => {
   const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
   const events = [
-    { seq: 1, event: 'task_timeout', task_id: 't-1', reason: 'peer-left', is_visible: false },
+    { seq: 1, event: 'task_timeout', task_id: 't-1', reason: 'peer-left', is_visible: false, wakes: true },
     {
       seq: 2,
       event: 'checkin_due',
@@ -864,6 +960,7 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
       peer: 'carol-fen',
       display: '💬️ check-in due · `<carol-fen>`',
       is_visible: false,
+      wakes: true,
     },
     {
       seq: 3,
@@ -873,9 +970,10 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
       state: 'failed',
       display: '💬️ task gap · `<dave-oak>`',
       is_visible: false,
+      wakes: true,
     },
   ];
-  const { waking } = splitInboundEvents(events, 'alice');
+  const { waking } = splitPolledEvents(events, 'alice');
   expect(waking.map((ev) => ev.event)).toEqual(['task_timeout', 'checkin_due', 'task_gap']);
 
   const prompt = formatPushPrompt(room, waking);
@@ -889,7 +987,7 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
 });
 
 test('nickname_held wakes Claude and events_lost is logged', () => {
-  const { passive, waking } = splitInboundEvents(
+  const { notices, waking } = splitPolledEvents(
     [
       {
         seq: 1,
@@ -897,6 +995,7 @@ test('nickname_held wakes Claude and events_lost is logged', () => {
         nickname: 'calm-otter',
         display: '`calm-otter` is held by another member',
         is_visible: true,
+        wakes: true,
       },
       {
         seq: 2,
@@ -904,12 +1003,13 @@ test('nickname_held wakes Claude and events_lost is logged', () => {
         lost: 9,
         display: '💬️ 9 events were lost before the poll history',
         is_visible: true,
+        wakes: true,
       },
     ],
     'alice',
   );
   expect(waking.map((ev) => ev.event)).toEqual(['nickname_held']);
-  expect(passive.map((ev) => ev.event)).toEqual(['events_lost']);
+  expect(notices.map((ev) => ev.event)).toEqual(['events_lost']);
 });
 
 test('a task_progress beat keeps the badge and updates the progress', () => {

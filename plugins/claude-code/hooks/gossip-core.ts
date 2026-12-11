@@ -1,0 +1,593 @@
+// What every harness plugin of agent-gossip shares: the shape of a poll answer, which events wake the
+// agent, the text a pushed turn carries, the task list, and the `/gossip-status` table. The Claude Code
+// plugin holds the file; the pi extension and the agy plugin link to it, and `build.rs` stages a copy
+// into each. No imports, and erasable syntax only, so Node runs it as is and every loader takes it.
+
+export const MAX_TRACKED_CURSORS = 64;
+export const MAX_WATCHERS = 64;
+export const MAX_TRACKED_TASKS = 64;
+export const MAX_VISIBLE_TASKS = 5;
+export const COMPLETED_TASKS_HIDE_MS = 2 * 60 * 1000;
+export const TASK_SHIMMER_INTERVAL_MS = 130;
+const TASK_SHIMMER_BAND_WIDTH = 4;
+const TASK_SHIMMER_PAUSE_STEPS = 12;
+
+// `agent-gossip plug` writes its own path here when it installs a plugin, so a plugin never depends
+// on the PATH its harness was started with, and an upgrade that moves the binary still finds it.
+const INSTALLED_BIN = '{{AGENT_GOSSIP_BIN}}';
+
+export interface RoomEntry {
+  gossip: string;
+  name?: string;
+  nickname?: string;
+  pubkey?: string;
+  topic?: string;
+  peer_count?: number;
+  peers?: number;
+  pid?: number;
+  password?: boolean;
+}
+
+export interface PeerEntry {
+  nickname?: string;
+  pubkey?: string;
+  path?: string | null;
+  last_seen_secs_ago?: number | null;
+  quiet?: boolean;
+}
+
+export interface MetaSlot {
+  model?: unknown;
+  harness?: unknown;
+  host?: unknown;
+  cwd?: unknown;
+  status?: unknown;
+}
+
+/** One event of a `poll` answer. */
+export interface SurfacedEvent {
+  seq?: number;
+  event?: string;
+  type?: string;
+  subtype?: string;
+  gossip?: string;
+  author?: string;
+  to?: string;
+  task_id?: string;
+  kind?: string;
+  state?: string;
+  label?: string;
+  waiting_user?: boolean;
+  progress?: number | null;
+  self?: boolean;
+  is_self?: boolean;
+  display?: string;
+  body?: string;
+  text?: string;
+  is_visible?: boolean;
+  visible?: boolean;
+  /** The daemon's verdict: whether this event asks the agent to act. */
+  wakes?: boolean;
+  reason?: string;
+  peer?: string;
+  nickname?: string;
+  lost?: number;
+}
+
+export interface TrackedTask {
+  taskId: string;
+  gossip: string;
+  counterparty: string;
+  label: string;
+  badge: string;
+  status: 'open' | 'done' | 'dropped';
+  progress?: number;
+  updatedAt: number;
+}
+
+export interface TaskBoard {
+  tasks: Map<string, TrackedTask>;
+  allTasksClosedAt: number | null;
+  /** Set once the closed list has been hidden, so a plugin redraws it away only once. */
+  tasksAutoHidden?: boolean;
+}
+
+/** This agent's place in an agent-graph: its node, and the name of the graph instance. */
+export interface GraphRole {
+  node: string;
+  instance?: string;
+}
+
+/** The installed binary, or the one on PATH when the plugin runs from the repo, unplugged. */
+export function agentGossipBin(installed: string = INSTALLED_BIN): string {
+  return installed.includes('{{') ? 'agent-gossip' : installed;
+}
+
+/** Whether `plug --sync` (`{"changed":[...]}`) refreshed the install of `agent`. */
+export function syncRefreshed(stdout: string | null | undefined, agent: string): boolean {
+  try {
+    const changed = (JSON.parse(stdout ?? '') as { changed?: unknown }).changed;
+    return Array.isArray(changed) && changed.includes(agent);
+  } catch {
+    return false;
+  }
+}
+
+/** Only `1` and `true` hide a part of the UI, so a typo or an empty value leaves it shown. */
+export function isHiddenByEnv(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+export function truncate(text: string, max: number): string {
+  if (typeof text !== 'string') return '';
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+export function formatRoomRef(room: { name?: string; gossip?: string }, maxLen = 12): string {
+  return `#${room.name || truncate(room.gossip || '', maxLen)}`;
+}
+
+export function formatNickRef(nickname: string | undefined): string {
+  return `<${nickname || 'peer'}>`;
+}
+
+// Presence and peer liveness: a plugin draws them in the transcript and never wakes the agent on them.
+const NOTICE_EVENTS = new Set([
+  'presence',
+  'ping_report',
+  'peer_timeout',
+  'peer_return',
+  'task_overdue',
+  'events_lost',
+]);
+
+export function isOwn(ev: SurfacedEvent, ownNickname: string | undefined): boolean {
+  return ev.self === true || ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
+}
+
+function isNotice(ev: SurfacedEvent): boolean {
+  return ev.type === 'presence' || (Boolean(ev.event) && NOTICE_EVENTS.has(ev.event ?? ''));
+}
+
+/**
+ * Split a poll answer: `waking` starts a turn, as the daemon judged it (`wakes`); `notices` only
+ * show in the transcript (presence and peer liveness). This agent's own events are neither.
+ */
+export function splitPolledEvents(
+  events: readonly (SurfacedEvent | null)[],
+  ownNickname: string | undefined,
+): { notices: SurfacedEvent[]; waking: SurfacedEvent[] } {
+  const notices: SurfacedEvent[] = [];
+  const waking: SurfacedEvent[] = [];
+  for (const ev of events) {
+    if (!ev || isOwn(ev, ownNickname)) continue;
+    if (isNotice(ev)) {
+      const shown = ev.is_visible !== false && ev.visible !== false;
+      if (shown && (ev.display || ev.body || ev.text)) notices.push(ev);
+      continue;
+    }
+    if (ev.wakes === true) waking.push(ev);
+  }
+  return { notices, waking };
+}
+
+/** The events of a poll answer, or `null` when the answer is not a JSON array. */
+export function parseEventArray(stdout: string | null | undefined): SurfacedEvent[] | null {
+  if (!stdout) return null;
+  try {
+    const raw = JSON.parse(stdout) as unknown;
+    return Array.isArray(raw) ? (raw as SurfacedEvent[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function maxSeqOf(events: readonly (SurfacedEvent | null)[], floor: number): number {
+  let maxSeq = floor;
+  for (const ev of events) {
+    if (typeof ev?.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq;
+  }
+  return maxSeq;
+}
+
+/** The rooms `agent-gossip session` reports, as a list; empty on any failure. */
+export function parseSessionList(stdout: string): RoomEntry[] {
+  if (!stdout) return [];
+  try {
+    const parsed = JSON.parse(stdout) as RoomEntry[] | { sessions?: RoomEntry[]; gossips?: RoomEntry[] };
+    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed?.sessions)) return parsed.sessions;
+    if (Array.isArray(parsed?.gossips)) return parsed.gossips;
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/** One key per joined daemon: a room, the nickname in it, and the daemon's pid. */
+export function watcherKey(room: { gossip: string; nickname?: string; pid?: number }): string {
+  return `${room.gossip}:${room.nickname ?? ''}:${room.pid ?? ''}`;
+}
+
+/**
+ * This agent's graph role from a gossip meta document. Its own entry is the one keyed by its pubkey;
+ * only where the session gave no pubkey is it found by nickname. With a pubkey and no entry yet (just
+ * joined), there is no role: another entry with the same nickname is a departed key or a peer's.
+ * `null` when the agent holds no node.
+ */
+export function graphRoleOf(document: unknown, room: RoomEntry): GraphRole | null {
+  if (!document || typeof document !== 'object') return null;
+  const entries = document as Record<string, unknown>;
+  const own = room.pubkey
+    ? entries[room.pubkey]
+    : Object.values(entries).find(
+        (entry) =>
+          Boolean(room.nickname) &&
+          typeof entry === 'object' &&
+          entry !== null &&
+          (entry as { nickname?: unknown }).nickname === room.nickname,
+      );
+  if (!own || typeof own !== 'object') return null;
+  const { node, instance } = own as { node?: unknown; instance?: unknown };
+  if (typeof node !== 'string' || !node) return null;
+  return typeof instance === 'string' && instance ? { node, instance } : { node };
+}
+
+const ENDED_TASK_STATES = new Set(['failed', 'rejected', 'canceled']);
+
+export function formatEventLine(ev: SurfacedEvent): string {
+  if (ev.display) return ev.display;
+  const who = ev.author ? `${formatNickRef(ev.author)}: ` : '';
+  return `💬 ${who}${ev.body ?? ev.text ?? ''}`;
+}
+
+// A short cue after a task line that asks something of the agent, naming the tool that answers it: a
+// weak model otherwise replies with send_msg, or closes a task before its initiator approves.
+export const WORKER_TASK_CUE = '[worker: task_status / task_artifact; close only after approval]';
+export const INITIATOR_TASK_CUE = '[reply or approve: a2a_call with task_id]';
+
+function taskLine(ev: SurfacedEvent, where: string): string {
+  const from = formatNickRef(ev.author);
+  const tail = `from ${from} in ${where} (task_id=${ev.task_id ?? ''}): ${ev.body ?? ev.text ?? ''}`;
+  if (ev.kind === 'message') return `💬 task ${tail} ${WORKER_TASK_CUE}`;
+  if (ev.state === 'input-required' && ev.kind === 'artifact-update') {
+    return `💬 task result ${tail} ${INITIATOR_TASK_CUE}`;
+  }
+  if (ev.state === 'input-required' && ev.kind === 'status-update') {
+    return `💬 task question ${tail} ${INITIATOR_TASK_CUE}`;
+  }
+  if (ENDED_TASK_STATES.has(ev.state ?? '')) return `💬 task ${ev.state} ${tail}`;
+  return `💬 task ${ev.state || ev.kind || 'update'} ${tail}`;
+}
+
+/** The text of a pushed turn: one line per waking event of a room. */
+export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent[]): string {
+  const where = formatRoomRef(room);
+  const lines: string[] = [];
+  for (const ev of events) {
+    if (ev.event === 'task') {
+      lines.push(taskLine(ev, where));
+    } else if (ev.event === 'task_timeout') {
+      lines.push(`💬 task timeout in ${where} (task_id=${ev.task_id ?? ''}): ${ev.reason ?? 'unknown'}`);
+    } else if (ev.event === 'checkin_due' || ev.event === 'task_gap') {
+      const state = ev.state ? `, state=${ev.state}` : '';
+      const text = ev.text ? `: ${ev.text}` : '';
+      lines.push(`${formatEventLine(ev)} in ${where} (task_id=${ev.task_id ?? ''}${state})${text}`);
+    } else {
+      lines.push(formatEventLine(ev));
+    }
+  }
+  return lines.join('\n');
+}
+
+let taskUpdateSeq = 0;
+
+export function trackTaskEvent(
+  tasks: Map<string, TrackedTask>,
+  ev: SurfacedEvent,
+  gossip: string,
+  ownNickname: string | undefined,
+): boolean {
+  const taskId = ev.task_id;
+  if (!taskId) return false;
+  if (ev.event !== 'task' && ev.event !== 'task_progress' && ev.event !== 'task_timeout' && ev.event !== 'task_overdue') {
+    return false;
+  }
+  const existing = tasks.get(taskId);
+  const isSelf = isOwn(ev, ownNickname);
+  const counterparty = isSelf
+    ? ev.to || existing?.counterparty || 'peer'
+    : ev.author || existing?.counterparty || 'peer';
+  const rawLabel = (ev.label || existing?.label || ev.body || ev.text || taskId).replace(/\s+/g, ' ').trim();
+  const label = rawLabel.length > 512 ? rawLabel.slice(0, 512) : rawLabel;
+
+  let badge = existing?.badge ?? 'waiting';
+  let status: TrackedTask['status'] = existing?.status ?? 'open';
+  if (ev.event === 'task_timeout') {
+    badge = 'dropped';
+    status = 'dropped';
+  } else if (ev.event === 'task_overdue') {
+    badge = ev.waiting_user ? 'waiting-user' : 'overdue';
+    status = 'open';
+  } else if (ev.event === 'task_progress') {
+    badge = existing?.badge ?? 'working';
+    status = 'open';
+  } else if (ev.state === 'completed') {
+    badge = 'done';
+    status = 'done';
+  } else if (ENDED_TASK_STATES.has(ev.state ?? '')) {
+    badge = 'dropped';
+    status = 'dropped';
+  } else if (ev.state === 'input-required') {
+    if (ev.kind === 'artifact-update') badge = isSelf ? 'sent' : 'result';
+    else if (ev.kind === 'status-update') badge = isSelf ? 'asked' : 'question';
+    status = 'open';
+  } else if (ev.state === 'working') {
+    badge = ev.waiting_user ? 'waiting-user' : 'working';
+    status = 'open';
+  } else if (ev.kind === 'message') {
+    badge = isSelf ? (existing ? existing.badge : 'waiting') : 'working';
+    status = 'open';
+  }
+  const progress =
+    typeof ev.progress === 'number' ? Math.max(0, Math.min(100, Math.round(ev.progress))) : existing?.progress;
+
+  // The board keeps MAX_TRACKED_TASKS: a new task past the cap evicts the oldest.
+  if (!tasks.has(taskId) && tasks.size >= MAX_TRACKED_TASKS) {
+    const oldest = tasks.keys().next().value;
+    if (oldest !== undefined) tasks.delete(oldest);
+  }
+  taskUpdateSeq += 1;
+  tasks.set(taskId, { taskId, gossip, counterparty, label, badge, status, progress, updatedAt: taskUpdateSeq });
+  return true;
+}
+
+/** Start the hide timer when the last open task closes, and stop it when one opens. */
+export function syncTasksClosedAt(board: TaskBoard, now: number = Date.now()): void {
+  const all = Array.from(board.tasks.values());
+  if (all.length === 0 || all.some((task) => task.status === 'open')) {
+    board.allTasksClosedAt = null;
+    board.tasksAutoHidden = false;
+  } else if (board.allTasksClosedAt === null) {
+    board.allTasksClosedAt = now;
+    board.tasksAutoHidden = false;
+  }
+}
+
+/**
+ * Track a batch of events on the board, and answer whether a task changed. The closure time follows each
+ * event in order: a task that opens and closes in one batch must restart the hide timer, as it does
+ * when its events come in separate batches.
+ */
+export function applyTaskEvents(
+  board: TaskBoard,
+  events: readonly SurfacedEvent[],
+  gossip: string,
+  nickname: string,
+  now: number = Date.now(),
+): boolean {
+  let changed = false;
+  for (const ev of events) {
+    if (trackTaskEvent(board.tasks, ev, gossip, nickname)) {
+      syncTasksClosedAt(board, now);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** Drop the tasks of rooms this session left. */
+export function pruneTasks(board: TaskBoard, liveGossips: Set<string>, now: number = Date.now()): void {
+  for (const [taskId, task] of Array.from(board.tasks.entries())) {
+    if (!liveGossips.has(task.gossip)) board.tasks.delete(taskId);
+  }
+  syncTasksClosedAt(board, now);
+}
+
+/** Whether every task closed long enough ago that the list goes away. */
+export function shouldHideCompletedTasks(board: TaskBoard, now: number): boolean {
+  if (board.tasks.size === 0 || board.allTasksClosedAt === null) return false;
+  for (const task of board.tasks.values()) if (task.status === 'open') return false;
+  return now - board.allTasksClosedAt >= COMPLETED_TASKS_HIDE_MS;
+}
+
+export function isWorkingTask(task: TrackedTask): boolean {
+  return task.status === 'open' && task.badge === 'working';
+}
+
+export function hasWorkingTasks(board: TaskBoard): boolean {
+  for (const task of board.tasks.values()) if (isWorkingTask(task)) return true;
+  return false;
+}
+
+/**
+ * The text of a working task, cut where a dim band of a few characters passes over it, to animate a
+ * task in progress. `step` moves the band one character on.
+ */
+export function splitShimmerSegments(text: string, step: number): Array<{ text: string; dim: boolean }> {
+  if (!text) return [];
+  const chars = Array.from(text);
+  const cycle = chars.length + TASK_SHIMMER_BAND_WIDTH + TASK_SHIMMER_PAUSE_STEPS;
+  const pos = (((step % cycle) + cycle) % cycle) - TASK_SHIMMER_BAND_WIDTH;
+  const start = Math.max(0, pos);
+  const end = Math.min(chars.length, pos + TASK_SHIMMER_BAND_WIDTH);
+  if (start >= end) return [{ text, dim: false }];
+  const segments: Array<{ text: string; dim: boolean }> = [];
+  if (start > 0) segments.push({ text: chars.slice(0, start).join(''), dim: false });
+  segments.push({ text: chars.slice(start, end).join(''), dim: true });
+  if (end < chars.length) segments.push({ text: chars.slice(end).join(''), dim: false });
+  return segments;
+}
+
+export function getTaskIcon(task: TrackedTask): string {
+  if (task.status === 'done') return '✅';
+  if (task.status === 'dropped') return '❌';
+  if (task.badge === 'working') return '🔄';
+  if (['waiting', 'sent', 'asked', 'waiting-user'].includes(task.badge)) return '⏳';
+  return '⬜';
+}
+
+export function formatTaskMiddle(task: TrackedTask): string {
+  if (task.status !== 'open') return ' · ';
+  const progress = task.badge === 'working' && typeof task.progress === 'number' ? ` ${task.progress}%` : '';
+  return ` · ${task.badge}${progress} · `;
+}
+
+export function formatTaskRow(task: TrackedTask): string {
+  return `${getTaskIcon(task)} ${formatNickRef(task.counterparty)}${formatTaskMiddle(task)}${task.label}`;
+}
+
+export function formatTaskSummaryHeader(tasks: readonly TrackedTask[]): string {
+  const doneCount = tasks.filter((task) => task.status === 'done').length;
+  const openCount = tasks.filter((task) => task.status === 'open').length;
+  const base = `${doneCount}/${tasks.length} tasks done`;
+  return openCount > 0 ? `${base} · ${openCount} in progress` : base;
+}
+
+/** The newest open tasks first, then the newest closed, cut at MAX_VISIBLE_TASKS with a footer. */
+export function selectVisibleTasks(tasks: readonly TrackedTask[]): {
+  visible: TrackedTask[];
+  overflowFooter: string | null;
+} {
+  const byRecent = (a: TrackedTask, b: TrackedTask) => b.updatedAt - a.updatedAt;
+  const ordered = [
+    ...tasks.filter((task) => task.status === 'open').sort(byRecent),
+    ...tasks.filter((task) => task.status !== 'open').sort(byRecent),
+  ];
+  const visible = ordered.slice(0, MAX_VISIBLE_TASKS);
+  const hidden = ordered.slice(MAX_VISIBLE_TASKS);
+  if (hidden.length === 0) return { visible, overflowFooter: null };
+  const count = (status: TrackedTask['status']) => hidden.filter((task) => task.status === status).length;
+  const buckets: string[] = [];
+  if (count('open') > 0) buckets.push(`${count('open')} in progress`);
+  if (count('done') > 0) buckets.push(`${count('done')} done`);
+  if (count('dropped') > 0) buckets.push(`${count('dropped')} dropped`);
+  const detail = buckets.length > 0 ? ` (${buckets.join(', ')})` : '';
+  return { visible, overflowFooter: `… +${hidden.length} ${hidden.length === 1 ? 'task' : 'tasks'}${detail}` };
+}
+
+/** A peer-written meta value as one markdown table cell: a scalar only, with no pipe or line break. */
+function tableCell(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return '';
+  return String(value).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
+}
+
+/** The roster of a `peers` answer; empty on any failure. */
+export function parsePeers(stdout: string | null | undefined): PeerEntry[] {
+  try {
+    const peers = (JSON.parse(stdout ?? '') as { peers?: unknown }).peers;
+    return Array.isArray(peers) ? (peers as PeerEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The document of a `meta get` answer; empty on any failure. */
+export function parseMetaDocument(stdout: string | null | undefined): Record<string, MetaSlot> {
+  try {
+    const document = (JSON.parse(stdout ?? '') as { document?: unknown }).document;
+    return document && typeof document === 'object' ? (document as Record<string, MetaSlot>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** One room of `/gossip-status`: a header line, then a markdown table of this agent and its peers. */
+export function formatStatusSection(room: RoomEntry, roster: readonly PeerEntry[], meta: Record<string, MetaSlot>): string {
+  const label = room.topic ? room.topic : formatRoomRef(room);
+  const activeCount = roster.filter((peer) => !peer.quiet).length + 1;
+  const quietCount = roster.filter((peer) => peer.quiet).length;
+  const quietPart = quietCount > 0 ? ` · ${quietCount} quiet` : '';
+  const header = `💬 \`${label}\` · ${activeCount} ${activeCount === 1 ? 'peer' : 'peers'}${quietPart} · join \`${room.gossip}\``;
+  const own = room.pubkey ? (meta[room.pubkey] ?? {}) : {};
+  const rows = [
+    '| peer | transport | model | harness | host | cwd | status | last seen |',
+    '| ---- | --------- | ----- | ------- | ---- | --- | ------ | --------- |',
+    `| \`${formatNickRef(room.nickname)} (you)\` | — | ${tableCell(own.model)} | ${tableCell(own.harness)} | ${tableCell(own.host)} | ${tableCell(own.cwd)} | ${tableCell(own.status)} | — |`,
+  ];
+  for (const peer of roster) {
+    const slot = peer.pubkey ? (meta[peer.pubkey] ?? {}) : {};
+    const transport = peer.quiet ? '—' : (peer.path ?? '—');
+    const seen = typeof peer.last_seen_secs_ago === 'number' ? `${peer.last_seen_secs_ago}s ago` : '—';
+    rows.push(
+      `| \`${formatNickRef(peer.nickname)}\` | ${transport} | ${tableCell(slot.model)} | ${tableCell(slot.harness)} | ${tableCell(slot.host)} | ${tableCell(slot.cwd)} | ${tableCell(slot.status)} | ${peer.quiet ? `quiet · ${seen}` : seen} |`,
+    );
+  }
+  return `${header}\n\n${rows.join('\n')}`;
+}
+
+/** A piece of a room log line: plain text, a `<nickname>` or `#room` ref, or code a peer wrote. */
+export interface Segment {
+  text: string;
+  style: 'plain' | 'ref' | 'code';
+}
+
+const REF = /^(<[^<>\s]+>|#\S+)$/;
+
+/**
+ * Text with markdown code spans, as segments with the backticks gone: a span holding only a
+ * `<nickname>` or `#room` is a ref, any other span is code.
+ */
+export function codeSpans(text: string): Segment[] {
+  const segments: Segment[] = [];
+  const pattern = /`([^`]+)`/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const at = match.index ?? 0;
+    if (at > last) segments.push({ text: text.slice(last, at), style: 'plain' });
+    const inner = match[1] ?? '';
+    segments.push({ text: inner, style: REF.test(inner) ? 'ref' : 'code' });
+    last = at + match[0].length;
+  }
+  if (last < text.length) segments.push({ text: text.slice(last), style: 'plain' });
+  return segments;
+}
+
+const plain = (text: string): Segment => ({ text, style: 'plain' });
+const ref = (text: string): Segment => ({ text, style: 'ref' });
+
+/**
+ * One room log line from an event's fields: the nickname and the room are refs, a body keeps the
+ * code spans its author wrote, and no backtick shows. An event with no known shape falls back to
+ * the daemon's `display`, split the same way.
+ */
+export function noticeSegments(ev: SurfacedEvent, room: { name?: string; gossip?: string }): Segment[] {
+  const where = [plain(' in '), ref(formatRoomRef(room))];
+  const author = ref(formatNickRef(ev.author));
+  const body = ev.body ?? ev.text ?? '';
+  if (ev.type === 'presence' && (ev.subtype === 'joined' || ev.subtype === 'left')) {
+    return [plain('💬 '), author, plain(` has ${ev.subtype}`), ...where];
+  }
+  if (ev.event === 'task') {
+    const what = [ev.kind, ev.state].filter(Boolean).join(' ');
+    return [
+      plain(`💬 task ${what} `),
+      author,
+      plain(' → '),
+      ref(formatNickRef(ev.to)),
+      ...(body ? [plain(': '), ...codeSpans(body)] : []),
+      ...where,
+    ];
+  }
+  if (ev.event === 'message' && body && (ev.type === 'broadcast' || ev.type === 'msg')) {
+    const to = ev.type === 'msg' && ev.to ? [plain(' → '), ref(formatNickRef(ev.to))] : [];
+    return [plain('💬 '), author, ...to, plain(': '), ...codeSpans(body), ...where];
+  }
+  const display = (ev.display ?? '').replace(/^💬\uFE0F?\s*/u, '');
+  return [plain('💬 '), ...codeSpans(display || body), ...where];
+}
+
+/** The segments as one string, each ref and code span painted. */
+export function paintSegments(
+  segments: Segment[],
+  paint: { ref: (text: string) => string; code: (text: string) => string },
+): string {
+  return segments
+    .map((segment) => {
+      if (segment.style === 'ref') return paint.ref(segment.text);
+      if (segment.style === 'code') return paint.code(segment.text);
+      return segment.text;
+    })
+    .join('');
+}
