@@ -492,7 +492,7 @@ test('tracks open and done tasks from task events and formats rows like native t
       'alice',
     ),
   ).toBe(true);
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('📤 <stack-mast>  waiting  calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast>  waiting  calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -540,7 +540,7 @@ test('tracks open and done tasks from task events and formats rows like native t
     'room-1',
     'alice',
   );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('📥 <stack-mast>  result  calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast>  result  calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -1831,16 +1831,16 @@ test('a new session starts with no task of the last one, even when its first loo
   expect(drawn).not.toContain('stale');
 });
 
-test('each task state has its own icon, and none is the idle square', () => {
+test('every waiting state draws ⏳, whoever it waits on', () => {
   const icon = (badge: string, status: TrackedTask['status'] = 'open') =>
     getTaskIcon({ badge, status } as TrackedTask);
-  expect(icon('waiting')).toBe('📤');
+  expect(icon('waiting')).toBe('⏳');
   expect(icon('working')).toBe('🔄');
-  expect(icon('waiting-user')).toBe('🙋');
+  expect(icon('waiting-user')).toBe('⏳');
   expect(icon('sent')).toBe('⏳');
   expect(icon('asked')).toBe('⏳');
-  expect(icon('result')).toBe('📥');
-  expect(icon('question')).toBe('❓');
+  expect(icon('result')).toBe('⏳');
+  expect(icon('question')).toBe('⏳');
   expect(icon('overdue')).toBe('⚠️');
   expect(icon('done', 'done')).toBe('✅');
   expect(icon('dropped', 'dropped')).toBe('❌');
