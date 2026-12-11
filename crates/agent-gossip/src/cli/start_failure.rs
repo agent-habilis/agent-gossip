@@ -1,6 +1,5 @@
-use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use habilis_network::protocol::UnixSecs;
 use habilis_network::runtime::state_file;
@@ -24,27 +23,6 @@ fn serving(state_file: &Path) -> bool {
         state_file::read_snapshot(state_file),
         Ok(Some(snapshot)) if snapshot.ready && ready_state_file::ready_is_fresh(snapshot.last_updated)
     )
-}
-
-/// Write `text` to `path` as one file that only the user reads, in one step: a reader sees the old
-/// file or the new one, never half of it. The scratch name holds the pid, and the file is made new, so
-/// 2 starts that fail at the same time never write into one scratch file.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".tmp-failed-{}", std::process::id()));
-    let scratch = PathBuf::from(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
-    // A scratch file of this pid that an earlier crash left would make `create_new` fail.
-    let _ = std::fs::remove_file(&scratch);
-    let mut file = options.open(&scratch)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| std::fs::rename(&scratch, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&scratch);
-    }
-    written
 }
 
 /// Put the error of a start that failed into `state_file`, as a snapshot that is not ready, for
@@ -93,7 +71,7 @@ pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
         "last_updated": now_secs(),
         "error": format!("{error:#}"),
     });
-    let _ = write_private(state_file, &snapshot.to_string());
+    let _ = crate::private_file::write(state_file, &snapshot.to_string());
     drop(lock_file);
 }
 

@@ -3,10 +3,10 @@ use clap::Parser;
 #[derive(Parser, Debug)]
 pub(crate) struct SessionOpts {
     /// The agent-session process to report for: a daemon counts as this
-    /// session's when this pid is among its process ancestors. Defaults to
-    /// this command's parent process; agent skills pass their shell's
-    /// `$PPID` (the agent process itself). Pid 0 and pid 1 are refused:
-    /// init owns every daemon.
+    /// session's when its state file records this process (pid and start
+    /// time) as its owner, the `--session-pid` it was started with. Defaults
+    /// to this command's parent process; a shell passes `$PPID` (the agent
+    /// process itself). Pid 0 and pid 1 are refused: init owns every daemon.
     #[arg(long)]
     pub session_pid: Option<u32>,
 }

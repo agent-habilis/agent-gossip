@@ -1,4 +1,3 @@
-use super::agent;
 use super::ready_state_file::ReadyStateFile;
 
 /// Print the session identity as a JSON object for `agent-gossip ready`,
@@ -14,12 +13,6 @@ pub(super) fn print_ready_identity(ready: &ReadyStateFile) {
         ("nickname", identity.nickname),
         ("topic", identity.topic),
         ("pubkey", identity.pubkey),
-        // The skills tell an agent to print `drift` from *this* output. The
-        // daemon computes it too, but only onto its own `--output json` stdout
-        // — the stream the session-start script sends to /dev/null — so the
-        // warning had no way to reach anyone. It is a local check on the
-        // installed skill files, needing no daemon, so `ready` runs it itself.
-        ("drift", agent::home_drift_warning()),
     ] {
         if let Some(value) = value {
             obj.insert(key.to_owned(), value.into());

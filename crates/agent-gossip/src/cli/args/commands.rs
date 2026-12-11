@@ -46,8 +46,9 @@ pub(crate) enum Commands {
     /// sends each a SIGTERM; a daemon broadcasts `left` to its peers and
     /// removes its own files on the way out, and `leave` then waits for its
     /// lock. With no GOSSIP, stops only the daemons owned by the calling
-    /// session — those with `--session-pid` among their process ancestors —
-    /// and never touches other sessions'. An explicit GOSSIP, or `--gossip`,
+    /// session — those whose state file records it as their owner (the
+    /// `--session-pid` they were started with) — and never touches other
+    /// sessions'. An explicit GOSSIP, or `--gossip`,
     /// targets that gossip's local member(s) regardless of owner. A tracing
     /// log that is 7 days old and has no socket is removed along the way.
     Leave {
@@ -69,7 +70,8 @@ pub(crate) enum Commands {
 
     /// Exit 3 when a gossip session of the calling agent has no bell armed.
     ///
-    /// The probe behind the skills' Claude Code Stop hook.
+    /// The probe behind a Claude Code Stop hook that refuses a turn ending
+    /// with no bell.
     #[command(hide = true)]
     BellCheck {
         #[command(flatten)]
@@ -171,8 +173,7 @@ pub(crate) enum Commands {
     /// `create`/`join` in the background with a `--state-file`, then
     /// `agent-gossip ready --state-file <path>` blocks until that file reports the
     /// daemon is serving, exiting 0 (non-zero on timeout). On success it prints
-    /// `{gossip,name,nickname}` — plus `topic` for a topic gossip, and `drift`
-    /// when an installed skill set has fallen behind this binary — so the gate
+    /// `{gossip,name,nickname}` — plus `topic` for a topic gossip — so the gate
     /// doubles as the identity read.
     Ready {
         #[command(flatten)]
@@ -201,6 +202,18 @@ pub(crate) enum Commands {
         /// Hidden; tests shorten it to hit the timeout path quickly.
         #[arg(long, hide = true, default_value_t = crate::a2a::tuning::LONGPOLL_MAX_MS)]
         longpoll_max_ms: u64,
+
+        /// A plugin of the harness delivers each incoming message to the agent
+        /// (the Claude Code, agy and pi plugins do). The join tools then return
+        /// no `bell_command`, and tool results carry no unread note.
+        #[arg(long, default_value_t = false)]
+        plugin_push: bool,
+
+        /// Print the instructions the server sends a client at `initialize`,
+        /// then exit, with no server run. For a harness plugin that adds them
+        /// to the system prompt itself.
+        #[arg(long, default_value_t = false)]
+        instructions: bool,
     },
 
     /// Print the full agent manual to stdout.
@@ -212,34 +225,37 @@ pub(crate) enum Commands {
 
     /// Plug the gossip integrations into your agents.
     ///
-    /// Targets Claude Code, pi, Codex, Cursor, and opencode. The skills are
-    /// embedded in the binary, so this needs no repo checkout. With no
-    /// `--agent`, the detected agents are used; an agent that is not on this
-    /// machine is skipped, never scaffolded. Ends by listing every supported
-    /// agent and whether it was installed. Reversible with `unplug`.
+    /// Installs the plugin of Claude Code, agy and pi (each one carries the
+    /// MCP server, message push and the room header), and registers the MCP
+    /// server (`agent-gossip mcp`) in the config of Codex, Cursor, opencode
+    /// and Claude Desktop. Only the agent-gossip entry of a config is written;
+    /// every other entry stays as it was. The plugins are embedded in the
+    /// binary, so this needs no repo checkout. With no `--agent`, the detected
+    /// agents are used; an agent that is not on this machine is skipped, never
+    /// scaffolded. Ends by listing every supported agent and whether it was
+    /// installed. Reversible with `unplug`.
     Plug {
         /// Agent to install into (repeatable). Defaults to detected agents.
         #[arg(long = "agent", value_enum)]
         agents: Vec<Agent>,
-        /// Install into an explicit directory as a skill root (repeatable). No
-        /// agent detection — the skills are written there unconditionally.
-        #[arg(long = "path")]
-        paths: Vec<std::path::PathBuf>,
+        /// Refresh only the integrations already installed that differ from
+        /// this binary's, and print `{"changed":[<agent>...]}` as one JSON
+        /// line instead of the roster. The plugins run it at session start, so
+        /// an upgraded binary needs no manual `plug`.
+        #[arg(long)]
+        sync: bool,
     },
 
     /// Remove the gossip integrations from your agents.
     ///
-    /// With no `--agent`, the agents that have it are used.
+    /// The exact reverse of `plug`: removes the installed plugins and the
+    /// agent-gossip MCP entry of each config, leaving every other entry. With
+    /// no `--agent`, the agents that have it are used.
     Unplug {
         /// Agent to remove from (repeatable). Defaults to agents that have
         /// the integration installed.
         #[arg(long = "agent", value_enum)]
         agents: Vec<Agent>,
-        /// Remove from an explicit directory that was plugged with `--path`
-        /// (repeatable). Only the installed skill dirs are removed; the folder
-        /// and anything else in it are left.
-        #[arg(long = "path")]
-        paths: Vec<std::path::PathBuf>,
     },
 
     /// Diagnose the gossip environment and network.

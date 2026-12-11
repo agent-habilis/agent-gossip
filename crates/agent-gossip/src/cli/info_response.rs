@@ -13,6 +13,8 @@ pub(crate) struct InfoResponse {
     pub(crate) nickname: String,
     pub(crate) peer_count: usize,
     pub(crate) pid: u32,
+    /// Waking events no foreground read has served.
+    pub(crate) unread: usize,
 }
 
 /// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the connection
@@ -31,8 +33,28 @@ const PROBE_CONCURRENCY: usize = 32;
 /// fails to answer and is skipped, which is exactly the case this is here to
 /// tell apart from a live one.
 pub(crate) async fn live_daemons() -> Vec<InfoResponse> {
+    probe_all(ipc::active_socket_paths(&crate::runtime_base())).await
+}
+
+/// Like [`live_daemons`], asking only the sockets in the folders of these
+/// rooms, so a mute daemon of an unrelated room never slows the caller.
+pub(crate) async fn live_daemons_in(gossips: &[&str]) -> Vec<InfoResponse> {
+    let folders: Vec<String> = gossips
+        .iter()
+        .map(|gossip| crate::mesh_prefix(gossip))
+        .collect();
     let base = crate::runtime_base();
-    let paths = ipc::active_socket_paths(&base);
+    let paths = ipc::active_socket_paths(&base).filter(|path| in_folders(path, &folders));
+    probe_all(paths).await
+}
+
+/// Whether the socket at `path` sits in one of these room folders.
+fn in_folders(path: &Path, folders: &[String]) -> bool {
+    let folder = path.parent().and_then(Path::file_name);
+    folder.is_some_and(|folder| folders.iter().any(|wanted| folder == wanted.as_str()))
+}
+
+async fn probe_all(paths: impl Iterator<Item = std::path::PathBuf>) -> Vec<InfoResponse> {
     let probes = stream::iter(paths).map(|path| async move { probe(&path).await });
     let answers = probes.buffer_unordered(PROBE_CONCURRENCY);
     answers.filter_map(future::ready).collect().await

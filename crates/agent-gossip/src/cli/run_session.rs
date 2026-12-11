@@ -1,18 +1,19 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
 use habilis_network::runtime::{
-    Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
+    EventLoopConfig, Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
 };
 use habilis_network::util::logging;
 
 use super::args::SharedServerOpts;
 use super::daemon_ownership::DaemonOwnership;
-use super::{agent, detach, leftovers, start_failure};
+use super::{detach, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
+use crate::a2a::task_list_file::TaskListFile;
 use crate::api;
 use crate::emission::{Output, OutputMode};
 use crate::process_ref::ProcessRef;
@@ -118,12 +119,6 @@ async fn serve(
         None
     };
     let out = Output::new(OutputMode::Json, shared.filter_self);
-    // Nag once at startup if an installed integration has fallen behind this
-    // binary. CLI-only: the in-process paths pass `None` so in-process tests
-    // stay hermetic. `agent-gossip status` is the on-demand counterpart.
-    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase started");
-    let drift = agent::home_drift_warning();
-    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase completed");
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
     // through `io.sink()` (`cfg.sink`) and the app's own `Output` render the
@@ -141,7 +136,6 @@ async fn serve(
     tracing::info!(target: "habilis_network::lifecycle", phase = "a2a_bind", "daemon startup phase completed");
     let a2a_serve_port = binding.as_ref().map(|bound| bound.port);
     let io = SurfacedIo::new(out).set_startup(Startup {
-        drift,
         a2a_port: a2a_serve_port,
         ready_seen: Arc::clone(ready_seen),
     });
@@ -173,6 +167,9 @@ async fn serve(
     };
     app.set_member(config.member_key());
     app.set_ownership(ownership);
+    if let Some(state_file) = state_file_of(shared.state_file.as_deref(), &config) {
+        app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
+    }
     // Advertising (`create --advertise`): start the re-broadcast task. It
     // reaches the directory over this mesh's own lookups. The handle is
     // held for the session's lifetime — on the CLI the process exits (via
@@ -197,6 +194,17 @@ async fn serve(
     Box::pin(run_event_loop(config, app, None, http_rx))
         .await
         .map_err(anyhow::Error::from)
+}
+
+/// The state file the engine writes for this daemon: the one named by `--state-file`, else the
+/// default `<mesh folder>/<nickname>.state.json`. `None` when the mesh folder cannot be made, and
+/// then the daemon keeps no task list either.
+fn state_file_of(named: Option<&Path>, config: &EventLoopConfig) -> Option<PathBuf> {
+    if let Some(named) = named {
+        return Some(named.to_path_buf());
+    }
+    let mesh_dir = crate::ensure_mesh_runtime_dir(config.mesh_id().as_str()).ok()?;
+    Some(mesh_dir.join(format!("{}.state.json", config.author())))
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use habilis_network::runtime::tuning;
 use super::args::{PollIdentity, PollOpts};
 use super::ready_state_file;
 use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::poll_read::PollRead;
 use crate::a2a::surfaced_event;
 
 pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
@@ -42,7 +43,10 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     let mut bell_lock = None;
     let mut settle = settle_secs.map(std::time::Duration::from_secs);
     let max_duration = max_secs.map(std::time::Duration::from_secs);
-    let command = IpcCommand::Poll { mesh, after, long };
+    let command = IpcCommand::Poll {
+        mesh,
+        read: PollRead::new(after, long, false),
+    };
 
     loop {
         // A duplicate bell takes the lock over once the first one exits, so

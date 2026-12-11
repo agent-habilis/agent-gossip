@@ -100,7 +100,14 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             directory_private,
             ping_window_secs,
             longpoll_max_ms,
+            plugin_push,
+            instructions,
         } => {
+            if instructions {
+                // One text for every delivery mode, so `--plugin-push` changes nothing here.
+                print!("{}", crate::mcp::MCP_INSTRUCTIONS);
+                return Ok(());
+            }
             // The MCP server holds no `SharedServerOpts`; install just the
             // hidden knobs the suite varies (loopback directory, short ping
             // window, short long-poll park) over the production defaults.
@@ -117,7 +124,12 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
                 ping_window_secs,
                 longpoll_max_ms,
             };
-            Box::pin(crate::mcp::run(daemon_tuning)).await
+            let delivery = if plugin_push {
+                crate::mcp::Delivery::Plugin
+            } else {
+                crate::mcp::Delivery::Pull
+            };
+            Box::pin(crate::mcp::run(daemon_tuning, delivery)).await
         }
         // The manual is embedded at compile time (`include_str!`), so the
         // binary documents itself with no repo checkout.
@@ -125,10 +137,16 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             print!("{}", include_str!("../../../../docs/manual.txt"));
             Ok(())
         }
-        // Embedded integration artifacts written to the agents' skills dirs —
+        // The embedded harness plugins and MCP entries written into each agent —
         // self-contained, no repo checkout needed (like `Man`).
-        Commands::Plug { agents, paths } => super::plug::plug(&agents, &paths),
-        Commands::Unplug { agents, paths } => super::plug::unplug(&agents, &paths),
+        Commands::Plug { agents, sync } => {
+            if sync {
+                super::plug::sync(&agents)
+            } else {
+                super::plug::plug(&agents)
+            }
+        }
+        Commands::Unplug { agents } => super::plug::unplug(&agents),
         Commands::Doctor { options } => super::doctor::run(options).await,
     }
 }

@@ -44,7 +44,9 @@ fn a_task_method_without_a_task_id_is_an_error() {
             .to_string();
         assert_eq!(
             error,
-            format!("--method {method} requires --task-id"),
+            format!(
+                "method {method} requires a task id (`--task-id` on the CLI, `task_id` in MCP)"
+            ),
             "a method that needs a task id names the flag it needs"
         );
     }

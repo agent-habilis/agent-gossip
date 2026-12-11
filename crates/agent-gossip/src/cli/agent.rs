@@ -1,87 +1,75 @@
-//! The agent/integration model shared by `plug`, `unplug`, and `doctor`:
-//! the embedded skill tree, which agents exist, where each one's integration
-//! lives, and whether it's set up / up to date.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use include_dir::{Dir, include_dir};
 
-/// The portable Agent Skills payload installed into each supported harness:
-/// the single-file-per-skill tree `build.rs` renders from the multi-file
-/// `skills/` sources into `$OUT_DIR/skills`.
-pub(crate) static SKILLS: Dir<'_> = include_dir!("$OUT_DIR/skills");
+use super::agy_grants::AgyGrants;
+use super::harness_plugin::HarnessPlugin;
+use super::mcp_entry::McpEntry;
+use super::plug_bin::PlugBin;
+use super::presence::Presence;
 
-/// The Claude Code Plugin (Mod + MCP 2.0 `.mcp.json`) embedded at compile time
-/// from `plugins/claude-code/` and installed into `~/.claude/skills/gossip/`.
+/// The Claude Code plugin: the mod (room header, task list, message push) and
+/// its `.mcp.json`, from `plugins/claude-code/`.
 pub(crate) static CLAUDE_CODE_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/claude-code-plugin");
 
-pub(crate) const CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "gossip";
-const LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME: &str = "agent-gossip";
+/// The agy plugin: its MCP config, the hook and the pusher, from `plugins/agy/`.
+pub(crate) static AGY_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/agy-plugin");
 
-const OWNED_SKILL_DIRS: &[&str] = &[
-    "gossip-broadcast",
-    "gossip-create",
-    "gossip-discover",
-    "gossip-doctor",
-    "gossip-join",
-    "gossip-leave",
-    "gossip-meta",
-    "gossip-msg",
-    "gossip-orchestrate",
-    "gossip-ping",
-    "gossip-reattach",
-    "gossip-review",
-    "gossip-state",
-    "gossip-status",
-    "gossip-task",
-    "gossip-topic",
-    "gossip-topology",
-];
+/// The pi extension, from `plugins/pi/agent-gossip/`. It registers the MCP
+/// server itself, since pi reads no MCP config file of ours.
+pub(crate) static PI_EXTENSION: Dir<'_> = include_dir!("$OUT_DIR/pi-extension");
 
-/// Ties this module's compilation to the embedded artifacts' content
-/// (fingerprint emitted by `build.rs`), so editing a skill file forces a
-/// rebuild that re-expands the `include_dir!` embed above — `include_dir!` is
-/// otherwise untracked on stable. Anonymous
-/// `const _` so it's evaluated (the `env!` is the load-bearing part) but never
-/// flagged as unused.
+/// Ties this module's compilation to the staged plugins (fingerprint emitted
+/// by `build.rs`), so editing a plugin re-expands the `include_dir!` embeds
+/// above: `include_dir!` is otherwise untracked on stable.
 const _: &str = env!("AGENT_GOSSIP_EMBED_FINGERPRINT");
 
-/// Directory/file names never materialized — build cruft and local deps.
-/// The exact same fragment `build.rs` uses to filter staging + the fingerprint,
-/// so the embedded set, the written-out set, and the in-sync check can never
-/// disagree.
-const SKIP: &[&str] = include!("embed_skip.rs");
-
-/// An agent the mesh integrations can be installed into.
+/// A harness the gossip integration can be installed into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Agent {
-    /// Claude Code — skills under `~/.claude/skills`.
+    /// Claude Code — the `gossip` plugin under `~/.claude/skills/gossip`.
     #[value(name = "claude-code")]
     ClaudeCode,
-    /// pi — skills under `~/.pi/agent/skills`.
+    /// agy (Antigravity CLI) — a plugin under `~/.gemini/config/plugins`.
+    Agy,
+    /// pi — an extension under `~/.pi/agent/extensions`.
     Pi,
-    /// Codex — skills under `~/.codex/skills`.
+    /// Codex — the MCP entry in `~/.codex/config.toml`.
     Codex,
-    /// Cursor — skills under `~/.cursor/skills`.
+    /// Cursor — the MCP entry in `~/.cursor/mcp.json`.
     Cursor,
-    /// opencode — skills under `~/.config/opencode/skills`.
+    /// opencode — the MCP entry in `~/.config/opencode/opencode.json`.
     #[value(name = "opencode")]
     OpenCode,
+    /// Claude Desktop — the MCP entry in `claude_desktop_config.json`.
+    #[value(name = "claude-desktop")]
+    ClaudeDesktop,
 }
 
-/// Whether the mesh integration is set up for an agent, as `doctor` reports.
+/// Whether the integration is set up for an agent, as `doctor` reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentState {
-    /// Set up, and the installed copy matches the one embedded in this binary.
+    /// Set up, and the installed copy matches the one in this binary.
     UpToDate,
-    /// Set up, but the installed copy differs from the embedded one — the
-    /// binary was upgraded past the install. Re-run `plug` to refresh.
+    /// Set up, but the installed copy differs: the binary moved or was
+    /// upgraded past the install. `plug` refreshes it.
     OutOfDate,
+    /// The agent's config cannot be read or parsed, so `plug` leaves it alone.
+    Unreadable,
     /// The agent is present on this machine, but the integration isn't set up.
     NotSetUp,
     /// The agent isn't present on this machine.
     Absent,
+}
+
+/// What `plug` installs into one agent.
+pub(crate) enum Integration {
+    Plugin(HarnessPlugin),
+    /// agy's plugin, plus the grants that stop agy asking before each of its
+    /// MCP tools: a plugin cannot grant them itself.
+    PluginWithGrants(HarnessPlugin, AgyGrants),
+    Mcp(McpEntry),
 }
 
 impl AgentState {
@@ -89,6 +77,7 @@ impl AgentState {
         match self {
             AgentState::UpToDate => "up to date",
             AgentState::OutOfDate => "out of date",
+            AgentState::Unreadable => "unreadable config",
             AgentState::NotSetUp => "not set up",
             AgentState::Absent => "absent",
         }
@@ -97,151 +86,173 @@ impl AgentState {
 
 impl Agent {
     /// Every agent, in display order.
-    pub(crate) const ALL: [Agent; 5] = [
+    pub(crate) const ALL: [Agent; 7] = [
         Agent::ClaudeCode,
+        Agent::Agy,
         Agent::Pi,
         Agent::Codex,
         Agent::Cursor,
         Agent::OpenCode,
+        Agent::ClaudeDesktop,
     ];
 
-    /// The agent's CLI label, for display.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Agent::ClaudeCode => "claude-code",
+            Agent::Agy => "agy",
             Agent::Pi => "pi",
             Agent::Codex => "codex",
             Agent::Cursor => "cursor",
             Agent::OpenCode => "opencode",
+            Agent::ClaudeDesktop => "claude-desktop",
         }
     }
 
-    /// The agent's home dir — its presence is the detection signal that gates
-    /// `plug` (default selection AND explicit `--agent`: no install into an
-    /// absent agent).
-    pub(crate) fn agent_dir(self, home: &Path) -> PathBuf {
-        let part = match self {
+    /// The agent's own folder. Its presence is the detection signal that
+    /// gates `plug`, for the default selection and an explicit `--agent`
+    /// alike: no install into an absent agent.
+    fn agent_dir(self, home: &Path) -> PathBuf {
+        let relative = match self {
             Agent::ClaudeCode => ".claude",
+            Agent::Agy => ".gemini/antigravity-cli",
             Agent::Pi => ".pi",
             Agent::Codex => ".codex",
             Agent::Cursor => ".cursor",
             Agent::OpenCode => ".config/opencode",
+            Agent::ClaudeDesktop => CLAUDE_DESKTOP_DIR,
         };
-        home.join(part)
+        home.join(relative)
     }
 
     pub(crate) fn detected(self, home: &Path) -> bool {
         self.agent_dir(home).exists()
     }
 
-    /// The skill root this agent reads once installed.
-    pub(crate) fn install_path(self, home: &Path) -> PathBuf {
-        let relative = match self {
-            Agent::ClaudeCode => ".claude/skills",
-            Agent::Pi => ".pi/agent/skills",
-            Agent::Codex => ".codex/skills",
-            Agent::Cursor => ".cursor/skills",
-            Agent::OpenCode => ".config/opencode/skills",
-        };
-        home.join(relative)
-    }
-
-    pub(crate) fn installed(self, home: &Path) -> bool {
-        let dirs = self.owned_skill_dirs(home);
-        dirs.into_iter()
-            .any(|path| path.is_symlink() || path.exists())
-    }
-
-    /// Does the installed copy match the embedded one?
-    fn in_sync(self, home: &Path) -> bool {
+    pub(crate) fn integration(self, home: &Path) -> Integration {
+        let under = |relative: &str| home.join(relative);
         match self {
-            Agent::ClaudeCode => {
-                let root = self.install_path(home);
-                let plugin_ok =
-                    dir_in_sync(&CLAUDE_CODE_PLUGIN, &root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
-                let legacy_plugin = root.join(LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME);
-                let legacy_skills = owned_skill_dirs_under(&root);
-                let legacy_skill_present = legacy_skills
-                    .into_iter()
-                    .any(|path| path.is_symlink() || path.exists());
-                let legacy_present =
-                    legacy_plugin.is_symlink() || legacy_plugin.exists() || legacy_skill_present;
-                plugin_ok && !legacy_present
-            }
-            Agent::Pi | Agent::Codex | Agent::Cursor | Agent::OpenCode => {
-                dir_in_sync(&SKILLS, &self.install_path(home))
-            }
+            Agent::ClaudeCode => Integration::Plugin(HarnessPlugin::new(
+                &CLAUDE_CODE_PLUGIN,
+                under(".claude/skills/gossip"),
+            )),
+            Agent::Agy => Integration::PluginWithGrants(
+                HarnessPlugin::new(&AGY_PLUGIN, under(AGY_PLUGIN_DIR)),
+                AgyGrants::new(
+                    under(".gemini/antigravity-cli/settings.json"),
+                    AGY_SERVER_NAME,
+                    &crate::mcp::tool_names(),
+                ),
+            ),
+            Agent::Pi => Integration::Plugin(HarnessPlugin::new(
+                &PI_EXTENSION,
+                under(".pi/agent/extensions/agent-gossip"),
+            )),
+            Agent::Codex => Integration::Mcp(McpEntry::codex(under(".codex/config.toml"))),
+            Agent::Cursor => Integration::Mcp(McpEntry::mcp_servers(under(".cursor/mcp.json"))),
+            Agent::OpenCode => Integration::Mcp(McpEntry::open_code(open_code_config(&under(
+                ".config/opencode",
+            )))),
+            Agent::ClaudeDesktop => Integration::Mcp(McpEntry::mcp_servers(under(&format!(
+                "{CLAUDE_DESKTOP_DIR}/claude_desktop_config.json"
+            )))),
         }
     }
 
-    pub(crate) fn owned_skill_dirs(self, home: &Path) -> Vec<PathBuf> {
-        let root = self.install_path(home);
-        let mut dirs = owned_skill_dirs_under(&root);
-        if matches!(self, Agent::ClaudeCode) {
-            dirs.push(root.join(CLAUDE_CODE_PLUGIN_DIR_NAME));
-            dirs.push(root.join(LEGACY_CLAUDE_CODE_PLUGIN_DIR_NAME));
-        }
-        dirs
-    }
-
-    /// Up to date / out of date / not set up / absent for this agent.
-    pub(crate) fn state(self, home: &Path) -> AgentState {
-        if self.installed(home) {
-            if self.in_sync(home) {
-                AgentState::UpToDate
-            } else {
-                AgentState::OutOfDate
-            }
-        } else if self.detected(home) {
-            AgentState::NotSetUp
-        } else {
-            AgentState::Absent
+    pub(crate) fn state(self, home: &Path, bin: &PlugBin) -> AgentState {
+        match self.integration(home).presence(bin) {
+            Ok(Presence::Matches) => AgentState::UpToDate,
+            Ok(Presence::Differs) => AgentState::OutOfDate,
+            Err(_) => AgentState::Unreadable,
+            Ok(Presence::Absent) if self.detected(home) => AgentState::NotSetUp,
+            Ok(Presence::Absent) => AgentState::Absent,
         }
     }
 }
 
-/// The `gossip-*` dirs `plug` writes under a skill root — the set an agent
-/// install owns, and the set `plug --path` writes/removes under an explicit
-/// directory. Only these are removed on `unplug`, so a custom `--path` folder
-/// keeps anything else it holds.
-pub(crate) fn owned_skill_dirs_under(root: &Path) -> Vec<PathBuf> {
-    OWNED_SKILL_DIRS
-        .iter()
-        .map(|name| root.join(name))
-        .collect()
-}
-
-/// Is this embedded path's final component in the skip list? Shared by the
-/// `plug` writer and the `in_sync` comparison so both filter identically.
-pub(crate) fn skipped(path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str());
-    name.is_some_and(|name| SKIP.contains(&name))
-}
-
-/// True iff every embedded file under `dir` (skipping [`SKIP`], recursing
-/// subdirs) exists on disk at `dest` with identical bytes. Extra on-disk files
-/// are ignored — only what `plug` would have written must match.
-fn dir_in_sync(dir: &Dir<'_>, dest: &Path) -> bool {
-    for file in dir.files() {
-        if skipped(file.path()) {
-            continue;
-        }
-        let target = dest.join(file.path().file_name().expect("embedded file has a name"));
-        if std::fs::read(&target).is_ok_and(|on_disk| on_disk == file.contents()) {
-            continue;
-        }
-        return false;
-    }
-    for sub in dir.dirs() {
-        if skipped(sub.path()) {
-            continue;
-        }
-        let name = sub.path().file_name().expect("embedded dir has a name");
-        if !dir_in_sync(sub, &dest.join(name)) {
-            return false;
+impl Integration {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Integration::Plugin(plugin) | Integration::PluginWithGrants(plugin, _) => plugin.dest(),
+            Integration::Mcp(entry) => entry.path(),
         }
     }
-    true
+
+    /// # Errors
+    /// The agent's config cannot be read or parsed.
+    pub(crate) fn presence(&self, bin: &PlugBin) -> Result<Presence> {
+        match self {
+            Integration::Plugin(plugin) => Ok(plugin.presence(bin)),
+            Integration::PluginWithGrants(plugin, grants) => {
+                Ok(both(plugin.presence(bin), grants.presence()?))
+            }
+            Integration::Mcp(entry) => entry.presence(bin),
+        }
+    }
+
+    /// # Errors
+    /// The plugin folder or the config cannot be written, or the config does
+    /// not parse.
+    pub(crate) fn install(&self, bin: &PlugBin) -> Result<()> {
+        match self {
+            Integration::Plugin(plugin) => plugin.install(bin),
+            Integration::PluginWithGrants(plugin, grants) => {
+                plugin.install(bin)?;
+                grants.install()
+            }
+            Integration::Mcp(entry) => entry.install(bin),
+        }
+    }
+
+    /// Returns whether anything was installed to remove.
+    ///
+    /// # Errors
+    /// The plugin folder or the config cannot be removed or rewritten.
+    pub(crate) fn remove(&self) -> Result<bool> {
+        match self {
+            Integration::Plugin(plugin) => plugin.remove(),
+            Integration::PluginWithGrants(plugin, grants) => {
+                let plugin_removed = plugin.remove()?;
+                Ok(grants.remove()? || plugin_removed)
+            }
+            Integration::Mcp(entry) => entry.remove(),
+        }
+    }
+}
+
+/// agy names a plugin's commands after its folder, so `gossip` gives the same
+/// `/gossip:*` commands as Claude Code.
+const AGY_PLUGIN_DIR: &str = ".gemini/config/plugins/gossip";
+
+/// agy names a plugin's MCP server `<plugin folder>_<server>`: the folder of
+/// [`AGY_PLUGIN_DIR`] and the server of the plugin's `mcp_config.json`.
+const AGY_SERVER_NAME: &str = "gossip_agent-gossip";
+
+/// One state for a plugin and its grants: set up only when both are, absent
+/// only when neither is.
+fn both(plugin: Presence, grants: Presence) -> Presence {
+    match (plugin, grants) {
+        (Presence::Matches, Presence::Matches) => Presence::Matches,
+        (Presence::Absent, Presence::Absent) => Presence::Absent,
+        (Presence::Matches | Presence::Absent | Presence::Differs, _) => Presence::Differs,
+    }
+}
+
+/// Claude Desktop keeps its config in the app-support folder of the OS.
+#[cfg(target_os = "macos")]
+const CLAUDE_DESKTOP_DIR: &str = "Library/Application Support/Claude";
+#[cfg(not(target_os = "macos"))]
+const CLAUDE_DESKTOP_DIR: &str = ".config/Claude";
+
+/// opencode reads `opencode.json`, or `opencode.jsonc` when that is the file
+/// the user keeps; a new install writes `opencode.json`.
+fn open_code_config(dir: &Path) -> PathBuf {
+    let jsonc = dir.join("opencode.jsonc");
+    let json = dir.join("opencode.json");
+    if jsonc.exists() && !json.exists() {
+        jsonc
+    } else {
+        json
+    }
 }
 
 /// `$HOME` as a path.
@@ -253,611 +264,61 @@ pub(crate) fn home_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(home))
 }
 
-/// Each agent, its install path, and its state — in display order. Drives
-/// `agent-gossip doctor`'s Integrations section.
-pub(crate) fn states(home: &Path) -> Vec<(Agent, PathBuf, AgentState)> {
-    let paths = Agent::ALL
+/// Each agent, where its integration lives, and its state, in display order.
+/// Drives the `plug` roster and `doctor`'s Integrations section.
+pub(crate) fn states(home: &Path, bin: &PlugBin) -> Vec<(Agent, PathBuf, AgentState)> {
+    Agent::ALL
         .into_iter()
-        .map(|agent| (agent, agent.install_path(home)));
-    paths
-        .map(|(agent, path)| (agent, path, agent.state(home)))
+        .map(|agent| {
+            let path = agent.integration(home).path().to_path_buf();
+            (agent, path, agent.state(home, bin))
+        })
         .collect()
-}
-
-/// The one canonical "skill out of date" nag, shared by the `ready`-event
-/// drift warning (below) and the MCP `gossip_version` tool — one source of
-/// truth so the two can't drift apart. `agent-gossip plug` refreshes every
-/// installed integration, so the message names no specific one.
-pub(crate) const SKILL_DRIFT_MSG: &str = "💬️ run `agent-gossip plug` to update skills";
-
-/// A one-line drift warning if any installed integration has fallen behind the
-/// binary (`OutOfDate`), else `None`. The daemon folds this into its `ready`
-/// event so a stale skill nags the agent at mesh start; `agent-gossip doctor` is the
-/// on-demand counterpart.
-fn drift_warning(home: &Path) -> Option<String> {
-    let any_stale = states(home)
-        .into_iter()
-        .any(|(_, _, state)| state == AgentState::OutOfDate);
-    any_stale.then(|| SKILL_DRIFT_MSG.to_owned())
-}
-
-/// [`drift_warning`] for the home directory of this user. `None` when `$HOME` is not set: with no
-/// home directory, no integration is installed.
-pub(crate) fn home_drift_warning() -> Option<String> {
-    home_dir().ok().and_then(|home| drift_warning(&home))
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use include_dir::Dir;
-
-    use super::{Agent, OWNED_SKILL_DIRS, SKILLS};
-
-    /// The embedded tree is the *generated* one: exactly one `SKILL.md` per
-    /// skill dir, no `shared/`, no partials, and no leftover runtime reads or
-    /// unrendered slots — the whole point of the build-time renderer is that
-    /// an agent never spends a round trip reading a second file.
-    /// `claude plugin test` writes type stubs into the plugin folder, which git
-    /// ignores. The binary must not carry them, or its contents depend on
-    /// which commands ran in the checkout before the build.
-    #[test]
-    fn embedded_plugin_holds_no_type_stubs() {
-        assert!(
-            super::CLAUDE_CODE_PLUGIN
-                .get_file("tsconfig.json")
-                .is_none(),
-            "tsconfig.json extends the generated stubs, so an install of it alone is broken"
-        );
-        assert!(
-            super::CLAUDE_CODE_PLUGIN
-                .get_dir(".claude-plugin/types")
-                .is_none(),
-            "the type stubs are generated by `claude plugin test`, and git ignores them"
-        );
-    }
+    use super::{Agent, AgentState, states};
+    use crate::cli::plug_bin::PlugBin;
 
     #[test]
-    fn embedded_skills_are_single_file() {
-        for skill in OWNED_SKILL_DIRS {
-            let dir = SKILLS
-                .get_dir(skill)
-                .unwrap_or_else(|| panic!("{skill} is embedded"));
-            let files: Vec<_> = dir.files().collect();
-            let file_paths: Vec<&Path> = files.iter().map(|file| file.path()).collect();
-            assert_eq!(
-                files.len(),
-                1,
-                "{skill}: exactly one embedded file, found {file_paths:?}"
-            );
-            assert!(dir.dirs().next().is_none(), "{skill}: no embedded subdirs");
-            let body = rendered(skill);
-            assert!(
-                !body.contains("Read `../shared/") && !body.contains("Read `workflow.md`"),
-                "{skill}: generated skill must not instruct runtime file reads"
-            );
-            assert!(
-                !body.contains("<!-- include") && !body.contains("<!-- slot"),
-                "{skill}: generated skill carries an unrendered directive"
-            );
-        }
-        assert!(
-            SKILLS.get_dir("shared").is_none(),
-            "the renderer must not emit a shared skill dir"
-        );
-        // The loop above only catches a name OWNED_SKILL_DIRS claims but the
-        // renderer didn't emit. This catches the other direction — a build.rs
-        // prefix filter wide enough to sweep in a dir nobody owns, which plug
-        // would then install and never clean up.
-        let dir_paths: Vec<&Path> = SKILLS.dirs().map(Dir::path).collect();
-        assert_eq!(
-            SKILLS.dirs().count(),
-            OWNED_SKILL_DIRS.len(),
-            "embedded skill tree and OWNED_SKILL_DIRS disagree: {dir_paths:?}"
-        );
-    }
-
-    /// The *source* layout the renderer consumes: templates + partials.
-    #[test]
-    fn skill_sources_are_templates_plus_partials() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-        for skill in OWNED_SKILL_DIRS {
-            let skill_dir = root.join(skill);
-            assert!(skill_dir.join("SKILL.md").is_file(), "{skill} template");
-            assert!(skill_dir.join("workflow.md").is_file(), "{skill} workflow");
-            // Templates are self-describing: each declares its sources with
-            // include directives instead of a wiring table in build.rs.
-            let template = std::fs::read_to_string(skill_dir.join("SKILL.md"))
-                .unwrap_or_else(|error| panic!("{skill}/SKILL.md: {error}"));
-            assert!(
-                template.contains("<!-- include "),
-                "{skill}: template declares no includes"
-            );
-        }
-        for partial in [
-            "daemon-session.md",
-            "decisions.md",
-            "events.md",
-            "guard.md",
-            "invocation.md",
-            "meta.md",
-            "pick-peers.md",
-            "quiet.md",
-            "reattach.md",
-            "receive-loop.md",
-            "bell-hook.yaml",
-        ] {
-            assert!(root.join("shared").join(partial).is_file(), "{partial}");
-        }
-        // `create`/`join`/`topic` share ONE daemon flow (the parameterized
-        // `shared/daemon-session.md` partial): every harness starts the daemon
-        // and polls the same way, so no per-skill or per-harness adapters. A
-        // Claude-Code-specific adapter is what carried the Monitor event path,
-        // which truncated message bodies at 500 chars and persisted them to
-        // disk. `discover` still needs Monitor — it streams until killed and
-        // has no poll equivalent.
-        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
-            assert!(
-                !root.join(skill).join("adapters").exists(),
-                "{skill} must not reintroduce per-skill adapters"
-            );
-        }
-        assert!(
-            root.join("gossip-discover/adapters/claude-code.md")
-                .is_file(),
-            "gossip-discover still has a Monitor adapter (tracked follow-up)"
-        );
-        assert!(
-            !root.join("shared/SKILL.md").exists(),
-            "the shared partials dir must not hold a SKILL.md"
-        );
-    }
-
-    fn rendered(skill: &str) -> &'static str {
-        SKILLS
-            .get_file(format!("{skill}/SKILL.md"))
-            .and_then(include_dir::File::contents_utf8)
-            .unwrap_or_else(|| panic!("{skill}/SKILL.md is embedded utf-8"))
-    }
-
-    fn is_bell(line: &str) -> bool {
-        line.starts_with("agent-gossip poll ") && line.contains("--long")
-    }
-
-    fn frontmatter(body: &str) -> &str {
-        body.strip_prefix("---\n")
-            .and_then(|rest| rest.split_once("\n---\n"))
-            .map_or("", |(front, _)| front)
-    }
-
-    const BELL_HOOK_SKILLS: [&str; 4] = [
-        "gossip-create",
-        "gossip-join",
-        "gossip-topic",
-        "gossip-reattach",
-    ];
-
-    /// Only the model enforced the one-bell contract, and a model that forgot
-    /// left the gossip deaf. Every skill that starts or recovers a session
-    /// registers the Stop hook that refuses a turn ending with no bell. The
-    /// `|| true` keeps a missing or too-old binary from blocking every turn.
-    #[test]
-    fn session_starting_skills_carry_the_bell_stop_hook() {
-        for skill in OWNED_SKILL_DIRS {
-            let front = frontmatter(rendered(skill));
-            let has_hook = front.contains("hooks:")
-                && front.contains("Stop:")
-                && front.contains(r#"agent-gossip bell-check --session-pid "$PPID" || true"#);
-            assert_eq!(
-                has_hook,
-                BELL_HOOK_SKILLS.contains(skill),
-                "{skill}: bell Stop hook presence is wrong:\n{front}"
-            );
-        }
-    }
-
-    /// The skills that include the shared events partial, and so its Task
-    /// widget section. A skill that stops including it turns this red.
-    const TASK_WIDGET_SKILLS: [&str; 14] = [
-        "gossip-broadcast",
-        "gossip-create",
-        "gossip-join",
-        "gossip-meta",
-        "gossip-msg",
-        "gossip-orchestrate",
-        "gossip-ping",
-        "gossip-reattach",
-        "gossip-review",
-        "gossip-state",
-        "gossip-status",
-        "gossip-task",
-        "gossip-topic",
-        "gossip-topology",
-    ];
-
-    /// A todo subject is the one place a model writes a counterparty by hand,
-    /// and a bare nickname there breaks the widget's match on the row. Every
-    /// skill that carries the Claude Code Task widget section states the rule
-    /// in both adapters, with the right and the wrong row.
-    #[test]
-    fn task_widget_skills_carry_the_counterparty_rule() {
-        const RULE: &str = "**The counterparty is always `<nick>`, in angle brackets.**";
-        const RIGHT_ROW: &str =
-            "| Right | `💬 <yard-lore> · waiting · summarize the diff · 02bd5883` |";
-        const WRONG_ROW: &str =
-            "| Wrong | `💬 yard-lore · waiting · summarize the diff · 02bd5883` |";
-        for skill in OWNED_SKILL_DIRS {
-            let body = rendered(skill);
-            let has_section = body.contains("#### Task widget — Claude Code");
-            assert_eq!(
-                has_section,
-                TASK_WIDGET_SKILLS.contains(skill),
-                "{skill}: Task widget section presence is wrong"
-            );
-            if !has_section {
-                continue;
-            }
-            assert_eq!(
-                body.matches(RULE).count(),
-                2,
-                "{skill}: the rule belongs once in each adapter"
-            );
-            assert_eq!(
-                body.matches(RIGHT_ROW).count(),
-                2,
-                "{skill}: the right row belongs once in each adapter"
-            );
-            assert_eq!(
-                body.matches(WRONG_ROW).count(),
-                2,
-                "{skill}: the wrong row belongs once in each adapter"
-            );
-        }
-    }
-
-    /// Patterns the skills replaced and must not bring back: a shell `sleep`
-    /// before the bell leaves no bell process for its length, so the Stop hook
-    /// would refuse every topic turn; `pgrep` matching broke on quoting and on
-    /// several sessions, where the daemon's `bell` flag does not.
-    #[test]
-    fn skills_use_the_bell_flag_and_settle_flag() {
-        for skill in OWNED_SKILL_DIRS {
-            for (banned, instead) in [
-                ("sleep 5; agent-gossip poll", "--settle-secs"),
-                ("pgrep", "the session's bell flag"),
-            ] {
-                assert!(
-                    !rendered(skill).contains(banned),
-                    "{skill}: `{banned}` is back; use {instead}"
-                );
-            }
-        }
-        assert!(
-            rendered("gossip-topic")
-                .contains("--long --settle-secs 5 --max-secs 7000 > /dev/null 2>&1"),
-            "gossip-topic must poll with a long settle wait and silence its output"
-        );
-    }
-
-    /// The Monitor prohibition, pinned on the *generated* content: the daemon
-    /// starters must never tell an agent to use a watch/push tool (it
-    /// truncates message bodies and persists them to disk).
-    #[test]
-    fn generated_daemon_starters_never_mention_monitor() {
-        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
-            let body = rendered(skill);
-            assert!(
-                !body.contains("Monitor"),
-                "{skill}: generated skill must not route through a Monitor/watch tool"
-            );
-        }
-    }
-
-    /// The launch captures the launcher's stdout, which is the identity line alone: the daemon's event
-    /// stream carries every message body and never reaches a tool. A harness writes a background
-    /// command's output to a file, so the bell, the one command that runs long, discards stdout and
-    /// stderr. Pinned here rather than left to review: dropping either would leak bodies silently.
-    #[test]
-    fn the_launch_prints_only_the_identity_and_the_bell_discards_everything() {
-        let mut daemon_starters_checked = 0;
-        for skill in OWNED_SKILL_DIRS {
-            let path = format!("{skill}/SKILL.md");
-            let body = rendered(skill);
-            for retired in ["--state-file", "session-file", "--owner-pid", ".stderr"] {
-                assert!(
-                    !body.contains(retired),
-                    "{path}: `{retired}` belongs to the retired launch, which kept per-session files"
-                );
-            }
-            // `trim`: the re-armed bell sits inside a numbered list, so it is indented.
-            let lines: Vec<&str> = body.lines().map(str::trim).collect();
-            for bell in lines.iter().filter(|line| is_bell(line)) {
-                assert!(
-                    bell.ends_with("--max-secs 7000 > /dev/null 2>&1"),
-                    "{path}: a bell must discard its output, or the harness writes message bodies \
-                     to a file, and end itself before a 2-hour task limit: {bell}"
-                );
-            }
-            if ["gossip-create", "gossip-join", "gossip-topic"].contains(skill) {
-                let launches: Vec<&&str> = lines
-                    .iter()
-                    .filter(|line| line.starts_with("out=$(agent-gossip "))
-                    .collect();
-                assert_eq!(
-                    launches.len(),
-                    1,
-                    "{path}: one launch serves every harness: {launches:?}"
-                );
-                assert!(
-                    launches[0].ends_with(r#" --session-pid "$PPID" --detach) || exit 1"#),
-                    "{path}: the launch records this agent as the owner and waits for the daemon: {}",
-                    launches[0]
-                );
-                assert!(
-                    lines.iter().any(|line| is_bell(line)),
-                    "{path}: the session start arms a bell"
-                );
-                daemon_starters_checked += 1;
-            }
-        }
-        assert_eq!(
-            daemon_starters_checked, 3,
-            "three skills start a daemon, so all three must be checked"
-        );
-        assert!(
-            rendered("gossip-reattach")
-                .lines()
-                .map(str::trim)
-                .any(is_bell),
-            "gossip-reattach re-arms a bell"
-        );
-    }
-
-    /// The Daemon session section is the contract every harness runs, so a change to it shows here.
-    #[test]
-    fn daemon_session_text_is_pinned() {
-        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
-            let body = rendered(skill);
-            let start = body
-                .find("## Daemon session")
-                .unwrap_or_else(|| panic!("{skill}: no Daemon session section"));
-            let end = body[start..]
-                .find("## Meta channel")
-                .map_or(body.len(), |offset| start + offset);
-            insta::assert_snapshot!(skill, &body[start..end]);
-        }
-    }
-
-    /// The binary never self-reports `cwd`; only the ready gate's merge puts it
-    /// in meta, and `gossip-status` only shows what meta holds.
-    #[test]
-    fn peer_cwd_is_reported_and_shown() {
-        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
-            let merge = ready_gate_merge(skill);
-            assert!(
-                merge.contains("\"cwd\":"),
-                "{skill}: merge must report cwd: {merge}"
-            );
-        }
-        assert!(
-            rendered("gossip-status").contains("| host | cwd |"),
-            "gossip-status must print a host and cwd column"
-        );
-    }
-
-    fn ready_gate_merge(skill: &str) -> &'static str {
-        let is_merge =
-            |line: &&str| line.starts_with("agent-gossip meta merge ") && line.contains("\"host\"");
-        rendered(skill)
-            .lines()
-            .find(is_merge)
-            .unwrap_or_else(|| panic!("{skill}: no ready-gate meta merge"))
-    }
-
-    /// The merge JSON is spliced together in shell, so a quote or backslash in
-    /// the working directory must be escaped, or the merge is rejected.
-    #[cfg(unix)]
-    #[test]
-    fn ready_gate_merge_is_valid_json_for_any_cwd() {
-        let home = std::env::temp_dir()
-            .canonicalize()
-            .expect("temp dir resolves")
-            .join(format!("ag-cwd-{}", std::process::id()));
-        let cwd = home.join("we\"ird\\dir");
-        std::fs::create_dir_all(&cwd).expect("create the odd cwd");
-        for skill in ["gossip-create", "gossip-join", "gossip-topic"] {
-            let (before_model, after_model) = ready_gate_merge(skill)
-                .split_once("{MODEL}")
-                .unwrap_or_else(|| panic!("{skill}: the merge has no {{MODEL}} slot"));
-            let (between, after_harness) = after_model
-                .split_once("{HARNESS}")
-                .unwrap_or_else(|| panic!("{skill}: the merge has no {{HARNESS}} slot"));
-            let merge = format!("{before_model}m{between}h{after_harness}");
-            let script = format!(
-                "agent-gossip() {{ printf '%s' \"${{@: -1}}\"; }}; nick=n; gossip=g; {merge}"
-            );
-            let mut command = std::process::Command::new("bash");
-            command.args(["-c", &script]).current_dir(&cwd);
-            let out: std::process::Output = command.env("HOME", &home).output().expect("run bash");
-            let json: serde_json::Value =
-                serde_json::from_slice(&out.stdout).unwrap_or_else(|error| {
-                    panic!(
-                        "{skill}: merge is not JSON ({error}): {}",
-                        String::from_utf8_lossy(&out.stdout)
-                    )
-                });
-            assert_eq!(json["cwd"], "~/we\"ird\\dir", "{skill}");
-            assert_eq!(
-                json["nickname"], "n",
-                "{skill}: the nickname is a label inside the own entry"
-            );
-        }
+    fn every_integration_lives_under_home_and_is_absent_on_a_bare_machine() {
+        let home = std::env::temp_dir().join(format!("agent-gossip-agent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// The roster never includes self, so without a row of its own a lone
-    /// peer sees no table at all, and never its own model, host, or cwd.
-    #[test]
-    fn status_table_lists_self() {
-        let body = rendered("gossip-status");
-        assert!(
-            body.contains("`$NICKNAME (you)`"),
-            "the status table must list the own peer as `you`"
-        );
-        assert!(
-            !body.contains("no peers yet"),
-            "the status table must not say there are no peers when self is listed"
-        );
-    }
-
-    /// A printed line is chat markdown, so a command left outside backticks
-    /// renders as prose the user cannot tell apart from the sentence.
-    #[test]
-    fn printed_skill_commands_are_code() {
-        for skill in OWNED_SKILL_DIRS {
-            let body = rendered(skill);
-            for line in body.lines().filter(|line| line.starts_with('💬')) {
-                let bare_command = line
-                    .split('`')
-                    .step_by(2)
-                    .any(|prose| prose.contains("SKILL_PREFIX}gossip-"));
-                assert!(!bare_command, "{skill}: command outside backticks: {line}");
-            }
+        std::fs::create_dir_all(&home).expect("the test temp directory is writable");
+        let bin = PlugBin::new(Path::new("/opt/homebrew/bin/agent-gossip"))
+            .expect("the test path is plain and absolute");
+        let rows = states(&home, &bin);
+        assert_eq!(rows.len(), Agent::ALL.len(), "one row per agent");
+        for (agent, path, state) in rows {
+            assert!(
+                path.starts_with(&home),
+                "{}: {} is outside home",
+                agent.label(),
+                path.display()
+            );
+            assert_eq!(
+                state,
+                AgentState::Absent,
+                "{}: nothing is on a bare machine",
+                agent.label()
+            );
         }
-    }
-
-    #[test]
-    fn install_paths_are_under_home() {
-        let home = Path::new("/home/x");
-        assert!(
-            Agent::ClaudeCode
-                .install_path(home)
-                .ends_with(".claude/skills"),
-            "Claude Code must install under .claude/skills"
-        );
-        assert!(
-            Agent::Pi.install_path(home).ends_with(".pi/agent/skills"),
-            "Pi must install under .pi/agent/skills"
-        );
-        assert!(
-            Agent::Codex.install_path(home).ends_with(".codex/skills"),
-            "Codex must install under .codex/skills"
-        );
-        assert!(
-            Agent::Cursor.install_path(home).ends_with(".cursor/skills"),
-            "Cursor must install under .cursor/skills"
-        );
-        let opencode = Agent::OpenCode.install_path(home);
-        assert!(
-            opencode.ends_with(".config/opencode/skills"),
-            "OpenCode must install under .config/opencode/skills, got {opencode:?}"
-        );
-    }
-
-    #[test]
-    fn codex_in_sync_only_when_skill_tree_matches_embedded() {
-        let home = std::env::temp_dir().join(format!("agent-gossip-insync-{}", std::process::id()));
-        let dir = Agent::Codex.install_path(&home);
-        std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
-
-        assert!(
-            !Agent::Codex.in_sync(&home),
-            "a home with no skills must count as out of sync"
-        );
-
-        write_embedded_dir(&SKILLS, &dir);
-        assert!(
-            Agent::Codex.in_sync(&home),
-            "a tree written from the embedded skills must count as in sync"
-        );
-
-        let file = dir.join("gossip-create/SKILL.md");
-        let mut contents = std::fs::read_to_string(&file).expect("the test file is readable");
-        contents.push('\n');
-        std::fs::write(&file, contents).expect("the test temp directory is writable");
-        assert!(
-            !Agent::Codex.in_sync(&home),
-            "an edited skill file must count as out of sync"
-        );
-
-        std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
-    }
-
-    #[test]
-    fn cursor_in_sync_only_when_skill_tree_matches_embedded() {
-        let home =
-            std::env::temp_dir().join(format!("agent-gossip-cursor-insync-{}", std::process::id()));
-        let dir = Agent::Cursor.install_path(&home);
-        std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
-
-        assert!(
-            !Agent::Cursor.in_sync(&home),
-            "a home with no skills must count as out of sync"
-        );
-
-        write_embedded_dir(&SKILLS, &dir);
-        assert!(
-            Agent::Cursor.in_sync(&home),
-            "a tree written from the embedded skills must count as in sync"
-        );
-
-        // A stale `shared/` dir from a pre-single-file install is extra
-        // content, not drift — the embedded files all still match.
-        std::fs::create_dir_all(dir.join("shared")).expect("the test temp directory is writable");
-        std::fs::write(dir.join("shared/extra.md"), "extra")
-            .expect("the test temp directory is writable");
-        assert!(
-            Agent::Cursor.in_sync(&home),
-            "an extra file must not count as drift"
-        );
-        std::fs::remove_file(dir.join("gossip-join/SKILL.md"))
-            .expect("the test temp directory is writable");
-        assert!(
-            !Agent::Cursor.in_sync(&home),
-            "a missing skill file must count as out of sync"
-        );
-
-        std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
-    }
-
-    #[test]
-    fn drift_warning_fires_only_for_a_diverged_install() {
-        let home = std::env::temp_dir().join(format!("agent-gossip-drift-{}", std::process::id()));
-        let dir = Agent::Codex.install_path(&home);
-        std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
-
-        write_embedded_dir(&SKILLS, &dir);
-        assert!(
-            super::drift_warning(&home).is_none(),
-            "a matching install must not warn"
-        );
-
-        std::fs::write(dir.join("gossip-join/SKILL.md"), "stale")
-            .expect("the test temp directory is writable");
-        let warning = super::drift_warning(&home).expect("diverged install warns");
+        std::fs::create_dir_all(home.join(".codex")).expect("the test temp directory is writable");
         assert_eq!(
-            warning,
-            super::SKILL_DRIFT_MSG,
-            "a drift warning must use the shared drift message"
+            Agent::Codex.state(&home, &bin),
+            AgentState::NotSetUp,
+            "a present agent with no entry is not set up"
         );
-        assert!(
-            warning.contains("agent-gossip plug"),
-            "the drift warning must name the plug command, got: {warning}"
+        std::fs::write(home.join(".codex/config.toml"), "not = [toml")
+            .expect("the test temp directory is writable");
+        assert_eq!(
+            Agent::Codex.state(&home, &bin),
+            AgentState::Unreadable,
+            "a broken config is reported, never rewritten"
         );
-
         std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
-    }
-
-    fn write_embedded_dir(dir: &Dir<'_>, dest: &Path) {
-        std::fs::create_dir_all(dest).expect("the test temp directory is writable");
-        for file in dir.files() {
-            let target = dest.join(file.path().file_name().expect("embedded file has a name"));
-            std::fs::write(target, file.contents()).expect("the test temp directory is writable");
-        }
-        for subdir in dir.dirs() {
-            let name = subdir.path().file_name().expect("embedded dir has a name");
-            write_embedded_dir(subdir, &dest.join(name));
-        }
     }
 }

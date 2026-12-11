@@ -142,7 +142,7 @@ fn select_explicit(live: Vec<Target>, mesh: &str, nickname: Option<&str>) -> Vec
 
 /// The pid that names the calling session: `--session-pid`, or when it is not given this command's
 /// own parent. When an agent's Bash tool runs `agent-gossip leave` directly (not via a wrapping shell
-/// script), that parent *is* the shell whose parent is the agent — so skills pass `$PPID` explicitly
+/// script), that parent *is* the shell whose parent is the agent — so a script passes `$PPID` explicitly
 /// instead of relying on this.
 ///
 /// Pid 0 and pid 1 name no agent session, and neither does a parent that is unknown or is init (an
