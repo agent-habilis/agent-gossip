@@ -33,6 +33,9 @@ pub(crate) struct InProcessSession {
     requests: mpsc::Sender<SessionRequest>,
     /// `None` after [`Self::leave`] took the loop to close it.
     running: Mutex<Option<Running>>,
+    /// The engine holds 1 ping round, and a new round drops the responder of the round in flight.
+    /// A ping holds this lock for its whole round, so a second ping waits for the first.
+    ping_round: Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -75,6 +78,7 @@ impl InProcessSession {
             nickname,
             requests,
             running: Mutex::new(Some(Running { node, advertiser })),
+            ping_round: Mutex::new(()),
         }
     }
 
@@ -288,6 +292,7 @@ impl InProcessSession {
     /// the ping window (the round finalizes on its deadline), so a quiet mesh
     /// returns an empty list after that delay.
     pub(crate) async fn ping(&self) -> Result<Vec<crate::emission::PingPeer>, SessionError> {
+        let _round = self.ping_round.lock().await;
         let rows = self
             .call(|response| SessionRequest::Ping { response })
             .await?;

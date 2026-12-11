@@ -1208,6 +1208,28 @@ fn a_parked_long_fetch_does_not_block_a_send() {
 }
 
 #[test]
+fn two_pings_in_flight_both_answer() {
+    let mut client = client_with_a_drained_session(920);
+    for id in [922, 923] {
+        let ping = serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "ping", "arguments": {} }
+        });
+        client.send(&ping.to_string());
+    }
+    let (first, second) = client.recv_both_responses(922, 923);
+
+    assert!(
+        tool_error(&first).is_none(),
+        "the ping that a second ping overlaps still answers: {first}"
+    );
+    assert!(
+        tool_error(&second).is_none(),
+        "the second ping answers: {second}"
+    );
+}
+
+#[test]
 fn leave_gossip_ends_a_parked_long_fetch_at_once() {
     let mut client = client_with_a_drained_session(910);
     send_long_fetch(&mut client, 912);
