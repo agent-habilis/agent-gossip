@@ -1,5 +1,5 @@
 use crate::TaskOutcome;
-use crate::util::{Invocation, output};
+use crate::util::Invocation;
 
 pub(crate) fn run() -> TaskOutcome {
     // `--profile ci` (release-derived, LTO off) rather than dev, for two reasons.
@@ -14,14 +14,12 @@ pub(crate) fn run() -> TaskOutcome {
     // once let a log-asserting test pass locally while failing 100% in CI.
     //
     // The trade: the one `debug_assert!` (in `lookup`) no longer fires here.
-    output::status("Building", "test binaries (ci profile)");
-    // `cargo build` as well as `cargo test --no-run`, under the same profile:
-    // `cargo test` builds test targets plus the bins an integration test execs,
-    // and the suite's subprocess layer runs the real `agent-gossip` binary.
-    Invocation::cargo(["build", "--workspace", "--profile", "ci"])
-        .quiet()
-        .run()?;
-
+    //
+    // No `cargo build` before the runs: `cargo test` builds the `agent-gossip`
+    // bin that the subprocess layer execs, and a plain `cargo build` resolves
+    // other features (the dev-dependencies add `test-fixtures` to the engine),
+    // so it compiled the engine and the app a second time for nothing.
+    //
     // Two runs at different parallelism: the suites want opposite thread counts.
     // The subprocess reliability tests (`gossip_network.rs`: SIGSTOP storms,
     // beacon migration, backfill, flap storms) oversubscribe the host at -j4
