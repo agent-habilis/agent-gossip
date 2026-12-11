@@ -128,9 +128,64 @@ export function isHiddenByEnv(value: string | undefined): boolean {
   return normalized === '1' || normalized === 'true';
 }
 
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+// A cluster drawn as an emoji: one with emoji presentation, or a pictograph that asks for it (U+FE0F).
+const EMOJI_CLUSTER = /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/u;
+// A cluster of marks or format characters alone draws nothing on its own.
+const ZERO_WIDTH_CLUSTER = /^[\p{Mn}\p{Me}\p{Cf}\p{Cc}]+$/u;
+// The East Asian Wide and Fullwidth blocks a terminal draws in 2 cells: Hangul Jamo, CJK and its
+// punctuation, kana, Hangul syllables, compatibility ideographs and forms, fullwidth forms, and the
+// supplementary ideograph planes.
+const WIDE_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x1100, 0x115f],
+  [0x2e80, 0x303e],
+  [0x3041, 0x33ff],
+  [0x3400, 0x4dbf],
+  [0x4e00, 0x9fff],
+  [0xa000, 0xa4cf],
+  [0xac00, 0xd7a3],
+  [0xf900, 0xfaff],
+  [0xfe30, 0xfe4f],
+  [0xff00, 0xff60],
+  [0xffe0, 0xffe6],
+  [0x20000, 0x3fffd],
+];
+
+function clusterCells(cluster: string): number {
+  if (ZERO_WIDTH_CLUSTER.test(cluster)) return 0;
+  if (EMOJI_CLUSTER.test(cluster)) return 2;
+  const codePoint = cluster.codePointAt(0) ?? 0;
+  return WIDE_RANGES.some(([low, high]) => codePoint >= low && codePoint <= high) ? 2 : 1;
+}
+
+function clustersOf(text: string): string[] {
+  return Array.from(GRAPHEMES.segment(text), (part) => part.segment);
+}
+
+/** The terminal cells `text` takes: 2 for an emoji or an East Asian wide character, by grapheme. */
+export function cellWidth(text: string): number {
+  let cells = 0;
+  for (const cluster of clustersOf(text)) cells += clusterCells(cluster);
+  return cells;
+}
+
+export function padCells(text: string, width: number): string {
+  return text + ' '.repeat(Math.max(0, width - cellWidth(text)));
+}
+
+/** `text` in at most `max` terminal cells, cut between graphemes with an ellipsis. */
 export function truncate(text: string, max: number): string {
-  if (typeof text !== 'string') return '';
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  if (typeof text !== 'string' || max <= 0) return '';
+  if (cellWidth(text) <= max) return text;
+  let kept = '';
+  let cells = 0;
+  for (const cluster of clustersOf(text)) {
+    const width = clusterCells(cluster);
+    if (cells + width > max - 1) break;
+    kept += cluster;
+    cells += width;
+  }
+  return `${kept}…`;
 }
 
 export function formatRoomRef(room: { name?: string; gossip?: string }, maxLen = 12): string {
@@ -502,8 +557,6 @@ export interface TaskRowCells {
   label: string;
 }
 
-const cellWidth = (text: string) => Array.from(text).length;
-const padCells = (text: string, width: number) => text + ' '.repeat(Math.max(0, width - cellWidth(text)));
 
 /**
  * The rows of the task list as a table: each column is as wide as its widest row, so the states and the

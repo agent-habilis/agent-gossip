@@ -3,6 +3,7 @@ import { type Engine, expect, mock, test } from 'claude-code/testing';
 import {
   agentGossipBin,
   applyTaskEvents,
+  cellWidth,
   emptyTaskBoard,
   hideClosedTaskList,
   pruneTasks,
@@ -22,6 +23,7 @@ import {
   splitShimmerSegments,
   syncRefreshed,
   trackTaskEvent,
+  truncate,
   type TaskBoard,
   type TrackedTask,
 } from '../hooks/gossip-core';
@@ -811,7 +813,38 @@ test('the bar is at least 8 cells of label away from the edge, and cuts the labe
   if (!row) throw new Error('one task lays out as one row');
   expect(row.stateShimmer).toBe('●●●○○○○○○○');
   expect(row.label.endsWith('…')).toBe(true);
-  expect(Array.from(`${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`).length).toBeLessThanOrEqual(40);
+  expect(cellWidth(`${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`)).toBeLessThanOrEqual(40);
+});
+
+test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2, and no cut splits one', () => {
+  expect(cellWidth('abc'), 'ASCII is one cell each').toBe(3);
+  expect(cellWidth('漢字'), 'CJK is two cells each').toBe(4);
+  expect(cellWidth('😀'), 'an astral emoji is one grapheme of two cells').toBe(2);
+  expect(cellWidth('👩‍💻'), 'a ZWJ sequence is one grapheme').toBe(2);
+  expect(cellWidth('💬️'), 'an emoji with its presentation selector is one grapheme').toBe(2);
+  expect(cellWidth('é'), 'a combining accent adds no cell').toBe(1);
+  expect(cellWidth('●○◌…✓'), 'the bar, the ellipsis and a check mark are one cell each').toBe(5);
+
+  const cut = truncate('ab😀cd', 4);
+  expect(cut, 'the emoji that would overflow is left out whole').toBe('ab…');
+  expect(/[\uD800-\uDFFF]/.test(cut), 'no lone surrogate').toBe(false);
+  expect(truncate('漢字漢字', 5), 'a cut fits the cells, not the code units').toBe('漢字…');
+  expect(truncate('abcdef', 0), 'no room, no text').toBe('');
+  expect(truncate('abc', 3), 'text that fits stays whole').toBe('abc');
+
+  const task = (counterparty: string, label: string): TrackedTask => ({
+    gossip: 'g',
+    taskId: counterparty,
+    updatedAt: 0,
+    counterparty,
+    label,
+    badge: 'waiting',
+    status: 'open',
+  });
+  const rows = layoutTaskRows([task('漢字', '始めるタスクの長いラベル'), task('bob', 'short')], 30);
+  const lines = rows.map((row) => `${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`);
+  expect(cellWidth(rows[0]!.nick), 'a CJK nick pads to the same cells as an ASCII one').toBe(cellWidth(rows[1]!.nick));
+  for (const line of lines) expect(cellWidth(line), 'a CJK label is cut to the columns').toBeLessThanOrEqual(30);
 });
 
 test('the wave crosses the whole bar: a filled dot draws dim and a hollow dot turns to ◌', () => {
