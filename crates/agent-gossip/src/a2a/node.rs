@@ -287,7 +287,7 @@ pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, 
 /// to do.
 pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
     use emission::OutputEvent;
-    if is_self_task_echo(event) {
+    if is_own_echo(event) {
         return false;
     }
     match event {
@@ -382,10 +382,13 @@ fn is_working_checkin(message: &Authored) -> bool {
     })
 }
 
-fn is_self_task_echo(event: &emission::OutputEvent) -> bool {
+/// The echo of a chat message or task leg this node sent: the agent already knows it, since the
+/// tool that sent it answered.
+fn is_own_echo(event: &emission::OutputEvent) -> bool {
     matches!(
         event,
-        emission::OutputEvent::Task { is_self: true, .. }
+        emission::OutputEvent::Message { is_self: true, .. }
+            | emission::OutputEvent::Task { is_self: true, .. }
             | emission::OutputEvent::TaskMessage { is_self: true, .. }
     )
 }
@@ -1508,6 +1511,18 @@ mod classify_tests {
             !pushes(&task_event(status_frame_in(TaskState::Working, to), false)),
             "a check-in is not pushed"
         );
+    }
+
+    /// The echo of an own `send_broadcast` or `send_msg` wakes nothing: it would count as unread
+    /// and add the unread note to the very answer of the send.
+    #[test]
+    fn an_own_chat_echo_does_not_wake_the_bell() {
+        let own = OutputEvent::Message {
+            message: Box::new(chat_frame(None)),
+            is_self: true,
+            to_name: None,
+        };
+        assert!(!wakes(&own), "an own chat echo is quiet");
     }
 
     // A peer's routine check-in is data: it goes on the ring without a wake, like a

@@ -3025,6 +3025,24 @@ fn a_tool_result_notes_unread_messages_until_a_read() {
             .all(|later| later.get("unread").is_none()),
         "a read serves the messages, so the note stops: {after_read}"
     );
+
+    // The echo of an own message is not news: it must not bring the note back.
+    tool_result_json(&creator.tool_call(
+        1402,
+        "send_broadcast",
+        &serde_json::json!({ "text": "here" }),
+    ))
+    .expect("send_broadcast must succeed");
+    for quiet_id in 1403..1408 {
+        std::thread::sleep(POLL);
+        let later = creator.tool_call(quiet_id, "gossip_version", &serde_json::json!({}));
+        assert!(
+            notes_of(&later)
+                .iter()
+                .all(|later_note| later_note.get("unread").is_none()),
+            "an own message is never unread: {later}"
+        );
+    }
 }
 
 /// A server that writes half a line and then nothing keeps stdout open. The wait of the test must still

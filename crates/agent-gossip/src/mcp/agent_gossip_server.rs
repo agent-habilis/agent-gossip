@@ -47,8 +47,10 @@ use crate::cli::args::{lookup, resolved};
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
-/// Tools whose own result already says what waits to be read, so an unread note would repeat it.
-const TOOLS_THAT_REPORT_UNREAD: [&str; 3] = ["fetch_messages", "list_gossips", "open_inbox"];
+/// Tools whose own result already says what waits to be read in every room, so an unread note
+/// would repeat it. `fetch_messages` is not one: it reads one room, and a read clears that room's
+/// count, so the note names only the other rooms.
+const TOOLS_THAT_REPORT_UNREAD: [&str; 2] = ["list_gossips", "open_inbox"];
 
 pub(crate) struct AgentGossipServer {
     bridge: DaemonBridge,
