@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -10,7 +9,7 @@ use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
 use super::daemon_cursor::{self, CursorWrites, DaemonCursor};
-use super::shell_word::shell_word;
+use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
@@ -462,31 +461,24 @@ pub(crate) fn terminal_join_error(
             None,
         ));
     };
-    let command = terminal_join_command(
-        crate::runtime_base::override_path().map(PathBuf::as_path),
-        gossip,
-        nickname,
-        session,
-    );
+    let command = terminal_join_command(shell_word::this_invocation(), gossip, nickname, session);
     Ok(McpError::invalid_params(
         format!(
-            "this gossip is password-protected. The password must not pass through this chat: ask the user to run `{command}` in their own terminal, type the password, and press Ctrl-D. The room is then in `list_gossips`."
+            "this gossip is password-protected. The password must not pass through this chat: ask the user to run `{command}` in their own terminal, type the password (it does not show), and press Enter. The room is then in `list_gossips`."
         ),
         None,
     ))
 }
 
+/// `invocation` runs the binary of this server against its runtime base: the user's shell may have
+/// neither on its `PATH` or in its environment.
 fn terminal_join_command(
-    runtime_base: Option<&Path>,
+    invocation: Vec<String>,
     gossip: &str,
     nickname: Option<&str>,
     session: ProcessRef,
 ) -> String {
-    let mut command = vec!["agent-gossip".to_owned()];
-    if let Some(base) = runtime_base {
-        command.push("--runtime-base".to_owned());
-        command.push(base.display().to_string());
-    }
+    let mut command = invocation;
     command.push("join".to_owned());
     if let Some(nickname) = nickname {
         command.push("--nickname".to_owned());
@@ -607,16 +599,15 @@ fn classify_spawn_error(detail: &str) -> McpError {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Duration;
 
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::poll_read::PollRead;
     use crate::process_ref::ProcessRef;
 
-    /// The words that a POSIX shell makes of `command`, after the program name.
+    /// The words that a POSIX shell makes of `command`.
     fn shell_words(command: &str) -> Vec<String> {
-        let script = format!("set -- {command}; shift; printf '%s\\n' \"$@\"");
+        let script = format!("set -- {command}; printf '%s\\n' \"$@\"");
         let output = std::process::Command::new("sh")
             .arg("-c")
             .arg(script)
@@ -628,15 +619,21 @@ mod tests {
             .collect()
     }
 
-    /// The user pastes the command into a shell, so a runtime folder with a space must stay 1 argument.
+    /// The user pastes the command into a shell, so the path of the binary or of a runtime folder with
+    /// a space must stay 1 argument.
     #[test]
     fn the_terminal_command_keeps_each_argument_whole_in_a_shell() {
         let session = ProcessRef {
             pid: 4242,
             start: 7,
         };
+        let invocation = [
+            "/Applications/My Claude/agent-gossip",
+            "--runtime-base",
+            "/tmp/my gossip",
+        ];
         let command = super::terminal_join_command(
-            Some(Path::new("/tmp/my gossip")),
+            invocation.map(str::to_owned).to_vec(),
             "gossip-id",
             Some("it's-me"),
             session,
@@ -644,6 +641,7 @@ mod tests {
         assert_eq!(
             shell_words(&command),
             [
+                "/Applications/My Claude/agent-gossip",
                 "--runtime-base",
                 "/tmp/my gossip",
                 "join",

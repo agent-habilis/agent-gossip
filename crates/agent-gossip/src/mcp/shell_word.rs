@@ -14,10 +14,22 @@ pub(crate) fn shell_word(word: &str) -> String {
     format!("'{}'", pieces.join(r"'\''"))
 }
 
-/// The binary that runs this server, for a command that another process runs: the path that survives
-/// an upgrade (see [`PlugBin`]), so a shell whose `PATH` lacks it (a `.mcpb` install) still runs this
-/// build. A path that a config string cannot hold is still 1 shell word, so the raw path serves.
-pub(crate) fn this_program() -> String {
+/// The words that run this binary as this server runs it, for a command that another process runs:
+/// the program, then `--runtime-base` when an override is active (see
+/// [`crate::runtime_base::explicit`]). Unquoted: a caller quotes each one with [`shell_word`].
+pub(crate) fn this_invocation() -> Vec<String> {
+    let mut words = vec![this_program()];
+    if let Some(base) = crate::runtime_base::explicit() {
+        words.push("--runtime-base".to_owned());
+        words.push(base.display().to_string());
+    }
+    words
+}
+
+/// The path that survives an upgrade (see [`PlugBin`]), so a shell whose `PATH` lacks it (a `.mcpb`
+/// install) still runs this build. A path that a config string cannot hold is still 1 shell word, so
+/// the raw path serves.
+fn this_program() -> String {
     PlugBin::resolve().map_or_else(
         |_| {
             std::env::current_exe().map_or_else(

@@ -1,6 +1,6 @@
 use habilis_network::protocol::{MeshId, Nickname};
 
-use super::shell_word::{shell_word, this_program};
+use super::shell_word::{shell_word, this_invocation};
 
 /// The bell outlives a harness that stops a background command at 2 hours: it ends first, as a
 /// quiet ring, and the agent arms it again.
@@ -19,11 +19,10 @@ pub(crate) fn bell_command(
     nickname: &Nickname,
     settle_secs: Option<u64>,
 ) -> String {
-    let mut words = vec![shell_word(&this_program())];
-    if let Some(base) = crate::runtime_base::override_path() {
-        words.push("--runtime-base".to_owned());
-        words.push(shell_word(&base.display().to_string()));
-    }
+    let mut words: Vec<String> = this_invocation()
+        .iter()
+        .map(|word| shell_word(word))
+        .collect();
     words.push("poll".to_owned());
     words.push("--gossip".to_owned());
     words.push(shell_word(gossip.as_str()));

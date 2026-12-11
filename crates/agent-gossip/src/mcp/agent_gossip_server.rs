@@ -1071,18 +1071,13 @@ struct TerminalJoin {
 }
 
 impl TerminalJoin {
+    /// Read the call as `join_gossip` reads it, so a blank password is none here too.
     fn of(arguments: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<Self> {
-        let arguments = arguments?;
-        let has_password = arguments
-            .get("password")
-            .is_some_and(|value| !value.is_null());
-        if has_password {
-            return None;
-        }
-        let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
-        Some(Self {
-            gossip: text("gossip")?.to_owned(),
-            nickname: text("nickname").map(str::to_owned),
+        let arguments = serde_json::Value::Object(arguments?.clone());
+        let join: JoinMeshArgs = serde_json::from_value(arguments).ok()?;
+        join.password.is_none().then_some(Self {
+            gossip: join.gossip,
+            nickname: join.nickname,
         })
     }
 }

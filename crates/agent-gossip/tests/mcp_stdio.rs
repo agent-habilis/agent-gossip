@@ -2657,20 +2657,21 @@ fn session_lists_an_mcp_room_for_the_named_session_pid_from_outside_its_process_
     );
 }
 
-/// The command in the first code span of `message` that runs `agent-gossip`, as its arguments.
-fn agent_gossip_command_in(message: &str) -> Vec<String> {
-    let start = message
-        .find("`agent-gossip ")
-        .unwrap_or_else(|| panic!("the error names an agent-gossip command: {message}"));
-    let rest = &message[start + 1..];
-    let end = rest
-        .find('`')
-        .unwrap_or_else(|| panic!("the command span ends: {message}"));
-    rest[..end]
-        .split_whitespace()
-        .skip(1)
-        .map(str::to_owned)
-        .collect()
+/// The terminal join command in the code span of `message`, as its words: the program, then its
+/// arguments. The test paths hold no space, so a split on whitespace is the shell's split.
+fn terminal_join_command_in(message: &str) -> Vec<String> {
+    let flag = message
+        .find("--password-stdin")
+        .unwrap_or_else(|| panic!("the error names the terminal join command: {message}"));
+    let start = message[..flag]
+        .rfind('`')
+        .unwrap_or_else(|| panic!("the command span starts: {message}"));
+    let end = flag
+        + message[flag..]
+            .find('`')
+            .unwrap_or_else(|| panic!("the command span ends: {message}"));
+    let span = &message[start + 1..end];
+    span.split_whitespace().map(str::to_owned).collect()
 }
 
 /// The MCP spec forbids a form that asks for a password. A join of a protected room without `password`
@@ -2693,9 +2694,9 @@ fn a_protected_room_is_joined_from_a_terminal_and_never_through_a_form() {
     let fallback = tool_error(&pi_client.tool_call(
         21,
         "join_gossip",
-        &serde_json::json!({ "gossip": gossip_id, "nickname": "pi-peer" }),
+        &serde_json::json!({ "gossip": gossip_id, "nickname": "pi-peer", "password": "" }),
     ))
-    .expect("a join with no password is an error");
+    .expect("a join with a blank password is a join with none");
     assert!(
         fallback.contains("--password-stdin"),
         "a client with no elicitation gets the terminal command: {fallback}"
@@ -2730,9 +2731,20 @@ fn a_protected_room_is_joined_from_a_terminal_and_never_through_a_form() {
     );
     let message = tool_error(&answer).expect("a join with no password is an error");
 
+    let words = terminal_join_command_in(&message);
+    let (program, arguments) = words
+        .split_first()
+        .expect("the command span holds at least its program");
+    assert_eq!(
+        fs::canonicalize(program).ok(),
+        fs::canonicalize(common::bin()).ok(),
+        "the command runs the binary of this server, which the user's PATH may lack: {message}"
+    );
     let mut command = test_cmd();
+    // The user's shell has no environment of the MCP config: the command names the runtime base.
+    command.env_remove("AGENT_GOSSIP_RUNTIME_DIR");
     command
-        .args(agent_gossip_command_in(&message))
+        .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2741,7 +2753,7 @@ fn a_protected_room_is_joined_from_a_terminal_and_never_through_a_form() {
         .stdin
         .take()
         .expect("the launcher was spawned with a piped stdin")
-        .write_all(b"letmein")
+        .write_all(b"letmein\n")
         .expect("the launcher reads the password from stdin");
     let outcome = launcher
         .wait_with_output()
