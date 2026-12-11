@@ -1763,7 +1763,7 @@ mod classify_tests {
     }
 
     // A relay can deliver a chat line again once the engine has forgotten its key.
-    // Pre-fix it surfaced again as a new visible line, up to hours late.
+    // It must not surface again as a new visible line, up to hours late.
     #[test]
     fn a_chat_line_surfaces_once() {
         let mut surfaced = BoundedFifoSet::new(8);

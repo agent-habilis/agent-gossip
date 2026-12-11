@@ -393,7 +393,7 @@ async fn a_late_observer_holds_one_row_for_a_nickname_of_two_members() {
 
 /// A member that the nickname gate kept out of a late observer is not out for good: when the member that holds
 /// the nickname leaves, the other member is a live peer of the observer again, whatever the order of the proofs
-/// was. (An evicted honest session was once recorded as one that said goodbye, and stayed out.)
+/// was. (An evicted honest session is not one that said goodbye.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_evicted_member_is_a_peer_again_when_the_holder_leaves() {
     let creator = InProcNode::create("churn-return").await;

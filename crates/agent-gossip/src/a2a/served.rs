@@ -320,10 +320,10 @@ mod tests {
         );
     }
 
-    /// A read is only served to the task's own peer. Pre-fix `GetTask` and
-    /// `SubscribeToTask` were served to anyone who named an id, which handed a
-    /// bystander the task's counterparty, role and state — and, more usefully
-    /// to an attacker, confirmation that the id is live.
+    /// A read is only served to the task's own peer. `GetTask` and
+    /// `SubscribeToTask` served to anyone who named an id would hand a bystander
+    /// the task's counterparty, role and state — and, more usefully to an
+    /// attacker, confirmation that the id is live.
     #[test]
     fn task_reads_require_being_the_task_peer() {
         let mut st = state();
@@ -368,8 +368,8 @@ mod tests {
         );
     }
 
-    /// `ListTasks` over gossip is scoped to the caller's own tasks. Pre-fix it
-    /// returned every record the peer held, whoever asked.
+    /// `ListTasks` over gossip is scoped to the caller's own tasks, not every
+    /// record the peer holds.
     #[test]
     fn list_tasks_over_gossip_is_scoped_to_the_caller() {
         let mut st = state();

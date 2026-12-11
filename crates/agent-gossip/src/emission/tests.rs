@@ -1204,8 +1204,8 @@ mod snapshots {
 
     /// A `meta` event drops the derived document: it is every peer's agent
     /// card, ~4k tokens with four peers, and the skills read it on demand with
-    /// `meta get`. The display stays. Pre-fix every meta echo repeated all
-    /// cards, and polls after a join reached 30 KB.
+    /// `meta get`. The display stays. A meta echo with every card would make a
+    /// poll after a join reach 30 KB.
     #[test]
     fn a_meta_event_carries_no_document() {
         let message = view(Message::fixture(

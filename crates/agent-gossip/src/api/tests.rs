@@ -220,14 +220,14 @@ async fn an_advertised_mesh_writes_the_files_of_its_advertiser_under_its_base() 
     );
 }
 
-/// The app default carries multihop and no gossip: a mesh that wants gossip names it.
+/// The app default carries udp, webrtc and multihop.
 #[test]
 fn create_config_default_transport_is_udp_webrtc_multihop() {
     let config = CreateConfig::new(MeshName::try_new("defaults").expect("valid name"));
     assert_eq!(
         config.transport,
         TransportPolicy::default().relay_transport(false),
-        "a loopback create takes udp, webrtc and multihop, with no relay and no gossip"
+        "a loopback create takes udp, webrtc and multihop, with no relay"
     );
 }
 

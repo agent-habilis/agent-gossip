@@ -6,9 +6,9 @@
  * with a four-byte `SHA256(SHA256(payload))` tail. Bitcoin alphabet, no
  * prefix — a prefixed id is rejected engine-side too. The config starts with
  * the lookup flags (and a relay ladder when they say so), then one byte for the
- * transport policy: udp 0x01, webrtc 0x02, multihop 0x04, relay 0x08, gossip
- * 0x10. A bit above those is a build this decoder does not know, and the engine
- * refuses it with a request to upgrade.
+ * transport policy: udp 0x01, webrtc 0x02, multihop 0x04, relay 0x08. A bit
+ * above those is a build this decoder does not know, and the engine refuses
+ * it.
  *
  * This is deliberately shared by the server's routing and the app's join form.
  * The server serves the app for any single path segment that validates, so a
@@ -32,7 +32,7 @@ export const GOLDEN_MESH_ID =
 
 const VERSION = 2
 const SEED_BYTES = 32
-const KNOWN_TRANSPORT_BITS = 0x1f
+const KNOWN_TRANSPORT_BITS = 0x0f
 const LOOKUP_RELAY = 0b0100
 const LOOKUP_CUSTOM_RELAY = 0b1000
 
@@ -159,10 +159,9 @@ export async function parseMeshInput(input: string): Promise<string | null> {
 
   const candidates = [trimmed]
 
-  // A pasted URL — `?mesh=` is where the copy button puts the id. The old
-  // `/<id>` shape is deliberately not read: those links point at a route that
-  // no longer exists, so accepting one would join a gossip from a URL that
-  // 404s for whoever it is pasted to next.
+  // A pasted URL — `?mesh=` is where the copy button puts the id. A `/<id>`
+  // path is deliberately not read: it is not a route, so accepting one would
+  // join a gossip from a URL that 404s for whoever it is pasted to next.
   try {
     const query = new URL(trimmed).searchParams.get('mesh')
     if (query) candidates.push(query)

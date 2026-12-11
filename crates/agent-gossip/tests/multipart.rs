@@ -42,9 +42,8 @@ async fn multishard_message_reassembles_into_one() {
     bob.leave().await;
 }
 
-/// A body past the old 16-shard ceiling (~60 KB) still splits and
-/// reassembles — the shard count is no longer capped — and the surfaced logical
-/// body is the only trace.
+/// A body past 16 shards (~60 KB) splits and reassembles — the shard count
+/// has no cap of its own — and the surfaced logical body is the only trace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multishard_message_past_the_old_cap_reassembles() {
     let mut alice = InProcNode::create("mp-big").await;

@@ -332,13 +332,12 @@ the gossip carries, and it changes the gossip hash. A list must name
 `udp` or `webrtc`. A list without `udp` needs `relay` in `--lookup`,
 because the relay is the only path for the `webrtc` offers. Without
 `relay` in the list, the relay serves lookup only, so a pair with no
-direct path stays unlinked, unless `gossip` or `multihop` reaches it
-through other members.
+direct path stays unlinked, unless `multihop` reaches it through other
+members.
 
 With no `--transport` flag, a gossip carries `udp,webrtc,multihop`, and adds
 `relay` when `--lookup` names `relay`. A topic gossip uses
-`--lookup mdns,dht,relay`, so it carries `udp,webrtc,multihop,relay`. The
-`gossip` transport is off by default.
+`--lookup mdns,dht,relay`, so it carries `udp,webrtc,multihop,relay`.
 
 `--max-connections N` (default 16) caps the direct connections of a node,
 gossip neighbors included. The lowest value is 8: a lower value is an error at

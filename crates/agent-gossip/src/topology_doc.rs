@@ -42,8 +42,8 @@ pub(crate) struct EdgeView {
     pub metric: u64,
 }
 
-// `neighbor`, `pinned`, `extra`, `via` and `cap` are `Option`: a daemon of an older
-// build sends none of them, and the drawing omits a field it does not have.
+// `neighbor`, `pinned`, `extra`, `via` and `cap` are `Option`: the drawing omits a
+// field it does not have.
 /// Everything the drawing needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TopologyDoc {

@@ -7,15 +7,6 @@ import { GOLDEN_MESH_ID, decodeBase58, isMeshId, parseMeshInput } from './meshId
 // this stops validating, this decoder and the engine have diverged and every
 // link the site produces is suspect.
 const ENGINE_V2_ID = 'DqrLWcbLaiVzMV2mvqefxWxWmgLCYmGWAK5jCxeTgFqc6dk1MQrfiqayqqpWMQ'
-// The same mesh as the earlier default made it: gossip on. The engine still
-// decodes it, so this decoder must too.
-const GOSSIP_DEFAULT_ID = 'DqrLWcbLaiVzMV2mvqefxWxWmgLCYmGWAK5jCxeTgFqc6dk1MQrfiqazmpTSgH'
-// The same mesh as an older default made it: no gossip and no multihop. The
-// engine still decodes it, so this decoder must too.
-const OLDER_DEFAULT_ID = 'DqrLWcbLaiVzMV2mvqefxWxWmgLCYmGWAK5jCxeTgFqc6dk1MQrfiqay2YxkRe'
-// The version 1 id of the previous engine for the same seed and name. Every id
-// of that version is refused with a request to upgrade.
-const V1_ID = '2UXAThUkdBAbiJNXvCt4YeMGQ9myFg7gJJZSr3pG3MAGzUwWmmV7D2NgrWBn1'
 
 const GOLDEN = GOLDEN_MESH_ID
 
@@ -78,27 +69,23 @@ test('the engine golden vector validates', async () => {
   expect(await isMeshId(GOLDEN)).toBe(true)
 })
 
-test('an id of the earlier default mesh, with the gossip bit, validates', async () => {
-  expect(await isMeshId(GOSSIP_DEFAULT_ID)).toBe(true)
-})
-
-test('an id of an older default mesh, with no gossip bit, validates', async () => {
-  expect(await isMeshId(OLDER_DEFAULT_ID)).toBe(true)
-})
-
-test('an id of version 1 is refused', async () => {
-  expect(await isMeshId(V1_ID)).toBe(false)
+test('an id of another version is refused', async () => {
+  const raw = decodeBase58(ENGINE_V2_ID)
+  if (!raw) throw new Error('the engine id does not decode')
+  const payload = raw.slice(0, raw.length - 4)
+  payload[0] = 3
+  expect(await isMeshId(await seal(payload))).toBe(false)
 })
 
 test('every transport bit the engine knows is accepted', async () => {
-  // udp 0x01, webrtc 0x02, multihop 0x04, relay 0x08, gossip 0x10
-  for (const transport of [0x01, 0x02, 0x03, 0x07, 0x0b, 0x17, 0x1f]) {
+  // udp 0x01, webrtc 0x02, multihop 0x04, relay 0x08
+  for (const transport of [0x01, 0x02, 0x03, 0x07, 0x0b, 0x0f]) {
     expect(await isMeshId(await withConfig([0x07, transport]))).toBe(true)
   }
 })
 
-test('a transport bit above 0x1f is refused', async () => {
-  for (const transport of [0x20, 0x40, 0x80, 0x37, 0xff]) {
+test('a transport bit above 0x0f is refused', async () => {
+  for (const transport of [0x10, 0x17, 0x1f, 0x20, 0x40, 0x80, 0x37, 0xff]) {
     expect(await isMeshId(await withConfig([0x07, transport]))).toBe(false)
   }
 })
@@ -107,7 +94,7 @@ test('the transport byte is found after a custom relay ladder', async () => {
   // flags: mdns, dht, relay, custom ladder; one rung of 17 bytes
   const rung = [...new TextEncoder().encode('https://a.example')]
   const ladder = [0x0f, 0x01, rung.length, 0x00, ...rung]
-  expect(await isMeshId(await withConfig([...ladder, 0x17]))).toBe(true)
+  expect(await isMeshId(await withConfig([...ladder, 0x07]))).toBe(true)
   expect(await isMeshId(await withConfig([...ladder, 0x20]))).toBe(false)
 })
 
@@ -152,8 +139,8 @@ test('a pasted URL yields the id', async () => {
 test('a URL with no mesh parameter yields null', async () => {
   expect(await parseMeshInput('https://agent-gossip.com/about')).toBe(null)
   expect(await parseMeshInput('')).toBe(null)
-  // The pre-`?mesh=` link shape. Refused on purpose: `/<id>` is not a route any
-  // more, so a link like this cannot be shared onward even if it parsed.
+  // A `/<id>` path is refused on purpose: it is not a route, so a link like
+  // this cannot be shared onward even if it parsed.
   expect(await parseMeshInput(`https://agent-gossip.com/${GOLDEN}`)).toBe(null)
 })
 
