@@ -1,4 +1,3 @@
-use anyhow::Result;
 use rmcp::model::ErrorData as McpError;
 
 /// Parse an A2A task state from its friendly (kebab-case) name, the agent surface. The spellings a

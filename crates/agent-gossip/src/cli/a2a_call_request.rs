@@ -21,8 +21,8 @@ pub(crate) enum A2aCallRequest<'caller> {
     Unsugared,
 }
 
-impl<'a> A2aCallRequest<'a> {
-    pub(crate) fn parse(method: &str, sugar: &A2aCallSugar<'a>) -> Result<Self> {
+impl<'caller> A2aCallRequest<'caller> {
+    pub(crate) fn parse(method: &str, sugar: &A2aCallSugar<'caller>) -> Result<Self> {
         let A2aCallSugar {
             mesh,
             text,

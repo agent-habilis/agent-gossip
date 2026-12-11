@@ -86,6 +86,8 @@ fn an_open_task_is_in_the_task_list_of_both_daemons() {
         alice_row["state"].as_str().is_some() && alice_row["updated"].as_u64().is_some(),
         "each row has a state and a time: {alice_row}"
     );
+    // The daemons write into these folders until they stop.
+    drop((alice, bob));
     for state_file in [&alice_state, &bob_state] {
         if let Some(dir) = state_file.parent() {
             let _ = std::fs::remove_dir_all(dir);

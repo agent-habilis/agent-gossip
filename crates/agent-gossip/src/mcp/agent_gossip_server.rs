@@ -2,7 +2,6 @@ use std::future::Future;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
 use habilis_network::protocol::{
     JoinTarget, LookupSet, MeshId, MeshName, MessageBody, Nickname, Password, RelayLadder,
 };

@@ -1,13 +1,12 @@
-//! Object-valued tool arguments that weak models get wrong in two ways: they send the object as its
-//! JSON text, and they fill an unused optional object with `""`, `"null"` or `{}`. The schema still
-//! says `object` (schemars reads the field's type, not its deserializer), so a constrained client
-//! sends a real object; these deserializers make the loose ones land too.
-
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 /// A required object: an object, or JSON text holding one. Anything else is refused by its JSON
 /// type, never echoed, so a large wrong value does not flood the model's context.
+///
+/// A weak model sends the object as its JSON text. The schema still says `object` (schemars reads
+/// the field's type, not its deserializer), so a constrained client sends a real object, and the
+/// loose one lands too.
 pub(crate) fn object_or_json_text<'de, Source>(
     deserializer: Source,
 ) -> Result<Map<String, Value>, Source::Error>

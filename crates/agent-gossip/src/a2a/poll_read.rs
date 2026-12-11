@@ -27,7 +27,6 @@ pub(crate) enum PollRead {
 }
 
 impl PollRead {
-    /// The read the wire fields name.
     pub(crate) fn new(after: Option<u64>, long: bool, peek: bool) -> Self {
         match (after, long, peek) {
             (after, long, true) => Self::Peek { after, long },
@@ -37,7 +36,6 @@ impl PollRead {
         }
     }
 
-    /// Whether the read parks when nothing is there yet.
     pub(crate) fn is_long(self) -> bool {
         match self {
             Self::Bell => true,
@@ -52,7 +50,6 @@ impl PollRead {
         matches!(self, Self::Drain | Self::Read { .. })
     }
 
-    /// The reader's own cursor, if it keeps one.
     pub(crate) fn after(self) -> Option<u64> {
         match self {
             Self::Bell | Self::Drain => None,

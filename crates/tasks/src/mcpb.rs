@@ -93,7 +93,6 @@ fn host_target() -> String {
     format!("{}-{os}", consts::ARCH)
 }
 
-/// The MCPB platform name of a target triple.
 fn platform_of(target: &str) -> Result<&'static str, String> {
     if target.contains("apple-darwin") {
         Ok("darwin")
