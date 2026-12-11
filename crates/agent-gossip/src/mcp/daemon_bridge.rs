@@ -16,7 +16,7 @@ use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::OwnedDaemon;
 use crate::cli::viewer::Viewer;
-use crate::cli::{send, session};
+use crate::cli::{password_flag, send, session};
 use crate::process_ref::ProcessRef;
 
 #[derive(Debug, Clone)]
@@ -254,7 +254,8 @@ impl DaemonBridge {
             && let Some(mut stdin) = child.stdin.take()
         {
             use tokio::io::AsyncWriteExt as _;
-            stdin.write_all(secret.as_bytes()).await.map_err(|error| {
+            let framed = password_flag::stdin_frame(secret);
+            stdin.write_all(framed.as_bytes()).await.map_err(|error| {
                 McpError::internal_error(
                     format!("write password to daemon launcher stdin: {error}"),
                     None,

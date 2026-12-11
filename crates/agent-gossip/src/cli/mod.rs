@@ -36,7 +36,7 @@ mod msg_response;
 pub(crate) mod owned_daemon;
 mod parse_merge;
 mod parse_ttl;
-mod password_flag;
+pub(crate) mod password_flag;
 mod peers;
 mod ping;
 mod plug;

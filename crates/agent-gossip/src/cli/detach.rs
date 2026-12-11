@@ -151,7 +151,8 @@ fn spawn_daemon(
         && let Some(mut stdin) = child.stdin.take()
     {
         use std::io::Write as _;
-        stdin.write_all(secret.as_bytes()).map_err(|error| {
+        let framed = super::password_flag::stdin_frame(secret);
+        stdin.write_all(framed.as_bytes()).map_err(|error| {
             anyhow::anyhow!("failed to pass password to detached daemon: {error}")
         })?;
     }

@@ -88,6 +88,13 @@ fn without_line_end(mut raw: String) -> String {
     raw
 }
 
+/// The bytes a launcher writes to the `--password-stdin` of the process it starts. The reader drops
+/// one line end, so each hop adds one: a password that ends in a newline keeps it through the
+/// `--detach` launcher and its daemon, which read stdin one after the other.
+pub(crate) fn stdin_frame(secret: &str) -> String {
+    format!("{secret}\n")
+}
+
 /// Echo off on a terminal while a password is typed, so it never shows on the screen. Drop puts
 /// the saved mode back, on an error path too.
 struct EchoOff<'terminal> {
@@ -135,7 +142,31 @@ fn validated(value: String) -> Result<Password> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PasswordFlag, parse_password_flag, resolve_password, without_line_end};
+    use super::{
+        PasswordFlag, parse_password_flag, resolve_password, stdin_frame, without_line_end,
+    };
+
+    /// `printf 'pw\n\n' | create --detach --password-stdin`: the launcher reads stdin, then writes the
+    /// password to the daemon's stdin, which reads it again.
+    #[test]
+    fn a_password_keeps_its_line_ends_through_both_stdin_hops() {
+        for typed in ["hunter2\n", "hunter2\n\n", "hunter2"] {
+            let launcher = without_line_end(typed.to_owned());
+            let daemon = without_line_end(stdin_frame(&launcher));
+            assert_eq!(
+                daemon, launcher,
+                "the daemon must check the password the launcher read, from {typed:?}"
+            );
+        }
+        for secret in ["secret", "secret\n", "secret\n\n"] {
+            let launcher = without_line_end(stdin_frame(secret));
+            let daemon = without_line_end(stdin_frame(&launcher));
+            assert_eq!(
+                daemon, secret,
+                "a password from the MCP server keeps every byte through the launcher and the daemon"
+            );
+        }
+    }
 
     #[test]
     fn one_line_end_is_not_part_of_the_password() {
