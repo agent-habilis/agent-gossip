@@ -280,6 +280,18 @@ test('only the events the daemon marks as waking, and none of this agent, start 
   expect(prompt).toContain('💬️ <apex-raven> → <wager-honey>: hi');
 });
 
+test("a peer that took this agent's nickname still wakes it: the daemon's self wins over the name", () => {
+  const events = [
+    { seq: 1, event: 'message', author: 'wager-honey', body: 'from another key', self: false, wakes: true },
+    { seq: 2, event: 'message', author: 'wager-honey', body: 'my own echo', self: true, wakes: true },
+    { seq: 3, event: 'task', author: 'wager-honey', task_id: 't-9', kind: 'message', body: 'brief', self: false, wakes: true },
+  ];
+  expect(splitPolledEvents(events, 'wager-honey').waking.map((ev) => ev.seq)).toEqual([1, 3]);
+  const tasks = new Map<string, TrackedTask>();
+  trackTaskEvent(tasks, events[2]!, 'g', 'wager-honey');
+  expect(tasks.get('t-9')?.badge, 'a brief from the other key is work for this agent').toBe('working');
+});
+
 test('presence is a notice for the transcript even when the daemon marks it as waking', () => {
   const { notices, waking } = splitPolledEvents(
     [

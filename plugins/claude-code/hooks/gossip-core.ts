@@ -143,8 +143,14 @@ const NOTICE_EVENTS = new Set([
   'events_lost',
 ]);
 
+/**
+ * Whether this agent wrote the event. The daemon's `self` is decided by author key and wins: a nickname
+ * is not unique, so a peer that took this agent's nickname is still a peer. Only an event with no `self`
+ * (presence, say) is matched by nickname.
+ */
 export function isOwn(ev: SurfacedEvent, ownNickname: string | undefined): boolean {
-  return ev.self === true || ev.is_self === true || (Boolean(ownNickname) && ev.author === ownNickname);
+  if (typeof ev.self === 'boolean') return ev.self;
+  return Boolean(ownNickname) && ev.author === ownNickname;
 }
 
 function isNotice(ev: SurfacedEvent): boolean {
