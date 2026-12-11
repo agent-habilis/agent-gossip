@@ -352,17 +352,21 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
 }
 
 /// Whether a task leg asks the agent to act: a question or a review park
-/// (`input-required`), or an end without a result.
+/// (`input-required`), a request for credentials (`auth-required`), or an end.
+/// A `completed` leg counts: a worker may complete straight from `working`
+/// with no artifact to review, and then the leg is the only news of the end.
 fn task_asks_to_act(message: &Authored) -> bool {
-    matches!(
-        status_update_params::frame_task_state(message),
+    match status_update_params::frame_task_state(message) {
         Some(
             TaskState::InputRequired
-                | TaskState::Failed
-                | TaskState::Rejected
-                | TaskState::Canceled
-        )
-    )
+            | TaskState::AuthRequired
+            | TaskState::Completed
+            | TaskState::Failed
+            | TaskState::Rejected
+            | TaskState::Canceled,
+        ) => true,
+        Some(TaskState::Submitted | TaskState::Working | TaskState::Unspecified) | None => false,
+    }
 }
 
 /// Whether `message` is a status beat.
@@ -1233,7 +1237,7 @@ mod classify_tests {
     use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 
     use super::{
-        RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, seals,
+        RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, pushes, seals,
         surface_chat, wakes,
     };
     use crate::a2a::a2a_app::A2aApp;
@@ -1483,6 +1487,27 @@ mod classify_tests {
 
     fn working_with(note: Option<&str>, metadata: Option<serde_json::Value>) -> Authored {
         view(working_with_raw(note, metadata))
+    }
+
+    /// A push plugin hands the agent only what `pushes` stamps. A worker that completes with no
+    /// artifact, or asks for credentials, leaves the initiator nothing else to learn it from.
+    #[test]
+    fn a_peers_end_and_auth_request_are_pushed() {
+        let to = Some(key("initiator"));
+        for state in [TaskState::Completed, TaskState::AuthRequired] {
+            assert!(
+                pushes(&task_event(status_frame_in(state, to), false)),
+                "a peer's {state:?} leg is pushed"
+            );
+            assert!(
+                !pushes(&task_event(status_frame_in(state, to), true)),
+                "an own {state:?} leg is not"
+            );
+        }
+        assert!(
+            !pushes(&task_event(status_frame_in(TaskState::Working, to), false)),
+            "a check-in is not pushed"
+        );
     }
 
     // A peer's routine check-in is data: it goes on the ring without a wake, like a
