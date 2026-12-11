@@ -56,17 +56,33 @@ impl TaskRole {
     }
 }
 
-/// One in-flight task this node is a party to.
-/// Delivery state of a cancel initiated by this node.
+/// Whether this node ended the task, and what it still does about that end.
+///
+/// The state of a record does not say who ended it: a task is `canceled` after the cancel of
+/// either side. Only the side that made the end has one to send again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CancelDelivery {
-    /// No unconfirmed cancel is pending (either not canceled by us, or delivery was confirmed).
-    Confirmed,
-    /// We canceled the task and have not yet observed delivery of the cancel leg or a terminal
-    /// leg from the peer; eligible for resend on peer sync.
+pub(crate) enum OwnEnd {
+    /// The task is open, or the peer ended it. This node has no end to send.
+    None,
+    /// This node ended the task: by a terminal leg of its own, by the timeout of the sweep, or
+    /// because the peer left. It sends the end again when a leg of the peer shows that the peer
+    /// still holds the task open.
+    Settled,
+    /// As `Settled`, for a cancel whose delivery this node has not seen, by a receipt or by a
+    /// terminal leg from the peer. It is also sent again on the next sync with the peer.
     Unconfirmed,
 }
 
+impl OwnEnd {
+    /// The peer holds the cancel, so a sync with the peer sends it no more.
+    pub(crate) fn confirm_delivery(&mut self) {
+        if *self == Self::Unconfirmed {
+            *self = Self::Settled;
+        }
+    }
+}
+
+/// One in-flight task this node is a party to.
 #[derive(Debug)]
 pub(crate) struct TaskRecord {
     /// The other party's key. It is the identity: a nickname is a label that two live keys can
@@ -145,9 +161,7 @@ pub(crate) struct TaskRecord {
     /// One ask is in flight per task: the reply clears it, and one whose reply never came
     /// (refused, timed out, or lost) lapses after one call timeout, so a later beat asks again.
     pub asked_at: Option<Instant>,
-    /// Whether this node canceled the task and has not yet seen delivery of the cancel leg or a
-    /// terminal leg from the peer. Only unconfirmed cancels are resent on peer sync.
-    pub cancel_delivery: CancelDelivery,
+    pub own_end: OwnEnd,
 }
 
 /// What the worker's last beat said about its agent, and when it arrived.
@@ -192,13 +206,20 @@ impl TaskRecord {
             applied_seq: 0,
             peer_seq: 0,
             asked_at: None,
-            cancel_delivery: CancelDelivery::Confirmed,
+            own_end: OwnEnd::None,
         }
     }
 
-    /// End the task in `state`. Stamping `last_activity` starts the freeze window the GC waits
-    /// for, so a late leg is still recognized as a duplicate and not as an unknown task.
+    /// End the task in `state` by the decision of this node. Stamping `last_activity` starts the
+    /// freeze window the GC waits for, so a late leg is still recognized as a duplicate and not
+    /// as an unknown task.
     pub(crate) fn close(&mut self, state: TaskState, now: Instant) {
+        self.freeze(state, now);
+        self.own_end = OwnEnd::Settled;
+    }
+
+    /// End the task in `state` as the peer reported it: this node gets no end of its own.
+    fn freeze(&mut self, state: TaskState, now: Instant) {
         self.state = state;
         self.review = false;
         self.waiting_user = false;
@@ -546,7 +567,7 @@ pub(crate) fn apply_leg(
         && let Some(record) = tasks.get_mut(task_id)
         && record.peer_key == *peer_key
     {
-        record.cancel_delivery = CancelDelivery::Confirmed;
+        record.own_end.confirm_delivery();
     }
     if matches!(reach, Reach::Foreign | Reach::Finished | Reach::Ignored) {
         return Applied::NONE;
@@ -603,11 +624,10 @@ pub(crate) fn forget_ask(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &Task
     }
 }
 
-/// Whether this node ended the task by a leg of its own, which a peer that still beats never got:
-/// a worker ends it with a terminal status, and either side ends it with a cancel. A task that
-/// the peer ended is no business of this node to announce.
+/// Whether this node ended the task, so that a peer that still beats never got the end. A task
+/// that the peer ended is no business of this node to announce.
 fn owes_end(rec: &TaskRecord) -> bool {
-    rec.state.is_terminal() && (rec.state == TaskState::Canceled || rec.role == TaskRole::Receiver)
+    rec.own_end != OwnEnd::None
 }
 
 /// Keep what a frame says beyond the state: the age of a beat and the progress it replays, and
@@ -1098,7 +1118,7 @@ pub(crate) fn reconcile_initiator(
     let seq = snapshot.seq.filter(|seq| *seq > rec.peer_seq)?;
     rec.peer_seq = seq;
     if snapshot.state.is_terminal() {
-        rec.close(snapshot.state, now);
+        rec.freeze(snapshot.state, now);
     } else {
         rec.state = snapshot.state;
         rec.review = snapshot.review;
@@ -1159,7 +1179,9 @@ pub(crate) fn record_own_cancel(
     );
     if let Some(rec) = tasks.get_mut(task_id) {
         rec.take_seq_applied(seq);
-        rec.cancel_delivery = CancelDelivery::Unconfirmed;
+        if rec.own_end == OwnEnd::Settled {
+            rec.own_end = OwnEnd::Unconfirmed;
+        }
     }
 }
 
@@ -1283,10 +1305,14 @@ pub(crate) fn apply(
         return Reach::Live;
     }
     let accepted = advance(rec, leg.kind, leg.mine);
-    // A task that this leg ended waits for no review and on no one.
+    // A task that this leg ended waits for no review and on no one. The record was open before
+    // the leg, so the sender of the leg is the side that ended the task.
     if rec.state.is_terminal() {
         rec.review = false;
         rec.waiting_user = false;
+        if leg.mine {
+            rec.own_end = OwnEnd::Settled;
+        }
     }
     // Any leg of the peer shows that the peer is alive, accepted or not.
     rec.last_activity = now;
@@ -1496,16 +1522,10 @@ pub(crate) fn owed_cancels_for_peer(
     closed: &ClosedTasks,
     peer_key: &AuthorKey,
 ) -> Vec<TaskId> {
-    let mut ids: Vec<TaskId> = tasks
+    let unconfirmed = tasks
         .iter()
-        .filter(|(_, rec)| {
-            rec.state == TaskState::Canceled
-                && rec.cancel_delivery == CancelDelivery::Unconfirmed
-                && owes_end(rec)
-                && rec.peer_key == *peer_key
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
+        .filter(|(_, rec)| rec.own_end == OwnEnd::Unconfirmed && rec.peer_key == *peer_key);
+    let mut ids: Vec<TaskId> = unconfirmed.map(|(id, _)| id.clone()).collect();
     for (id, reaped) in &closed.by_id {
         if reaped.state == TaskState::Canceled
             && reaped.cancel_unconfirmed
@@ -1615,7 +1635,7 @@ pub(crate) async fn send_owed_ends(
     }
     for task_id in confirmed_cancels {
         if let Some(rec) = app.tasks.get_mut(&task_id) {
-            rec.cancel_delivery = CancelDelivery::Confirmed;
+            rec.own_end.confirm_delivery();
         }
         app.closed_tasks.confirm_delivered(&task_id);
     }
@@ -1718,7 +1738,7 @@ fn sweep_registry(
         let peer_silent = now.duration_since(rec.last_peer_activity) > timeout;
         if !rec.state.is_terminal() && peer_silent {
             rec.close(TaskState::Canceled, now);
-            rec.cancel_delivery = CancelDelivery::Unconfirmed;
+            rec.own_end = OwnEnd::Unconfirmed;
             expired.push((task_id.clone(), rec.peer_key));
         }
     }
@@ -1744,7 +1764,7 @@ fn sweep_registry(
                     state: rec.state,
                     seq: rec.applied_seq,
                     owes_end: owes,
-                    cancel_unconfirmed: rec.cancel_delivery == CancelDelivery::Unconfirmed,
+                    cancel_unconfirmed: rec.own_end == OwnEnd::Unconfirmed,
                 },
             );
         }
@@ -5016,6 +5036,11 @@ mod tests {
             TaskState::Completed,
             "the snapshot did end the task"
         );
+        assert_eq!(
+            other[&tid()].own_end,
+            super::OwnEnd::None,
+            "an end that the snapshot of the peer brought is not an end of this node"
+        );
     }
 
     /// A beat of the peer on a task that this node ended by a leg of its own shows that the peer
@@ -5035,10 +5060,14 @@ mod tests {
         );
 
         let mut sender = working_task_we_opened(start);
-        sender
-            .get_mut(&tid())
-            .expect("the test inserted this task earlier")
-            .close(TaskState::Completed, start);
+        let completed = status_frame(
+            TaskState::Completed,
+            Some(serde_json::json!({ "mesh:seq": 2 })),
+        );
+        assert!(
+            receive(&mut sender, &completed).news,
+            "the worker tells the sender that the task completed"
+        );
         assert!(
             receive(&mut sender, &beat).beat != Some(super::BeatAction::Resend),
             "the sender was told that the task completed, and has nothing to announce"
@@ -5052,6 +5081,60 @@ mod tests {
         assert!(
             receive(&mut canceled, &beat).beat == Some(super::BeatAction::Resend),
             "either side that canceled the task sends the cancel again"
+        );
+    }
+
+    /// The worker cancels the task. A leg of the worker that a relay delivers behind the cancel
+    /// must not make the sender announce the cancel back to the peer that made it.
+    #[test]
+    fn a_task_that_the_worker_canceled_is_not_announced_back() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        let cancel = status_frame(
+            TaskState::Canceled,
+            Some(serde_json::json!({ "mesh:seq": 9 })),
+        );
+        assert!(
+            receive(&mut tasks, &cancel).news,
+            "a cancel with a seq above the last one ends the task for the sender"
+        );
+
+        let late = receive(&mut tasks, &beat_with_progress(10, 3));
+
+        assert_eq!(
+            late.beat, None,
+            "this node owes no end for a task that the peer ended"
+        );
+    }
+
+    /// The same for a worker: the sender canceled, so the worker has no end of its own to send,
+    /// while it is still a record of the role that ends a task by a terminal status.
+    #[test]
+    fn a_task_that_the_sender_canceled_is_not_announced_back_by_the_worker() {
+        let start = Instant::now();
+        let mut tasks = task_we_serve(start);
+        let cancel = status_frame(
+            TaskState::Canceled,
+            Some(serde_json::json!({ "mesh:seq": 9 })),
+        );
+        assert!(
+            receive(&mut tasks, &cancel).news,
+            "a cancel with a seq above the last one ends the task for the worker"
+        );
+
+        let late = receive(&mut tasks, &status_leg(true));
+
+        assert_eq!(
+            late.beat, None,
+            "the worker sent no leg that ended the task, so it has no end to send again"
+        );
+
+        let mut reaped = closed();
+        let timeout = Duration::from_secs(1);
+        super::sweep_registry(&mut tasks, &mut reaped, later(start, timeout * 2), timeout);
+        assert!(
+            reaped.get(&tid()).is_some_and(|task| !task.owes_end),
+            "the reaped record of a task that the peer ended owes no end either"
         );
     }
 

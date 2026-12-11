@@ -7,6 +7,7 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
@@ -23,7 +24,8 @@ const FROM_START: u64 = 0;
 struct McpClient {
     child: Child,
     stdin: ChildStdin,
-    reader: BufReader<std::process::ChildStdout>,
+    /// The stdout lines of the server. A thread reads them, so a wait for a line can time out.
+    lines: mpsc::Receiver<String>,
 }
 
 impl McpClient {
@@ -53,11 +55,12 @@ impl McpClient {
             .stdout
             .take()
             .expect("the child was spawned with a piped stdout, so the handle is present");
-        let reader = BufReader::new(stdout);
+        let (line_tx, lines) = mpsc::channel();
+        std::thread::spawn(move || forward_lines(stdout, &line_tx));
         McpClient {
             child,
             stdin,
-            reader,
+            lines,
         }
     }
 
@@ -79,22 +82,25 @@ impl McpClient {
         writeln!(self.stdin, "{line}").expect("write stdin");
     }
 
+    /// The next stdout line of the server. Panics at `deadline`, or when the server closes stdout.
+    fn next_line(&mut self, deadline: Instant, awaited: &str) -> String {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.lines.recv_timeout(left) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for {awaited}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("server closed stdout while awaiting {awaited}")
+            }
+        }
+    }
+
     /// Wait (bounded) for a JSON-RPC response with the given id.
     /// Returns the parsed value. Intermediate notifications are
     /// skipped.
     fn recv_until_response(&mut self, id: u64) -> serde_json::Value {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            assert!(
-                Instant::now() <= deadline,
-                "timed out waiting for response id={id}"
-            );
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => panic!("server closed stdout while awaiting id={id}"),
-                Ok(_) => {}
-                Err(error) => panic!("stdout read error: {error}"),
-            }
+            let line = self.next_line(deadline, &format!("the response id={id}"));
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -105,6 +111,35 @@ impl McpClient {
                 return parsed;
             }
             // Otherwise it's a notification — skip.
+        }
+    }
+
+    /// Wait for the responses to two requests that are in flight at the same time. The server
+    /// can answer them in either order.
+    fn recv_both_responses(
+        &mut self,
+        first: u64,
+        second: u64,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let mut answers: [Option<serde_json::Value>; 2] = [None, None];
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let [Some(one), Some(other)] = &answers {
+                return (one.clone(), other.clone());
+            }
+            let line = self.next_line(
+                deadline,
+                &format!("the responses id={first} and id={second}"),
+            );
+            let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                continue;
+            };
+            let id = parsed.get("id").and_then(serde_json::Value::as_u64);
+            if id == Some(first) {
+                answers[0] = Some(parsed);
+            } else if id == Some(second) {
+                answers[1] = Some(parsed);
+            }
         }
     }
 
@@ -152,6 +187,15 @@ impl McpClient {
             .expect("create_gossip result must include nickname")
             .to_string();
         (mesh, nickname)
+    }
+}
+
+/// Send each stdout line of the server to `lines`, until the server or the receiver closes.
+fn forward_lines(stdout: std::process::ChildStdout, lines: &mpsc::Sender<String>) {
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if lines.send(line).is_err() {
+            return;
+        }
     }
 }
 
@@ -1116,6 +1160,137 @@ fn fetch_messages_long_parks_then_times_out_empty() {
         }
     }
     panic!("startup traffic never drained after 8 long-polls");
+}
+
+/// A lone session whose start traffic is read, so that the next long fetch parks for the whole
+/// window (6 s here).
+fn client_with_a_drained_session(base_id: u64) -> McpClient {
+    let mut client =
+        McpClient::spawn_with_args(&["--longpoll-max-ms", "6000", "--ping-window-secs", "2"]);
+    client.create_and_get_mesh(base_id);
+    // The daemon publishes its own agent card a moment after the create.
+    std::thread::sleep(Duration::from_secs(2));
+    client.tool_call(base_id + 1, "fetch_messages", &serde_json::json!({}));
+    client
+}
+
+fn send_long_fetch(client: &mut McpClient, id: u64) {
+    let long = serde_json::json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": "fetch_messages", "arguments": { "long": true } }
+    });
+    client.send(&long.to_string());
+    // Give the server time to park the fetch before the next call arrives.
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+#[test]
+fn a_parked_long_fetch_does_not_block_a_send() {
+    let mut client = client_with_a_drained_session(900);
+    send_long_fetch(&mut client, 902);
+
+    let started = Instant::now();
+    let sent = client.tool_call(
+        903,
+        "send_broadcast",
+        &serde_json::json!({ "text": "hello" }),
+    );
+    let waited = started.elapsed();
+
+    assert!(
+        tool_error(&sent).is_none(),
+        "a send next to a parked fetch is a normal send: {sent}"
+    );
+    assert!(
+        waited < Duration::from_secs(2),
+        "send_broadcast waited {waited:?} behind a parked long fetch (park cap 6 s)"
+    );
+}
+
+#[test]
+fn two_pings_in_flight_both_answer() {
+    let mut client = client_with_a_drained_session(920);
+    for id in [922, 923] {
+        let ping = serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "ping", "arguments": {} }
+        });
+        client.send(&ping.to_string());
+    }
+    let (first, second) = client.recv_both_responses(922, 923);
+
+    assert!(
+        tool_error(&first).is_none(),
+        "the ping that a second ping overlaps still answers: {first}"
+    );
+    assert!(
+        tool_error(&second).is_none(),
+        "the second ping answers: {second}"
+    );
+}
+
+#[test]
+fn a_leave_next_to_a_ping_lets_the_ping_answer() {
+    let mut client = client_with_a_drained_session(930);
+    let ping = serde_json::json!({
+        "jsonrpc": "2.0", "id": 932, "method": "tools/call",
+        "params": { "name": "ping", "arguments": {} }
+    });
+    client.send(&ping.to_string());
+    // Give the server time to start the round before the leave arrives.
+    std::thread::sleep(Duration::from_millis(500));
+    let leave = serde_json::json!({
+        "jsonrpc": "2.0", "id": 933, "method": "tools/call",
+        "params": { "name": "leave_gossip", "arguments": {} }
+    });
+    client.send(&leave.to_string());
+    let (pinged, left) = client.recv_both_responses(932, 933);
+
+    assert!(
+        tool_error(&pinged).is_none(),
+        "a ping that a leave overlaps still answers: {pinged}"
+    );
+    assert_eq!(
+        tool_result_json(&left).map(|json| json["ok"].clone()),
+        Some(serde_json::json!(true)),
+        "a leave next to a ping still closes the node: {left}"
+    );
+}
+
+#[test]
+fn leave_gossip_ends_a_parked_long_fetch_at_once() {
+    let mut client = client_with_a_drained_session(910);
+    send_long_fetch(&mut client, 912);
+
+    let started = Instant::now();
+    let leave = serde_json::json!({
+        "jsonrpc": "2.0", "id": 913, "method": "tools/call",
+        "params": { "name": "leave_gossip", "arguments": {} }
+    });
+    client.send(&leave.to_string());
+    let (fetched, left) = client.recv_both_responses(912, 913);
+    let waited = started.elapsed();
+
+    assert!(
+        waited < Duration::from_secs(3),
+        "the leave and the parked fetch took {waited:?} to answer (park cap 6 s)"
+    );
+    assert_eq!(
+        tool_result_json(&left).map(|json| json["ok"].clone()),
+        Some(serde_json::json!(true)),
+        "a leave next to a parked fetch still closes the node: {left}"
+    );
+    let messages = tool_result_json(&fetched).map(|json| json["messages"].clone());
+    assert_eq!(
+        messages,
+        Some(serde_json::json!([])),
+        "the loop answers a parked fetch with an empty window when it winds down: {fetched}"
+    );
+    let after = client.tool_call(914, "fetch_messages", &serde_json::json!({}));
+    assert!(
+        tool_error(&after).is_some_and(|error| error.contains("not in a gossip")),
+        "a fetch after the leave has no session to read: {after}"
+    );
 }
 
 #[test]
