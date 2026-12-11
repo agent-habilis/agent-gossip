@@ -245,9 +245,10 @@ opt-level = 3
 # `panic = "unwind"` overrides the inherited `"abort"`. libtest needs unwind, so
 # under `"abort"` one `cargo test` built every dependency twice: once with abort
 # for the `agent-gossip` bin that the subprocess tests exec, and once with unwind
-# for the test harnesses (328 of 850 units). The cost: the exec'd daemon now
-# unwinds, so a panic in a spawned tokio task ends that task, not the whole
-# process as in a release build.
+# for the test harnesses (328 of 850 units). The crash semantics stay those of
+# release: where the profile unwinds, `main.rs` installs a panic hook that
+# aborts after the default report. A panic in a detached tokio task of the
+# exec'd daemon still ends the process, not just the task.
 [profile.ci]
 inherits = "release"
 lto = false
