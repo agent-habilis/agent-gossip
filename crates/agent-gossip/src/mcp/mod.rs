@@ -6,9 +6,10 @@
 //! so CLI, MCP, Claude Code Mods, and Antigravity Sidecars share the same
 //! live rooms.
 //!
-//! Exposes twenty-one tools:
+//! Exposes twenty-two tools:
 //!
 //! - `list_gossips`
+//! - `open_inbox`
 //! - `create_gossip`
 //! - `join_gossip`
 //! - `topic_gossip`
@@ -32,12 +33,15 @@
 
 mod a2a_call_args;
 mod agent_gossip_server;
+mod agent_meta;
 mod apply_meta_merge_args;
 mod apply_state_merge_args;
+mod bell_command;
 mod create_mesh_args;
 mod daemon_bridge;
 mod daemon_cursor;
 mod default_a2a_timeout_secs;
+mod delivery;
 mod discover_meshes_args;
 mod discover_result;
 mod discovered_mesh;
@@ -45,6 +49,8 @@ mod fetch_messages_args;
 mod fetch_messages_result;
 mod gossip_opt_args;
 mod join_mesh_args;
+mod joined_gossip;
+mod joined_room;
 mod leave_result;
 mod list_gossips_result;
 mod mcp_app;
@@ -53,19 +59,22 @@ mod mcp_task_registry;
 mod mesh_ref;
 mod no_args;
 mod not_in_mesh_error;
+mod object_arg;
 mod ok_json;
 mod parse_nickname;
 mod parse_task_id;
 mod parse_task_state;
+mod prompt_catalog;
 mod run;
 mod send_broadcast_args;
 mod send_msg_args;
-mod skill_catalog;
 mod task_artifact_args;
 mod task_status_args;
 #[cfg(test)]
 mod tests;
+mod tool_names;
 mod topic_mesh_args;
+mod unread_note;
 mod version_result;
 mod worker_leg_message;
 
@@ -76,6 +85,7 @@ pub(crate) use self::apply_state_merge_args::ApplyStateMergeArgs;
 pub(crate) use self::create_mesh_args::CreateMeshArgs;
 pub(crate) use self::daemon_bridge::DaemonTuning;
 pub(crate) use self::default_a2a_timeout_secs::default_a2a_timeout_secs;
+pub(crate) use self::delivery::Delivery;
 pub(crate) use self::discover_meshes_args::DiscoverMeshesArgs;
 pub(crate) use self::discover_result::DiscoverResult;
 pub(crate) use self::discovered_mesh::DiscoveredMesh;
@@ -90,7 +100,7 @@ pub(crate) use self::mesh_ref::MeshRef;
 pub(crate) use self::no_args::NoArgs;
 pub(crate) use self::not_in_mesh_error::not_in_mesh_error;
 pub(crate) use self::ok_json::ok_json;
-pub(crate) use self::parse_nickname::parse_nickname;
+pub(crate) use self::parse_nickname::{parse_nickname, parse_peer};
 pub(crate) use self::parse_task_id::parse_task_id;
 pub(crate) use self::parse_task_state::parse_task_state;
 pub(crate) use self::run::run;
@@ -98,6 +108,7 @@ pub(crate) use self::send_broadcast_args::SendBroadcastArgs;
 pub(crate) use self::send_msg_args::SendMsgArgs;
 pub(crate) use self::task_artifact_args::TaskArtifactArgs;
 pub(crate) use self::task_status_args::TaskStatusArgs;
+pub(crate) use self::tool_names::tool_names;
 pub(crate) use self::topic_mesh_args::TopicMeshArgs;
 pub(crate) use self::version_result::VersionResult;
 pub(crate) use self::worker_leg_message::worker_leg_message;

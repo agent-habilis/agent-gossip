@@ -19,4 +19,9 @@ pub(crate) struct FetchMessagesArgs {
     /// to check for new messages — to return whatever is buffered right away.
     #[serde(default)]
     pub(crate) long: bool,
+    /// Read without marking anything read: the room still counts the messages
+    /// unread and `bell_command` still rings for them. For a view beside the
+    /// agent, such as the inbox app; the agent itself omits it.
+    #[serde(default)]
+    pub(crate) peek: bool,
 }

@@ -5,55 +5,156 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use habilis_network::protocol::{
-    JoinTarget, LookupSet, MeshName, MessageBody, Nickname, RelayLadder,
+    JoinTarget, LookupSet, MeshId, MeshName, MessageBody, Nickname, RelayLadder,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
     ElicitRequest, ElicitRequestParams, ElicitationSchema, ErrorData as McpError,
-    GetSkillRequestParams, GetSkillResult, GetTaskParams, GetTaskResult, InputRequest,
-    InputRequiredResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
+    GetPromptRequestParams, GetPromptResponse, GetTaskParams, GetTaskResult, InputRequest,
+    InputRequiredResult, ListPromptsResult, ListResourcesResult, ListToolsResult,
     PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
     ServerCapabilities, ServerConfig, UpdateTaskParams,
 };
 use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::{RoleServer, ServerHandler, tool, tool_router};
 
-use super::daemon_bridge::{DaemonBridge, DaemonTuning};
+use super::agent_meta::AgentMeta;
+use super::bell_command::{self, TOPIC_SETTLE_SECS};
+use super::daemon_bridge::{DaemonBridge, DaemonTuning, ResolvedDaemon};
 use super::daemon_cursor::DaemonCursor;
+use super::joined_gossip::JoinedGossip;
+use super::joined_room::JoinedRoom;
 use super::mcp_task_registry::McpTaskRegistry;
-use super::skill_catalog::SkillCatalog;
+use super::unread_note::UnreadNote;
 use super::{
-    A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, DiscoverMeshesArgs,
-    DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, GossipOptArgs,
-    JoinMeshArgs, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs, SendBroadcastArgs,
-    SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult, mcp_app, ok_json,
-    parse_nickname, parse_task_id, parse_task_state, worker_leg_message,
+    A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, Delivery,
+    DiscoverMeshesArgs, DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult,
+    GossipOptArgs, JoinMeshArgs, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs,
+    SendBroadcastArgs, SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult,
+    mcp_app, ok_json, parse_nickname, parse_peer, parse_task_id, parse_task_state, prompt_catalog,
+    worker_leg_message,
 };
 use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::poll_read::PollRead;
 use crate::a2a::status_update_params::Progress;
 use crate::a2a::{WorkerLeg, surfaced_event};
 use crate::api::Directory;
+use crate::cli::a2a_call_request::A2aCallRequest;
+use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
 const PASSWORD_ELICIT_KEY: &str = "password";
 
+/// Tools whose own result already says what waits to be read, so an unread note would repeat it.
+const TOOLS_THAT_REPORT_UNREAD: [&str; 3] = ["fetch_messages", "list_gossips", "open_inbox"];
+
 pub(crate) struct AgentGossipServer {
     bridge: DaemonBridge,
-    skills: SkillCatalog,
     tasks: McpTaskRegistry,
+    delivery: Delivery,
 }
 
 impl AgentGossipServer {
-    pub(crate) fn new(tuning: DaemonTuning) -> Self {
+    pub(crate) fn new(tuning: DaemonTuning, delivery: Delivery) -> Self {
         Self {
             bridge: DaemonBridge::new(tuning),
-            skills: SkillCatalog::embedded(),
             tasks: McpTaskRegistry::new(),
+            delivery,
         }
+    }
+
+    /// Answer a create or a join: report this agent into the meta channel of the room, and hand
+    /// the agent its bell unless a plugin delivers. A failed meta write is reported, not raised:
+    /// the room serves without the entry. A daemon the join found running is used as it is; a
+    /// started one is looked up.
+    async fn joined(
+        &self,
+        room: JoinedRoom,
+        about: AgentMeta,
+        settle_secs: Option<u64>,
+    ) -> Result<CallToolResult, McpError> {
+        let (mesh, running) = room.into_parts();
+        let entry = about.merge_for(&mesh.nickname);
+        let daemon = match running {
+            Some(daemon) => Ok(daemon),
+            None => self.bridge.resolve(Some(mesh.gossip.as_str())).await,
+        };
+        let merged = match daemon {
+            Ok(daemon) => self.meta_merge(&daemon, entry).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        let meta_error = merged.err().map(|error| error.message.into_owned());
+        let bell = match self.delivery {
+            Delivery::Plugin => None,
+            Delivery::Pull => Some(bell_command::bell_command(
+                &mesh.gossip,
+                &mesh.nickname,
+                settle_secs,
+            )),
+        };
+        ok_json(JoinedGossip::new(mesh, bell, meta_error))
+    }
+
+    /// Merge `merge` into this agent's entry of the room's meta channel.
+    async fn meta_merge(
+        &self,
+        daemon: &ResolvedDaemon,
+        merge: serde_json::Value,
+    ) -> Result<CallToolResult, McpError> {
+        let raw = self
+            .bridge
+            .send_ipc(
+                daemon,
+                &IpcCommand::MetaMerge {
+                    mesh: daemon.mesh.clone(),
+                    merge,
+                },
+            )
+            .await?;
+        ipc_state_merge_result(&raw)
+    }
+
+    /// The daemon this session already runs in the room `gossip_id`, for a join that finds the
+    /// agent there: reused when no other nickname is asked for, refused when one is.
+    async fn reuse_live(
+        &self,
+        gossip_id: &str,
+        nickname: Option<&Nickname>,
+    ) -> Result<Option<ResolvedDaemon>, McpError> {
+        let Some(daemon) = self.bridge.live_in(gossip_id).await? else {
+            return Ok(None);
+        };
+        if nickname.is_some_and(|wanted| *wanted != daemon.nickname) {
+            return Err(McpError::invalid_params(
+                format!(
+                    "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
+                    daemon.mesh, daemon.nickname
+                ),
+                None,
+            ));
+        }
+        Ok(Some(daemon))
+    }
+
+    /// Add the unread note to a finished tool call, for an agent that learns of messages only by
+    /// pulling.
+    async fn note_unread(&self, tool: &str, response: CallToolResponse) -> CallToolResponse {
+        let CallToolResponse::Complete(mut result) = response else {
+            return response;
+        };
+        let pulls = self.delivery == Delivery::Pull;
+        if pulls
+            && result.is_error != Some(true)
+            && !TOOLS_THAT_REPORT_UNREAD.contains(&tool)
+            && let Some(note) = UnreadNote::of(self.bridge.list_live().await)
+        {
+            result.content.push(note.content());
+        }
+        CallToolResponse::Complete(result)
     }
 }
 
@@ -71,11 +172,23 @@ impl AgentGossipServer {
     }
 
     #[tool(
+        description = "Open the live inbox of this session's rooms. A client that renders MCP Apps shows it as a view that keeps reading new messages, with a \"Handle in chat\" button that hands one message to you as the user's next prompt; any other client gets the same room list as `list_gossips`. Call it when the user asks to see or watch the inbox. Reply with nothing beyond what the view shows."
+    )]
+    async fn open_inbox(
+        &self,
+        Parameters(_): Parameters<NoArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let gossips = self.bridge.list_live().await;
+        ok_json(ListGossipsResult { gossips })
+    }
+
+    #[tool(
         description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and the bare gossip id `$GOSSIP` in a code span on line 3 (a harness skill can give its own join command instead) (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
     )]
     async fn create_gossip(
         &self,
         Parameters(args): Parameters<CreateMeshArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         use clap::ValueEnum as _;
         let relay_urls = if args.relay_urls.is_empty() {
@@ -134,12 +247,14 @@ impl AgentGossipServer {
             }
         }
 
-        let _membership = self.bridge.lock_membership().await;
+        let membership = self.bridge.lock_membership().await;
         let (result, _) = self
             .bridge
             .spawn_daemon("create", &cli_args, args.password.as_deref())
             .await?;
-        ok_json(result)
+        drop(membership);
+        let about = AgentMeta::of(args.model, context.client_info().as_ref());
+        self.joined(JoinedRoom::Started(result), about, None).await
     }
 
     #[tool(
@@ -148,34 +263,25 @@ impl AgentGossipServer {
     async fn join_gossip(
         &self,
         Parameters(args): Parameters<JoinMeshArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        let about = AgentMeta::of(args.model.clone(), context.client_info().as_ref());
         let target: JoinTarget = args.gossip.parse().map_err(|error| {
             McpError::invalid_params(format!("invalid gossip target: {error}"), None)
         })?;
         let nickname = parse_nickname(args.nickname)?;
 
-        let _membership = self.bridge.lock_membership().await;
-        if let JoinTarget::Mesh(ref mesh_id) = target {
-            let live = self.bridge.list_live().await;
-            if let Some(existing) = live.iter().find(|item| item.gossip == mesh_id.as_str()) {
-                let nick_matches = nickname
-                    .as_ref()
-                    .is_none_or(|wanted| wanted.as_str() == existing.nickname);
-                if nick_matches {
-                    let resolved_daemon = self.bridge.resolve(Some(&existing.gossip)).await?;
-                    return ok_json(MeshRef::from(&resolved_daemon));
-                }
-                return Err(McpError::invalid_params(
-                    format!(
-                        "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
-                        existing.gossip, existing.nickname
-                    ),
-                    None,
-                ));
-            }
+        let membership = self.bridge.lock_membership().await;
+        if let JoinTarget::Mesh(ref mesh_id) = target
+            && let Some(daemon) = self.reuse_live(mesh_id.as_str(), nickname.as_ref()).await?
+        {
+            drop(membership);
+            return self
+                .joined(JoinedRoom::Running(daemon), about.again(), None)
+                .await;
         }
 
-        let mut cli_args = vec![args.gossip];
+        let mut cli_args = vec![args.gossip.clone()];
         if let Some(nick) = &nickname {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
@@ -193,7 +299,8 @@ impl AgentGossipServer {
                 .keep_first_membership(joined, pid, nickname.as_ref().map(Nickname::as_str))
                 .await?
         };
-        ok_json(result)
+        drop(membership);
+        self.joined(JoinedRoom::Started(result), about, None).await
     }
 
     #[tool(
@@ -202,29 +309,21 @@ impl AgentGossipServer {
     async fn topic_gossip(
         &self,
         Parameters(args): Parameters<TopicMeshArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        let about = AgentMeta::of(args.model.clone(), context.client_info().as_ref());
+        let settle = Some(TOPIC_SETTLE_SECS);
         let derived = topic::derive_topic_mesh(&args.string)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         let nickname = parse_nickname(args.nickname)?;
 
         let derived_id = derived.to_string();
-        let _membership = self.bridge.lock_membership().await;
-        let live = self.bridge.list_live().await;
-        if let Some(existing) = live.iter().find(|item| item.gossip == derived_id) {
-            let nick_matches = nickname
-                .as_ref()
-                .is_none_or(|wanted| wanted.as_str() == existing.nickname);
-            if nick_matches {
-                let resolved_daemon = self.bridge.resolve(Some(&existing.gossip)).await?;
-                return ok_json(MeshRef::from(&resolved_daemon));
-            }
-            return Err(McpError::invalid_params(
-                format!(
-                    "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
-                    existing.gossip, existing.nickname
-                ),
-                None,
-            ));
+        let membership = self.bridge.lock_membership().await;
+        if let Some(daemon) = self.reuse_live(&derived_id, nickname.as_ref()).await? {
+            drop(membership);
+            return self
+                .joined(JoinedRoom::Running(daemon), about.again(), settle)
+                .await;
         }
 
         let mut cli_args = vec![args.string];
@@ -234,7 +333,9 @@ impl AgentGossipServer {
         }
 
         let (result, _) = self.bridge.spawn_daemon("topic", &cli_args, None).await?;
-        ok_json(result)
+        drop(membership);
+        self.joined(JoinedRoom::Started(result), about, settle)
+            .await
     }
 
     #[tool(
@@ -290,8 +391,7 @@ impl AgentGossipServer {
         let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
         let body = MessageBody::try_new(&args.text)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
-        let to = Nickname::try_new(&args.to)
-            .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
+        let to = parse_peer(&args.to)?;
         let raw = self
             .bridge
             .send_ipc(
@@ -303,7 +403,7 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        ipc_ok_result(&raw)
+        ipc_sent_result(&raw)
     }
 
     #[tool(
@@ -324,8 +424,7 @@ impl AgentGossipServer {
                 &daemon,
                 &IpcCommand::Poll {
                     mesh: daemon.mesh.clone(),
-                    after: Some(cursor),
-                    long: args.long,
+                    read: PollRead::new(Some(cursor), args.long, args.peek),
                 },
             )
             .await?;
@@ -368,6 +467,7 @@ impl AgentGossipServer {
             .and_then(serde_json::Value::as_u64);
         let mut cursor_error = None;
         if args.after.is_none()
+            && !args.peek
             && let Some(seq) = current_seq
             && let Some(tracked) = tracked
             && let Err(error) = self.bridge.save_cursor(&tracked, seq)
@@ -505,7 +605,7 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        ipc_ok_result(&raw)
+        ipc_sent_result(&raw)
     }
 
     #[tool(
@@ -549,7 +649,7 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        ipc_ok_result(&raw)
+        ipc_sent_result(&raw)
     }
 
     #[tool(
@@ -560,8 +660,8 @@ impl AgentGossipServer {
         Parameters(args): Parameters<A2aCallArgs>,
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
-        let peer = Nickname::try_new(&args.to)
-            .map_err(|error| McpError::invalid_params(format!("invalid peer: {error}"), None))?;
+        let peer = parse_peer(&args.to)?;
+        let params = a2a_call_params(&daemon.mesh, &args)?;
         let raw = self
             .bridge
             .send_ipc(
@@ -570,7 +670,7 @@ impl AgentGossipServer {
                     mesh: daemon.mesh.clone(),
                     to: peer,
                     method: args.method,
-                    params: args.params,
+                    params,
                     timeout_secs: args.timeout_secs,
                     file: None,
                     file_name: None,
@@ -607,7 +707,7 @@ impl AgentGossipServer {
                 &daemon,
                 &IpcCommand::StateMerge {
                     mesh: daemon.mesh.clone(),
-                    merge: args.merge,
+                    merge: serde_json::Value::Object(args.merge),
                 },
             )
             .await?;
@@ -644,17 +744,8 @@ impl AgentGossipServer {
         Parameters(args): Parameters<ApplyMetaMergeArgs>,
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
-        let raw = self
-            .bridge
-            .send_ipc(
-                &daemon,
-                &IpcCommand::MetaMerge {
-                    mesh: daemon.mesh.clone(),
-                    merge: args.merge,
-                },
-            )
-            .await?;
-        ipc_state_merge_result(&raw)
+        self.meta_merge(&daemon, serde_json::Value::Object(args.merge))
+            .await
     }
 
     #[tool(
@@ -717,7 +808,7 @@ impl ServerHandler for AgentGossipServer {
         let base = ServerCapabilities::builder()
             .enable_tools()
             .enable_resources();
-        let capabilities: ServerCapabilities = base.enable_skills().enable_tasks().build();
+        let capabilities: ServerCapabilities = base.enable_prompts().enable_tasks().build();
         let mut config = ServerConfig::new(capabilities);
         config.instructions = Some(MCP_INSTRUCTIONS.to_owned());
         config
@@ -744,10 +835,12 @@ impl ServerHandler for AgentGossipServer {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        // SEP-2663 leaves the choice to the server: a client that declares the tasks extension
+        // takes a task for any call. Discovery listens for seconds, so it runs as one.
         let supports_tasks = context
             .client_capabilities()
             .is_some_and(|caps| caps.supports_tasks());
-        if supports_tasks && wants_task(&request, &context) && request.name == "discover_gossips" {
+        if supports_tasks && request.name == "discover_gossips" {
             let raw_args = request.arguments.map_or(
                 serde_json::Value::Object(serde_json::Map::new()),
                 serde_json::Value::Object,
@@ -789,9 +882,10 @@ impl ServerHandler for AgentGossipServer {
             .protocol_version()
             .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
 
+        let tool = request.name.clone();
         let tool_context = ToolCallContext::new(self, request, context);
         match Self::tool_router().call(tool_context).await {
-            Ok(response) => Ok(response),
+            Ok(response) => Ok(self.note_unread(&tool, response).await),
             Err(error)
                 if is_join_without_password && is_password_required_error(&error.message) =>
             {
@@ -822,10 +916,7 @@ impl ServerHandler for AgentGossipServer {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, McpError>> + MaybeSendFuture + '_ {
-        let resource = self
-            .skills
-            .read_resource(&request.uri)
-            .or_else(|| mcp_app::read_resource(&request.uri));
+        let resource = mcp_app::read_resource(&request.uri);
         let result: Result<ReadResourceResponse, McpError> =
             resource.map(ReadResourceResponse::Complete).ok_or_else(|| {
                 McpError::resource_not_found(format!("unknown resource: {}", request.uri), None)
@@ -833,20 +924,21 @@ impl ServerHandler for AgentGossipServer {
         std::future::ready(result)
     }
 
-    fn list_skills(
+    fn list_prompts(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ListSkillsResult, McpError>> + MaybeSendFuture + '_ {
-        std::future::ready(Ok(self.skills.list()))
+    ) -> impl Future<Output = Result<ListPromptsResult, McpError>> + MaybeSendFuture + '_ {
+        std::future::ready(Ok(prompt_catalog::list()))
     }
 
-    fn get_skill(
+    fn get_prompt(
         &self,
-        request: GetSkillRequestParams,
+        request: GetPromptRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<GetSkillResult, McpError>> + MaybeSendFuture + '_ {
-        std::future::ready(self.skills.get(&request.uri))
+    ) -> impl Future<Output = Result<GetPromptResponse, McpError>> + MaybeSendFuture + '_ {
+        let result = prompt_catalog::get(&request.name, request.arguments.as_ref());
+        std::future::ready(result.map(GetPromptResponse::from))
     }
 
     async fn get_task(
@@ -873,6 +965,49 @@ impl ServerHandler for AgentGossipServer {
     ) -> Result<(), McpError> {
         self.tasks.cancel(&request.task_id).await
     }
+}
+
+/// The JSON-RPC params of an `a2a_call`: the raw `params` when given, else the ones the
+/// `text` / `task_id` / `label` sugar builds, as `agent-gossip a2a call` builds them.
+fn a2a_call_params(mesh: &MeshId, args: &A2aCallArgs) -> Result<serde_json::Value, McpError> {
+    if let Some(params) = &args.params {
+        return Ok(serde_json::Value::Object(params.clone()));
+    }
+    let task_id = args
+        .task_id
+        .as_deref()
+        .map(|text| {
+            crate::a2a::TaskId::from_uuid_str(text).ok_or_else(|| {
+                McpError::invalid_params(format!("task_id must be a task uuid, not {text:?}"), None)
+            })
+        })
+        .transpose()?;
+    let sugar = A2aCallSugar {
+        mesh,
+        text: args.text.as_deref(),
+        task_id: task_id.as_ref(),
+        label: args.label.as_deref(),
+    };
+    let request = A2aCallRequest::parse(&args.method, &sugar)
+        .map_err(|error| McpError::invalid_params(format!("{error:#}"), None))?;
+    if matches!(request, A2aCallRequest::SendMessage { text, .. } if text.trim().is_empty()) {
+        return Err(McpError::invalid_params(blank_send_message(args), None));
+    }
+    Ok(request.params())
+}
+
+/// Why a `SendMessage` with no `text` is refused: a blank task leg is never sent. A call with only a
+/// `task_id` most likely meant to read that task.
+fn blank_send_message(args: &A2aCallArgs) -> String {
+    let hint = if args.task_id.is_some() {
+        " To read that task instead, pass method \"GetTask\" with the task_id."
+    } else {
+        ""
+    };
+    format!(
+        "{} needs a non-blank `text`: the brief of a new task, or the follow-up on `task_id`.{hint}",
+        args.method
+    )
 }
 
 async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult, McpError> {
@@ -915,14 +1050,6 @@ async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult
     gossips.sort_by_key(|listing| std::cmp::Reverse(listing.peers));
     let _ = directory.close().await;
     ok_json(DiscoverResult { gossips })
-}
-
-fn wants_task(request: &CallToolRequestParams, context: &RequestContext<RoleServer>) -> bool {
-    context.meta.0.contains_key(rmcp::model::TASKS_EXTENSION_ID)
-        || request
-            .meta
-            .as_ref()
-            .is_some_and(|meta| meta.0.contains_key(rmcp::model::TASKS_EXTENSION_ID))
 }
 
 fn password_elicitation_result() -> InputRequiredResult {
@@ -1007,6 +1134,16 @@ fn ipc_ok_result(raw: &str) -> Result<CallToolResult, McpError> {
     ok_json(parsed)
 }
 
+/// The answer to a sealed send (`send_msg`, `task_status`, `task_artifact`): its id. The daemon also
+/// returns the wire record, whose body is ciphertext only the peer can read: kilobytes of noise in
+/// the model's context, so it is left out.
+fn ipc_sent_result(raw: &str) -> Result<CallToolResult, McpError> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|error| McpError::internal_error(format!("parse daemon reply: {error}"), None))?;
+    check_ipc_error(&parsed)?;
+    ok_json(serde_json::json!({ "ok": true, "id": parsed["id"] }))
+}
+
 fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {
     let parsed: serde_json::Value = serde_json::from_str(raw)
         .map_err(|error| McpError::internal_error(format!("parse merge reply: {error}"), None))?;
@@ -1021,4 +1158,47 @@ fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {
         return Err(McpError::internal_error(message.to_owned(), None));
     }
     ok_json(serde_json::json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod a2a_call_params_tests {
+    use habilis_network::protocol::MeshId;
+    use serde_json::json;
+
+    use super::{A2aCallArgs, a2a_call_params};
+
+    fn args(value: serde_json::Value) -> A2aCallArgs {
+        serde_json::from_value(value).expect("the test args are well formed")
+    }
+
+    #[test]
+    fn a_send_message_without_text_is_refused_and_hints_get_task_when_a_task_id_came() {
+        let mesh = MeshId::from("test");
+        let error = a2a_call_params(&mesh, &args(json!({ "to": "worker" })))
+            .expect_err("a blank task leg is never sent");
+        assert!(error.message.contains("`text`"), "{}", error.message);
+        let hinted = a2a_call_params(
+            &mesh,
+            &args(json!({ "to": "worker", "task_id": "8881d618-5743-4c4b-ba68-7eb51c91f4ed" })),
+        )
+        .expect_err("a task id alone opens no leg");
+        assert!(
+            hinted.message.contains("GetTask"),
+            "a model that only gave a task id most likely meant to read it: {}",
+            hinted.message
+        );
+    }
+
+    #[test]
+    fn the_text_sugar_builds_an_a2a_message() {
+        let params = a2a_call_params(
+            &MeshId::from("test"),
+            &args(json!({ "to": "worker", "text": "compute 10!", "label": "10!", "params": {} })),
+        )
+        .expect("text is a complete brief");
+        assert!(
+            params["message"]["messageId"].is_string(),
+            "the server mints the message id the model would get wrong: {params}"
+        );
+    }
 }

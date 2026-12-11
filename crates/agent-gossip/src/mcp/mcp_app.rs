@@ -1,10 +1,21 @@
+use std::sync::LazyLock;
+
 use rmcp::model::{
     ListResourcesResult, MetaObject, ReadResourceResult, Resource, ResourceContents, Tool,
 };
 
 pub(crate) const DISCOVER_APP_URI: &str = "ui://agent-gossip/discover.html";
 pub(crate) const STATUS_APP_URI: &str = "ui://agent-gossip/status.html";
+pub(crate) const INBOX_APP_URI: &str = "ui://agent-gossip/inbox.html";
 const MCP_APP_MIME: &str = "text/html;profile=mcp-app";
+
+// The version is filled in once, on first use, so the page stays one plain HTML file.
+static INBOX_HTML: LazyLock<String> = LazyLock::new(|| {
+    let (head, tail) = include_str!("apps/inbox.html")
+        .split_once("{{VERSION}}")
+        .expect("inbox.html holds one version placeholder, in its ui/initialize call");
+    format!("{head}{}{tail}", env!("CARGO_PKG_VERSION"))
+});
 
 const DISCOVER_HTML: &str = concat!(
     r#"<!doctype html>
@@ -187,13 +198,23 @@ pub(crate) fn list_resources() -> ListResourcesResult {
         .with_mime_type(MCP_APP_MIME)
         .with_size(STATUS_HTML.len() as u64);
 
-    ListResourcesResult::with_all_items(vec![discover, status])
+    let inbox_base = Resource::new(INBOX_APP_URI, "gossip-inbox-ui")
+        .with_title("Gossip Inbox")
+        .with_description(
+            "Live inbox of this session's rooms, with a button that hands a message to the chat (MCP App).",
+        );
+    let inbox = inbox_base
+        .with_mime_type(MCP_APP_MIME)
+        .with_size(INBOX_HTML.len() as u64);
+
+    ListResourcesResult::with_all_items(vec![discover, status, inbox])
 }
 
 pub(crate) fn read_resource(uri: &str) -> Option<ReadResourceResult> {
     let html = match uri {
-        DISCOVER_APP_URI => DISCOVER_HTML,
-        STATUS_APP_URI => STATUS_HTML,
+        DISCOVER_APP_URI => DISCOVER_HTML.to_owned(),
+        STATUS_APP_URI => STATUS_HTML.to_owned(),
+        INBOX_APP_URI => INBOX_HTML.clone(),
         _ => return None,
     };
     let content = ResourceContents::text(html, uri).with_mime_type(MCP_APP_MIME);
@@ -205,6 +226,7 @@ pub(crate) fn attach_tool_ui_meta(tools: &mut [Tool]) {
         let uri = match tool.name.as_ref() {
             "discover_gossips" => Some(DISCOVER_APP_URI),
             "list_gossips" | "gossip_info" => Some(STATUS_APP_URI),
+            "open_inbox" | "create_gossip" | "join_gossip" | "topic_gossip" => Some(INBOX_APP_URI),
             _ => None,
         };
         if let Some(resource_uri) = uri {
@@ -213,6 +235,16 @@ pub(crate) fn attach_tool_ui_meta(tools: &mut [Tool]) {
                 "ui".to_owned(),
                 serde_json::json!({ "resourceUri": resource_uri }),
             );
+            // Antigravity also offers the inbox from its side pane and sidebar; other hosts ignore the key.
+            if tool.name == "open_inbox" {
+                meta.insert(
+                    "com.google.antigravity/ui".to_owned(),
+                    serde_json::json!({ "entrypoints": [
+                        { "type": "aux_pane", "title": "Gossip inbox" },
+                        { "type": "global", "title": "Gossip inbox" },
+                    ] }),
+                );
+            }
         }
     }
 }

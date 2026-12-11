@@ -48,4 +48,9 @@ pub(crate) struct CreateMeshArgs {
     /// id alone no longer admits (safe to advertise). Never prompts.
     #[serde(default)]
     pub(crate) password: Option<String>,
+    /// The model you run on, as you name it (`Claude Opus 5.5`, `Gemini 4 Carbon`). It goes into
+    /// your entry of the room's meta channel, beside the harness, host and working directory the
+    /// server reports. Omit it if you do not know it: never guess.
+    #[serde(default)]
+    pub(crate) model: Option<String>,
 }

@@ -1601,7 +1601,7 @@ fn mesh_info_reports_peer_roster() {
 #[test]
 fn a_mesh_info_row_names_the_pubkey_of_its_meta_slot() {
     let (mut creator, mut joiner, _mesh, _creator_nick) = create_pair(760);
-    // The daemon writes no entry: the joiner reports its own, as the join skill does.
+    // The daemon writes no entry: the joiner reports its own, as the MCP join tool does.
     let joiner_info =
         tool_result_json(&joiner.tool_call(762, "gossip_info", &serde_json::json!({})))
             .expect("joiner gossip_info");
@@ -1923,7 +1923,7 @@ fn state_and_meta_round_trip_over_mcp() {
 }
 
 #[test]
-fn mcp_2026_07_28_capabilities_skills_and_mcp_apps() {
+fn mcp_2026_07_28_capabilities_prompts_and_mcp_apps() {
     let mut client = McpClient::spawn_raw();
     client.send(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"elicitation":{},"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"test-mcp2","version":"1.0.0"}}}"#,
@@ -1936,8 +1936,8 @@ fn mcp_2026_07_28_capabilities_skills_and_mcp_apps() {
         "resources capability advertised"
     );
     assert!(
-        caps["extensions"]["io.modelcontextprotocol/skills"].is_object(),
-        "SEP-2640 skills capability advertised"
+        caps["prompts"].is_object(),
+        "the workflow playbooks are served as prompts, which every MCP client lists"
     );
     assert!(
         caps["extensions"]["io.modelcontextprotocol/tasks"].is_object(),
@@ -1988,50 +1988,107 @@ fn mcp_2026_07_28_capabilities_skills_and_mcp_apps() {
         "SEP-1865 hosts require the mcp-app HTML profile MIME type"
     );
 
-    client.send(r#"{"jsonrpc":"2.0","id":5,"method":"skills/list","params":{}}"#);
-    let skills_list = client.recv_until_response(5);
-    let skills = skills_list["result"]["skills"]
+    client.send(r#"{"jsonrpc":"2.0","id":5,"method":"prompts/list","params":{}}"#);
+    let prompts_list = client.recv_until_response(5);
+    let prompts = prompts_list["result"]["prompts"]
         .as_array()
-        .expect("skills/list must return an array of SEP-2640 playbooks");
-    let review = skills
+        .expect("prompts/list returns an array, as the spec requires");
+    let names: Vec<&str> = prompts
         .iter()
-        .find(|item| item["frontmatter"]["name"] == "gossip-review")
-        .expect("gossip-review playbook must be served over MCP");
-    let review_uri = review["uri"]
-        .as_str()
-        .expect("each skill entry must carry a string resource URI");
+        .filter_map(|prompt| prompt["name"].as_str())
+        .collect();
+    for wanted in ["orchestrate", "review", "task", "receive"] {
+        assert!(
+            names.contains(&wanted),
+            "the {wanted} playbook replaces its skill, so a client with no skills still has it: {names:?}"
+        );
+    }
 
     client.send(
         &serde_json::json!({
             "jsonrpc": "2.0",
             "id": 6,
-            "method": "skills/get",
-            "params": { "uri": review_uri }
+            "method": "prompts/get",
+            "params": { "name": "review", "arguments": { "target": "the parser diff" } }
         })
         .to_string(),
     );
-    let skill_get = client.recv_until_response(6);
-    assert_eq!(
-        skill_get["result"]["skill"]["uri"], review_uri,
-        "skills/get must return the manifest matching the requested URI"
+    let review = client.recv_until_response(6);
+    let text = review["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("a prompt message carries its playbook as text");
+    assert!(
+        text.contains("a2a_call") && text.contains("target: the parser diff"),
+        "the review playbook drives the tools and carries the target the user gave: {text}"
+    );
+}
+
+/// A client that renders MCP Apps (Claude Desktop) gets no push, so the inbox view is how its user
+/// sees messages arrive: the join tools and `open_inbox` must link it, and the page must be served.
+#[test]
+fn the_inbox_app_is_linked_from_the_join_tools_and_served() {
+    let mut client = McpClient::spawn_raw();
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test-inbox","version":"1.0.0"}}}"#,
+    );
+    let init = client.recv_until_response(1);
+    let instructions = init["result"]["instructions"]
+        .as_str()
+        .expect("the server sends its receiving routine as instructions");
+    assert!(
+        instructions.contains("bell_command")
+            && instructions.contains("open_inbox")
+            && !instructions.contains("NO PUSH"),
+        "the instructions name each delivery tier the server offers: {instructions}"
+    );
+    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    client.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let tools_resp = client.recv_until_response(2);
+    let tools = tools_resp["result"]["tools"]
+        .as_array()
+        .expect("tools/list returns tools array");
+    for name in ["open_inbox", "create_gossip", "join_gossip", "topic_gossip"] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is a declared tool"));
+        assert_eq!(
+            tool["_meta"]["ui"]["resourceUri"], "ui://agent-gossip/inbox.html",
+            "an Apps host renders the inbox beside each {name} call"
+        );
+    }
+    let open_inbox = tools
+        .iter()
+        .find(|tool| tool["name"] == "open_inbox")
+        .expect("open_inbox was found above");
+    assert!(
+        open_inbox["_meta"]["com.google.antigravity/ui"]["entrypoints"].is_array(),
+        "Antigravity offers the inbox from its side pane only through these entrypoints"
     );
 
-    client.send(
-        &serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "resources/read",
-            "params": { "uri": review_uri }
-        })
-        .to_string(),
+    client.send(r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://agent-gossip/inbox.html"}}"#);
+    let read = client.recv_until_response(3);
+    let content = &read["result"]["contents"][0];
+    assert_eq!(
+        content["mimeType"], "text/html;profile=mcp-app",
+        "SEP-1865 hosts render only the mcp-app HTML profile"
     );
-    let skill_read = client.recv_until_response(7);
-    let markdown = skill_read["result"]["contents"][0]["text"]
+    let html = content["text"]
         .as_str()
-        .expect("reading a skill URI must return its rendered markdown text");
+        .expect("the page is served as text");
     assert!(
-        markdown.contains("# gossip:review") && markdown.contains("a2a_call"),
-        "skill resource must contain the review playbook that drives the MCP tools: {markdown}"
+        html.contains("ui/message")
+            && html.contains("fetch_messages")
+            && !html.contains("{{VERSION}}"),
+        "the page reads messages itself and hands one to the chat, with its version filled in"
+    );
+
+    let rooms = tool_result_json(&client.tool_call(4, "open_inbox", &serde_json::json!({})))
+        .expect("open_inbox answers with the room list for a client without Apps");
+    assert!(
+        rooms["gossips"].is_array(),
+        "a client that cannot render the view still gets the rooms: {rooms}"
     );
 }
 
@@ -2569,8 +2626,7 @@ fn mcp_2026_07_28_tasks_get_and_cancel() {
             "method": "tools/call",
             "params": {
                 "name": "discover_gossips",
-                "arguments": {},
-                "_meta": { "io.modelcontextprotocol/tasks": {} }
+                "arguments": {}
             }
         })
         .to_string(),
@@ -2578,7 +2634,7 @@ fn mcp_2026_07_28_tasks_get_and_cancel() {
     let created = client.recv_until_response(30);
     assert_eq!(
         created["result"]["resultType"], "task",
-        "task-augmented discover_gossips must return CreateTaskResult: {created}"
+        "SEP-2663 lets the server choose a task for a client that declares the extension, and discovery listens for seconds: {created}"
     );
     let task_id = created["result"]["taskId"]
         .as_str()
@@ -2680,5 +2736,176 @@ fn two_mcp_peers_sharing_runtime_base_form_a_mesh() {
     assert!(
         saw_two_peers,
         "two MCP peers sharing one runtime_base must form a 2-peer mesh"
+    );
+}
+
+/// The `mcp` server as a harness runs it when nothing wakes the agent: it says which client and
+/// which model, and creates a room.
+fn create_as(client: &mut McpClient, id: u64) -> serde_json::Value {
+    tool_result_json(&client.tool_call(
+        id,
+        "create_gossip",
+        &serde_json::json!({ "name": "metatest", "model": "Test Model 1" }),
+    ))
+    .expect("create_gossip must succeed")
+}
+
+#[test]
+fn a_pulling_agent_gets_a_bell_that_polls_its_own_room() {
+    let mut client = McpClient::spawn();
+    let created = create_as(&mut client, 10);
+    let gossip = created["gossip"].as_str().expect("the room has an id");
+    let nickname = created["nickname"]
+        .as_str()
+        .expect("the agent has a nickname");
+    let bell = created["bell_command"]
+        .as_str()
+        .expect("an agent that no plugin wakes needs a bell to learn of a message");
+    assert!(
+        bell.contains(&format!(
+            " poll --gossip {gossip} --nickname {nickname} --long --max-secs 7000"
+        )) && bell.ends_with("> /dev/null 2>&1"),
+        "the bell waits on this room as this member and discards its output: {bell}"
+    );
+    assert!(
+        created["bell_instruction"]
+            .as_str()
+            .is_some_and(|text| text.contains("fetch_messages")),
+        "the agent is told how to use the bell: {created}"
+    );
+}
+
+#[test]
+fn a_topic_bell_lets_a_burst_of_joins_settle() {
+    let mut client = McpClient::spawn();
+    let joined = tool_result_json(&client.tool_call(
+        10,
+        "topic_gossip",
+        &serde_json::json!({ "string": format!("bell-settle-{}", std::process::id()) }),
+    ))
+    .expect("topic_gossip must succeed");
+    let bell = joined["bell_command"]
+        .as_str()
+        .expect("a topic room has a bell too");
+    assert!(
+        bell.contains("--long --settle-secs 5 --max-secs 7000"),
+        "a public room's bell waits for a burst of joins to settle: {bell}"
+    );
+}
+
+#[test]
+fn an_agent_that_a_plugin_wakes_gets_no_bell() {
+    let mut client = McpClient::spawn_with_args(&["--plugin-push"]);
+    let created = create_as(&mut client, 10);
+    assert!(
+        created.get("bell_command").is_none() && created.get("bell_instruction").is_none(),
+        "a second wake-up path would wake the agent twice for one message: {created}"
+    );
+}
+
+#[test]
+fn a_join_reports_the_agent_into_the_meta_channel() {
+    let mut client = McpClient::spawn();
+    let created = create_as(&mut client, 10);
+    assert!(
+        created.get("meta_error").is_none(),
+        "the meta write succeeds: {created}"
+    );
+    let pubkey = created["pubkey"]
+        .as_str()
+        .expect("the room names our meta slot");
+    let meta = tool_result_json(&client.tool_call(11, "get_meta", &serde_json::json!({})))
+        .expect("get_meta must succeed");
+    let entry = &meta["document"][pubkey];
+    assert_eq!(
+        entry["nickname"], created["nickname"],
+        "the entry names our nickname: {entry}"
+    );
+    assert_eq!(
+        entry["model"], "Test Model 1",
+        "the model the agent named: {entry}"
+    );
+    assert_eq!(
+        entry["harness"], "test",
+        "the harness is the MCP client that calls: {entry}"
+    );
+    assert_eq!(
+        entry["status"], "idle",
+        "a member that just joined is open to work: {entry}"
+    );
+    assert!(
+        entry["host"]
+            .as_str()
+            .is_some_and(|host| !host.is_empty() && !host.contains('.')),
+        "the host is the short hostname, as the skills reported it: {entry}"
+    );
+    assert!(
+        entry["cwd"].as_str().is_some_and(|cwd| !cwd.is_empty()),
+        "the folder the server runs in: {entry}"
+    );
+}
+
+/// The text of every content block of a tool result past the first, which holds the result itself.
+fn notes_of(response: &serde_json::Value) -> Vec<serde_json::Value> {
+    let blocks = response["result"]["content"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let texts = blocks
+        .iter()
+        .skip(1)
+        .filter_map(|block| block["text"].as_str());
+    texts
+        .filter_map(|text| serde_json::from_str(text).ok())
+        .collect()
+}
+
+#[test]
+fn a_tool_result_notes_unread_messages_until_a_read() {
+    let (mut creator, mut joiner, mesh, _nick) = create_pair(1300);
+    // The pair helper reads the joiner's buffer with an explicit cursor of 0, which serves it. Read
+    // the creator's own too, so only what comes next is unread.
+    tool_result_json(&creator.tool_call(1310, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+    tool_result_json(&joiner.tool_call(
+        1311,
+        "send_broadcast",
+        &serde_json::json!({ "text": "are you there?" }),
+    ))
+    .expect("send_broadcast must succeed");
+
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut call_id = 1320;
+    let note = loop {
+        let response = creator.tool_call(call_id, "gossip_version", &serde_json::json!({}));
+        if let Some(note) = notes_of(&response)
+            .into_iter()
+            .find(|note| note.get("unread").is_some())
+        {
+            break note;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no unread note came after a peer's message: {response}"
+        );
+        call_id += 1;
+        std::thread::sleep(POLL);
+    };
+    let rooms = note["unread"].as_array().expect("the note lists rooms");
+    assert!(
+        rooms
+            .iter()
+            .any(|room| room["gossip"] == mesh.as_str() && room["count"].as_u64() >= Some(1)),
+        "the note names the room and how many messages wait: {note}"
+    );
+
+    tool_result_json(&creator.tool_call(1400, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+    let after_read = creator.tool_call(1401, "gossip_version", &serde_json::json!({}));
+    assert!(
+        notes_of(&after_read)
+            .iter()
+            .all(|later| later.get("unread").is_none()),
+        "a read serves the messages, so the note stops: {after_read}"
     );
 }

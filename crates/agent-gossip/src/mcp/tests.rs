@@ -25,6 +25,8 @@ const NOT_TOOLS: &[&str] = &[
     "peer_count",
     "state_file",
     "last_seen",
+    "bell_command",
+    "bell_instruction",
     // task states
     "input_required",
     "auth_required",
@@ -112,7 +114,7 @@ fn the_module_doc_lists_every_tool() {
             "an undocumented tool is invisible to anyone reading the module header, so each declared tool needs an entry"
         );
     }
-    let spelled = ["eighteen", "nineteen", "twenty-one", "twenty"]
+    let spelled = ["eighteen", "nineteen", "twenty-one", "twenty-two", "twenty"]
         .into_iter()
         .find(|word| doc.contains(*word))
         .expect("the module doc spells out how many tools there are");
@@ -121,6 +123,7 @@ fn the_module_doc_lists_every_tool() {
         19 => "nineteen",
         20 => "twenty",
         21 => "twenty-one",
+        22 => "twenty-two",
         other => panic!("no spelled-out numeral for {other} tools — update this test"),
     };
     assert_eq!(
@@ -128,5 +131,37 @@ fn the_module_doc_lists_every_tool() {
         expected,
         "the module doc says {spelled} tools; there are {}",
         tools.len()
+    );
+}
+
+// Weak models pick from a list far better than from prose: the method and the state are enums.
+#[test]
+fn the_call_method_and_the_task_state_are_schema_enums() {
+    let tools = AgentGossipServer::tool_router().list_all();
+    let schema_of = |name: &str| {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("the server serves {name}"));
+        serde_json::Value::Object((*tool.input_schema).clone())
+    };
+    let methods = &schema_of("a2a_call")["properties"]["method"]["enum"];
+    assert!(
+        methods
+            .as_array()
+            .is_some_and(|list| list.iter().any(|item| item == "GetTask")),
+        "a2a_call lists its methods: {methods}"
+    );
+    let states = &schema_of("task_status")["properties"]["state"]["enum"];
+    assert!(
+        states
+            .as_array()
+            .is_some_and(|list| list.iter().any(|item| item == "input-required")),
+        "task_status lists its states: {states}"
+    );
+    let merge = &schema_of("apply_state_merge")["properties"]["merge"]["type"];
+    assert_eq!(
+        merge, "object",
+        "a typed merge keeps models from sending it as text"
     );
 }

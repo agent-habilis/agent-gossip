@@ -45,16 +45,8 @@ impl DaemonCursor {
         }
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent)?;
-        // A rename is atomic, so a reader never sees a half-written number. Each write stages under
-        // its own name, so 2 writes never share a staged file.
-        let staged = self.path.with_extension(format!(
-            "{}.{STAGED_EXTENSION}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::write(&staged, seq.to_string())?;
-        std::fs::rename(&staged, &self.path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&staged);
-        })
+        // A reader never sees a half-written number; the staged file ends in `STAGED_EXTENSION`.
+        crate::private_file::write(&self.path, &seq.to_string())
     }
 
     pub(crate) fn remove(&self) {

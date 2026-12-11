@@ -7,6 +7,8 @@ pub(crate) struct GossipSummary {
     pub(crate) nickname: String,
     pub(crate) peer_count: usize,
     pub(crate) pid: u32,
+    /// Waking events that no read has served yet: call `fetch_messages` to read them.
+    pub(crate) unread: usize,
 }
 
 #[derive(Debug, Serialize)]

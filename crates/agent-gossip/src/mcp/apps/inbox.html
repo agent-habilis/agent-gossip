@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agent-gossip · Inbox</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 12px; font-size: 13px;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    background: var(--color-background-primary, transparent);
+    color: var(--color-text-primary, inherit);
+  }
+  header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .tab { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--color-border-primary, rgba(128,128,128,.5)); background: transparent; color: inherit; cursor: pointer; }
+  .tab[aria-pressed="true"] { background: var(--color-background-secondary, rgba(128,128,128,.18)); font-weight: 600; }
+  .badge { margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--color-background-info, #3b82f6); color: var(--color-text-inverse, #fff); font-size: 11px; }
+  .status { margin-left: auto; opacity: .7; font-size: 12px; }
+  .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--color-border-secondary, rgba(128,128,128,.25)); }
+  .line { white-space: pre-wrap; word-break: break-word; }
+  .self { opacity: .7; }
+  button.act { flex: none; padding: 3px 8px; border-radius: 6px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; font-size: 12px; }
+  button.act:disabled { opacity: .5; cursor: default; }
+  .empty { opacity: .7; padding: 16px 0; text-align: center; }
+  .hint { opacity: .7; font-size: 12px; margin-top: 8px; }
+</style></head><body>
+<header id="tabs"></header>
+<div id="list" class="empty">Waiting for your rooms...</div>
+<div id="hint" class="hint" hidden>This host cannot take messages from an app: ask the agent to call <code>fetch_messages</code> to handle these.</div>
+<script>
+  // Bounds: a long-lived inbox keeps at most MAX_ROOMS rooms and MAX_ROWS rows per room.
+  const MAX_ROOMS = 16;
+  const MAX_ROWS = 200;
+  const POLL_MS = 4000;
+  const ROOMS_MS = 15000;
+  const tabsEl = document.getElementById('tabs');
+  const listEl = document.getElementById('list');
+  const hintEl = document.getElementById('hint');
+  const rooms = new Map(); // gossip -> { name, nickname, peers, cursor, rows: [], unseen, inFlight }
+  const pending = new Map(); // request id -> handler(message)
+  let selected = null;
+  let canMessage = false;
+  let nextId = 1;
+  // Rows drop off the front at the cap, so a button names its row by key, not by position.
+  let nextRowKey = 1;
+
+  function request(method, params, onReply) {
+    const id = nextId++;
+    if (onReply) pending.set(id, onReply);
+    window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+    return id;
+  }
+  function notify(method, params) {
+    window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+  }
+  // Room names, nicknames and bodies come from other peers, so each value is escaped before it enters the HTML.
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+  }
+  function decodePayload(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.structuredContent && typeof raw.structuredContent === 'object') return raw.structuredContent;
+    if (Array.isArray(raw.content)) {
+      const textItem = raw.content.find(item => item && item.type === 'text' && typeof item.text === 'string');
+      if (textItem) {
+        try { return JSON.parse(textItem.text); } catch { return null; }
+      }
+    }
+    return null;
+  }
+  function applyHostContext(context) {
+    const variables = context && context.styles && context.styles.variables;
+    if (variables && typeof variables === 'object') {
+      for (const [key, value] of Object.entries(variables)) {
+        if (key.startsWith('--') && typeof value === 'string') document.documentElement.style.setProperty(key, value);
+      }
+    }
+    if (context && (context.theme === 'light' || context.theme === 'dark')) document.documentElement.style.colorScheme = context.theme;
+  }
+
+  // The same rule the agent follows: skip plumbing, keep what a person reads.
+  function shown(event) {
+    if (!event || typeof event !== 'object' || typeof event.display !== 'string' || !event.display) return false;
+    if (['info', 'error', 'ready', 'gap', 'task_progress'].includes(event.event)) return false;
+    if (event.type === 'presence' && event.subtype === 'alive') return false;
+    const chat = event.type === 'broadcast' || event.type === 'msg';
+    if (event.self && !chat) return false;
+    return true;
+  }
+  function actionable(event) {
+    if (event.self) return false;
+    return event.type === 'broadcast' || event.type === 'msg' || event.event === 'task';
+  }
+
+  function upsertRoom(summary) {
+    if (!summary || typeof summary.gossip !== 'string') return;
+    let room = rooms.get(summary.gossip);
+    if (!room) {
+      if (rooms.size >= MAX_ROOMS) return;
+      room = { name: '', nickname: '', peers: 0, cursor: 0, rows: [], unseen: 0, inFlight: false };
+      rooms.set(summary.gossip, room);
+    }
+    room.name = summary.name || room.name;
+    room.nickname = summary.nickname || room.nickname;
+    if (typeof summary.peer_count === 'number') room.peers = summary.peer_count;
+    if (!selected) selected = summary.gossip;
+  }
+  function refreshRooms() {
+    request('tools/call', { name: 'list_gossips', arguments: {} }, (message) => {
+      const payload = decodePayload(message.result);
+      if (!payload || !Array.isArray(payload.gossips)) return;
+      const live = new Set(payload.gossips.map(summary => summary.gossip));
+      for (const gossip of [...rooms.keys()]) if (!live.has(gossip)) rooms.delete(gossip);
+      if (selected && !rooms.has(selected) && !live.has(selected)) selected = null;
+      payload.gossips.forEach(upsertRoom);
+      render();
+    });
+  }
+  function pollRoom(gossip) {
+    const room = rooms.get(gossip);
+    if (!room || room.inFlight) return;
+    room.inFlight = true;
+    // A peek from this inbox's own cursor marks nothing read: the agent's cursor, its bell and the
+    // unread note stay where they were.
+    request('tools/call', { name: 'fetch_messages', arguments: { gossip, after: room.cursor, peek: true } }, (message) => {
+      room.inFlight = false;
+      const payload = decodePayload(message.result);
+      if (!payload || !Array.isArray(payload.messages)) return;
+      const fresh = payload.messages.filter(shown);
+      for (const event of fresh) room.rows.push({ key: nextRowKey++, event, state: actionable(event) ? 'open' : 'none' });
+      if (room.rows.length > MAX_ROWS) room.rows.splice(0, room.rows.length - MAX_ROWS);
+      if (typeof payload.current_seq === 'number') room.cursor = payload.current_seq;
+      if (gossip !== selected) room.unseen += fresh.length;
+      if (fresh.length) render();
+    });
+  }
+  function pollAll() { for (const gossip of rooms.keys()) pollRoom(gossip); }
+
+  function handleInChat(gossip, key) {
+    const room = rooms.get(gossip);
+    const row = room && room.rows.find(candidate => candidate.key === key);
+    if (!row || row.state !== 'open') return;
+    row.state = 'sending';
+    render();
+    const where = room.name ? `#${room.name}` : gossip.slice(0, 12);
+    const text = `Handle this message from gossip ${where} (gossip id ${gossip}), as the agent-gossip receive routine says:\n${row.event.display}`;
+    request('ui/message', { role: 'user', content: [{ type: 'text', text }] }, (message) => {
+      row.state = message.error || (message.result && message.result.isError) ? 'open' : 'sent';
+      render();
+    });
+  }
+
+  function render() {
+    tabsEl.innerHTML = [...rooms.entries()].map(([gossip, room]) => `
+      <button class="tab" data-room="${esc(gossip)}" aria-pressed="${gossip === selected}">
+        #${esc(room.name || gossip.slice(0, 8))}${room.unseen ? `<span class="badge">${esc(room.unseen)}</span>` : ''}
+      </button>`).join('') + (selected && rooms.has(selected)
+        ? `<span class="status">as &lt;${esc(rooms.get(selected).nickname)}&gt; · ${esc(rooms.get(selected).peers)} peers</span>`
+        : '');
+    tabsEl.querySelectorAll('button[data-room]').forEach(button => {
+      button.onclick = () => { selected = button.dataset.room; const room = rooms.get(selected); if (room) room.unseen = 0; render(); };
+    });
+    const room = selected && rooms.get(selected);
+    if (!room) { listEl.className = 'empty'; listEl.textContent = rooms.size ? 'Pick a room.' : 'Not in a gossip. Ask the agent to join one.'; return; }
+    if (!room.rows.length) { listEl.className = 'empty'; listEl.textContent = 'No messages yet.'; return; }
+    listEl.className = '';
+    listEl.innerHTML = room.rows.map((row) => {
+      const button = row.state === 'none' || !canMessage ? ''
+        : `<button class="act" data-key="${row.key}" ${row.state === 'open' ? '' : 'disabled'}>${row.state === 'sent' ? 'Sent to chat' : row.state === 'sending' ? 'Sending...' : 'Handle in chat'}</button>`;
+      return `<div class="row"><div class="line${row.event.self ? ' self' : ''}">${esc(row.event.display)}</div>${button}</div>`;
+    }).reverse().join('');
+    listEl.querySelectorAll('button[data-key]').forEach(button => {
+      button.onclick = () => handleInChat(selected, Number(button.dataset.key));
+    });
+    hintEl.hidden = canMessage || !room.rows.some(row => row.state !== 'none');
+  }
+
+  window.addEventListener('message', (incoming) => {
+    if (incoming.source !== window.parent) return;
+    const message = incoming.data || {};
+    if (message.id !== undefined && pending.has(message.id)) {
+      const handler = pending.get(message.id);
+      pending.delete(message.id);
+      handler(message);
+      return;
+    }
+    if (message.method === 'ui/notifications/host-context-changed') { applyHostContext(message.params); return; }
+    if (message.method === 'ui/notifications/tool-result') {
+      // The tool this inbox came with: a join result names one room, `open_inbox` lists them all.
+      const payload = decodePayload(message.params);
+      if (payload && Array.isArray(payload.gossips)) payload.gossips.forEach(upsertRoom);
+      else if (payload && typeof payload.gossip === 'string') { upsertRoom(payload); selected = payload.gossip; }
+      render();
+      pollAll();
+    }
+  });
+
+  request('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'agent-gossip-inbox', version: '{{VERSION}}' }, appCapabilities: {} }, (message) => {
+    const result = message.result || {};
+    canMessage = Boolean(result.hostCapabilities && result.hostCapabilities.message);
+    applyHostContext(result.hostContext);
+    notify('ui/notifications/initialized', {});
+    refreshRooms();
+    setInterval(pollAll, POLL_MS);
+    setInterval(refreshRooms, ROOMS_MS);
+  });
+</script></body></html>

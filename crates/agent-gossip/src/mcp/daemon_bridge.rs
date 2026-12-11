@@ -118,16 +118,30 @@ impl DaemonBridge {
         })
     }
 
-    async fn session_daemons(&self) -> Vec<InfoResponse> {
-        let owned: HashSet<u32> = owned_daemons().iter().map(|daemon| daemon.pid).collect();
-        let all = info_response::live_daemons().await;
-        all.into_iter()
+    /// The live daemons this session owns, asked only in the rooms whose id starts with `wanted`
+    /// when it is given, so naming one room probes one socket, not every room's.
+    async fn session_daemons(&self, wanted: Option<&str>) -> Vec<InfoResponse> {
+        let mut daemons = owned_daemons();
+        if let Some(wanted) = wanted {
+            daemons.retain(|daemon| daemon.gossip.starts_with(wanted));
+        }
+        if daemons.is_empty() {
+            return Vec::new();
+        }
+        let owned: HashSet<u32> = daemons.iter().map(|daemon| daemon.pid).collect();
+        let gossips: Vec<&str> = daemons
+            .iter()
+            .map(|daemon| daemon.gossip.as_str())
+            .collect();
+        let in_rooms = info_response::live_daemons_in(&gossips).await;
+        in_rooms
+            .into_iter()
             .filter(|info| owned.contains(&info.pid))
             .collect()
     }
 
     pub(crate) async fn list_live(&self) -> Vec<GossipSummary> {
-        let live = self.session_daemons().await;
+        let live = self.session_daemons(None).await;
         live.into_iter()
             .map(|info| GossipSummary {
                 gossip: info.gossip,
@@ -135,12 +149,20 @@ impl DaemonBridge {
                 nickname: info.nickname,
                 peer_count: info.peer_count,
                 pid: info.pid,
+                unread: info.unread,
             })
             .collect()
     }
 
+    /// This session's live daemon in the room `gossip`, a full id, if it runs one.
+    pub(crate) async fn live_in(&self, gossip: &str) -> Result<Option<ResolvedDaemon>, McpError> {
+        let daemons = self.session_daemons(Some(gossip)).await;
+        let found = daemons.into_iter().find(|info| info.gossip == gossip);
+        found.map(resolved_from_info).transpose()
+    }
+
     pub(crate) async fn resolve(&self, gossip: Option<&str>) -> Result<ResolvedDaemon, McpError> {
-        let daemons = self.session_daemons().await;
+        let daemons = self.session_daemons(gossip).await;
         let selected = match gossip {
             Some(wanted) => {
                 let mut matches = matching_daemons(daemons, wanted);
@@ -289,7 +311,7 @@ impl DaemonBridge {
     }
 
     pub(crate) async fn leave(&self, gossip: Option<&str>) -> Result<LeaveResult, McpError> {
-        let daemons = self.session_daemons().await;
+        let daemons = self.session_daemons(gossip).await;
         let targets: Vec<InfoResponse> = match gossip {
             Some(wanted) => {
                 let matches = matching_daemons(daemons, wanted);
