@@ -1,0 +1,11 @@
+{
+  "agent-gossip": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/pre-invocation.ts",
+        "timeout": 10
+      }
+    ]
+  }
+}
