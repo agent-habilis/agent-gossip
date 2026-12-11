@@ -715,6 +715,52 @@ test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
   expect(drawn).not.toContain('1df4656');
 });
 
+test('with the header hidden, a blank row still sits above the task list', async ($, on) => {
+  const clock = mock.clock(on);
+  let longPolls = 0;
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(
+        JSON.stringify({ sessions: [{ gossip: 'padroom00001', name: 'dawn-abyss', nickname: 'alice', pid: 82 }] }),
+      );
+    }
+    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
+    if (argv[1] === 'poll') {
+      longPolls += 1;
+      if (longPolls > 1) return ran('', 1);
+      return ran(
+        JSON.stringify([
+          { seq: 1, event: 'task', task_id: 't-8', author: 'lead', to: 'alice', kind: 'message', label: 'count files', is_self: false },
+        ]),
+      );
+    }
+    return ran('');
+  });
+  on('prompt.submit', () => ({ drop: 'recorded by the test' }));
+  answerSessionLifecycle(on, { AGENT_GOSSIP_HIDE_HEADER: '1' });
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.advance(5000);
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'pad' } as never);
+
+  expect(drawn).not.toContain('#dawn-abyss');
+  const blank = drawn.indexOf('" "');
+  expect(blank).toBeGreaterThan(-1);
+  expect(blank).toBeLessThan(drawn.indexOf('tasks done'));
+  expect(drawn).toContain('💬 0/1 tasks done');
+});
+
+test('the task summary carries the 💬 mark only when no header is above it', () => {
+  const tasks = [{ status: 'open' } as TrackedTask, { status: 'done' } as TrackedTask];
+  expect(formatTaskSummaryHeader(tasks)).toBe('1/2 tasks done · 1 in progress');
+  expect(formatTaskSummaryHeader(tasks, { underHeader: false })).toBe('💬 1/2 tasks done · 1 in progress');
+});
+
 for (const hidden of [false, true]) {
   test(`AGENT_GOSSIP_HIDE_TASK_LIST=${hidden ? '1 hides' : 'unset keeps'} the task list, and the header stays`, async ($, on) => {
     const clock = mock.clock(on);

@@ -687,10 +687,10 @@ export function register(on: On): void {
       rows.push(Text({ children: headerChildren }));
     }
     if (showTasks) {
-      if (showHeader) {
-        rows.push(Text({ children: [' '] }));
-      }
-      rows.push(Text({ dimColor: true, children: [formatTaskSummaryHeader(allTasks)] }));
+      // One blank row above the list: under the header it parts the two, and with the header hidden it
+      // keeps the list off the spinner and tips the engine draws just above the band.
+      rows.push(Text({ children: [' '] }));
+      rows.push(Text({ dimColor: true, children: [formatTaskSummaryHeader(allTasks, { underHeader: showHeader })] }));
       const columns =
         (event.props as { bodyColumns?: number }).bodyColumns ?? event.viewport?.columns ?? 80;
       const { visible, overflowFooter } = selectVisibleTasks(allTasks);

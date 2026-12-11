@@ -444,10 +444,18 @@ export function formatTaskRow(task: TrackedTask): string {
   return `${getTaskIcon(task)} ${formatNickRef(task.counterparty)}${formatTaskMiddle(task)}${task.label}`;
 }
 
-export function formatTaskSummaryHeader(tasks: readonly TrackedTask[]): string {
+/**
+ * The line above the task list. With no room header above it, the list starts with the 💬 mark the header
+ * would carry, so it still reads as gossip's.
+ */
+export function formatTaskSummaryHeader(
+  tasks: readonly TrackedTask[],
+  options: { underHeader: boolean } = { underHeader: true },
+): string {
   const doneCount = tasks.filter((task) => task.status === 'done').length;
   const openCount = tasks.filter((task) => task.status === 'open').length;
-  const base = `${doneCount}/${tasks.length} tasks done`;
+  const mark = options.underHeader ? '' : '💬 ';
+  const base = `${mark}${doneCount}/${tasks.length} tasks done`;
   return openCount > 0 ? `${base} · ${openCount} in progress` : base;
 }
 

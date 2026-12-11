@@ -144,8 +144,9 @@ export function widgetLines(
   }
   const tasks = Array.from(board.tasks.values());
   if (!hidden.taskList && tasks.length > 0 && !shouldHideCompletedTasks(board, now)) {
-    if (lines.length > 0) lines.push('');
-    lines.push(paint.dim(formatTaskSummaryHeader(tasks)));
+    const underHeader = lines.length > 0;
+    if (underHeader) lines.push('');
+    lines.push(paint.dim(formatTaskSummaryHeader(tasks, { underHeader })));
     const { visible, overflowFooter } = selectVisibleTasks(tasks);
     for (const task of visible) {
       const nick = formatNickRef(task.counterparty);
