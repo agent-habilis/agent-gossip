@@ -14,6 +14,7 @@ import {
   emptyTaskBoard,
   noticeSegments,
   paintSegments,
+  formatGapLine,
   formatNickRef,
   formatPushPrompt,
   formatRoomRef,
@@ -35,6 +36,7 @@ import {
   pruneTasks,
   selectVisibleTasks,
   shouldHideCompletedTasks,
+  splitGap,
   splitPolledEvents,
   shimmerStateSegments,
   syncRefreshed,
@@ -276,8 +278,7 @@ async function watchRoom(
           gossip,
           nickname,
         };
-      const gap = answer[0]?.event === 'gap' ? answer[0] : null;
-      const parsed = gap ? answer.slice(1) : answer;
+      const { gap, events: parsed } = splitGap(answer);
       const gapLine = gap ? formatGapLine(room, gap) : '';
       if (gapLine && gapLine !== lastGapLine) {
         await logLine($, gapLine);
@@ -340,18 +341,6 @@ async function logLine($: EngineInterface, line: string): Promise<void> {
   await $.session.append({
     message: { type: 'system', content: [{ type: 'text', text: line }] },
   });
-}
-
-/**
- * The line that reports a `gap` marker: the cursor aged out of the daemon's ring, so the events below
- * `missed_before` are gone. The marker has no seq: it is a statement about missing events, not one of them.
- */
-function formatGapLine(room: RoomEntry, gap: SurfacedEvent): string {
-  const bytes =
-    typeof gap.lost_to_bytes === 'number' && typeof gap.lost_bytes === 'number'
-      ? ` (${gap.lost_to_bytes} events, ${gap.lost_bytes} bytes, dropped for the size cap)`
-      : '';
-  return `💬 ${formatRoomRef(room)}: the events before seq ${gap.missed_before ?? '?'} were lost${bytes}`;
 }
 
 /**

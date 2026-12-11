@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { DETACH_FLAG, launch } from './lib/detach.ts';
 import { formatPush } from './lib/events.ts';
-import { agentGossipBin, maxSeqOf, parseEventArray, splitPolledEvents } from './lib/gossip-core.ts';
+import { agentGossipBin, formatGapLine, maxSeqOf, parseEventArray, splitGap, splitPolledEvents } from './lib/gossip-core.ts';
 import type { Room } from './lib/host.ts';
 import {
   dataDir,
@@ -167,6 +167,7 @@ class Pusher {
   async watch(room: Room, key: string, seed: boolean, signal: AbortSignal): Promise<void> {
     let cursor = await this.startCursor(room, key, seed);
     writeCursor(this.dir, key, cursor);
+    let reportedGap = '';
     while (this.running && !signal.aborted) {
       const args = ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--long'];
       args.push('--after', String(cursor), '--max-secs', String(LONG_POLL_MAX_SECS));
@@ -177,14 +178,19 @@ class Pusher {
         await sleep(RETRY_MS);
         continue;
       }
-      const next = maxSeqOf(batch, cursor);
-      const { waking } = splitPolledEvents(batch, room.nickname);
-      if (waking.length > 0 && !(await sendMessage(this.conversationId, formatPush(room, waking)))) {
+      const { gap, events } = splitGap(batch);
+      // The cursor stays below a gap until events past it come, so the next poll can answer the same marker.
+      const gapLine = gap ? formatGapLine(room, gap) : '';
+      const newGap = gapLine !== '' && gapLine !== reportedGap ? gap : null;
+      const { waking } = splitPolledEvents(events, room.nickname);
+      const nothingToPost = waking.length === 0 && newGap === null;
+      if (!nothingToPost && !(await sendMessage(this.conversationId, formatPush(room, waking, newGap)))) {
         // Not delivered: keep the cursor, so the next poll answers the same batch again.
         await sleep(RETRY_MS);
         continue;
       }
-      cursor = next;
+      if (newGap) reportedGap = gapLine;
+      cursor = maxSeqOf(events, cursor);
       writeCursor(this.dir, key, cursor);
     }
   }

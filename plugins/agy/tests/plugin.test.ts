@@ -29,6 +29,15 @@ test('the pushed text names the room, the sender and how to answer', () => {
   expect(text, 'the agent knows how to answer').toMatch(/agent-gossip MCP tools/);
 });
 
+test('a gap is posted with the batch, since the lost events may have asked something of the agent', () => {
+  const gap = { event: 'gap', missed_before: 40 };
+  const withEvents = formatPush(room, [{ seq: 41, event: 'message', author: 'narrow-copper', body: 'hi' }], gap);
+  expect(withEvents.split('\n')[0], 'the loss comes first').toBe('💬 #dagger-tack: the events before seq 40 were lost');
+  expect(withEvents, 'the events follow it').toMatch(/<narrow-copper>: hi/);
+  const alone = formatPush(room, [], gap);
+  expect(alone.split('\n'), 'a gap with no waking event is the loss and the hint alone').toHaveLength(2);
+});
+
 test('the agy process is found in one process table, without a ps call per ancestor', () => {
   const table = new Map([
     [30, { ppid: 20, comm: 'node' }],

@@ -136,3 +136,29 @@ test('a task row as wide as the pane is drawn whole after the 1-cell margin', as
     process.stdout.columns = columns;
   }
 });
+
+test('a gap marker is logged once in the transcript, and is no event', async () => {
+  const room = { gossip: 'gapgossip001', name: 'gap', nickname: 'me', pid: 2, started_at_ms: Date.now() + 60_000 };
+  let longPolls = 0;
+  const harness = fakePi((args, signal) => {
+    if (args[0] === 'session') return ok({ sessions: [room] });
+    if (!isLongPoll(args)) return ok(args[0] === 'poll' ? [] : {});
+    longPolls += 1;
+    const gap = { event: 'gap', missed_before: 9 };
+    if (longPolls <= 2) return ok([gap]);
+    if (longPolls === 3) return ok([gap, { seq: 9, event: 'message', author: 'p', body: 'hi', wakes: true }]);
+    return parked(signal);
+  });
+  try {
+    await harness.start();
+    await advance(0);
+    const lines = harness.entries.map((entry) => JSON.stringify(entry.data));
+    expect(lines.filter((line) => line.includes('the events before seq 9 were lost')), 'one line for the loss').toHaveLength(1);
+    expect(
+      harness.sent.map((message) => message.content),
+      'the event after the gap still wakes the agent',
+    ).toEqual(['💬 <p>: hi']);
+  } finally {
+    await harness.stop();
+  }
+});

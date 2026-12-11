@@ -252,6 +252,24 @@ export function parseEventArray(stdout: string | null | undefined): SurfacedEven
   }
 }
 
+/**
+ * A poll answer cut into its `gap` marker, which leads the answer when the cursor aged out of the
+ * daemon's ring, and its events. The marker has no seq: it is a statement about missing events, not
+ * one of them.
+ */
+export function splitGap(answer: readonly SurfacedEvent[]): { gap: SurfacedEvent | null; events: SurfacedEvent[] } {
+  return answer[0]?.event === 'gap' ? { gap: answer[0], events: answer.slice(1) } : { gap: null, events: [...answer] };
+}
+
+/** The line that reports a `gap` marker: the events below `missed_before` are gone. */
+export function formatGapLine(room: { name?: string; gossip?: string }, gap: SurfacedEvent): string {
+  const bytes =
+    typeof gap.lost_to_bytes === 'number' && typeof gap.lost_bytes === 'number'
+      ? ` (${gap.lost_to_bytes} events, ${gap.lost_bytes} bytes, dropped for the size cap)`
+      : '';
+  return `💬 ${formatRoomRef(room)}: the events before seq ${gap.missed_before ?? '?'} were lost${bytes}`;
+}
+
 export function maxSeqOf(events: readonly (SurfacedEvent | null)[], floor: number): number {
   let maxSeq = floor;
   for (const ev of events) {

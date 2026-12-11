@@ -32,6 +32,7 @@ import {
   type TaskBoard,
   applyTaskEvents,
   emptyTaskBoard,
+  formatGapLine,
   formatPushPrompt,
   formatStatusSection,
   graphRoleOf,
@@ -42,6 +43,7 @@ import {
   parsePeers,
   parseSessionList,
   pruneTasks,
+  splitGap,
   splitPolledEvents,
   syncRefreshed,
   watcherKey,
@@ -233,6 +235,8 @@ export default function agentGossip(pi: ExtensionAPI) {
     const { signal } = current.abort;
     const live = () => !signal.aborted && current.watchers.has(key);
     const base = ['poll', '--gossip', room.gossip, '--nickname', nickname];
+    // The cursor stays below a gap until events past it come, so the next poll can answer the same marker.
+    let lastGapLine = '';
     try {
       if (seedHistoryOnly && !current.cursors.has(key)) {
         // A room found at session start holds events from before this session: they seed the cursor
@@ -254,19 +258,25 @@ export default function agentGossip(pi: ExtensionAPI) {
           LONG_POLL_TIMEOUT_MS,
         );
         if (!live()) return;
-        const events = parseEventArray(out ?? undefined);
-        if (events === null) {
+        const answer = parseEventArray(out ?? undefined);
+        if (answer === null) {
           await sleep(RETRY_DELAY_MS, signal);
           continue;
         }
-        if (events.length === 0) continue;
-        if (applyTaskEvents(current.board, events, room.gossip, nickname)) draw(current);
+        const { gap, events } = splitGap(answer);
         const known = current.rooms.find((item) => watcherKey(item) === key) ?? room;
+        const gapLine = gap ? formatGapLine(known, gap) : '';
+        const logGap = gapLine !== '' && gapLine !== lastGapLine;
+        if (logGap) {
+          lastGapLine = gapLine;
+          pi.appendEntry(NOTICE_TYPE, { segments: [{ text: gapLine, style: 'plain' }] });
+        }
+        if (applyTaskEvents(current.board, events, room.gossip, nickname)) draw(current);
         const { notices, waking } = splitPolledEvents(events, nickname);
         // A notice is a transcript line only: it never reaches the model, as the Claude Code plugin logs it.
         for (const ev of notices) pi.appendEntry(NOTICE_TYPE, { segments: noticeSegments(ev, known) });
         // An entry appended while pi is idle waits for the next frame: a fresh widget brings it in.
-        if (notices.length > 0) {
+        if (notices.length > 0 || logGap) {
           current.drawn = null;
           draw(current);
         }
