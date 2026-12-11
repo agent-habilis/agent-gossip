@@ -149,7 +149,7 @@ fn with_allow(text: &str, allow: &[Grant]) -> Result<String> {
     if allow.is_empty() {
         config.remove("permissions", "allow")?;
     } else {
-        let list = raw_list(allow, config.indent());
+        let list = raw_list(allow, config.indent(), config.newline());
         config.set_raw("permissions", "allow", &list)?;
     }
     Ok(config.into_string())
@@ -157,12 +157,12 @@ fn with_allow(text: &str, allow: &[Grant]) -> Result<String> {
 
 /// The list at the depth of `permissions.allow`, each entry as it was
 /// written.
-fn raw_list(allow: &[Grant], indent: &str) -> String {
+fn raw_list(allow: &[Grant], indent: &str, newline: &str) -> String {
     let items: Vec<&str> = allow.iter().map(|grant| grant.raw.get()).collect();
     let item_indent = indent.repeat(3);
     format!(
-        "[\n{item_indent}{}\n{}]",
-        items.join(&format!(",\n{item_indent}")),
+        "[{newline}{item_indent}{}{newline}{}]",
+        items.join(&format!(",{newline}{item_indent}")),
         indent.repeat(2)
     )
 }

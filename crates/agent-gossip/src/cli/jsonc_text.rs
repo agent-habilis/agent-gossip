@@ -8,8 +8,13 @@ use serde_json::ser::PrettyFormatter;
 /// member and then removing it gives back the text as it was.
 pub(crate) struct JsoncText {
     text: String,
-    /// The indent of the file's first indented line, so an added member keeps its style.
+    /// The indent of the top object's first member, so an added member keeps
+    /// the file's style. A comment's indent is no guide: a `/** ... */` block
+    /// indents its lines by one space.
     indent: String,
+    /// `\r\n` when the file's first line ends so, so an added line does not
+    /// mix the two.
+    newline: &'static str,
 }
 
 /// The span of one `"key": value` member of an object.
@@ -46,13 +51,29 @@ impl JsoncText {
         } else {
             text.to_owned()
         };
-        let indent = detect_indent(&text);
-        let parsed = Self { text, indent };
-        let top = parsed.top()?;
-        if skip_trivia(parsed.bytes(), top.close + 1) != parsed.text.len() {
+        let bytes = text.as_bytes();
+        let top = top_object(&text)?;
+        if skip_trivia(bytes, top.close + 1)? != text.len() {
             bail!("the config has text after its object");
         }
-        Ok(parsed)
+        let indent: String = top
+            .members
+            .first()
+            .and_then(|first| {
+                line_start(bytes, first.key_start).map(|start| &text[start..first.key_start])
+            })
+            .filter(|indent| !indent.is_empty())
+            .unwrap_or("  ")
+            .to_owned();
+        let newline = match text.find('\n') {
+            Some(at) if text[..at].ends_with('\r') => "\r\n",
+            Some(_) | None => "\n",
+        };
+        Ok(Self {
+            text,
+            indent,
+            newline,
+        })
     }
 
     pub(crate) fn into_string(self) -> String {
@@ -101,7 +122,7 @@ impl JsoncText {
     /// # Errors
     /// `container` is not an object.
     pub(crate) fn set(&mut self, container: &str, name: &str, value: &Value) -> Result<()> {
-        let rendered = render(value, &self.indent, 2)?;
+        let rendered = render(value, &self.indent, self.newline, 2)?;
         self.set_raw(container, name, &rendered)
     }
 
@@ -113,8 +134,9 @@ impl JsoncText {
     pub(crate) fn set_raw(&mut self, container: &str, name: &str, raw: &str) -> Result<()> {
         let key = serde_json::to_string(name).context("a key renders as JSON")?;
         let Some(inner) = self.container(container)? else {
+            let newline = self.newline;
             let nested = format!(
-                "{{\n{}{key}: {raw}\n{}}}",
+                "{{{newline}{}{key}: {raw}{newline}{}}}",
                 self.indent.repeat(2),
                 self.indent
             );
@@ -132,13 +154,17 @@ impl JsoncText {
         Ok(())
     }
 
-    /// One level of the file's indent.
     pub(crate) fn indent(&self) -> &str {
         &self.indent
     }
 
+    pub(crate) fn newline(&self) -> &'static str {
+        self.newline
+    }
+
     /// Remove `container.name`, and the container with it when that leaves it
-    /// empty. Returns whether the member was there.
+    /// bare: no member and no comment, as [`Self::set`] adds it. Returns
+    /// whether the member was there.
     ///
     /// # Errors
     /// `container` is not an object.
@@ -149,14 +175,16 @@ impl JsoncText {
         let Some(index) = inner.find(name) else {
             return Ok(false);
         };
-        if inner.members.len() == 1 {
+        self.cut(&inner, index);
+        let left = self
+            .container(container)?
+            .context("the container held the member just cut")?;
+        if left.members.is_empty() && self.text[left.open + 1..left.close].trim().is_empty() {
             let top = self.top()?;
             let outer = top
                 .find(container)
                 .context("the container was just found in the top object")?;
             self.cut(&top, outer);
-        } else {
-            self.cut(&inner, index);
         }
         Ok(true)
     }
@@ -166,11 +194,7 @@ impl JsoncText {
     }
 
     fn top(&self) -> Result<Object> {
-        let start = skip_trivia(self.bytes(), 0);
-        if self.bytes().get(start) != Some(&b'{') {
-            bail!("the config is not a JSON object");
-        }
-        parse_object(&self.text, start)
+        top_object(&self.text)
     }
 
     fn container(&self, container: &str) -> Result<Option<Object>> {
@@ -185,55 +209,54 @@ impl JsoncText {
         parse_object(&self.text, start).map(Some)
     }
 
-    /// Add `member` as the last member of `object`, on a line of its own at `depth`.
+    /// Add `member` as the last member of `object`, on a line of its own at
+    /// `depth`; [`cut`](Self::cut) takes out exactly what this adds.
     fn insert(&mut self, object: &Object, member: &str, depth: usize) {
-        let line = format!("{}{member}", self.indent.repeat(depth));
+        let newline = self.newline;
+        let line = format!("{newline}{}{member}", self.indent.repeat(depth));
         let Some(last) = object.members.last() else {
-            let close = format!("\n{line}\n{}", self.indent.repeat(depth - 1));
-            self.splice(object.open + 1, object.close, &close);
+            // Above the line of the closing brace, so a comment inside the braces stays.
+            if let Some(start) = line_start(self.bytes(), object.close) {
+                let at = line_break_before(self.bytes(), start);
+                self.splice(at, at, &line);
+            } else {
+                let close = format!("{line}{newline}{}", self.indent.repeat(depth - 1));
+                self.splice(object.close, object.close, &close);
+            }
             return;
         };
         // A trailing comma stays the file's style: the new last member gets one too. The new
         // line goes after a comment that ends the last member's line, so the comment stays on it.
         if let Some(comma_end) = last.comma_end {
             let at = line_end(self.bytes(), comma_end);
-            self.splice(at, at, &format!("\n{line},"));
+            self.splice(at, at, &format!("{line},"));
         } else {
             let at = line_end(self.bytes(), last.value_end);
-            self.splice(at, at, &format!("\n{line}"));
+            self.splice(at, at, &line);
             self.splice(last.value_end, last.value_end, ",");
         }
     }
 
-    /// Remove member `index` of `object` with the comma and the line that
-    /// [`insert`](Self::insert) adds with it.
+    /// Remove member `index` of `object` with its comma and the rest of its
+    /// line. A comment on a line of its own stays, above or below: it may be
+    /// the user's note on a neighbor.
     fn cut(&mut self, object: &Object, index: usize) {
         let member = &object.members[index];
-        let Some(previous) = index.checked_sub(1).map(|before| &object.members[before]) else {
-            let end = object
-                .members
-                .get(index + 1)
-                .map_or(object.close, |next| next.key_start);
-            let start = if end == object.close {
-                object.open + 1
-            } else {
-                member.key_start
-            };
-            self.splice(start, end, "");
-            return;
-        };
-        match (previous.comma_end, member.comma_end) {
-            (Some(previous_comma), Some(comma_end)) => {
-                let start = line_end(self.bytes(), previous_comma);
-                self.splice(start, comma_end, "");
-            }
-            // The last member, in a file without trailing commas: the comma before it goes too.
-            (Some(previous_comma), None) => {
-                let start = line_end(self.bytes(), previous_comma);
-                self.splice(start, member.value_end, "");
-                self.splice(previous_comma - 1, previous_comma, "");
-            }
-            (None, _) => self.splice(previous.value_end, member.value_end, ""),
+        let end = line_end(self.bytes(), member.comma_end.unwrap_or(member.value_end));
+        // A member on a line of its own goes with the line break that starts the line; one
+        // that shares its line goes with the blanks before it.
+        let start = line_start(self.bytes(), member.key_start).map_or_else(
+            || blanks_before(self.bytes(), member.key_start),
+            |start| line_break_before(self.bytes(), start),
+        );
+        self.splice(start, end, "");
+        // The last member, in a file without trailing commas: the comma before it goes too.
+        if member.comma_end.is_none()
+            && let Some(previous_comma) = index
+                .checked_sub(1)
+                .and_then(|before| object.members[before].comma_end)
+        {
+            self.splice(previous_comma - 1, previous_comma, "");
         }
     }
 
@@ -242,8 +265,16 @@ impl JsoncText {
     }
 }
 
+fn top_object(text: &str) -> Result<Object> {
+    let start = skip_trivia(text.as_bytes(), 0)?;
+    if text.as_bytes().get(start) != Some(&b'{') {
+        bail!("the config is not a JSON object");
+    }
+    parse_object(text, start)
+}
+
 /// `value` as text indented for `depth`, its first line unindented.
-fn render(value: &Value, indent: &str, depth: usize) -> Result<String> {
+fn render(value: &Value, indent: &str, newline: &str, depth: usize) -> Result<String> {
     use serde::Serialize as _;
 
     let mut out = Vec::new();
@@ -256,20 +287,7 @@ fn render(value: &Value, indent: &str, depth: usize) -> Result<String> {
         .context("rendering the config")?;
     let text = String::from_utf8(out).context("the rendered config is UTF-8")?;
     let lines: Vec<&str> = text.split('\n').collect();
-    Ok(lines.join(&format!("\n{}", indent.repeat(depth))))
-}
-
-/// The indent of the file's first indented line, so the written file keeps
-/// its style; two spaces for a new or one-line file.
-fn detect_indent(text: &str) -> String {
-    let mut indents = text.lines().skip(1).map(|line| {
-        let rest = line.trim_start_matches([' ', '\t']);
-        &line[..line.len() - rest.len()]
-    });
-    indents
-        .find(|indent| !indent.is_empty())
-        .unwrap_or("  ")
-        .to_owned()
+    Ok(lines.join(&format!("{newline}{}", indent.repeat(depth))))
 }
 
 fn parse_object(text: &str, open: usize) -> Result<Object> {
@@ -277,7 +295,7 @@ fn parse_object(text: &str, open: usize) -> Result<Object> {
     let mut members = Vec::new();
     let mut at = open + 1;
     loop {
-        at = skip_trivia(bytes, at);
+        at = skip_trivia(bytes, at)?;
         match bytes.get(at) {
             Some(b'}') => {
                 return Ok(Object {
@@ -293,13 +311,13 @@ fn parse_object(text: &str, open: usize) -> Result<Object> {
         let key_end = string_end(bytes, key_start)?;
         let key: String = serde_json::from_str(&text[key_start..key_end])
             .with_context(|| format!("a key near byte {key_start} is not a JSON string"))?;
-        at = skip_trivia(bytes, key_end);
+        at = skip_trivia(bytes, key_end)?;
         if bytes.get(at) != Some(&b':') {
             bail!("the config is not valid JSON near byte {at}");
         }
-        let value_start = skip_trivia(bytes, at + 1);
+        let value_start = skip_trivia(bytes, at + 1)?;
         let value_end = value_end(bytes, value_start)?;
-        at = skip_trivia(bytes, value_end);
+        at = skip_trivia(bytes, value_end)?;
         let comma_end = match bytes.get(at) {
             Some(b',') => {
                 at += 1;
@@ -318,19 +336,58 @@ fn parse_object(text: &str, open: usize) -> Result<Object> {
     }
 }
 
-/// The end of the line at `at` when only blanks and a `//` comment are left
-/// on it, else `at`.
+/// The start of the line that holds `at`, when only blanks come before `at`
+/// on it.
+fn line_start(bytes: &[u8], at: usize) -> Option<usize> {
+    let start = blanks_before(bytes, at);
+    (start > 0 && bytes[start - 1] == b'\n').then_some(start)
+}
+
+/// The line break that ends the line before the one starting at `start`.
+fn line_break_before(bytes: &[u8], start: usize) -> usize {
+    let at = start - 1;
+    if at > 0 && bytes[at - 1] == b'\r' {
+        at - 1
+    } else {
+        at
+    }
+}
+
+fn blanks_before(bytes: &[u8], mut at: usize) -> usize {
+    while at > 0 && matches!(bytes[at - 1], b' ' | b'\t') {
+        at -= 1;
+    }
+    at
+}
+
+/// The end of the line at `at`, before its `\r\n` or `\n`, when only blanks
+/// and comments are left on it; else `at`.
 fn line_end(bytes: &[u8], at: usize) -> usize {
     let mut end = at;
-    while matches!(bytes.get(end), Some(b' ' | b'\t')) {
-        end += 1;
-    }
-    if bytes[end..].starts_with(b"//") {
-        while bytes.get(end).is_some_and(|byte| *byte != b'\n') {
+    loop {
+        while matches!(bytes.get(end), Some(b' ' | b'\t')) {
             end += 1;
         }
+        let rest = &bytes[end..];
+        if rest.starts_with(b"//") {
+            let comment = rest
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap_or(rest.len());
+            let line = &bytes[..end + comment];
+            return line.strip_suffix(b"\r").map_or(line.len(), <[u8]>::len);
+        }
+        if !rest.starts_with(b"/*") {
+            break;
+        }
+        match rest[2..].windows(2).position(|pair| pair == b"*/") {
+            Some(close) if !rest[..close + 2].contains(&b'\n') => end += close + 4,
+            // A comment that runs on to the next line leaves this one unfinished.
+            Some(_) | None => return at,
+        }
     }
-    if matches!(bytes.get(end), Some(b'\n') | None) {
+    let rest = &bytes[end..];
+    if rest.is_empty() || rest.starts_with(b"\n") || rest.starts_with(b"\r\n") {
         end
     } else {
         at
@@ -338,7 +395,7 @@ fn line_end(bytes: &[u8], at: usize) -> usize {
 }
 
 /// The index past the whitespace and comments at `at`.
-fn skip_trivia(bytes: &[u8], mut at: usize) -> usize {
+fn skip_trivia(bytes: &[u8], mut at: usize) -> Result<usize> {
     loop {
         match (bytes.get(at), bytes.get(at + 1)) {
             (Some(byte), _) if byte.is_ascii_whitespace() => at += 1,
@@ -348,13 +405,12 @@ fn skip_trivia(bytes: &[u8], mut at: usize) -> usize {
                 }
             }
             (Some(b'/'), Some(b'*')) => {
-                at += 2;
-                while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
-                    at += 1;
-                }
-                at = (at + 2).min(bytes.len());
+                let Some(close) = bytes[at + 2..].windows(2).position(|pair| pair == b"*/") else {
+                    bail!("a comment near byte {at} does not end");
+                };
+                at += close + 4;
             }
-            _ => return at,
+            _ => return Ok(at),
         }
     }
 }
@@ -401,7 +457,7 @@ fn bracket_end(bytes: &[u8], start: usize) -> Result<usize> {
     while let Some(byte) = bytes.get(at) {
         at = match byte {
             b'"' => string_end(bytes, at)?,
-            b'/' if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => skip_trivia(bytes, at),
+            b'/' if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => skip_trivia(bytes, at)?,
             b'{' | b'[' => {
                 depth += 1;
                 at + 1
@@ -431,10 +487,10 @@ fn plain(text: &str) -> Result<String> {
                 at = end;
             }
             b'/' if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => {
-                at = skip_trivia(bytes, at);
+                at = skip_trivia(bytes, at)?;
                 plain.push(' ');
             }
-            b',' if matches!(bytes.get(skip_trivia(bytes, at + 1)), Some(b'}' | b']')) => {
+            b',' if matches!(bytes.get(skip_trivia(bytes, at + 1)?), Some(b'}' | b']')) => {
                 at += 1;
             }
             _ => {
@@ -583,5 +639,129 @@ mod tests {
             config.set("mcp", "agent-gossip", &json!({})).is_err(),
             "a non-object container is not replaced"
         );
+    }
+
+    /// What `remove` leaves of `before` once `set` put `agent-gossip` into `mcp`.
+    fn round_trip(before: &str) -> String {
+        let mut config = JsoncText::parse(before).expect("the test config is valid JSONC");
+        config
+            .set("mcp", "agent-gossip", &json!({"a": 1}))
+            .expect("`mcp` is an object or missing");
+        let added = config.into_string();
+        let mut again = JsoncText::parse(&added).expect("the written config is valid JSONC");
+        assert!(
+            again
+                .remove("mcp", "agent-gossip")
+                .expect("the written config is valid JSONC"),
+            "the entry was there to remove:\n{added}"
+        );
+        again.into_string()
+    }
+
+    #[test]
+    fn a_comment_inside_an_object_with_no_other_member_stays() {
+        for before in [
+            "{\n  // user notes\n}\n",
+            "{\n  \"mcp\": {\n    // my servers\n  }\n}\n",
+            "{\n  \"mcp\": { // my servers\n  }\n}\n",
+        ] {
+            assert_eq!(round_trip(before), before, "the comment is kept");
+        }
+        let mut config =
+            JsoncText::parse("{\n  // keep\n  \"mcp\": {\n    \"agent-gossip\": 1\n  }\n}\n")
+                .expect("the test config is valid JSONC");
+        config
+            .remove("mcp", "agent-gossip")
+            .expect("`mcp` is an object");
+        assert!(!config.is_empty(), "a comment is not nothing");
+        assert_eq!(
+            config.into_string(),
+            "{\n  // keep\n}\n",
+            "a comment on a line of its own is the user's note"
+        );
+    }
+
+    #[test]
+    fn a_cut_keeps_the_neighbors_comments_and_takes_its_own_line() {
+        let cases = [
+            (
+                "{\n  \"mcp\": {\n    \"agent-gossip\": 1,\n    // about b\n    \"b\": 2\n  }\n}\n",
+                "{\n  \"mcp\": {\n    // about b\n    \"b\": 2\n  }\n}\n",
+            ),
+            (
+                "{\n  \"mcp\": {\n    \"a\": 1, /* keep */\n    \"agent-gossip\": 2 // ours\n  }\n}\n",
+                "{\n  \"mcp\": {\n    \"a\": 1 /* keep */\n  }\n}\n",
+            ),
+            (
+                "{\n  \"mcp\": {\n    \"a\": 1,\n    \"agent-gossip\": 2, // ours\n    \"b\": 3\n  }\n}\n",
+                "{\n  \"mcp\": {\n    \"a\": 1,\n    \"b\": 3\n  }\n}\n",
+            ),
+        ];
+        for (before, after) in cases {
+            let mut config = JsoncText::parse(before).expect("the test config is valid JSONC");
+            config
+                .remove("mcp", "agent-gossip")
+                .expect("`mcp` is an object");
+            assert_eq!(
+                config.into_string(),
+                after,
+                "only the member's own line goes"
+            );
+        }
+    }
+
+    #[test]
+    fn an_inline_block_comment_and_crlf_line_ends_round_trip() {
+        for before in [
+            "{\n  \"mcp\": {\n    \"a\": 1, /* keep */\n  }\n}\n",
+            "{\n  \"mcp\": {\n    \"a\": 1 /* keep */\n  }\n}\n",
+            "{\r\n  \"mcp\": {\r\n    \"a\": 1 // note\r\n  }\r\n}\r\n",
+            "{\r\n  \"theme\": \"dark\"\r\n}\r\n",
+        ] {
+            let mut config = JsoncText::parse(before).expect("the test config is valid JSONC");
+            config
+                .set("mcp", "agent-gossip", &json!({"x": [1]}))
+                .expect("`mcp` is an object or missing");
+            let added = config.into_string();
+            if before.contains('\r') {
+                assert!(
+                    added
+                        .split_inclusive('\n')
+                        .all(|line| line.ends_with("\r\n")),
+                    "every added line ends with \\r\\n: {added:?}"
+                );
+            }
+            assert_eq!(round_trip(before), before, "{added:?}");
+        }
+    }
+
+    #[test]
+    fn the_indent_comes_from_the_first_member_not_a_doc_comment() {
+        let before = "/**\n * my config\n */\n{\n    \"theme\": \"dark\"\n}\n";
+        let mut config = JsoncText::parse(before).expect("the test config is valid JSONC");
+        assert_eq!(
+            config.indent(),
+            "    ",
+            "a `/**` block's one-space indent is not the file's"
+        );
+        config
+            .set("mcp", "agent-gossip", &json!(1))
+            .expect("there is no `mcp` yet");
+        assert!(
+            config
+                .into_string()
+                .contains("\n    \"mcp\": {\n        \"agent-gossip\": 1\n    }"),
+            "the new member takes the 4-space indent"
+        );
+    }
+
+    #[test]
+    fn an_unclosed_block_comment_is_refused() {
+        for broken in ["{} /* open", "{\"a\": 1 /* open}", "{\"a\": [1 /* open]}"] {
+            assert!(
+                JsoncText::parse(broken).is_err(),
+                "a comment that never ends means a broken file: {broken:?}"
+            );
+        }
     }
 }

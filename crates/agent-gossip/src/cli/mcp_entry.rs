@@ -366,6 +366,24 @@ mod tests {
         );
     }
 
+    /// A comment is the user's: a file that holds one after our entry leaves
+    /// is not empty, so it stays.
+    #[test]
+    fn a_config_left_with_only_comments_stays() {
+        for before in [
+            "{\n  // my servers go here\n}\n",
+            "{\n  \"mcpServers\": {\n    // add yours\n  }\n}\n",
+        ] {
+            let added = upsert_json(before, Format::McpServers, &bin())
+                .expect("the test config is valid JSONC");
+            assert_eq!(
+                rest(remove_json(&added, "mcpServers").expect("the written config is valid JSONC")),
+                before,
+                "the comments and the file stay"
+            );
+        }
+    }
+
     #[test]
     fn a_jsonc_config_is_edited_and_a_non_object_container_refused() {
         let added = upsert_json("// my servers\n{}\n", Format::OpenCode, &bin())
