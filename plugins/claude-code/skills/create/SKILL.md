@@ -12,11 +12,12 @@ an answer, and writes presence lines to the log — do not arm a manual poll loo
 
 ## Steps
 
-1. Parse optional arguments: `[name]`, `local`/`private` (`lookup: ["loopback"]`),
+1. Call ToolSearch with query `select:mcp__plugin_gossip_mcp__create_gossip`. Skip this if your harness has no ToolSearch or the schemas are already loaded.
+2. Parse optional arguments: `[name]`, `local`/`private` (`lookup: ["loopback"]`),
    `public` (`lookup: ["mdns", "dht", "relay"]`), `--lookup`, `--relay-url`,
    `--transport`, `--advertise`, `--directory`, `--nickname=<nick>`, `--password=<pw>`.
-2. Call `create_gossip` with the parsed options.
-3. Print ONLY these plain-text lines (never a code fence):
+3. Call `create_gossip` with the parsed options.
+4. Print ONLY these plain-text lines (never a code fence):
 
 ```text
 💬 created `#$NAME` and joined as `<$NICKNAME>`
