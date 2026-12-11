@@ -61,8 +61,9 @@ pub(crate) enum AgentState {
     /// Set up, but the installed copy differs: the binary moved or was
     /// upgraded past the install. `plug` refreshes it.
     OutOfDate,
-    /// The agent's config cannot be read or parsed, so `plug` leaves it alone.
-    Unreadable,
+    /// The agent's config at this path cannot be read or parsed, so `plug`
+    /// leaves it alone.
+    Unreadable(PathBuf),
     /// The agent is present on this machine, but the integration isn't set up.
     NotSetUp,
     /// The agent isn't present on this machine.
@@ -88,7 +89,7 @@ impl AgentState {
         match self {
             AgentState::UpToDate => "up to date",
             AgentState::OutOfDate => "out of date",
-            AgentState::Unreadable => "unreadable config",
+            AgentState::Unreadable(_) => "unreadable config",
             AgentState::NotSetUp => "not set up",
             AgentState::Absent => "absent",
             AgentState::Conflict(_) => "conflict",
@@ -178,7 +179,7 @@ impl Agent {
         match integration.presence(bin) {
             Ok(Presence::Matches) => AgentState::UpToDate,
             Ok(Presence::Differs) => AgentState::OutOfDate,
-            Err(_) => AgentState::Unreadable,
+            Err(config) => AgentState::Unreadable(config),
             Ok(Presence::Absent) if self.detected(home) => AgentState::NotSetUp,
             Ok(Presence::Absent) => AgentState::Absent,
         }
@@ -211,17 +212,19 @@ impl Integration {
     }
 
     /// # Errors
-    /// The agent's config cannot be read or parsed.
-    pub(crate) fn presence(&self, bin: &PlugBin) -> Result<Presence> {
+    /// The path of the agent's config, which cannot be read or parsed: a
+    /// plugin's own folder is never the one.
+    pub(crate) fn presence(&self, bin: &PlugBin) -> Result<Presence, PathBuf> {
         match self {
             Integration::Plugin(plugin) => Ok(plugin.presence(bin)),
             Integration::PluginWithGrants(plugin, grants) => {
-                Ok(both(plugin.presence(bin), grants.presence()?))
+                let granted = grants.presence().map_err(|_| grants.path().to_path_buf())?;
+                Ok(both(plugin.presence(bin), granted))
             }
             Integration::PluginWithCompanion(plugin, companion) => {
                 Ok(both(plugin.presence(bin), companion.presence(bin)))
             }
-            Integration::Mcp(entry) => entry.presence(bin),
+            Integration::Mcp(entry) => entry.presence(bin).map_err(|_| entry.path().to_path_buf()),
         }
     }
 
@@ -231,9 +234,11 @@ impl Integration {
     pub(crate) fn install(&self, bin: &PlugBin) -> Result<()> {
         match self {
             Integration::Plugin(plugin) => plugin.install(bin),
+            // The grants first: they parse the person's settings, and a plugin installed
+            // before a parse failure would ask before every tool call.
             Integration::PluginWithGrants(plugin, grants) => {
-                plugin.install(bin)?;
-                grants.install()
+                grants.install()?;
+                plugin.install(bin)
             }
             Integration::PluginWithCompanion(plugin, companion) => {
                 plugin.install(bin)?;
@@ -299,10 +304,6 @@ fn open_code_config(dir: &Path) -> PathBuf {
     }
 }
 
-/// `$HOME` as a path.
-///
-/// # Errors
-/// `$HOME` is unset.
 pub(crate) fn home_dir() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").context("`$HOME` is not set")?;
     Ok(PathBuf::from(home))
@@ -360,9 +361,40 @@ mod tests {
             .expect("the test temp directory is writable");
         assert_eq!(
             Agent::Codex.state(&home, &bin),
-            AgentState::Unreadable,
+            AgentState::Unreadable(home.join(".codex/config.toml")),
             "a broken config is reported, never rewritten"
         );
         std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
+    }
+
+    /// A plugin with no grants would make agy ask before every tool call, so
+    /// broken settings stop the install before the plugin lands, and the
+    /// report names the settings, not the plugin folder.
+    #[test]
+    fn broken_agy_settings_install_no_plugin_and_are_named() {
+        let home =
+            std::env::temp_dir().join(format!("agent-gossip-agent-agy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().expect("the test path has a parent"))
+            .expect("the test temp directory is writable");
+        std::fs::write(&settings, "not json").expect("the test temp directory is writable");
+        let bin = PlugBin::new(Path::new("/opt/homebrew/bin/agent-gossip"))
+            .expect("the test path is plain and absolute");
+
+        let installed = Agent::Agy.integration(&home).install(&bin);
+        let plugin_landed = home.join(".gemini/config/plugins/gossip").exists();
+        let state = Agent::Agy.state(&home, &bin);
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            installed.is_err(),
+            "settings that do not parse fail the install"
+        );
+        assert!(!plugin_landed, "no plugin without its grants");
+        assert_eq!(
+            state,
+            AgentState::Unreadable(settings),
+            "the settings are what cannot be read"
+        );
     }
 }

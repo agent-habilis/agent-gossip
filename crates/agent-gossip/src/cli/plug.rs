@@ -149,8 +149,11 @@ fn print_roster(home: &Path, bin: &PlugBin) {
         match state {
             AgentState::UpToDate => status("Installed", &format!("{label} ({path})")),
             AgentState::OutOfDate => status_warn("Out of date", &format!("{label} ({path})")),
-            AgentState::Unreadable => {
-                status_warn("Skipped", &format!("{label} (cannot parse {path})"));
+            AgentState::Unreadable(config) => {
+                status_warn(
+                    "Skipped",
+                    &format!("{label} (cannot parse {})", home_path(&config)),
+                );
             }
             AgentState::NotSetUp => {
                 status_warn("Skipped", &format!("{label} (present, not installed)"));

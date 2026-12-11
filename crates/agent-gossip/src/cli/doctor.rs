@@ -167,7 +167,7 @@ fn integrations_section() -> Section {
                 let verdict = match state {
                     AgentState::UpToDate => Verdict::Ok,
                     AgentState::OutOfDate
-                    | AgentState::Unreadable
+                    | AgentState::Unreadable(_)
                     | AgentState::NotSetUp
                     | AgentState::Absent
                     | AgentState::Conflict(_) => Verdict::Warn,
@@ -181,10 +181,10 @@ fn integrations_section() -> Section {
                         "{base} — `plug` did not install {}; move it, then run `agent-gossip plug`",
                         output::home_path(dest)
                     ),
-                    AgentState::UpToDate
-                    | AgentState::Unreadable
-                    | AgentState::NotSetUp
-                    | AgentState::Absent => base,
+                    AgentState::Unreadable(config) => {
+                        format!("{} ({})", state.label(), output::home_path(config))
+                    }
+                    AgentState::UpToDate | AgentState::NotSetUp | AgentState::Absent => base,
                 };
                 Check::new(agent.label(), verdict, &detail)
             })
