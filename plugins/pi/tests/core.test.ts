@@ -220,6 +220,17 @@ describe('widgetLines', () => {
       '💬 on #dagger as <me> with 3 peers',
     ]);
   });
+  test('a closed row is one dim run, with no accented nick that would reset the color inside it', () => {
+    const board = emptyBoard();
+    applyTaskEvents(board, [{ event: 'task', task_id: 'o', kind: 'message', author: 'p', label: 'open' }], 'g1', 'me');
+    applyTaskEvents(board, [{ event: 'task', task_id: 'd', kind: 'message', author: 'q', label: 'done' }], 'g1', 'me');
+    applyTaskEvents(board, [{ event: 'task', task_id: 'd', state: 'completed', author: 'q' }], 'g1', 'me');
+    const paint = { accent: (text: string) => `<a>${text}</a>`, dim: (text: string) => `<d>${text}</d>` };
+    const rows = (widgetLines([], null, board, shown, 0, 80, paint) ?? []).slice(1);
+    const closed = rows.find((line) => line.includes('✅'));
+    expect(closed).toBe('<d>✅ <q>  done     done</d>');
+    expect(rows.find((line) => line.includes('🔄')), 'an open row keeps its accent').toContain('<a><p></a>');
+  });
   test('both hidden clears the widget', () => {
     expect(widgetLines([room], null, boardWithTask(), { header: true, taskList: true }, 0)).toBeUndefined();
   });

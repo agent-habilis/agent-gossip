@@ -153,8 +153,14 @@ export function widgetLines(
       const shimmer = shimmerStateSegments(row.stateShimmer, shimmerStep)
         .map((segment) => (segment.dim ? paint.dim(segment.text) : segment.text))
         .join('');
-      const line = `${row.icon}${paint.accent(row.nick.trimEnd())}${row.nick.slice(row.nick.trimEnd().length)}${shimmer}${row.stateRest}${row.label}`;
-      lines.push(row.task.status === 'open' ? line : paint.dim(line));
+      if (row.task.status !== 'open') {
+        // One dim run: an accented nick inside it would reset the color and leave the rest bright.
+        lines.push(paint.dim(`${row.icon}${row.nick}${shimmer}${row.stateRest}${row.label}`));
+        continue;
+      }
+      lines.push(
+        `${row.icon}${paint.accent(row.nick.trimEnd())}${row.nick.slice(row.nick.trimEnd().length)}${shimmer}${row.stateRest}${row.label}`,
+      );
     }
     if (overflowFooter) lines.push(paint.dim(overflowFooter));
   }

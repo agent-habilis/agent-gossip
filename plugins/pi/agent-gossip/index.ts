@@ -185,7 +185,8 @@ export default function agentGossip(pi: ExtensionAPI) {
       current.board,
       current.hidden,
       Date.now(),
-      process.stdout.columns || 80,
+      // OneLine draws each row after a 1-cell margin.
+      Math.max(1, (process.stdout.columns || 80) - 1),
       { accent: (text) => theme.fg('mdLink', text), dim: (text) => theme.fg('dim', text) },
       current.shimmerStep,
     );
