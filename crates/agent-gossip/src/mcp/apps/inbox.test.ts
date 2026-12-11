@@ -1,0 +1,187 @@
+// Runs the inbox page's script against a fake host and fake timers, so no browser is needed:
+// `bun test crates/agent-gossip/src/mcp/apps/inbox.test.ts`.
+
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+const HTML = readFileSync(path.join(import.meta.dir, "inbox.html"), "utf8");
+const SCRIPT = HTML.slice(HTML.indexOf("<script>") + "<script>".length, HTML.indexOf("</script>")).replace(
+  "{{VERSION}}",
+  "0.0.0",
+);
+
+type Posted = { id?: number; method: string; params: any };
+type Timer = { id: number; at: number; fn: () => void; every?: number };
+
+function element() {
+  return {
+    innerHTML: "",
+    textContent: "",
+    className: "",
+    hidden: true,
+    style: { setProperty() {} },
+    querySelectorAll: () => [],
+  };
+}
+
+// The page with its host: `posted` is what it sent, `reply` answers one request, `tick` moves time.
+function page() {
+  const posted: Posted[] = [];
+  let listener: (incoming: any) => void = () => {};
+  let now = 0;
+  let nextTimer = 1;
+  let timers: Timer[] = [];
+  const parent = { postMessage: (message: Posted) => posted.push(message) };
+  const window = {
+    parent,
+    addEventListener: (_type: string, handler: (incoming: any) => void) => {
+      listener = handler;
+    },
+  };
+  const elements: Record<string, ReturnType<typeof element>> = {
+    tabs: element(),
+    list: element(),
+    hint: element(),
+  };
+  const document = {
+    getElementById: (id: string) => elements[id],
+    documentElement: element(),
+  };
+  const setTimeout = (fn: () => void, ms: number) => {
+    timers.push({ id: nextTimer, at: now + ms, fn });
+    return nextTimer++;
+  };
+  const setInterval = (fn: () => void, ms: number) => {
+    timers.push({ id: nextTimer, at: now + ms, fn, every: ms });
+    return nextTimer++;
+  };
+  const clearTimeout = (id: number) => {
+    timers = timers.filter((timer) => timer.id !== id);
+  };
+  const run = new Function(
+    "window",
+    "document",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    `${SCRIPT}\nreturn { request, pending, rooms, render, handleInChat, decodePayload, MAX_PENDING, REQUEST_MS };`,
+  );
+  const inbox = run(window, document, setTimeout, clearTimeout, setInterval);
+  const deliver = (data: any) => listener({ source: parent, data });
+  const reply = (message: Posted, result: any) => deliver({ jsonrpc: "2.0", id: message.id, result });
+  const tool = (result: any) => ({ structuredContent: result });
+  const tick = (ms: number) => {
+    const end = now + ms;
+    for (;;) {
+      const due = timers.filter((timer) => timer.at <= end).sort((left, right) => left.at - right.at)[0];
+      if (!due) break;
+      now = due.at;
+      if (due.every) due.at += due.every;
+      else timers = timers.filter((timer) => timer !== due);
+      due.fn();
+    }
+    now = end;
+  };
+  const calls = (name: string) => posted.filter((message) => message.params?.name === name);
+  return { inbox, posted, elements, deliver, reply, tool, tick, calls };
+}
+
+// A started inbox in one room, with the host able to take messages.
+function started(pid = 7) {
+  const host = page();
+  host.reply(host.posted[0], { hostCapabilities: { message: {} } });
+  host.reply(host.calls("list_gossips")[0], host.tool({ gossips: [{ gossip: "g1", name: "room", nickname: "me", peer_count: 1, pid }] }));
+  return host;
+}
+
+test("a dropped poll reply frees the room, so polling goes on", () => {
+  const host = started();
+  host.tick(4000);
+  expect(host.calls("fetch_messages").length).toBe(1);
+  host.tick(4000);
+  expect(host.calls("fetch_messages").length).toBe(1);
+  host.tick(host.inbox.REQUEST_MS);
+  expect(host.calls("fetch_messages").length).toBe(2);
+});
+
+test("pending stays at its cap when the host answers nothing", () => {
+  const host = page();
+  const refused: any[] = [];
+  for (let sent = 0; sent < host.inbox.MAX_PENDING * 10; sent++) {
+    host.inbox.request("tools/call", {}, (message: any) => refused.push(message));
+  }
+  expect(host.inbox.pending.size).toBe(host.inbox.MAX_PENDING);
+  expect(refused.length).toBe(host.inbox.MAX_PENDING * 10 - (host.inbox.MAX_PENDING - 1));
+  host.tick(host.inbox.REQUEST_MS);
+  expect(refused.length).toBe(host.inbox.MAX_PENDING * 10);
+});
+
+test("a slow room refresh is not sent again before it ends", () => {
+  const host = page();
+  host.reply(host.posted[0], {});
+  host.tick(15000 * 3 - 1);
+  expect(host.calls("list_gossips").length).toBe(2);
+});
+
+test("a new daemon of the room resets the cursor", () => {
+  const host = started(7);
+  host.tick(4000);
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [], current_seq: 50 }));
+  expect(host.inbox.rooms.get("g1").cursor).toBe(50);
+  host.tick(11000);
+  host.reply(host.calls("list_gossips").at(-1)!, host.tool({ gossips: [{ gossip: "g1", name: "room", nickname: "me", peer_count: 1, pid: 8 }] }));
+  expect(host.inbox.rooms.get("g1").cursor).toBe(0);
+});
+
+test("the reply of the old daemon does not move the reset cursor", () => {
+  const host = started(7);
+  host.tick(4000);
+  const stale = host.calls("fetch_messages")[0];
+  host.deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: host.tool({ gossips: [{ gossip: "g1", pid: 8 }] }) });
+  host.reply(stale, host.tool({ messages: [], current_seq: 50 }));
+  expect(host.inbox.rooms.get("g1").cursor).toBe(0);
+  expect(host.inbox.rooms.get("g1").inFlight).toBe(false);
+});
+
+test("handing a task leg to the chat names its task id", () => {
+  const host = started();
+  host.tick(4000);
+  const task = { event: "task", display: "task message a -> b: hi", task_id: "t-42" };
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [task], current_seq: 3 }));
+  const row = host.inbox.rooms.get("g1").rows[0];
+  host.inbox.handleInChat("g1", row.key);
+  const handed = host.posted.filter((message) => message.method === "ui/message");
+  expect(handed.length).toBe(1);
+  expect(handed[0].params.content[0].text).toContain("task_id t-42");
+});
+
+test("a tool error is no payload", () => {
+  const host = page();
+  expect(host.inbox.decodePayload({ isError: true, structuredContent: { gossips: [] } })).toBeNull();
+});
+
+test("the hint hides when the room on screen goes away", () => {
+  const host = page();
+  host.reply(host.posted[0], {});
+  host.reply(host.calls("list_gossips")[0], host.tool({ gossips: [{ gossip: "g1", pid: 7 }] }));
+  host.tick(4000);
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [{ type: "msg", display: "hi" }], current_seq: 1 }));
+  expect(host.elements.hint.hidden).toBe(false);
+  host.tick(11000);
+  host.reply(host.calls("list_gossips").at(-1)!, host.tool({ gossips: [] }));
+  expect(host.elements.hint.hidden).toBe(true);
+});
+
+test("a room picked for the person has nothing unseen", () => {
+  const host = page();
+  host.reply(host.posted[0], {});
+  host.reply(host.calls("list_gossips")[0], host.tool({ gossips: [{ gossip: "g1", pid: 7 }, { gossip: "g2", pid: 9 }] }));
+  host.tick(4000);
+  const second = host.calls("fetch_messages").find((message) => message.params.arguments.gossip === "g2")!;
+  host.reply(second, host.tool({ messages: [{ type: "msg", display: "hi" }], current_seq: 1 }));
+  expect(host.inbox.rooms.get("g2").unseen).toBe(1);
+  host.tick(11000);
+  host.reply(host.calls("list_gossips").at(-1)!, host.tool({ gossips: [{ gossip: "g2", pid: 9 }] }));
+  expect(host.inbox.rooms.get("g2").unseen).toBe(0);
+});
