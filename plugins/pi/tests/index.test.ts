@@ -162,3 +162,120 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
     await harness.stop();
   }
 });
+
+test('a watcher that retries for long leaves no abort listener behind per retry', async () => {
+  const room = { gossip: 'downgossip01', nickname: 'me', pid: 3 };
+  const retries = 10 * 64;
+  let longPolls = 0;
+  let listeners = 0;
+  const target = EventTarget.prototype;
+  const add = target.addEventListener;
+  const remove = target.removeEventListener;
+  target.addEventListener = function (this: EventTarget, type: string, ...rest: never[]) {
+    if (this instanceof AbortSignal && type === 'abort') listeners += 1;
+    return add.call(this, type, ...rest);
+  } as typeof add;
+  target.removeEventListener = function (this: EventTarget, type: string, ...rest: never[]) {
+    if (this instanceof AbortSignal && type === 'abort') listeners -= 1;
+    return remove.call(this, type, ...rest);
+  } as typeof remove;
+  const harness = fakePi((args) => {
+    if (args[0] === 'session') return ok({ sessions: [room] });
+    if (isLongPoll(args)) longPolls += 1;
+    return failed;
+  });
+  try {
+    await harness.start();
+    await advance(0);
+    const before = listeners;
+    for (let retry = 0; retry < retries; retry += 1) await advance(1000);
+    expect(longPolls, 'the daemon stayed down for every retry').toBeGreaterThan(retries / 2);
+    expect(listeners - before, 'the listeners stay bounded').toBeLessThan(5);
+  } finally {
+    target.addEventListener = add;
+    target.removeEventListener = remove;
+    await harness.stop();
+  }
+});
+
+test('a watcher whose room left and came back stops, and leaves its successor the only one to push', async () => {
+  const room = { gossip: 'backgossip01', name: 'back', nickname: 'me', pid: 4 };
+  let inRoom = true;
+  const answers: Array<(result: ExecResult) => void> = [];
+  const harness = fakePi((args) => {
+    if (args[0] === 'session') return ok({ sessions: inRoom ? [room] : [] });
+    if (!isLongPoll(args)) return ok({});
+    // The poll ignores the abort, as a child that is slow to die does.
+    return new Promise<ExecResult>((resolve) => answers.push(resolve));
+  });
+  try {
+    await harness.start();
+    await advance(0);
+    inRoom = false;
+    await advance(3000);
+    inRoom = true;
+    await advance(3000);
+    expect(answers, 'the successor is polling next to the old poll').toHaveLength(2);
+    const message = ok([{ seq: 1, event: 'message', author: 'p', body: 'hi', wakes: true }]);
+    for (const answer of answers.splice(0)) answer(message);
+    await advance(0);
+    expect(harness.sent, 'one push for one message').toHaveLength(1);
+    expect(answers, 'only the successor polls again').toHaveLength(1);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test('a daemon that started before the session is seeded, even when the first lookup failed', async () => {
+  const old = { gossip: 'oldgossip001', nickname: 'me', pid: 5, started_at_ms: Date.now() - 60_000 };
+  const late = { gossip: 'lategossip01', nickname: 'me', pid: 6, started_at_ms: Date.now() + 60_000 };
+  let lookups = 0;
+  const longPollAfter: string[] = [];
+  const harness = fakePi((args, signal) => {
+    if (args[0] === 'session') {
+      lookups += 1;
+      return lookups === 1 ? failed : ok({ sessions: [old, late] });
+    }
+    const gossip = args[args.indexOf('--gossip') + 1];
+    if (args[0] === 'poll' && !isLongPoll(args)) {
+      return ok([{ seq: 5, event: 'message', author: 'p', body: 'seen before', wakes: true }]);
+    }
+    if (isLongPoll(args)) {
+      const after = args[args.indexOf('--after') + 1] ?? '';
+      longPollAfter.push(`${gossip}@${after}`);
+      if (gossip === late.gossip && after === '0') {
+        return ok([{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }]);
+      }
+      return parked(signal);
+    }
+    return ok({});
+  });
+  try {
+    await harness.start();
+    await advance(3000);
+    expect(harness.sent.map((message) => message.content), 'only the late daemon pushes').toEqual([
+      '💬 in #lategossip01, <q>: brief',
+    ]);
+    expect(longPollAfter, 'the old daemon polls past its history').toContain('oldgossip001@5');
+  } finally {
+    await harness.stop();
+  }
+});
+
+test(`at most ${64} watchers run when the session reports 10 times as many rooms`, async () => {
+  const rooms = Array.from({ length: 640 }, (_, index) => ({ gossip: `manygossip${index}`, nickname: 'me', pid: 1000 + index }));
+  let parkedPolls = 0;
+  const harness = fakePi((args, signal) => {
+    if (args[0] === 'session') return ok({ sessions: rooms });
+    if (!isLongPoll(args)) return ok({});
+    parkedPolls += 1;
+    return parked(signal);
+  });
+  try {
+    await harness.start();
+    await advance(3000);
+    expect(parkedPolls).toBe(64);
+  } finally {
+    await harness.stop();
+  }
+});
