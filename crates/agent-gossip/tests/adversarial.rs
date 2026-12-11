@@ -852,13 +852,14 @@ async fn msg_addressed_to_a_third_party_is_not_surfaced_by_a_relay() {
 
 /// The same relay rule, with one more author: our own nickname.
 ///
-/// `handle_msg` must not admit a frame when `to != self` because
-/// `author == self`. Our own echo never comes through there — it is rendered
-/// from a plaintext twin on the send path, and the engine drops our own frames
-/// by pubkey before the receive hooks — so such a frame is one someone else
-/// signed while wearing our nickname. A relayed msg between two other peers
-/// would then surface to us as one we had sent, in our own `--output json`
-/// stream, with `self: false`.
+/// `route_content` (`a2a/node.rs`) is the gate: it routes a msg with
+/// `to != self` to the relay arm before `handle_msg` runs, whatever the
+/// author. An `author == self` exception there would be wrong. Our own echo
+/// never comes through there: it is rendered from a plaintext twin on the send
+/// path, and the engine drops our own frames by pubkey before the receive
+/// hooks. So such a frame is one someone else signed while wearing our
+/// nickname. A relayed msg between two other peers would then surface to us as
+/// one we had sent, in our own `--output json` stream, with `self: false`.
 ///
 /// The sibling test above misses this because its fixture authors as "replayer";
 /// only the victim's own nickname reaches the clause.

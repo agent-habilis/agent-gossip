@@ -364,13 +364,6 @@ QUIC over a WebRTC data channel. It is available in browsers and on native. On n
 
 <br>
 
-### Gossip
-
-A peer with no direct path is reached in the frames of the gossip itself.
-Needs `udp` or `webrtc` in the list. Off by default.
-
-<br>
-
 ### Multihop
 
 A peer with no direct path, or past `--max-connections`, is reached through
