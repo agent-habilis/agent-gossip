@@ -83,11 +83,20 @@ export interface TrackedTask {
   updatedAt: number;
 }
 
+/**
+ * Where the task list is in its life: `open` while a task is open (or there is none), `closed` once
+ * every task closed, from the time the last one did, and `hidden` once the closed list stayed long
+ * enough, so a plugin redraws it away only once.
+ */
+export type TaskListPhase = { kind: 'open' } | { kind: 'closed'; at: number } | { kind: 'hidden' };
+
 export interface TaskBoard {
   tasks: Map<string, TrackedTask>;
-  allTasksClosedAt: number | null;
-  /** Set once the closed list has been hidden, so a plugin redraws it away only once. */
-  tasksAutoHidden?: boolean;
+  phase: TaskListPhase;
+}
+
+export function emptyTaskBoard(): TaskBoard {
+  return { tasks: new Map(), phase: { kind: 'open' } };
 }
 
 /** This agent's place in an agent-graph: its node, and the name of the graph instance. */
@@ -344,14 +353,12 @@ export function trackTaskEvent(
 }
 
 /** Start the hide timer when the last open task closes, and stop it when one opens. */
-export function syncTasksClosedAt(board: TaskBoard, now: number = Date.now()): void {
+function syncTaskListPhase(board: TaskBoard, now: number): void {
   const all = Array.from(board.tasks.values());
   if (all.length === 0 || all.some((task) => task.status === 'open')) {
-    board.allTasksClosedAt = null;
-    board.tasksAutoHidden = false;
-  } else if (board.allTasksClosedAt === null) {
-    board.allTasksClosedAt = now;
-    board.tasksAutoHidden = false;
+    board.phase = { kind: 'open' };
+  } else if (board.phase.kind === 'open') {
+    board.phase = { kind: 'closed', at: now };
   }
 }
 
@@ -370,7 +377,7 @@ export function applyTaskEvents(
   let changed = false;
   for (const ev of events) {
     if (trackTaskEvent(board.tasks, ev, gossip, nickname)) {
-      syncTasksClosedAt(board, now);
+      syncTaskListPhase(board, now);
       changed = true;
     }
   }
@@ -382,14 +389,26 @@ export function pruneTasks(board: TaskBoard, liveGossips: Set<string>, now: numb
   for (const [taskId, task] of Array.from(board.tasks.entries())) {
     if (!liveGossips.has(task.gossip)) board.tasks.delete(taskId);
   }
-  syncTasksClosedAt(board, now);
+  syncTaskListPhase(board, now);
 }
 
 /** Whether every task closed long enough ago that the list goes away. */
 export function shouldHideCompletedTasks(board: TaskBoard, now: number): boolean {
-  if (board.tasks.size === 0 || board.allTasksClosedAt === null) return false;
-  for (const task of board.tasks.values()) if (task.status === 'open') return false;
-  return now - board.allTasksClosedAt >= COMPLETED_TASKS_HIDE_MS;
+  switch (board.phase.kind) {
+    case 'open':
+      return false;
+    case 'closed':
+      return now - board.phase.at >= COMPLETED_TASKS_HIDE_MS;
+    case 'hidden':
+      return true;
+  }
+}
+
+/** Move a closed list that stayed long enough to `hidden`, and answer whether it moved now. */
+export function hideClosedTaskList(board: TaskBoard, now: number): boolean {
+  if (board.phase.kind !== 'closed' || !shouldHideCompletedTasks(board, now)) return false;
+  board.phase = { kind: 'hidden' };
+  return true;
 }
 
 export function isWorkingTask(task: TrackedTask): boolean {

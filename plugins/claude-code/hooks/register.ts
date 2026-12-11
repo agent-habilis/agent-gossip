@@ -11,6 +11,7 @@ import {
   type TrackedTask,
   agentGossipBin,
   applyTaskEvents,
+  emptyTaskBoard,
   noticeSegments,
   paintSegments,
   formatNickRef,
@@ -22,6 +23,7 @@ import {
   getTaskIcon,
   graphRoleOf,
   hasWorkingTasks,
+  hideClosedTaskList,
   isHiddenByEnv,
   isWorkingTask,
   maxSeqOf,
@@ -74,9 +76,6 @@ interface RuntimeState extends TaskBoard {
   lastSeqByGossip: Map<string, number>;
   /** The token of the watcher that owns each daemon key: a watcher whose token was replaced or removed stops. */
   activeWatchers: Map<string, symbol>;
-  tasks: Map<string, TrackedTask>;
-  allTasksClosedAt: number | null;
-  tasksAutoHidden: boolean;
   /** `AGENT_GOSSIP_HIDE_HEADER`: a statusline that already shows the room makes the header a duplicate. */
   hideHeader: boolean;
   /** `AGENT_GOSSIP_HIDE_TASK_LIST`: the same choice for the task list under the header. */
@@ -103,9 +102,7 @@ const runtime: RuntimeState = {
   sessionAlive: false,
   lastSeqByGossip: new Map(),
   activeWatchers: new Map(),
-  tasks: new Map(),
-  allTasksClosedAt: null,
-  tasksAutoHidden: false,
+  ...emptyTaskBoard(),
   hideHeader: false,
   hideTaskList: false,
   header: { rooms: [], graph: null },
@@ -443,12 +440,7 @@ async function refreshRoomsOnce($: EngineInterface): Promise<void> {
   if (fp !== runtime.lastFingerprint) {
     runtime.lastFingerprint = fp;
     await $.ui.invalidate('ui.render');
-  } else if (
-    runtime.allTasksClosedAt !== null &&
-    !runtime.tasksAutoHidden &&
-    shouldHideCompletedTasks(runtime, Date.now())
-  ) {
-    runtime.tasksAutoHidden = true;
+  } else if (hideClosedTaskList(runtime, Date.now())) {
     await $.ui.invalidate('ui.render');
   }
 }
@@ -625,8 +617,7 @@ export function register(on: On): void {
       runtime.stopShimmer = null;
     }
     runtime.shimmerStep = 0;
-    runtime.allTasksClosedAt = null;
-    runtime.tasksAutoHidden = false;
+    runtime.phase = { kind: 'open' };
     return next(event);
   });
 

@@ -3,6 +3,9 @@ import { type Engine, expect, mock, test } from 'claude-code/testing';
 import {
   agentGossipBin,
   applyTaskEvents,
+  emptyTaskBoard,
+  hideClosedTaskList,
+  pruneTasks,
   COMPLETED_TASKS_HIDE_MS,
   formatPushPrompt,
   formatTaskRow,
@@ -530,20 +533,27 @@ test('tracks open and done tasks from task events and formats rows like native t
   ]);
   expect(overflowFooter).toBe('… +2 tasks (2 done)');
 
-  const board = (list: TrackedTask[]): TaskBoard => ({
-    tasks: new Map(list.map((task) => [task.taskId, task])),
-    allTasksClosedAt: 1000,
-  });
+  const board = (list: TrackedTask[]): TaskBoard => {
+    const built = emptyTaskBoard();
+    for (const task of list) built.tasks.set(task.taskId, task);
+    pruneTasks(built, new Set(list.map((task) => task.gossip)), 1000);
+    return built;
+  };
   const closedOnly = all.filter((task) => task.status !== 'open');
   expect(shouldHideCompletedTasks(board(all), 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(false);
   expect(shouldHideCompletedTasks(board(closedOnly), 1000 + COMPLETED_TASKS_HIDE_MS - 1)).toBe(false);
   expect(shouldHideCompletedTasks(board(closedOnly), 1000 + COMPLETED_TASKS_HIDE_MS)).toBe(true);
+  const closed = board(closedOnly);
+  expect(hideClosedTaskList(closed, 1000 + COMPLETED_TASKS_HIDE_MS - 1), 'too early to hide').toBe(false);
+  expect(hideClosedTaskList(closed, 1000 + COMPLETED_TASKS_HIDE_MS), 'the list hides once').toBe(true);
+  expect(hideClosedTaskList(closed, 1000 + 2 * COMPLETED_TASKS_HIDE_MS), 'and only once').toBe(false);
+  expect(shouldHideCompletedTasks(closed, 1000 + 2 * COMPLETED_TASKS_HIDE_MS)).toBe(true);
 });
 
 test('a task that opens and completes in one batch restarts the hide timer', () => {
   const longAgo = 0;
   const now = longAgo + 10 * COMPLETED_TASKS_HIDE_MS;
-  const board: TaskBoard = { tasks: new Map(), allTasksClosedAt: null, tasksAutoHidden: false };
+  const board = emptyTaskBoard();
   applyTaskEvents(
     board,
     [{ event: 'task', task_id: 'old', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' }],
@@ -551,7 +561,7 @@ test('a task that opens and completes in one batch restarts the hide timer', () 
     'alice',
     longAgo,
   );
-  expect(board.allTasksClosedAt).toBe(longAgo);
+  expect(board.phase).toEqual({ kind: 'closed', at: longAgo });
 
   applyTaskEvents(
     board,
@@ -563,7 +573,7 @@ test('a task that opens and completes in one batch restarts the hide timer', () 
     'alice',
     now,
   );
-  expect(board.allTasksClosedAt).toBe(now);
+  expect(board.phase).toEqual({ kind: 'closed', at: now });
   expect(shouldHideCompletedTasks(board, now)).toBe(false);
 });
 

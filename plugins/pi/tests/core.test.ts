@@ -20,6 +20,7 @@ import {
   MAX_TRACKED_TASKS,
   type TaskBoard,
   applyTaskEvents,
+  emptyTaskBoard,
   formatPushPrompt,
   INITIATOR_TASK_CUE,
   WORKER_TASK_CUE,
@@ -33,7 +34,7 @@ import {
 } from '../agent-gossip/gossip-core';
 
 const room = { gossip: 'g1', name: 'dagger', nickname: 'me', pubkey: 'pk-me', peer_count: 3 };
-const emptyBoard = (): TaskBoard => ({ tasks: new Map(), allTasksClosedAt: null });
+const emptyBoard = (): TaskBoard => emptyTaskBoard();
 const shown = { header: false, taskList: false };
 const boardWithTask = (): TaskBoard => {
   const board = emptyBoard();
@@ -164,7 +165,7 @@ describe('task board', () => {
     const board = emptyBoard();
     applyTaskEvents(board, [{ event: 'task', task_id: 't', kind: 'message', author: 'p' }], 'g1', 'me', 0);
     applyTaskEvents(board, [{ event: 'task', task_id: 't', state: 'completed', author: 'p' }], 'g1', 'me', 10);
-    expect(board.allTasksClosedAt).toBe(10);
+    expect(board.phase).toEqual({ kind: 'closed', at: 10 });
     expect(widgetLines([], null, board, shown, 10)).toBeDefined();
     expect(widgetLines([], null, board, shown, 10 + COMPLETED_TASKS_HIDE_MS)).toBeUndefined();
   });
