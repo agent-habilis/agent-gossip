@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { askText, pusherCommand, shouldAsk } from '../hooks/pre-invocation.ts';
+import { askText, pusherCommand, shouldAsk, stepFor } from '../hooks/pre-invocation.ts';
 import { pusherArgs } from '../lib/detach.ts';
 import { formatPush } from '../lib/events.ts';
 import { agentGossipBin, maxSeqOf, splitPolledEvents } from '../lib/gossip-core.ts';
@@ -164,6 +164,29 @@ test('a failed session lookup is no room list, so the pusher keeps its watchers'
   const answered = async () => ({ ok: true, stdout: '{"sessions":[{"gossip":"g","nickname":"n"}]}' });
   expect(await roomsOf('agent-gossip', 1, failed)).toBeNull();
   expect(await roomsOf('agent-gossip', 1, answered)).toEqual([{ gossip: 'g', nickname: 'n' }]);
+});
+
+test("a subagent's model call does not take the pusher of the conversation the user talks in", async () => {
+  const dir = tempDir();
+  const deps = { rooms: async () => [room], isPusher: (pid: number) => pid === process.pid };
+  writeJsonAtomic(pusherFile(dir, 42), { pid: process.pid, conversationId: 'parent', started: 0 });
+  expect(await stepFor(dir, 'parent', 42, deps), 'the served conversation is left alone').toBeNull();
+  const step = await stepFor(dir, 'subagent', 42, deps);
+  const text = step?.systemMessage.systemMessage ?? '';
+  expect(text, 'the subagent hears another conversation has them').toMatch(/another conversation/);
+  expect(text, 'and runs the command only on the user word').toMatch(/unless the user asked/);
+  expect(text).not.toMatch(/Run this command once/);
+
+  writeJsonAtomic(pusherFile(dir, 44), { pid: process.pid, conversationId: 'parent', started: 0 });
+  const replaced = await stepFor(dir, 'parent', 44, { ...deps, isPusher: () => false });
+  expect(
+    replaced?.systemMessage.systemMessage,
+    'a record whose pid now runs something else does not serve the conversation: the hook asks for a pusher',
+  ).toMatch(/Run this command once/);
+
+  writeJsonAtomic(pusherFile(dir, 43), { pid: 999_999, conversationId: 'gone', started: 0 });
+  const orphan = await stepFor(dir, 'fresh', 43, { ...deps, isPusher: () => false });
+  expect(orphan?.systemMessage.systemMessage, 'with no live pusher, the hook asks to start one').toMatch(/Run this command once/);
 });
 
 /** A pusher of this test process, whose CLI answers `answer` and whose posts land in `sent`. */

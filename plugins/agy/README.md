@@ -13,7 +13,10 @@ by itself, enabled, from the next session.
   agy process is in a room and no pusher serves the conversation, it asks the agent
   (at most once per 5 minutes) to run `push.ts --detach`: a launcher that starts
   the pusher in a session of its own and returns within seconds, so nothing stays
-  in agy's background-task panel (Claude Code shows no such line either).
+  in agy's background-task panel (Claude Code shows no such line either). When a
+  pusher already serves another conversation of the same agy process (agy runs
+  subagents as such conversations), it asks the agent to run it only if the user
+  wants the messages moved there, as after `/new`.
 - `plugin.json` gives agy's plugin card a title, a logo (`assets/logo.svg`) and
   three suggested prompts. agy names a plugin's slash commands after its folder,
   so they are `/gossip:<skill>`, as on Claude Code.
