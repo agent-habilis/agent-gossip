@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -11,18 +10,19 @@ use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
-    ElicitRequest, ElicitRequestParams, ElicitationSchema, ErrorData as McpError,
-    GetPromptRequestParams, GetPromptResponse, GetTaskParams, GetTaskResult, InputRequest,
-    InputRequiredResult, ListPromptsResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-    ServerCapabilities, ServerConfig, UpdateTaskParams,
+    ErrorData as McpError, GetPromptRequestParams, GetPromptResponse, GetTaskParams, GetTaskResult,
+    ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig,
+    UpdateTaskParams,
 };
 use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::{RoleServer, ServerHandler, tool, tool_router};
 
 use super::agent_meta::AgentMeta;
 use super::bell_command::{self, TOPIC_SETTLE_SECS};
-use super::daemon_bridge::{DaemonBridge, DaemonTuning, ResolvedDaemon};
+use super::daemon_bridge::{
+    DaemonBridge, DaemonLaunch, DaemonTuning, ResolvedDaemon, terminal_join_error,
+};
 use super::daemon_cursor::DaemonCursor;
 use super::joined_gossip::JoinedGossip;
 use super::joined_room::JoinedRoom;
@@ -46,8 +46,6 @@ use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
-
-const PASSWORD_ELICIT_KEY: &str = "password";
 
 /// Tools whose own result already says what waits to be read, so an unread note would repeat it.
 const TOOLS_THAT_REPORT_UNREAD: [&str; 3] = ["fetch_messages", "list_gossips", "open_inbox"];
@@ -250,7 +248,12 @@ impl AgentGossipServer {
         let membership = self.bridge.lock_membership().await;
         let (result, _) = self
             .bridge
-            .spawn_daemon("create", &cli_args, args.password.as_deref())
+            .spawn_daemon(DaemonLaunch {
+                subcommand: "create",
+                options: &cli_args,
+                target: None,
+                stdin_secret: args.password.as_deref(),
+            })
             .await?;
         drop(membership);
         let about = AgentMeta::of(args.model, context.client_info().as_ref());
@@ -258,7 +261,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip. On MCP 2.0 clients supporting elicitation, joining a password-protected gossip without `password` prompts the user directly; on clients without elicitation, pass `password`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
+        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip. Joining a password-protected gossip without `password` answers with a command for the user to run in their own terminal, so the password does not pass through this chat: give the user that command, and once they ran it the room is in `list_gossips`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
     )]
     async fn join_gossip(
         &self,
@@ -281,22 +284,27 @@ impl AgentGossipServer {
                 .await;
         }
 
-        let mut cli_args = vec![args.gossip.clone()];
+        let mut cli_args = Vec::new();
         if let Some(nick) = &nickname {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
         }
 
-        let (joined, pid) = self
+        let (joined, daemon) = self
             .bridge
-            .spawn_daemon("join", &cli_args, args.password.as_deref())
+            .spawn_daemon(DaemonLaunch {
+                subcommand: "join",
+                options: &cli_args,
+                target: Some(&args.gossip),
+                stdin_secret: args.password.as_deref(),
+            })
             .await?;
         // A join by id was checked above. Any other target names its gossip only once the join ran.
         let result = if matches!(target, JoinTarget::Mesh(_)) {
             joined
         } else {
             self.bridge
-                .keep_first_membership(joined, pid, nickname.as_ref().map(Nickname::as_str))
+                .keep_first_membership(joined, daemon, nickname.as_ref().map(Nickname::as_str))
                 .await?
         };
         drop(membership);
@@ -326,13 +334,21 @@ impl AgentGossipServer {
                 .await;
         }
 
-        let mut cli_args = vec![args.string];
+        let mut cli_args = Vec::new();
         if let Some(nick) = nickname {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
         }
 
-        let (result, _) = self.bridge.spawn_daemon("topic", &cli_args, None).await?;
+        let (result, _) = self
+            .bridge
+            .spawn_daemon(DaemonLaunch {
+                subcommand: "topic",
+                options: &cli_args,
+                target: Some(&args.string),
+                stdin_secret: None,
+            })
+            .await?;
         drop(membership);
         self.joined(JoinedRoom::Started(result), about, settle)
             .await
@@ -832,7 +848,7 @@ impl ServerHandler for AgentGossipServer {
 
     async fn call_tool(
         &self,
-        mut request: CallToolRequestParams,
+        request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         // SEP-2663 leaves the choice to the server: a client that declares the tasks extension
@@ -852,54 +868,22 @@ impl ServerHandler for AgentGossipServer {
             return Ok(CallToolResponse::Task(created));
         }
 
-        if request.name == "join_gossip" {
-            match elicited_password(&request) {
-                ElicitedPassword::NotAsked => {}
-                ElicitedPassword::Given(password) => {
-                    let args = request.arguments.get_or_insert_with(serde_json::Map::new);
-                    args.insert("password".to_owned(), serde_json::Value::String(password));
-                }
-                // Asking again would loop: the user said no, so the join ends here.
-                ElicitedPassword::Refused => {
-                    return Err(McpError::invalid_params(
-                        "join cancelled: this gossip is password-protected and no password was given",
-                        None,
-                    ));
-                }
-            }
-        }
-
-        let password_value = request
-            .arguments
-            .as_ref()
-            .and_then(|map| map.get("password"));
-        let has_password_arg = password_value.is_some_and(|value| !value.is_null());
-        let is_join_without_password = request.name == "join_gossip" && !has_password_arg;
-        let supports_elicitation = context
-            .client_capabilities()
-            .is_some_and(|capabilities| capabilities.elicitation.is_some());
-        let is_mrtr = context
-            .protocol_version()
-            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        // The MCP spec forbids a form that asks for a password, so a protected room is joined from a
+        // terminal of the user, and the password never passes through the client.
+        let terminal_join = (request.name == "join_gossip")
+            .then(|| TerminalJoin::of(request.arguments.as_ref()))
+            .flatten();
 
         let tool = request.name.clone();
         let tool_context = ToolCallContext::new(self, request, context);
         match Self::tool_router().call(tool_context).await {
             Ok(response) => Ok(self.note_unread(&tool, response).await),
-            Err(error)
-                if is_join_without_password && is_password_required_error(&error.message) =>
-            {
-                if supports_elicitation && is_mrtr {
-                    return Ok(CallToolResponse::InputRequired(
-                        password_elicitation_result(),
-                    ));
+            Err(error) => match terminal_join {
+                Some(join) if is_password_required_error(&error.message) => {
+                    Err(terminal_join_error(&join.gossip, join.nickname.as_deref())?)
                 }
-                Err(McpError::invalid_params(
-                    "this gossip is password-protected — re-call `join_gossip` with the `password` parameter",
-                    None,
-                ))
-            }
-            Err(error) => Err(error),
+                Some(_) | None => Err(error),
+            },
         }
     }
 
@@ -1052,54 +1036,26 @@ async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult
     ok_json(DiscoverResult { gossips })
 }
 
-fn password_elicitation_result() -> InputRequiredResult {
-    let builder = ElicitationSchema::builder().required_string_with("password", |property| {
-        let titled = property.title("Gossip Password");
-        titled.description("Password for this password-protected gossip")
-    });
-    let schema: ElicitationSchema = builder
-        .build()
-        .expect("static password elicitation schema is valid");
-    let elicit = ElicitRequest::new(ElicitRequestParams::FormElicitationParams {
-        meta: None,
-        message: "This gossip is password-protected. Enter the room password:".to_owned(),
-        requested_schema: schema,
-    });
-    let mut requests = BTreeMap::new();
-    requests.insert(
-        PASSWORD_ELICIT_KEY.to_owned(),
-        InputRequest::Elicitation(elicit),
-    );
-    InputRequiredResult::new(Some(requests), Some("join_gossip_password".to_owned()))
+/// A `join_gossip` call with no `password`, as the command that joins from a terminal needs it.
+struct TerminalJoin {
+    gossip: String,
+    nickname: Option<String>,
 }
 
-/// The answer of the user to the password prompt of a `join_gossip` retry.
-enum ElicitedPassword {
-    /// The call carries no answer: it is not a retry after a prompt.
-    NotAsked,
-    Given(String),
-    /// The user declined or cancelled the prompt, or accepted it with no password.
-    Refused,
-}
-
-fn elicited_password(request: &CallToolRequestParams) -> ElicitedPassword {
-    let Some(reply) = request
-        .input_responses
-        .as_ref()
-        .and_then(|responses| responses.get(PASSWORD_ELICIT_KEY))
-    else {
-        return ElicitedPassword::NotAsked;
-    };
-    let accepted = reply.get("action").and_then(serde_json::Value::as_str) == Some("accept");
-    let field: Option<&serde_json::Value> = reply
-        .get("content")
-        .and_then(|content| content.get("password"));
-    let password = field
-        .and_then(serde_json::Value::as_str)
-        .filter(|password| !password.is_empty());
-    match password {
-        Some(password) if accepted => ElicitedPassword::Given(password.to_owned()),
-        Some(_) | None => ElicitedPassword::Refused,
+impl TerminalJoin {
+    fn of(arguments: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<Self> {
+        let arguments = arguments?;
+        let has_password = arguments
+            .get("password")
+            .is_some_and(|value| !value.is_null());
+        if has_password {
+            return None;
+        }
+        let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
+        Some(Self {
+            gossip: text("gossip")?.to_owned(),
+            nickname: text("nickname").map(str::to_owned),
+        })
     }
 }
 

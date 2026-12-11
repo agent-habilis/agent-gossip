@@ -22,8 +22,13 @@ pub(crate) fn plug(agents: &[Agent]) -> Result<()> {
         .into_iter()
         .filter(|agent| agent.detected(&home))
     {
+        let integration = agent.integration(&home);
+        // Another plugin's folder stays; the roster reports the conflict.
+        if integration.conflict().is_some() {
+            continue;
+        }
         // One broken config must not stop the others; the roster reports it.
-        if let Err(error) = agent.integration(&home).install(&bin) {
+        if let Err(error) = integration.install(&bin) {
             warn(&format!("{}: {error:#}", agent.label()));
         }
     }
@@ -46,7 +51,9 @@ pub(crate) fn sync(agents: &[Agent]) -> Result<()> {
     let mut changed: Vec<&str> = Vec::new();
     for agent in targets(agents) {
         let integration = agent.integration(&home);
-        if !matches!(integration.presence(&bin), Ok(Presence::Differs)) {
+        if integration.conflict().is_some()
+            || !matches!(integration.presence(&bin), Ok(Presence::Differs))
+        {
             continue;
         }
         match integration.install(&bin) {
@@ -149,6 +156,10 @@ fn print_roster(home: &Path, bin: &PlugBin) {
                 status_warn("Skipped", &format!("{label} (present, not installed)"));
             }
             AgentState::Absent => status_warn("Skipped", &format!("{label} (not detected)")),
+            AgentState::Conflict(dest) => status_warn(
+                "Skipped",
+                &format!("{label} (conflict at {})", home_path(&dest)),
+            ),
         }
     }
 }

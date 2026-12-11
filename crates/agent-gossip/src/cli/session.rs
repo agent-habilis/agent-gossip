@@ -1,3 +1,4 @@
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -34,17 +35,35 @@ fn discover(base: &Path) -> Vec<Target> {
         return Vec::new();
     };
     let locks: Vec<PathBuf> = entries.flatten().collect();
-    locks.iter().filter_map(|lock| target_of(lock)).collect()
+    let found = locks.iter().map(|lock| target_of(lock).ok().flatten());
+    found.flatten().collect()
+}
+
+/// The daemons of the runtime base that run, or the error that kept the registry from being read. A list
+/// that skipped a lock it could not read can miss a daemon that runs, so a stop must not trust it.
+fn try_discover(base: &Path) -> io::Result<Vec<Target>> {
+    let mut targets = Vec::new();
+    for lock in registry(base)? {
+        if let Some(target) = target_of(&lock?)? {
+            targets.push(target);
+        }
+    }
+    Ok(targets)
 }
 
 /// The target behind a lock file, or `None` when no daemon runs for it: the record is not written yet,
-/// or its process is gone. A record that says unknown is listed, because that daemon can run.
-fn target_of(lock: &Path) -> Option<Target> {
-    let record = read_record(lock).ok().flatten()?;
-    match record.state() {
+/// or its process is gone, or its lock was removed as the daemon ended. A record that says unknown is
+/// listed, because that daemon can run.
+fn target_of(lock: &Path) -> io::Result<Option<Target>> {
+    let record = match read_record(lock) {
+        Ok(record) => record,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    Ok(record.and_then(|record| match record.state() {
         DaemonState::Live | DaemonState::Unknown => Some(target_from(lock, record)),
         DaemonState::Gone => None,
-    }
+    }))
 }
 
 /// The target of a record, with the fields that its state file adds. A daemon that is not ready has no
@@ -78,34 +97,44 @@ fn owned_by(target: &Target, viewer: Viewer) -> bool {
 }
 
 /// The state file of the live daemon whose process is `pid`, from its record in the registry. The
-/// record is written as the daemon takes its member lock, before it serves.
+/// record is written as the daemon takes its member lock, before it serves. Only the records are read:
+/// the state file of another daemon can be a FIFO, and a read of it never returns.
 pub(crate) fn state_file_of_pid(pid: u32) -> Option<PathBuf> {
-    discover(&runtime_base())
-        .into_iter()
-        .find(|target| target.pid == pid)
-        .map(|target| target.path)
+    state_file_of_pid_in(&runtime_base(), pid)
+}
+
+fn state_file_of_pid_in(base: &Path, pid: u32) -> Option<PathBuf> {
+    registry(base).ok()?.flatten().find_map(|lock| {
+        let record = read_record(&lock).ok().flatten()?;
+        let runs = matches!(record.state(), DaemonState::Live | DaemonState::Unknown);
+        (record.pid == pid && runs).then_some(record.state_file)
+    })
 }
 
 /// The live daemons that `viewer` owns, found through the registry and the owner each state file records.
 pub(crate) fn owned_daemons(viewer: Viewer) -> Vec<OwnedDaemon> {
-    discover(&runtime_base())
-        .into_iter()
+    owned_among(discover(&runtime_base()), viewer)
+}
+
+/// The live daemons that `viewer` owns, or the error that kept a record from being read: a list that
+/// skipped a record can miss a daemon that runs, so a stop must not trust it.
+pub(crate) fn try_owned_daemons(viewer: Viewer) -> io::Result<Vec<OwnedDaemon>> {
+    Ok(owned_among(try_discover(&runtime_base())?, viewer))
+}
+
+fn owned_among(live: Vec<Target>, viewer: Viewer) -> Vec<OwnedDaemon> {
+    live.into_iter()
         .filter(|target| owned_by(target, viewer))
         .map(|target| OwnedDaemon {
             gossip: target.mesh,
-            pid: target.pid,
+            nickname: target.nickname,
+            process: ProcessRef {
+                pid: target.pid,
+                start: target.start,
+            },
             state_file: target.path,
         })
         .collect()
-}
-
-/// The state file of the live daemon of `mesh` and `nickname`, from its record in the registry, so it is
-/// found wherever its launcher put it.
-pub(crate) fn state_file_of(mesh: &str, nickname: &str) -> Option<PathBuf> {
-    discover(&runtime_base())
-        .into_iter()
-        .find(|target| target.mesh == mesh && target.nickname == nickname)
-        .map(|target| target.path)
 }
 
 /// Resolve a live session's mesh id from its nickname — for commands that need
@@ -232,12 +261,26 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     Ok(())
 }
 
-/// Stop the daemon of `mesh` and `nickname` whose process is `pid`, through its record in the registry, and
-/// answer whether the stop is confirmed. A daemon with no record runs no more, so its stop is confirmed.
-pub(crate) async fn stop_daemon(mesh: &str, nickname: &str, pid: u32) -> bool {
-    let named = discover(&runtime_base())
-        .into_iter()
-        .filter(|target| target.mesh == mesh && target.nickname == nickname && target.pid == pid);
+/// Stop the daemon of `mesh` and `nickname` whose process is `daemon`, through its record in the registry,
+/// and answer whether the stop is confirmed. The process is the one the caller selected: a daemon that took
+/// its pid since then has another start and is not signalled. A daemon with no record runs no more, so its
+/// stop is confirmed, but a registry that cannot be read confirms nothing.
+pub(crate) async fn stop_daemon(mesh: &str, nickname: &str, daemon: ProcessRef) -> bool {
+    stop_daemon_in(&runtime_base(), mesh, nickname, daemon).await
+}
+
+async fn stop_daemon_in(base: &Path, mesh: &str, nickname: &str, daemon: ProcessRef) -> bool {
+    let Ok(live) = try_discover(base) else {
+        return false;
+    };
+    let named = live.into_iter().filter(|target| {
+        target.mesh == mesh
+            && target.nickname == nickname
+            && ProcessRef {
+                pid: target.pid,
+                start: target.start,
+            } == daemon
+    });
     let targets: Vec<Target> = named.collect();
     if targets.is_empty() {
         return true;
@@ -339,6 +382,9 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
             if let Some(peer_count) = read_peer_count(&target.path) {
                 json["peer_count"] = peer_count.into();
             }
+            if let Some(started) = started_at_ms(&target.lock) {
+                json["started_at_ms"] = started.into();
+            }
             json
         })
         .collect();
@@ -367,6 +413,16 @@ fn unarmed(
         .iter()
         .filter(|target| !is_armed(&target.mesh, &target.nickname) && is_ready(target));
     deaf.map(|target| target.nickname.as_str()).collect()
+}
+
+/// The wall-clock start of a daemon, in milliseconds since the epoch. A daemon writes its record into its
+/// lock file once, as it takes the lock, so the time of that write is its start. The record keeps the
+/// process start too, but in a unit that differs by system, and a plugin compares this value with its
+/// own session start.
+fn started_at_ms(lock: &Path) -> Option<u64> {
+    let written = std::fs::metadata(lock).ok()?.modified().ok()?;
+    let since_epoch = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since_epoch.as_millis()).ok()
 }
 
 fn read_peer_count(path: &Path) -> Option<u64> {
@@ -423,6 +479,7 @@ pub(crate) async fn bell_check(options: &BellCheckOpts) -> Result<bool> {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::mpsc;
 
     use habilis_network::runtime::DaemonState;
     use habilis_network::util::process;
@@ -430,7 +487,7 @@ mod tests {
 
     use super::{
         Target, discover, may_signal, owned_by, runs_now, select_explicit, session_anchor,
-        split_owned, unarmed,
+        split_owned, state_file_of_pid_in, stop_daemon_in, unarmed,
     };
     use crate::cli::daemon_ownership::DaemonOwnership;
     use crate::cli::viewer::Viewer;
@@ -491,6 +548,80 @@ mod tests {
         });
         std::fs::write(&lock, format!("{line}\n")).expect("the temp dir is writable");
         lock
+    }
+
+    /// Whether `child` ends within 1 s. A signal is delivered at once, but the process ends a moment later.
+    fn ends_soon(child: &mut std::process::Child) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if child
+                .try_wait()
+                .expect("a spawned child can be polled")
+                .is_some()
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The selected daemon ended, and a new one took its pid. The stop names the selected process, so the
+    /// new daemon is not signalled, and the stop of the selected one is confirmed: it runs no more.
+    #[tokio::test]
+    async fn a_stop_leaves_alone_a_daemon_that_took_the_pid_of_the_selected_one() {
+        let base = scratch("stop-other-start");
+        let state = base.join("x.json");
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+        let new_daemon =
+            ProcessRef::live(child.id()).expect("the child runs, so its start is readable");
+        write_record(&base, "one-two", (new_daemon.pid, new_daemon.start), &state);
+        let selected = ProcessRef {
+            start: new_daemon.start + 1,
+            ..new_daemon
+        };
+
+        let confirmed = stop_daemon_in(&base, MESH, "one-two", selected).await;
+        let ended = ends_soon(&mut child);
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            !ended,
+            "the new daemon with the pid of the selected one was signalled"
+        );
+        assert!(
+            confirmed,
+            "the selected daemon runs no more, so its stop is confirmed"
+        );
+    }
+
+    /// A registry that cannot be read says nothing about the daemon: it can still run.
+    #[tokio::test]
+    async fn a_registry_that_cannot_be_read_does_not_confirm_a_stop() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let base = scratch("stop-unreadable");
+        let locks = base.join("locks");
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o000))
+            .expect("the temp dir is owned by this user");
+        let own = ProcessRef::live(std::process::id()).expect("the test process runs");
+
+        let confirmed = stop_daemon_in(&base, MESH, "one-two", own).await;
+
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp dir is owned by this user");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            !confirmed,
+            "a stop is confirmed only by a registry that was read"
+        );
     }
 
     #[test]
@@ -592,6 +723,62 @@ mod tests {
             "no daemon runs behind these files: {listed:?}"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The launcher looks up the state file of its own child while other daemons run. The state file of
+    /// another daemon can be a FIFO with no writer, and a read of it never returns, so the lookup must not
+    /// read the state files of the others.
+    #[test]
+    fn the_state_file_of_a_pid_comes_from_the_records_alone() {
+        let base = scratch("state-of-pid");
+        let fifo = base.join("other.state.json");
+        let made = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo is on PATH on every unix host");
+        assert!(made.success(), "the temp dir takes a FIFO");
+        let mut other = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+        let other_daemon =
+            ProcessRef::live(other.id()).expect("the child runs, so its start is readable");
+        write_record(
+            &base,
+            "other-one",
+            (other_daemon.pid, other_daemon.start),
+            &fifo,
+        );
+        let own_state = base.join("own.state.json");
+        write_record(
+            &base,
+            "own-one",
+            (std::process::id(), own_start()),
+            &own_state,
+        );
+
+        let (sender, found) = mpsc::channel();
+        let lookup_base = base.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(state_file_of_pid_in(&lookup_base, std::process::id()));
+        });
+        let result = found.recv_timeout(std::time::Duration::from_secs(5));
+
+        // A writer ends a read that still waits on the FIFO, so the thread of a failed run ends too. With
+        // no reader, the open fails at once instead of a wait.
+        let _ = rustix::fs::open(
+            &fifo,
+            rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK,
+            rustix::fs::Mode::empty(),
+        );
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            result.ok(),
+            Some(Some(own_state)),
+            "the lookup returns the state file of its record, whatever the state file of another daemon is"
+        );
     }
 
     #[test]
@@ -797,5 +984,26 @@ mod tests {
             session_anchor(Some(u32::MAX), None).is_err(),
             "a pid with no live process names no session"
         );
+    }
+
+    #[test]
+    fn the_start_of_a_daemon_is_the_time_it_wrote_its_lock_record() {
+        let base = scratch("started-at");
+        let lock = base.join("locks").join("member.lock");
+        let file = std::fs::File::create(&lock).expect("the scratch dir is writable");
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_234_567);
+        file.set_modified(written)
+            .expect("the scratch file takes a modification time");
+        assert_eq!(
+            super::started_at_ms(&lock),
+            Some(1_234_567),
+            "the lock's modification time is when the daemon started"
+        );
+        assert_eq!(
+            super::started_at_ms(&base.join("locks").join("absent.lock")),
+            None,
+            "a member with no lock file has no start to compare with the session start"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

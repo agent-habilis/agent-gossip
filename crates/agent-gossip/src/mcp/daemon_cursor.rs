@@ -8,6 +8,7 @@ use crate::process_ref::ProcessRef;
 const CURSORS_DIR: &str = "mcp-cursors";
 const CURSOR_EXTENSION: &str = "seq";
 const STAGED_EXTENSION: &str = "tmp";
+const WRITES_LOCK: &str = "writes.lock";
 /// A staged write is renamed in microseconds. One older than this was left by a server that died
 /// between the write and the rename, and no live write still needs it.
 const STAGED_ORPHAN_AGE: Duration = Duration::from_secs(60);
@@ -23,10 +24,14 @@ pub(crate) struct DaemonCursor {
 impl DaemonCursor {
     /// The cursor of the daemon `pid`, or `None` if it does not run.
     pub(crate) fn of(pid: u32) -> Option<Self> {
-        let start = ProcessRef::live(pid)?.start;
-        Some(Self {
-            path: cursors_dir(&crate::runtime_base()).join(file_name(pid, start)),
-        })
+        ProcessRef::live(pid).map(Self::of_process)
+    }
+
+    /// The cursor of the daemon process `daemon`, whether or not it still runs.
+    pub(crate) fn of_process(daemon: ProcessRef) -> Self {
+        Self {
+            path: cursors_dir(&crate::runtime_base()).join(file_name(daemon.pid, daemon.start)),
+        }
     }
 
     /// The last seq read, or 0 before the first read.
@@ -43,8 +48,6 @@ impl DaemonCursor {
         if seq <= self.read() {
             return Ok(());
         }
-        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent)?;
         // A reader never sees a half-written number; the staged file ends in `STAGED_EXTENSION`.
         crate::private_file::write(&self.path, &seq.to_string())
     }
@@ -54,9 +57,11 @@ impl DaemonCursor {
     }
 }
 
-/// The writes of the cursors of 1 MCP server, 1 at a time. 2 `fetch_messages` calls at once would
-/// otherwise both pass the compare and the older seq could land last, moving the cursor back. Only the
-/// server that owns a daemon writes its cursor, so a lock in that server covers every writer.
+/// The cursor writes of every MCP server, 1 at a time. 2 `fetch_messages` calls at once would otherwise
+/// both pass the compare and the older seq could land last, moving the cursor back. A daemon that the CLI
+/// started serves every server of its session, so 2 server processes can write 1 cursor, and a file lock
+/// keeps them apart. The mutex keeps apart the threads of 1 server: `File::lock` promises nothing about 2
+/// handles of 1 process.
 pub(crate) struct CursorWrites {
     lock: Mutex<()>,
 }
@@ -74,6 +79,14 @@ impl CursorWrites {
             .lock
             .lock()
             .map_err(|_| std::io::Error::other("a cursor write panicked while it held the lock"))?;
+        let folder = cursor.path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(folder)?;
+        // 1 lock file for the folder, not 1 per cursor: a lock file of a cursor could not be removed
+        // while another server can still open it, and a write holds the lock for microseconds.
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        let lock: std::fs::File = options.open(folder.join(WRITES_LOCK))?;
+        lock.lock()?;
         cursor.advance_unlocked(seq)
     }
 }
@@ -223,5 +236,32 @@ mod tests {
             64,
             "the highest seq wins, whatever order the writes ran in"
         );
+    }
+
+    /// Write seqs 1 to `last` at once, the odd ones through 1 server and the even ones through the other.
+    fn write_from_2_servers(servers: &[CursorWrites; 2], cursor: &DaemonCursor, last: u64) {
+        std::thread::scope(|scope| {
+            for seq in 1..=last {
+                let server = &servers[usize::from(seq % 2 == 0)];
+                scope.spawn(move || write_or_panic(server, cursor, seq));
+            }
+        });
+    }
+
+    /// 2 MCP servers of 1 session both read a daemon that the CLI started, so each has its own
+    /// [`CursorWrites`] and both write the same cursor file.
+    #[test]
+    fn the_writes_of_2_servers_never_move_the_cursor_back() {
+        let dir = scratch("two_servers");
+        let servers = [CursorWrites::new(), CursorWrites::new()];
+        for round in 0..50_u32 {
+            let cursor = cursor_in(&dir, &file_name(round, u64::from(round)));
+            write_from_2_servers(&servers, &cursor, 32);
+            assert_eq!(
+                cursor.read(),
+                32,
+                "an older seq of 1 server must not land after a newer seq of the other"
+            );
+        }
     }
 }

@@ -45,12 +45,32 @@ const RETIRED_CLAUDE_CODE_PLUGIN: &str = ".claude/skills/agent-gossip";
 pub(crate) fn remove(home: &Path) -> Vec<Result<PathBuf>> {
     retired_dirs(home)
         .filter(|dir| dir.is_dir())
+        .filter(|dir| is_ours(home, dir))
         .map(|dir| {
             std::fs::remove_dir_all(&dir)
                 .with_context(|| format!("cannot delete the retired skill {}", dir.display()))?;
             Ok(dir)
         })
         .collect()
+}
+
+/// Every retired skill folder is ours by its path; the old plugin folder only
+/// by its manifest.
+fn is_ours(home: &Path, dir: &Path) -> bool {
+    *dir != home.join(RETIRED_CLAUDE_CODE_PLUGIN) || is_old_plug_plugin(dir)
+}
+
+/// Whether the folder at the old plugin path is the plugin an older `plug`
+/// wrote, by the `name` in its manifest: a user's own plugin there stays.
+fn is_old_plug_plugin(dir: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(dir.join(".claude-plugin/plugin.json")) else {
+        return false;
+    };
+    let manifest: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
+    let name = manifest
+        .as_ref()
+        .and_then(|manifest| manifest.get("name")?.as_str());
+    name.is_some_and(|name| name == "agent-gossip" || name == "gossip")
 }
 
 fn retired_dirs(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
@@ -81,6 +101,13 @@ mod tests {
         ] {
             std::fs::create_dir_all(home.join(dir)).expect("the test temp directory is writable");
         }
+        std::fs::create_dir_all(home.join(".claude/skills/agent-gossip/.claude-plugin"))
+            .expect("the test temp directory is writable");
+        std::fs::write(
+            home.join(".claude/skills/agent-gossip/.claude-plugin/plugin.json"),
+            br#"{"name":"agent-gossip"}"#,
+        )
+        .expect("the test temp directory is writable");
 
         let outcomes: anyhow::Result<Vec<_>> = super::remove(&home).into_iter().collect();
         let mut removed = outcomes.expect("the planted folders are deletable");
@@ -106,5 +133,27 @@ mod tests {
             "a second run has nothing to do"
         );
         std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
+    }
+
+    #[test]
+    fn a_user_plugin_at_the_old_plugin_path_stays() {
+        let home = std::env::temp_dir().join(format!(
+            "agent-gossip-retired-foreign-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let manifest = home.join(".claude/skills/agent-gossip/.claude-plugin");
+        std::fs::create_dir_all(&manifest).expect("the test temp directory is writable");
+        std::fs::write(manifest.join("plugin.json"), br#"{"name":"someone-else"}"#)
+            .expect("the test temp directory is writable");
+
+        let removed = super::remove(&home);
+        let kept = manifest.is_dir();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            removed.is_empty(),
+            "no folder of ours was there: {removed:?}"
+        );
+        assert!(kept, "a plugin named by another manifest is the user's");
     }
 }

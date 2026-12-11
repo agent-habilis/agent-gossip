@@ -1060,12 +1060,14 @@ COMMANDS
               "pubkey" is the author key of the daemon in hex, the slot of
               its meta entry. "member" is the stable member key of the daemon
               in hex, or null. "bell" is true while a `poll --long` bell for that session
-              is running. prints:
+              is running. "started_at_ms" is the time the daemon took its
+              member lock, in milliseconds since the epoch. prints:
 
                 {"ok":true,
                  "sessions":[{"gossip":"<hash>","name":"cool-team",
                               "nickname":"swift-cedar","pubkey":"<hex>",
-                              "pid":34299,"bell":true}],
+                              "pid":34299,"started_at_ms":1765400000000,
+                              "bell":true}],
                  "other_sessions":0}
 
        state merge --gossip GOSSIP --nickname NAME --merge MERGE

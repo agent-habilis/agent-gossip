@@ -333,3 +333,32 @@ fn plug_sync_refreshes_only_the_install_that_differs() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A skill of the user that happens to be named `gossip` is not ours: `plug`
+/// reports the conflict, and neither `plug` nor `unplug` touches the skill.
+#[test]
+fn plug_and_unplug_leave_a_foreign_gossip_skill_alone() {
+    let home = fresh_home("foreign-gossip");
+    let foreign = home.join(".claude/skills/gossip");
+    std::fs::create_dir_all(&foreign).expect("the temp dir is writable");
+    std::fs::write(foreign.join("SKILL.md"), "mine").expect("the temp dir is writable");
+
+    let roster = run_in(&home, &["plug"]);
+    assert!(
+        roster.contains("claude-code (conflict at ~/.claude/skills/gossip)"),
+        "plug reports the foreign skill as a conflict:\n{roster}"
+    );
+    let synced = run_in(&home, &["plug", "--sync"]);
+    assert!(
+        !synced.contains("claude-code"),
+        "a sync at session start does not take the folder over either: {synced}"
+    );
+    run_in(&home, &["unplug"]);
+    let kept = std::fs::read_to_string(foreign.join("SKILL.md")).ok();
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(
+        kept.as_deref(),
+        Some("mine"),
+        "a skill that plug did not install survives plug, plug --sync and unplug"
+    );
+}

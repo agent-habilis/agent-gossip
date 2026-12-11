@@ -50,7 +50,30 @@ async fn launch(
     stderr_file: &Path,
 ) -> Result<ready_state_file::ReadyStateFile> {
     let deadline = Instant::now() + READY_TIMEOUT;
-    let mut child = spawn_daemon(shared, stdin_secret, stderr_file)?;
+    let child = spawn_daemon(shared, stdin_secret, stderr_file)?;
+    serve_or_end(child, stderr_file, deadline).await
+}
+
+async fn serve_or_end(
+    mut child: std::process::Child,
+    stderr_file: &Path,
+    deadline: Instant,
+) -> Result<ready_state_file::ReadyStateFile> {
+    let served = serves(&mut child, stderr_file, deadline).await;
+    if served.is_err() {
+        // A dropped `Child` keeps its process running, and a daemon that serves after its launcher
+        // reported a failure has no caller that knows it.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    served
+}
+
+async fn serves(
+    child: &mut std::process::Child,
+    stderr_file: &Path,
+    deadline: Instant,
+) -> Result<ready_state_file::ReadyStateFile> {
     // The daemon writes its state file where it would in the foreground, beside its member key, so a
     // relaunch with the same nickname is the same member. Its record in the registry names the file.
     let state_file = loop {
@@ -71,7 +94,7 @@ async fn launch(
     let remaining = deadline.saturating_duration_since(Instant::now());
     tokio::select! {
         ready = ready_state_file::wait_for_ready(&state_file, remaining.as_secs().max(1)) => ready,
-        status = ended(&mut child) => Err(failed_start(stderr_file, status)),
+        status = ended(child) => Err(failed_start(stderr_file, status)),
     }
 }
 
@@ -88,11 +111,7 @@ fn spawn_daemon(
     stderr_file: &Path,
 ) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(std::env::current_exe()?);
-    // The daemon gets the launcher's arguments, with its own side of the start in place of `--detach`.
-    command.args(std::env::args_os().skip(1).filter(|arg| arg != "--detach"));
-    command
-        .arg("--launcher-pid")
-        .arg(std::process::id().to_string());
+    command.args(daemon_args(std::env::args_os().skip(1), std::process::id()));
     let pipe_secret = shared.password_stdin && stdin_secret.is_some();
     command.stdin(if pipe_secret {
         std::process::Stdio::piped()
@@ -119,6 +138,27 @@ fn spawn_daemon(
     Ok(child)
 }
 
+/// The daemon gets the launcher's arguments, with its own side of the start in place of `--detach`. The
+/// values after `--` are positional, so they are copied as they are, and the flag goes before them.
+fn daemon_args(
+    launcher_args: impl Iterator<Item = std::ffi::OsString>,
+    launcher_pid: u32,
+) -> Vec<std::ffi::OsString> {
+    let mut options: Vec<std::ffi::OsString> = Vec::new();
+    let mut positional: Vec<std::ffi::OsString> = Vec::new();
+    for arg in launcher_args {
+        if !positional.is_empty() || arg == "--" {
+            positional.push(arg);
+        } else if arg != "--detach" {
+            options.push(arg);
+        }
+    }
+    options.push("--launcher-pid".into());
+    options.push(launcher_pid.to_string().into());
+    options.extend(positional);
+    options
+}
+
 /// The error of a daemon that ended before it served: what it wrote on stderr, or its exit status.
 fn failed_start(stderr_file: &Path, status: std::process::ExitStatus) -> anyhow::Error {
     let written = std::fs::read_to_string(stderr_file).unwrap_or_default();
@@ -137,5 +177,72 @@ async fn ended(child: &mut std::process::Child) -> std::process::ExitStatus {
             return status;
         }
         tokio::time::sleep(CHECK_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::process::Command;
+    use std::time::Duration;
+
+    use habilis_network::util::process;
+    use habilis_network::util::process_start::ProcessStart;
+    use tokio::time::Instant;
+
+    /// The caller gets a failure and no identity, so a daemon that starts later serves nobody.
+    #[tokio::test]
+    async fn a_start_that_fails_ends_the_daemon() {
+        let stderr_file =
+            std::env::temp_dir().join(format!("detach-{}.stderr", std::process::id()));
+        let child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+        let pid = child.id();
+
+        let started = super::serve_or_end(
+            child,
+            &stderr_file,
+            Instant::now() + Duration::from_millis(300),
+        )
+        .await;
+
+        let left = process::start_of(pid);
+        if matches!(left, ProcessStart::Live(_))
+            && let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed())
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        assert!(started.is_err(), "a child with no record never serves");
+        assert!(
+            matches!(left, ProcessStart::Gone),
+            "the launcher ends and reaps the child of a failed start: {left:?}"
+        );
+    }
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_flags_of_the_daemon_go_before_the_positional_values() {
+        let launcher = args(&["topic", "--detach", "--session-pid", "9", "--", "--detach"]);
+
+        let daemon = super::daemon_args(launcher.into_iter(), 42);
+
+        assert_eq!(
+            daemon,
+            args(&[
+                "topic",
+                "--session-pid",
+                "9",
+                "--launcher-pid",
+                "42",
+                "--",
+                "--detach"
+            ]),
+            "a topic named like a flag stays the topic, and the launcher flag stays a flag"
+        );
     }
 }

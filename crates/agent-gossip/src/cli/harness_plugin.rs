@@ -26,6 +26,26 @@ impl HarnessPlugin {
         &self.dest
     }
 
+    /// Whether the folder in the plugin's place belongs to another plugin, by
+    /// the `name` in its manifest: `plug` and `unplug` leave such a folder
+    /// alone. A plugin with no manifest (the pi extension) claims its folder
+    /// by its path alone.
+    pub(crate) fn foreign(&self) -> bool {
+        let Some((manifest, ours)) = MANIFESTS.iter().find_map(|relative| {
+            let file = self
+                .embedded
+                .get_file(self.embedded.path().join(relative))?;
+            Some((*relative, manifest_name(file.contents())?))
+        }) else {
+            return false;
+        };
+        let present = self.dest.is_symlink() || self.dest.exists();
+        let theirs = std::fs::read(self.dest.join(manifest))
+            .ok()
+            .and_then(|bytes| manifest_name(&bytes));
+        present && theirs.as_deref() != Some(ours.as_str())
+    }
+
     /// Only what `plug` writes must match: a file the harness adds in the
     /// folder (a cache, generated types) is not a difference.
     pub(crate) fn presence(&self, bin: &PlugBin) -> Presence {
@@ -45,8 +65,11 @@ impl HarnessPlugin {
     /// writes these folders meanwhile.
     ///
     /// # Errors
-    /// The folder cannot be removed or written.
+    /// The folder belongs to another plugin, or cannot be removed or written.
     pub(crate) fn install(&self, bin: &PlugBin) -> Result<()> {
+        if self.foreign() {
+            anyhow::bail!("{} belongs to another plugin", self.dest.display());
+        }
         let staged = self.sibling("new");
         let _ = std::fs::remove_dir_all(&staged);
         write_dir(self.embedded, &staged, bin)?;
@@ -86,6 +109,9 @@ impl HarnessPlugin {
     /// # Errors
     /// The folder cannot be removed.
     pub(crate) fn remove(&self) -> Result<bool> {
+        if self.foreign() {
+            return Ok(false);
+        }
         let path = &self.dest;
         if path.is_symlink() || path.is_file() {
             std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
@@ -98,6 +124,14 @@ impl HarnessPlugin {
             Ok(false)
         }
     }
+}
+
+/// Where a plugin keeps the manifest that names it: Claude Code's, then agy's.
+const MANIFESTS: &[&str] = &[".claude-plugin/plugin.json", "plugin.json"];
+
+fn manifest_name(bytes: &[u8]) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    Some(manifest.get("name")?.as_str()?.to_owned())
 }
 
 fn rendered<'bytes>(contents: &'bytes [u8], bin: &PlugBin) -> Cow<'bytes, [u8]> {
@@ -238,6 +272,14 @@ mod tests {
         let dest = root.join("gossip");
         std::fs::create_dir_all(&dest).expect("the test temp directory is writable");
         std::fs::write(dest.join("stale.ts"), "old").expect("the test temp directory is writable");
+        // An older install of ours carries our manifest; a folder without it is another plugin's.
+        std::fs::create_dir_all(dest.join(".claude-plugin"))
+            .expect("the test temp directory is writable");
+        std::fs::write(
+            dest.join(".claude-plugin/plugin.json"),
+            r#"{"name":"gossip"}"#,
+        )
+        .expect("the test temp directory is writable");
         let install = || {
             let _lock = super::super::plug_lock::hold().expect("the runtime folder is writable");
             HarnessPlugin::new(&CLAUDE_CODE_PLUGIN, dest.clone())

@@ -26,6 +26,8 @@ export interface RoomEntry {
   peers?: number;
   pid?: number;
   password?: boolean;
+  /** The wall-clock start of the room's daemon, in milliseconds since the epoch. */
+  started_at_ms?: number;
 }
 
 export interface PeerEntry {
@@ -72,6 +74,10 @@ export interface SurfacedEvent {
   peer?: string;
   nickname?: string;
   lost?: number;
+  /** A `gap` marker: the events before this seq aged out of the daemon's ring. */
+  missed_before?: number;
+  lost_to_bytes?: number;
+  lost_bytes?: number;
 }
 
 export interface TrackedTask {

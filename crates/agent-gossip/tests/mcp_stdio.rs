@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
@@ -27,8 +28,11 @@ const FROM_START: u64 = 0;
 /// collects responses keyed by id. Tests drive it synchronously.
 struct McpClient {
     child: Child,
-    stdin: ChildStdin,
-    reader: BufReader<std::process::ChildStdout>,
+    /// `None` once the test closed it, which ends the server the way a harness that exits does.
+    stdin: Option<ChildStdin>,
+    /// The lines of stdout, read on their own thread so a wait can end at its deadline while the server
+    /// writes nothing.
+    lines: mpsc::Receiver<String>,
     runtime_base: PathBuf,
     owns_runtime_base: bool,
 }
@@ -101,14 +105,39 @@ impl McpClient {
             .stdout
             .take()
             .expect("the child was spawned with a piped stdout, so the handle is present");
-        let reader = BufReader::new(stdout);
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || forward_lines(stdout, &sender));
         McpClient {
             child,
-            stdin,
-            reader,
+            stdin: Some(stdin),
+            lines,
             runtime_base,
             owns_runtime_base,
         }
+    }
+
+    /// The next line of stdout before `deadline`. A server that closed stdout fails the test, and so does
+    /// one that writes no whole line in time.
+    fn next_line(&self, deadline: Instant, waiting_for: &str) -> String {
+        line_before(&self.lines, deadline, waiting_for)
+    }
+
+    /// Close stdin, as a harness that exits does, and wait for the server to end.
+    fn close_and_wait(&mut self) {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if self
+                .child
+                .try_wait()
+                .expect("the server can be polled")
+                .is_some()
+            {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+        panic!("the server did not exit within 10 s after its stdin closed");
     }
 
     fn spawn_in_runtime_base(runtime_base: PathBuf) -> Self {
@@ -136,25 +165,24 @@ impl McpClient {
     }
 
     fn send(&mut self, line: &str) {
-        writeln!(self.stdin, "{line}").expect("write stdin");
+        let stdin = self
+            .stdin
+            .as_mut()
+            .expect("the test sends only before it closes stdin");
+        writeln!(stdin, "{line}").expect("write stdin");
     }
 
     /// Wait (bounded) for a JSON-RPC response with the given id.
     /// Returns the parsed value. Intermediate notifications are
     /// skipped.
     fn recv_until_response(&mut self, id: u64) -> serde_json::Value {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        self.recv_until_response_within(id, Duration::from_secs(20))
+    }
+
+    fn recv_until_response_within(&mut self, id: u64, limit: Duration) -> serde_json::Value {
+        let deadline = Instant::now() + limit;
         loop {
-            assert!(
-                Instant::now() <= deadline,
-                "timed out waiting for response id={id}"
-            );
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => panic!("server closed stdout while awaiting id={id}"),
-                Ok(_) => {}
-                Err(error) => panic!("stdout read error: {error}"),
-            }
+            let line = self.next_line(deadline, &format!("response id={id}"));
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -183,16 +211,7 @@ impl McpClient {
         let mut pending: Vec<u64> = calls.iter().map(|(id, _, _)| *id).collect();
         let deadline = Instant::now() + Duration::from_secs(40);
         while !pending.is_empty() {
-            assert!(
-                Instant::now() <= deadline,
-                "the server answers each call in 40 s, but {pending:?} got no answer"
-            );
-            let mut line = String::new();
-            let read = self.reader.read_line(&mut line).expect("stdout read");
-            assert!(
-                read > 0,
-                "server closed stdout while calls {pending:?} were open"
-            );
+            let line = self.next_line(deadline, &format!("the answers to calls {pending:?}"));
             let parsed: Option<serde_json::Value> = serde_json::from_str(line.trim()).ok();
             let answered =
                 parsed.and_then(|value| value.get("id").and_then(serde_json::Value::as_u64));
@@ -245,6 +264,40 @@ impl McpClient {
             .expect("create_gossip result must include nickname")
             .to_string();
         (mesh, nickname)
+    }
+}
+
+/// Send each line of `stdout` to `sender` until the server closes it or the client is gone.
+fn line_before(lines: &mpsc::Receiver<String>, deadline: Instant, waiting_for: &str) -> String {
+    let now = Instant::now();
+    assert!(now < deadline, "timed out waiting for {waiting_for}");
+    match lines.recv_timeout(deadline - now) {
+        Ok(line) => line,
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for {waiting_for}"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("server closed stdout while waiting for {waiting_for}")
+        }
+    }
+}
+
+/// A server that writes lines faster than the test reads them always has one queued, and a receive with
+/// no time left still takes it. Only a check of the deadline before the read ends such a wait.
+#[test]
+#[should_panic(expected = "timed out waiting for a response")]
+fn a_wait_past_its_deadline_times_out_while_lines_are_queued() {
+    let (sender, lines) = mpsc::channel();
+    sender
+        .send("{}".to_owned())
+        .expect("the receiver lives until the end of the test");
+
+    let _ = line_before(&lines, Instant::now(), "a response");
+}
+
+fn forward_lines(stdout: std::process::ChildStdout, sender: &mpsc::Sender<String>) {
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if sender.send(line).is_err() {
+            return;
+        }
     }
 }
 
@@ -848,6 +901,46 @@ fn leave_without_session_is_noop() {
         json["ok"],
         serde_json::json!(true),
         "leave without a session must report ok"
+    );
+}
+
+/// A registry record that cannot be read hides a daemon that still runs. A leave that finds no daemon
+/// only because the read failed must not report the room as left.
+#[test]
+fn a_leave_that_cannot_read_the_registry_is_not_ok() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut client = McpClient::spawn();
+    tool_result_json(&client.tool_call(
+        70,
+        "create_gossip",
+        &serde_json::json!({ "name": "hidden", "nickname": "hidden-one" }),
+    ))
+    .expect("a loopback create needs no network and cannot fail");
+    let registry = fs::read_dir(client.runtime_base.join("locks"))
+        .expect("a daemon that serves has a lock in the registry");
+    let locks: Vec<PathBuf> = registry
+        .map(|entry| entry.expect("the locks folder is readable").path())
+        .collect();
+    let set_mode = |mode: u32| {
+        for lock in &locks {
+            fs::set_permissions(lock, fs::Permissions::from_mode(mode))
+                .expect("the test owns the runtime folder");
+        }
+    };
+    set_mode(0o000);
+    let blind = client.tool_call(71, "leave_gossip", &serde_json::json!({}));
+    set_mode(0o600);
+    let confirmed = tool_result_json(&client.tool_call(72, "leave_gossip", &serde_json::json!({})));
+    assert_ne!(
+        tool_result_json(&blind).map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "the daemon still runs, so the leave must not answer ok: {blind}"
+    );
+    assert_eq!(
+        confirmed.map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "a readable registry lets the next leave stop the daemon"
     );
 }
 
@@ -2521,8 +2614,27 @@ fn session_lists_an_mcp_room_for_the_named_session_pid_from_outside_its_process_
     );
 }
 
+/// The command in the first code span of `message` that runs `agent-gossip`, as its arguments.
+fn agent_gossip_command_in(message: &str) -> Vec<String> {
+    let start = message
+        .find("`agent-gossip ")
+        .unwrap_or_else(|| panic!("the error names an agent-gossip command: {message}"));
+    let rest = &message[start + 1..];
+    let end = rest
+        .find('`')
+        .unwrap_or_else(|| panic!("the command span ends: {message}"));
+    rest[..end]
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The MCP spec forbids a form that asks for a password. A join of a protected room without `password`
+/// answers, on every client, with a command that the user runs in a terminal. It reads the password from
+/// stdin and starts the daemon for this session, so the password never passes through the MCP client.
 #[test]
-fn mcp_2026_07_28_elicitation_and_pi_fallback() {
+fn a_protected_room_is_joined_from_a_terminal_and_never_through_a_form() {
     let mut host = McpClient::spawn();
     let created = tool_result_json(&host.tool_call(
         20,
@@ -2534,28 +2646,24 @@ fn mcp_2026_07_28_elicitation_and_pi_fallback() {
         .as_str()
         .expect("created room must return its shareable id");
 
-    // Client WITHOUT elicitation capability (like stock Pi / Antigravity CLI):
-    // must get a clean invalid_params error, never an InputRequiredResult.
     let mut pi_client = McpClient::spawn();
-    let fallback = pi_client.tool_call(
+    let fallback = tool_error(&pi_client.tool_call(
         21,
         "join_gossip",
         &serde_json::json!({ "gossip": gossip_id, "nickname": "pi-peer" }),
-    );
+    ))
+    .expect("a join with no password is an error");
     assert!(
-        fallback["error"].is_object(),
-        "non-elicitation client must receive an actionable error: {fallback}"
+        fallback.contains("--password-stdin"),
+        "a client with no elicitation gets the terminal command: {fallback}"
     );
 
-    // Client WITH 2026-07-28 + elicitation capability:
-    // receives InputRequiredResult, then retries with inputResponses.
     let mut elicit_client = McpClient::spawn_raw();
     elicit_client.send(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"elicitation":{}},"clientInfo":{"name":"claude-code","version":"2.1.332"}}}"#,
     );
     let _ = elicit_client.recv_until_response(1);
     elicit_client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-
     elicit_client.send(
         &serde_json::json!({
             "jsonrpc": "2.0",
@@ -2572,41 +2680,50 @@ fn mcp_2026_07_28_elicitation_and_pi_fallback() {
         })
         .to_string(),
     );
-    let mrtr = elicit_client.recv_until_response(22);
-    assert_eq!(
-        mrtr["result"]["resultType"], "input_required",
-        "elicitation-capable 2026-07-28 client must receive input_required: {mrtr}"
+    let answer = elicit_client.recv_until_response(22);
+    assert_ne!(
+        answer["result"]["resultType"], "input_required",
+        "no form asks for the password: {answer}"
     );
+    let message = tool_error(&answer).expect("a join with no password is an error");
+
+    let mut command = test_cmd();
+    command
+        .args(agent_gossip_command_in(&message))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut launcher = command.spawn().expect("the terminal command starts");
+    launcher
+        .stdin
+        .take()
+        .expect("the launcher was spawned with a piped stdin")
+        .write_all(b"letmein")
+        .expect("the launcher reads the password from stdin");
+    let outcome = launcher
+        .wait_with_output()
+        .expect("the launcher exits once the daemon serves");
     assert!(
-        mrtr["result"]["inputRequests"]["password"].is_object(),
-        "inputRequests must ask the user for the room password"
+        outcome.status.success(),
+        "the terminal command joins the room: {}",
+        String::from_utf8_lossy(&outcome.stderr)
     );
 
-    elicit_client.send(
-        &serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 23,
-            "method": "tools/call",
-            "params": {
-                "name": "join_gossip",
-                "arguments": { "gossip": gossip_id, "nickname": "claude-peer" },
-                "requestState": mrtr["result"]["requestState"],
-                "inputResponses": {
-                    "password": { "action": "accept", "content": { "password": "letmein" } }
-                },
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientCapabilities": { "elicitation": {} }
-                }
-            }
-        })
-        .to_string(),
-    );
-    let joined = tool_result_json(&elicit_client.recv_until_response(23))
-        .expect("MRTR retry carrying the elicited password must join the room");
+    let listed =
+        tool_result_json(&elicit_client.tool_call(23, "list_gossips", &serde_json::json!({})))
+            .expect("list_gossips answers");
+    let rooms: &Vec<serde_json::Value> = listed["gossips"]
+        .as_array()
+        .expect("list_gossips returns a list");
+    let joined: &serde_json::Value = rooms
+        .iter()
+        .find(|room| room["gossip"] == gossip_id)
+        .unwrap_or_else(|| {
+            panic!("the room joined from the terminal is a room of this session: {listed}")
+        });
     assert_eq!(
-        joined["gossip"], gossip_id,
-        "joined room id must match the requested password-protected gossip"
+        joined["nickname"], "claude-peer",
+        "the terminal command keeps the nickname of the call"
     );
 }
 
@@ -2907,5 +3024,116 @@ fn a_tool_result_notes_unread_messages_until_a_read() {
             .iter()
             .all(|later| later.get("unread").is_none()),
         "a read serves the messages, so the note stops: {after_read}"
+    );
+}
+
+/// A server that writes half a line and then nothing keeps stdout open. The wait of the test must still
+/// end at its deadline, or a broken server hangs the whole suite.
+#[test]
+fn a_wait_for_a_response_ends_at_its_deadline() {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", r#"printf "{"; exec sleep 60"#]);
+    let runtime_base = std::env::temp_dir().join(format!("agm-hang-{}", std::process::id()));
+    let (sender, ended) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        // The guard sends as the thread ends, also when the wait panics.
+        let _ended = SendOnDrop(sender);
+        let mut client = McpClient::start(command, runtime_base, false);
+        client.recv_until_response_within(1, Duration::from_secs(1))
+    });
+    ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the 1 s deadline ends the wait before the 5 s limit of the test");
+    assert!(
+        waiter.join().is_err(),
+        "a server that never answers fails the wait"
+    );
+}
+
+/// Sends once when it drops, so a thread that panics still says that it ended.
+struct SendOnDrop(mpsc::Sender<()>);
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// A topic string that is also the name of a flag is still the topic: it comes after `--`, so clap
+/// does not take it for the option.
+#[test]
+fn a_topic_that_looks_like_a_flag_is_the_topic() {
+    let mut client = McpClient::spawn();
+    let joined = tool_result_json(&client.tool_call(
+        9100,
+        "topic_gossip",
+        &serde_json::json!({ "string": "--nickname", "nickname": "lone-tester" }),
+    ))
+    .expect("a topic string that names a flag is a topic, not a flag");
+    assert_eq!(
+        joined["nickname"], "lone-tester",
+        "the nickname is the one the call asked for: {joined}"
+    );
+}
+
+/// A server that exits when its harness closes stdin leaves its rooms running, also under a test
+/// runtime base: the next server of the session finds them.
+#[test]
+fn a_room_outlives_the_server_that_started_it() {
+    let mut first = McpClient::spawn();
+    let (mesh, _) = first.create_and_get_mesh(9200);
+    first.close_and_wait();
+
+    let mut second = McpClient::spawn_in_runtime_base(first.runtime_base.clone());
+    let listed = tool_result_json(&second.tool_call(9201, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    let gossips = listed["gossips"]
+        .as_array()
+        .expect("list_gossips returns a list");
+    assert!(
+        gossips.iter().any(|room| room["gossip"] == mesh.as_str()),
+        "the room of the first server still runs for the second one: {listed}"
+    );
+}
+
+/// A daemon that does not answer `Info`, here a stopped one, still runs. A leave that cannot stop it
+/// must not answer `ok: true`.
+#[test]
+fn a_leave_of_a_daemon_that_does_not_answer_is_not_reported_as_done() {
+    let mut client = McpClient::spawn();
+    let _ = client.create_and_get_mesh(9300);
+    let listed = tool_result_json(&client.tool_call(9301, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    let pid = listed["gossips"][0]["pid"]
+        .as_u64()
+        .expect("the room has a daemon pid")
+        .to_string();
+    let signal = |name: &str| {
+        let status = std::process::Command::new("kill")
+            .args([name, &pid])
+            .status()
+            .expect("kill is on PATH on every unix host");
+        assert!(
+            status.success(),
+            "kill {name} {pid} works on a child of this test"
+        );
+    };
+    signal("-STOP");
+
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 9302,
+        "method": "tools/call",
+        "params": { "name": "leave_gossip", "arguments": {} }
+    });
+    client.send(&request.to_string());
+    let response = client.recv_until_response_within(9302, Duration::from_secs(40));
+    signal("-CONT");
+
+    let result = tool_result_json(&response);
+    assert_ne!(
+        result,
+        Some(serde_json::json!({ "ok": true })),
+        "a daemon that still runs is not left: {response}"
     );
 }

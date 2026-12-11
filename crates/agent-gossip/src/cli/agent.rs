@@ -47,8 +47,8 @@ pub(crate) enum Agent {
     ClaudeDesktop,
 }
 
-/// Whether the integration is set up for an agent, as `doctor` reports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Whether the mesh integration is set up for an agent, as `doctor` reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentState {
     /// Set up, and the installed copy matches the one in this binary.
     UpToDate,
@@ -61,6 +61,9 @@ pub(crate) enum AgentState {
     NotSetUp,
     /// The agent isn't present on this machine.
     Absent,
+    /// A directory that `plug` did not install is in the place of the
+    /// integration, so `plug` leaves it and installs nothing.
+    Conflict(PathBuf),
 }
 
 /// What `plug` installs into one agent.
@@ -73,13 +76,14 @@ pub(crate) enum Integration {
 }
 
 impl AgentState {
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             AgentState::UpToDate => "up to date",
             AgentState::OutOfDate => "out of date",
             AgentState::Unreadable => "unreadable config",
             AgentState::NotSetUp => "not set up",
             AgentState::Absent => "absent",
+            AgentState::Conflict(_) => "conflict",
         }
     }
 }
@@ -159,7 +163,11 @@ impl Agent {
     }
 
     pub(crate) fn state(self, home: &Path, bin: &PlugBin) -> AgentState {
-        match self.integration(home).presence(bin) {
+        let integration = self.integration(home);
+        if let Some(dest) = integration.conflict() {
+            return AgentState::Conflict(dest.to_path_buf());
+        }
+        match integration.presence(bin) {
             Ok(Presence::Matches) => AgentState::UpToDate,
             Ok(Presence::Differs) => AgentState::OutOfDate,
             Err(_) => AgentState::Unreadable,
@@ -174,6 +182,17 @@ impl Integration {
         match self {
             Integration::Plugin(plugin) | Integration::PluginWithGrants(plugin, _) => plugin.dest(),
             Integration::Mcp(entry) => entry.path(),
+        }
+    }
+
+    /// The folder of another plugin in the place of ours, which `plug`
+    /// leaves alone and reports.
+    pub(crate) fn conflict(&self) -> Option<&Path> {
+        match self {
+            Integration::Plugin(plugin) | Integration::PluginWithGrants(plugin, _) => {
+                plugin.foreign().then(|| plugin.dest())
+            }
+            Integration::Mcp(_) => None,
         }
     }
 
