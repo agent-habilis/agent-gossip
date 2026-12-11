@@ -241,8 +241,16 @@ opt-level = 3
 # `strip = false` overrides the inherited `true`: stripped test binaries make
 # every CI panic backtrace a bare "details are omitted" stub, which is exactly
 # the diagnostic needed when a reliability test fails only on the runner.
+#
+# `panic = "unwind"` overrides the inherited `"abort"`. libtest needs unwind, so
+# under `"abort"` one `cargo test` built every dependency twice: once with abort
+# for the `agent-gossip` bin that the subprocess tests exec, and once with unwind
+# for the test harnesses (328 of 850 units). The cost: the exec'd daemon now
+# unwinds, so a panic in a spawned tokio task ends that task, not the whole
+# process as in a release build.
 [profile.ci]
 inherits = "release"
 lto = false
 codegen-units = 256
 strip = false
+panic = "unwind"

@@ -150,10 +150,10 @@ jobs:
       # build, never a hand-maintained list that a new test file could
       # silently fall off.
       #
-      # `--profile ci` is release-quality runtime (opt-level=3,
-      # panic=abort) without LTO — fast enough build for CI, fast enough
+      # `--profile ci` is release-quality runtime (opt-level=3) without
+      # LTO and with panic=unwind — fast enough build for CI, fast enough
       # crypto/network paths for integration tests. See Cargo.toml
-      # `[profile.ci]` for why LTO is off.
+      # `[profile.ci]` for why LTO is off and why it unwinds.
       #
       # `--workspace`, not `-p agent-gossip`: it also covers the shared test
       # harness (`agent-gossip-test-fixtures`) and `slot-template`, whose
