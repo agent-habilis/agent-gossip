@@ -246,7 +246,10 @@ under it; `plugins/claude-code/hooks/register.ts`,
 `plugins/pi/agent-gossip/core.ts`); the binary never reads them. The plugins of
 Claude Code, agy and pi run the binary at the absolute path that `plug` writes
 over their `{{AGENT_GOSSIP_BIN}}` placeholder (`src/cli/harness_plugin.rs`), so
-they do not depend on the `PATH` a harness was started with.
+they do not depend on the `PATH` a harness was started with. A plugin run from the
+repo, with the placeholder left in, runs `agent-gossip` from `PATH`. The pi
+extension also reads `AGENT_GOSSIP_BIN`, before the written path, to run another
+build.
 
 ### Terminal output
 
