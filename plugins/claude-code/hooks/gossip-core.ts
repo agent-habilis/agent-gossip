@@ -18,7 +18,6 @@ export interface RoomEntry {
   pubkey?: string;
   topic?: string;
   peer_count?: number;
-  peers?: number;
   pid?: number;
   password?: boolean;
   /** The wall-clock start of the room's daemon, in milliseconds since the epoch. */
@@ -57,12 +56,10 @@ export interface SurfacedEvent {
   waiting_user?: boolean;
   progress?: number | null;
   self?: boolean;
-  is_self?: boolean;
   display?: string;
   body?: string;
   text?: string;
   is_visible?: boolean;
-  visible?: boolean;
   /** The daemon's verdict: whether this event asks the agent to act. */
   wakes?: boolean;
   reason?: string;
@@ -170,8 +167,7 @@ export function splitPolledEvents(
   for (const ev of events) {
     if (!ev || isOwn(ev, ownNickname)) continue;
     if (isNotice(ev)) {
-      const shown = ev.is_visible !== false && ev.visible !== false;
-      if (shown && (ev.display || ev.body || ev.text)) notices.push(ev);
+      if (ev.is_visible !== false && (ev.display || ev.body || ev.text)) notices.push(ev);
       continue;
     }
     if (ev.wakes === true) waking.push(ev);
@@ -202,11 +198,8 @@ export function maxSeqOf(events: readonly (SurfacedEvent | null)[], floor: numbe
 export function parseSessionList(stdout: string): RoomEntry[] {
   if (!stdout) return [];
   try {
-    const parsed = JSON.parse(stdout) as RoomEntry[] | { sessions?: RoomEntry[]; gossips?: RoomEntry[] };
-    if (Array.isArray(parsed)) return parsed;
-    if (Array.isArray(parsed?.sessions)) return parsed.sessions;
-    if (Array.isArray(parsed?.gossips)) return parsed.gossips;
-    return [];
+    const sessions = (JSON.parse(stdout) as { sessions?: unknown } | null)?.sessions;
+    return Array.isArray(sessions) ? (sessions as RoomEntry[]) : [];
   } catch {
     return [];
   }

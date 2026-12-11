@@ -68,9 +68,9 @@ test('session.start registers commands and returns cleanly even on conflict', as
 test('renders AbovePrompt status band after refreshing active rooms', async ($, on) => {
   on('process.run', () => ({
     value: {
-      stdout: JSON.stringify([
-        { gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
-      ]),
+      stdout: JSON.stringify({
+        sessions: [{ gossip: 'abc123456789', name: 'swift-cedar', nickname: 'alice', peer_count: 3 }],
+      }),
       stderr: '',
       exitCode: 0,
       isStdoutTruncated: false,
@@ -201,8 +201,9 @@ test('parses session list JSON shapes', () => {
   expect(parseSessionList('')).toEqual([]);
   expect(parseSessionList('not json')).toEqual([]);
   expect(
-    parseSessionList(JSON.stringify([{ gossip: 'g1', name: 'alpha', peer_count: 2 }])),
+    parseSessionList(JSON.stringify({ sessions: [{ gossip: 'g1', name: 'alpha', peer_count: 2 }] })),
   ).toHaveLength(1);
+  expect(parseSessionList(JSON.stringify([{ gossip: 'g1' }])), 'the daemon answers an object, never a bare list').toEqual([]);
 });
 
 test('registers session, command, and ui.render hooks', () => {
@@ -230,7 +231,6 @@ test('only the events the daemon marks as waking, and none of this agent, start 
         event: 'message',
         author: 'wager-honey',
         display: '💬️ <wager-honey>: my own echo',
-        visible: true,
         wakes: true,
       },
       {
@@ -238,7 +238,6 @@ test('only the events the daemon marks as waking, and none of this agent, start 
         event: 'message',
         author: 'apex-raven',
         display: '💬️ <apex-raven> → <wager-honey>: hi',
-        visible: true,
         wakes: true,
       },
       {
@@ -427,7 +426,7 @@ test('tracks open and done tasks from task events and formats rows like native t
         to: 'stack-mast',
         kind: 'message',
         label: 'calculate 10!',
-        is_self: true,
+        self: true,
       },
       'room-1',
       'alice',
@@ -445,7 +444,7 @@ test('tracks open and done tasks from task events and formats rows like native t
       kind: 'status-update',
       state: 'working',
       progress: 50,
-      is_self: false,
+      self: false,
     },
     'room-1',
     'alice',
@@ -476,7 +475,7 @@ test('tracks open and done tasks from task events and formats rows like native t
       to: 'alice',
       kind: 'artifact-update',
       state: 'input-required',
-      is_self: false,
+      self: false,
     },
     'room-1',
     'alice',
@@ -492,7 +491,7 @@ test('tracks open and done tasks from task events and formats rows like native t
       to: 'alice',
       kind: 'status-update',
       state: 'completed',
-      is_self: false,
+      self: false,
     },
     'room-1',
     'alice',
@@ -510,7 +509,7 @@ test('tracks open and done tasks from task events and formats rows like native t
         kind: 'status-update',
         state: idx === 7 ? 'working' : 'completed',
         label: `task ${idx}`,
-        is_self: false,
+        self: false,
       },
       'room-1',
       'alice',
@@ -557,7 +556,7 @@ test('a task that opens and completes in one batch restarts the hide timer', () 
   applyTaskEvents(
     board,
     [
-      { event: 'task', task_id: 'new', author: 'alice', to: 'bob', kind: 'message', label: 'sum 2+2', is_self: true },
+      { event: 'task', task_id: 'new', author: 'alice', to: 'bob', kind: 'message', label: 'sum 2+2', self: true },
       { event: 'task', task_id: 'new', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' },
     ],
     'room-1',
@@ -746,7 +745,7 @@ test('with the header hidden, a blank row still sits above the task list', async
       if (longPolls > 1) return ran('', 1);
       return ran(
         JSON.stringify([
-          { seq: 1, event: 'task', task_id: 't-8', author: 'lead', to: 'alice', kind: 'message', label: 'count files', is_self: false },
+          { seq: 1, event: 'task', task_id: 't-8', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false },
         ]),
       );
     }
@@ -843,7 +842,7 @@ for (const hidden of [false, true]) {
         if (longPolls === 1) {
           return ran(
             JSON.stringify([
-              { seq: 1, event: 'task', task_id: 't-9', author: 'lead', to: 'alice', kind: 'message', label: 'count files', is_self: false },
+              { seq: 1, event: 'task', task_id: 't-9', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false },
             ]),
           );
         }

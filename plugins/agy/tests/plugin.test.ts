@@ -59,7 +59,7 @@ test('the asked command is absolute and quoted', () => {
 test('helpers', () => {
   expect(isAgyCommand('/opt/homebrew/Caskroom/antigravity-cli/1.5.24/antigravity'), 'the cask binary').toBe(true);
   expect(isAgyCommand('/bin/zsh'), 'a shell is not agy').toBe(false);
-  expect(parseRooms('[{"gossip":"g","nickname":"n"},{"gossip":"x"}]'), 'a room needs both keys').toEqual([{ gossip: 'g', nickname: 'n' }]);
+  expect(parseRooms('{"sessions":[{"gossip":"g","nickname":"n"},{"gossip":"x"}]}'), 'a room needs both keys').toEqual([{ gossip: 'g', nickname: 'n' }]);
   expect(parseRooms('not json'), 'garbage reads as no rooms').toEqual([]);
   expect(shellQuote("it's"), 'a quote closes, escapes and reopens').toBe(`'it'\\''s'`);
   expect(agentGossipBin('{{AGENT_GOSSIP_BIN}}'), 'an unsubstituted placeholder falls back to PATH').toBe('agent-gossip');

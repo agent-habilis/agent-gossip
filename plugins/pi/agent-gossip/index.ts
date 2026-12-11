@@ -11,7 +11,6 @@ import {
   type GossipCommand,
   type Hidden,
   type Segment,
-  codeSpans,
   commandTurn,
   formatToolSummary,
   hiddenParts,
@@ -378,12 +377,9 @@ export default function agentGossip(pi: ExtensionAPI) {
   });
 
   // Refs are blue like the Claude Code band, code a peer wrote has pi's inline-code color, and no
-  // backtick shows. A notice saved by an older copy holds its line as text.
+  // backtick shows.
   pi.registerEntryRenderer(NOTICE_TYPE, (entry, _options, theme) => {
-    const data = entry.data as { segments?: Segment[]; text?: unknown } | undefined;
-    const segments = Array.isArray(data?.segments)
-      ? data.segments
-      : codeSpans(typeof data?.text === 'string' ? data.text : '');
+    const segments = (entry.data as { segments?: Segment[] } | undefined)?.segments ?? [];
     const line = paintSegments(segments, {
       ref: (text) => theme.fg('mdLink', text),
       code: (text) => theme.fg('mdCode', text),

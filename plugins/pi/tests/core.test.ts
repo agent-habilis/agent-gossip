@@ -170,7 +170,7 @@ describe('task board', () => {
   });
   test('an own brief shows the task at once, waiting on the peer, and an own cancel drops it', () => {
     const tasks = new Map();
-    const brief = { event: 'task', task_id: 't', kind: 'message', state: 'submitted', author: 'me', to: 'p', label: 'Compute 10!', is_self: true };
+    const brief = { event: 'task', task_id: 't', kind: 'message', state: 'submitted', author: 'me', to: 'p', label: 'Compute 10!', self: true };
     expect(trackTaskEvent(tasks, brief, 'g1', 'me')).toBe(true);
     expect(tasks.get('t')).toMatchObject({ counterparty: 'p', badge: 'waiting', status: 'open', label: 'Compute 10!' });
     trackTaskEvent(tasks, { ...brief, state: 'canceled' }, 'g1', 'me');
