@@ -711,7 +711,7 @@ pub(super) fn format_state_json(
 /// The daemon-local `seq` is flattened in as a leading field so a `poll` client can
 /// advance its `--after` cursor, then `wakes`: whether a harness plugin that
 /// pushes events into the agent's turn should hand it this one (see
-/// [`crate::a2a::node::pushes`]), so no plugin keeps its own copy of that rule.
+/// `a2a::node::pushes`), so no plugin keeps its own copy of that rule.
 /// The body after them is byte-identical to the live `--output json` line for
 /// the same event (same [`event_json`] renderer) — the parity guarantee `poll`
 /// rests on. `None` for events that produce no JSON line.
