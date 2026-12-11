@@ -315,8 +315,11 @@ impl DaemonBridge {
     }
 
     /// Stop the daemons that `gossip` names, or the only daemon of this session. The targets come from the
-    /// registry records, not from a probe: a daemon that does not answer `Info` still runs.
+    /// registry records, not from a probe: a daemon that does not answer `Info` still runs. It holds the
+    /// membership lock, as a create or a join does, so a join at once cannot pick the daemon that this
+    /// leave stops.
     pub(crate) async fn leave(&self, gossip: Option<&str>) -> Result<LeaveResult, McpError> {
+        let _membership = self.lock_membership().await;
         let daemons = match session::try_owned_daemons(server_viewer()?) {
             Ok(daemons) => daemons,
             Err(error) => {
@@ -356,24 +359,36 @@ impl DaemonBridge {
                 ));
             }
         };
-        for daemon in targets {
-            let confirmed =
+        // Every target is signalled, at once: one that does not confirm must not leave the others
+        // running.
+        let stops = targets.iter().map(|daemon| async move {
+            let stopped =
                 session::stop_daemon(&daemon.gossip, &daemon.nickname, daemon.process).await;
+            (daemon, stopped)
+        });
+        let mut unconfirmed = Vec::new();
+        for (daemon, stopped) in futures_util::future::join_all(stops).await {
             // An unconfirmed stop keeps the cursor: the daemon can still run, and a second leave or a
             // fetch picks up from it.
-            if !confirmed {
-                return Ok(LeaveResult::unconfirmed(format!(
-                    "the daemon of gossip {} (pid {}) did not confirm its stop in {} s",
-                    daemon.gossip,
-                    daemon.process.pid,
-                    session::LEAVE_CONFIRM_SECS
-                )));
+            if !stopped {
+                unconfirmed.push(format!("{} (pid {})", daemon.gossip, daemon.process.pid));
+                continue;
             }
             let cursor = DaemonCursor::of_process(daemon.process);
             // The daemon has ended, so a cursor left behind is only a file that the next prune takes.
             let _ = self.cursor_writes.remove(&cursor).await;
         }
-        Ok(LeaveResult::left())
+        // A server runs as long as its harness, so the cursors of daemons that ended any other way are
+        // swept here too, not only when the server starts.
+        daemon_cursor::prune_stale(&crate::runtime_base());
+        if unconfirmed.is_empty() {
+            return Ok(LeaveResult::left());
+        }
+        Ok(LeaveResult::unconfirmed(format!(
+            "the daemon of gossip {} did not confirm its stop in {} s",
+            unconfirmed.join(", "),
+            session::LEAVE_CONFIRM_SECS
+        )))
     }
 
     /// Send `command` to `daemon` and wait for its reply, at most as long as the command may wait
