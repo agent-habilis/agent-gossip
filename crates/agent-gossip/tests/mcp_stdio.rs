@@ -7,6 +7,7 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
@@ -23,7 +24,8 @@ const FROM_START: u64 = 0;
 struct McpClient {
     child: Child,
     stdin: ChildStdin,
-    reader: BufReader<std::process::ChildStdout>,
+    /// The stdout lines of the server. A thread reads them, so a wait for a line can time out.
+    lines: mpsc::Receiver<String>,
 }
 
 impl McpClient {
@@ -53,11 +55,12 @@ impl McpClient {
             .stdout
             .take()
             .expect("the child was spawned with a piped stdout, so the handle is present");
-        let reader = BufReader::new(stdout);
+        let (line_tx, lines) = mpsc::channel();
+        std::thread::spawn(move || forward_lines(stdout, &line_tx));
         McpClient {
             child,
             stdin,
-            reader,
+            lines,
         }
     }
 
@@ -79,22 +82,25 @@ impl McpClient {
         writeln!(self.stdin, "{line}").expect("write stdin");
     }
 
+    /// The next stdout line of the server. Panics at `deadline`, or when the server closes stdout.
+    fn next_line(&mut self, deadline: Instant, awaited: &str) -> String {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.lines.recv_timeout(left) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for {awaited}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("server closed stdout while awaiting {awaited}")
+            }
+        }
+    }
+
     /// Wait (bounded) for a JSON-RPC response with the given id.
     /// Returns the parsed value. Intermediate notifications are
     /// skipped.
     fn recv_until_response(&mut self, id: u64) -> serde_json::Value {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            assert!(
-                Instant::now() <= deadline,
-                "timed out waiting for response id={id}"
-            );
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => panic!("server closed stdout while awaiting id={id}"),
-                Ok(_) => {}
-                Err(error) => panic!("stdout read error: {error}"),
-            }
+            let line = self.next_line(deadline, &format!("the response id={id}"));
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -121,16 +127,10 @@ impl McpClient {
             if let [Some(one), Some(other)] = &answers {
                 return (one.clone(), other.clone());
             }
-            assert!(
-                Instant::now() <= deadline,
-                "timed out waiting for the responses id={first} and id={second}"
+            let line = self.next_line(
+                deadline,
+                &format!("the responses id={first} and id={second}"),
             );
-            let mut line = String::new();
-            let read = self
-                .reader
-                .read_line(&mut line)
-                .expect("the stdout of the server is a readable pipe");
-            assert!(read > 0, "server closed stdout while two calls were open");
             let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
                 continue;
             };
@@ -187,6 +187,15 @@ impl McpClient {
             .expect("create_gossip result must include nickname")
             .to_string();
         (mesh, nickname)
+    }
+}
+
+/// Send each stdout line of the server to `lines`, until the server or the receiver closes.
+fn forward_lines(stdout: std::process::ChildStdout, lines: &mpsc::Sender<String>) {
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if lines.send(line).is_err() {
+            return;
+        }
     }
 }
 
