@@ -20,6 +20,7 @@ use crate::a2a::broadcast_params::{
     emit_task_artifact, emit_task_status, live_holders, send_broadcast, send_msg, when_sent,
 };
 use crate::a2a::decided::Decided;
+use crate::a2a::poll_read::PollRead;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
@@ -48,17 +49,12 @@ pub(crate) enum IpcCommand {
     #[serde(rename = "poll")]
     Poll {
         mesh: MeshId,
-        /// Surfaced-event seq cursor: return events surfaced after this seq.
-        /// Omitted on the first poll (returns the buffered history). The
-        /// per-event `seq` in the response is the value to pass next.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        after: Option<u64>,
-        /// Long-poll: park this read up to the server cap (`longpoll_max_ms`),
-        /// returning early on the first new surfaced event, else `[]` at the
-        /// deadline. Absent/false is an immediate read. Skipped when false so
-        /// the wire stays byte-stable for callers that never long-poll.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        long: bool,
+        /// Which read: the seq cursor (`after`; the per-event `seq` in the
+        /// response is the value to pass next), whether it parks (`long`),
+        /// and whether it marks anything read (`peek`). Each is left off the
+        /// wire when absent or false.
+        #[serde(flatten)]
+        read: PollRead,
     },
     /// Arm an RTT round: the daemon broadcasts a ping probe, collects
     /// pongs for a fixed window, and emits a `ping_report` on its
@@ -360,7 +356,7 @@ impl IpcRequest<'_> {
         }
     }
 
-    async fn poll(self, after: Option<u64>, long: bool) -> bool {
+    async fn poll(self, read: PollRead) -> bool {
         let Self {
             resp_tx,
             state,
@@ -375,12 +371,11 @@ impl IpcRequest<'_> {
         // buffered, else (with `long`) parks a waiter the loop fulfills
         // on the next surfaced event or expires at the park cap. A parked
         // waiter broadcasts nothing → `false`.
-        if !long {
-            receipt::send_read_receipts(app, state, context, after).await;
+        if read.sends_receipts() {
+            receipt::send_read_receipts(app, state, context, read.after()).await;
         }
         app.surfaced.poll_or_register(PollOrRegisterParams {
-            after,
-            long,
+            read,
             now: tokio::time::Instant::now(),
             responder: PollResponder::Json(resp_tx),
         });
@@ -538,9 +533,21 @@ impl IpcRequest<'_> {
 
     fn info(self) -> bool {
         let HandlerCtx { mesh, author, .. } = *self.context;
-        let _ = self
-            .resp_tx
-            .send(info_response(mesh, self.name, author, self.state));
+        // The `doctor` identity probe. `peer_count` counts the roster plus this daemon, as
+        // `peers`, the state file and MCP `gossip_info` do.
+        let peer_count = self.state.roster_snapshot().count;
+        let unread = self.app.surfaced.unread();
+        let response = serde_json::json!({
+            "ok": true,
+            "gossip": mesh.as_str(),
+            "name": self.name.as_str(),
+            "nickname": author.as_str(),
+            "peer_count": peer_count,
+            // The daemon answering, not the pid some file claims.
+            "pid": std::process::id(),
+            "unread": unread,
+        });
+        let _ = self.resp_tx.send(response.to_string());
         false
     }
 
@@ -614,11 +621,7 @@ pub(crate) async fn handle_ipc_command(
             tracing::debug!("IPC msg command received");
             request.direct_message(to, body).await
         }
-        IpcCommand::Poll {
-            mesh: _,
-            after,
-            long,
-        } => request.poll(after, long).await,
+        IpcCommand::Poll { mesh: _, read } => request.poll(read).await,
         IpcCommand::Ping { mesh: _, wait } => request.ping(wait).await,
         IpcCommand::A2aStatus {
             mesh: _,
@@ -694,28 +697,6 @@ fn invite_response(state: &EventLoopState, ttl: u64) -> String {
         Ok(token) => serde_json::json!({ "ok": true, "invite": token }).to_string(),
         Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }).to_string(),
     }
-}
-
-/// The `doctor` identity probe response: this daemon's own mesh id, human
-/// name, nickname, and mesh size. `peer_count` matches the field name
-/// `peers` / the state file / MCP `gossip_info` already use for mesh size
-/// (roster peers + 1 for self).
-fn info_response(
-    mesh: &MeshId,
-    name: &MeshName,
-    author: &Nickname,
-    state: &EventLoopState,
-) -> String {
-    serde_json::json!({
-        "ok": true,
-        "gossip": mesh.as_str(),
-        "name": name.as_str(),
-        "nickname": author.as_str(),
-        "peer_count": state.roster_snapshot().count,
-        // The daemon answering, not the pid some file claims.
-        "pid": std::process::id(),
-    })
-    .to_string()
 }
 
 /// Map a state-merge outcome to its IPC response JSON and whether anything was
@@ -945,6 +926,7 @@ mod tests {
         endpoint_entries,
     };
     use crate::a2a::TaskState;
+    use crate::a2a::poll_read::PollRead;
 
     // ── Topology endpoints ─────────────────────────────────────────
 
@@ -1085,8 +1067,7 @@ mod tests {
     fn ipc_command_poll_round_trip() {
         let command = IpcCommand::Poll {
             mesh: MeshId::from("test"),
-            after: Some(42),
-            long: false,
+            read: PollRead::new(Some(42), false, false),
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         // `long: false` is skipped on the wire, keeping the format byte-stable
@@ -1094,11 +1075,14 @@ mod tests {
         assert!(!json.contains("long"), "false long must not serialize");
         let parsed: IpcCommand =
             serde_json::from_str(&json).expect("the JSON text comes from the test itself");
-        let IpcCommand::Poll { after, long, .. } = parsed else {
+        let IpcCommand::Poll { read, .. } = parsed else {
             panic!("expected Poll");
         };
-        assert_eq!(after, Some(42), "the after cursor is kept");
-        assert!(!long, "absent long deserializes to false");
+        assert_eq!(
+            read,
+            PollRead::new(Some(42), false, false),
+            "the after cursor is kept and absent long deserializes to false"
+        );
     }
 
     #[test]
@@ -1207,8 +1191,7 @@ mod tests {
     fn ipc_command_poll_no_after_skips_field() {
         let command = IpcCommand::Poll {
             mesh: MeshId::from("test"),
-            after: None,
-            long: false,
+            read: PollRead::Drain,
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(
@@ -1225,8 +1208,7 @@ mod tests {
     fn ipc_command_poll_long_serializes_true() {
         let command = IpcCommand::Poll {
             mesh: MeshId::from("test"),
-            after: None,
-            long: true,
+            read: PollRead::Bell,
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(json.contains("\"long\":true"), "wire: {json}");

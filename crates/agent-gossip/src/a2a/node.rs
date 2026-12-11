@@ -20,8 +20,8 @@ use crate::a2a::receipt::{Receipt, ReceiptState, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::{
-    broadcast_params, ipc_command, rpc_error, served, status_update_params, task_record, tuning,
-    wire,
+    TaskState, broadcast_params, ipc_command, rpc_error, served, status_update_params, task_record,
+    tuning, wire,
 };
 use crate::cli::bell;
 use crate::emission;
@@ -100,7 +100,7 @@ impl NodeDriver for A2aApp {
             return;
         };
         // The `a2a_port` / `a2a_token` keys are a documented contract — the
-        // manual specifies them and the skills read them — so they are named
+        // manual specifies them and local A2A clients read them — so they are named
         // here, in the layer that owns A2A, and merged into a state file the
         // engine writes without interpreting. `member` is always there: `null` means that
         // no key is kept for this node.
@@ -115,6 +115,11 @@ impl NodeDriver for A2aApp {
         if let Ok(serde_json::Value::Object(ownership)) = serde_json::to_value(self.ownership()) {
             fields.extend(ownership);
         }
+        // A status line reads the task list from this file, which the app rewrites as tasks move.
+        if let Some(path) = self.task_list_path() {
+            let shown = path.display().to_string();
+            fields.insert("tasks_file".to_owned(), shown.into());
+        }
         state_file.set_discovery(fields);
     }
 
@@ -127,6 +132,8 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
+        // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
+        // engine runs after every loop turn, this one included.
         // Chase down any stalled big (unlogged) shard groups: ask their authors
         // to re-send the missing shards from their sender-side cache.
         broadcast_params::send_shard_repair_requests(
@@ -143,6 +150,7 @@ impl NodeDriver for A2aApp {
         // clean timeout, then close the blob-serving endpoint (dropping its
         // store removes the `<nick>.blobs/` spool).
         self.close_a2a_waiters();
+        self.remove_task_list();
         if let Some(server) = self.blob_server.take() {
             server.shutdown().await;
         }
@@ -160,6 +168,7 @@ impl NodeDriver for A2aApp {
         self.drain_delivered_legs();
         self.drain_surfaced_ring();
         self.waited_ping.settle();
+        self.refresh_task_list();
     }
 
     fn earliest_poll_deadline(&self) -> Option<TokioInstant> {
@@ -308,6 +317,52 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
     }
 }
 
+/// Whether a harness plugin that pushes events into the agent's turn should
+/// hand it this one: the rule every plugin follows, stamped on each polled
+/// event as `wakes`. Stricter than [`wakes`], which rings the bell of an agent
+/// that pulls: here presence and peer liveness are notices for the user, not
+/// turns, and a task leg is pushed only when it asks the agent to act (a
+/// message, a question or review, or a task that ended without a result).
+/// The agent's own frames never are.
+pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
+    use emission::OutputEvent;
+    match event {
+        OutputEvent::Message { is_self, .. } | OutputEvent::TaskMessage { is_self, .. } => !is_self,
+        OutputEvent::Task {
+            message, is_self, ..
+        } => !is_self && !is_beat_frame(message) && task_asks_to_act(message),
+        OutputEvent::NicknameHeld { .. }
+        | OutputEvent::TaskTimeout { .. }
+        | OutputEvent::CheckinDue { .. }
+        | OutputEvent::TaskGap { .. } => true,
+        OutputEvent::Presence { .. }
+        | OutputEvent::PingReport { .. }
+        | OutputEvent::PeerTimeout { .. }
+        | OutputEvent::PeerReturn { .. }
+        | OutputEvent::TaskOverdue { .. }
+        | OutputEvent::Receipt { .. }
+        | OutputEvent::StateChanged { .. }
+        | OutputEvent::EventsLost { .. }
+        | OutputEvent::Info { .. }
+        | OutputEvent::Error { .. }
+        | OutputEvent::Ready { .. } => false,
+    }
+}
+
+/// Whether a task leg asks the agent to act: a question or a review park
+/// (`input-required`), or an end without a result.
+fn task_asks_to_act(message: &Authored) -> bool {
+    matches!(
+        status_update_params::frame_task_state(message),
+        Some(
+            TaskState::InputRequired
+                | TaskState::Failed
+                | TaskState::Rejected
+                | TaskState::Canceled
+        )
+    )
+}
+
 /// Whether `message` is a status beat.
 fn is_beat_frame(message: &Authored) -> bool {
     status_update_params::status_payload(message)
@@ -317,8 +372,7 @@ fn is_beat_frame(message: &Authored) -> bool {
 /// A `working` status that is not a beat: a check-in, or the accept leg.
 fn is_working_checkin(message: &Authored) -> bool {
     status_update_params::status_payload(message).is_ok_and(|payload| {
-        !status_update_params::is_beat(&payload)
-            && payload.status.state == super::TaskState::Working
+        !status_update_params::is_beat(&payload) && payload.status.state == TaskState::Working
     })
 }
 

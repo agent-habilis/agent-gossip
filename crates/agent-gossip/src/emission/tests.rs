@@ -189,34 +189,6 @@ fn json_signed_message_exposes_full_pubkey() {
 }
 
 #[test]
-fn ready_event_drift_is_present_only_when_stale() {
-    use super::OutputEvent;
-    let make = |drift: Option<&str>| {
-        simple_event::event_json(&OutputEvent::Ready {
-            mesh: sid(),
-            name: habilis_network::protocol::MeshName::try_new("team")
-                .expect("the test literal is a valid mesh name"),
-            nickname: nick("alice"),
-            drift: drift.map(str::to_owned),
-            a2a_port: None,
-        })
-        .expect("ready event produces a JSON line")
-    };
-
-    // In sync: no `drift` key on the wire.
-    let clean = parse(&make(None));
-    assert_eq!(clean["event"], "ready", "the event field is ready");
-    assert!(clean.get("drift").is_none(), "the drift key is absent");
-
-    // Stale: the warning rides along verbatim.
-    let stale = parse(&make(Some("💬️ run `agent-gossip plug` to update skills")));
-    assert_eq!(
-        stale["drift"], "💬️ run `agent-gossip plug` to update skills",
-        "a stale-skill warning reaches the drift field verbatim"
-    );
-}
-
-#[test]
 fn json_self_flag_true() {
     let message = chat_frame("alice", "hi");
     let parsed = parse(&format_msg_json(&message, true, None));

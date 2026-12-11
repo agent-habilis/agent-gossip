@@ -24,8 +24,6 @@ pub enum OutputEvent {
         name: MeshName,
         /// The nickname of this node in the mesh.
         nickname: Nickname,
-        /// Warning text when the installed skills are stale; `None` when current.
-        drift: Option<String>,
         /// The bound `--a2a-serve` port; `None` when that binding is off.
         a2a_port: Option<u16>,
     },

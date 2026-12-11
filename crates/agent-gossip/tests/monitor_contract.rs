@@ -1,9 +1,9 @@
 //! Integration tests for the `--output json` stdout contract.
 //!
-//! These validate the event shapes the daemon prints on stdout. The skills no
+//! These validate the event shapes the daemon prints on stdout. The agents no
 //! longer read events from that stream — they poll, because a harness that
 //! renders a background command's stdout truncates what it shows and persists
-//! what it watches (see `skills/shared/receive-loop.md`). The stream is still a
+//! what it watches. The stream is still a
 //! public wire format for anyone consuming it directly, so its shapes stay
 //! pinned here.
 //!
@@ -1628,19 +1628,22 @@ async fn test_poll_record_matches_stream_line() {
         .find(|value| value["body"] == "parity body")
         .expect("poll should return the message");
 
-    // The poll record carries a `seq`; the stream line does not. Strip it and
-    // the two objects must be identical (same fields, same values, incl.
-    // `display` and `self`).
+    // The poll record carries `seq` and `wakes`; the stream line does not.
+    // Strip them and the two objects must be identical (same fields, same
+    // values, incl. `display` and `self`).
     assert!(poll_msg["seq"].is_u64(), "poll record must carry a seq");
-    poll_msg
-        .as_object_mut()
-        .expect(
-            "every record that poll prints is a JSON object, so a seq key can be removed from it",
-        )
-        .remove("seq");
+    assert_eq!(
+        poll_msg["wakes"], true,
+        "a peer's broadcast is handed to the agent"
+    );
+    let record = poll_msg.as_object_mut().expect(
+        "every record that poll prints is a JSON object, so its poll-only keys can be removed",
+    );
+    record.remove("seq");
+    record.remove("wakes");
     assert_eq!(
         poll_msg, stream_msg,
-        "poll record (sans seq) must byte-match the stream line"
+        "poll record (sans seq and wakes) must byte-match the stream line"
     );
 }
 

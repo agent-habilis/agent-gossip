@@ -3,7 +3,7 @@ use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, Prese
 use serde::Serialize;
 
 use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
-use crate::a2a::{status_update_params, wire};
+use crate::a2a::{node, status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
@@ -21,10 +21,6 @@ pub(super) enum SimpleEvent<'source> {
         gossip: &'source str,
         name: &'source str,
         nickname: &'source str,
-        /// Skill-drift warning for a stale install; omitted from the wire when
-        /// the install is current, so the common case stays unchanged.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        drift: Option<&'source str>,
         /// The bound `--a2a-serve` port; omitted when the binding is off.
         #[serde(skip_serializing_if = "Option::is_none")]
         a2a_port: Option<u16>,
@@ -34,7 +30,7 @@ pub(super) enum SimpleEvent<'source> {
         /// The author key of the peer, hex: two peers can share a nickname.
         pubkey: &'source str,
         last_seen_secs_ago: u64,
-        /// Pre-formatted, markdown-safe line the `/mesh` skill echoes
+        /// Pre-formatted, markdown-safe line an agent echoes
         /// verbatim. See [`peer_timeout_display`].
         display: String,
     },
@@ -132,7 +128,7 @@ struct MsgLine<'source> {
     /// panic on crafted input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<crate::a2a::Message>,
-    /// Pre-formatted, markdown-safe line the `/mesh` skill echoes
+    /// Pre-formatted, markdown-safe line an agent echoes
     /// verbatim — the single source of truth for what the user sees.
     /// See [`msg_display`].
     pub display: String,
@@ -150,7 +146,7 @@ struct PresenceLine<'source> {
 }
 
 /// A `{"event":"task",...}` line for a **content** task leg. A distinct
-/// top-level event (not the `message` family) so skills branch on `event`;
+/// top-level event (not the `message` family) so clients branch on `event`;
 /// field order is part of the wire format. `kind` is the native A2A construct
 /// (`"message"` / `"status-update"` / `"artifact-update"`), `state` the task's
 /// A2A state; `payload` is the construct whole for A2A-aware consumers, except
@@ -216,7 +212,7 @@ struct TaskProgressLine<'source> {
 }
 
 /// A `{"event":"state",...}` line for a shared-state change. Its own top-level
-/// event (not the `message` family) so skills branch on `event`. Carries, on the
+/// event (not the `message` family) so clients branch on `event`. Carries, on the
 /// `state` channel, the freshly-derived document; field order is part of the wire format.
 #[derive(Serialize)]
 struct StateLine<'source> {
@@ -249,9 +245,9 @@ fn message_header<'a>(message: &'a Authored, ty: &'static str) -> MessageHeader<
 }
 
 /// The pre-formatted, markdown-safe `display` line for a chat event —
-/// the single source of truth the `/mesh` skill echoes verbatim, so the
+/// the single source of truth an agent echoes verbatim, so the
 /// model never composes or re-types a body. Nicks are wrapped in literal
-/// backticks: the skill renders into markdown, where a bare `<nick>` is
+/// backticks: an agent renders it into markdown, where a bare `<nick>` is
 /// stripped as an HTML tag, and the code span prevents that. The body is
 /// embedded **raw** (never trimmed, escaped, or re-spaced).
 ///
@@ -282,7 +278,7 @@ struct TaskDisplayParams<'caller> {
 
 /// `display` line for a `task` event:
 /// `` 💬️ task offer `<author>` → `<to>`: body ``. See
-/// [`msg_display`] for the backtick rationale. The skill may render a
+/// [`msg_display`] for the backtick rationale. An agent may render a
 /// richer interaction (the tasks widget, collapsed status lines) instead
 /// of echoing this verbatim; it is the canonical line for raw
 /// `--output json` consumers.
@@ -423,7 +419,7 @@ pub(super) fn emit(line: &str) {
 
 /// Whether an event's `display` line belongs in the agent's transcript — the
 /// daemon-owned print decision, stamped on every JSON line as `is_visible` so
-/// no skill re-derives a skip-list. Everything else in a poll batch is
+/// no client re-derives a skip-list. Everything else in a poll batch is
 /// context, not output: state/meta document echoes (documents are on-demand
 /// via `state get`/`meta get`), task legs (interactions the task flow
 /// drives), presence `alive` beats, and the operational stream-only events.
@@ -661,7 +657,7 @@ fn message_without_text(message: &crate::a2a::Message) -> Option<serde_json::Val
 
 /// `display` line for a `state` event: `` 💬️ `<author>` changed shared state ``,
 /// or `💬️ you changed shared state` for your own write. A peer's nick is
-/// backtick-wrapped like every other event so the skill's markdown renderer keeps
+/// backtick-wrapped like every other event so an agent's markdown renderer keeps
 /// the `<nick>`; "you" is plain text. The slice of an author replaces its old
 /// slice, so the event holds no delta to name.
 fn state_display(author: &str, is_self: bool) -> String {
@@ -713,25 +709,28 @@ pub(super) fn format_state_json(
 /// Render a `seq`-tagged surfaced event to the exact stream JSON line.
 ///
 /// The daemon-local `seq` is flattened in as a leading field so a `poll` client can
-/// advance its `--after` cursor. The body after `seq` is byte-identical to the
-/// live `--output json` line for the same event (same [`event_json`]
-/// renderer) — the parity guarantee `poll` rests on. `None` for events that
-/// produce no JSON line.
+/// advance its `--after` cursor, then `wakes`: whether a harness plugin that
+/// pushes events into the agent's turn should hand it this one (see
+/// [`crate::a2a::node::pushes`]), so no plugin keeps its own copy of that rule.
+/// The body after them is byte-identical to the live `--output json` line for
+/// the same event (same [`event_json`] renderer) — the parity guarantee `poll`
+/// rests on. `None` for events that produce no JSON line.
 #[must_use]
 pub fn surfaced_event_json(seq: u64, event: &OutputEvent) -> Option<String> {
     let line = event_json(event)?;
-    // `line` is a JSON object string starting with `{`. Splice `"seq":N,`
+    // `line` is a JSON object string starting with `{`. Splice the two fields
     // right after the opening brace so `seq` leads and the rest is unchanged.
     // (Re-parsing to a Value would reorder keys; the wire format pins order.)
     let rest = line.strip_prefix('{')?;
     let sep = if rest.starts_with('}') { "" } else { "," };
-    Some(format!("{{\"seq\":{seq}{sep}{rest}"))
+    let wakes = node::pushes(event);
+    Some(format!("{{\"seq\":{seq},\"wakes\":{wakes}{sep}{rest}"))
 }
 
 /// Render an [`OutputEvent`] to the exact JSON line the daemon writes in `--output json` mode.
 ///
 /// The `Stream` sink prints the line that this function gives, so in-process tests assert the
-/// byte-identical wire format the `/mesh` skill + MCP clients parse. `None` for events
+/// byte-identical wire format the CLI and MCP clients parse. `None` for events
 /// that produce no JSON line in JSON mode.
 #[must_use]
 pub fn event_json(event: &OutputEvent) -> Option<String> {
@@ -839,14 +838,12 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             mesh,
             name,
             nickname,
-            drift,
             a2a_port,
         } => serde_json::to_string(&SimpleEvent::Ready {
             version: crate::version(),
             gossip: mesh.as_str(),
             name: name.as_str(),
             nickname: nickname.as_str(),
-            drift: drift.as_deref(),
             a2a_port: *a2a_port,
         })
         .ok(),

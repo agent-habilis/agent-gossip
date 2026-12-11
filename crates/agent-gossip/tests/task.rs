@@ -43,10 +43,9 @@ async fn a_multi_frame_brief_is_served_as_one_request() {
 
 /// The initiator's one-line task label rides the brief as `mesh:label` and
 /// reaches the worker's skill intact, so both panes name the task the same way.
-/// A brief without one leaves the worker to compose its own — the pre-`--label`
-/// behaviour, and what a foreign A2A client still gets.
+/// A brief without one is named by its first line of text, on both sides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_label_reaches_the_worker_and_is_absent_when_unset() {
+async fn task_label_reaches_the_worker_and_falls_back_to_the_first_line() {
     let alice = InProcNode::create("t-label").await;
     let mut bob = InProcNode::join(&alice.mesh, "t-label-bob").await;
     common::warm_up(&alice, &mut [&mut bob]).await;
@@ -67,12 +66,14 @@ async fn task_label_reaches_the_worker_and_is_absent_when_unset() {
 
     let mut carol = InProcNode::join(&alice.mesh, "t-label-carol").await;
     common::warm_up(&alice, &mut [&mut carol]).await;
-    alice.create_task("t-label-carol", "unlabeled brief").await;
+    alice
+        .create_task("t-label-carol", "unlabeled brief\nwith a second line")
+        .await;
     assert!(carol.wait_task_message(MSG_TIMEOUT).await, "brief surfaced");
     assert_eq!(
         carol.task_message_label(),
-        Some(None),
-        "an unlabeled brief must surface no label at all"
+        Some(Some("unlabeled brief".to_owned())),
+        "an unlabeled brief is named by its first line, so the worker's row is not its id"
     );
 
     alice.leave().await;

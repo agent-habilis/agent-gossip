@@ -16,8 +16,8 @@ pub(crate) fn override_path() -> Option<&'static PathBuf> {
 /// This product's per-user runtime base: `/tmp/agent-gossip-<uid>` by default,
 /// or the absolute path set in `AGENT_GOSSIP_RUNTIME_DIR`.
 ///
-/// A live filesystem contract — `skills/shared/daemon-session.md` hardcodes this
-/// path, and every running daemon's socket and state file sit under it — so the
+/// A live filesystem contract — agent-statusline hardcodes this path, and every
+/// running daemon's socket and state file sit under it — so the
 /// default bytes must not change. Only `PRODUCT` feeds it unless the variable is
 /// set or a hidden `--runtime-base` test override was installed at startup.
 #[must_use]

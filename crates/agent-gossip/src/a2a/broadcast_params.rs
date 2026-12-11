@@ -25,6 +25,7 @@ use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening, UnsentLeg};
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::META_SEQ;
+use crate::a2a::poll_read::PollRead;
 use crate::a2a::rpc_error::{PeerRef, RpcError, is_send_message};
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
@@ -1757,7 +1758,11 @@ fn stamp_send_message(
         rec.take_seq_applied(1);
         rec.label = message["metadata"][META_LABEL]
             .as_str()
-            .and_then(status_update_params::clean_label);
+            .and_then(status_update_params::clean_label)
+            .or_else(|| brief_label(message));
+        if let Some(label) = &rec.label {
+            ensure_metadata(message)[META_LABEL] = serde_json::Value::from(label.as_str());
+        }
         app.tasks.insert(task_id.clone(), rec);
         (task_id.clone(), 1, Some(task_id))
     } else {
@@ -1781,11 +1786,75 @@ fn stamp_send_message(
         (named, seq, None)
     };
     message["taskId"] = serde_json::Value::from(task_id.as_str());
+    ensure_metadata(message)[META_SEQ] = serde_json::Value::from(seq);
+    Ok(opened)
+}
+
+/// The `metadata` object of a `SendMessage` message, made an object when it is not one.
+fn ensure_metadata(message: &mut serde_json::Value) -> &mut serde_json::Value {
     if !message["metadata"].is_object() {
         message["metadata"] = serde_json::json!({});
     }
-    message["metadata"][META_SEQ] = serde_json::Value::from(seq);
-    Ok(opened)
+    &mut message["metadata"]
+}
+
+/// The label of a brief that names none: its first line of text, so both task lists show what the
+/// task is rather than its id.
+fn brief_label(message: &serde_json::Value) -> Option<String> {
+    let parts = message["parts"].as_array()?;
+    let mut lines = parts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .flat_map(str::lines);
+    let first_line = lines.find(|line| !line.trim().is_empty())?;
+    status_update_params::clean_label(first_line)
+}
+
+/// The sender's own side of a `SendMessage` that left: a `task` event (kind message) on its ring,
+/// so its task list shows the task the moment it is sent, not when the worker first answers. Its
+/// own event never wakes or pushes; a brief the worker refuses is ended by `withdraw_opening`.
+struct OwnSend<'caller> {
+    mesh: &'caller MeshId,
+    author: &'caller Nickname,
+    author_key: AuthorKey,
+    params: &'caller serde_json::Value,
+}
+
+fn surface_own_send(own: &OwnSend<'_>, app: &A2aApp) {
+    let message = &own.params["message"];
+    let Some(task_id) = message["taskId"]
+        .as_str()
+        .and_then(crate::a2a::TaskId::from_uuid_str)
+    else {
+        return;
+    };
+    let Some(rec) = app.tasks.get(&task_id) else {
+        return;
+    };
+    let parsed: Option<crate::a2a::Message> = serde_json::from_value(message.clone()).ok();
+    let text = parsed
+        .as_ref()
+        .map(status_update_params::display_text)
+        .unwrap_or_default();
+    let id = message["messageId"].as_str().unwrap_or_default().to_owned();
+    let mesh = own.mesh.as_str().to_owned();
+    let author = own.author.as_str().to_owned();
+    let peer = rec.peer.as_str().to_owned();
+    let label = rec.label.clone();
+    app.output.task_message(emission::OutputEvent::TaskMessage {
+        id,
+        ts: habilis_network::protocol::UnixSecs::now(),
+        mesh,
+        author,
+        author_key: own.author_key,
+        peer,
+        task_id: task_id.as_str().to_owned(),
+        state: Some(rec.state),
+        text,
+        label,
+        message: parsed.map(Box::new),
+        is_self: true,
+    });
 }
 
 /// What [`prepare_call`] needs to know about the call beyond its params and handles.
@@ -1831,6 +1900,7 @@ async fn prepare_call(
         stamp_send_message(params, &call_peer, app)?.map(|task_id| Opening {
             task_id,
             file: has_file,
+            sender: (author.clone(), state.identity().author_key()),
         })
     } else {
         None
@@ -1978,7 +2048,17 @@ pub(crate) async fn broadcast_a2a_call(
         opening: opening.as_ref(),
         seq: params["message"]["metadata"][META_SEQ].as_u64(),
     };
+    let left = sent.is_ok();
     settle_dispatch(sent, &dispatched, &params, app);
+    if left && is_send_message(method) {
+        let own = OwnSend {
+            mesh,
+            author,
+            author_key: state.identity().author_key(),
+            params: &params,
+        };
+        surface_own_send(&own, app);
+    }
 }
 
 /// The deadline of a call: `timeout` from now, clamped before it is added to the `Instant`, since
@@ -2283,12 +2363,12 @@ async fn session_poll(
     state: &mut EventLoopState,
 ) {
     let SessionPoll(after, long, response) = request;
-    if !long {
-        receipt::send_read_receipts(app, state, context, after).await;
+    let read = PollRead::new(after, long, false);
+    if read.sends_receipts() {
+        receipt::send_read_receipts(app, state, context, read.after()).await;
     }
     app.surfaced.poll_or_register(PollOrRegisterParams {
-        after,
-        long,
+        read,
         now: tokio::time::Instant::now(),
         responder: Typed(response),
     });
@@ -3210,11 +3290,14 @@ mod stamp_tests {
     use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
     use tokio::sync::oneshot;
 
-    use super::{CallPeer, DispatchedCall, settle_dispatch, stamp_send_message};
+    use super::{
+        CallPeer, DispatchedCall, OwnSend, settle_dispatch, stamp_send_message, surface_own_send,
+    };
     use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter};
     use crate::a2a::task_record::{self, TaskRole};
     use crate::a2a::tuning::{TASKS_CAP, TASKS_PER_PEER_CAP};
-    use crate::a2a::{META_LABEL, TaskId, TaskState, wire};
+    use crate::a2a::{META_LABEL, TaskId, TaskState, node, wire};
+    use crate::emission::{capture_events, simple_event};
 
     fn bob() -> CallPeer {
         CallPeer {
@@ -3262,6 +3345,86 @@ mod stamp_tests {
             "the record keeps the label of the brief"
         );
         assert_eq!(rec.seq, 1, "the record counts the opening");
+    }
+
+    /// A brief that names no label is named by its first line of text, on the record and on the
+    /// message, so both task lists show what the task is rather than its id.
+    #[test]
+    fn a_brief_without_a_label_is_named_by_its_first_line() {
+        let mut app = A2aApp::new();
+        let mut params = send(&serde_json::json!({
+            "messageId": "m1",
+            "parts": [{ "text": "\n  Compute 10!\nReturn one number." }],
+        }));
+
+        let opened = stamp_send_message(&mut params, &bob(), &mut app)
+            .expect("an opening is admitted")
+            .expect("an opening reports the task it made");
+
+        assert_eq!(
+            app.tasks[&opened].label.as_deref(),
+            Some("Compute 10!"),
+            "the record takes the first line that has text"
+        );
+        assert_eq!(
+            params["message"]["metadata"][META_LABEL], "Compute 10!",
+            "the worker gets the same label"
+        );
+    }
+
+    /// The sender's own brief lands on its ring the moment it leaves, as a `task` event to the
+    /// worker, so its task list shows the task at once. It never wakes the agent or a plugin.
+    #[test]
+    fn a_sent_brief_surfaces_an_own_task_event_that_never_wakes() {
+        let (out, mut events) = capture_events::capture_events();
+        let mut app = A2aApp::new();
+        app.output = out;
+        let mut params = send(&serde_json::json!({
+            "messageId": "m1",
+            "role": "ROLE_USER",
+            "parts": [{ "text": "Compute 10!" }],
+        }));
+        let opened = stamp_send_message(&mut params, &bob(), &mut app)
+            .expect("an opening is admitted")
+            .expect("an opening reports the task it made");
+
+        surface_own_send(
+            &OwnSend {
+                mesh: &MeshId::from("test"),
+                author: &Nickname::from("alice"),
+                author_key: AuthorKey::from([0xa1; 32]),
+                params: &params,
+            },
+            &app,
+        );
+
+        let event = events.try_recv().expect("the brief surfaced an event");
+        let line = simple_event::event_json(&event)
+            .expect("a task event is pollable, so it has a JSON line");
+        let json: serde_json::Value =
+            serde_json::from_str(&line).expect("event_json prints one JSON object");
+        assert_eq!(
+            (json["event"].as_str(), json["kind"].as_str()),
+            (Some("task"), Some("message")),
+            "the brief is a task message, the shape the task lists track"
+        );
+        assert_eq!(json["author"], "alice", "the sender is the author");
+        assert_eq!(json["to"], "bob", "the worker is the addressee");
+        assert_eq!(
+            json["task_id"],
+            opened.as_str(),
+            "the row is keyed by the task the brief opened"
+        );
+        assert_eq!(
+            json["state"], "submitted",
+            "a brief the worker has not taken yet waits"
+        );
+        assert_eq!(
+            json["label"], "Compute 10!",
+            "the row shows the label the brief got"
+        );
+        assert!(!node::wakes(&event), "an own brief rings no bell");
+        assert!(!node::pushes(&event), "an own brief is never pushed");
     }
 
     /// Each follow-up takes the next seq once the one before it was sent, and the record holds the

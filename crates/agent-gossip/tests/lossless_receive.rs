@@ -1,11 +1,10 @@
-//! The receive path the skills depend on: `ready` means the socket accepts, and
-//! `poll` returns message bodies whole.
+//! The receive path the plugins and the MCP server depend on: `ready` means the
+//! socket accepts, and `poll` returns message bodies whole.
 //!
 //! Both matter because a harness that runs the daemon in the background renders
 //! only a truncated prefix of each stdout line into the conversation, and writes
-//! the rest to a file. So the skills discard the daemon's stdout entirely (that
-//! redirect is pinned by `cli::agent::tests::long_running_gossip_commands_discard_stdout_and_stderr`)
-//! and read content back through `poll`, which must never truncate.
+//! the rest to a file. So the daemon's stdout is discarded entirely, and content
+//! is read back through `poll`, which must never truncate.
 
 use std::process::{Child, Stdio};
 use std::time::Instant;
@@ -136,7 +135,7 @@ fn bell_ignores_own_meta_report_but_delivers_it_with_the_next_message() {
 
     let (_daemon, mesh, nick) = spawn_create("bellmeta");
 
-    // The create flow's self report: the agent writes its own entry, as the join skill does.
+    // The create flow's self report: the agent writes its own entry, as the MCP join tool does.
     let merge = r#"{"model":"test-model","status":"idle"}"#;
     let out = test_cmd()
         .args([
