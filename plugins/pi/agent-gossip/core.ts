@@ -122,7 +122,8 @@ export interface GossipCommand {
  * `null` when the file has no frontmatter.
  */
 export function skillCommand(skill: string, markdown: string): GossipCommand | null {
-  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(markdown);
+  // A checkout with CRLF line ends (git's autocrlf on Windows) must still give every command.
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(markdown);
   if (!match) return null;
   const description = /^description:\s*(.+)$/m.exec(match[1] ?? '')?.[1]?.trim() ?? '';
   const brief = (match[2] ?? '').replaceAll('/gossip:', '/gossip-').trim();

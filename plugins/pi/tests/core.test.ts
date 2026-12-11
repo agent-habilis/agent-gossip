@@ -274,6 +274,12 @@ describe('/gossip-* commands', () => {
     .readdirSync(skills)
     .map((skill) => skillCommand(skill, fs.readFileSync(path.join(skills, skill, 'SKILL.md'), 'utf8')));
 
+  test('a skill with CRLF line ends is still a command', () => {
+    const command = skillCommand('ping', '---\r\nname: ping\r\ndescription: Ping the room\r\n---\r\nRun /gossip:ping.\r\n');
+    expect(command?.description).toBe('Ping the room');
+    expect(command?.brief).toBe('Run /gossip-ping.');
+  });
+
   test("are the Claude Code plugin's /gossip:* skills, spelled the pi way", () => {
     expect(commands.map((command) => command?.name).sort()).toEqual(
       [
