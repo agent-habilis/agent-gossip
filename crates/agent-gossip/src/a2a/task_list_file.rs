@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -23,12 +22,9 @@ pub(crate) struct TaskListFile {
     /// The document last written, so an unchanged list costs no write. At most [`TASK_LIST_CAP`]
     /// rows of capped labels.
     written: Option<String>,
-    /// A digest of the task table the last refresh saw. The daemon refreshes on every loop turn,
-    /// and most turns change no task: an equal digest skips the sort and the render.
+    /// A digest of the task table the file holds. The daemon refreshes on every loop turn, and
+    /// most turns change no task: an equal digest skips the sort and the render.
     seen: Option<u64>,
-    /// One fixed pairing of the two clocks, so a task's `updated` is the same number on every
-    /// write and does not wobble a write by rounding.
-    anchor: (Instant, u64),
 }
 
 #[derive(Serialize, Hash)]
@@ -42,7 +38,7 @@ struct Row<'record> {
     /// on an answer to a question. The plugins show the two differently.
     review: bool,
     progress: Option<u8>,
-    updated: u64,
+    updated: i64,
 }
 
 #[derive(Serialize, Hash)]
@@ -54,14 +50,10 @@ enum Direction {
 
 impl TaskListFile {
     pub(crate) fn new(path: PathBuf) -> Self {
-        let unix_now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
         Self {
             path,
             written: None,
             seen: None,
-            anchor: (Instant::now(), unix_now),
         }
     }
 
@@ -81,21 +73,23 @@ impl TaskListFile {
     }
 
     /// Rewrites the file when the list differs from the one last written. A failed write is
-    /// tried again on the next change: a stale status line must not stop the daemon.
+    /// tried again on the next refresh, the digest left unmarked: a change after which no task
+    /// moves again, such as the reap of the last task, would else stay out of the file. A stale
+    /// status line must not stop the daemon.
     pub(crate) fn refresh(&mut self, tasks: &HashMap<TaskId, TaskRecord>) {
-        let digest = self.digest(tasks);
-        if self.seen == Some(digest) && self.written.is_some() {
+        let digest = Self::digest(tasks);
+        if self.seen == Some(digest) {
             return;
         }
-        self.seen = Some(digest);
-        let document = self.render(tasks);
-        if self.written.as_deref() == Some(document.as_str()) {
-            return;
-        }
-        // Task labels are the user's words, so the file is private, as the state file is.
-        if crate::private_file::write(&self.path, &document).is_ok() {
+        let document = Self::render(tasks);
+        if self.written.as_deref() != Some(document.as_str()) {
+            // Task labels are the user's words, so the file is private, as the state file is.
+            if crate::private_file::write(&self.path, &document).is_err() {
+                return;
+            }
             self.written = Some(document);
         }
+        self.seen = Some(digest);
     }
 
     /// Deletes the file on a clean stop, as the engine does the state file.
@@ -103,7 +97,7 @@ impl TaskListFile {
         let _ = std::fs::remove_file(&self.path);
     }
 
-    fn render(&self, tasks: &HashMap<TaskId, TaskRecord>) -> String {
+    fn render(tasks: &HashMap<TaskId, TaskRecord>) -> String {
         let mut records: Vec<(&TaskId, &TaskRecord)> = tasks.iter().collect();
         // Newest first, the id breaking a tie so the order never follows the map's.
         records.sort_by(|(left_id, left), (right_id, right)| {
@@ -113,30 +107,23 @@ impl TaskListFile {
         records.truncate(TASK_LIST_CAP);
         let rows: Vec<Row<'_>> = records
             .into_iter()
-            .map(|(id, record)| self.row(id, record))
+            .map(|(id, record)| Self::row(id, record))
             .collect();
         serde_json::json!({ "tasks": rows }).to_string()
     }
 
     /// A digest of every row, the same whatever the map's order. Hashed from [`Self::row`], so a
     /// field a row gains cannot be missed here.
-    fn digest(&self, tasks: &HashMap<TaskId, TaskRecord>) -> u64 {
+    fn digest(tasks: &HashMap<TaskId, TaskRecord>) -> u64 {
         let rows = tasks.iter().map(|(id, record)| {
             let mut hasher = DefaultHasher::new();
-            self.row(id, record).hash(&mut hasher);
+            Self::row(id, record).hash(&mut hasher);
             hasher.finish()
         });
         rows.fold(tasks.len() as u64, u64::wrapping_add)
     }
 
-    fn row<'record>(&self, id: &'record TaskId, record: &'record TaskRecord) -> Row<'record> {
-        let (anchor_instant, anchor_unix) = self.anchor;
-        let at = record.last_skill_activity;
-        let updated: u64 = if at >= anchor_instant {
-            anchor_unix + at.duration_since(anchor_instant).as_secs()
-        } else {
-            anchor_unix.saturating_sub(anchor_instant.duration_since(at).as_secs())
-        };
+    fn row<'record>(id: &'record TaskId, record: &'record TaskRecord) -> Row<'record> {
         Row {
             id: id.as_str(),
             peer: record.peer.to_string(),
@@ -148,7 +135,7 @@ impl TaskListFile {
             state: record.state.friendly_name(),
             review: record.review,
             progress: record.shown_progress.map(Progress::percent),
-            updated,
+            updated: record.last_skill_unix.as_secs(),
         }
     }
 }
@@ -175,8 +162,8 @@ mod tests {
         record
     }
 
-    fn list_of(file: &TaskListFile, tasks: &HashMap<TaskId, TaskRecord>) -> serde_json::Value {
-        serde_json::from_str(&file.render(tasks)).expect("the list renders as JSON")
+    fn list_of(tasks: &HashMap<TaskId, TaskRecord>) -> serde_json::Value {
+        serde_json::from_str(&TaskListFile::render(tasks)).expect("the list renders as JSON")
     }
 
     #[test]
@@ -195,7 +182,6 @@ mod tests {
 
     #[test]
     fn a_row_carries_what_a_status_line_draws() {
-        let file = TaskListFile::new("unused.tasks.json".into());
         let mut tasks = HashMap::new();
         let mut working = record(
             TaskRole::Receiver,
@@ -206,7 +192,7 @@ mod tests {
         working.shown_progress = Some(50.try_into().expect("50 is a valid percentage"));
         tasks.insert(TaskId::random(), working);
 
-        let list = list_of(&file, &tasks);
+        let list = list_of(&tasks);
         let row = &list["tasks"][0];
         assert_eq!(row["direction"], "received", "the worker side is received");
         assert_eq!(row["state"], "working", "the state is the friendly name");
@@ -221,7 +207,6 @@ mod tests {
 
     #[test]
     fn the_list_keeps_the_newest_rows_up_to_the_cap() {
-        let file = TaskListFile::new("unused.tasks.json".into());
         let start = Instant::now();
         let mut tasks = HashMap::new();
         let total = TASK_LIST_CAP * 10;
@@ -238,7 +223,7 @@ mod tests {
             );
         }
 
-        let list = list_of(&file, &tasks);
+        let list = list_of(&tasks);
         let rows = list["tasks"].as_array().expect("tasks is an array");
         assert_eq!(rows.len(), TASK_LIST_CAP, "the list stops at the cap");
         assert_eq!(
@@ -291,5 +276,57 @@ mod tests {
         file.remove();
         assert!(!path.exists(), "a clean stop deletes the list");
         std::fs::remove_dir_all(&dir).expect("the test temp directory is writable");
+    }
+
+    /// The monotonic clock stops while the machine sleeps, so an `Instant` of an hour ago on that
+    /// clock can be a day ago on the wall. The row shows the wall clock the record stamped.
+    #[test]
+    fn updated_is_the_wall_clock_of_the_last_leg_whatever_the_monotonic_clock_says() {
+        let hour_ago = Instant::now()
+            .checked_sub(Duration::from_secs(3600))
+            .expect("the test host has been up for an hour or the clock reaches that far");
+        let mut tasks = HashMap::new();
+        let opened = record(TaskRole::Initiator, TaskState::Working, "slept", hour_ago);
+        let stamped = opened.last_skill_unix.as_secs();
+        tasks.insert(TaskId::random(), opened);
+
+        let list = list_of(&tasks);
+        assert_eq!(
+            list["tasks"][0]["updated"].as_i64(),
+            Some(stamped),
+            "updated must not be derived from the monotonic instant"
+        );
+    }
+
+    /// A write that failed leaves the digest unmarked, so the next refresh writes the list even
+    /// when no task moves again, as after the reap of the last task.
+    #[test]
+    fn a_failed_write_is_tried_again_without_a_new_change() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-gossip-tasks-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
+        let path = dir.join("alice.tasks.json");
+        let mut file = TaskListFile::new(path.clone());
+        let mut tasks = HashMap::new();
+        tasks.insert(
+            TaskId::random(),
+            record(
+                TaskRole::Initiator,
+                TaskState::Working,
+                "last",
+                Instant::now(),
+            ),
+        );
+        file.refresh(&tasks);
+        assert!(path.exists(), "the first refresh writes the file");
+
+        std::fs::remove_dir_all(&dir).expect("the test temp directory is removable");
+        tasks.clear();
+        file.refresh(&tasks);
+        std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
+        file.refresh(&tasks);
+        let written = std::fs::read_to_string(&path).expect("the retry writes the empty list");
+        assert_eq!(written, r#"{"tasks":[]}"#, "the reaped task left the file");
+        std::fs::remove_dir_all(&dir).expect("the test temp directory is removable");
     }
 }

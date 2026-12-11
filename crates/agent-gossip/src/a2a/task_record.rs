@@ -101,6 +101,10 @@ pub(crate) struct TaskRecord {
     /// agents have left the task alone. It times the reminder and the alarm, and a forgotten task
     /// stops being beaten.
     pub last_skill_activity: Instant,
+    /// The wall clock of `last_skill_activity`, for the task list file. An `Instant` stops while
+    /// the machine sleeps and the wall clock does not, so a time derived from one fixed pairing
+    /// of the two drifts back by every sleep.
+    pub last_skill_unix: UnixSecs,
     /// The progress of the last check-in the record took in. The quarter wake compares against
     /// it, so a beat never moves it.
     pub last_progress: Option<Progress>,
@@ -178,6 +182,7 @@ impl TaskRecord {
             last_sent: now,
             last_peer_activity: now,
             last_skill_activity: now,
+            last_skill_unix: UnixSecs::now(),
             last_progress: None,
             shown_progress: None,
             shown_seq: 0,
@@ -1300,6 +1305,7 @@ pub(crate) fn apply(
     }
     if leg.kind != LegKind::Beat && leg.news {
         rec.last_skill_activity = now;
+        rec.last_skill_unix = UnixSecs::now();
         rec.last_notice = None;
         if leg.mine && rec.role == TaskRole::Receiver {
             rec.unanswered = None;
