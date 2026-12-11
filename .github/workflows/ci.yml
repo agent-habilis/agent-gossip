@@ -77,14 +77,28 @@ jobs:
   # change the gate without a commit.
   advisories:
     runs-on: ubuntu-latest
+    env:
+      CARGO_DENY_VERSION: 0.20.2
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache: false`: the job compiles nothing but cargo-deny. The build cache
+      # is keyed on the lockfiles, so each bump of Cargo.lock lost the cargo-deny
+      # binary and paid its install again. The cache below keeps that binary
+      # under a key that only its version and the runner OS change.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - id: cargo-deny-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}
+      - if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked "cargo-deny@$CARGO_DENY_VERSION"
       - name: Advisories
         run: |
-          cargo install --locked cargo-deny@0.20.2
           for manifest in Cargo.toml crates/agent-gossip-wasm-client/Cargo.toml; do
             cargo deny --manifest-path "$manifest" --locked --config deny.toml check advisories
           done
@@ -275,7 +289,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache-workspaces`: the client is its own workspace with its own
+      # `target/`. The default (the root workspace) caches a `target/` that
+      # this job never builds into, and never caches the one it does.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-workspaces: crates/agent-gossip-wasm-client
       - run: rustup target add wasm32-unknown-unknown
       - run: >-
           cargo check --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
