@@ -1,5 +1,5 @@
 use crate::TaskOutcome;
-use crate::util::Invocation;
+use crate::util::{Invocation, output};
 
 pub(crate) fn run() -> TaskOutcome {
     // `--profile ci` (release-derived, LTO off) rather than dev, for two reasons.
@@ -50,6 +50,7 @@ pub(crate) fn run() -> TaskOutcome {
     // Both runs always happen and a red in either fails the task at the end. A
     // `?` after the first run once returned early on a red there, so the
     // adversarial binary never ran and its own red stayed hidden.
+    output::status("Running", "tests (ci profile)");
     let workspace = Invocation::cargo([
         "test",
         "--workspace",
