@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde_json::{Map, Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use serde_json::{Map, Value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, value};
 
 use super::jsonc_text::JsoncText;
 use super::plug_bin::PlugBin;
@@ -28,12 +28,17 @@ pub(crate) struct McpEntry {
 
 #[derive(Clone, Copy, Debug)]
 enum Format {
+    Json(JsonShape),
+    /// `[mcp_servers.<name>]` with `command` and `args`: Codex.
+    CodexToml,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum JsonShape {
     /// `{"mcpServers": {"<name>": {"command", "args"}}}`: Cursor, Claude Desktop.
     McpServers,
     /// `{"mcp": {"<name>": {"type": "local", "command": [...]}}}`: opencode.
     OpenCode,
-    /// `[mcp_servers.<name>]` with `command` and `args`: Codex.
-    CodexToml,
 }
 
 /// What removing the entry leaves of the file.
@@ -49,14 +54,14 @@ impl McpEntry {
     pub(crate) fn mcp_servers(path: PathBuf) -> Self {
         Self {
             path,
-            format: Format::McpServers,
+            format: Format::Json(JsonShape::McpServers),
         }
     }
 
     pub(crate) fn open_code(path: PathBuf) -> Self {
         Self {
             path,
-            format: Format::OpenCode,
+            format: Format::Json(JsonShape::OpenCode),
         }
     }
 
@@ -78,9 +83,9 @@ impl McpEntry {
             return Ok(Presence::Absent);
         };
         let matches = match self.format {
-            Format::McpServers | Format::OpenCode => JsoncText::parse(&text)?
-                .get(self.format.container(), SERVER_NAME)?
-                .map(|found| self.format.launches(&found, bin)),
+            Format::Json(shape) => JsoncText::parse(&text)?
+                .get(shape.container(), SERVER_NAME)?
+                .map(|found| shape.launches(&found, bin)),
             Format::CodexToml => toml_entry_matches(&text, bin)?,
         };
         Ok(match matches {
@@ -95,7 +100,7 @@ impl McpEntry {
     pub(crate) fn install(&self, bin: &PlugBin) -> Result<()> {
         let text = read_optional(&self.path)?.unwrap_or_default();
         let updated = match self.format {
-            Format::McpServers | Format::OpenCode => upsert_json(&text, self.format, bin),
+            Format::Json(shape) => upsert_json(&text, shape, bin),
             Format::CodexToml => upsert_toml(&text, bin),
         }
         .with_context(|| format!("editing {}", self.path.display()))?;
@@ -111,7 +116,7 @@ impl McpEntry {
             return Ok(false);
         };
         let removal = match self.format {
-            Format::McpServers | Format::OpenCode => remove_json(&text, self.format.container()),
+            Format::Json(shape) => remove_json(&text, shape.container()),
             Format::CodexToml => remove_toml(&text),
         }
         .with_context(|| format!("editing {}", self.path.display()))?;
@@ -131,25 +136,27 @@ impl McpEntry {
     }
 }
 
-impl Format {
+impl JsonShape {
     fn container(self) -> &'static str {
         match self {
-            Format::McpServers | Format::CodexToml => "mcpServers",
-            Format::OpenCode => "mcp",
+            JsonShape::McpServers => "mcpServers",
+            JsonShape::OpenCode => "mcp",
         }
     }
 
     /// The keys that launch the server: what `plug` owns in the entry.
     fn launch(self, bin: &PlugBin) -> Map<String, Value> {
-        let launch = match self {
-            Format::McpServers | Format::CodexToml => {
-                json!({"command": bin.as_str(), "args": ["mcp"]})
+        let mut map = Map::new();
+        match self {
+            JsonShape::McpServers => {
+                map.insert("command".to_owned(), bin.as_str().into());
+                map.insert("args".to_owned(), Value::from(vec!["mcp"]));
             }
-            Format::OpenCode => json!({"type": "local", "command": [bin.as_str(), "mcp"]}),
-        };
-        let Value::Object(map) = launch else {
-            unreachable!("the launch keys are written as an object")
-        };
+            JsonShape::OpenCode => {
+                map.insert("type".to_owned(), "local".into());
+                map.insert("command".to_owned(), Value::from(vec![bin.as_str(), "mcp"]));
+            }
+        }
         map
     }
 
@@ -165,7 +172,7 @@ impl Format {
     fn merged(self, existing: Option<Value>, bin: &PlugBin) -> Value {
         let mut entry = match existing {
             Some(Value::Object(map)) => map,
-            _ if matches!(self, Format::OpenCode) => {
+            _ if matches!(self, JsonShape::OpenCode) => {
                 let mut map = Map::new();
                 map.insert("enabled".to_owned(), Value::Bool(true));
                 map
@@ -256,11 +263,11 @@ fn link_target(path: &Path) -> Result<PathBuf> {
     )
 }
 
-fn upsert_json(text: &str, format: Format, bin: &PlugBin) -> Result<String> {
+fn upsert_json(text: &str, shape: JsonShape, bin: &PlugBin) -> Result<String> {
     let mut config = JsoncText::parse(text)?;
-    let existing = config.get(format.container(), SERVER_NAME)?;
-    let entry = format.merged(existing, bin);
-    config.set(format.container(), SERVER_NAME, &entry)?;
+    let existing = config.get(shape.container(), SERVER_NAME)?;
+    let entry = shape.merged(existing, bin);
+    config.set(shape.container(), SERVER_NAME, &entry)?;
     Ok(config.into_string())
 }
 
@@ -280,18 +287,31 @@ fn parse_toml(text: &str) -> Result<DocumentMut> {
     text.parse().context("the config is not valid TOML")
 }
 
+/// `mcp_servers` of a Codex config, as a table or an inline table; `None`
+/// when the config has none.
+fn toml_servers(doc: &DocumentMut) -> Result<Option<&dyn TableLike>> {
+    doc.get("mcp_servers")
+        .map(|servers| {
+            servers
+                .as_table_like()
+                .context("`mcp_servers` is not a table")
+        })
+        .transpose()
+}
+
 fn toml_entry_matches(text: &str, bin: &PlugBin) -> Result<Option<bool>> {
     let doc = parse_toml(text)?;
-    let Some(entry) = doc
-        .get("mcp_servers")
-        .and_then(|servers| servers.get(SERVER_NAME))
-    else {
+    let Some(entry) = toml_servers(&doc)?.and_then(|servers| servers.get(SERVER_NAME)) else {
         return Ok(None);
     };
+    let entry = entry
+        .as_table_like()
+        .context("the agent-gossip entry is not a table")?;
     let command = entry.get("command").and_then(Item::as_str);
+    // An entry that is not a string makes the list another list, not a shorter one.
     let array = entry.get("args").and_then(Item::as_array);
     let args: Option<Vec<&str>> =
-        array.map(|array| array.iter().filter_map(toml_edit::Value::as_str).collect());
+        array.and_then(|array| array.iter().map(toml_edit::Value::as_str).collect());
     Ok(Some(
         command == Some(bin.as_str()) && args.as_deref() == Some(&["mcp"][..]),
     ))
@@ -299,23 +319,34 @@ fn toml_entry_matches(text: &str, bin: &PlugBin) -> Result<Option<bool>> {
 
 fn upsert_toml(text: &str, bin: &PlugBin) -> Result<String> {
     let mut doc = parse_toml(text)?;
-    if !doc.contains_key("mcp_servers") {
-        // Implicit, so the file gains `[mcp_servers.agent-gossip]` alone, with no empty
-        // `[mcp_servers]` header above it.
+    // Implicit, so the file gains `[mcp_servers.agent-gossip]` alone, with no empty
+    // `[mcp_servers]` header above it.
+    let servers = doc.entry("mcp_servers").or_insert_with(|| {
         let mut servers = Table::new();
         servers.set_implicit(true);
-        doc.insert("mcp_servers", Item::Table(servers));
+        Item::Table(servers)
+    });
+    // The entry takes the form of its parent: a `[table]` in a table, `{ ... }` in an inline one.
+    let entry: &mut dyn TableLike = match servers {
+        Item::Table(servers) => {
+            let entry = servers.entry(SERVER_NAME);
+            entry
+                .or_insert_with(|| Item::Table(Table::new()))
+                .as_table_like_mut()
+        }
+        Item::Value(toml_edit::Value::InlineTable(servers)) => {
+            let entry = servers.entry(SERVER_NAME);
+            let inline = entry.or_insert(toml_edit::Value::InlineTable(InlineTable::new()));
+            inline
+                .as_inline_table_mut()
+                .map(|table| table as &mut dyn TableLike)
+        }
+        Item::None | Item::Value(_) | Item::ArrayOfTables(_) => {
+            bail!("`mcp_servers` is not a table")
+        }
     }
-    let servers = doc
-        .get_mut("mcp_servers")
-        .and_then(Item::as_table_mut)
-        .context("`mcp_servers` is not a table")?;
+    .context("the agent-gossip entry is not a table")?;
     // Only the launch keys are set, so a user's own keys in the entry (`env`, `enabled`) stay.
-    let entry = servers
-        .entry(SERVER_NAME)
-        .or_insert_with(|| Item::Table(Table::new()))
-        .as_table_like_mut()
-        .context("the agent-gossip entry is not a table")?;
     entry.insert("command", value(bin.as_str()));
     entry.insert("args", value(Array::from_iter(["mcp"])));
     Ok(doc.to_string())
@@ -323,12 +354,20 @@ fn upsert_toml(text: &str, bin: &PlugBin) -> Result<String> {
 
 fn remove_toml(text: &str) -> Result<Removal> {
     let mut doc = parse_toml(text)?;
-    let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) else {
+    // What `presence` reports unreadable, `unplug` does not call absent: it is not ours to judge.
+    let Some(servers) = doc.get_mut("mcp_servers") else {
         return Ok(Removal::Absent);
     };
-    if servers.remove(SERVER_NAME).is_none() {
+    let servers = servers
+        .as_table_like_mut()
+        .context("`mcp_servers` is not a table")?;
+    let Some(entry) = servers.get(SERVER_NAME) else {
         return Ok(Removal::Absent);
+    };
+    if !entry.is_table_like() {
+        bail!("the agent-gossip entry is not a table");
     }
+    servers.remove(SERVER_NAME);
     if servers.is_empty() {
         doc.remove("mcp_servers");
     }
@@ -345,7 +384,10 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
-    use super::{Format, McpEntry, Removal, remove_json, remove_toml, upsert_json, upsert_toml};
+    use super::{
+        JsonShape, McpEntry, Removal, remove_json, remove_toml, toml_entry_matches, upsert_json,
+        upsert_toml,
+    };
     use crate::cli::plug_bin::PlugBin;
     use crate::cli::presence::Presence;
 
@@ -377,8 +419,8 @@ mod tests {
 
     #[test]
     fn a_json_config_round_trips_byte_for_byte() {
-        let added =
-            upsert_json(CURSOR, Format::McpServers, &bin()).expect("the test config is valid JSON");
+        let added = upsert_json(CURSOR, JsonShape::McpServers, &bin())
+            .expect("the test config is valid JSON");
         assert!(
             added.contains("        \"agent-gossip\": {\n            \"args\""),
             "the entry takes the file's 4-space indent:\n{added}"
@@ -391,7 +433,7 @@ mod tests {
             added.contains(r#"{"Z": "1", "A": "2"}"#),
             "an untouched value stays raw text:\n{added}"
         );
-        let again = upsert_json(&added, Format::McpServers, &bin())
+        let again = upsert_json(&added, JsonShape::McpServers, &bin())
             .expect("the written config is valid JSON");
         assert_eq!(again, added, "a second install changes nothing");
         let removed =
@@ -404,8 +446,8 @@ mod tests {
 
     #[test]
     fn a_config_that_held_only_the_entry_goes_away() {
-        let created =
-            upsert_json("", Format::McpServers, &bin()).expect("an empty file is an empty config");
+        let created = upsert_json("", JsonShape::McpServers, &bin())
+            .expect("an empty file is an empty config");
         assert!(
             matches!(
                 remove_json(&created, "mcpServers").expect("the written config is valid JSON"),
@@ -430,7 +472,7 @@ mod tests {
             "{\n  // my servers go here\n}\n",
             "{\n  \"mcpServers\": {\n    // add yours\n  }\n}\n",
         ] {
-            let added = upsert_json(before, Format::McpServers, &bin())
+            let added = upsert_json(before, JsonShape::McpServers, &bin())
                 .expect("the test config is valid JSONC");
             assert_eq!(
                 rest(remove_json(&added, "mcpServers").expect("the written config is valid JSONC")),
@@ -442,14 +484,14 @@ mod tests {
 
     #[test]
     fn a_jsonc_config_is_edited_and_a_non_object_container_refused() {
-        let added = upsert_json("// my servers\n{}\n", Format::OpenCode, &bin())
+        let added = upsert_json("// my servers\n{}\n", JsonShape::OpenCode, &bin())
             .expect("a JSONC file is edited in place");
         assert!(
             added.starts_with("// my servers\n"),
             "the comment stays:\n{added}"
         );
         assert!(
-            upsert_json(r#"{"mcp": []}"#, Format::OpenCode, &bin()).is_err(),
+            upsert_json(r#"{"mcp": []}"#, JsonShape::OpenCode, &bin()).is_err(),
             "a non-object container is not replaced"
         );
     }
@@ -542,6 +584,53 @@ args = ["serve"]
             "model = \"gpt-6\"\n",
             "the parent table goes with its last entry"
         );
+    }
+
+    #[test]
+    fn a_toml_entry_with_a_non_string_arg_differs() {
+        let entry = "[mcp_servers.agent-gossip]\ncommand = \"/opt/homebrew/bin/agent-gossip\"\nargs = [\"mcp\", 123]\n";
+        assert_eq!(
+            toml_entry_matches(entry, &bin()).expect("the test config is valid TOML"),
+            Some(false),
+            "a number in `args` is passed to the server, so the entry is not ours"
+        );
+    }
+
+    /// `presence` and `install` agree on what `mcp_servers` may be: a
+    /// value that is no table is an error for both, never "not set up" for one.
+    #[test]
+    fn mcp_servers_as_an_inline_table_is_edited_and_as_a_value_refused() {
+        let inline = "mcp_servers = { other = { command = \"other\" } }\n";
+        assert_eq!(
+            toml_entry_matches(inline, &bin()).expect("TOML lets `mcp_servers` be written inline"),
+            None,
+            "no entry yet"
+        );
+        let added = upsert_toml(inline, &bin()).expect("an inline table takes the entry");
+        assert_eq!(
+            toml_entry_matches(&added, &bin()).expect("the written config is valid TOML"),
+            Some(true),
+            "the entry reads back:\n{added}"
+        );
+        assert_eq!(
+            rest(remove_toml(&added).expect("the written config is valid TOML")),
+            inline,
+            "removing gives back the file"
+        );
+        for broken in ["mcp_servers = 1\n", "[mcp_servers]\nagent-gossip = \"x\"\n"] {
+            assert!(
+                toml_entry_matches(broken, &bin()).is_err(),
+                "presence reports {broken:?} as unreadable"
+            );
+            assert!(
+                upsert_toml(broken, &bin()).is_err(),
+                "install refuses {broken:?}"
+            );
+            assert!(
+                remove_toml(broken).is_err(),
+                "unplug reports {broken:?} too, never calls it absent"
+            );
+        }
     }
 
     fn temp_home(tag: &str) -> PathBuf {
