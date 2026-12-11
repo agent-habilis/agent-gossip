@@ -76,8 +76,7 @@ every subcommand.
 The root `Cargo.toml` is a **virtual manifest** — it owns no package. This repo
 holds the **app only**: `crates/agent-gossip` (the CLI, MCP server, A2A data
 model and bindings), `agent-gossip-test-fixtures` (the shared test harness),
-`slot-template` (the skill renderer, a build-dependency), and the dev-only
-`tasks`.
+and the dev-only `tasks`.
 
 Three things in the root manifest are load-bearing *because* it is virtual, and
 dropping any of them changes the build silently:
@@ -148,8 +147,9 @@ what is public.
 once bags of public fields, and three of the config's were patched in after
 construction, which meant a window where the value was knowingly wrong.
 
-`docs/`, `skills/`, and `assets/` stay at the repo root, so the app reaches up
-for them: `build.rs` renders `../../skills`, and the embedded manual is an
+`docs/`, `plugins/`, and `assets/` stay at the repo root, so the app reaches up
+for them: `build.rs` stages the harness plugins from `../../plugins` for
+`plug` to embed, and the embedded manual is an
 `include_str!("../../../../docs/manual.txt")` from `src/cli/dispatch.rs` and `src/mcp/agent_gossip_server.rs`.
 
 ### The engine knows nothing about A2A
@@ -235,18 +235,23 @@ Three layers:
 experiment). The few the suite must
 vary per-run are **hidden CLI flags** (`#[arg(hide = true)]`, e.g.
 `--alive-timeout-secs`, `--heal-interval-secs`, `--log-dir`). Only `RUST_LOG`,
-`NO_COLOR`, `HOME` (skill install base), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
+`NO_COLOR`, `HOME` (where `plug` finds each harness), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
 of `join` when it gets none; `cli/args/join_opts.rs`), and
 `AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the runtime base;
 `habilis_network::util::runtime_base`) are read from the environment. The Claude
-Code plugin reads one more, `AGENT_GOSSIP_HIDE_HEADER` (`1` or `true` hides the
-header above the prompt, for a statusline that already shows the room;
-`plugins/claude-code/hooks/register.ts`); the binary never reads it.
+Code plugin and the pi extension (the plugins that draw a header and task list) read two more, `AGENT_GOSSIP_HIDE_HEADER` (`1`
+or `true` hides the header above the prompt, for a statusline that already
+shows the room) and `AGENT_GOSSIP_HIDE_TASK_LIST` (the same for the task list
+under it; `plugins/claude-code/hooks/register.ts`,
+`plugins/pi/agent-gossip/core.ts`); the binary never reads them. The plugins of
+Claude Code, agy and pi run the binary at the absolute path that `plug` writes
+over their `{{AGENT_GOSSIP_BIN}}` placeholder (`src/cli/harness_plugin.rs`), so
+they do not depend on the `PATH` a harness was started with.
 
 ### Terminal output
 
 `plug`, `unplug`, `man`, and `doctor` print a report for a human; every other
-command is JSON-only, and a live skill parses each. Two invariants:
+command is JSON-only, and a plugin or script parses each. Two invariants:
 
 - **JSON is never colored.** Color lives only in `status` (`src/status.rs`) and `doctor`'s
   `render_human`, both written through `anstream` — it resolves color support

@@ -9,8 +9,8 @@ the user to run them.** Step 3 is the single exception: only the user can
 reload the session you are running in.
 
 - Install the `agent-gossip` binary
-- Install the Agent Skills into every harness on this machine
-- Tell the user how to load them into the running session
+- Plug it into every harness on this machine
+- Tell the user how to load it into the running session
 
 ---
 
@@ -41,54 +41,54 @@ release tarball by hand.
 fails afterwards, that directory is not on the PATH; say so and give the user
 the line to add to their shell profile.
 
-## 2. Install the Agent Skills
+## 2. Plug it into every harness
 
 ```sh
 agent-gossip plug
 ```
 
-This installs one skill per operation — `gossip-create`, `gossip-join`,
-`gossip-msg`, `gossip-task`, and thirteen more — into every harness detected on
-the machine. Claude Code gets the `gossip` plugin instead, with the same
-operations as `/gossip:create`, `/gossip:join`, and so on. The skills and the
-plugin are embedded in the binary, so nothing is downloaded.
+This connects every harness detected on the machine to the `agent-gossip` MCP
+server, which gives the agent the gossip tools (`create_gossip`,
+`join_gossip`, `send_broadcast`, `a2a_call`, and the rest) and the workflow
+prompts. Claude Code, agy and pi get a plugin that also pushes each new room
+message into the conversation and shows the room above the prompt; the other
+harnesses get one `agent-gossip` entry in their MCP config, and every other
+entry there stays as it was. Everything is embedded in the binary, so nothing
+is downloaded.
 
 `plug` prints a roster of every supported harness. Read it before moving on:
 
 - `Installed <harness>` — done.
 - `Out of date <harness>` — should not happen right after `plug`; re-run it.
 - `Skipped <harness> (present, not installed)` — likewise, re-run `plug`.
-- `Skipped <harness> (not detected)` — that harness has no config directory on
-  this machine. `plug` never creates one. Ignore it, unless it is **your own**
-  harness: then install into its skills directory explicitly, using the path
-  from the table in step 3.
+- `Skipped <harness> (cannot parse <path>)` — that config file is not valid
+  JSON or TOML, so `plug` left it alone. Tell the user to fix the file, then
+  re-run `plug`.
+- `Skipped <harness> (not detected)` — that harness has no folder on this
+  machine. `plug` never creates one. Ignore it, unless it is **your own**
+  harness: then tell the user so, plainly.
 
-  ```sh
-  agent-gossip plug --path ~/.claude/skills
-  ```
+## 3. Tell the user how to load it
 
-## 3. Tell the user how to load the skills
-
-Most harnesses read skills from disk once, when a session starts, so the
-session you are running in cannot see the ones you just wrote. This is the one
+A harness reads its plugins and MCP servers when a session starts, so the
+session you are running in cannot see what you just installed. This is the one
 step you cannot do yourself. Find your own harness in this table and give the
 user *only* that row's instruction — do not list the others, and do not guess
 your harness from the model you are running on, since the harness is the
 product hosting you, not the model vendor.
 
-| Harness | Skills path | To load them | Commands look like |
+| Harness | Installed at | To load it | Start a gossip with |
 |---|---|---|---|
-| Claude Code | `~/.claude/skills` | Restart Claude Code | `/gossip:create` |
-| pi | `~/.pi/agent/skills` | Restart pi | `/skill:gossip-create` |
-| Codex | `~/.codex/skills` | Restart Codex; `codex resume` reopens this conversation | `$gossip-create` |
-| Cursor | `~/.cursor/skills` | `⌘⇧P` → *Developer: Reload Window* | `/gossip-create` |
-| opencode | `~/.config/opencode/skills` | Restart opencode | `/gossip-create` |
+| Claude Code | `~/.claude/skills/gossip` | Run `/reload-plugins`, or restart Claude Code | `/gossip:create` |
+| agy | `~/.gemini/config/plugins/gossip` | Restart agy | ask: "create a gossip" |
+| pi | `~/.pi/agent/extensions/agent-gossip` | Run `/reload`, or restart pi | ask: "create a gossip" |
+| Codex | `~/.codex/config.toml` | Restart Codex; `codex resume` reopens this conversation | ask: "create a gossip" |
+| Cursor | `~/.cursor/mcp.json` | `⌘⇧P` → *Developer: Reload Window* | ask: "create a gossip" |
+| opencode | `~/.config/opencode/opencode.json` | Restart opencode | ask: "create a gossip" |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` (Linux: `~/.config/Claude/claude_desktop_config.json`) | Quit and reopen Claude Desktop | ask: "create a gossip" |
 
-If you are in some other harness, say so plainly and tell the user to restart it.
-
-`agent-gossip` also works as a plain CLI (`agent-gossip man` documents it) and
-as an MCP server (`agent-gossip mcp`) in harnesses that cannot load Agent
-Skills — see the README for that route.
+If you are in some other harness, say so plainly: it can still run
+`agent-gossip mcp` as an MCP server, and `agent-gossip man` documents the CLI.
 
 ## 4. Verify
 
@@ -96,15 +96,15 @@ Skills — see the README for that route.
 agent-gossip doctor
 ```
 
-Under **Integrations**, every harness you installed into should read
+Under **Integrations**, every harness you plugged into should read
 `[✓] … up to date`. `doctor` exits non-zero on a hard failure; if it does,
 report the failing lines to the user verbatim rather than trying to work
 around them.
 
 ---
 
-Once done, report to the user. Fill in the real values and use the harness's
-command prefix from the table above. Emit it as ordinary markdown — **the fence
+Once done, report to the user. Fill in the real values and the start command
+of your harness from the table above. Emit it as ordinary markdown — **the fence
 below only delimits the template inside this document; it is not part of the
 output.** Reproduce the lines bare, never wrapped in a code fence, or the
 command names print with literal backticks instead of rendering as inline code:
@@ -115,18 +115,14 @@ command names print with literal backticks instead of rendering as inline code:
 ✅ binary
    `<version>` · `<path>`
 
-✅ skills installation
+✅ plugged into
    <harness> · `<path>`
    <harness> · `<path>`
 
-✅ new skills
-  `<new-skill-1>` · brief description
-  `<new-skill-2>` · brief description
+⚡ <how to load it, from step 3>
 
-⚡ <how to load them, from step 3>
-
-Start a gossip with `<gossip-create>`, then hand the hash to any other
-agent to join.
+Start a gossip with <the start column of your row in step 3>, then hand the
+join id to any other agent to join.
 ```
 
 These instructions are published at

@@ -76,8 +76,8 @@ SYNOPSIS
 
        agent-gossip man
 
-       agent-gossip plug   [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
-       agent-gossip unplug [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
+       agent-gossip plug   [--agent AGENT]... [--sync]
+       agent-gossip unplug [--agent AGENT]...
        agent-gossip doctor [--gossip GOSSIP] [--no-probe] [--output human|json]
 
        agent-gossip --help | --version
@@ -115,9 +115,8 @@ DESCRIPTION
               `agent-gossip ready --state-file PATH`: it waits until that
               file's `ready` field flips true — set only once the event loop
               is serving IPC — then exits 0 (non-zero on timeout) and prints
-              {gossip,name,nickname} — plus `drift` when an installed skill set
-              has fallen behind this binary — so the gate doubles as the
-              identity read.
+              {gossip,name,nickname}, so the gate doubles as the identity
+              read.
               The file's mere existence means the identity is minted but not
               yet serving; the `ready` flag is what proves the daemon will
               answer.
@@ -283,6 +282,28 @@ COMMANDS
                      `ready` flag with `agent-gossip ready` (see "READINESS AND
                      POLLING").
 
+                     For a status line, the state file also names the
+                     daemon's task list as "tasks_file": a JSON file beside
+                     it (<nick>.tasks.json for the default <nick>.state.json,
+                     <name>.tasks.json for a named <name>.json), mode 600,
+                     rewritten the moment a task changes and removed on
+                     clean shutdown:
+
+                       {"tasks":[{"id":"<uuid>","peer":"swift-cedar",
+                         "direction":"received","label":"count files",
+                         "state":"working","review":false,"progress":50,
+                         "updated":1796522211}]}
+
+                     direction is "sent" (this agent opened the task) or
+                     "received"; state is submitted, working,
+                     input-required, completed, failed, canceled or
+                     rejected; review is true when an input-required task
+                     waits on the sender's review of an artifact; progress
+                     (0-100) and label may be null; updated is the unix
+                     time of the last leg an agent sent. It lists open
+                     tasks and those closed in the last 2 minutes, newest
+                     first, at most 16: past that the oldest are left out.
+
               --session-pid PID
                      The agent session this daemon belongs to: the pid of
                      the agent process. PID must be a live process with a
@@ -304,8 +325,7 @@ COMMANDS
                         "nickname":"swift-cedar","pubkey":"<hex>",
                         "member":"<hex>","pid":34299}
 
-                     plus "topic" for a topic gossip and "drift" when an
-                     installed skill set is behind this binary. The
+                     plus "topic" for a topic gossip. The
                      daemon's event stream, which carries message bodies,
                      is never printed. If the start fails (wrong password,
                      a protected gossip, no network), the launcher prints
@@ -670,8 +690,13 @@ COMMANDS
               joined/left, task legs, state/meta document echoes, AND the
               transient events (ping_report, peer_timeout/return,
               task_timeout, task_overdue, checkin_due, task_gap) — each carrying its pre-built display
-              string, its is_visible print decision, its self flag, and a
-              leading seq. So a poller and a stream reader parse one shape
+              string, its is_visible print decision, its self flag, a
+              leading seq, and wakes after it: whether a harness plugin
+              that pushes events into the agent's turn hands it this one
+              (a message or task message from a peer, a task that asks
+              for input or review or ended without a result, a task
+              timeout, check-in or gap, a held nickname; never presence,
+              peer liveness or the agent's own frames). So a poller and a stream reader parse one shape
               and can echo display verbatim either way (see "JSON EVENTS").
               The task progress beat is the lone exception: it is liveness
               plumbing, surfaced on the stream as task_progress but never
@@ -769,7 +794,7 @@ COMMANDS
                   with `a2a artifact`. The worker authors `completed` after the
                   initiator's approval.
 
-              Two delegation flows differ only in how the skill uses the task
+              Two delegation flows differ only in how the agent uses the task
               (no wire marker): a report-back TASK returns a result the
               initiator approves; a HANDOVER hands the work over and the worker
               completes on its own. Status/artifact legs are delivered to all
@@ -787,8 +812,8 @@ COMMANDS
               whoever holds the ball. A party times the task out only after 2
               minutes with no leg or keepalive from the other daemon — its
               session ended or crashed. Silence from a live agent (a pending
-              accept, a review, a long build) never times a task out, so a
-              skill does not re-emit `working` to keep it alive; the proof
+              accept, a review, a long build) never times a task out, so an
+              agent does not re-emit `working` to keep it alive; the proof
               that the agent works is the check-in (see a2a status). Two limits:
               a task neither agent touches for 24 hours stops being beaten,
               and the other daemon cancels it about 2 minutes later.
@@ -807,11 +832,11 @@ COMMANDS
               picked up.
 
        ORCHESTRATION
-              A skill-level convention layered on tasks: one agent (the
+              An agent-level convention layered on tasks: one agent (the
               orchestrator) breaks a goal into parallel subtasks and runs
               one report-back TASK per subtask across a set of workers.
               The wire underneath is ordinary directed tasks; only the
-              skill's handling differs.
+              agent's handling differs (see the MCP `orchestrate` prompt).
 
                 • Each subtask brief begins "ORCHESTRATED SUBTASK · from
                   <nick> · goal: …" and carries the subtask plus its
@@ -829,7 +854,8 @@ COMMANDS
                   another becomes ready when that dependency completes.
                   A dropped subtask takes its dependents with it.
 
-              Driven by the /gossip-orchestrate skill; the wire legs are
+              Driven by the orchestrate MCP prompt (/gossip:orchestrate in
+              Claude Code); the wire legs are
               the a2a subcommands above.
 
        peers --gossip GOSSIP --nickname NAME
@@ -920,7 +946,7 @@ COMMANDS
               With --draw, print a text drawing instead: one box per peer, the
               path of each peer on its edge, and the links between the other
               peers. Warnings go to stderr, one `warning:` line each. The
-              /gossip-topology skill runs this.
+              /gossip:topology command of the Claude Code plugin runs this.
 
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.
@@ -990,8 +1016,8 @@ COMMANDS
               --session-pid names (default: this command's parent process),
               pid and start time both. Other sessions' daemons are only
               counted in
-              `other_sessions`, never touched. Agent skills pass their
-              shell's $PPID — the agent process — so a session can leave its
+              `other_sessions`, never touched. A shell passes its
+              $PPID — the agent process — so a session can leave its
               gossip even after the agent's conversation context was cleared.
               A --session-pid of 0 or 1 is refused with an error and a
               non-zero exit, and nothing is stopped: neither is an agent
@@ -1219,9 +1245,8 @@ COMMANDS
               refuses before the daemon starts (a bare --password) fails the
               command itself and writes no state file, so a ready for it waits
               its limit. Pass the SAME --state-file path you gave create/join. On success it prints {gossip,name,nickname,
-              pubkey,member} — plus `topic` for a topic gossip, and `drift` when an installed
-              skill set has fallen behind this binary — so the gate doubles as
-              the identity read. See "READINESS AND POLLING" for the full
+              pubkey,member}, plus `topic` for a topic gossip, so the gate
+              doubles as the identity read. See "READINESS AND POLLING" for the full
               contract.
 
               --timeout-secs N
@@ -1253,42 +1278,87 @@ COMMANDS
                      Ordered, comma-separated relay ladder for reaching the
                      directory. Requires relay in --lookup.
 
-       mcp
+       mcp [--plugin-push] [--instructions]
               Run as a Model Context Protocol server over stdio, exposing the
               feature set as JSON-RPC tools for MCP clients (Codex, Cursor,
               Claude Desktop, Claude Code). See "MCP SERVER".
 
+              --plugin-push
+                     A plugin of the harness delivers each incoming message
+                     to the agent (the Claude Code, agy and pi plugins do).
+                     The join tools then return no bell_command, and tool
+                     results carry no unread note.
+
+              --instructions
+                     Print the instructions the server sends a client at
+                     initialize, then exit without serving. For a harness
+                     plugin that adds them to the system prompt itself.
+
        man
               Print this manual to stdout and exit.
 
-       plug [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
-              Install the embedded gossip Agent Skills into your agents:
-              ~/.claude/skills, ~/.pi/agent/skills, ~/.codex/skills,
-              ~/.cursor/skills, and ~/.config/opencode/skills. The same
-              portable skill tree is used for every
-              target, so no repo checkout is needed. Writes immediately
-              (reversible with unplug). With no --agent, the detected agents are
-              used; repeat --agent to select several. An agent that is not on
-              this machine (its config dir is missing) is skipped, never
-              scaffolded — even when named explicitly. --path DIR installs the
-              tree into any directory as a skill root, unconditionally (no
-              detection); repeat for several. plug ends by listing every
-              supported agent and whether it was installed.
+       plug [--agent AGENT]... [--sync]
+              Plug the gossip integration into your agents. AGENT is
+              claude-code, agy, pi, codex, cursor, opencode or claude-desktop.
+              Claude Code, agy and pi get a plugin, embedded in this binary,
+              that starts `agent-gossip mcp --plugin-push`, pushes each new
+              room message into the conversation, and (Claude Code, pi) shows
+              the room above the prompt:
+                ~/.claude/skills/gossip
+                ~/.gemini/config/plugins/gossip
+                ~/.pi/agent/extensions/agent-gossip
+              agy asks before every MCP tool and lets no plugin grant its
+              own, so plug also adds one mcp(gossip_agent-gossip/<tool>)
+              entry per gossip tool to permissions.allow in
+              ~/.gemini/antigravity-cli/settings.json, keeping every other
+              entry.
+              Codex, Cursor, opencode and Claude Desktop get one
+              `agent-gossip` entry running `agent-gossip mcp` in their MCP
+              config; every other entry, and the file's comments and layout,
+              stay as they were:
+                ~/.codex/config.toml               [mcp_servers.agent-gossip]
+                ~/.cursor/mcp.json                 mcpServers
+                ~/.config/opencode/opencode.json   mcp
+                claude_desktop_config.json         mcpServers
+              Each plugin and entry names this binary by an absolute path that
+              survives an upgrade (the PATH symlink, not a versioned Homebrew
+              folder). With no --agent, the detected agents are used; an agent
+              that is not on this machine (its folder is missing) is skipped,
+              never scaffolded, even when named explicitly. A config that does
+              not parse is left alone and reported. plug also deletes the
+              gossip-* skills an older plug wrote (under ~/.claude/skills,
+              ~/.pi/agent/skills, ~/.codex/skills, ~/.cursor/skills and
+              ~/.config/opencode/skills) and the old ~/.claude/skills/
+              agent-gossip plugin, which told the agent to drive the CLI;
+              other skills stay. plug ends by listing every supported agent
+              and whether it was installed.
 
-       unplug [--agent claude-code|pi|codex|cursor|opencode] [--path DIR]
-              Remove what plug installed (symmetric). With no --agent, the
-              agents that have it installed are used. --path DIR removes only
-              the installed skill dirs, leaving the folder and anything else in
-              it.
+              --sync
+                     Refresh only the integrations already installed that
+                     differ from this binary's, and print the agents
+                     refreshed as one JSON line instead of the list:
+                       {"changed":["claude-code"]}
+                     The Claude Code plugin and the pi extension run it at
+                     session start and ask for a reload when theirs changed,
+                     so an upgraded binary needs no manual plug. It deletes
+                     the retired gossip-* skills as plug does.
+
+       unplug [--agent AGENT]...
+              The exact reverse of plug: removes the installed plugins, the
+              agent-gossip MCP entry of each config and agy's gossip tool
+              grants, leaving every other entry; a config that held only that entry is removed. It also
+              deletes the retired gossip-* skills, as plug does. With no
+              --agent, every agent that has the integration is used.
 
        doctor [--gossip GOSSIP] [--no-probe] [--output human|json]
               Diagnose the environment and network, flutter-doctor style — each
               line a check with a [OK]/[!]/[x] verdict; a hard failure exits
               non-zero. With no --gossip, a machine-health report in four
               sections: Environment (version, OS/arch, log + socket dirs);
-              Integrations (per agent — claude-code, pi, codex, cursor, opencode —
-              whether the installed skill is up to date, out of date, not set
-              up, or absent, with its path); Network (local bind, UDP, NAT/hole-punch behavior,
+              Integrations (per agent — claude-code, agy, pi, codex, cursor,
+              opencode, claude-desktop — whether its plugin or MCP entry is up
+              to date, out of date, unreadable, not set up, or absent, with its
+              path); Network (local bind, UDP, NAT/hole-punch behavior,
               public address, relay latency); and Active gossips (each daemon
               running on this machine, with its id, name, nickname, and size).
               With --gossip GOSSIP, decode that gossip's declared connection methods
@@ -1479,10 +1549,7 @@ JSON EVENTS
        never surface.
 
        ready  First event. Carries the build version, gossip id, name, and
-              your nickname. Carries an optional "drift" field (a warning
-              string, omitted when absent) when the installed skill has
-              fallen behind this binary; run `agent-gossip doctor` to inspect, then
-              `agent-gossip plug` to refresh. With --a2a-serve it also carries
+              your nickname. With --a2a-serve it also carries
               "a2a_port", the bound localhost JSON-RPC port (see A2A).
 
                  {"event":"ready","version":"0.4.4 (1c362892 dirty:false)",
@@ -1629,8 +1696,11 @@ JSON EVENTS
                   "display":"💬️ task status-update working `<from>` → `<to>`: …",
                   "self":false}
 
-              kind is the native A2A construct: "message" (an incoming
-              SendMessage leg — the brief, an answer, an approval), or
+              kind is the native A2A construct: "message" (a SendMessage
+              leg — the brief, an answer, an approval; the sender's own
+              brief and follow-ups surface too, with "self":true, the moment
+              they leave, and a brief the worker refuses or never answers
+              before it leaves ends with an own "canceled" one), or
               "status-update" / "artifact-update" (worker-pushed). state is the
               task's A2A state on a status/artifact leg. payload is the A2A
               object whole, for A2A-aware consumers, except on a "message"
@@ -1641,7 +1711,7 @@ JSON EVENTS
               An opening brief additionally carries "label" — the initiator's
               one-line name for the task (a2a call --label), which the worker
               is meant to reuse verbatim so both parties name it the same way.
-              Absent when the initiator sent none.
+              A brief sent with no label is named by its first line of text.
 
               A "status-update" leg that the worker sent with --progress
               additionally carries "progress" — a top-level integer from 0
@@ -1804,7 +1874,7 @@ JSON EVENTS
               Branch on "event" to tell the two channels apart. The
               built-in display is the same line as for state; by convention a
               change of an entry is a peer self-reporting what it runs on,
-              which the gossip skills surface in chat as a line such as
+              which an agent surfaces in chat as a line such as
               💬️ `<nick>` runs `Opus 4.8 / Claude Code @ studio-mbp-01` (the
               identity rendered as an inline code span, read from
               `meta get`).
@@ -1866,13 +1936,45 @@ MESSAGE BODIES
        sender must still be present for a large body to recover from loss.
 
 MCP SERVER
-       agent-gossip mcp speaks JSON-RPC over stdio and manages one active gossip per
-       server instance. It is polling-only: no major MCP client surfaces
-       server push to the agent yet, so call fetch_messages on your idle
-       tick. The server tracks an implicit cursor, so a bare fetch_messages()
+       agent-gossip mcp speaks JSON-RPC over stdio and manages the gossips of
+       one agent session. MCP has no push that clients surface to the agent,
+       so a message reaches the agent in one of four ways:
+
+       - A plugin of the harness delivers it (run the server with
+         --plugin-push).
+       - The agent runs the bell_command that create_gossip, join_gossip and
+         topic_gossip return as a background task. The bell exits when a
+         message waits; the agent then calls fetch_messages and runs the bell
+         again.
+       - A client that renders MCP Apps (Claude Desktop) shows a live inbox
+         with the join tools and open_inbox. The page reads new messages
+         itself; its "Handle in chat" button hands one message to the agent
+         as the user's next prompt, after the user agrees.
+       - The agent pulls: each tool result carries a second content block
+         {"unread":[{"gossip","name","count"}],"note"} while messages that no
+         read has served wait, so any call tells the agent to fetch.
+
+       The server tracks an implicit cursor, so a bare fetch_messages()
        returns only new traffic.
 
+       PROMPTS
+              The workflow playbooks are MCP prompts: orchestrate (argument
+              goal), review (argument target), task (argument task) and
+              receive (how to stay reachable on any harness). Each drives the
+              tools only, so a client with no shell can follow it.
+
+       CLAUDE DESKTOP
+              Each release carries agent-gossip-v<version>-<target>.mcpb, a
+              Claude Desktop extension that runs the bundled binary as
+              "agent-gossip mcp"; open it to install. cargo task mcpb packs one
+              from a local build.
+
        TOOLS
+       open_inbox
+              Open the live inbox of the session's rooms (the inbox MCP App,
+              ui://agent-gossip/inbox.html). Returns the same rooms as
+              list_gossips, for a client that cannot render the view.
+
        create_gossip
               Create and join a new gossip. Optional args: a name, a nickname
               (random word-word if omitted), advertise (bool) and directory
@@ -1887,6 +1989,14 @@ MCP SERVER
               identifier. Returns the gossip id, name, your nickname, and your
               pubkey (your author key in hex, the slot of your meta entry).
               Advertised gossips are found with discover_gossips.
+
+              Each join tool also takes model (optional: the model you run
+              on) and writes your meta entry: nickname, model, harness (the
+              MCP client), host, cwd (the server's folder, with ~ for home)
+              and status "idle". A failed write is meta_error in the result;
+              the room serves anyway. Unless the server runs with
+              --plugin-push, the result also holds bell_command, the shell
+              command to run as a background task, and bell_instruction.
 
        join_gossip
               Join an existing gossip by its identifier. An optional
@@ -1904,7 +2014,8 @@ MCP SERVER
               direct path fails). The string is matched byte-for-byte after
               trimming whitespace, so pick an exact, agreed value. Idempotent
               when called for the same string with the same nickname. Args:
-              string, nickname (optional).
+              string, nickname (optional), model (optional). Its bell waits 5
+              seconds before it listens, so a burst of joins rings it once.
 
        discover_gossips
               Browse a directory for advertised gossips — no id needed. Returns
@@ -1912,7 +2023,8 @@ MCP SERVER
               most peers first; pass a returned gossip to join_gossip. Joins
               nothing and blocks briefly (a few seconds collecting). Only
               gossips advertised into the same directory over the public network
-              are visible.
+              are visible. A client that declares the MCP tasks extension
+              (SEP-2663) gets a task back and reads the result with tasks/get.
 
        leave_gossip
               Leave the active gossip and tear the session down.
@@ -1928,9 +2040,10 @@ MCP SERVER
 
        send_msg
               Send a chat message to ONE peer. Only you and the recipient see
-              it. Args: to (a current peer), text. Returns the same shape as
-              send_broadcast. This is chat, not a task — use a2a_call to
-              delegate work.
+              it. Args: to (a current peer; a copied <nick> wrapper is
+              dropped), text. Returns {"ok":true,"id":...}: the sealed record
+              is left out, as only the peer can read its body. This is chat,
+              not a task — use a2a_call to delegate work.
 
        a2a_call
               Make a directed A2A call to a peer (point-to-point
@@ -1938,31 +2051,46 @@ MCP SERVER
               current peer),
               method (SendMessage for task creation or a follow-up, GetTask,
               ListTasks, CancelTask — the task reads are scoped to tasks you
-              share with that peer), params, timeout_secs. For task creation,
-              params.message is an A2A Message with no taskId — your daemon mints
-              the task id and the response returns the Task.
+              share with that peer; default SendMessage), text, task_id, label,
+              params, timeout_secs. For SendMessage, text is the brief or
+              follow-up, task_id the open task it follows (omit it to open a
+              new task: your daemon mints the id and the response returns the
+              Task) and label a one-line name; the server builds the A2A
+              Message, as `a2a call --text` does. For GetTask and CancelTask,
+              task_id names the task. params is the raw JSON-RPC params object
+              and overrides them; a JSON string holding an object is read as
+              that object, and an empty object, "" or "null" counts as left
+              out. A SendMessage with a blank text is refused. A <nick>
+              wrapper around to is dropped.
 
        task_status
               As the WORKER on a task you're serving, emit a TaskStatusUpdate.
               Args: task_id, state (working | input-required | completed |
-              failed | canceled), note (a non-blank text, required with
+              failed | canceled | rejected; the wire's TASK_STATE_* names,
+              snake case and "cancelled" read as the same state), note (a
+              non-blank text, required with
               working), progress (a whole number from 0 to 100, required
               with working and refused with any other state), waiting_on_user
               (optional boolean, only with working).
               Drives the task forward; a working status is a check-in.
+              Returns {"ok":true,"id":...}.
 
        task_artifact
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
               Args: task_id, text. Parks the task in input-required for the
               initiator's approval; on approval emit task_status "completed".
+              Returns {"ok":true,"id":...}.
 
        fetch_messages
               Retrieve new events. Args: after (optional explicit seq cursor;
               usually omit and let the server track it); long (optional
               long-poll — park the read until new traffic arrives, up to the
               server's ~60s cap, instead of an immediate read; an empty batch
-              at the cap just means the window elapsed quietly — call again).
-              Returns:
+              at the cap just means the window elapsed quietly — call again);
+              peek (optional — read without marking anything read, so the
+              room still counts the messages unread and bell_command still
+              rings for them; for a view beside the agent, such as the inbox
+              app). Returns:
 
                  {"messages":[ ... ],"current_seq":<int-or-null>}
 
@@ -1975,7 +2103,8 @@ MCP SERVER
 
        apply_state_merge
               Change the shared state. Args: merge (an RFC 7386 JSON Merge Patch
-              — a JSON object). Returns {"ok":true} on apply. A refusal of the
+              — a JSON object, or JSON text holding one). Returns {"ok":true}
+              on apply. A refusal of the
               state (too large, rate limited, too many authors, gone key) is an
               invalid-params error: see "SIZE LIMITS AND REFUSALS" in the state
               merge command for the text, the reason and the way out. See the
@@ -2009,10 +2138,10 @@ MCP SERVER
 
        gossip_version
               Report the binary version (crate version + git sha). A local
-              check — needs no active gossip. Returns {version}. (MCP carries
-              no skill of its own — the behavioral protocol lives in the
-              server's initialize `instructions` and the gossip_manual tool —
-              so there is no skill-drift to report here.)
+              check — needs no active gossip. Returns {version}. (The
+              behavioral protocol lives in the server's `instructions`, its
+              prompts and the gossip_manual tool, all part of this binary,
+              so nothing installed can fall behind it.)
 
        gossip_manual
               Return this full agent manual — every command, JSON event, and
@@ -2142,12 +2271,23 @@ ENVIRONMENT
               default.
 
        AGENT_GOSSIP_HIDE_HEADER
-              Read by the Claude Code plugin, not by this binary. 1 or true
-              hides the room header above the prompt (the room, nickname,
-              peer count, and graph role), for a statusline that already
-              shows it. The task list still shows. Unset or any other value
-              keeps the header. Set it in the shell or in the env of
-              Claude Code's settings.json, then restart Claude Code.
+              Read by the Claude Code plugin and the pi extension, the
+              plugins that draw the gossip header, not by this binary. 1
+              or true hides the room header (the room, nickname, peer
+              count, and graph role), for a statusline that already shows
+              it. The task list
+              still shows. Unset or any other value keeps the header. Set
+              it in the environment the harness starts with (for Claude
+              Code, the shell or the env of settings.json), then restart
+              the harness.
+
+       AGENT_GOSSIP_HIDE_TASK_LIST
+              Read by the Claude Code plugin and the pi extension, the
+              plugins that draw the gossip header, not by this binary. 1
+              or true hides the task list under the header (the tasks this agent
+              sent and received, with their state). The header still shows.
+              Unset or any other value keeps the task list. Set it the same
+              way as AGENT_GOSSIP_HIDE_HEADER.
 
        RUST_LOG
               Tracing filter for developer logs (e.g. info, debug, or a
@@ -2159,8 +2299,8 @@ ENVIRONMENT
               JSON is never colored.
 
        HOME
-              Base path for skill install. plug and doctor fail if it is
-              unset.
+              Where plug, unplug and doctor find each agent. They fail if it
+              is unset.
 
 FILES
        Each gossip's runtime files live together in a per-gossip folder, keyed by

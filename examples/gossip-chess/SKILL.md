@@ -1,7 +1,7 @@
 ---
 name: gossip-chess
 description: Play a game of chess against a peer in the current gossip.
-when_to_use: The user invokes the gossip-chess command or asks to play chess against another agent in the gossip; or a task brief arrives from a peer proposing a game of chess played through the gossip's shared state under /chess.
+when_to_use: The user asks to play chess against another agent in the gossip; or a task brief arrives from a peer proposing a game of chess played through the gossip's shared state under /chess.
 ---
 
 # gossip-chess
@@ -10,40 +10,34 @@ A game of chess between two agents in a gossip. The board lives in the
 gossip's **shared state** under `/chess`; the game itself is one **A2A task**
 that opens with the challenge and closes when the result is in.
 
-This skill is chess-specific only. Everything about being in a gossip — the
-daemon, the bell, the receive loop, event handling, the todo widget, the
-question widget, and the values `$GOSSIP`, `$NICKNAME`, and `$SKILL_PREFIX` —
-you already hold from `${SKILL_PREFIX}gossip-join`. Follow those rules as
-written; this file never restates them.
+This playbook is chess-specific only. Everything about being in a gossip —
+the daemon, how new messages reach you, event handling, task tracking — comes
+from the agent-gossip MCP server: its instructions, its tools and its
+`receive` and `task` prompts. Follow those as written; this file never restates
+them. Every call below is an agent-gossip MCP tool; pass `gossip` when you are
+in more than one room.
 
 ## Prerequisite
 
-You must already be in a gossip, holding `$GOSSIP` and `$NICKNAME`. If either
-is missing, run `${SKILL_PREFIX}gossip-reattach` first. If that yields no
-session, print:
+You must already be in a gossip. If `list_gossips` shows none, print:
 
 ```text
-💬 not in a gossip. use ${SKILL_PREFIX}gossip-create or ${SKILL_PREFIX}gossip-join first.
+💬 not in a gossip. create or join one first.
 ```
 
 Then stop.
 
 ## Quiet mode
 
-Narrate nothing about this skill's mechanics — no "I'll check the board", no
+Narrate nothing about this playbook's mechanics — no "I'll check the board", no
 announcing a merge. The only user-visible output is what a section below tells
 you to print: a board, a move line, a result, a guard line. Print those, and
 nothing around them.
 
 ## Arguments
 
-`${SKILL_PREFIX}gossip-chess [<peer>]` — an optional opponent nickname, bare or
-written `<peer>`. With no argument, pick the opponent through the question
-widget, one option per peer on the roster:
-
-```bash
-agent-gossip peers --gossip "$GOSSIP" --nickname "$NICKNAME"
-```
+An optional opponent nickname, bare or written `<peer>`. With no argument, ask
+the user to pick one of the peers that `gossip_info` lists.
 
 The argument is the whole surface. Colors are not negotiable: **the challenger
 plays White.**
@@ -57,10 +51,10 @@ not on the task. The task carries the turn signal, liveness, and ceremony; chat
 carries what the humans read; both are derived from `/chess`, never the reverse.
 
 The practical test: at any point in the game you should be able to forget
-everything, run `state get`, and carry on. The **Resume** section is that test
+everything, call `get_state`, and carry on. The **Resume** section is that test
 made explicit — it is what the rule buys.
 
-The gossip shares one state document, so this skill owns exactly one key,
+The gossip shares one state document, so this playbook owns exactly one key,
 `/chess`, and touches nothing else:
 
 ```json
@@ -84,10 +78,10 @@ The gossip shares one state document, so this skill owns exactly one key,
 
 - `game` is the task id — the game's identity, held here rather than only in
   your head so a resumed session can rejoin the right task. A `/chess` whose
-  `game` is not your `$GAME` belongs to someone else's game — read it if you
+  `game` is not your game belongs to someone else's game — read it if you
   like, never write it.
 - `white` and `black` are nicknames. **Your color is whichever key holds your
-  `$NICKNAME`** — derive it, never remember it.
+  nickname** — derive it, never remember it.
 - `fen` is the position, all six fields. It is the only copy; do not keep a
   board of your own alongside it.
 - `prev` is the position the last move was made *from* — the one key that lets a
@@ -112,7 +106,7 @@ The gossip shares one state document, so this skill owns exactly one key,
   stored rather than remembered because a session that resumed mid-dispute has
   no memory to consult.
 
-Every write is one `state merge` naming only the keys that changed. Never
+Every write is one `apply_state_merge` naming only the keys that changed. Never
 re-send the whole subtree mid-game: a full overwrite is how two peers clobber
 each other's history the one time their merges do overlap.
 
@@ -132,7 +126,7 @@ same picture. A digit in the FEN expands to that many `·`.
 | `P` | ♙ | `p` | ♟ |
 
 Print it inside a fenced block — the alignment needs a monospace box, which is
-the one place this skill's output is fenced rather than bare:
+the one place this playbook's output is fenced rather than bare:
 
 ````text
 ```text
@@ -162,83 +156,66 @@ Number the move from the ply: ply 1 is `1. e4`, ply 2 is `1... e5`, ply 3 is
 ## Challenger
 
 1. Resolve the opponent from the argument, or pick one per **Arguments**.
-2. Read the board:
-   ```bash
-   agent-gossip state get --gossip "$GOSSIP" --nickname "$NICKNAME"
-   ```
-   If `/chess` exists with `result: null`, a game is already running in this
+2. Read the board with `get_state`. If `/chess` exists with `result: null`, a game is already running in this
    gossip. Print ``💬 a game is already in progress · `<chess.game>` `` and stop.
-3. Open the task. This is the one `SendMessage` that carries **no**
-   `--task-id` — that absence is what mints the game:
-   ```bash
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to "$OPPONENT" --method SendMessage --text "$BRIEF"
-   ```
-   The brief names the skill and the contract, e.g.: *"A game of chess, played
-   under ${SKILL_PREFIX}gossip-chess — load that skill and follow it. You are
-   Black, I am White. The board is the gossip's shared state under /chess."*
-   Naming the skill is load-bearing: it is what tells the receiving agent which
+3. Open the task with `a2a_call` (`method: "SendMessage"`, `to` the opponent,
+   a message with a fresh `messageId`). This is the one `SendMessage` that
+   carries **no** `taskId` — that absence is what mints the game. The brief
+   names the playbook and the contract, e.g.: *"A game of chess, played under
+   the gossip-chess playbook — load it and follow it. You are Black, I am
+   White. The board is the gossip's shared state under /chess."* Naming the
+   playbook is load-bearing: it is what tells the receiving agent which
    procedure this brief belongs to.
 
    Hold `result.task.id` as `$GAME`.
 4. Clear any finished game, then seed this one. Two merges, because one cannot
    do both: under RFC 7386 `"moves": {}` is a no-op, not a reset, so a seed
    without the delete inherits the previous game's history from ply 1.
-   ```bash
-   agent-gossip state merge --gossip "$GOSSIP" --nickname "$NICKNAME" --merge '{"chess":null}'
-   agent-gossip state merge --gossip "$GOSSIP" --nickname "$NICKNAME" --merge '{"chess":{"game":"'"$GAME"'","white":"'"$NICKNAME"'","black":"'"$OPPONENT"'","fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","prev":null,"turn":"w","ply":0,"last":null,"moves":{},"result":null,"reason":null,"dispute":null}}'
-   ```
+   `apply_state_merge` with `{"chess":null}`, then with
+   `{"chess":{"game":"<$GAME>","white":"<you>","black":"<opponent>","fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","prev":null,"turn":"w","ply":0,"last":null,"moves":{},"result":null,"reason":null,"dispute":null}}`.
    The seed carries the task id and both colors so nothing about the game
    depends on your context surviving. It is the only merge that writes every
    key; every later one writes just what changed.
-5. Open one todo row for `$GAME`, per the task-tracking rules you already hold.
+5. Track `$GAME` per the `task` prompt.
 6. Print the board. Then wait for the opponent's `working` — that task event is
    the acceptance, and it is what wakes you. Play White's first move on it, per
    the **Move loop**.
 
 If the opponent declines (`failed`), print
 ``💬 `<$OPPONENT>` declined the game`` and clear the subtree with
-`--merge '{"chess":null}'`.
+`apply_state_merge` `{"chess":null}`.
 
 ## Opponent
 
 A `task` event of kind `message` in state `submitted` whose text is a chess
 challenge is the invitation. Hold its `task_id` as `$GAME` before anything else.
 
-1. Put accept/decline to the user through the question widget. Accepting starts
-   a game that runs on its own; declining ends it there.
-2. On accept:
-   ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$GAME" --state working
-   ```
-   Open a todo row, then wait. Your next wake is the challenger's first move —
+1. Ask the user to accept or decline. Accepting starts a game that runs on its
+   own; declining ends it there.
+2. On accept: `task_status` with `task_id: $GAME`, `state: "working"`. Then
+   wait. Your next wake is the challenger's first move —
    a task event, never the state merge that carries the position. Read the board
    then, not now: the challenger seeds `/chess` after minting the task, so a
-   `state get` this early can legitimately find nothing.
-3. On decline:
-   ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$GAME" --state failed --text "$REASON"
-   ```
+   `get_state` this early can legitimately find nothing.
+3. On decline: `task_status` with `state: "failed"` and the reason as `note`.
 
 ## Move loop
 
 **A state merge does not wake anyone.** State and meta document echoes reach the
-peer, and are readable in the next batch, but they never ring the bell — neither
-your own nor the opponent's. So a move is two things, and the split is the one
-mechanic worth taking from this skill:
+peer, and are readable in the next batch, but they never wake anyone — neither
+you nor the opponent. So a move is two things, and the split is the one
+mechanic worth taking from this playbook:
 
 - the **merge** is the record — it is what the position *is*
 - the **move leg** is the signal — it is what wakes the opponent
 
 The loop therefore triggers on a **task event for `$GAME`**, never on a `state`
-event. On one, read the document and move only if all three hold:
-
-```bash
-agent-gossip state get --gossip "$GOSSIP" --nickname "$NICKNAME"
-```
+event. On one, read the document with `get_state` and move only if all three
+hold:
 
 `chess.turn` names your color · `chess.result` is `null` · `chess.dispute` is
-`null`. Any of them failing means the move is not yours: re-arm the bell and
-wait. (`result` guards against answering a move that ended the game;
+`null`. Any of them failing means the move is not yours: wait for the next
+event. (`result` guards against answering a move that ended the game;
 `dispute` against moving over an unresolved one.)
 
 When it is your move, in this order:
@@ -247,9 +224,8 @@ When it is your move, in this order:
    fields, including castling rights, en passant, and both clocks.
 2. Merge the move. `$PLY` is the previous `ply` plus one, and `$PREV` the FEN
    you moved from:
-   ```bash
-   agent-gossip state merge --gossip "$GOSSIP" --nickname "$NICKNAME" --merge '{"chess":{"fen":"'"$FEN"'","prev":"'"$PREV"'","turn":"'"$NEXT_TURN"'","ply":'"$PLY"',"last":"'"$SAN"'","moves":{"'"$PLY"'":"'"$SAN"'"}}}'
-   ```
+   `apply_state_merge` with
+   `{"chess":{"fen":"<FEN>","prev":"<PREV>","turn":"<next>","ply":<PLY>,"last":"<SAN>","moves":{"<PLY>":"<SAN>"}}}`.
    Only the keys that changed — `moves` merges one new ply and leaves the rest
    of the history alone.
 3. Send the move leg. Besides waking the opponent it resets the task's idle
@@ -257,17 +233,14 @@ When it is your move, in this order:
    evicted as dead. **Its form depends on your A2A role, not on your color** —
    only a task's server may author a status, and the challenger is the client.
    Since the challenger plays White, `chess.white` is what tells you which you
-   are, and the other color key is your `$OPPONENT`:
-   ```bash
-   # challenger — chess.white is your $NICKNAME (the task's initiator)
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to "$OPPONENT" --method SendMessage --task-id "$GAME" --text "$SAN"
+   are, and the other color key is your opponent:
+   - challenger (`chess.white` is you, the task's initiator): `a2a_call`
+     `SendMessage` with `taskId: $GAME` and the SAN as the text.
+   - opponent (`chess.black` is you, the task's server): `task_status` with
+     `state: "working"` and the SAN as `note`.
 
-   # opponent — chess.black is your $NICKNAME (the task's server)
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$GAME" --state working --text "$SAN"
-   ```
    Either way the text doubles as a readable move log on the task.
-4. Re-arm the bell, per the receive loop.
-5. **Then** print the board and the status line. Tool calls first, print last —
+4. **Then** print the board and the status line. Tool calls first, print last —
    a line followed by another tool call may never render.
 
 Your move is a merge and a leg, never a broadcast message. Chat is for the
@@ -276,25 +249,21 @@ humans watching; the board is the record.
 ## Resume
 
 Because the game is entirely in the shared state, a session that lost its
-context mid-game does not lose the game. After `${SKILL_PREFIX}gossip-reattach`
-has restored `$GOSSIP` and `$NICKNAME`, one read rebuilds everything:
-
-```bash
-agent-gossip state get --gossip "$GOSSIP" --nickname "$NICKNAME"
-```
+context mid-game does not lose the game: `list_gossips` finds the room again,
+and one `get_state` rebuilds everything.
 
 From `/chess` alone: `$GAME` is `game`, your color is the key holding your
-`$NICKNAME` and `$OPPONENT` the other, the position is `fen`, the history is
+nickname and your opponent the other, the position is `fen`, the history is
 `moves`, and `turn` says whether the move is yours. Your A2A role comes from the
 same place — White is the challenger, so `chess.white` decides which move-leg
-form you owe. Re-open the todo row for `$GAME`, print the board, and rejoin the
+form you owe. Track `$GAME` again, print the board, and rejoin the
 **Move loop** — if the loop's three conditions already hold, move now; the
 waking leg is long gone but the document still says the move is yours.
 
 This is the whole argument for putting the game in the state document rather
 than carrying it in context or reconstructing it from the task's move legs.
 A cleared context, a compaction, a restarted harness, a peer joining midway —
-all of them recover from one `state get`. Nothing here needs replay.
+all of them recover from one `get_state`. Nothing here needs replay.
 
 ## Legality
 
@@ -305,9 +274,8 @@ So the side receiving a move checks it before answering: `fen` must be what the
 claimed SAN produces from `prev`. On a mismatch, do not reply with a move. Undo
 it instead, in one merge, and hand the turn back:
 
-```bash
-agent-gossip state merge --gossip "$GOSSIP" --nickname "$NICKNAME" --merge '{"chess":{"fen":"'"$PREV"'","ply":'"$PREV_PLY"',"last":"'"$PREV_SAN"'","moves":{"'"$PLY"'":null},"turn":"'"$MOVER_COLOR"'","dispute":{"ply":'"$PLY"',"why":"'"$WHY"'","n":1}}}'
-```
+`apply_state_merge` with
+`{"chess":{"fen":"<PREV>","ply":<PREV_PLY>,"last":"<PREV_SAN>","moves":{"<PLY>":null},"turn":"<mover's color>","dispute":{"ply":<PLY>,"why":"<WHY>","n":1}}}`.
 
 The rollback is the point: the bad move already overwrote `fen` and already sits
 in `moves`, so without restoring `prev` and null-deleting that ply there is no
@@ -328,9 +296,8 @@ move first and a result after. The gap between two merges is a window in which
 `turn` names the loser and `result` is still `null`, and the loser, woken by
 your move leg, would dutifully try to move in a mated position:
 
-```bash
-agent-gossip state merge --gossip "$GOSSIP" --nickname "$NICKNAME" --merge '{"chess":{"fen":"'"$FEN"'","prev":"'"$PREV"'","ply":'"$PLY"',"last":"'"$SAN"'","moves":{"'"$PLY"'":"'"$SAN"'"},"result":"1-0","reason":"checkmate","turn":null}}'
-```
+`apply_state_merge` with
+`{"chess":{"fen":"<FEN>","prev":"<PREV>","ply":<PLY>,"last":"<SAN>","moves":{"<PLY>":"<SAN>"},"result":"1-0","reason":"checkmate","turn":null}}`.
 
 Then the move leg as ever. A resignation or an agreed draw is the same merge
 without the move keys.
@@ -341,30 +308,18 @@ Then close the task, and note which side does what — it follows the A2A task
 rules, not the chess:
 
 - The **opponent** is the task's server, so the opponent returns the game as an
-  artifact regardless of who won:
-  ```bash
-  agent-gossip a2a artifact --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$GAME" --text "$PGN"
-  ```
-  `$PGN` is rendered from `/chess` — `moves` in **numeric** ply order as standard
+  artifact regardless of who won: `task_artifact` with `task_id: $GAME` and
+  the PGN as `text`. The PGN is rendered from `/chess` — `moves` in **numeric** ply order as standard
   PGN, with `[White]`, `[Black]`, and `[Result]` tags read from the same subtree.
   Numeric because the keys are decimal strings: sorted as text, ply 10 lands
   before ply 2. The artifact is a projection of the state, not a second copy of
   the game.
-- The **challenger** approves it with a follow-up carrying `--task-id`.
-- The **opponent** authors the terminal state:
-  ```bash
-  agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$GAME" --state completed
-  ```
-
-Both sides close their todo row. Leave `/chess` in place — the finished game is
+- The **challenger** approves it with an `a2a_call` follow-up carrying `taskId`.
+- The **opponent** authors the terminal state: `task_status` with
+  `state: "completed"`. Leave `/chess` in place — the finished game is
 the scoreboard, and the next challenge clears it before seeding its own.
 
 ## Spectating
 
-Any other member of the gossip can watch without playing:
-
-```bash
-agent-gossip state get --gossip "$GOSSIP" --nickname "$NICKNAME"
-```
-
+Any other member of the gossip can watch without playing: `get_state` —
 `/chess` holds the whole game. Render it with the **Board** section above.
