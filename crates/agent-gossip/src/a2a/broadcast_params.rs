@@ -32,8 +32,8 @@ use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
-    META_LABEL, WorkerLeg, ipc_command, node, receipt, served, status_update_params, task_record,
-    wire,
+    META_LABEL, NonTextParts, WorkerLeg, ipc_command, node, receipt, served, status_update_params,
+    task_record, wire,
 };
 use crate::emission;
 
@@ -1852,7 +1852,7 @@ fn surface_own_send(own: &OwnSend<'_>, app: &A2aApp) {
         state: Some(rec.state),
         text,
         label,
-        message: parsed.map(Box::new),
+        payload: parsed.map(|parsed| Box::new(NonTextParts::of(parsed))),
         is_self: true,
     });
 }

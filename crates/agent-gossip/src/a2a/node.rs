@@ -1178,7 +1178,7 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         state: rec_state,
         text,
         label: label.map(str::to_owned),
-        message: Some(Box::new(payload.clone())),
+        payload: Some(Box::new(crate::a2a::NonTextParts::of(payload.clone()))),
         is_self: false,
     });
     // The reminder repeats an unanswered brief or follow-up. A brief counts too: a worker that
@@ -1348,7 +1348,7 @@ mod classify_tests {
             state: Some(TaskState::Working),
             text: String::from("approved"),
             label: None,
-            message: None,
+            payload: None,
             is_self,
         }
     }

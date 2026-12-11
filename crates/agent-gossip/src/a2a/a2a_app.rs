@@ -587,7 +587,7 @@ impl A2aApp {
                 state: Some(TaskState::Canceled),
                 text: String::new(),
                 label,
-                message: None,
+                payload: None,
                 is_self: true,
             });
         }

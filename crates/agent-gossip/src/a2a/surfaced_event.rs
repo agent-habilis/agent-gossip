@@ -8,7 +8,7 @@ use tokio::sync::oneshot::Sender;
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::poll_read::PollRead;
-use crate::a2a::{tuning, wire};
+use crate::a2a::{NonTextParts, tuning, wire};
 use crate::emission::OutputEvent;
 
 /// One surfaced event tagged with its daemon-local sequence number.
@@ -262,7 +262,9 @@ fn event_bytes(event: &OutputEvent) -> usize {
                 .map_or(0, |document| document_bytes(document));
             event.body.as_str().len() + document_bytes
         }
-        OutputEvent::TaskMessage { text, .. } => text.len(),
+        OutputEvent::TaskMessage { text, payload, .. } => {
+            text.len() + payload.as_deref().map_or(0, NonTextParts::bytes)
+        }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
         OutputEvent::NicknameHeld { nickname } => nickname.len(),
         OutputEvent::Ready { .. }
@@ -908,6 +910,51 @@ mod tests {
         assert_eq!(buffer.count(), 16, "the oldest events left");
         assert_eq!(buffer.latest_seq(), newest, "the newest event stays");
         assert_eq!(buffer.lost_to_bytes(), 144, "the loss is counted");
+    }
+
+    /// A task leg's file part shows as `[file <name>]` in its text, so the cap must count the
+    /// part itself: else 1000 legs each holding a large inline file pass under a cap of bytes.
+    #[test]
+    fn the_ring_counts_the_non_text_parts_of_a_task_message() {
+        const KIB: usize = 1024;
+        let mut buffer = SurfacedEvents::with_byte_cap(1000, 16 * KIB);
+        for index in 0..160 {
+            let mut message = crate::a2a::Message::text(crate::a2a::Role::User, "short brief");
+            message.parts.push(crate::a2a::Part {
+                raw: Some("r".repeat(KIB)),
+                filename: Some("notes.bin".to_owned()),
+                ..crate::a2a::Part::default()
+            });
+            buffer.push(OutputEvent::TaskMessage {
+                id: format!("m{index}"),
+                ts: habilis_network::protocol::UnixSecs::ZERO,
+                mesh: String::from("mesh"),
+                author: String::from("initiator"),
+                author_key: key_of("initiator"),
+                peer: String::from("worker"),
+                task_id: String::from("t"),
+                state: Some(TaskState::Working),
+                text: "[file notes.bin]".to_owned(),
+                label: None,
+                payload: Some(Box::new(crate::a2a::NonTextParts::of(message))),
+                is_self: true,
+            });
+        }
+
+        assert!(
+            buffer.held_bytes() <= 16 * KIB,
+            "10 times the cap of file parts offered, the ring holds {} bytes",
+            buffer.held_bytes()
+        );
+        assert!(
+            buffer.count() < 16,
+            "each leg holds more than 1 KiB, so fewer than 16 fit: {}",
+            buffer.count()
+        );
+        assert!(
+            buffer.lost_to_bytes() > 0,
+            "the byte cap dropped the oldest legs"
+        );
     }
 
     /// A State change keeps the whole document in the ring, so the byte cap counts it.

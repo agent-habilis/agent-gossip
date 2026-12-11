@@ -32,7 +32,7 @@ fn a_task_message_payload_keeps_its_non_text_parts_and_drops_the_text_parts() {
         state: None,
         text: "the brief".to_owned(),
         label: None,
-        message: Some(Box::new(message)),
+        payload: Some(Box::new(crate::a2a::NonTextParts::of(message))),
         is_self: false,
     })
     .expect("a task leg has a JSON line");
@@ -64,7 +64,7 @@ fn a_task_message_line_names_the_key_of_its_sender_when_two_senders_share_a_name
             state: None,
             text: "the brief".to_owned(),
             label: None,
-            message: None,
+            payload: None,
             is_self: false,
         };
         parse(&simple_event::event_json(&leg).expect("a task leg has a JSON line"))
@@ -1301,7 +1301,7 @@ fn a_task_message_line_keeps_the_time_of_its_leg() {
         state: None,
         text: "the brief".to_owned(),
         label: None,
-        message: None,
+        payload: None,
         is_self: false,
     };
     let line = simple_event::event_json(&leg).expect("a task leg has a JSON line");

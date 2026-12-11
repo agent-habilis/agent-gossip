@@ -645,16 +645,6 @@ pub(super) fn format_task_json(
     )
 }
 
-/// The leg's `Message` without its text parts: the text is already in `body`
-/// and `display`, and a third copy would triple a long brief in every poll.
-fn message_without_text(message: &crate::a2a::Message) -> Option<serde_json::Value> {
-    let mut value = serde_json::to_value(message).ok()?;
-    if let Some(serde_json::Value::Array(parts)) = value.get_mut("parts") {
-        parts.retain(|part| part.get("text").is_none());
-    }
-    Some(value)
-}
-
 /// `display` line for a `state` event: `` 💬️ `<author>` changed shared state ``,
 /// or `💬️ you changed shared state` for your own write. A peer's nick is
 /// backtick-wrapped like every other event so an agent's markdown renderer keeps
@@ -764,7 +754,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
             state,
             text,
             label,
-            message,
+            payload,
             is_self,
         } => {
             let display = task_display(TaskDisplayParams {
@@ -774,7 +764,9 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 state: *state,
                 body: text,
             });
-            let payload = message.as_deref().and_then(message_without_text);
+            let payload = payload
+                .as_deref()
+                .and_then(|payload| serde_json::to_value(payload.message()).ok());
             let pubkey = author_key.to_string();
             let ts = ts.as_secs();
             let line = TaskLine {

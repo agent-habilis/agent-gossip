@@ -121,8 +121,8 @@ pub enum OutputEvent {
         /// one — absent from a peer that does not set it.
         label: Option<String>,
         /// The A2A `Message` the leg carried, for its non-text parts (a file's
-        /// `Part.url`). `None` when the leg has no message to show.
-        message: Option<Box<crate::a2a::Message>>,
+        /// `Part.url`): `text` holds its text. `None` when the leg has no message to show.
+        payload: Option<Box<crate::a2a::NonTextParts>>,
         /// `true` when the local node sent the leg.
         is_self: bool,
     },

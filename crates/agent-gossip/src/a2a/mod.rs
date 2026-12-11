@@ -4,8 +4,8 @@ pub use self::extensions::{
 };
 pub use self::model::{
     A2aRpcId, AgentCapabilities, AgentCard, AgentExtension, AgentInterface, AgentSkill, Artifact,
-    Message, MessageId, PROTOCOL_VERSION, Part, Role, TaskArtifactUpdate, TaskId, TaskState,
-    TaskStatus, TaskStatusUpdate, friendly_state,
+    Message, MessageId, NonTextParts, PROTOCOL_VERSION, Part, Role, TaskArtifactUpdate, TaskId,
+    TaskState, TaskStatus, TaskStatusUpdate, friendly_state,
 };
 
 pub(crate) mod a2a_app;
