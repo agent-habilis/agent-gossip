@@ -37,8 +37,8 @@ pub(super) async fn detach_if_asked(
     if !shared.detach {
         return Ok(());
     }
-    let stderr_file = launch_stderr_file()?;
-    let launched = launch(shared, stdin_secret, &stderr_file).await;
+    let (stderr_file, stderr) = launch_stderr_file()?;
+    let launched = launch(shared, stdin_secret, &stderr_file, stderr).await;
     let _ = std::fs::remove_file(&stderr_file);
     print_ready_identity(&launched?);
     std::process::exit(0)
@@ -48,9 +48,10 @@ async fn launch(
     shared: &SharedServerOpts,
     stdin_secret: Option<&str>,
     stderr_file: &Path,
+    stderr: std::fs::File,
 ) -> Result<ready_state_file::ReadyStateFile> {
     let deadline = Instant::now() + READY_TIMEOUT;
-    let child = spawn_daemon(shared, stdin_secret, stderr_file)?;
+    let child = spawn_daemon(shared, stdin_secret, stderr)?;
     serve_or_end(child, stderr_file, deadline).await
 }
 
@@ -98,17 +99,34 @@ async fn serves(
     }
 }
 
-fn launch_stderr_file() -> Result<PathBuf> {
-    let folder = crate::runtime_base().join(LAUNCH_DIR);
-    std::fs::create_dir_all(&folder)
-        .with_context(|| format!("create the launch folder {}", folder.display()))?;
-    Ok(folder.join(format!("{}.stderr", uuid::Uuid::new_v4().simple())))
+/// The stderr of a failed start can name the user's paths or secrets, so it lives in the private
+/// runtime base, in a file that is new and only the user reads.
+fn launch_stderr_file() -> Result<(PathBuf, std::fs::File)> {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+
+    let base = crate::ensure_runtime_base().context("prepare the runtime folder")?;
+    let folder = base.join(LAUNCH_DIR);
+    match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("create the launch folder {}", folder.display()));
+        }
+    }
+    let path = folder.join(format!("{}.stderr", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let file = options
+        .open(&path)
+        .with_context(|| format!("create {}", path.display()))?;
+    Ok((path, file))
 }
 
 fn spawn_daemon(
     shared: &SharedServerOpts,
     stdin_secret: Option<&str>,
-    stderr_file: &Path,
+    stderr: std::fs::File,
 ) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command.args(daemon_args(std::env::args_os().skip(1), std::process::id()));
@@ -120,8 +138,6 @@ fn spawn_daemon(
     });
     // The event stream carries message bodies and has no reader once the launcher exits. Errors go
     // to a file of this launch only, so a failed start can say why; the daemon logs to its log file.
-    let stderr = std::fs::File::create(stderr_file)
-        .with_context(|| format!("create {}", stderr_file.display()))?;
     command.stdout(std::process::Stdio::null()).stderr(stderr);
     let mut child = command
         .spawn()
@@ -219,6 +235,21 @@ mod tests {
             matches!(left, ProcessStart::Gone),
             "the launcher ends and reaps the child of a failed start: {left:?}"
         );
+    }
+
+    #[test]
+    fn the_launch_stderr_file_is_new_and_only_the_user_reads_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (path, file) = super::launch_stderr_file().expect("the runtime folder is writable");
+        let mode = file
+            .metadata()
+            .expect("the file was just made")
+            .permissions()
+            .mode();
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(mode & 0o777, 0o600, "a failed start's reason is the user's");
     }
 
     fn args(values: &[&str]) -> Vec<OsString> {
