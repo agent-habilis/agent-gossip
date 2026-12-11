@@ -75,10 +75,7 @@ fn the_waiting_on_tag_is_an_unknown_argument() {
         ],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "--waiting-on must not be accepted"
-    );
+    assert!(!out.status.success(), "--waiting-on must not be accepted");
     assert!(
         stderr.contains("unexpected argument"),
         "the parser must name the unknown flag, got: {stderr}"
@@ -94,10 +91,7 @@ fn the_waiting_flag_is_an_unknown_argument() {
         &["--text", "on it", "--progress", "50", "--waiting", "peer"],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "--waiting must not be accepted"
-    );
+    assert!(!out.status.success(), "--waiting must not be accepted");
     assert!(
         stderr.contains("unexpected argument"),
         "the parser must name the unknown flag, got: {stderr}"

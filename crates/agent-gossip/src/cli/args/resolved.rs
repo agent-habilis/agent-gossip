@@ -147,13 +147,8 @@ mod tests {
 
     #[test]
     fn explicit_transport_with_relay_names_the_relay() {
-        let resolved = resolve_flags(&[
-            "--lookup",
-            "relay",
-            "--transport",
-            "udp,webrtc,relay",
-        ])
-        .expect("an explicit list with relay resolves");
+        let resolved = resolve_flags(&["--lookup", "relay", "--transport", "udp,webrtc,relay"])
+            .expect("an explicit list with relay resolves");
         assert_eq!(
             resolved.transport,
             policy(false, true),
