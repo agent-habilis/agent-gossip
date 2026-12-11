@@ -10,6 +10,7 @@ use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
 use super::daemon_cursor::{self, CursorWrites, DaemonCursor};
+use super::shell_word::shell_word;
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
@@ -497,20 +498,8 @@ fn terminal_join_command(
     command.push("--password-stdin".to_owned());
     command.push("--".to_owned());
     command.push(gossip.to_owned());
-    let quoted: Vec<String> = command.iter().map(|word| shell_quoted(word)).collect();
+    let quoted: Vec<String> = command.iter().map(|word| shell_word(word)).collect();
     quoted.join(" ")
-}
-
-/// `word` as 1 word of a POSIX shell. A word of only safe characters stays bare, so the common command
-/// reads as typed.
-fn shell_quoted(word: &str) -> String {
-    let safe =
-        |character: char| character.is_ascii_alphanumeric() || "-_./=:,@%+".contains(character);
-    if !word.is_empty() && word.chars().all(safe) {
-        return word.to_owned();
-    }
-    let pieces: Vec<&str> = word.split('\'').collect();
-    format!("'{}'", pieces.join(r"'\''"))
 }
 
 /// What the `--detach` launcher prints once the daemon serves.
