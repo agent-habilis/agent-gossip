@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { agentGossipBin } from '../lib/gossip-core.ts';
 import type { Room } from '../lib/host.ts';
@@ -9,6 +8,7 @@ import {
   dataDir,
   findAgyPid,
   isAlive,
+  isMainModule,
   readPusher,
   roomsOf,
   shellQuote,
@@ -50,8 +50,9 @@ export function askText(rooms: readonly Room[], command: string): string {
   ].join('\n');
 }
 
+// The id comes from agy's hook input: as a file name it must not climb out of `asked/`.
 function askMarker(dir: string, conversationId: string): string {
-  return path.join(dir, 'asked', conversationId);
+  return path.join(dir, 'asked', conversationId.replaceAll(/[^A-Za-z0-9_-]/g, '_'));
 }
 
 /** Whether the hook asked in this conversation within the last ASK_EVERY_MS. */
@@ -63,16 +64,30 @@ function askedRecently(dir: string, conversationId: string, now: number): boolea
   }
 }
 
-function markAsked(dir: string, conversationId: string): void {
+/**
+ * Record the ask, and drop the markers whose window ended: they answer nothing any more, and `asked/`
+ * then holds one marker per conversation asked in the last ASK_EVERY_MS, not one per conversation ever.
+ */
+function markAsked(dir: string, conversationId: string, now: number): void {
   const marker = askMarker(dir, conversationId);
-  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  const folder = path.dirname(marker);
+  fs.mkdirSync(folder, { recursive: true });
+  for (const entry of fs.readdirSync(folder)) {
+    const file = path.join(folder, entry);
+    try {
+      if (now - fs.statSync(file).mtimeMs >= ASK_EVERY_MS) fs.rmSync(file, { force: true });
+    } catch {
+      // Removed by a hook that ran at the same time.
+    }
+  }
   fs.writeFileSync(marker, '');
+  fs.utimesSync(marker, now / 1000, now / 1000);
 }
 
 /** Whether the hook should ask, and record the ask so the next invocations stay quiet. */
 export function shouldAsk(dir: string, conversationId: string, now: number = Date.now()): boolean {
   if (askedRecently(dir, conversationId, now)) return false;
-  markAsked(dir, conversationId);
+  markAsked(dir, conversationId, now);
   return true;
 }
 
@@ -91,13 +106,13 @@ async function main(): Promise<HookOutput> {
   if (pusher !== null && pusher.conversationId === conversationId && isAlive(pusher.pid)) return {};
   if (askedRecently(dir, conversationId, Date.now())) return {};
   const rooms = await roomsOf(agentGossipBin(), agyPid);
-  if (rooms.length === 0) return {};
-  markAsked(dir, conversationId);
+  if (rooms === null || rooms.length === 0) return {};
+  markAsked(dir, conversationId, Date.now());
   const step: Step = { systemMessage: { systemMessage: askText(rooms, pusherCommand(PLUGIN_ROOT, dir, agyPid)) } };
   return { injectSteps: [step] };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url, process.argv[1])) {
   main()
     .catch((): HookOutput => ({}))
     .then((out) => process.stdout.write(JSON.stringify(out)));

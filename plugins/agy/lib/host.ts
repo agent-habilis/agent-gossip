@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { parseSessionList } from './gossip-core.ts';
 import type { RoomEntry } from './gossip-core.ts';
@@ -68,6 +68,19 @@ export function findAgyPid(start: number = process.ppid, table = processTable())
   return null;
 }
 
+/**
+ * Whether the module at `moduleUrl` is the script node was started with. Node runs the real file of a
+ * symlinked script, so `import.meta.url` names the target: the script path is resolved the same way.
+ */
+export function isMainModule(moduleUrl: string, script: string | undefined): boolean {
+  if (!script) return false;
+  try {
+    return moduleUrl === pathToFileURL(fs.realpathSync(script)).href;
+  } catch {
+    return false;
+  }
+}
+
 export function isAlive(pid: unknown): boolean {
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 1) return false;
   try {
@@ -99,14 +112,59 @@ export function parseRooms(stdout: string): Room[] {
   return parseSessionList(stdout).filter(isRoom);
 }
 
-export async function roomsOf(bin: string, agyPid: number): Promise<Room[]> {
-  const res = await runCli(bin, ['session', '--session-pid', String(agyPid)]);
-  return res.ok ? parseRooms(res.stdout) : [];
+/** The rooms of the agy process, or `null` when the lookup failed: a failure is not a session that left them all. */
+export async function roomsOf(bin: string, agyPid: number, cli: typeof runCli = runCli): Promise<Room[] | null> {
+  const res = await cli(bin, ['session', '--session-pid', String(agyPid)]);
+  return res.ok ? parseRooms(res.stdout) : null;
 }
 
 /** Where the record of the pusher that serves the agy process `agyPid` lives. */
 export function pusherFile(dir: string, agyPid: number): string {
   return path.join(dir, 'pushers', `${agyPid}.json`);
+}
+
+/** Where the pusher of the agy process `agyPid` keeps a cursor per room. */
+export function cursorDir(dir: string, agyPid: number): string {
+  return path.join(dir, 'cursors', String(agyPid));
+}
+
+/** Whether a process's command line is a pusher's: a pid in a stale record may now be any process. */
+export function isPusherCommand(args: string | null): boolean {
+  return args !== null && /(^|[\s/])push\.ts(\s|$)/.test(args);
+}
+
+/** The command line of `pid`, or `null` when no such process runs. */
+export function commandLineOf(pid: number): string | null {
+  if (!isAlive(pid)) return null;
+  try {
+    return execFileSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remove the pusher records and cursors of agy processes that are gone. The data dir is shared by
+ * every agy process, so without this it would keep one record and one cursor folder per agy run
+ * forever; with it, it keeps one per process that runs. Liveness is a signal check, not `ps`: agy's
+ * terminal sandbox can hide the process tree, and a hidden agy must keep its state.
+ */
+export function pruneGoneAgyState(dir: string, alive: (pid: number) => boolean = isAlive): void {
+  const running = (name: string) => alive(Number(name));
+  for (const [folder, name] of [
+    ['pushers', (entry: string) => entry.replace(/\.json$/, '')],
+    ['cursors', (entry: string) => entry],
+  ] as const) {
+    let entries: string[] = [];
+    try {
+      entries = fs.readdirSync(path.join(dir, folder));
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!running(name(entry))) fs.rmSync(path.join(dir, folder, entry), { recursive: true, force: true });
+    }
+  }
 }
 
 export function readPusher(dir: string, agyPid: number): PusherRecord | null {

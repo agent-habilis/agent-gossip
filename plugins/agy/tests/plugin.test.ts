@@ -1,13 +1,28 @@
 import { expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { askText, pusherCommand, shouldAsk } from '../hooks/pre-invocation.ts';
 import { pusherArgs } from '../lib/detach.ts';
 import { formatPush } from '../lib/events.ts';
 import { agentGossipBin, maxSeqOf, splitPolledEvents } from '../lib/gossip-core.ts';
-import { findAgyPid, isAgyCommand, parseRooms, shellQuote } from '../lib/host.ts';
+import { Pusher } from '../push.ts';
+import {
+  cursorDir,
+  findAgyPid,
+  isAgyCommand,
+  isMainModule,
+  isPusherCommand,
+  parseRooms,
+  pruneGoneAgyState,
+  pusherFile,
+  roomsOf,
+  shellQuote,
+  writeJsonAtomic,
+} from '../lib/host.ts';
 
 const room = { gossip: 'abcdefghijklmnopqrstuvwxyz', name: 'dagger-tack', nickname: 'quake-mesh' };
 
@@ -84,3 +99,69 @@ test('the detached pusher gets the launcher arguments without the detach flag', 
   ]);
 });
 
+
+const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-'));
+
+test('a script started through a symlink still runs as the main module', () => {
+  // The temp folder can itself sit behind a link (/var on macOS).
+  const dir = fs.realpathSync(tempDir());
+  const real = path.join(dir, 'real.ts');
+  fs.writeFileSync(real, '');
+  fs.symlinkSync(real, path.join(dir, 'link.ts'));
+  expect(isMainModule(pathToFileURL(real).href, path.join(dir, 'link.ts')), 'agy runs the plugin through a link').toBe(true);
+  expect(isMainModule(pathToFileURL(real).href, path.join(dir, 'other.ts')), 'another script is not main').toBe(false);
+  expect(isMainModule(pathToFileURL(real).href, undefined)).toBe(false);
+});
+
+test('a conversation id cannot place its ask marker outside asked/', () => {
+  const dir = tempDir();
+  expect(shouldAsk(dir, '../../escape', Date.now())).toBe(true);
+  expect(fs.readdirSync(dir), 'only the asked folder is written').toEqual(['asked']);
+});
+
+test('asked/ keeps only the markers of the current window, when fed 10 times as many conversations', () => {
+  const dir = tempDir();
+  const now = Date.now();
+  for (let index = 0; index < 640; index += 1) shouldAsk(dir, `conv-${index}`, now);
+  expect(shouldAsk(dir, 'late', now + 6 * 60 * 1000)).toBe(true);
+  expect(fs.readdirSync(path.join(dir, 'asked')), 'the expired markers are gone').toEqual(['late']);
+});
+
+test('only a pusher process is taken for the pusher of a stale record', () => {
+  expect(isPusherCommand("node /home/u/.gemini/config/plugins/gossip/push.ts --data /d --agy-pid 4"), 'the pusher').toBe(true);
+  expect(isPusherCommand('/usr/bin/vim notes.txt'), 'a reused pid').toBe(false);
+  expect(isPusherCommand('node /tmp/not-push.ts.bak'), 'a name that only contains it').toBe(false);
+  expect(isPusherCommand(null), 'no process').toBe(false);
+});
+
+test('a new pusher does not stop a process that took the pid of the old one', async () => {
+  const dir = tempDir();
+  const bystander = spawn('sleep', ['30']);
+  try {
+    writeJsonAtomic(pusherFile(dir, process.pid), { pid: bystander.pid, conversationId: 'old', started: 0 });
+    new Pusher({ bin: 'agent-gossip', dir, agyPid: process.pid, conversationId: 'new' }).claim();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(bystander.exitCode, 'the bystander still runs').toBeNull();
+    expect(bystander.signalCode).toBeNull();
+  } finally {
+    bystander.kill();
+  }
+});
+
+test('the records and cursors of gone agy processes are pruned, and a live one keeps its own', () => {
+  const dir = tempDir();
+  for (const pid of [101, 202]) {
+    writeJsonAtomic(pusherFile(dir, pid), { pid: 1, conversationId: 'c', started: 0 });
+    writeJsonAtomic(path.join(cursorDir(dir, pid), 'room.seq'), 3);
+  }
+  pruneGoneAgyState(dir, (pid) => pid === 202);
+  expect(fs.readdirSync(path.join(dir, 'pushers'))).toEqual(['202.json']);
+  expect(fs.readdirSync(path.join(dir, 'cursors'))).toEqual(['202']);
+});
+
+test('a failed session lookup is no room list, so the pusher keeps its watchers', async () => {
+  const failed = async () => ({ ok: false, stdout: '' });
+  const answered = async () => ({ ok: true, stdout: '{"sessions":[{"gossip":"g","nickname":"n"}]}' });
+  expect(await roomsOf('agent-gossip', 1, failed)).toBeNull();
+  expect(await roomsOf('agent-gossip', 1, answered)).toEqual([{ gossip: 'g', nickname: 'n' }]);
+});

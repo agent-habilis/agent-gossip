@@ -7,9 +7,14 @@ import { formatPush } from './lib/events.ts';
 import { agentGossipBin, formatGapLine, maxSeqOf, parseEventArray, splitGap, splitPolledEvents } from './lib/gossip-core.ts';
 import type { Room } from './lib/host.ts';
 import {
+  commandLineOf,
+  cursorDir,
   dataDir,
   findAgyPid,
   isAlive,
+  isMainModule,
+  isPusherCommand,
+  pruneGoneAgyState,
   pusherFile,
   readPusher,
   roomsOf,
@@ -47,22 +52,8 @@ function sendMessage(conversationId: string, text: string): Promise<boolean> {
   });
 }
 
-function cursorFile(dir: string, key: string): string {
-  return path.join(dir, 'cursors', `${key.replaceAll(/[^A-Za-z0-9_-]/g, '_')}.seq`);
-}
-
-function readCursor(dir: string, key: string): number {
-  const value = Number(fs.readFileSync(cursorFile(dir, key), 'utf8'));
-  if (!Number.isFinite(value)) throw new Error('bad cursor');
-  return value;
-}
-
-function writeCursor(dir: string, key: string, seq: number): void {
-  writeJsonAtomic(cursorFile(dir, key), seq);
-}
-
 function roomKey(room: Room): string {
-  return `${room.gossip.slice(0, 32)}-${room.nickname}-${room.pid ?? ''}`;
+  return `${room.gossip.slice(0, 32)}-${room.nickname}-${room.pid ?? ''}`.replaceAll(/[^A-Za-z0-9_-]/g, '_');
 }
 
 interface PusherOptions {
@@ -72,24 +63,46 @@ interface PusherOptions {
   conversationId: string;
 }
 
+/** What the pusher runs outside itself: the agent-gossip CLI, and the post into the conversation. */
+export interface PusherDeps {
+  cli: typeof runCli;
+  send: (conversationId: string, text: string) => Promise<boolean>;
+}
+
 /**
  * One pusher per agy process: a newer one (say, after /new opened another conversation) stops the
  * older, and it exits when agy exits. It posts each batch of waking events into the conversation that
  * started it, which wakes that conversation when idle.
  */
-class Pusher {
+export class Pusher {
   bin: string;
   dir: string;
   agyPid: number;
   conversationId: string;
+  deps: PusherDeps;
+  // One per room of the agy process, capped at MAX_ROOMS; a room that leaves aborts its watcher.
   watchers = new Map<string, AbortController>();
   controller = new AbortController();
 
-  constructor({ bin, dir, agyPid, conversationId }: PusherOptions) {
+  constructor({ bin, dir, agyPid, conversationId }: PusherOptions, deps: PusherDeps = { cli: runCli, send: sendMessage }) {
     this.bin = bin;
     this.dir = dir;
     this.agyPid = agyPid;
     this.conversationId = conversationId;
+    this.deps = deps;
+  }
+
+  cursorFile(key: string): string {
+    return path.join(cursorDir(this.dir, this.agyPid), `${key}.seq`);
+  }
+
+  readCursor(key: string): number | null {
+    try {
+      const value = Number(fs.readFileSync(this.cursorFile(key), 'utf8'));
+      return Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
   }
 
   get running(): boolean {
@@ -99,8 +112,11 @@ class Pusher {
   }
 
   claim(): void {
+    pruneGoneAgyState(this.dir);
     const previous = readPusher(this.dir, this.agyPid);
-    if (previous && previous.pid !== process.pid && isAlive(previous.pid)) {
+    // A record outlives its pusher, and its pid can come back as any process: only a pusher is stopped.
+    // One that cannot be told apart stops by itself, as `running` sees the record name this process.
+    if (previous && previous.pid !== process.pid && isPusherCommand(commandLineOf(previous.pid))) {
       try {
         process.kill(previous.pid, 'SIGTERM');
       } catch {
@@ -127,7 +143,12 @@ class Pusher {
     // only events since its join, so it starts at 0 and none of them is lost.
     let firstLook = true;
     while (this.running) {
-      const rooms = (await roomsOf(this.bin, this.agyPid)).slice(0, MAX_ROOMS);
+      const found = await roomsOf(this.bin, this.agyPid, this.deps.cli);
+      if (found === null) {
+        await sleep(ROOMS_EVERY_MS);
+        continue;
+      }
+      const rooms = found.slice(0, MAX_ROOMS);
       const keys = new Set(rooms.map(roomKey));
       for (const [key, watcher] of this.watchers) {
         if (!keys.has(key)) {
@@ -155,23 +176,20 @@ class Pusher {
   }
 
   async startCursor(room: Room, key: string, seed: boolean): Promise<number> {
-    try {
-      return readCursor(this.dir, key);
-    } catch {
-      if (!seed) return 0;
-    }
-    const res = await runCli(this.bin, ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--after', '0']);
+    const saved = this.readCursor(key);
+    if (saved !== null || !seed) return saved ?? 0;
+    const res = await this.deps.cli(this.bin, ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--after', '0']);
     return maxSeqOf(parseEventArray(res.stdout) ?? [], 0);
   }
 
   async watch(room: Room, key: string, seed: boolean, signal: AbortSignal): Promise<void> {
     let cursor = await this.startCursor(room, key, seed);
-    writeCursor(this.dir, key, cursor);
+    writeJsonAtomic(this.cursorFile(key), cursor);
     let reportedGap = '';
     while (this.running && !signal.aborted) {
       const args = ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--long'];
       args.push('--after', String(cursor), '--max-secs', String(LONG_POLL_MAX_SECS));
-      const res = await runCli(this.bin, args, (LONG_POLL_MAX_SECS + 90) * 1000, signal);
+      const res = await this.deps.cli(this.bin, args, (LONG_POLL_MAX_SECS + 90) * 1000, signal);
       if (!this.running || signal.aborted) return;
       const batch = res.ok ? parseEventArray(res.stdout) : null;
       if (!batch) {
@@ -184,14 +202,14 @@ class Pusher {
       const newGap = gapLine !== '' && gapLine !== reportedGap ? gap : null;
       const { waking } = splitPolledEvents(events, room.nickname);
       const nothingToPost = waking.length === 0 && newGap === null;
-      if (!nothingToPost && !(await sendMessage(this.conversationId, formatPush(room, waking, newGap)))) {
+      if (!nothingToPost && !(await this.deps.send(this.conversationId, formatPush(room, waking, newGap)))) {
         // Not delivered: keep the cursor, so the next poll answers the same batch again.
         await sleep(RETRY_MS);
         continue;
       }
       if (newGap) reportedGap = gapLine;
       cursor = maxSeqOf(events, cursor);
-      writeCursor(this.dir, key, cursor);
+      writeJsonAtomic(this.cursorFile(key), cursor);
     }
   }
 }
@@ -222,4 +240,4 @@ async function main(): Promise<void> {
   await pusher.run();
 }
 
-void main();
+if (isMainModule(import.meta.url, process.argv[1])) void main();
