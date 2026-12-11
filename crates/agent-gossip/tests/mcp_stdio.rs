@@ -1231,6 +1231,34 @@ fn two_pings_in_flight_both_answer() {
 }
 
 #[test]
+fn a_leave_next_to_a_ping_lets_the_ping_answer() {
+    let mut client = client_with_a_drained_session(930);
+    let ping = serde_json::json!({
+        "jsonrpc": "2.0", "id": 932, "method": "tools/call",
+        "params": { "name": "ping", "arguments": {} }
+    });
+    client.send(&ping.to_string());
+    // Give the server time to start the round before the leave arrives.
+    std::thread::sleep(Duration::from_millis(500));
+    let leave = serde_json::json!({
+        "jsonrpc": "2.0", "id": 933, "method": "tools/call",
+        "params": { "name": "leave_gossip", "arguments": {} }
+    });
+    client.send(&leave.to_string());
+    let (pinged, left) = client.recv_both_responses(932, 933);
+
+    assert!(
+        tool_error(&pinged).is_none(),
+        "a ping that a leave overlaps still answers: {pinged}"
+    );
+    assert_eq!(
+        tool_result_json(&left).map(|json| json["ok"].clone()),
+        Some(serde_json::json!(true)),
+        "a leave next to a ping still closes the node: {left}"
+    );
+}
+
+#[test]
 fn leave_gossip_ends_a_parked_long_fetch_at_once() {
     let mut client = client_with_a_drained_session(910);
     send_long_fetch(&mut client, 912);

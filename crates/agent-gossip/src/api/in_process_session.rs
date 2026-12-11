@@ -34,7 +34,8 @@ pub(crate) struct InProcessSession {
     /// `None` after [`Self::leave`] took the loop to close it.
     running: Mutex<Option<Running>>,
     /// The engine holds 1 ping round, and a new round drops the responder of the round in flight.
-    /// A ping holds this lock for its whole round, so a second ping waits for the first.
+    /// A ping holds this lock for its whole round, so a second ping waits for the first, and so
+    /// does [`Self::leave`].
     ping_round: Mutex<()>,
 }
 
@@ -413,6 +414,9 @@ impl InProcessSession {
     /// or if it did not end within the leave bound of the engine
     /// (`NODE_LEAVE`): the text says so, and the node is not closed.
     pub(crate) async fn leave(&self) -> Result<(), SessionError> {
+        // The engine does not answer a ping round when the loop ends, so the leave waits for
+        // the round in flight. A ping would get a dropped response otherwise.
+        let _round = self.ping_round.lock().await;
         let Some(Running { node, advertiser }) = self.running.lock().await.take() else {
             return Ok(());
         };
