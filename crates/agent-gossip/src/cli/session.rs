@@ -4,9 +4,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use habilis_network::protocol::Nickname;
-use habilis_network::runtime::state_file::{read_identity, read_session_entry};
 use habilis_network::runtime::{
-    DaemonRecord, DaemonState, read_record, registry, state_file, wait_daemon_lock,
+    DaemonRecord, DaemonState, read_record, registry, wait_daemon_lock,
 };
 use habilis_network::util::{process, tuning};
 use tokio::sync::oneshot;
@@ -15,10 +14,9 @@ use tokio::time::Instant;
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
 use super::daemon_ownership::DaemonOwnership;
 use super::owned_daemon::OwnedDaemon;
-use super::read_member::read_member;
 use super::target::Target;
 use super::viewer::Viewer;
-use super::{bell, leftovers};
+use super::{bell, leftovers, read_member, state_document};
 use crate::process_ref::ProcessRef;
 use crate::runtime_base;
 
@@ -67,14 +65,22 @@ fn target_of(lock: &Path) -> io::Result<Option<Target>> {
 }
 
 /// The target of a record, with the fields that its state file adds. A daemon that is not ready has no
-/// state file yet, and its target keeps the fields of the record alone: nobody waits for the file.
+/// state file yet, and its target keeps the fields of the record alone: nobody waits for the file. The
+/// file is read once, as a state file (see [`state_document::read`]): every daemon of the machine is read.
 fn target_from(lock: &Path, record: DaemonRecord) -> Target {
-    let entry = read_session_entry(&record.state_file);
-    let name = entry.as_ref().and_then(|entry| entry.name.clone());
-    let topic = entry.as_ref().and_then(|entry| entry.topic.clone());
-    let ownership = DaemonOwnership::read(&record.state_file);
-    let pubkey = read_identity(&record.state_file).pubkey;
-    let member = read_member(&record.state_file);
+    let document = state_document::read(&record.state_file);
+    let field = |key: &str| document.as_ref().and_then(|document| document.get(key));
+    let text = |key: &str| {
+        field(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let name = text("name");
+    let topic = text("topic");
+    let pubkey = text("pubkey");
+    let peer_count = field("peer_count").and_then(serde_json::Value::as_u64);
+    let ownership = DaemonOwnership::of(document.as_ref());
+    let member = read_member::member_of(document.as_ref());
     let mesh = record.mesh.as_str().to_owned();
     let nickname = record.nickname.as_str().to_owned();
     Target {
@@ -82,6 +88,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         member,
         name,
         topic,
+        peer_count,
         ownership,
         lock: lock.to_path_buf(),
         mesh,
@@ -128,11 +135,11 @@ fn owned_among(live: Vec<Target>, viewer: Viewer) -> Vec<OwnedDaemon> {
         .map(|target| OwnedDaemon {
             gossip: target.mesh,
             nickname: target.nickname,
+            pubkey: target.pubkey,
             process: ProcessRef {
                 pid: target.pid,
                 start: target.start,
             },
-            state_file: target.path,
         })
         .collect()
 }
@@ -379,7 +386,7 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
         .map(|target| {
             let mut json = target_json(target);
             json["bell"] = bell::is_armed(&target.mesh, &target.nickname).into();
-            if let Some(peer_count) = read_peer_count(&target.path) {
+            if let Some(peer_count) = target.peer_count {
                 json["peer_count"] = peer_count.into();
             }
             if let Some(started) = started_at_ms(&target.lock) {
@@ -425,19 +432,12 @@ fn started_at_ms(lock: &Path) -> Option<u64> {
     u64::try_from(since_epoch.as_millis()).ok()
 }
 
-fn read_peer_count(path: &Path) -> Option<u64> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    value.get("peer_count")?.as_u64()
-}
-
 fn is_ready(target: &Target) -> bool {
-    state_file::read_snapshot(&target.path)
-        .ok()
-        .flatten()
-        .is_some_and(|snapshot| {
-            snapshot.ready && super::ready_state_file::ready_is_fresh(snapshot.last_updated)
-        })
+    let document = state_document::read(&target.path);
+    let field = |key: &str| document.as_ref().and_then(|document| document.get(key));
+    let ready = field("ready").and_then(serde_json::Value::as_bool) == Some(true);
+    let last_updated = field("last_updated").and_then(serde_json::Value::as_u64);
+    ready && last_updated.is_some_and(super::ready_state_file::ready_is_fresh)
 }
 
 /// The Claude Code Stop hook's probe. It answers in the hook's JSON protocol
@@ -506,6 +506,7 @@ mod tests {
             pubkey: None,
             member: serde_json::Value::Null,
             topic: None,
+            peer_count: None,
             pid,
             start: 0,
             ownership: DaemonOwnership::default(),
@@ -666,6 +667,32 @@ mod tests {
             "and the session that owns it"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The MCP server resolves a tool call's daemon from what discovery read, so a state file that
+    /// becomes a FIFO or grows after discovery is never opened by the call.
+    #[test]
+    fn an_owned_daemon_carries_the_state_file_fields_discovery_read() {
+        let base = scratch("owned-fields");
+        let state = base.join("one-two.state.json");
+        std::fs::write(
+            &state,
+            r#"{"name":"cool-team","pubkey":"ab12","owner":{"pid":5,"start":6}}"#,
+        )
+        .expect("the temp dir is writable");
+        write_record(&base, "one-two", (std::process::id(), own_start()), &state);
+
+        let listed = discover(&base);
+        std::fs::remove_file(&state).expect("the temp dir is writable");
+        let owned = super::owned_among(listed, Viewer::Session(ProcessRef { pid: 5, start: 6 }));
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(owned.len(), 1, "the session owns its daemon");
+        assert_eq!(
+            owned[0].pubkey.as_deref(),
+            Some("ab12"),
+            "the author key comes from discovery, not a second read of a file now gone"
+        );
     }
 
     #[test]

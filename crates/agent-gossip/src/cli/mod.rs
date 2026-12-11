@@ -56,6 +56,7 @@ pub(crate) mod session;
 mod signal;
 mod start_failure;
 mod state;
+mod state_document;
 mod target;
 #[cfg(test)]
 mod tests;

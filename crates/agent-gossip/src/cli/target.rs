@@ -23,6 +23,8 @@ pub(crate) struct Target {
     /// The raw topic string (topic gossips only) — what the leave report
     /// echoes instead of the lossy derived `name`.
     pub(super) topic: Option<String>,
+    /// The peers the daemon counted at its last write of the state file.
+    pub(super) peer_count: Option<u64>,
     pub(super) pid: u32,
     /// The start time of the process, from the record that discovery read. A pid that a new process
     /// takes later has another start, so a signal needs both.

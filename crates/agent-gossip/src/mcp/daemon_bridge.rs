@@ -4,7 +4,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use habilis_network::protocol::{MeshId, Nickname};
-use habilis_network::runtime::state_file;
 use habilis_network::util::process;
 use habilis_network::util::tuning::PING_WINDOW;
 use rmcp::model::ErrorData as McpError;
@@ -43,12 +42,12 @@ pub(crate) struct DaemonTuning {
     pub(crate) longpoll_max_ms: u64,
 }
 
-/// A daemon of this session that answered `Info`, with the process and the state file its registry
-/// record names.
+/// A daemon of this session that answered `Info`, with the process its registry record names and the
+/// author key discovery read from its state file.
 struct SessionDaemon {
     info: InfoResponse,
     process: ProcessRef,
-    state_file: PathBuf,
+    pubkey: Option<String>,
 }
 
 impl SessionDaemon {
@@ -106,18 +105,18 @@ impl DaemonBridge {
             .map(|daemon| daemon.gossip.as_str())
             .collect();
         let in_rooms = info_response::live_daemons_in(&gossips).await;
-        let mut owned: HashMap<u32, (ProcessRef, PathBuf)> = daemons
+        let mut owned: HashMap<u32, (ProcessRef, Option<String>)> = daemons
             .into_iter()
-            .map(|daemon| (daemon.process.pid, (daemon.process, daemon.state_file)))
+            .map(|daemon| (daemon.process.pid, (daemon.process, daemon.pubkey)))
             .collect();
         in_rooms
             .into_iter()
             .filter_map(|info| {
-                let (process, state_file) = owned.remove(&info.pid)?;
+                let (process, pubkey) = owned.remove(&info.pid)?;
                 Some(SessionDaemon {
                     info,
                     process,
-                    state_file,
+                    pubkey,
                 })
             })
             .collect()
@@ -586,7 +585,7 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
     let SessionDaemon {
         info,
         process,
-        state_file,
+        pubkey,
     } = daemon;
     let mesh: MeshId = info.gossip.parse().map_err(|error| {
         McpError::internal_error(format!("invalid daemon gossip id: {error}"), None)
@@ -594,7 +593,6 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
     let nickname = Nickname::try_new(&info.nickname).map_err(|error| {
         McpError::internal_error(format!("invalid daemon nickname: {error}"), None)
     })?;
-    let pubkey = state_file::read_identity(&state_file).pubkey;
     Ok(ResolvedDaemon {
         mesh,
         name: info.name,

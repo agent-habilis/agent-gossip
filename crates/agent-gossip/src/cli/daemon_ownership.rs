@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 
 use crate::process_ref::ProcessRef;
@@ -17,11 +15,11 @@ pub(crate) struct DaemonOwnership {
 }
 
 impl DaemonOwnership {
-    /// The ownership recorded in `state_file`, or none if the file is missing or records none.
-    pub(crate) fn read(state_file: &Path) -> Self {
-        std::fs::read_to_string(state_file)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+    /// The ownership a state file's `document` records, or none if there is no document or it
+    /// records none.
+    pub(crate) fn of(document: Option<&serde_json::Value>) -> Self {
+        document
+            .and_then(|document| Self::deserialize(document).ok())
             .unwrap_or_default()
     }
 }
@@ -33,16 +31,13 @@ mod tests {
 
     #[test]
     fn ownership_reads_from_the_state_file() {
-        let dir = std::env::temp_dir().join(format!("session-owner-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("the temp dir is writable");
-        let path = dir.join("state.json");
-        std::fs::write(
-            &path,
-            r#"{"gossip":"g","owner":{"pid":7,"start":9},"holder":{"pid":8,"start":10}}"#,
-        )
-        .expect("the temp dir is writable");
+        let document = serde_json::json!({
+            "gossip": "g",
+            "owner": {"pid": 7, "start": 9},
+            "holder": {"pid": 8, "start": 10},
+        });
         assert_eq!(
-            DaemonOwnership::read(&path),
+            DaemonOwnership::of(Some(&document)),
             DaemonOwnership {
                 owner: Some(ProcessRef { pid: 7, start: 9 }),
                 holder: Some(ProcessRef { pid: 8, start: 10 }),
@@ -50,7 +45,7 @@ mod tests {
             "the other fields of the state file are ignored"
         );
         assert_eq!(
-            DaemonOwnership::read(&dir.join("missing.json")),
+            DaemonOwnership::of(None),
             DaemonOwnership::default(),
             "a daemon not ready yet has no state file and no owner"
         );
