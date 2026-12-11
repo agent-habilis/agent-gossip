@@ -19,10 +19,6 @@ impl ProcessRef {
         }
     }
 
-    pub(crate) fn runs(self) -> bool {
-        self.life() == ProcessLife::Runs
-    }
-
     pub(crate) fn life(self) -> ProcessLife {
         match process::start_of(self.pid) {
             ProcessStart::Live(start) if start == self.start => ProcessLife::Runs,
@@ -44,19 +40,24 @@ pub(crate) enum ProcessLife {
 
 #[cfg(test)]
 mod tests {
-    use super::ProcessRef;
+    use super::{ProcessLife, ProcessRef};
 
     #[test]
     fn a_reused_pid_with_another_start_is_another_process() {
         let own = ProcessRef::live(std::process::id())
             .expect("the test process runs, so its start time is readable");
-        assert!(own.runs(), "the test process names itself");
+        assert_eq!(
+            own.life(),
+            ProcessLife::Runs,
+            "the test process names itself"
+        );
         let reused = ProcessRef {
             start: own.start + 1,
             ..own
         };
-        assert!(
-            !reused.runs(),
+        assert_eq!(
+            reused.life(),
+            ProcessLife::Ended,
             "the same pid with another start time names a process that has ended"
         );
     }

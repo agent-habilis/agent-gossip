@@ -24,7 +24,9 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) nickname: Nickname,
     pub(crate) pubkey: Option<String>,
     pub(crate) peer_count: usize,
-    pub(crate) pid: u32,
+    /// The daemon as one process instance: its fetch cursor is named by the pid and the start, and
+    /// a pid read again later could name a later process.
+    pub(crate) process: ProcessRef,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,9 +36,11 @@ pub(crate) struct DaemonTuning {
     pub(crate) longpoll_max_ms: u64,
 }
 
-/// A daemon of this session that answered `Info`, with the state file its registry record names.
+/// A daemon of this session that answered `Info`, with the process and the state file its registry
+/// record names.
 struct SessionDaemon {
     info: InfoResponse,
+    process: ProcessRef,
     state_file: PathBuf,
 }
 
@@ -144,15 +148,19 @@ impl DaemonBridge {
             .map(|daemon| daemon.gossip.as_str())
             .collect();
         let in_rooms = info_response::live_daemons_in(&gossips).await;
-        let mut owned: HashMap<u32, PathBuf> = daemons
+        let mut owned: HashMap<u32, (ProcessRef, PathBuf)> = daemons
             .into_iter()
-            .map(|daemon| (daemon.process.pid, daemon.state_file))
+            .map(|daemon| (daemon.process.pid, (daemon.process, daemon.state_file)))
             .collect();
         in_rooms
             .into_iter()
             .filter_map(|info| {
-                let state_file = owned.remove(&info.pid)?;
-                Some(SessionDaemon { info, state_file })
+                let (process, state_file) = owned.remove(&info.pid)?;
+                Some(SessionDaemon {
+                    info,
+                    process,
+                    state_file,
+                })
             })
             .collect()
     }
@@ -557,7 +565,11 @@ fn ambiguous(wanted: &str, ids: &[String]) -> McpError {
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {
-    let SessionDaemon { info, state_file } = daemon;
+    let SessionDaemon {
+        info,
+        process,
+        state_file,
+    } = daemon;
     let mesh: MeshId = info.gossip.parse().map_err(|error| {
         McpError::internal_error(format!("invalid daemon gossip id: {error}"), None)
     })?;
@@ -571,7 +583,7 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
         nickname,
         pubkey,
         peer_count: info.peer_count,
-        pid: info.pid,
+        process,
     })
 }
 

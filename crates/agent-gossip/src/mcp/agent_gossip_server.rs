@@ -430,10 +430,8 @@ impl AgentGossipServer {
         Parameters(args): Parameters<FetchMessagesArgs>,
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
-        let tracked = DaemonCursor::of(daemon.pid);
-        let cursor = args
-            .after
-            .unwrap_or_else(|| tracked.as_ref().map_or(0, DaemonCursor::read));
+        let tracked = DaemonCursor::of_process(daemon.process);
+        let cursor = args.after.unwrap_or_else(|| tracked.read());
         let raw = self
             .bridge
             .send_ipc(
@@ -485,7 +483,6 @@ impl AgentGossipServer {
         if args.after.is_none()
             && !args.peek
             && let Some(seq) = current_seq
-            && let Some(tracked) = tracked
             && let Err(error) = self.bridge.save_cursor(&tracked, seq)
         {
             cursor_error = Some(format!("save the fetch cursor: {error}"));

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::process_ref::ProcessRef;
+use crate::process_ref::{ProcessLife, ProcessRef};
 
 /// The folder under the runtime base that holds the cursor of each daemon an MCP server reads.
 const CURSORS_DIR: &str = "mcp-cursors";
@@ -22,11 +22,6 @@ pub(crate) struct DaemonCursor {
 }
 
 impl DaemonCursor {
-    /// The cursor of the daemon `pid`, or `None` if it does not run.
-    pub(crate) fn of(pid: u32) -> Option<Self> {
-        ProcessRef::live(pid).map(Self::of_process)
-    }
-
     /// The cursor of the daemon process `daemon`, whether or not it still runs.
     pub(crate) fn of_process(daemon: ProcessRef) -> Self {
         Self {
@@ -91,8 +86,9 @@ impl CursorWrites {
     }
 }
 
-/// Remove the cursors of daemons that no longer run. A daemon that dies or that the CLI stops leaves
-/// its file behind, and nothing else would remove it.
+/// Remove the cursors of daemons that ended. A daemon that dies or that the CLI stops leaves its file
+/// behind, and nothing else would remove it. A daemon whose start cannot be read may still run, so its
+/// cursor stays: removing it would replay the whole history to the next fetch.
 pub(crate) fn prune_stale(runtime_base: &Path) {
     let Ok(entries) = std::fs::read_dir(cursors_dir(runtime_base)) else {
         return;
@@ -117,9 +113,12 @@ pub(crate) fn prune_stale(runtime_base: &Path) {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(parse_file_stem);
-        let live = daemon.is_some_and(|(pid, start)| ProcessRef { pid, start }.runs());
-        if !live {
-            let _ = std::fs::remove_file(&path);
+        let life = daemon.map(|(pid, start)| ProcessRef { pid, start }.life());
+        match life {
+            Some(ProcessLife::Runs | ProcessLife::Unknown) => {}
+            Some(ProcessLife::Ended) | None => {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }
