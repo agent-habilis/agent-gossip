@@ -13,6 +13,12 @@ use super::presence::Presence;
 /// its `.mcp.json`, from `plugins/claude-code/`.
 pub(crate) static CLAUDE_CODE_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/claude-code-plugin");
 
+/// The companion of the Claude Code plugin, from `plugins/claude-code-ui/`: it
+/// draws the rows the `gossip` plugin adds from its watchers. The engine skips
+/// every hook of a plugin on what that plugin's timer raised, so the `gossip`
+/// plugin cannot draw them itself.
+pub(crate) static CLAUDE_CODE_UI_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/claude-code-ui-plugin");
+
 /// The agy plugin: its MCP config, the hook and the pusher, from `plugins/agy/`.
 pub(crate) static AGY_PLUGIN: Dir<'_> = include_dir!("$OUT_DIR/agy-plugin");
 
@@ -72,6 +78,8 @@ pub(crate) enum Integration {
     /// agy's plugin, plus the grants that stop agy asking before each of its
     /// MCP tools: a plugin cannot grant them itself.
     PluginWithGrants(HarnessPlugin, AgyGrants),
+    /// Claude Code's plugin, plus its companion that draws the plugin's rows.
+    PluginWithCompanion(HarnessPlugin, HarnessPlugin),
     Mcp(McpEntry),
 }
 
@@ -135,10 +143,10 @@ impl Agent {
     pub(crate) fn integration(self, home: &Path) -> Integration {
         let under = |relative: &str| home.join(relative);
         match self {
-            Agent::ClaudeCode => Integration::Plugin(HarnessPlugin::new(
-                &CLAUDE_CODE_PLUGIN,
-                under(".claude/skills/gossip"),
-            )),
+            Agent::ClaudeCode => Integration::PluginWithCompanion(
+                HarnessPlugin::new(&CLAUDE_CODE_PLUGIN, under(".claude/skills/gossip")),
+                HarnessPlugin::new(&CLAUDE_CODE_UI_PLUGIN, under(".claude/skills/gossip-ui")),
+            ),
             Agent::Agy => Integration::PluginWithGrants(
                 HarnessPlugin::new(&AGY_PLUGIN, under(AGY_PLUGIN_DIR)),
                 AgyGrants::new(
@@ -180,7 +188,9 @@ impl Agent {
 impl Integration {
     pub(crate) fn path(&self) -> &Path {
         match self {
-            Integration::Plugin(plugin) | Integration::PluginWithGrants(plugin, _) => plugin.dest(),
+            Integration::Plugin(plugin)
+            | Integration::PluginWithGrants(plugin, _)
+            | Integration::PluginWithCompanion(plugin, _) => plugin.dest(),
             Integration::Mcp(entry) => entry.path(),
         }
     }
@@ -192,6 +202,10 @@ impl Integration {
             Integration::Plugin(plugin) | Integration::PluginWithGrants(plugin, _) => {
                 plugin.foreign().then(|| plugin.dest())
             }
+            Integration::PluginWithCompanion(plugin, companion) => [plugin, companion]
+                .into_iter()
+                .find(|each| each.foreign())
+                .map(HarnessPlugin::dest),
             Integration::Mcp(_) => None,
         }
     }
@@ -203,6 +217,9 @@ impl Integration {
             Integration::Plugin(plugin) => Ok(plugin.presence(bin)),
             Integration::PluginWithGrants(plugin, grants) => {
                 Ok(both(plugin.presence(bin), grants.presence()?))
+            }
+            Integration::PluginWithCompanion(plugin, companion) => {
+                Ok(both(plugin.presence(bin), companion.presence(bin)))
             }
             Integration::Mcp(entry) => entry.presence(bin),
         }
@@ -217,6 +234,10 @@ impl Integration {
             Integration::PluginWithGrants(plugin, grants) => {
                 plugin.install(bin)?;
                 grants.install()
+            }
+            Integration::PluginWithCompanion(plugin, companion) => {
+                plugin.install(bin)?;
+                companion.install(bin)
             }
             Integration::Mcp(entry) => entry.install(bin),
         }
@@ -233,6 +254,10 @@ impl Integration {
                 let plugin_removed = plugin.remove()?;
                 Ok(grants.remove()? || plugin_removed)
             }
+            Integration::PluginWithCompanion(plugin, companion) => {
+                let plugin_removed = plugin.remove()?;
+                Ok(companion.remove()? || plugin_removed)
+            }
             Integration::Mcp(entry) => entry.remove(),
         }
     }
@@ -246,8 +271,8 @@ const AGY_PLUGIN_DIR: &str = ".gemini/config/plugins/gossip";
 /// [`AGY_PLUGIN_DIR`] and the server of the plugin's `mcp_config.json`.
 const AGY_SERVER_NAME: &str = "gossip_agent-gossip";
 
-/// One state for a plugin and its grants: set up only when both are, absent
-/// only when neither is.
+/// One state for two pieces of one integration (a plugin and its grants or its
+/// companion): set up only when both are, absent only when neither is.
 fn both(plugin: Presence, grants: Presence) -> Presence {
     match (plugin, grants) {
         (Presence::Matches, Presence::Matches) => Presence::Matches,

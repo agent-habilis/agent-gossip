@@ -732,18 +732,6 @@ export function register(on: On): void {
     });
   });
 
-  // A pushed prompt is how the plugin hands an event to Claude; its row in the transcript is plumbing,
-  // and Claude's reply already says what happened. The row draws nothing even when `isExpanded`: the
-  // engine sets it for a short body under the plugin's speaker label too, not only for ctrl+o.
-  on(
-    'ui.render',
-    { component: 'UserMessage', props: { origin: { kind: 'plugin', name: 'gossip' } } },
-    async ($, event, next) => {
-      const { Box } = await $.ui.resolve(event);
-      return Box({ children: [] });
-    },
-  );
-
   on('ui.render', { component: 'ToolUse' }, async ($, event, next) => {
     const props = event.props as { toolName?: string; name?: string; input?: Record<string, unknown> };
     const toolName = props?.toolName ?? props?.name ?? '';

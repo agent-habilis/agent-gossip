@@ -48,6 +48,7 @@ const SKIP: &[&str] = &[
 /// under `$OUT_DIR`.
 const PLUGINS: &[(&str, &str)] = &[
     ("claude-code", "claude-code-plugin"),
+    ("claude-code-ui", "claude-code-ui-plugin"),
     ("agy", "agy-plugin"),
     ("pi/agent-gossip", "pi-extension"),
 ];

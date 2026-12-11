@@ -280,5 +280,9 @@ jobs:
         run: claude plugin validate --strict plugins/claude-code
       - name: Run Claude Code mod tests
         run: claude plugin test plugins/claude-code
+      - name: Validate the Claude Code companion plugin
+        run: claude plugin validate --strict plugins/claude-code-ui
+      - name: Run the Claude Code companion plugin tests
+        run: claude plugin test plugins/claude-code-ui
       - name: Run the pi extension and agy plugin tests
         run: bun test plugins/pi/tests plugins/agy/tests

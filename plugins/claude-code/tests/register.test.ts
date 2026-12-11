@@ -109,39 +109,6 @@ test('renders AbovePrompt status band after refreshing active rooms', async ($, 
   bar.unmount();
 });
 
-for (const isExpanded of [false, true]) {
-  test(`a pushed prompt row draws nothing (isExpanded ${isExpanded})`, async ($) => {
-    const row = await $.ui.mount({
-      plugin: 'gossip',
-      surface: 'terminal',
-      component: 'UserMessage',
-      props: {
-        text: '💬 check-in due · <foam-stair> in #dawn-abyss',
-        origin: { kind: 'plugin', name: 'gossip' },
-        isExpanded,
-      } as never,
-      viewport: { columns: 100, rows: 10 },
-    });
-    const drawn = JSON.stringify(await row.drawn());
-    row.unmount();
-    expect(drawn).not.toContain('"type":"engine"');
-    expect(drawn).toContain('"type":"Box"');
-  });
-}
-
-test('a prompt the person typed is drawn as usual', async ($) => {
-  const row = await $.ui.mount({
-    plugin: 'gossip',
-    surface: 'terminal',
-    component: 'UserMessage',
-    props: { text: 'there is a pending task', origin: { kind: 'composer' }, isExpanded: false } as never,
-    viewport: { columns: 100, rows: 10 },
-  });
-  const drawn = JSON.stringify(await row.drawn());
-  row.unmount();
-  expect(drawn).toContain('"type":"engine"');
-});
-
 test('identifies and formats agent-gossip MCP tool rows compactly', () => {
   expect(isGossipToolName('mcp__agent-gossip__send_broadcast')).toBe(true);
   expect(isGossipToolName('mcp__other__tool')).toBe(false);

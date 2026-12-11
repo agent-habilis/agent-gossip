@@ -261,6 +261,11 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
             "the Claude Code plugin needs its {file}"
         );
     }
+    let companion = home.join(".claude/skills/gossip-ui");
+    assert!(
+        companion.join("hooks/register.ts").is_file(),
+        "the companion that hides the pushed prompt rows comes with the plugin"
+    );
     let mcp = std::fs::read_to_string(claude_plugin.join(".mcp.json"))
         .expect("the plugin carries its MCP config");
     assert!(
@@ -283,6 +288,7 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
         !claude_plugin.exists(),
         "unplug removes the Claude Code plugin"
     );
+    assert!(!companion.exists(), "unplug removes the companion too");
     assert!(
         !home.join(".pi/agent/extensions/agent-gossip").exists(),
         "unplug removes the pi extension"

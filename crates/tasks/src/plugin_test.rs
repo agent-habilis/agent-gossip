@@ -3,7 +3,8 @@ use std::process::Command;
 use crate::TaskOutcome;
 use crate::util::output;
 
-const PLUGIN_DIR: &str = "plugins/claude-code";
+/// The Claude Code plugin and its companion, which draws the rows the plugin adds.
+const PLUGIN_DIRS: &[&str] = &["plugins/claude-code", "plugins/claude-code-ui"];
 
 pub(crate) fn run() -> TaskOutcome {
     run_strict(true)
@@ -28,20 +29,27 @@ fn run_strict(require_binary: bool) -> TaskOutcome {
         return Ok(());
     }
 
-    output::status("Validating", PLUGIN_DIR);
+    for dir in PLUGIN_DIRS {
+        check_plugin(dir)?;
+    }
+    Ok(())
+}
+
+fn check_plugin(dir: &str) -> TaskOutcome {
+    output::status("Validating", dir);
     let validate = Command::new("claude")
-        .args(["plugin", "validate", "--strict", PLUGIN_DIR])
+        .args(["plugin", "validate", "--strict", dir])
         .status()?;
     if !validate.success() {
-        return Err(format!("`claude plugin validate --strict {PLUGIN_DIR}` failed").into());
+        return Err(format!("`claude plugin validate --strict {dir}` failed").into());
     }
 
-    output::status("Testing", PLUGIN_DIR);
+    output::status("Testing", dir);
     let test = Command::new("claude")
-        .args(["plugin", "test", PLUGIN_DIR])
+        .args(["plugin", "test", dir])
         .status()?;
     if !test.success() {
-        return Err(format!("`claude plugin test {PLUGIN_DIR}` failed").into());
+        return Err(format!("`claude plugin test {dir}` failed").into());
     }
     Ok(())
 }
