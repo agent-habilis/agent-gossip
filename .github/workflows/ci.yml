@@ -23,7 +23,11 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache: false`: fmt compiles nothing, so restoring and saving the
+      # build cache costs time and buys nothing.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - run: cargo fmt --all -- --check
 
   # The rules of the Google Rust Style Guide that no lint checks. Each script keeps its
@@ -60,7 +64,11 @@ jobs:
           bun test scripts/naming/naming.test.ts
           bun scripts/naming/naming.ts
       # Needs a Rust toolchain: the test runs rustdoc and clippy on a scratch crate.
+      # `cache: false`: that crate builds in a temp `CARGO_TARGET_DIR`, which the
+      # cache never holds.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - name: Doc lints
         run: bun test scripts/rustdoc-lints/rustdoc-lints.test.ts
 
