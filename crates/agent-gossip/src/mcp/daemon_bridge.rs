@@ -369,7 +369,9 @@ impl DaemonBridge {
                     session::LEAVE_CONFIRM_SECS
                 )));
             }
-            DaemonCursor::of_process(daemon.process).remove();
+            let cursor = DaemonCursor::of_process(daemon.process);
+            // The daemon has ended, so a cursor left behind is only a file that the next prune takes.
+            let _ = self.cursor_writes.remove(&cursor).await;
         }
         Ok(LeaveResult::left())
     }
@@ -397,8 +399,8 @@ impl DaemonBridge {
         }
     }
 
-    pub(crate) fn save_cursor(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
-        self.cursor_writes.advance(cursor, seq)
+    pub(crate) async fn save_cursor(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
+        self.cursor_writes.advance(cursor, seq).await
     }
 }
 

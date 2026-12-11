@@ -484,7 +484,7 @@ impl AgentGossipServer {
         if args.after.is_none()
             && !args.peek
             && let Some(seq) = current_seq
-            && let Err(error) = self.bridge.save_cursor(&tracked, seq)
+            && let Err(error) = self.bridge.save_cursor(&tracked, seq).await
         {
             cursor_error = Some(format!("save the fetch cursor: {error}"));
         }

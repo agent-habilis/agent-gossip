@@ -1,5 +1,5 @@
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::process_ref::{ProcessLife, ProcessRef};
@@ -12,6 +12,12 @@ const WRITES_LOCK: &str = "writes.lock";
 /// A staged write is renamed in microseconds. One older than this was left by a server that died
 /// between the write and the rename, and no live write still needs it.
 const STAGED_ORPHAN_AGE: Duration = Duration::from_secs(60);
+/// How long a write waits for the lock of another server between tries. A write holds it for
+/// microseconds, so the wait is short and the runtime keeps serving other calls meanwhile.
+const LOCK_RETRY: Duration = Duration::from_millis(2);
+/// A lock held this long belongs to a server that hangs: the write gives up rather than wait for
+/// ever.
+const LOCK_GIVE_UP: Duration = Duration::from_secs(5);
 
 /// The `fetch_messages` cursor of 1 daemon, kept on disk. A daemon outlives a restart of the MCP
 /// server, so a cursor kept in the memory of the server would start the next server at seq 0 and
@@ -47,8 +53,8 @@ impl DaemonCursor {
         crate::private_file::write(&self.path, &seq.to_string())
     }
 
-    pub(crate) fn remove(&self) {
-        let _ = std::fs::remove_file(&self.path);
+    fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
     }
 }
 
@@ -56,33 +62,61 @@ impl DaemonCursor {
 /// both pass the compare and the older seq could land last, moving the cursor back. A daemon that the CLI
 /// started serves every server of its session, so 2 server processes can write 1 cursor, and a file lock
 /// keeps them apart. The mutex keeps apart the threads of 1 server: `File::lock` promises nothing about 2
-/// handles of 1 process.
+/// handles of 1 process. Both locks are taken without blocking the thread: the server runs on 1 thread,
+/// and a blocked lock would stall every other tool call.
 pub(crate) struct CursorWrites {
-    lock: Mutex<()>,
+    lock: tokio::sync::Mutex<()>,
 }
 
 impl CursorWrites {
     pub(crate) fn new() -> Self {
         Self {
-            lock: Mutex::new(()),
+            lock: tokio::sync::Mutex::new(()),
         }
     }
 
     /// Move `cursor` to `seq`. It never moves back, so a late fetch cannot replay events.
-    pub(crate) fn advance(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
-        let _held = self
-            .lock
-            .lock()
-            .map_err(|_| std::io::Error::other("a cursor write panicked while it held the lock"))?;
-        let folder = cursor.path.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(folder)?;
-        // 1 lock file for the folder, not 1 per cursor: a lock file of a cursor could not be removed
-        // while another server can still open it, and a write holds the lock for microseconds.
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        let lock: std::fs::File = options.open(folder.join(WRITES_LOCK))?;
-        lock.lock()?;
+    pub(crate) async fn advance(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
+        let _held = self.lock.lock().await;
+        let _folder = lock_folder(cursor.folder()).await?;
         cursor.advance_unlocked(seq)
+    }
+
+    /// Delete `cursor`, under the same locks as a write: a fetch that read the cursor before the
+    /// delete would else write it back after it, and the file would outlive its daemon.
+    pub(crate) async fn remove(&self, cursor: &DaemonCursor) -> std::io::Result<()> {
+        let _held = self.lock.lock().await;
+        let _folder = lock_folder(cursor.folder()).await?;
+        match std::fs::remove_file(&cursor.path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+}
+
+/// The lock of the cursor folder, held until the returned file is dropped. 1 lock file for the folder,
+/// not 1 per cursor: a lock file of a cursor could not be removed while another server can still open
+/// it, and a write holds the lock for microseconds.
+async fn lock_folder(folder: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(folder)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    let lock: File = options.open(folder.join(WRITES_LOCK))?;
+    let give_up = tokio::time::Instant::now() + LOCK_GIVE_UP;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) if tokio::time::Instant::now() < give_up => {
+                tokio::time::sleep(LOCK_RETRY).await;
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(std::io::Error::other(format!(
+                    "another MCP server held the cursor lock for {} s",
+                    LOCK_GIVE_UP.as_secs()
+                )));
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
     }
 }
 
@@ -138,7 +172,27 @@ fn parse_file_stem(stem: &str) -> Option<(u32, u64)> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
     use super::{CursorWrites, DaemonCursor, cursors_dir, file_name, prune_stale};
+
+    trait AdvanceNow {
+        fn advance_now(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()>;
+    }
+
+    /// The tests write from plain threads, as 2 servers would, each with a runtime of its own.
+    impl AdvanceNow for CursorWrites {
+        fn advance_now(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("a test thread can build a runtime");
+            runtime.block_on(self.advance(cursor, seq))
+        }
+    }
 
     /// A fresh runtime base per test, so tests that run at once do not share cursors.
     fn scratch(test: &str) -> std::path::PathBuf {
@@ -153,6 +207,46 @@ mod tests {
         }
     }
 
+    /// Hold `lock` as another server would, and let go of it after a while.
+    fn release_later(lock: File, released: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            released.store(true, Ordering::SeqCst);
+            drop(lock);
+        })
+    }
+
+    /// The server runs every tool call on 1 thread. A write that waits for another server's lock
+    /// must leave that thread free, so other calls go on meanwhile.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_write_waits_for_another_servers_lock_without_blocking_the_thread() {
+        let dir = scratch("waits");
+        let cursor = cursor_in(&dir, &file_name(3, 3));
+        let other_server = super::lock_folder(cursor.folder())
+            .await
+            .expect("the temp dir is writable");
+        let released = Arc::new(AtomicBool::new(false));
+        let release = release_later(other_server, Arc::clone(&released));
+        let writes = CursorWrites::new();
+        let write = async {
+            let written = writes.advance(&cursor, 9).await;
+            (written, released.load(Ordering::SeqCst))
+        };
+        let other_call = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            !released.load(Ordering::SeqCst)
+        };
+        let ((written, after_release), ran_while_held) = tokio::join!(write, other_call);
+        release.join().expect("the release thread only sleeps");
+        written.expect("the write goes through once the other server lets go");
+        assert!(
+            after_release,
+            "the write waited for the other server's lock"
+        );
+        assert!(ran_while_held, "another call ran while the lock was held");
+        assert_eq!(cursor.read(), 9, "the write landed");
+    }
+
     #[test]
     fn a_cursor_starts_at_zero_and_never_moves_back() {
         let dir = scratch("moves_back");
@@ -160,10 +254,10 @@ mod tests {
         assert_eq!(cursor.read(), 0, "a new daemon has read nothing yet");
         let writes = CursorWrites::new();
         writes
-            .advance(&cursor, 40)
+            .advance_now(&cursor, 40)
             .expect("the temp dir is writable");
         writes
-            .advance(&cursor, 12)
+            .advance_now(&cursor, 12)
             .expect("the temp dir is writable");
         assert_eq!(
             cursor.read(),
@@ -177,7 +271,7 @@ mod tests {
         let dir = scratch("resumes");
         let name = file_name(7, 9);
         CursorWrites::new()
-            .advance(&cursor_in(&dir, &name), 150)
+            .advance_now(&cursor_in(&dir, &name), 150)
             .expect("the temp dir is writable");
         assert_eq!(
             cursor_in(&dir, &name).read(),
@@ -196,8 +290,12 @@ mod tests {
         let live = cursor_in(&dir, &file_name(own_pid, own_start));
         let ended = cursor_in(&dir, &file_name(own_pid, own_start + 1));
         let writes = CursorWrites::new();
-        writes.advance(&live, 3).expect("the temp dir is writable");
-        writes.advance(&ended, 3).expect("the temp dir is writable");
+        writes
+            .advance_now(&live, 3)
+            .expect("the temp dir is writable");
+        writes
+            .advance_now(&ended, 3)
+            .expect("the temp dir is writable");
         let staged = cursors_dir(&dir).join("in-flight.tmp");
         std::fs::write(&staged, "4").expect("the temp dir is writable");
         prune_stale(&dir);
@@ -215,7 +313,7 @@ mod tests {
 
     fn write_or_panic(writes: &CursorWrites, cursor: &DaemonCursor, seq: u64) {
         writes
-            .advance(cursor, seq)
+            .advance_now(cursor, seq)
             .expect("each write stages under its own name, so none hits another's rename");
     }
 
