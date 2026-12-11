@@ -120,9 +120,10 @@ impl Session {
     /// from the given point without disturbing the session's implicit cursor
     /// (so a one-off `after: 0` to inspect history can't desync the loop).
     ///
-    /// The cursor moves after the render, to the last event that rendered, so it never passes an
-    /// event that the client did not get. It only moves forward: the tool calls of one session
-    /// run at the same time, and a parked fetch can return after a newer one.
+    /// The cursor moves after the render, to the last event that rendered. An event that fails to
+    /// render is passed only when a later event of the batch rendered: see [`render_events`]. The
+    /// cursor only moves forward: the tool calls of one session run at the same time, and a
+    /// parked fetch can return after a newer one.
     ///
     /// # Errors
     /// Fails if the event loop has stopped.
