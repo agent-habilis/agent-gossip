@@ -152,8 +152,9 @@
     // unread note stay where they were.
     request('tools/call', { name: 'fetch_messages', arguments: { gossip, after: room.cursor, peek: true } }, (message) => {
       room.inFlight = false;
-      // The reply of the old daemon would move the cursor that its restart reset.
-      if (room.pid !== pid) return;
+      // The reply of the old daemon would move the cursor that its restart reset. A poll sent before
+      // the room had a pid (a join result names none) is no old daemon's.
+      if (pid !== null && room.pid !== pid) return;
       const payload = decodePayload(message.result);
       if (!payload || !Array.isArray(payload.messages)) return;
       const fresh = payload.messages.filter(shown);

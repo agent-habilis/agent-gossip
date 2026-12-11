@@ -144,6 +144,18 @@ test("the reply of the old daemon does not move the reset cursor", () => {
   expect(host.inbox.rooms.get("g1").inFlight).toBe(false);
 });
 
+test("the first poll of a joined room counts when list_gossips names its pid meanwhile", () => {
+  const host = page();
+  host.reply(host.posted[0], {});
+  const refresh = host.calls("list_gossips")[0];
+  host.deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: host.tool({ gossip: "g1", name: "room" }) });
+  const first = host.calls("fetch_messages")[0];
+  host.reply(refresh, host.tool({ gossips: [{ gossip: "g1", name: "room", pid: 7 }] }));
+  host.reply(first, host.tool({ messages: [{ type: "msg", display: "hi" }], current_seq: 1 }));
+  expect(host.inbox.rooms.get("g1").rows.length).toBe(1);
+  expect(host.inbox.rooms.get("g1").cursor).toBe(1);
+});
+
 test("handing a task leg to the chat names its task id", () => {
   const host = started();
   host.tick(4000);
