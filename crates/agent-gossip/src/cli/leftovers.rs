@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use habilis_network::runtime::{DaemonState, read_record, registry};
 use habilis_network::util::mesh_runtime_dir;
 
+use super::private_folder;
 use crate::a2a::task_list_file::TaskListFile;
 
 /// The name that a sweep adds to a chunk folder that it sets aside, then the pid of the sweep.
@@ -88,9 +89,9 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
     remove_set_aside(&dir, record.nickname.as_str());
 }
 
-/// Open `<state_file>.key.lock` with `O_NOFOLLOW | O_NONBLOCK` after verifying the parent
-/// folder is owned by this user (or root) and not group/other writable without the sticky bit,
-/// and checking `fstat` ownership on the opened handle.
+/// Open `<state_file>.key.lock` with `O_NOFOLLOW | O_NONBLOCK` after verifying that no other user
+/// can swap files in the parent folder ([`private_folder::is_private`]), and checking `fstat`
+/// ownership on the opened handle.
 fn open_key_lock_file(state_file: &Path) -> Option<File> {
     let euid = rustix::process::geteuid().as_raw();
     let named_parent = state_file
@@ -98,13 +99,7 @@ fn open_key_lock_file(state_file: &Path) -> Option<File> {
         .filter(|folder| !folder.as_os_str().is_empty());
     let parent = named_parent.unwrap_or_else(|| Path::new("."));
     let parent_meta = std::fs::metadata(parent).ok()?;
-    if !parent_meta.file_type().is_dir() {
-        return None;
-    }
-    let foreign_owner = parent_meta.uid() != euid && parent_meta.uid() != 0;
-    let writable_without_sticky =
-        parent_meta.mode() & 0o022 != 0 && parent_meta.mode() & 0o1000 == 0;
-    if foreign_owner || writable_without_sticky {
+    if !parent_meta.file_type().is_dir() || !private_folder::is_private(&parent_meta) {
         return None;
     }
     let lock_path = state_file.with_extension("key.lock");

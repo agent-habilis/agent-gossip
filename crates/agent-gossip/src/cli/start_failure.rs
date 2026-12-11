@@ -4,7 +4,7 @@ use std::path::Path;
 use habilis_network::protocol::UnixSecs;
 use habilis_network::runtime::state_file;
 
-use super::ready_state_file;
+use super::{private_folder, ready_state_file};
 
 /// How many seconds before the start of a `ready` an error may be dated and still be the error of
 /// the start that this `ready` waits for. The launcher and `ready` run side by side, so the daemon
@@ -39,10 +39,7 @@ pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
     let Ok(parent_meta) = std::fs::metadata(parent) else {
         return;
     };
-    let foreign_owner = parent_meta.uid() != euid && parent_meta.uid() != 0;
-    let writable_without_sticky =
-        parent_meta.mode() & 0o022 != 0 && parent_meta.mode() & 0o1000 == 0;
-    if foreign_owner || writable_without_sticky {
+    if !private_folder::is_private(&parent_meta) {
         return;
     }
     let lock_path = state_file.with_extension("key.lock");

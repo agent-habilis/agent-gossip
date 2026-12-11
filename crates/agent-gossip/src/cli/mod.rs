@@ -45,6 +45,7 @@ mod plug_lock;
 mod poll;
 mod presence;
 mod print_ready_identity;
+mod private_folder;
 mod read_member;
 pub(crate) mod ready_state_file;
 mod reply;
