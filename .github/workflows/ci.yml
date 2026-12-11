@@ -208,8 +208,9 @@ jobs:
       # churn_repro (~205s), task_overdue (~105s) and monitor_contract
       # (~75s) on one shard, which took ~525s while shard 2 took ~165s.
       # `gossip_network` (~370s) runs alone on shard 1 and bounds the job.
-      # Shard 2 takes the next three binaries by time (~345s). Shard 3 takes
-      # every other binary (~345s), so a new test file lands there.
+      # Shard 2 takes churn_repro, task_overdue and stability (~345s), the
+      # three names in its case arm. Shard 3 takes every other binary (~345s),
+      # so a new test file lands there.
       # Times are from a `--profile ci` run of every binary; re-measure and
       # move a binary when one shard outgrows shard 1.
       #
