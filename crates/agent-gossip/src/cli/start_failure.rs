@@ -75,12 +75,10 @@ pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
     drop(lock_file);
 }
 
-/// The error of a start that failed, if `state_file` holds one that this `ready` may act on: the
+/// The error of a start that failed, if the state file's `snapshot` holds one that this `ready` may act on: the
 /// snapshot is not ready, it is fresh, and it is not older than the start of the `ready` (`ready_began`,
 /// in seconds) by more than a moment.
-pub(super) fn read(state_file: &Path, ready_began: u64) -> Option<String> {
-    let contents = std::fs::read_to_string(state_file).ok()?;
-    let snapshot: serde_json::Value = serde_json::from_str(&contents).ok()?;
+pub(super) fn failure_of(snapshot: &serde_json::Value, ready_began: u64) -> Option<String> {
     if snapshot["ready"].as_bool()? {
         return None;
     }
@@ -106,6 +104,13 @@ mod tests {
         dir.join("session.json")
     }
 
+    /// The state file as `ready` reads it, `null` when there is none.
+    fn document(state_file: &std::path::Path) -> serde_json::Value {
+        std::fs::read_to_string(state_file).map_or(serde_json::Value::Null, |text| {
+            serde_json::from_str(&text).expect("a recorded snapshot is JSON")
+        })
+    }
+
     fn remove_scratch(state_file: &std::path::Path) {
         let _ = std::fs::remove_dir_all(
             state_file
@@ -118,14 +123,14 @@ mod tests {
     fn a_recorded_error_is_read_back_by_a_ready_that_began_after_it() {
         let state_file = scratch("round-trip");
         assert_eq!(
-            super::read(&state_file, 0),
+            super::failure_of(&document(&state_file), 0),
             None,
             "a session that never failed has no error"
         );
         super::record(&state_file, &anyhow::anyhow!("max connections is 4"));
         let now = super::now_secs();
         assert_eq!(
-            super::read(&state_file, now).as_deref(),
+            super::failure_of(&document(&state_file), now).as_deref(),
             Some("max connections is 4"),
             "the error that a failed start recorded is the one that is read"
         );
@@ -138,7 +143,7 @@ mod tests {
         super::record(&state_file, &anyhow::anyhow!("an earlier start"));
         let later = super::now_secs() + 10;
         assert_eq!(
-            super::read(&state_file, later),
+            super::failure_of(&document(&state_file), later),
             None,
             "the error of an earlier start of the session must not end the wait of a later one"
         );
@@ -161,7 +166,7 @@ mod tests {
             "the state of the daemon that serves is kept: {kept}"
         );
         assert_eq!(
-            super::read(&state_file, now),
+            super::failure_of(&document(&state_file), now),
             None,
             "a serving file is no failure"
         );
@@ -208,7 +213,7 @@ mod tests {
         super::record(&state_file, &anyhow::anyhow!("lock is free now"));
         let now = super::now_secs();
         assert_eq!(
-            super::read(&state_file, now).as_deref(),
+            super::failure_of(&document(&state_file), now).as_deref(),
             Some("lock is free now"),
             "once the key lock is free, a failed start records its error"
         );

@@ -94,7 +94,11 @@ async fn serves(
     };
     let remaining = deadline.saturating_duration_since(Instant::now());
     tokio::select! {
-        ready = ready_state_file::wait_for_ready(&state_file, remaining.as_secs().max(1)) => ready,
+        ready = ready_state_file::wait_for_ready(
+            &state_file,
+            ready_state_file::Writer::Pid(child.id()),
+            remaining.as_secs().max(1),
+        ) => ready,
         status = ended(child) => Err(failed_start(stderr_file, status)),
     }
 }

@@ -24,15 +24,21 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     // before the daemon has minted its identity.
     let (mesh, nickname) = match identity {
         PollIdentity::StateFile(path) => {
-            let ready =
-                ready_state_file::wait_for_ready(&path, tuning::READY_MAX.as_secs()).await?;
-            let carried = ready.identity();
+            let ready = ready_state_file::wait_for_ready(
+                &path,
+                ready_state_file::Writer::Any,
+                tuning::READY_MAX.as_secs(),
+            )
+            .await?;
             let missing = |field: &'static str| {
                 anyhow::anyhow!("state file {} carries no {field}", path.display())
             };
-            let mesh: MeshId = carried.mesh.ok_or_else(|| missing("gossip id"))?.parse()?;
-            let nick: Nickname = carried
-                .nickname
+            let mesh: MeshId = ready
+                .field("gossip")
+                .ok_or_else(|| missing("gossip id"))?
+                .parse()?;
+            let nick: Nickname = ready
+                .field("nickname")
                 .ok_or_else(|| missing("nickname"))?
                 .parse()?;
             (mesh, nick)

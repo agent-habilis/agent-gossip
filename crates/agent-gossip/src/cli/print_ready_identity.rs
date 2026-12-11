@@ -5,16 +5,9 @@ use super::ready_state_file::ReadyStateFile;
 /// file yields `{}` rather than `{"gossip":null,…}` that a caller might splice
 /// into the next command as the literal string "null".
 pub(super) fn print_ready_identity(ready: &ReadyStateFile) {
-    let identity = ready.identity();
     let mut obj = serde_json::Map::new();
-    for (key, value) in [
-        ("gossip", identity.mesh),
-        ("name", identity.name),
-        ("nickname", identity.nickname),
-        ("topic", identity.topic),
-        ("pubkey", identity.pubkey),
-    ] {
-        if let Some(value) = value {
+    for key in ["gossip", "name", "nickname", "topic", "pubkey"] {
+        if let Some(value) = ready.field(key) {
             obj.insert(key.to_owned(), value.into());
         }
     }
