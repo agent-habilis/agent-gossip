@@ -178,7 +178,7 @@ mod tests {
     use std::path::Path;
 
     use super::HarnessPlugin;
-    use crate::cli::agent::{AGY_PLUGIN, CLAUDE_CODE_PLUGIN, PI_EXTENSION};
+    use crate::cli::agent::{AGY_PLUGIN, CLAUDE_CODE_PLUGIN, CLAUDE_CODE_UI_PLUGIN, PI_EXTENSION};
     use crate::cli::plug_bin::PlugBin;
     use crate::cli::presence::Presence;
 
@@ -197,22 +197,28 @@ mod tests {
         let plugins = [
             (
                 HarnessPlugin::new(&CLAUDE_CODE_PLUGIN, root.join("claude")),
-                ".mcp.json",
+                Some(".mcp.json"),
+            ),
+            // The companion only draws rows: it runs no binary.
+            (
+                HarnessPlugin::new(&CLAUDE_CODE_UI_PLUGIN, root.join("claude-ui")),
+                None,
             ),
             (
                 HarnessPlugin::new(&AGY_PLUGIN, root.join("agy")),
-                "mcp_config.json",
+                Some("mcp_config.json"),
             ),
             (
                 HarnessPlugin::new(&PI_EXTENSION, root.join("pi")),
-                "gossip-core.ts",
+                Some("gossip-core.ts"),
             ),
         ];
         for (plugin, bin_file) in plugins {
+            let name = plugin.dest().display().to_string();
             assert_eq!(
                 plugin.presence(&bin()),
                 Presence::Absent,
-                "{bin_file}: nothing installed yet"
+                "{name}: nothing installed yet"
             );
             plugin
                 .install(&bin())
@@ -220,43 +226,41 @@ mod tests {
             assert_eq!(
                 plugin.presence(&bin()),
                 Presence::Matches,
-                "{bin_file}: a fresh install matches"
+                "{name}: a fresh install matches"
             );
-            let text = std::fs::read_to_string(plugin.dest().join(bin_file))
-                .expect("the plugin carries the file");
-            assert!(
-                text.contains("/opt/homebrew/bin/agent-gossip"),
-                "{bin_file} names the binary:\n{text}"
-            );
-            assert!(
-                !text.contains("{{AGENT_GOSSIP_BIN}}"),
-                "{bin_file} keeps no placeholder"
-            );
-            let other = PlugBin::new(Path::new("/usr/local/bin/agent-gossip"))
-                .expect("the test path is plain and absolute");
-            assert_eq!(
-                plugin.presence(&other),
-                Presence::Differs,
-                "{bin_file}: another binary path is a difference"
-            );
+            if let Some(bin_file) = bin_file {
+                let text = std::fs::read_to_string(plugin.dest().join(bin_file))
+                    .expect("the plugin carries the file");
+                assert!(
+                    text.contains("/opt/homebrew/bin/agent-gossip"),
+                    "{bin_file} names the binary:\n{text}"
+                );
+                assert!(
+                    !text.contains("{{AGENT_GOSSIP_BIN}}"),
+                    "{bin_file} keeps no placeholder"
+                );
+                let other = PlugBin::new(Path::new("/usr/local/bin/agent-gossip"))
+                    .expect("the test path is plain and absolute");
+                assert_eq!(
+                    plugin.presence(&other),
+                    Presence::Differs,
+                    "{bin_file}: another binary path is a difference"
+                );
+            }
             std::fs::write(plugin.dest().join("cache.json"), "{}")
                 .expect("the test temp directory is writable");
             assert_eq!(
                 plugin.presence(&bin()),
                 Presence::Matches,
-                "{bin_file}: a file the harness adds is no difference"
+                "{name}: a file the harness adds is no difference"
             );
             assert!(
                 plugin
                     .remove()
                     .expect("the test temp directory is writable"),
-                "{bin_file}: removed"
+                "{name}: removed"
             );
-            assert_eq!(
-                plugin.presence(&bin()),
-                Presence::Absent,
-                "{bin_file}: gone"
-            );
+            assert_eq!(plugin.presence(&bin()), Presence::Absent, "{name}: gone");
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -315,6 +319,7 @@ mod tests {
     fn the_embedded_plugins_hold_no_tests_docs_or_type_stubs() {
         for (name, dir) in [
             ("claude-code", &CLAUDE_CODE_PLUGIN),
+            ("claude-code-ui", &CLAUDE_CODE_UI_PLUGIN),
             ("agy", &AGY_PLUGIN),
             ("pi", &PI_EXTENSION),
         ] {
@@ -330,6 +335,37 @@ mod tests {
                     "{name}: the binary must not carry {skipped}"
                 );
             }
+        }
+    }
+
+    /// A harness tells an upgraded plugin by its version, so every manifest
+    /// carries the version of the binary that installs it.
+    #[test]
+    fn every_embedded_manifest_carries_the_binary_version() {
+        for (name, dir, manifest) in [
+            (
+                "claude-code",
+                &CLAUDE_CODE_PLUGIN,
+                ".claude-plugin/plugin.json",
+            ),
+            (
+                "claude-code-ui",
+                &CLAUDE_CODE_UI_PLUGIN,
+                ".claude-plugin/plugin.json",
+            ),
+            ("agy", &AGY_PLUGIN, "plugin.json"),
+        ] {
+            let text = dir
+                .get_file(manifest)
+                .and_then(|file| file.contents_utf8())
+                .unwrap_or_else(|| panic!("{name} carries {manifest}"));
+            let parsed: serde_json::Value =
+                serde_json::from_str(text).expect("a staged manifest is JSON");
+            assert_eq!(
+                parsed.get("version").and_then(serde_json::Value::as_str),
+                Some(env!("CARGO_PKG_VERSION")),
+                "{name}: build.rs stamps {manifest}"
+            );
         }
     }
 

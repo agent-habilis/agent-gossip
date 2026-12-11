@@ -148,20 +148,23 @@ fn check_playbook_skills() {
 }
 
 /// Copy one plugin folder into `dest`, skipping `SKIP` entries, and stamp the
-/// Claude Code `plugin.json` version from `CARGO_PKG_VERSION`, so the plugin
-/// version moves with the binary that installs it.
+/// version of its manifest from `CARGO_PKG_VERSION`, so the plugin version
+/// moves with the binary that installs it. Claude Code keeps the manifest in
+/// `.claude-plugin/`, agy at the plugin's root.
 fn stage_plugin(src: &Path, dest: &Path) {
     if dest.exists() {
         std::fs::remove_dir_all(dest)
             .unwrap_or_else(|error| panic!("clear {}: {error}", dest.display()));
     }
     copy_plugin_tree(src, dest);
-    let manifest_path = dest.join(".claude-plugin/plugin.json");
-    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-        let pkg_version = env!("CARGO_PKG_VERSION");
-        let stamped = stamp_plugin_version(&raw, pkg_version);
-        std::fs::write(&manifest_path, stamped)
-            .unwrap_or_else(|error| panic!("write {}: {error}", manifest_path.display()));
+    for manifest in [".claude-plugin/plugin.json", "plugin.json"] {
+        let manifest_path = dest.join(manifest);
+        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+            let pkg_version = env!("CARGO_PKG_VERSION");
+            let stamped = stamp_plugin_version(&raw, pkg_version);
+            std::fs::write(&manifest_path, stamped)
+                .unwrap_or_else(|error| panic!("write {}: {error}", manifest_path.display()));
+        }
     }
 }
 
