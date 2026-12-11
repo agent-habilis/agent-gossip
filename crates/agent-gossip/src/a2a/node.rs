@@ -16,7 +16,7 @@ use tokio::time::Instant as TokioInstant;
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::ipc_command::IpcCommand;
-use crate::a2a::receipt::{Receipt, ReceiptState, send_receipt};
+use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::{
@@ -132,6 +132,8 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
+        // A long read that the loop fulfilled was served where nothing can send: its receipts go here.
+        send_read_receipts(self, state, context).await;
         // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
         // engine runs after every loop turn, this one included.
         // Chase down any stalled big (unlogged) shard groups: ask their authors

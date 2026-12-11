@@ -52,13 +52,6 @@ impl PollRead {
         matches!(self, Self::Drain | Self::Read { .. })
     }
 
-    /// Whether the read sends `read` receipts before it serves: an immediate
-    /// foreground read. A parked read is served later by the loop, which
-    /// sends none.
-    pub(crate) fn sends_receipts(self) -> bool {
-        matches!(self, Self::Drain | Self::Read { long: false, .. })
-    }
-
     /// The reader's own cursor, if it keeps one.
     pub(crate) fn after(self) -> Option<u64> {
         match self {

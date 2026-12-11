@@ -210,6 +210,16 @@ impl SurfacedEvents {
         (slice, missed_before)
     }
 
+    /// The event of `seq`, while the ring holds it.
+    fn get(&self, seq: u64) -> Option<&OutputEvent> {
+        // The ring is in seq order.
+        let index = self
+            .events
+            .binary_search_by_key(&seq, |item| item.seq)
+            .ok()?;
+        self.events.get(index).map(|item| &item.event)
+    }
+
     /// The waking events the ring holds past `after`: what a bell would ring for.
     fn waking_after(&self, after: u64) -> usize {
         // The ring is in seq order, so only the unread tail is walked.
@@ -358,15 +368,12 @@ impl PollResponder {
         }
     }
 
-    /// Send a fulfilled batch for this transport.
-    fn send_batch(self, batch: PollBatch) {
+    /// Send a fulfilled batch for this transport. `false` when the reader went away first, so
+    /// nobody got the batch.
+    fn send_batch(self, batch: PollBatch) -> bool {
         match self {
-            PollResponder::Json(tx) => {
-                let _ = tx.send(render_poll_array(&batch));
-            }
-            PollResponder::Typed(tx) => {
-                let _ = tx.send(batch);
-            }
+            PollResponder::Json(tx) => tx.send(render_poll_array(&batch)).is_ok(),
+            PollResponder::Typed(tx) => tx.send(batch).is_ok(),
         }
     }
 }
@@ -483,6 +490,11 @@ pub(crate) struct SurfacedState {
     /// read that jumps ahead with `--after` leaves the frames it skipped owed.
     /// Pruned to the ring.
     receipted: BTreeSet<u64>,
+    /// The seqs a foreground read served whose `read` receipt is not sent yet. A read the loop
+    /// fulfills later is served where nothing can send, so the receipts wait here for the next
+    /// async turn ([`Self::take_read_targets`]). Pruned to the ring, so it holds at most
+    /// [`SURFACED_EVENTS_CAP`](crate::a2a::tuning::SURFACED_EVENTS_CAP) seqs.
+    owed_receipts: BTreeSet<u64>,
     /// When a foreground poll last ran.
     last_foreground_poll: Option<TokioInstant>,
     /// The frames served, by the engine's dedup key (author key and id), so a copy that reaches
@@ -577,6 +589,7 @@ impl SurfacedState {
             poll_waiters: Vec::new(),
             last_served: 0,
             receipted: BTreeSet::new(),
+            owed_receipts: BTreeSet::new(),
             last_foreground_poll: None,
             served_frames: BoundedFifoSet::new(tuning::SERVED_FRAMES_CAP),
         }
@@ -661,18 +674,18 @@ impl SurfacedState {
         None
     }
 
-    /// The frames a foreground poll with this cursor is about to serve that
-    /// are owed a `read` receipt, each reported once. Call it before
-    /// [`poll_or_register`](Self::poll_or_register), never for a long poll:
-    /// the bell is not a reader.
-    pub(crate) fn read_targets(&mut self, after: Option<u64>, me: &AuthorKey) -> Vec<ReadTarget> {
-        let batch = self.poll_since(Some(after.unwrap_or(self.last_served)));
+    /// The frames that foreground reads served since the last call and that are owed a `read`
+    /// receipt, each reported once, however the read was served: at once, or parked and fulfilled
+    /// by the loop. A bell and a peek serve nothing that counts as read, so they owe none.
+    pub(crate) fn take_read_targets(&mut self, me: &AuthorKey) -> Vec<ReadTarget> {
         let mut targets = Vec::new();
-        for item in &batch.events {
-            if !self.receipted.contains(&item.seq)
-                && let Some(target) = read_target(&item.event, me)
+        for seq in std::mem::take(&mut self.owed_receipts) {
+            if let Some(target) = self
+                .surfaced_events
+                .get(seq)
+                .and_then(|event| read_target(event, me))
+                && self.receipted.insert(seq)
             {
-                self.receipted.insert(item.seq);
                 targets.push(target);
             }
         }
@@ -696,21 +709,30 @@ impl SurfacedState {
             .map(|polled| now.saturating_duration_since(polled).as_secs())
     }
 
-    /// Advance the read cursor past everything a foreground poll just served.
-    /// `max` keeps a replay (hidden `--after 0`) from regressing it.
-    fn advance_last_served(&mut self, batch: &PollBatch) {
-        if let Some(newest) = batch.events.last().map(|item| item.seq) {
-            self.last_served = self.last_served.max(newest);
-        }
-    }
-
-    /// Hand `batch` to the reader, first moving the read cursor past it when
-    /// the read counts as reading.
+    /// Hand `batch` to the reader, then, when the read counts as reading, move the read cursor past
+    /// it and owe its frames their `read` receipts. A reader that went away before the batch
+    /// reached it read nothing: the cursor stays, the bell still rings for those events, and no
+    /// sender is told they were read. `max` keeps a replay (hidden `--after 0`) from regressing the
+    /// cursor.
     fn serve(&mut self, baseline: PollBaseline, batch: PollBatch, responder: PollResponder) {
-        if baseline.advances() {
-            self.advance_last_served(&batch);
+        let served: Vec<u64> = if baseline.advances() {
+            batch.events.iter().map(|item| item.seq).collect()
+        } else {
+            Vec::new()
+        };
+        if !responder.send_batch(batch) {
+            return;
         }
-        responder.send_batch(batch);
+        if let Some(newest) = served.last() {
+            self.last_served = self.last_served.max(*newest);
+        }
+        let unreceipted = served
+            .into_iter()
+            .filter(|seq| !self.receipted.contains(seq));
+        self.owed_receipts.extend(unreceipted);
+        if let Some(oldest) = self.surfaced_events.oldest_seq() {
+            self.owed_receipts = self.owed_receipts.split_off(&oldest);
+        }
     }
 
     /// Serve a `poll` / `fetch_messages` read, blocking if asked. The single
@@ -1236,6 +1258,100 @@ mod tests {
         }
     }
 
+    /// An immediate foreground read with `after`, then the receipts it owes to `me`.
+    fn read(state: &mut SurfacedState, after: Option<u64>) -> Vec<super::ReadTarget> {
+        let (tx, _rx) = oneshot::channel::<super::PollBatch>();
+        state.poll_or_register(PollOrRegisterParams {
+            read: PollRead::new(after, false, false),
+            now: TokioInstant::now(),
+            responder: PollResponder::Typed(tx),
+        });
+        state.take_read_targets(&key_of("me"))
+    }
+
+    /// Plugins and `fetch_messages(long: true)` read with a cursor and park. The read the loop
+    /// fulfills later is the agent reading, so it owes the sender a `read` receipt too.
+    #[tokio::test]
+    async fn a_parked_long_read_owes_its_receipts_when_the_loop_serves_it() {
+        let mut state = SurfacedState::new();
+        let (tx, rx) = oneshot::channel::<String>();
+        state.poll_or_register(PollOrRegisterParams {
+            read: PollRead::new(Some(0), true, false),
+            now: TokioInstant::now(),
+            responder: PollResponder::Json(tx),
+        });
+        assert!(
+            state.take_read_targets(&key_of("me")).is_empty(),
+            "a parked read served nothing yet"
+        );
+        state.push(directed_msg_event("alice", "me", false));
+        state.fulfill_ready_poll_waiters();
+        rx.await.expect("the push fires the parked read");
+        let owed: Vec<AuthorKey> = state
+            .take_read_targets(&key_of("me"))
+            .iter()
+            .map(|(from, _)| *from)
+            .collect();
+        assert_eq!(
+            owed,
+            vec![key_of("alice")],
+            "the served frame is owed its receipt"
+        );
+        assert!(
+            state.take_read_targets(&key_of("me")).is_empty(),
+            "each receipt is owed once"
+        );
+    }
+
+    /// A parked read whose caller went away (a cancelled or timed-out call) reads nothing when
+    /// the loop fulfills it: the cursor stays, the event stays unread, and no receipt is owed.
+    #[test]
+    fn a_read_whose_reader_went_away_marks_nothing_read() {
+        let mut state = SurfacedState::new();
+        let (tx, rx) = oneshot::channel::<String>();
+        state.poll_or_register(PollOrRegisterParams {
+            read: PollRead::new(Some(0), true, false),
+            now: TokioInstant::now(),
+            responder: PollResponder::Json(tx),
+        });
+        drop(rx);
+        state.push(directed_msg_event("alice", "me", false));
+        state.fulfill_ready_poll_waiters();
+        assert_eq!(
+            state.last_served, 0,
+            "nobody got the batch, so nothing was read"
+        );
+        assert_eq!(state.unread(), 1, "the message still waits");
+        assert!(
+            state.take_read_targets(&key_of("me")).is_empty(),
+            "the sender must not be told it was read"
+        );
+    }
+
+    /// A bell and a peek are not the agent reading: what they serve owes no receipt.
+    #[tokio::test]
+    async fn a_bell_and_a_peek_owe_no_receipt() {
+        let mut state = SurfacedState::new();
+        state.push(directed_msg_event("alice", "me", false));
+        for poll in [
+            PollRead::new(None, true, false),
+            PollRead::new(Some(0), false, true),
+        ] {
+            let (tx, rx) = oneshot::channel::<String>();
+            state.poll_or_register(PollOrRegisterParams {
+                read: poll,
+                now: TokioInstant::now(),
+                responder: PollResponder::Json(tx),
+            });
+            rx.await
+                .expect("the event is there, so the poll answers at once");
+        }
+        assert!(
+            state.take_read_targets(&key_of("me")).is_empty(),
+            "no read happened"
+        );
+    }
+
     #[test]
     fn foreground_read_targets_a_directed_msg_to_us_once() {
         let mut state = SurfacedState::new();
@@ -1246,13 +1362,13 @@ mod tests {
         let expected = (key_of("alice"), message.id.as_str().to_owned());
         state.push(event);
 
-        let first = state.read_targets(None, &key_of("me"));
+        let first = read(&mut state, None);
         assert_eq!(
             first,
             vec![expected],
             "the first batch is the expected event"
         );
-        let again = state.read_targets(Some(0), &key_of("me"));
+        let again = read(&mut state, Some(0));
         assert!(again.is_empty(), "a re-read must not receipt twice");
     }
 
@@ -1262,9 +1378,9 @@ mod tests {
         state.push(directed_msg_event("alice", "me", false));
         state.push(directed_msg_event("bob", "me", false));
 
-        let jumped = state.read_targets(Some(1), &key_of("me"));
+        let jumped = read(&mut state, Some(1));
         assert_eq!(jumped.len(), 1, "only the frame after the cursor is read");
-        let skipped = state.read_targets(Some(0), &key_of("me"));
+        let skipped = read(&mut state, Some(0));
         let skipped_from: Vec<AuthorKey> = skipped.iter().map(|(from, _)| *from).collect();
         assert_eq!(
             skipped_from,
@@ -1288,7 +1404,7 @@ mod tests {
             });
         }
 
-        let targets = state.read_targets(None, &key_of("me"));
+        let targets = read(&mut state, None);
         let senders: Vec<AuthorKey> = targets.iter().map(|(from, _)| *from).collect();
         assert_eq!(
             senders,
@@ -1310,7 +1426,7 @@ mod tests {
         state.push(peer_return("alice"));
 
         assert!(
-            state.read_targets(None, &key_of("me")).is_empty(),
+            read(&mut state, None).is_empty(),
             "a fresh state has no read targets"
         );
     }
@@ -1327,7 +1443,7 @@ mod tests {
             });
         }
         assert_eq!(
-            state.read_targets(None, &key_of("me")).len(),
+            read(&mut state, None).len(),
             2,
             "two read targets are recorded"
         );

@@ -2363,15 +2363,12 @@ async fn session_poll(
     state: &mut EventLoopState,
 ) {
     let SessionPoll(after, long, response) = request;
-    let read = PollRead::new(after, long, false);
-    if read.sends_receipts() {
-        receipt::send_read_receipts(app, state, context, read.after()).await;
-    }
     app.surfaced.poll_or_register(PollOrRegisterParams {
-        read,
+        read: PollRead::new(after, long, false),
         now: tokio::time::Instant::now(),
         responder: Typed(response),
     });
+    receipt::send_read_receipts(app, state, context).await;
 }
 
 /// The fields of a [`SessionRequest::A2aCall`].

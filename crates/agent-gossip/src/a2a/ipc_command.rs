@@ -371,14 +371,12 @@ impl IpcRequest<'_> {
         // buffered, else (with `long`) parks a waiter the loop fulfills
         // on the next surfaced event or expires at the park cap. A parked
         // waiter broadcasts nothing → `false`.
-        if read.sends_receipts() {
-            receipt::send_read_receipts(app, state, context, read.after()).await;
-        }
         app.surfaced.poll_or_register(PollOrRegisterParams {
             read,
             now: tokio::time::Instant::now(),
             responder: PollResponder::Json(resp_tx),
         });
+        receipt::send_read_receipts(app, state, context).await;
         false
     }
 
