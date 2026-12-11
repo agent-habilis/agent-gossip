@@ -1,8 +1,3 @@
-// agy lists a command the agent runs in its background-task panel for as long as the command runs,
-// a line Claude Code never shows. So the agent runs a short launcher: it starts the pusher in a
-// session of its own, which agy neither lists nor stops when the command ends, waits until the
-// pusher has claimed this agy process, and exits.
-
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +16,9 @@ export function pusherArgs(args: readonly string[]): string[] {
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * agy lists a command the agent runs in its background-task panel for as long as it runs, so the agent
+ * runs this short launcher instead, and the pusher lives in a session agy neither lists nor stops.
+ *
  * Starts `script` with `args` in a new session and resolves once it has claimed `agyPid`, with an
  * error line when it did not. Its output goes to `pusher.log` in `dir`, rewritten on each start.
  */

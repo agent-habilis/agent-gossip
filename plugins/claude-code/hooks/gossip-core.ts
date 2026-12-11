@@ -1,8 +1,3 @@
-// What every harness plugin of agent-gossip shares: the shape of a poll answer, which events wake the
-// agent, the text a pushed turn carries, the task list, and the `/gossip-status` table. The Claude Code
-// plugin holds the file; the pi extension and the agy plugin link to it, and `build.rs` stages a copy
-// into each. No imports, and erasable syntax only, so Node runs it as is and every loader takes it.
-
 export const MAX_TRACKED_CURSORS = 64;
 export const MAX_WATCHERS = 64;
 export const MAX_TRACKED_TASKS = 64;

@@ -1,6 +1,3 @@
-// The text the pusher posts into the conversation: the lines every harness plugin pushes, then what
-// agy needs on top, since the post arrives as a plain message.
-
 import { formatNickRef, formatPushPrompt, formatRoomRef } from './gossip-core.ts';
 import type { SurfacedEvent } from './gossip-core.ts';
 import type { Room } from './host.ts';

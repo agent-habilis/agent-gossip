@@ -1,7 +1,3 @@
-// What the hook and the pusher share: the agent-gossip binary, the agy process that owns the rooms,
-// the rooms themselves, and the record of the running pusher. Node built-ins only; Node runs this
-// TypeScript as is (erasable syntax only).
-
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

@@ -1,10 +1,3 @@
-// agy PreInvocation hook. agy gives a hook no way to post into a conversation later, and gives the
-// language-server address and token that `agentapi send-message` needs only to the agent's own shell
-// commands. So when this conversation's agy process is in a room and no pusher serves the
-// conversation, the hook asks the agent to run a launcher that starts one detached and returns at
-// // once, at most once per ASK_EVERY_MS; a background command would stay listed in agy's task panel.
-// The pusher then posts each new room message into the conversation.
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -83,7 +76,10 @@ export function shouldAsk(dir: string, conversationId: string, now: number = Dat
   return true;
 }
 
-// Every model call runs this hook, so the cheap checks (the pusher record, the ask marker) come
+// agy gives a hook no way to post into a conversation later, and gives the language-server address and
+// token that `agentapi send-message` needs only to the agent's own shell commands: so the hook asks the
+// agent to run a launcher that starts the pusher detached, as a background command would stay listed in
+// agy's task panel. Every model call runs this hook, so the cheap checks (the pusher record, the ask marker) come
 // before the one that starts the binary.
 async function main(): Promise<HookOutput> {
   const input = readStdin();

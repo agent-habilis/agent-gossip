@@ -1,12 +1,3 @@
-// The agy message pusher. The agent starts it with a command (the PreInvocation hook asks for that),
-// because only the agent's commands get the language-server address and token that
-// `agentapi send-message` needs; with `--detach` that command is a launcher that returns at once.
-// It long-polls every room of its agy process and posts each batch of
-// waking events into the conversation that started it, which wakes that conversation when idle.
-//
-// One pusher per agy process: a newer one (say, after /new opened another conversation) stops the
-// older. It exits when agy exits.
-
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -81,6 +72,11 @@ interface PusherOptions {
   conversationId: string;
 }
 
+/**
+ * One pusher per agy process: a newer one (say, after /new opened another conversation) stops the
+ * older, and it exits when agy exits. It posts each batch of waking events into the conversation that
+ * started it, which wakes that conversation when idle.
+ */
 class Pusher {
   bin: string;
   dir: string;
@@ -194,6 +190,8 @@ class Pusher {
   }
 }
 
+// The agent starts the pusher with a command (the PreInvocation hook asks for that), because only the
+// agent's commands get the language-server address and token that `agentapi send-message` needs.
 async function main(): Promise<void> {
   const conversationId = process.env.ANTIGRAVITY_CONVERSATION_ID;
   const agyPid = Number(argValue('--agy-pid')) || findAgyPid();
