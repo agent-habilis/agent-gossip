@@ -1,5 +1,6 @@
 use rmcp::schemars;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct ApplyStateMergeArgs {
@@ -13,5 +14,6 @@ pub(crate) struct ApplyStateMergeArgs {
     /// recursively; arrays are replaced wholesale — model a mutable collection
     /// as an object keyed by index), and a non-object value under a key
     /// replaces that key.
-    pub(crate) merge: serde_json::Value,
+    #[serde(deserialize_with = "super::object_arg::object_or_json_text")]
+    pub(crate) merge: Map<String, Value>,
 }
