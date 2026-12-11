@@ -26,20 +26,16 @@ struct TaskEntry {
 
 impl TaskEntry {
     /// Moves a task that has ended to its terminal state.
-    fn settle(&mut self) {
-        use futures_util::FutureExt as _;
-
+    async fn settle(&mut self) {
         let Some(run) = self.run.as_mut() else {
             return;
         };
         if !run.is_finished() {
             return;
         }
-        // A finished handle can still answer pending once, when the runtime's budget for this tick
-        // is spent; the next ask reads it.
-        let Some(joined) = run.now_or_never() else {
-            return;
-        };
+        // The task has ended, so this never waits on its work: it reads the outcome, after one yield
+        // when the runtime's budget for this tick is spent. A sync poll would read pending then.
+        let joined = run.await;
         self.run = None;
         let mut base = self.detail.task.clone();
         base.last_updated_at = iso_now();
@@ -97,7 +93,7 @@ impl McpTaskRegistry {
             .with_ttl_ms(DEFAULT_TTL_MS);
 
         let mut inner = self.inner.lock().await;
-        evict_if_full(&mut inner)?;
+        evict_if_full(&mut inner).await?;
         inner.order.push_back(task_id.clone());
         inner.tasks.insert(
             task_id,
@@ -115,7 +111,7 @@ impl McpTaskRegistry {
             .tasks
             .get_mut(task_id)
             .ok_or_else(|| McpError::invalid_params(format!("unknown task: {task_id}"), None))?;
-        entry.settle();
+        entry.settle().await;
         Ok(GetTaskResult::new(entry.detail.clone()))
     }
 
@@ -125,7 +121,7 @@ impl McpTaskRegistry {
             .tasks
             .get_mut(task_id)
             .ok_or_else(|| McpError::invalid_params(format!("unknown task: {task_id}"), None))?;
-        entry.settle();
+        entry.settle().await;
         if let Some(run) = entry.run.take() {
             run.abort();
         }
@@ -138,21 +134,27 @@ impl McpTaskRegistry {
     }
 }
 
-fn evict_if_full(inner: &mut RegistryInner) -> Result<(), McpError> {
+/// Settles the tasks oldest first and evicts the first one that has ended.
+async fn evict_if_full(inner: &mut RegistryInner) -> Result<(), McpError> {
     if inner.tasks.len() < MAX_TASKS {
         return Ok(());
     }
-    inner.tasks.values_mut().for_each(TaskEntry::settle);
-    let tasks = &inner.tasks;
-    let terminal_index: Option<usize> = inner.order.iter().position(|id| {
-        tasks
-            .get(id)
-            .is_some_and(|entry| entry.detail.status().is_terminal())
-    });
+    let RegistryInner { tasks, order } = inner;
+    let mut terminal_index = None;
+    for (index, id) in order.iter().enumerate() {
+        let Some(entry) = tasks.get_mut(id) else {
+            continue;
+        };
+        entry.settle().await;
+        if entry.detail.status().is_terminal() {
+            terminal_index = Some(index);
+            break;
+        }
+    }
     if let Some(index) = terminal_index
-        && let Some(evicted_id) = inner.order.remove(index)
+        && let Some(evicted_id) = order.remove(index)
     {
-        inner.tasks.remove(&evicted_id);
+        tasks.remove(&evicted_id);
         return Ok(());
     }
     Err(McpError::internal_error(
@@ -229,19 +231,12 @@ mod tests {
             .await
             .expect("an empty registry takes a task");
         wait_until_all_finished(&registry).await;
-        let status = || async {
-            registry
-                .get(&created.task.task_id)
-                .await
-                .expect("the task was just created")
-                .task
-                .status()
-        };
-        // A finished handle may answer pending once, when the runtime's budget is spent.
-        while status().await == TaskStatus::Working {
-            tokio::task::yield_now().await;
-        }
-        let status = status().await;
+        let status = registry
+            .get(&created.task.task_id)
+            .await
+            .expect("the task was just created")
+            .task
+            .status();
         assert_eq!(
             status,
             TaskStatus::Completed,
