@@ -13,7 +13,7 @@ import {
   isWorkingTask,
   selectVisibleTasks,
   shouldHideCompletedTasks,
-  shimmerStateSegments,
+  splitShimmerSegments,
 } from './gossip-core';
 
 /** The binary: `AGENT_GOSSIP_BIN` first, then the one `plug` wrote in, then the one on PATH. */
@@ -88,7 +88,7 @@ export function widgetLines(
     const { visible, overflowFooter } = selectVisibleTasks(tasks);
     for (const row of layoutTaskRows(visible, columns)) {
       // The wave runs over the bar (or the word `working`) alone, so the peer and label read still.
-      const shimmer = shimmerStateSegments(row.stateShimmer, shimmerStep)
+      const shimmer = splitShimmerSegments(row.stateShimmer, shimmerStep)
         .map((segment) => (segment.dim ? paint.dim(segment.text) : segment.text))
         .join('');
       if (row.task.status !== 'open') {

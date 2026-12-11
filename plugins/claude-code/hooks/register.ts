@@ -37,8 +37,8 @@ import {
   selectVisibleTasks,
   shouldHideCompletedTasks,
   splitGap,
+  splitShimmerSegments,
   splitPolledEvents,
-  shimmerStateSegments,
   syncRefreshed,
   watcherKey,
 } from './gossip-core';
@@ -667,7 +667,7 @@ export function register(on: On): void {
       for (const row of layoutTaskRows(visible, columns)) {
         const isClosed = row.task.status !== 'open';
         // The wave runs over the bar (or the word `working`) alone, so the peer and label read still.
-        const shimmerNodes = shimmerStateSegments(row.stateShimmer, runtime.shimmerStep).map((seg) =>
+        const shimmerNodes = splitShimmerSegments(row.stateShimmer, runtime.shimmerStep).map((seg) =>
           Text({ dimColor: seg.dim, children: [seg.text] }),
         );
         rows.push(

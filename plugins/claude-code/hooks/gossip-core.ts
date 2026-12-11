@@ -523,20 +523,6 @@ export function splitShimmerSegments(text: string, step: number): Array<{ text: 
   return segments;
 }
 
-/**
- * The shimmer of a state cell: the band of {@link splitShimmerSegments} draws a filled dot dim and a hollow
- * dot as `◌`, so the wave shows on the empty part of a bar too; any other text under it draws dim.
- */
-export function shimmerStateSegments(text: string, step: number): Array<{ text: string; dim: boolean }> {
-  return splitShimmerSegments(text, step).flatMap((segment) => {
-    if (!segment.dim) return [segment];
-    const runs = segment.text.match(/○+|[^○]+/g) ?? [];
-    return runs.map((run) =>
-      run.startsWith('○') ? { text: '◌'.repeat(run.length), dim: false } : { text: run, dim: true },
-    );
-  });
-}
-
 export function getTaskIcon(task: TrackedTask): string {
   if (task.status === 'done') return '✅';
   if (task.status === 'dropped') return '❌';

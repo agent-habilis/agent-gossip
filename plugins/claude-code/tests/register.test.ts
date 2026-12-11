@@ -20,7 +20,6 @@ import {
   selectVisibleTasks,
   shouldHideCompletedTasks,
   splitPolledEvents,
-  shimmerStateSegments,
   splitShimmerSegments,
   syncRefreshed,
   trackTaskEvent,
@@ -902,16 +901,16 @@ test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2
   for (const line of lines) expect(cellWidth(line), 'a CJK label is cut to the columns').toBeLessThanOrEqual(30);
 });
 
-test('the wave crosses the whole bar: a filled dot draws dim and a hollow dot turns to ◌', () => {
+test('the wave crosses the whole bar: every dot under the band draws dim, its glyph kept', () => {
   const frame = (step: number) =>
-    shimmerStateSegments('●●●●●●●○○○', step)
+    splitShimmerSegments('●●●●●●●○○○', step)
       .map((segment) => (segment.dim ? `[${segment.text}]` : segment.text))
       .join('');
   const frames = Array.from({ length: 14 }, (_, step) => frame(step));
-  expect(frames).toContain('●●●●[●●●]◌○○');
-  expect(frames).toContain('●●●●●●●◌◌◌');
+  expect(frames).toContain('●●●●[●●●○]○○');
+  expect(frames).toContain('●●●●●●●[○○○]');
   expect(frame(0)).toBe('●●●●●●●○○○');
-  expect(shimmerStateSegments('working', 3).every((segment) => segment.text !== '')).toBe(true);
+  expect(splitShimmerSegments('working', 3).every((segment) => segment.text !== '')).toBe(true);
 });
 
 test('the task summary carries the 💬 mark only when no header is above it', () => {
