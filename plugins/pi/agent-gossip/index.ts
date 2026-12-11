@@ -19,6 +19,7 @@ import {
   paintSegments,
   resolveBin,
   roomEtiquette,
+  shortToolName,
   skillCommand,
   widgetLines,
 } from './core';
@@ -405,7 +406,7 @@ export default function agentGossip(pi: ExtensionAPI) {
       renderCall: (args, theme, context) => {
         const box = new Container();
         if (!(context.state as RowState).settled) {
-          const summary = formatToolSummary(toolName, args as Record<string, unknown>, null);
+          const summary = formatToolSummary(shortToolName(toolName), args as Record<string, unknown>, null);
           box.addChild(new Text(theme.fg('dim', `⋯ ${summary}`), context.outputPad, 0));
         }
         return box;
@@ -423,8 +424,8 @@ export default function agentGossip(pi: ExtensionAPI) {
           .trim();
         const box = new Container();
         const line = context.isError
-          ? theme.fg('error', `✗ ${formatToolSummary(toolName, context.args as Record<string, unknown>, null)}: ${text.split('\n')[0] ?? ''}`)
-          : theme.fg('dim', `✓ ${formatToolSummary(toolName, context.args as Record<string, unknown>, text)}`);
+          ? theme.fg('error', `✗ ${formatToolSummary(shortToolName(toolName), context.args as Record<string, unknown>, null)}: ${text.split('\n')[0] ?? ''}`)
+          : theme.fg('dim', `✓ ${formatToolSummary(shortToolName(toolName), context.args as Record<string, unknown>, text)}`);
         box.addChild(new Text(line, context.outputPad, 0));
         if (expanded && text && !context.isError) box.addChild(new Text(theme.fg('dim', text), context.outputPad + 2, 0));
         return box;

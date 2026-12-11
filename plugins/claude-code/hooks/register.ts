@@ -19,6 +19,7 @@ import {
   formatRoomRef,
   formatStatusSection,
   formatTaskSummaryHeader,
+  formatToolSummary,
   layoutTaskRows,
   getTaskIcon,
   graphRoleOf,
@@ -37,7 +38,6 @@ import {
   splitPolledEvents,
   shimmerStateSegments,
   syncRefreshed,
-  truncate,
   watcherKey,
 } from './gossip-core';
 
@@ -460,64 +460,42 @@ export function shortToolName(name: unknown): string {
   return name;
 }
 
-export function formatToolSummary(
-  toolName: string,
-  input: Record<string, unknown> | null | undefined,
-  outputText: string | null | undefined,
-): string {
-  const short = shortToolName(toolName);
-  let parsed: Record<string, unknown> | null = null;
-  if (typeof outputText === 'string' && outputText.trim().startsWith('{')) {
-    try {
-      parsed = JSON.parse(outputText) as Record<string, unknown>;
-    } catch {
-      parsed = null;
-    }
+/**
+ * The text of a stored tool result: an MCP call's result is its content blocks, and an errored call's
+ * is the text the model read.
+ */
+export function toolResultText(output: unknown): string {
+  if (typeof output === 'string') return output;
+  if (output === null || typeof output !== 'object') return '';
+  const blocks = Array.isArray(output) ? output : (output as { content?: unknown }).content;
+  const text = (Array.isArray(blocks) ? blocks : [])
+    .flatMap((block) => {
+      const { type, text: part } = (block ?? {}) as { type?: unknown; text?: unknown };
+      return type === 'text' && typeof part === 'string' ? [part] : [];
+    })
+    .join('\n')
+    .trim();
+  if (text || Array.isArray(output)) return text;
+  // A result with no text block carries its JSON as structured content, or is that JSON itself.
+  return JSON.stringify((output as { structuredContent?: unknown }).structuredContent ?? output);
+}
+
+// The input of each gossip call the ToolUse row drew, by tool_use_id, for its ToolResult row, which
+// the engine gives no input: capped at TOOL_INPUTS_CAP, the oldest dropped first, cleared at session end.
+const TOOL_INPUTS_CAP = 64;
+const toolInputs = new Map<string, unknown>();
+
+export function rememberToolInput(toolUseId: string, input: unknown): void {
+  toolInputs.delete(toolUseId);
+  if (toolInputs.size >= TOOL_INPUTS_CAP) {
+    const oldest = toolInputs.keys().next().value;
+    if (oldest !== undefined) toolInputs.delete(oldest);
   }
-  switch (short) {
-    case 'send_broadcast': {
-      const text = typeof input?.text === 'string' ? input.text : '';
-      return `gossip: broadcast sent${text ? ` ("${truncate(text, 48)}")` : ''}`;
-    }
-    case 'send_msg':
-      return `gossip: msg → ${formatNickRef(typeof input?.to === 'string' ? input.to : undefined)}`;
-    case 'create_gossip': {
-      const name =
-        (typeof parsed?.name === 'string' && parsed.name) ||
-        (typeof input?.name === 'string' && input.name) ||
-        'room';
-      return `gossip: created #${name}`;
-    }
-    case 'join_gossip': {
-      const label =
-        (typeof parsed?.name === 'string' && parsed.name) ||
-        truncate(typeof input?.gossip === 'string' ? input.gossip : '', 12);
-      return `gossip: joined #${label}`;
-    }
-    case 'topic_gossip':
-      return `gossip: joined topic "${truncate(typeof input?.string === 'string' ? input.string : '', 32)}"`;
-    case 'leave_gossip':
-      return 'gossip: left room';
-    case 'discover_gossips': {
-      const count = Array.isArray(parsed?.gossips) ? parsed.gossips.length : 0;
-      return `gossip: discovered ${count} ${count === 1 ? 'room' : 'rooms'}`;
-    }
-    case 'list_gossips': {
-      const count = Array.isArray(parsed?.gossips) ? parsed.gossips.length : 0;
-      return `gossip: ${count} active ${count === 1 ? 'room' : 'rooms'}`;
-    }
-    case 'gossip_info': {
-      const name = typeof parsed?.name === 'string' ? parsed.name : 'room';
-      const peerCount = typeof parsed?.peer_count === 'number' ? parsed.peer_count : 1;
-      return `gossip: #${name} (${peerCount} ${peerCount === 1 ? 'peer' : 'peers'})`;
-    }
-    case 'fetch_messages': {
-      const count = Array.isArray(parsed?.messages) ? parsed.messages.length : 0;
-      return `gossip: ${count} ${count === 1 ? 'event' : 'events'}`;
-    }
-    default:
-      return `gossip: ${short}`;
-  }
+  toolInputs.set(toolUseId, input);
+}
+
+export function rememberedToolInputs(): number {
+  return toolInputs.size;
 }
 
 export function formatAbovePromptText(
@@ -608,6 +586,7 @@ export function register(on: On): void {
   on('session.end', async (_$, event, next) => {
     runtime.sessionAlive = false;
     runtime.activeWatchers.clear();
+    toolInputs.clear();
     if (runtime.stopPolling) {
       runtime.stopPolling();
       runtime.stopPolling = null;
@@ -719,11 +698,17 @@ export function register(on: On): void {
   });
 
   on('ui.render', { component: 'ToolUse' }, async ($, event, next) => {
-    const props = event.props as { toolName?: string; name?: string; input?: Record<string, unknown> };
-    const toolName = props?.toolName ?? props?.name ?? '';
-    if (!isGossipToolName(toolName)) return next(event);
+    const { tool_use_id, tool, input, isExpanded } = event.props as {
+      tool_use_id: string;
+      tool: string;
+      input: unknown;
+      isExpanded?: boolean;
+    };
+    if (isGossipToolName(tool)) rememberToolInput(tool_use_id, input);
+    // Expanded (ctrl+o, --verbose), the row shows all, as the engine draws it.
+    if (!isGossipToolName(tool) || isExpanded) return next(event);
     const { Box, Text } = await $.ui.resolve(event);
-    const summary = formatToolSummary(toolName, props?.input, null);
+    const summary = formatToolSummary(shortToolName(tool), input as Record<string, unknown>, null);
     return Box({
       flexDirection: 'row',
       children: [Text({ dimColor: true, children: [summary] })],
@@ -731,20 +716,20 @@ export function register(on: On): void {
   });
 
   on('ui.render', { component: 'ToolResult' }, async ($, event, next) => {
-    const props = event.props as {
-      toolName?: string;
-      name?: string;
-      input?: Record<string, unknown>;
-      output?: string;
-      text?: string;
+    const { tool_use_id, tool, output, isErrored, isExpanded } = event.props as {
+      tool_use_id: string;
+      tool: string;
+      output: unknown;
+      isErrored: boolean;
+      isExpanded?: boolean;
     };
-    const toolName = props?.toolName ?? props?.name ?? '';
-    if (!isGossipToolName(toolName)) return next(event);
+    if (!isGossipToolName(tool) || isExpanded) return next(event);
     const { Box, Text } = await $.ui.resolve(event);
-    const summary = formatToolSummary(toolName, props?.input, props?.output ?? props?.text);
-    return Box({
-      flexDirection: 'row',
-      children: [Text({ color: 'cyan', children: [`✓ ${summary}`] })],
-    });
+    const text = toolResultText(output);
+    const input = (toolInputs.get(tool_use_id) ?? null) as Record<string, unknown> | null;
+    const line = isErrored
+      ? Text({ color: 'error', children: [`✗ ${formatToolSummary(shortToolName(tool), input, null)}: ${text.split('\n')[0] ?? ''}`] })
+      : Text({ color: 'cyan', children: [`✓ ${formatToolSummary(shortToolName(tool), input, text)}`] });
+    return Box({ flexDirection: 'row', children: [line] });
   });
 }

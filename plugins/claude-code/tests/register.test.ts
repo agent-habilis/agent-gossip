@@ -12,6 +12,7 @@ import {
   formatTaskRow,
   layoutTaskRows,
   formatTaskSummaryHeader,
+  formatToolSummary,
   graphRoleOf,
   isHiddenByEnv,
   isWorkingTask,
@@ -27,7 +28,14 @@ import {
   type TaskBoard,
   type TrackedTask,
 } from '../hooks/gossip-core';
-import { formatAbovePromptText, formatToolSummary, isGossipToolName, register } from '../hooks/register';
+import {
+  formatAbovePromptText,
+  isGossipToolName,
+  register,
+  rememberedToolInputs,
+  rememberToolInput,
+  toolResultText,
+} from '../hooks/register';
 
 const DEFAULT_SCROLL = {
   offset: 0,
@@ -121,32 +129,29 @@ test('identifies and formats agent-gossip MCP tool rows compactly', () => {
   expect(isGossipToolName('mcp__other__tool')).toBe(false);
 
   expect(
-    formatToolSummary(
-      'mcp__agent-gossip__send_broadcast',
+    formatToolSummary('send_broadcast',
       { text: 'hello peers' },
       '{"ok":true}',
     ),
   ).toBe('gossip: broadcast sent ("hello peers")');
 
   expect(
-    formatToolSummary('mcp__agent-gossip__send_msg', { to: 'apex-raven' }, '{"ok":true}'),
+    formatToolSummary('send_msg', { to: 'apex-raven' }, '{"ok":true}'),
   ).toBe('gossip: msg → <apex-raven>');
 
   expect(
-    formatToolSummary('mcp__agent-gossip__create_gossip', { name: 'swift-cedar' }, '{}'),
+    formatToolSummary('create_gossip', { name: 'swift-cedar' }, '{}'),
   ).toBe('gossip: created #swift-cedar');
 
   expect(
-    formatToolSummary(
-      'mcp__agent-gossip__discover_gossips',
+    formatToolSummary('discover_gossips',
       {},
       JSON.stringify({ gossips: [{ gossip: 'a' }, { gossip: 'b' }] }),
     ),
   ).toBe('gossip: discovered 2 rooms');
 
   expect(
-    formatToolSummary(
-      'mcp__agent-gossip__list_gossips',
+    formatToolSummary('list_gossips',
       {},
       JSON.stringify({ gossips: [{ gossip: 'a' }] }),
     ),
@@ -390,33 +395,83 @@ test('zero-turn /gossip-status and /gossip-doctor commands execute cleanly', asy
   expect(doctorArgv).toEqual(['agent-gossip', 'doctor', '--no-probe']);
 });
 
-test('mounts ToolUse and ToolResult hooks cleanly on terminal surface', async ($) => {
-  const toolUse = await $.ui.mount({
+const mountTool = ($: Engine, component: 'ToolUse' | 'ToolResult', props: Record<string, unknown>) =>
+  $.ui.mount({
     plugin: 'gossip',
     surface: 'terminal',
-    component: 'ToolUse',
-    props: {
-      toolName: 'mcp__plugin_gossip_mcp__send_msg',
-      input: { to: 'apex-raven', text: 'hi' },
-    } as never,
+    component,
+    props: { tool_use_id: 'toolu_1', isRunning: false, isErrored: false, isInterrupted: false, ...props } as never,
     viewport: { columns: 100, rows: 3 },
   });
-  expect(JSON.stringify(await toolUse.drawn())).toContain('<apex-raven>');
+
+test('a gossip call draws one summary line, and its result a check or the error', async ($) => {
+  const toolUse = await mountTool($, 'ToolUse', {
+    tool: 'mcp__plugin_gossip_mcp__send_msg',
+    input: { to: 'apex-raven', text: 'hi' },
+  });
+  expect(JSON.stringify(await toolUse.drawn())).toContain('gossip: msg → <apex-raven>');
   toolUse.unmount();
 
-  const toolResult = await $.ui.mount({
-    plugin: 'gossip',
-    surface: 'terminal',
-    component: 'ToolResult',
-    props: {
-      toolName: 'mcp__plugin_gossip_mcp__create_gossip',
-      input: { name: 'swift-cedar' },
-      output: '{}',
-    } as never,
-    viewport: { columns: 100, rows: 3 },
+  const created = await mountTool($, 'ToolResult', {
+    tool: 'mcp__plugin_gossip_mcp__create_gossip',
+    output: [{ type: 'text', text: '{"name":"swift-cedar"}' }],
   });
-  expect(JSON.stringify(await toolResult.drawn())).toContain('#swift-cedar');
-  toolResult.unmount();
+  expect(JSON.stringify(await created.drawn())).toContain('✓ gossip: created #swift-cedar');
+  created.unmount();
+
+  const failed = await mountTool($, 'ToolResult', {
+    tool: 'mcp__plugin_gossip_mcp__send_msg',
+    output: 'no peer named tester\nmore detail',
+    isErrored: true,
+  });
+  const drawn = JSON.stringify(await failed.drawn());
+  expect(drawn, 'a failed call shows as a failure, with what went wrong, and keeps its call input').toContain(
+    '✗ gossip: msg → <apex-raven>: no peer named tester',
+  );
+  expect(drawn).not.toContain('✓');
+  failed.unmount();
+
+  const unseen = await mountTool($, 'ToolResult', {
+    tool_use_id: 'toolu_unseen',
+    tool: 'mcp__plugin_gossip_mcp__send_msg',
+    output: [{ type: 'text', text: '{"ok":true}' }],
+  });
+  const unseenDrawn = JSON.stringify(await unseen.drawn());
+  expect(unseenDrawn, 'a result whose call row was not drawn names no made-up peer').toContain('✓ gossip: msg sent');
+  expect(unseenDrawn).not.toContain('<peer>');
+  unseen.unmount();
+});
+
+test('a result row with no call input renders no placeholder', () => {
+  expect(formatToolSummary('send_msg', null, '{"ok":true}')).toBe('gossip: msg sent');
+  expect(formatToolSummary('a2a_call', null, '{}')).toBe('gossip: a2a call');
+  expect(formatToolSummary('join_gossip', null, '{}')).toBe('gossip: joined #room');
+  expect(formatToolSummary('join_gossip', null, '{"gossip":"abcdefghijklmnop"}')).toBe('gossip: joined #abcdefghijk…');
+  expect(formatToolSummary('topic_gossip', null, '{}')).toBe('gossip: joined topic');
+  expect(formatToolSummary('topic_gossip', null, '{"topic":"rust"}')).toBe('gossip: joined topic "rust"');
+  expect(
+    toolResultText({ structuredContent: { gossips: [{ gossip: 'a' }, { gossip: 'b' }] } }),
+    'structured content stands in for a missing text block',
+  ).toBe('{"gossips":[{"gossip":"a"},{"gossip":"b"}]}');
+  expect(formatToolSummary('discover_gossips', null, toolResultText({ gossips: [{ gossip: 'a' }] }))).toBe(
+    'gossip: discovered 1 room',
+  );
+});
+
+test(`the inputs kept for result rows stay at 64 when fed 10 times as many calls`, () => {
+  for (let index = 0; index < 640; index += 1) rememberToolInput(`toolu_${index}`, { to: 'p' });
+  expect(rememberedToolInputs()).toBe(64);
+});
+
+test('the summaries cover the task, call and merge tools', () => {
+  expect(formatToolSummary('a2a_call', { to: 'tester', method: 'message/send' }, null)).toBe('gossip: message/send → <tester>');
+  expect(formatToolSummary('task_status', { state: 'completed', note: 'done' }, null)).toBe('gossip: task completed ("done")');
+  expect(formatToolSummary('task_artifact', { text: 'File count: 0' }, null)).toBe('gossip: artifact sent ("File count: 0")');
+  expect(formatToolSummary('apply_state_merge', {}, null)).toBe('gossip: state updated');
+  expect(formatToolSummary('apply_meta_merge', {}, null)).toBe('gossip: meta updated');
+  expect(toolResultText({ content: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }] })).toBe('a\nb');
+  expect(toolResultText(42), 'an unknown shape has no text').toBe('');
+  expect(toolResultText([{ type: 'image' }]), 'blocks with no text have none').toBe('');
 });
 
 test('tracks open and done tasks from task events and formats rows like native todo', () => {

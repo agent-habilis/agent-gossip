@@ -83,26 +83,26 @@ describe('formatToolSummary', () => {
     expect(isGossipToolName(undefined)).toBe(false);
   });
   test('a call is one line that says what it did', () => {
-    expect(formatToolSummary('mcp__agent_gossip__send_broadcast', { text: 'hi all' }, null)).toBe(
+    expect(formatToolSummary('send_broadcast', { text: 'hi all' }, null)).toBe(
       'gossip: broadcast sent ("hi all")',
     );
-    expect(formatToolSummary('mcp__agent_gossip__send_msg', { to: 'tester', text: 'x' }, null)).toBe('gossip: msg → <tester>');
-    expect(formatToolSummary('mcp__agent_gossip__task_status', { state: 'completed', note: 'done' }, null)).toBe(
+    expect(formatToolSummary('send_msg', { to: 'tester', text: 'x' }, null)).toBe('gossip: msg → <tester>');
+    expect(formatToolSummary('task_status', { state: 'completed', note: 'done' }, null)).toBe(
       'gossip: task completed ("done")',
     );
-    expect(formatToolSummary('mcp__agent_gossip__task_artifact', { text: 'File count: 0' }, null)).toBe(
+    expect(formatToolSummary('task_artifact', { text: 'File count: 0' }, null)).toBe(
       'gossip: artifact sent ("File count: 0")',
     );
-    expect(formatToolSummary('mcp__agent_gossip__a2a_call', { to: 'tester', method: 'message/send' }, null)).toBe(
+    expect(formatToolSummary('a2a_call', { to: 'tester', method: 'message/send' }, null)).toBe(
       'gossip: message/send → <tester>',
     );
   });
   test('the result fills in what the call could not know', () => {
-    expect(formatToolSummary('mcp__agent_gossip__join_gossip', { gossip: 'abc' }, '{"name":"e2e-push"}')).toBe(
+    expect(formatToolSummary('join_gossip', { gossip: 'abc' }, '{"name":"e2e-push"}')).toBe(
       'gossip: joined #e2e-push',
     );
-    expect(formatToolSummary('mcp__agent_gossip__fetch_messages', {}, '{"messages":[{},{}]}')).toBe('gossip: 2 events');
-    expect(formatToolSummary('mcp__agent_gossip__fetch_messages', {}, 'not json')).toBe('gossip: 0 events');
+    expect(formatToolSummary('fetch_messages', {}, '{"messages":[{},{}]}')).toBe('gossip: 2 events');
+    expect(formatToolSummary('fetch_messages', {}, 'not json')).toBe('gossip: 0 events');
   });
 });
 

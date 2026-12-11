@@ -14,7 +14,6 @@ import {
   selectVisibleTasks,
   shouldHideCompletedTasks,
   shimmerStateSegments,
-  truncate,
 } from './gossip-core';
 
 /** The binary: `AGENT_GOSSIP_BIN` first, then the one `plug` wrote in, then the one on PATH. */
@@ -42,70 +41,9 @@ export function isGossipToolName(name: unknown): name is string {
   return typeof name === 'string' && name.startsWith(GOSSIP_TOOL_PREFIX);
 }
 
-function stringField(record: Record<string, unknown> | null | undefined, key: string): string {
-  const value = record?.[key];
-  return typeof value === 'string' ? value : '';
-}
-
-/**
- * One line for a call of the agent-gossip MCP server, as the Claude Code plugin draws it: what the
- * call did, never its raw JSON. `outputText` is the result's text, or `null` while the call runs.
- */
-export function formatToolSummary(
-  toolName: string,
-  input: Record<string, unknown> | null | undefined,
-  outputText: string | null | undefined,
-): string {
-  const short = toolName.startsWith(GOSSIP_TOOL_PREFIX) ? toolName.slice(GOSSIP_TOOL_PREFIX.length) : toolName;
-  let parsed: Record<string, unknown> | null = null;
-  if (typeof outputText === 'string' && outputText.trim().startsWith('{')) {
-    try {
-      parsed = JSON.parse(outputText) as Record<string, unknown>;
-    } catch {
-      parsed = null;
-    }
-  }
-  const quoted = (text: string, max: number) => (text ? ` ("${truncate(text, max)}")` : '');
-  switch (short) {
-    case 'send_broadcast':
-      return `gossip: broadcast sent${quoted(stringField(input, 'text'), 48)}`;
-    case 'send_msg':
-      return `gossip: msg → ${formatNickRef(stringField(input, 'to') || undefined)}`;
-    case 'a2a_call':
-      return `gossip: ${stringField(input, 'method') || 'call'} → ${formatNickRef(stringField(input, 'to') || undefined)}`;
-    case 'task_status':
-      return `gossip: task ${stringField(input, 'state') || 'updated'}${quoted(stringField(input, 'note'), 48)}`;
-    case 'task_artifact':
-      return `gossip: artifact sent${quoted(stringField(input, 'text'), 48)}`;
-    case 'create_gossip':
-      return `gossip: created #${stringField(parsed, 'name') || stringField(input, 'name') || 'room'}`;
-    case 'join_gossip':
-      return `gossip: joined #${stringField(parsed, 'name') || truncate(stringField(input, 'gossip'), 12)}`;
-    case 'topic_gossip':
-      return `gossip: joined topic "${truncate(stringField(input, 'string'), 32)}"`;
-    case 'leave_gossip':
-      return 'gossip: left room';
-    case 'apply_state_merge':
-      return 'gossip: state updated';
-    case 'apply_meta_merge':
-      return 'gossip: meta updated';
-    case 'discover_gossips':
-    case 'list_gossips': {
-      const count = Array.isArray(parsed?.gossips) ? parsed.gossips.length : 0;
-      const verb = short === 'list_gossips' ? 'active' : 'discovered';
-      return `gossip: ${count} ${verb} ${count === 1 ? 'room' : 'rooms'}`;
-    }
-    case 'gossip_info': {
-      const peerCount = typeof parsed?.peer_count === 'number' ? parsed.peer_count : 1;
-      return `gossip: #${stringField(parsed, 'name') || 'room'} (${peerCount} ${peerCount === 1 ? 'peer' : 'peers'})`;
-    }
-    case 'fetch_messages': {
-      const count = Array.isArray(parsed?.messages) ? parsed.messages.length : 0;
-      return `gossip: ${count} ${count === 1 ? 'event' : 'events'}`;
-    }
-    default:
-      return `gossip: ${short}`;
-  }
+/** The server's own name of a gossip tool: pi's prefix taken off. */
+export function shortToolName(name: string): string {
+  return name.startsWith(GOSSIP_TOOL_PREFIX) ? name.slice(GOSSIP_TOOL_PREFIX.length) : name;
 }
 
 export interface Paint {
@@ -215,4 +153,4 @@ const ROOM_ETIQUETTE = [
   'Never repeat room chatter back to the user: the extension already shows the room. Report only what the user needs to act on.',
 ].join('\n');
 
-export { type Segment, codeSpans, noticeSegments, paintSegments } from './gossip-core';
+export { type Segment, codeSpans, formatToolSummary, noticeSegments, paintSegments } from './gossip-core';

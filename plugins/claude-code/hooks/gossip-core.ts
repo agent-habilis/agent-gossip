@@ -620,6 +620,81 @@ export function selectVisibleTasks(tasks: readonly TrackedTask[]): {
   return { visible, overflowFooter: `… +${hidden.length} ${hidden.length === 1 ? 'task' : 'tasks'}${detail}` };
 }
 
+function stringField(record: Record<string, unknown> | null | undefined, key: string): string {
+  const value = record?.[key];
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * One line for a call of the agent-gossip MCP server: what the call did, never its raw JSON (an
+ * artifact's result is ciphertext). `tool` is the server's own tool name, without the harness's
+ * prefix; `outputText` is the result's text, or `null` while the call runs or where it is unknown.
+ */
+export function formatToolSummary(
+  tool: string,
+  input: Record<string, unknown> | null | undefined,
+  outputText: string | null | undefined,
+): string {
+  let parsed: Record<string, unknown> | null = null;
+  if (typeof outputText === 'string' && outputText.trim().startsWith('{')) {
+    try {
+      parsed = JSON.parse(outputText) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+  }
+  const quoted = (text: string, max: number) => (text ? ` ("${truncate(text, max)}")` : '');
+  const count = (key: string) => {
+    const list = parsed?.[key];
+    return Array.isArray(list) ? list.length : 0;
+  };
+  const plural = (amount: number, one: string, many: string) => `${amount} ${amount === 1 ? one : many}`;
+  // A row with no input to read (a result row the host gave without its call) names no peer, rather
+  // than a made-up `<peer>`.
+  const to = stringField(input, 'to');
+  const toPart = to ? ` → ${formatNickRef(to)}` : '';
+  switch (tool) {
+    case 'send_broadcast':
+      return `gossip: broadcast sent${quoted(stringField(input, 'text'), 48)}`;
+    case 'send_msg':
+      return to ? `gossip: msg${toPart}` : 'gossip: msg sent';
+    case 'a2a_call':
+      return `gossip: ${stringField(input, 'method') || 'a2a call'}${toPart}`;
+    case 'task_status':
+      return `gossip: task ${stringField(input, 'state') || 'updated'}${quoted(stringField(input, 'note'), 48)}`;
+    case 'task_artifact':
+      return `gossip: artifact sent${quoted(stringField(input, 'text'), 48)}`;
+    case 'create_gossip':
+      return `gossip: created #${stringField(parsed, 'name') || stringField(input, 'name') || 'room'}`;
+    case 'join_gossip': {
+      const gossip = stringField(parsed, 'gossip') || stringField(input, 'gossip');
+      return `gossip: joined #${stringField(parsed, 'name') || truncate(gossip, 12) || 'room'}`;
+    }
+    case 'topic_gossip': {
+      const topic = stringField(input, 'string') || stringField(parsed, 'topic') || stringField(parsed, 'name');
+      return topic ? `gossip: joined topic "${truncate(topic, 32)}"` : 'gossip: joined topic';
+    }
+    case 'leave_gossip':
+      return 'gossip: left room';
+    case 'apply_state_merge':
+      return 'gossip: state updated';
+    case 'apply_meta_merge':
+      return 'gossip: meta updated';
+    case 'discover_gossips':
+      return `gossip: discovered ${plural(count('gossips'), 'room', 'rooms')}`;
+    case 'list_gossips':
+      return `gossip: ${plural(count('gossips'), 'active room', 'active rooms')}`;
+    case 'gossip_info': {
+      const peerCount = typeof parsed?.peer_count === 'number' ? parsed.peer_count : 1;
+      return `gossip: #${stringField(parsed, 'name') || 'room'} (${plural(peerCount, 'peer', 'peers')})`;
+    }
+    case 'fetch_messages':
+      return `gossip: ${plural(count('messages'), 'event', 'events')}`;
+    default:
+      return `gossip: ${tool}`;
+  }
+}
+
 /** A peer-written meta value as one markdown table cell: a scalar only, with no pipe or line break. */
 function tableCell(value: unknown): string {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return '';
