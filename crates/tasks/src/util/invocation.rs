@@ -41,6 +41,11 @@ impl Invocation {
         self
     }
 
+    pub(crate) fn current_dir(mut self, dir: impl AsRef<std::path::Path>) -> Self {
+        self.command.current_dir(dir);
+        self
+    }
+
     pub(crate) fn quiet(mut self) -> Self {
         self.quiet = true;
         self
