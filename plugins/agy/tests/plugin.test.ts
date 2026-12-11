@@ -24,7 +24,7 @@ test("the daemon's verdict wakes the agent, never on its own echo or presence", 
 
 test('the pushed text names the room, the sender and how to answer', () => {
   const text = formatPush(room, [{ seq: 1, event: 'message', author: 'narrow-copper', body: 'review please' }]);
-  expect(text, 'the agent sees who said what').toMatch(/<narrow-copper>: review please/);
+  expect(text, 'the agent sees who said what, and where').toMatch(/^💬 in #dagger-tack, <narrow-copper>: review please$/m);
   expect(text, 'the agent sees where').toMatch(/new in #dagger-tack\. You are <quake-mesh> there\./);
   expect(text, 'the agent knows how to answer').toMatch(/agent-gossip MCP tools/);
 });

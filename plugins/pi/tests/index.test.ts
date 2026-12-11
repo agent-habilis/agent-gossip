@@ -157,7 +157,7 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
     expect(
       harness.sent.map((message) => message.content),
       'the event after the gap still wakes the agent',
-    ).toEqual(['💬 <p>: hi']);
+    ).toEqual(['💬 in #gap, <p>: hi']);
   } finally {
     await harness.stop();
   }

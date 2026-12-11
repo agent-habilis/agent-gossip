@@ -130,9 +130,9 @@ describe('splitPolledEvents', () => {
 });
 
 describe('formatPushPrompt', () => {
-  test('names the author, as the Claude Code plugin does', () => {
+  test('names the room and the author, as the Claude Code plugin does', () => {
     const text = formatPushPrompt(room, [{ event: 'message', author: 'peer', body: 'hello' }]);
-    expect(text).toBe('💬 <peer>: hello');
+    expect(text).toBe('💬 in #dagger, <peer>: hello');
   });
   test('a task carries its id so the model can answer it', () => {
     const text = formatPushPrompt(room, [{ event: 'task', kind: 'message', author: 'p', task_id: 'T1', body: 'do it' }]);

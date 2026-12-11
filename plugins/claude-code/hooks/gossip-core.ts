@@ -358,6 +358,10 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
       const state = ev.state ? `, state=${ev.state}` : '';
       const text = ev.text ? `: ${ev.text}` : '';
       lines.push(`${formatEventLine(ev)} in ${where} (task_id=${ev.task_id ?? ''}${state})${text}`);
+    } else if (ev.event === 'message') {
+      // An agent in several rooms must know which one a chat came from to answer in it. The room goes
+      // first: the daemon's line ends with the body, where it would read as the peer's words.
+      lines.push(`💬 in ${where}, ${formatEventLine(ev).replace(/^💬\uFE0F?\s*/u, '')}`);
     } else {
       lines.push(formatEventLine(ev));
     }

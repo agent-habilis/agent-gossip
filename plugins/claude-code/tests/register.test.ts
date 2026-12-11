@@ -286,7 +286,7 @@ test('only the events the daemon marks as waking, and none of this agent, start 
     { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'wager-honey' },
     inbound,
   );
-  expect(prompt).toContain('💬️ <apex-raven> → <wager-honey>: hi');
+  expect(prompt, 'the chat names its room, for an agent in several').toBe('💬 in #cairn-trace, <apex-raven> → <wager-honey>: hi');
 });
 
 test("a peer that took this agent's nickname still wakes it: the daemon's self wins over the name", () => {
