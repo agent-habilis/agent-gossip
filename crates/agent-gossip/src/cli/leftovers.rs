@@ -7,6 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 use habilis_network::runtime::{DaemonState, read_record, registry};
 use habilis_network::util::mesh_runtime_dir;
 
+use crate::a2a::task_list_file::TaskListFile;
+
 /// The name that a sweep adds to a chunk folder that it sets aside, then the pid of the sweep.
 const ASIDE_MARK: &str = ".removing-";
 
@@ -169,6 +171,8 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
     let pid = json.get("pid").and_then(serde_json::Value::as_u64);
     if pid == Some(u64::from(expected_pid)) {
         let _ = std::fs::remove_file(path);
+        // The task list beside it goes too: its labels are the user's words.
+        let _ = std::fs::remove_file(TaskListFile::beside(path));
     }
     drop(key_lock);
 }
@@ -409,6 +413,39 @@ mod tests {
             other_member.exists(),
             "the folder of another member is not the business of this sweep"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A daemon killed with `SIGKILL` leaves its task list beside its state
+    /// file; the sweep that removes the state file removes the list too.
+    #[test]
+    fn a_sweep_removes_the_task_list_of_a_dead_member() {
+        let base = scratch("task-list");
+        let mesh = MeshId::from("AbCdEf1234");
+        std::fs::create_dir_all(mesh_runtime_dir(&base, mesh.as_str())).expect("writable");
+        let state_file = base.join("session.json");
+        let dead_pid = 2_000_000_000_u32;
+        std::fs::write(&state_file, format!(r#"{{"pid":{dead_pid}}}"#)).expect("writable");
+        let tasks_file = base.join("session.tasks.json");
+        std::fs::write(&tasks_file, r#"{"tasks":[]}"#).expect("writable");
+        let locks = base.join("locks");
+        std::fs::create_dir_all(&locks).expect("writable");
+        let record = serde_json::json!({
+            "pid": dead_pid,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "swift-cedar",
+            "state_file": state_file,
+        });
+        std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
+
+        super::sweep_dead_members(&base);
+
+        assert!(
+            !state_file.exists(),
+            "the state file of the dead member goes"
+        );
+        assert!(!tasks_file.exists(), "its task list goes with it");
         let _ = std::fs::remove_dir_all(&base);
     }
 
