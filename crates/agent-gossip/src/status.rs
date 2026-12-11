@@ -16,7 +16,7 @@
 // stdout and survives `agent-gossip plug > roster.txt`. Only `warn`/`error` —
 // diagnostics, not output — go to stderr.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anstyle::{AnsiColor, Style};
 
@@ -55,11 +55,19 @@ pub fn error(message: &str) {
 /// A path for display: `$HOME` collapsed to `~`, else the full path.
 #[must_use]
 pub fn home_path(path: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME")
-        && !home.is_empty()
-        && let Ok(rest) = path.strip_prefix(PathBuf::from(home))
-    {
-        return format!("~/{}", rest.display());
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    home_path_in(path, home.as_deref().map(Path::new))
+}
+
+/// A path for display with `home` collapsed to `~`, and `home` itself shown as
+/// `~` alone: the form the status line and the graph tools show.
+#[must_use]
+pub fn home_path_in(path: &Path, home: Option<&Path>) -> String {
+    let Some(rest) = home.and_then(|home| path.strip_prefix(home).ok()) else {
+        return path.display().to_string();
+    };
+    if rest.as_os_str().is_empty() {
+        return "~".to_owned();
     }
-    path.display().to_string()
+    format!("~/{}", rest.display())
 }
