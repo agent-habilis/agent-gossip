@@ -46,10 +46,6 @@ adversarial = ["habilis-network/adversarial"]
 test-node = []
 
 [build-dependencies]
-# `build.rs` renders the multi-file `skills/` sources into the single-file
-# SKILL.md tree the binary embeds; the renderer is a pure function, so a
-# skill's final bytes are fixed at build time.
-slot-template = { path = "../slot-template" }
 # Stamps this repo's commit into `VERGEN_GIT_SHA`/`VERGEN_GIT_DIRTY`. Ours, not
 # the engine's: `habilis-network` lives in a separate repo now, so its stamp names a
 # commit that does not exist in this history.
@@ -60,9 +56,14 @@ habilis-network = { workspace = true, features = ["blob"] }
 tokio.workspace = true
 futures-util.workspace = true
 clap = { version = "4", features = ["derive"] }
-# Embeds the portable Agent Skills tree into the binary at compile time so
+# Embeds the harness plugins into the binary at compile time so
 # `agent-gossip plug` is self-contained.
 include_dir = "0.7"
+# `plug` edits the MCP entry of each harness config in place. `toml_edit` keeps
+# the comments and layout of Codex's `config.toml`; it was already in the
+# lockfile. A JSON or JSONC config is edited by splicing its text
+# (`cli/jsonc_text.rs`).
+toml_edit = "0.25"
 # Pads the boxes of `topology --draw` by displayed width: a nickname can hold wide characters.
 unicode-width = "0.2"
 # NOTE: no `iroh` dependency. The bridge and the A2A card name iroh types, but
@@ -70,7 +71,7 @@ unicode-width = "0.2"
 # that is, and a second declaration here would resolve the published crate
 # beside it. See the root manifest.
 anyhow.workspace = true
-rustix = { version = "1", default-features = false, features = ["fs", "process"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "system"] }
 uuid.workspace = true
 bytes.workspace = true
 bs58.workspace = true
