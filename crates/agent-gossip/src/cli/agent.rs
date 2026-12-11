@@ -589,7 +589,7 @@ mod tests {
                      found {long_running:?}"
                 );
                 // Only the Claude Code launch detaches. The generic one stays a
-                // harness task, so Pi, Codex and Cursor keep the old behaviour.
+                // harness task for Pi, Codex and Cursor.
                 assert_eq!(
                     long_running
                         .iter()

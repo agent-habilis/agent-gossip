@@ -21,7 +21,7 @@ fn call_without_task_id(method: &str) -> std::process::Output {
         .expect("a2a call spawns")
 }
 
-/// Without `--task-id` these methods used to send `{}` to the peer. The CLI
+/// Without `--task-id` these methods must not send `{}` to the peer. The CLI
 /// must refuse before any IPC, so the error names the flag and not a missing
 /// session.
 #[test]

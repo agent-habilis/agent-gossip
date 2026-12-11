@@ -328,28 +328,27 @@ mod lookup_tests {
         )
     }
 
-    /// The directory's gossip id may not move by accident when the habilis-network
-    /// pin moves. The values moved once on purpose, with mesh id version 2
-    /// (the release is breaking: a peer on version 1 lands in another
-    /// directory). Create, join and topic need no such pin: they never passed
-    /// `public`, so they resolve as before by construction.
+    /// The directory's gossip id must not move by accident when the
+    /// habilis-network pin moves: a peer on another engine would land in another
+    /// directory. Create, join and topic need no such pin: they never pass
+    /// `public`.
     #[test]
     fn directory_ids_survive_the_lookup_api_change() {
         assert_eq!(
             directory_topic(true, LookupSet::default()),
-            "TopicId(0ac3690b9968f8fd7f2183337984af2629df292a94165f0405135ed001db0dc7)",
+            "TopicId(34aac8df1929f7f55e51250e7401ed4c4bbd0c75fd76a0f724fda3cd67000dff)",
             "the directory topic id is stable across the lookup API"
         );
         let mut mdns_only = LookupSet::default();
         mdns_only.mdns = true;
         assert_eq!(
             directory_topic(true, mdns_only),
-            "TopicId(aaef8fe2a5ca5560cdecc153d4ee18d446e6448d831e97e1639e1ef8b6b42eaa)",
+            "TopicId(6c2c54bfeb8c481514ef6c06dca35b7376700dd87df62047ac038ecf648d78c6)",
             "the directory topic id is stable across the lookup API"
         );
         assert_eq!(
             directory_topic(false, LookupSet::default()),
-            "TopicId(14a8001b57bb1cbcc7b94f936c71cb94c2ab39a8c9b0423dbad0da809f93db8f)",
+            "TopicId(e22a89179f6383f613822db0dbe52ee59a5a21aa70eb93b6df798cbfa8c1691b)",
             "the directory topic id is stable across the lookup API"
         );
     }

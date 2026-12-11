@@ -156,9 +156,7 @@ for them: `build.rs` renders `../../skills`, and the embedded manual is an
 > application, what that payload means, or what identity the product stamps on
 > the wire.
 
-This used to be enforced by `cargo task layering`, a grep over the engine's
-sources for `a2a` / `agent_gossip::` / `b"agent-gossip…"`. That gate is gone
-because it is now structural: the engine is a different repo with two other
+The rule is structural: the engine is a different repo with two other
 consumers, so app vocabulary cannot leak into it by accident — it would have to
 be typed into a checkout where it does not compile against anything.
 
@@ -183,8 +181,7 @@ adding to the engine:
 One exclusion is left: user-facing error text naming the CLI. It puts no A2A in
 the engine and never reaches the wire.
 
-The runtime base used to be the other one. It no longer is — `runtime_base`
-takes the product as a parameter and the app passes `"agent-gossip"`
+`runtime_base` takes the product as a parameter and the app passes `"agent-gossip"`
 (`src/lib.rs`), so `/tmp/agent-gossip-<uid>` is the app's choice, not a name
 baked into the engine. The path itself is still load-bearing:
 `skills/shared/daemon-session.md` hardcodes it, so changing what the app passes
@@ -454,7 +451,7 @@ This file wins over the guide. If the two conflict, follow this file.
   - The wasm `Inbox` (`gossip_driver.rs`): the engine event loop writes it and JS polls it on demand, and the driver the engine owns must be `'static`.
   - The `ready_seen` flag (`a2a_app.rs`, `Startup`): the sink that the engine owns sets it when `Ready` is emitted, and `run_session` reads it to tell a failed start from a failed run.
   - The MCP `Session` (`mcp/agent_gossip_server.rs`): the tool calls of one client run at the same time, and each holds the session while it waits for its answer, with the lock of the server released. A leave takes the session out of the server while such a call still holds it.
-  - The engine no longer forces an `Arc` on the app: `SetupParams::new` takes the sink by value, `LiveCount` owns the shared counter, and `EventLoopState::identity()` returns `&Identity`. The shard loop in `broadcast_params.rs` still clones the `Identity`, because it signs after it borrows the state mutably (E0502).
+  - The engine does not force an `Arc` on the app: `SetupParams::new` takes the sink by value, `LiveCount` owns the shared counter, and `EventLoopState::identity()` returns `&Identity`. The shard loop in `broadcast_params.rs` still clones the `Identity`, because it signs after it borrows the state mutably (E0502).
   - Accept loops borrow instead: `tunnel/` runs each connection as a `FuturesUnordered` future, and the directory tasks own their listings.
 
 ## Correctness
@@ -475,6 +472,8 @@ Model a state as one value (an enum), not as several booleans, so that a state w
 Until version 1.0, this project does not keep backward compatibility.
 Before 1.0, break compatibility when it gives a better design, better performance, or better reliability.
 Do not keep a shim, an alias, or a fallback for an old version.
+Do not keep a test for an old format.
+Do not write about an old version in a doc or a comment. Describe only the current behavior.
 
 ## Agent Restrictions
 

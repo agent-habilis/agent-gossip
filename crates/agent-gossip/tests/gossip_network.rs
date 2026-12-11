@@ -534,10 +534,10 @@ fn test_no_server_error() {
     );
 }
 
-/// A body over the single-message cap is transparently split and delivered —
-/// including past the old 16-shard ceiling, which no longer exists. (The
-/// too-large refusal now sits at `MAX_LOGICAL_BODY_BYTES` (64 `MiB`), beyond
-/// what an OS argv can carry, so it is covered in-process in `multipart.rs`.)
+/// A body over the single-message cap is transparently split and delivered,
+/// past 16 shards. (The too-large refusal sits at `MAX_LOGICAL_BODY_BYTES`
+/// (64 `MiB`), beyond what an OS argv can carry, so it is covered in-process in
+/// `multipart.rs`.)
 #[test]
 fn test_oversize_body_splits_and_reassembles() {
     let (creator, mesh) = Node::create();
@@ -2514,8 +2514,7 @@ fn test_fixed_id_reconnect_admits_fast() {
 /// Resume hard re-bootstrap: a peer frozen *past the stall threshold*
 /// (process throttle / sleep proxy) must take the hard recovery path
 /// — reset `meshed`, re-assert the rendezvous hint, long probe — not
-/// just the weak periodic heal that the old code relied on (and which
-/// silently failed to rebuild a fully-collapsed mesh). Shortens
+/// just the weak periodic heal, which does not rebuild a fully-collapsed mesh. Shortens
 /// `--heal-stall-threshold-secs` so a 12s `SIGSTOP` trips it, then
 /// asserts both the hard-path log marker and that post-wake traffic
 /// flows again.
@@ -3010,11 +3009,9 @@ fn test_lone_creator_never_trips_starvation() {
     );
 }
 
-/// The 2026-05-31 roster-collapse, mechanized: a 10-node mesh at
-/// `--max-connections 8` (the lowest cap the engine accepts: a node holds 8 of the 9 others, so
-/// the mesh is partial) put through SIGSTOP/SIGCONT flap rounds. Pre-fix, a node could end up
-/// with an empty roster and phantom links forever — silent message
-/// loss. Post-fix (link truth + starvation watchdog), every node must
+/// A 10-node mesh at `--max-connections 8` (the lowest cap the engine accepts: a node holds 8 of
+/// the 9 others, so the mesh is partial) put through SIGSTOP/SIGCONT flap rounds. No node may end
+/// up with an empty roster and phantom links forever (silent message loss): every node must
 /// deliver again once the storm passes.
 #[test]
 fn test_flap_storm_all_rosters_recover() {
@@ -5007,8 +5004,8 @@ fn a_state_file_that_the_user_chose_keeps_its_member_under_another_parent() {
 fn session_and_leave_keep_the_member_key_of_a_crashed_daemon() {
     let _serial = serial_guard();
     // A folder of its own, because the sessions folder of the runtime base is shared by every agent on the
-    // host, and the `bell-check` of an installed older binary (0.16.0, run by the Stop hook of a session)
-    // deletes the state file of a dead pid there. That deleted the file of this test in 1 run of 8 to 12.
+    // host, and the `bell-check` of an installed binary (run by the Stop hook of a session) can delete
+    // the state file of a dead pid there, the file of this test included.
     let dir = std::env::temp_dir().join(format!("key-keeper-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let _folder = RemoveDirOnDrop(dir.clone());

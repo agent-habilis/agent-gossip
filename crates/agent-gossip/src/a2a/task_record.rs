@@ -1921,9 +1921,8 @@ mod tests {
     }
 
     /// Every live task is beaten once quiet past the cadence — on either side,
-    /// whoever holds the ball, however long the skill has been silent. Pre-fix
-    /// only the ball-owner beat, and only within 120 s of its skill's last leg,
-    /// so an accept question, a review, or a long build lost the task.
+    /// whoever holds the ball, however long the skill has been silent, so an
+    /// accept question, a review, or a long build does not lose the task.
     #[test]
     fn keepalive_covers_every_live_task_past_the_cadence() {
         let cadence = Duration::from_secs(30);
@@ -3606,8 +3605,8 @@ mod tests {
     }
 
     /// A leg on a task that already closed is a replay: a relay delivered an
-    /// old frame after the engine forgot its id. Pre-fix it surfaced again,
-    /// so agents saw `completed` twice and stale `working` text after it.
+    /// old frame after the engine forgot its id. It must not surface again, or
+    /// agents see `completed` twice and stale `working` text after it.
     #[test]
     fn a_leg_on_a_closed_task_is_a_replay() {
         let now = Instant::now();
@@ -3652,9 +3651,8 @@ mod tests {
     }
 
     /// After the sweep reaps a finished task, its own peer can still read it
-    /// over gossip. Pre-fix the record was gone and only the id was kept, so a
-    /// peer that missed the terminal event got "task not found" and could not
-    /// tell a finished task from a lost one. A bystander still gets the refusal.
+    /// over gossip, so a peer that missed the terminal event can tell a finished
+    /// task from a lost one. A bystander still gets the refusal.
     #[test]
     fn a_reaped_task_is_still_served_to_its_own_peer() {
         use habilis_network::protocol::MeshId;
@@ -3863,11 +3861,10 @@ mod tests {
     }
 
     /// A leg from a peer who is not the task's counterparty is dropped, whatever
-    /// it claims. Pre-fix `apply` looked the record up by task id alone and
-    /// `advance` derived the sender from our own role, so a bystander's status
-    /// frame was applied *as the counterparty's*: `completed` froze the record
-    /// (dropping the real worker's artifact), `artifact` parked it in review with
-    /// the bystander's text, and a `Beat` refreshed the clock the reaper reads,
+    /// it claims. A lookup by task id alone would apply a bystander's status frame
+    /// *as the counterparty's*: `completed` would freeze the record (dropping the
+    /// real worker's artifact), `artifact` would park it in review with the
+    /// bystander's text, and a `Beat` would refresh the clock the reaper reads,
     /// so any mesh member could keep an abandoned task alive.
     #[test]
     fn a_leg_from_a_non_party_is_dropped() {
@@ -3965,9 +3962,9 @@ mod tests {
 
     /// The registry a remote peer can mint into is bounded, per peer first.
     ///
-    /// Pre-fix there was no cap at all: a `SendMessage` with no taskId skipped
-    /// the party check, minted a record and pushed a surfaced event, at
-    /// whatever rate the caller managed. The per-peer quota is what keeps a
+    /// A `SendMessage` with no taskId skips the party check, mints a record and
+    /// pushes a surfaced event, at whatever rate the caller manages. The
+    /// per-peer quota is what keeps a
     /// flooder from locking everyone else out, so this checks that an honest
     /// peer is still admitted while the flooder is refused.
     #[test]
@@ -4027,13 +4024,12 @@ mod tests {
 
     /// A task the sweep cancels survives that same sweep.
     ///
-    /// Both passes read one `now`, and the expiry pass used to set `Canceled`
-    /// without touching `last_activity` — so the GC's filter (terminal, and
-    /// idle past the timeout) matched every record it had just cancelled, by
-    /// construction. The freeze window the GC justifies itself with was zero.
-    /// Pre-fix this test finds an empty registry: the task fired `task_timeout`
-    /// and then vanished, so the next `GetTask` would mint it live again and
-    /// the worker's own `a2a artifact` for it would fail as an unknown task.
+    /// Both passes read one `now`. If the expiry pass set `Canceled` without
+    /// touching `last_activity`, the GC's filter (terminal, and idle past the
+    /// timeout) would match every record it had just cancelled, by
+    /// construction: the task would fire `task_timeout` and then vanish, so the
+    /// next `GetTask` would mint it live again and the worker's own
+    /// `a2a artifact` for it would fail as an unknown task.
     #[test]
     fn a_task_cancelled_by_the_sweep_is_not_reaped_in_the_same_pass() {
         let timeout = Duration::from_mins(2);
@@ -4107,11 +4103,11 @@ mod tests {
     /// An RPC `Task` snapshot is reconciled only from the task's own worker.
     ///
     /// The receive path already proves the response answers a call we made to
-    /// that peer, but a call to *anyone* was enough: pre-fix, one reply naming
-    /// another peer's task id drove it terminal (`rec.peer` still read the
-    /// honest worker, so nothing recorded who killed it), and a non-terminal
-    /// snapshot refreshed `last_activity` unconditionally, which held any of
-    /// our tasks off the reaper for as long as the caller kept answering.
+    /// that peer, and a call to *anyone* is not enough: one reply naming another
+    /// peer's task id must not drive it terminal (`rec.peer` still reads the
+    /// honest worker, so nothing would record who killed it), and a non-terminal
+    /// snapshot must not refresh `last_activity`, which would hold any of our
+    /// tasks off the reaper for as long as the caller kept answering.
     #[test]
     fn a_returned_task_is_reconciled_only_from_its_own_worker() {
         let now = Instant::now();
@@ -4241,18 +4237,12 @@ mod tests {
         );
     }
 
-    /// Regression for findings ① (daemon panic) + ② (state divergence): a
-    /// worker's OWN echoed artifact leg carries a **sealed** body on a
+    /// A worker's OWN echoed artifact leg carries a **sealed** body on a
     /// passworded mesh, so nothing may recover the task id by re-parsing it.
     /// Threading the id into `ingest` means the self-echo still advances the
     /// record to `input-required` (not stuck `working`); and the app surfaces
     /// the *plaintext* logical frame (never the sealed wire body), so its JSON
     /// render never panics on a missing task id.
-    ///
-    /// Pre-fix, `task::ingest` re-parsed the sealed body for the id → `None` →
-    /// returned before `apply`, leaving the task `working`; and the JSON sink's
-    /// `frame_task_id(msg).expect(...)` would panic on a body that (like
-    /// ciphertext) is not a valid payload.
     #[test]
     fn own_sealed_artifact_echo_advances_and_renders_without_panic() {
         use habilis_network::protocol::{AppFrameParams, MeshId, Message, MessageBody};
@@ -4342,18 +4332,15 @@ mod tests {
 
     /// The **ingest contract** for a worker's own status leg: a sealed body is a
     /// no-op, a plaintext one advances the record. Only STATUS legs read their
-    /// state out of the body, which is why only they were affected — the artifact
-    /// leg needs nothing from it and always self-echoed correctly.
+    /// state out of the body, which is why only they are at risk — the artifact
+    /// leg needs nothing from it.
     ///
-    /// Pre-fix, `broadcast_directed_frame` handed `ingest_own_leg` the **sealed** wire
-    /// frame, so the parse failed, `ingest` returned before `apply`, and a
-    /// worker's own `completed` never reached its own record. The worker is the
-    /// A2A *server*, so `GetTask` — served from that record — kept answering
-    /// `working` for an approved task, and `tick_task_sweep` later reaped it,
-    /// firing `task_timeout` and broadcasting a `canceled` for finished work. The
-    /// idle clock it reaped against sat at the last leg that *did* reach `apply`
-    /// (the artifact); with no artifact, the keepalive covered the task until
-    /// its former 120 s cap on skill silence ran out and the timeout ran from there.
+    /// If a sealed leg reached `ingest`, the parse would fail, `ingest` would
+    /// return before `apply`, and a worker's own `completed` would never reach
+    /// its own record. The worker is the A2A *server*, so `GetTask` — served from
+    /// that record — would keep answering `working` for an approved task, and
+    /// `tick_task_sweep` would later reap it, firing `task_timeout` and
+    /// broadcasting a `canceled` for finished work.
     ///
     /// This pins `ingest`, **not** its callers: it calls `ingest` directly. The
     /// caller contract — `broadcast_directed_frame` passing the plaintext twin it

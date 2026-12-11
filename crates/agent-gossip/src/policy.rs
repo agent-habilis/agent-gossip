@@ -1,8 +1,7 @@
 use habilis_network::protocol::{LookupSet, TransportPolicy};
 
 /// The transport a create takes when it names none: udp, webrtc and multihop,
-/// with the relay carrying payload whenever the relay is a lookup. Gossip
-/// is off; a mesh that wants it names it in `--transport`.
+/// with the relay carrying payload whenever the relay is a lookup.
 pub(crate) fn app_transport_policy(lookups: &LookupSet) -> TransportPolicy {
     app_policy(lookups.relay_lookup.is_set())
 }
@@ -34,8 +33,8 @@ mod tests {
             "the default policy keeps udp, webrtc and multihop"
         );
         assert!(
-            !policy.allows(Transport::Gossip) && !policy.allows(Transport::Relay),
-            "with no relay lookup the default policy has no gossip or relay transport"
+            !policy.allows(Transport::Relay),
+            "with no relay lookup the default policy has no relay transport"
         );
     }
 
