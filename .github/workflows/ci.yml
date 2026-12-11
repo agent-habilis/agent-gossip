@@ -182,10 +182,14 @@ jobs:
       # printed: a shard that silently ran nothing is visible in the log,
       # not inferred from a green check.
       #
-      # `gossip_network` is pinned to shard 1 rather than left to the
-      # round-robin: at ~5m it is longer than every other binary combined,
-      # so isolating it makes the shards even instead of stacking it on
-      # top of an already-full slice.
+      # The split is by measured time, not round-robin: a round-robin put
+      # churn_repro (~205s), task_overdue (~105s) and monitor_contract
+      # (~75s) on one shard, which took ~525s while shard 2 took ~165s.
+      # `gossip_network` (~370s) runs alone on shard 1 and bounds the job.
+      # Shard 2 takes the next three binaries by time (~345s). Shard 3 takes
+      # every other binary (~345s), so a new test file lands there.
+      # Times are from a `--profile ci` run of every binary; re-measure and
+      # move a binary when one shard outgrows shard 1.
       #
       # `--test-threads=2`, not 4 (kept in sync with `cargo task ci`/`test`):
       # the daemon-spawning reliability tests in `gossip_network.rs` assert
@@ -213,14 +217,14 @@ jobs:
           printf '%s\n' "${ALL[@]}"
           echo "::endgroup::"
 
-          mine=(); rest=0
+          mine=()
           for exe in "${ALL[@]}"; do
             stem=$(basename "$exe"); stem=${stem%-*}
-            if [ "$stem" = gossip_network ]; then
-              want=1
-            else
-              want=$(( rest % (TOTAL - 1) + 2 )); rest=$(( rest + 1 ))
-            fi
+            case "$stem" in
+              gossip_network) want=1 ;;
+              churn_repro|task_overdue|stability) want=2 ;;
+              *) want=3 ;;
+            esac
             [ "$want" -eq "$SHARD" ] && mine+=("$exe")
           done
 
