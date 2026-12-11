@@ -1300,7 +1300,7 @@ dependencies = [
 [[package]]
 name = "habilis-network"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1338,7 +1338,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-chunks"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1352,7 +1352,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-doc"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "bs58",
  "chacha20poly1305",
@@ -1367,7 +1367,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1387,7 +1387,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-transport-util"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "iroh",
 ]
@@ -1395,7 +1395,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1422,7 +1422,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-logging"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "anyhow",
  "habilis-network-protocol",
@@ -1434,7 +1434,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-protocol"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1459,7 +1459,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-util"
 version = "0.6.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=b769cac148145a3ec3f86c3e3799a960f28eff09#b769cac148145a3ec3f86c3e3799a960f28eff09"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=3beb2319523e7758f10dd0977047f6dccec1dd59#3beb2319523e7758f10dd0977047f6dccec1dd59"
 dependencies = [
  "tokio",
  "tracing",
@@ -3528,9 +3528,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
