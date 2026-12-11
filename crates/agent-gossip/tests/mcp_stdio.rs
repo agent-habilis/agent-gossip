@@ -536,6 +536,31 @@ fn join_mesh_requires_the_password() {
     .expect("join with the right password must succeed");
 }
 
+/// A wrong argument is the caller's error (`invalid_params`, -32602), not the server's: a
+/// directory with no `advertise` would be dropped, and an invalid directory name cannot open.
+#[test]
+fn a_wrong_directory_argument_is_invalid_params() {
+    let mut client = McpClient::spawn();
+    let unadvertised = client.tool_call(
+        7100,
+        "create_gossip",
+        &serde_json::json!({ "name": "not-listed", "directory": "team" }),
+    );
+    assert_eq!(
+        unadvertised["error"]["code"], -32602,
+        "a directory without advertise is refused: {unadvertised}"
+    );
+    let invalid = client.tool_call(
+        7101,
+        "discover_gossips",
+        &serde_json::json!({ "directory": "x".repeat(40) }),
+    );
+    assert_eq!(
+        invalid["error"]["code"], -32602,
+        "an invalid directory name is the caller's error: {invalid}"
+    );
+}
+
 // ─── stdout cleanliness ──────────────────────────────────────────
 
 #[test]

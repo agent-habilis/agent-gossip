@@ -40,7 +40,7 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::status_update_params::Progress;
 use crate::a2a::{WorkerLeg, surfaced_event};
-use crate::api::Directory;
+use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
@@ -212,6 +212,14 @@ impl AgentGossipServer {
         let nickname = parse_nickname(args.nickname)?;
         let directory: Option<MeshName> = match args.directory {
             None => None,
+            // Without `advertise` the directory would be dropped, and the agent would report the
+            // room as listed where nobody can find it.
+            Some(_) if !args.advertise => {
+                return Err(McpError::invalid_params(
+                    "`directory` needs `advertise: true`: a room is listed in a directory only when it is advertised",
+                    None,
+                ));
+            }
             Some(raw) => Some(MeshName::try_new(&raw).map_err(|error| {
                 McpError::invalid_params(format!("invalid directory name: {error}"), None)
             })?),
@@ -696,6 +704,8 @@ impl AgentGossipServer {
         let response: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
             McpError::internal_error(format!("parse a2a_call reply: {error}"), None)
         })?;
+        // The daemon's own refusal is `{"ok": false, "error": "<text>"}`, not a JSON-RPC error.
+        check_ipc_error(&response)?;
         if !response["error"].is_null() {
             return Err(McpError::internal_error(
                 response["error"]["message"]
@@ -999,7 +1009,12 @@ async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult
 
     let mut directory = Directory::open(args.directory.as_deref(), LookupSet::default())
         .await
-        .map_err(|error| McpError::internal_error(error.to_string(), None))?;
+        .map_err(|error| match error {
+            DirectoryError::InvalidName(_) => McpError::invalid_params(error.to_string(), None),
+            DirectoryError::Join(_) | DirectoryError::Leave(_) => {
+                McpError::internal_error(error.to_string(), None)
+            }
+        })?;
     let mut events = directory
         .events()
         .expect("a freshly opened Directory yields its event stream once");

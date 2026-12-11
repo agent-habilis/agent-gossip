@@ -42,10 +42,13 @@ enum Arrival {
 
 impl AgentMeta {
     pub(crate) fn of(model: Option<String>, client: Option<&Implementation>) -> Self {
-        let harness = client.map(|info| info.title.clone().unwrap_or_else(|| info.name.clone()));
+        // A client that sends a blank title still names itself by its `name`.
+        let harness = client.and_then(|info| {
+            non_blank(info.title.clone()).or_else(|| non_blank(Some(info.name.clone())))
+        });
         Self {
             model: non_blank(model),
-            harness: non_blank(harness),
+            harness,
             arrival: Arrival::New,
         }
     }
@@ -96,6 +99,17 @@ mod tests {
     use habilis_network::protocol::Nickname;
 
     use super::AgentMeta;
+
+    #[test]
+    fn a_blank_title_falls_back_to_the_client_name() {
+        let client = rmcp::model::Implementation::new("claude-code", "1.0.0").with_title("  ");
+        let nickname: Nickname = "ada".parse().expect("a valid nickname");
+        let entry = AgentMeta::of(None, Some(&client)).merge_for(&nickname);
+        assert_eq!(
+            entry["harness"], "claude-code",
+            "a blank title must not hide the name: {entry}"
+        );
+    }
 
     #[test]
     fn only_a_new_member_is_set_idle() {
