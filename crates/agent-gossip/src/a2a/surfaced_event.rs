@@ -775,36 +775,36 @@ impl SurfacedState {
     /// right after a drain each loop iteration; the batch is computed via
     /// [`poll_since`](Self::poll_since) so the response cap + logging match
     /// an immediate poll exactly.
+    ///
+    /// The reads go first, whatever order the waiters parked in: a read moves
+    /// `last_served`, and the bell must judge what is left after it. Judged
+    /// before, a bell rang for an event a read took in the same pass, or fired
+    /// with an empty batch when the read had parked first.
     pub(crate) fn fulfill_ready_poll_waiters(&mut self) {
         let latest = self.surfaced_events.latest_seq();
-        let latest_waking = self.surfaced_events.latest_waking_seq();
-        let last_served = self.last_served;
-        let is_ready = move |waiter: &PollWaiter| match waiter.baseline {
+        self.serve_parked(|waiter| match waiter.baseline {
             PollBaseline::Seq { after, .. } => after < latest,
-            PollBaseline::Served => last_served < latest_waking,
-        };
-        if !self.poll_waiters.iter().any(is_ready) {
+            PollBaseline::Served => false,
+        });
+        if self.surfaced_events.latest_waking_seq() > self.last_served {
+            self.serve_parked(|waiter| matches!(waiter.baseline, PollBaseline::Served));
+        }
+    }
+
+    /// Serve every parked waiter that `ready` picks, and keep the others parked.
+    fn serve_parked(&mut self, ready: impl Fn(&PollWaiter) -> bool) {
+        if !self.poll_waiters.iter().any(&ready) {
             return; // nothing advanced; cheap fast path
         }
-        // Split ready vs. still-waiting without borrowing `self` across the
-        // `poll_since` call (which needs `&self`).
-        let mut still_waiting = Vec::with_capacity(self.poll_waiters.len());
-        let ready: Vec<PollWaiter> = std::mem::take(&mut self.poll_waiters)
-            .into_iter()
-            .filter_map(|waiter| {
-                if is_ready(&waiter) {
-                    Some(waiter)
-                } else {
-                    still_waiting.push(waiter);
-                    None
-                }
-            })
-            .collect();
+        let (ready, still_waiting): (Vec<PollWaiter>, Vec<PollWaiter>) =
+            std::mem::take(&mut self.poll_waiters)
+                .into_iter()
+                .partition(|waiter| ready(waiter));
+        self.poll_waiters = still_waiting;
         for waiter in ready {
             let batch = self.poll_since(Some(waiter.baseline.after(self.last_served)));
             self.serve(waiter.baseline, batch, waiter.responder);
         }
-        self.poll_waiters = still_waiting;
     }
 
     /// The earliest waiter deadline, for the loop's `sleep_until_opt` arm.
@@ -1888,6 +1888,46 @@ mod tests {
             "everything is served — the bell must stay parked"
         );
         assert_eq!(surfaced.poll_waiters.len(), 1, "one poll waiter is parked");
+    }
+
+    /// A parked read and a parked bell both see the next event. The read takes it, so the bell
+    /// stays parked, whichever of the two parked first.
+    #[tokio::test]
+    async fn a_parked_read_takes_the_event_from_a_parked_bell_in_either_order() {
+        for read_first in [false, true] {
+            read_and_bell_both_parked(read_first).await;
+        }
+    }
+
+    async fn read_and_bell_both_parked(read_first: bool) {
+        let mut surfaced = SurfacedState::new();
+        let (bell_tx, mut bell_rx) = oneshot::channel::<String>();
+        let (read_tx, read_rx) = oneshot::channel::<String>();
+        let bell = (PollRead::new(None, true, false), bell_tx);
+        let read = (PollRead::new(Some(0), true, false), read_tx);
+        let order = if read_first {
+            [read, bell]
+        } else {
+            [bell, read]
+        };
+        for (poll, responder) in order {
+            surfaced.poll_or_register(PollOrRegisterParams {
+                read: poll,
+                now: TokioInstant::now(),
+                responder: PollResponder::Json(responder),
+            });
+        }
+        surfaced.push(peer_return("a"));
+        surfaced.fulfill_ready_poll_waiters();
+        assert!(
+            read_rx.await.expect("the read fires").contains("\"seq\":1"),
+            "the read is served the event (read first: {read_first})"
+        );
+        assert!(
+            bell_rx.try_recv().is_err(),
+            "the bell must not ring for what the read took (read first: {read_first})"
+        );
+        assert!(surfaced.has_parked_bell(), "the bell stays parked");
     }
 
     /// The shutdown drain is distinguishable from a timeout: the CLI/socket
