@@ -57,7 +57,7 @@ mod tests {
     }
 
     #[test]
-    fn topic_mesh_is_public_with_udp_webrtc_multihop_and_relay_but_no_gossip() {
+    fn topic_mesh_is_public_with_udp_webrtc_multihop_and_relay() {
         let mesh = super::derive_topic_mesh("x").expect("a non-empty string derives");
         assert_eq!(
             mesh.config().lookups,

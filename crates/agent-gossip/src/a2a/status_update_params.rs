@@ -617,8 +617,8 @@ impl std::str::FromStr for Progress {
 /// everything else.
 #[must_use]
 pub fn frame_task_id(frame: &Frame) -> Option<TaskId> {
-    // `task_id` is no longer an envelope field (8.0); it rides inside the body it
-    // was always duplicated into, so we read it from there.
+    // `task_id` is not an envelope field; it rides inside the body, so we read
+    // it from there.
     let body: &str = frame.body.as_str();
     match frame.kind.app_tag()?.as_str() {
         wire::STATUS => serde_json::from_str::<TaskStatusUpdate>(body)

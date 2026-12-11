@@ -1,7 +1,7 @@
 use std::path::Path;
 
 /// The `member` field of a state file: the stable member key in hex, or `null` where the file has
-/// none or cannot be read. A file from an older daemon has no field, and it proves nothing.
+/// none or cannot be read. A file with no field proves nothing.
 pub(super) fn read_member(state_file: &Path) -> serde_json::Value {
     let parsed: Option<serde_json::Value> = std::fs::read_to_string(state_file)
         .ok()

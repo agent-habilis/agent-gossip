@@ -197,7 +197,7 @@ fn discover_stops_on_sigterm() {
         .arg(discoverer.id().to_string())
         .status();
 
-    // Must exit promptly; before the fix it hung indefinitely.
+    // Must exit promptly, not hang.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut exited = false;
     while Instant::now() < deadline {

@@ -205,14 +205,12 @@ async fn roster_converges_to_4() {
     }
 }
 
-/// **Above-the-old-cap full mesh stays churn-free.** An 8-node mesh exceeds
-/// iroh-gossip's default active-view capacity of 5 — pre-fix this size formed a
-/// *partial* mesh and churned (the membership-maintenance leak driver). With the
-/// raised active-view cap (64, now `MAX_CONNECTIONS`) it forms a **full mesh** instead, so
-/// it must hold steady with **zero** spurious `peer_timeout`/`left` over a quiet
-/// hold and still fan a late broadcast out to all 7 peers. This is the
-/// regression guard that the active-view raise took effect: revert the const to
-/// 5 and this test churns/fails.
+/// **A full mesh above iroh-gossip's default view stays churn-free.** An 8-node
+/// mesh exceeds iroh-gossip's default active-view capacity of 5, which would form
+/// a *partial* mesh that churns. With the active-view cap `MAX_CONNECTIONS` (64) it
+/// forms a **full mesh**, so it must hold steady with **zero** spurious
+/// `peer_timeout`/`left` over a quiet hold and still fan a late broadcast out to
+/// all 7 peers. Set the const to 5 and this test churns/fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn above_old_cap_mesh_stays_full_mesh() {
     const JOINERS: usize = 7; // 8 nodes total — > old cap (5), ≤ new cap (64)

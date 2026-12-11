@@ -1,9 +1,8 @@
 //! Topic split-brain regression, in-process over the real event loop + iroh
 //! mesh (`InProcNode`): two members join the same topic **simultaneously**, so
 //! both probe the shared seed-derived rendezvous before either has bound it,
-//! and both claim the beacon — the split that used to be permanent (each
-//! same-id co-host captures its own bootstrap dial, and nothing re-probed for
-//! a rival once a beacon was held). The holder's periodic ask, which member serves
+//! and both claim the beacon (each same-id co-host captures its own bootstrap
+//! dial). The holder's periodic ask, which member serves
 //! the rendezvous, must merge them: a holder yields to a lower rival and claims again
 //! against a higher one, and it never releases its beacon while it asks.
 //!
@@ -153,8 +152,8 @@ async fn two_simultaneous_topic_joiners_converge() {
     );
 
     // Convergence = each side holds the other's entry in its meta doc (the
-    // 2-peer roster + entry-exchange marker). Pre-fix this hangs forever:
-    // both nodes sit alone in their own overlay and the entries never cross.
+    // 2-peer roster + entry-exchange marker). With no merge, both nodes sit
+    // alone in their own overlay and the entries never cross.
     // The merge takes several asks (each holder asks once per heal interval, and a rival
     // answer makes one holder yield or claim again), so the bound is several periods, not one
     // fixture timeout.

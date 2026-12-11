@@ -817,7 +817,7 @@ fn create_mesh_relay_transport_is_in_the_id() {
     let p2p = tool_result_json(&client.tool_call(
         110,
         "create_gossip",
-        &serde_json::json!({ "name": "transp2p", "lookup": ["relay"], "transport": ["udp", "webrtc", "gossip"] }),
+        &serde_json::json!({ "name": "transp2p", "lookup": ["relay"], "transport": ["udp", "webrtc"] }),
     ))
     .expect("create without relay should succeed");
     let _ = client.tool_call(111, "leave_gossip", &serde_json::json!({}));
@@ -825,7 +825,7 @@ fn create_mesh_relay_transport_is_in_the_id() {
     let relayed = tool_result_json(&client.tool_call(
         112,
         "create_gossip",
-        &serde_json::json!({ "name": "transrelay", "lookup": ["relay"], "transport": ["udp", "webrtc", "gossip", "relay"] }),
+        &serde_json::json!({ "name": "transrelay", "lookup": ["relay"], "transport": ["udp", "webrtc", "relay"] }),
     ))
     .expect("a relay lookup is accepted at create time without contacting the relay");
 
@@ -917,14 +917,13 @@ fn create_mesh_explicit_transport_list_is_literal() {
         &serde_json::json!({
             "name": "literaltransport",
             "lookup": ["relay"],
-            "transport": ["udp", "webrtc", "gossip"],
+            "transport": ["udp", "webrtc"],
         }),
     );
     assert_eq!(
         mesh.config().transport,
         habilis_network::protocol::TransportPolicy::default()
             .multihop(false)
-            .gossip(true)
             .relay_transport(false),
         "an explicit transport list must win over the relay lookup"
     );
@@ -948,8 +947,8 @@ fn create_mesh_transport_multihop_turns_multihop_on() {
         !mesh
             .config()
             .transport
-            .allows(habilis_network::protocol::Transport::Gossip),
-        "leaving gossip out of the list must turn gossip off"
+            .allows(habilis_network::protocol::Transport::Relay),
+        "leaving relay out of the list must turn the relay transport off"
     );
 }
 

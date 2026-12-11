@@ -53,7 +53,7 @@ async fn a_merge_past_the_value_cap_is_a_value_too_large_error_by_type() {
     node.leave().await;
 }
 
-/// A value that does not fit one frame of 3 840 bytes is no longer refused: the engine sends it as chunks.
+/// A value that does not fit one frame of 3 840 bytes is not refused: the engine sends it as chunks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merge_larger_than_one_frame_is_taken_as_chunks() {
     let node = InProcNode::create("chunked").await;
