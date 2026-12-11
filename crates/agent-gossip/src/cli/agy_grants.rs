@@ -77,7 +77,9 @@ impl AgyGrants {
         mcp_entry::write_atomic(&self.path, &updated)
     }
 
-    /// Returns whether any grant of ours was there to remove.
+    /// Returns whether any grant of ours was there to remove. Settings left
+    /// with nothing in them go, as a file `install` made holds only our grants;
+    /// a symlinked one keeps its link.
     ///
     /// # Errors
     /// The settings cannot be read, do not parse, or cannot be written.
@@ -92,6 +94,11 @@ impl AgyGrants {
         }
         let updated =
             with_allow(&text, &kept).with_context(|| format!("editing {}", self.path.display()))?;
+        if JsoncText::parse(&updated)?.is_empty() && !self.path.is_symlink() {
+            std::fs::remove_file(&self.path)
+                .with_context(|| format!("removing {}", self.path.display()))?;
+            return Ok(true);
+        }
         mcp_entry::write_atomic(&self.path, &updated).map(|()| true)
     }
 
@@ -333,12 +340,20 @@ mod tests {
         );
 
         let missing = temp_settings("missing", None);
+        let made = grants(missing.clone(), &["ping"]);
         assert_eq!(
-            grants(missing, &["ping"])
-                .presence()
-                .expect("no file is no grant"),
+            made.presence().expect("no file is no grant"),
             Presence::Absent,
             "no file"
+        );
+        made.install().expect("the settings are writable");
+        assert!(
+            made.remove().expect("the settings are writable"),
+            "there was a grant to remove"
+        );
+        assert!(
+            !missing.exists(),
+            "settings that held only our grants go with them"
         );
     }
 
