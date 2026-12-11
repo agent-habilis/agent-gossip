@@ -54,6 +54,8 @@ export interface SurfacedEvent {
   state?: string;
   label?: string;
   waiting_user?: boolean;
+  /** A `task_gap`: the task waits on a result to review, not on an answer to a question. */
+  review?: boolean;
   progress?: number | null;
   self?: boolean;
   display?: string;
@@ -292,6 +294,8 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
 
 let taskUpdateSeq = 0;
 
+const TASK_EVENTS = new Set(['task', 'task_progress', 'task_timeout', 'task_overdue', 'task_gap']);
+
 export function trackTaskEvent(
   tasks: Map<string, TrackedTask>,
   ev: SurfacedEvent,
@@ -300,14 +304,13 @@ export function trackTaskEvent(
 ): boolean {
   const taskId = ev.task_id;
   if (!taskId) return false;
-  if (ev.event !== 'task' && ev.event !== 'task_progress' && ev.event !== 'task_timeout' && ev.event !== 'task_overdue') {
-    return false;
-  }
+  if (!TASK_EVENTS.has(ev.event ?? '')) return false;
   const existing = tasks.get(taskId);
   const isSelf = isOwn(ev, ownNickname);
+  // A notice the daemon raises itself (`task_overdue`, `task_gap`) has no author: it names the worker as `peer`.
   const counterparty = isSelf
     ? ev.to || existing?.counterparty || 'peer'
-    : ev.author || existing?.counterparty || 'peer';
+    : ev.author || ev.peer || existing?.counterparty || 'peer';
   const rawLabel = (ev.label || existing?.label || ev.body || ev.text || taskId).replace(/\s+/g, ' ').trim();
   const label = rawLabel.length > 512 ? rawLabel.slice(0, 512) : rawLabel;
 
@@ -321,6 +324,10 @@ export function trackTaskEvent(
     status = 'open';
   } else if (ev.event === 'task_progress') {
     badge = existing?.badge ?? 'working';
+    status = 'open';
+  } else if (ev.event === 'task_gap' && ev.state === 'input-required') {
+    // The repaired leg left the task waiting on this agent: on a result to review, or a question.
+    badge = ev.review ? 'result' : 'question';
     status = 'open';
   } else if (ev.state === 'completed') {
     badge = 'done';

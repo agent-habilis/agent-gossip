@@ -1111,6 +1111,24 @@ test('nickname_held wakes Claude and events_lost is logged', () => {
   expect(notices.map((ev) => ev.event)).toEqual(['events_lost']);
 });
 
+test('a task_gap moves the task to the state the worker reported, and names the worker', () => {
+  const tasks = new Map<string, TrackedTask>();
+  const brief = { event: 'task', task_id: 't-1', author: 'alice', to: 'bob-ray', kind: 'message', label: 'sum', self: true };
+  trackTaskEvent(tasks, brief, 'room-1', 'alice');
+  trackTaskEvent(tasks, { event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'input-required', review: true }, 'room-1', 'alice');
+  expect(tasks.get('t-1'), 'a lost result waits for review').toMatchObject({ status: 'open', badge: 'result' });
+  trackTaskEvent(tasks, { event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'completed' }, 'room-1', 'alice');
+  expect(tasks.get('t-1'), 'a lost completion closes the task, so it stops shimmering').toMatchObject({ status: 'done', badge: 'done' });
+
+  trackTaskEvent(tasks, { event: 'task_gap', task_id: 't-2', peer: 'carol', state: 'input-required' }, 'room-1', 'alice');
+  expect(tasks.get('t-2'), 'a task first seen in a notice names its worker').toMatchObject({
+    counterparty: 'carol',
+    badge: 'question',
+  });
+  trackTaskEvent(tasks, { event: 'task_overdue', task_id: 't-3', peer: 'dave', label: 'slow' }, 'room-1', 'alice');
+  expect(tasks.get('t-3')?.counterparty).toBe('dave');
+});
+
 test('a task_progress beat keeps the badge and updates the progress', () => {
   const tasks = new Map<string, TrackedTask>();
   trackTaskEvent(
