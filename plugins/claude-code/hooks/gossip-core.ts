@@ -523,12 +523,22 @@ export function splitShimmerSegments(text: string, step: number): Array<{ text: 
   return segments;
 }
 
+// Your move (`result`, `question`) gets its own icon so it stands out; their move (`sent`, `asked`) waits.
+const TASK_ICONS: Record<string, string> = {
+  waiting: '📤',
+  working: '🔄',
+  'waiting-user': '🙋',
+  sent: '⏳',
+  asked: '⏳',
+  result: '📥',
+  question: '❓',
+  overdue: '⚠️',
+};
+
 export function getTaskIcon(task: TrackedTask): string {
   if (task.status === 'done') return '✅';
   if (task.status === 'dropped') return '❌';
-  if (task.badge === 'working') return '🔄';
-  if (['waiting', 'sent', 'asked', 'waiting-user'].includes(task.badge)) return '⏳';
-  return '⬜';
+  return TASK_ICONS[task.badge] ?? '⏳';
 }
 
 /** Dots in a working task's progress bar, filled ● for work done and hollow ○ for the rest: one a tenth. */
