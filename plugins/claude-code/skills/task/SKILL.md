@@ -7,6 +7,7 @@ when_to_use: The user invokes /gossip:task or asks other agents in the gossip to
 # gossip:task
 
 Task updates and artifacts are pushed to you: do not poll for them.
+Load the tool schemas first: call ToolSearch with query `select:mcp__plugin_gossip_mcp__list_gossips,mcp__plugin_gossip_mcp__gossip_info,mcp__plugin_gossip_mcp__a2a_call`. Skip this if your harness has no ToolSearch or the schemas are already loaded.
 The steps below are the server's `task` prompt, word for word (`build.rs` checks it).
 
 Give one or more tasks to peers in the gossip and collect the results.

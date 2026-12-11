@@ -7,6 +7,7 @@ when_to_use: The user invokes /gossip:review or asks peers in the gossip to atta
 # gossip:review
 
 Task updates and artifacts are pushed to you: do not poll for them.
+Load the tool schemas first: call ToolSearch with query `select:mcp__plugin_gossip_mcp__list_gossips,mcp__plugin_gossip_mcp__gossip_info,mcp__plugin_gossip_mcp__a2a_call`. Skip this if your harness has no ToolSearch or the schemas are already loaded.
 The steps below are the server's `review` prompt, word for word (`build.rs` checks it).
 
 Have peers in the gossip attack a plan, a diff or a proposal, then merge what they find into one report.

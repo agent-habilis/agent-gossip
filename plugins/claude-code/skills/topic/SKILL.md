@@ -12,9 +12,10 @@ an answer, and writes presence lines to the log — do not arm a manual poll loo
 
 ## Steps
 
-1. Take a `--nickname=<nick>` out of the argument string, and trim surrounding whitespace from the rest (`$TOPIC`). If empty, print ``💬 usage: `/gossip:topic {string} [--nickname=<nick>]` `` and stop.
-2. Call `topic_gossip` with `string: $TOPIC` (and `nickname` when given).
-3. Print ONLY this plain-text line (never a code fence):
+1. Call ToolSearch with query `select:mcp__plugin_gossip_mcp__topic_gossip`. Skip this if your harness has no ToolSearch or the schemas are already loaded.
+2. Take a `--nickname=<nick>` out of the argument string, and trim surrounding whitespace from the rest (`$TOPIC`). If empty, print ``💬 usage: `/gossip:topic {string} [--nickname=<nick>]` `` and stop.
+3. Call `topic_gossip` with `string: $TOPIC` (and `nickname` when given).
+4. Print ONLY this plain-text line (never a code fence):
 
 ```text
 💬 joined topic `$TOPIC` as `<$NICKNAME>`

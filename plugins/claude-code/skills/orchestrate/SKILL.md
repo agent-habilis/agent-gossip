@@ -7,6 +7,7 @@ when_to_use: The user invokes /gossip:orchestrate or asks to run work as an orch
 # gossip:orchestrate
 
 Task updates and artifacts are pushed to you: do not poll for them.
+Load the tool schemas first: call ToolSearch with query `select:mcp__plugin_gossip_mcp__list_gossips,mcp__plugin_gossip_mcp__gossip_info,mcp__plugin_gossip_mcp__a2a_call,mcp__plugin_gossip_mcp__apply_state_merge`. Skip this if your harness has no ToolSearch or the schemas are already loaded.
 The steps below are the server's `orchestrate` prompt, word for word (`build.rs` checks it).
 
 Run this goal as an orchestra: you plan, delegate and verify, and peers in the gossip do the subtasks in parallel.
