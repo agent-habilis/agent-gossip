@@ -165,3 +165,59 @@ test('a failed session lookup is no room list, so the pusher keeps its watchers'
   expect(await roomsOf('agent-gossip', 1, failed)).toBeNull();
   expect(await roomsOf('agent-gossip', 1, answered)).toEqual([{ gossip: 'g', nickname: 'n' }]);
 });
+
+/** A pusher of this test process, whose CLI answers `answer` and whose posts land in `sent`. */
+function testPusher(answer: (args: string[], signal: AbortSignal | undefined) => Promise<{ ok: boolean; stdout: string }>) {
+  const sent: string[] = [];
+  const signals: AbortSignal[] = [];
+  const pusher = new Pusher(
+    { bin: 'agent-gossip', dir: tempDir(), agyPid: process.pid, conversationId: 'conv' },
+    {
+      cli: (_bin, args, _timeout, signal) => {
+        if (signal) signals.push(signal);
+        return answer(args, signal);
+      },
+      send: async (_conversation, text) => {
+        sent.push(text);
+        return true;
+      },
+    },
+  );
+  return { pusher, sent, signals };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const parkedPoll = (signal: AbortSignal | undefined) =>
+  new Promise<{ ok: boolean; stdout: string }>((resolve) =>
+    signal?.addEventListener('abort', () => resolve({ ok: false, stdout: '' }), { once: true }),
+  );
+
+test('a brief sent before the pusher started is posted, not skipped as history', async () => {
+  const joined = { gossip: 'earlyroom001', name: 'early', nickname: 'me', pid: 7, started_at_ms: Date.now() - 60_000 };
+  const { pusher, sent } = testPusher(async (args, signal) => {
+    if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: [joined] }) };
+    if (args.includes('--long') && args[args.indexOf('--after') + 1] === '0') {
+      return { ok: true, stdout: JSON.stringify([{ seq: 4, event: 'message', author: 'lead', body: 'start', wakes: true }]) };
+    }
+    if (args.includes('--long')) return parkedPoll(signal);
+    return { ok: true, stdout: '[]' };
+  });
+  void pusher.run();
+  await settle();
+  pusher.stop();
+  expect(sent, 'the early brief reaches the conversation').toHaveLength(1);
+  expect(sent[0]).toMatch(/<lead>: start/);
+});
+
+test('stopping the pusher aborts every long poll, so no poll child outlives it', async () => {
+  const rooms = [1, 2].map((pid) => ({ gossip: `stoproom000${pid}`, nickname: 'me', pid }));
+  const { pusher, signals } = testPusher(async (args, signal) => {
+    if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: rooms }) };
+    return parkedPoll(signal);
+  });
+  void pusher.run();
+  await settle();
+  expect(signals, 'one long poll per room').toHaveLength(2);
+  pusher.stop();
+  expect(signals.every((signal) => signal.aborted), 'each poll is told to end').toBe(true);
+});

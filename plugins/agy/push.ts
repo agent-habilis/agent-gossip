@@ -136,12 +136,16 @@ export class Pusher {
     }
   }
 
+  /** Stop at once: abort every long poll, so no `poll --long` child outlives the pusher. */
+  stop(): void {
+    this.controller.abort();
+    for (const watcher of this.watchers.values()) watcher.abort();
+    this.watchers.clear();
+    this.release();
+  }
+
   async run(): Promise<void> {
     this.claim();
-    // Rooms of the first look were joined before this pusher, so their history was the agent's to
-    // read: a room with no saved cursor starts at its newest event. A room that appears later holds
-    // only events since its join, so it starts at 0 and none of them is lost.
-    let firstLook = true;
     while (this.running) {
       const found = await roomsOf(this.bin, this.agyPid, this.deps.cli);
       if (found === null) {
@@ -161,30 +165,24 @@ export class Pusher {
         if (this.watchers.has(key)) continue;
         const controller = new AbortController();
         this.watchers.set(key, controller);
-        this.watch(room, key, firstLook, controller.signal)
+        this.watch(room, key, controller.signal)
           .catch(() => undefined)
           .finally(() => {
             if (this.watchers.get(key) === controller) this.watchers.delete(key);
           });
       }
-      firstLook = false;
       await sleep(ROOMS_EVERY_MS);
     }
-    this.controller.abort();
-    for (const watcher of this.watchers.values()) watcher.abort();
-    this.release();
+    this.stop();
   }
 
-  async startCursor(room: Room, key: string, seed: boolean): Promise<number> {
-    const saved = this.readCursor(key);
-    if (saved !== null || !seed) return saved ?? 0;
-    const res = await this.deps.cli(this.bin, ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--after', '0']);
-    return maxSeqOf(parseEventArray(res.stdout) ?? [], 0);
-  }
-
-  async watch(room: Room, key: string, seed: boolean, signal: AbortSignal): Promise<void> {
-    let cursor = await this.startCursor(room, key, seed);
-    writeJsonAtomic(this.cursorFile(key), cursor);
+  // No room is seeded. Its daemon belongs to this agy process, which started it after agy did, and
+  // nothing but a pusher posts its events into a conversation: a room with no saved cursor (joined
+  // before this pusher started, or while none ran) holds only events the conversation was never given,
+  // a brief sent before the hook got the pusher started among them. A pusher that took over from another
+  // goes on from that one's cursors.
+  async watch(room: Room, key: string, signal: AbortSignal): Promise<void> {
+    let cursor = this.readCursor(key) ?? 0;
     let reportedGap = '';
     while (this.running && !signal.aborted) {
       const args = ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--long'];
@@ -232,8 +230,7 @@ async function main(): Promise<void> {
   const pusher = new Pusher({ bin: agentGossipBin(), dir, agyPid, conversationId });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     process.on(signal as NodeJS.Signals, () => {
-      pusher.controller.abort();
-      pusher.release();
+      pusher.stop();
       process.exit(0);
     });
   }
