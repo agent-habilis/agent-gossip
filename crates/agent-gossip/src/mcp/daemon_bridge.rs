@@ -84,55 +84,6 @@ impl DaemonBridge {
         self.membership.lock().await
     }
 
-    /// Keep 1 daemon per gossip after a join whose gossip id was not known before it ran (an
-    /// invite). If the session was already in that gossip, stop the new daemon, then answer the old
-    /// membership, or refuse a different nickname the way a join by id does. Both daemons are found
-    /// through their state files, not a live probe: a probe that misses either would leave 2 daemons
-    /// in 1 gossip.
-    pub(crate) async fn keep_first_membership(
-        &self,
-        joined: MeshRef,
-        new_daemon: ProcessRef,
-        wanted_nickname: Option<&str>,
-    ) -> Result<MeshRef, McpError> {
-        let gossip = joined.gossip.to_string();
-        let first: Option<state_file::SessionIdentity> = owned_daemons()
-            .into_iter()
-            .find(|daemon| daemon.process != new_daemon && daemon.gossip == gossip)
-            .map(|daemon| state_file::read_identity(&daemon.state_file));
-        let Some(first) = first else {
-            return Ok(joined);
-        };
-        let first_nickname = first.nickname.clone().unwrap_or_default();
-        if !session::stop_daemon(&gossip, joined.nickname.as_str(), new_daemon).await {
-            return Err(McpError::internal_error(
-                format!(
-                    "already in gossip {gossip} as `{first_nickname}`, and the second daemon (pid {}) did not confirm its stop in {} s",
-                    new_daemon.pid,
-                    session::LEAVE_CONFIRM_SECS
-                ),
-                None,
-            ));
-        }
-        if wanted_nickname.is_some_and(|wanted| wanted != first_nickname) {
-            return Err(McpError::invalid_params(
-                format!(
-                    "already in gossip {gossip} as `{first_nickname}` — leave first to rejoin under a different nickname"
-                ),
-                None,
-            ));
-        }
-        let nickname = Nickname::try_new(&first_nickname).map_err(|error| {
-            McpError::internal_error(format!("invalid daemon nickname: {error}"), None)
-        })?;
-        Ok(MeshRef {
-            gossip: joined.gossip,
-            name: first.name.unwrap_or_default(),
-            nickname,
-            pubkey: first.pubkey.unwrap_or_default(),
-        })
-    }
-
     /// The live daemons this session owns, asked only in the rooms whose id starts with `wanted`
     /// when it is given, so naming one room probes one socket, not every room's.
     async fn session_daemons(&self, wanted: Option<&str>) -> Vec<SessionDaemon> {

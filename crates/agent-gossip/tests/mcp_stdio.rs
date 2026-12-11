@@ -2440,11 +2440,18 @@ fn a_second_join_with_one_invite_starts_no_second_daemon() {
         .expect("the creator holds the issuer key, so the invite is minted")
         .to_owned();
 
-    let join = serde_json::json!({ "gossip": token });
+    // A nickname names the same member, and a rejoin keeps the status the member set.
+    let join = serde_json::json!({ "gossip": token, "nickname": "invite-guest" });
     let first = peer_b.tool_call(3, "join_gossip", &join);
+    let busy = peer_b.tool_call(
+        6,
+        "apply_meta_merge",
+        &serde_json::json!({ "merge": { "status": "busy" } }),
+    );
     let second = peer_b.tool_call(4, "join_gossip", &join);
     let listed = tool_result_json(&peer_b.tool_call(5, "list_gossips", &serde_json::json!({})))
         .expect("list_gossips answers with JSON");
+    let meta = tool_result_json(&peer_b.tool_call(7, "get_meta", &serde_json::json!({})));
     if let Some(pid) = host_pid {
         let _ = process::terminate(pid);
     }
@@ -2457,6 +2464,17 @@ fn a_second_join_with_one_invite_starts_no_second_daemon() {
     assert_eq!(
         joined, 1,
         "both joins name 1 room, so 1 daemon joins it: {listed}"
+    );
+    assert!(
+        tool_result_json(&busy).is_some(),
+        "the status is set: {busy}"
+    );
+    let document = meta
+        .map(|meta| meta["document"].to_string())
+        .unwrap_or_default();
+    assert!(
+        document.contains("\"busy\""),
+        "the rejoin must not set the member back to idle: {document}"
     );
 }
 

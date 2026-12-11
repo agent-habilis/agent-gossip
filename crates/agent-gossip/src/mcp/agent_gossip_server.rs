@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use habilis_network::protocol::{
-    JoinTarget, LookupSet, MeshId, MeshName, MessageBody, Nickname, RelayLadder,
+    JoinTarget, LookupSet, MeshId, MeshName, MessageBody, Nickname, Password, RelayLadder,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -283,11 +283,10 @@ impl AgentGossipServer {
             McpError::invalid_params(format!("invalid gossip target: {error}"), None)
         })?;
         let nickname = parse_nickname(args.nickname)?;
+        let gossip_id = gossip_of(target, args.password.as_deref()).await?;
 
         let membership = self.bridge.lock_membership().await;
-        if let JoinTarget::Mesh(ref mesh_id) = target
-            && let Some(daemon) = self.reuse_live(mesh_id.as_str(), nickname.as_ref()).await?
-        {
+        if let Some(daemon) = self.reuse_live(&gossip_id, nickname.as_ref()).await? {
             drop(membership);
             return self
                 .joined(JoinedRoom::Running(daemon), about.again(), None)
@@ -300,7 +299,7 @@ impl AgentGossipServer {
             cli_args.push(nick.as_str().to_owned());
         }
 
-        let (joined, daemon) = self
+        let (result, _) = self
             .bridge
             .spawn_daemon(DaemonLaunch {
                 subcommand: "join",
@@ -309,14 +308,6 @@ impl AgentGossipServer {
                 stdin_secret: args.password.as_deref(),
             })
             .await?;
-        // A join by id was checked above. Any other target names its gossip only once the join ran.
-        let result = if matches!(target, JoinTarget::Mesh(_)) {
-            joined
-        } else {
-            self.bridge
-                .keep_first_membership(joined, daemon, nickname.as_ref().map(Nickname::as_str))
-                .await?
-        };
         drop(membership);
         self.joined(JoinedRoom::Started(result), about, None).await
     }
@@ -1048,6 +1039,30 @@ async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult
     gossips.sort_by_key(|listing| std::cmp::Reverse(listing.peers));
     let _ = directory.close().await;
     ok_json(DiscoverResult { gossips })
+}
+
+/// The gossip id a join target names. An invite hides it until it is redeemed, so it is redeemed
+/// here, before any daemon starts: a join that finds the session already in the room must answer
+/// that room, not start a second daemon into it. A protected invite without a password fails with
+/// the error the terminal join answers.
+async fn gossip_of(target: JoinTarget, password: Option<&str>) -> Result<String, McpError> {
+    if let JoinTarget::Mesh(mesh_id) = &target {
+        return Ok(mesh_id.to_string());
+    }
+    // `JoinTarget` is `non_exhaustive`: a kind this build does not know cannot be joined.
+    let JoinTarget::Invite(invite) = target else {
+        return Err(McpError::invalid_params(
+            "this join target is of a kind this build cannot join",
+            None,
+        ));
+    };
+    let password = password.map(|password| Password::new(password.to_owned()));
+    // An invite's password goes through a slow key derivation, which must not stall the runtime.
+    let redeemed = tokio::task::spawn_blocking(move || invite.redeem(password.as_ref()))
+        .await
+        .map_err(|error| McpError::internal_error(format!("redeem the invite: {error}"), None))?;
+    let mesh = redeemed.map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+    Ok(mesh.to_string())
 }
 
 /// A `join_gossip` call with no `password`, as the command that joins from a terminal needs it.
