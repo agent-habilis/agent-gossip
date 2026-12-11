@@ -47,7 +47,15 @@ pub(crate) fn remove(home: &Path) -> Vec<Result<PathBuf>> {
         .filter(|dir| dir.is_dir())
         .filter(|dir| is_ours(home, dir))
         .map(|dir| {
-            std::fs::remove_dir_all(&dir)
+            // A linked skill (a dotfiles repo) loses its link; its target is the user's.
+            // `remove_dir_all` cannot take a link: it fails with `ENOTDIR`.
+            let linked = dir.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+            let removed = if linked {
+                std::fs::remove_file(&dir)
+            } else {
+                std::fs::remove_dir_all(&dir)
+            };
+            removed
                 .with_context(|| format!("cannot delete the retired skill {}", dir.display()))?;
             Ok(dir)
         })
@@ -86,6 +94,8 @@ fn retired_dirs(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     #[test]
     fn only_the_retired_skills_are_deleted_and_a_second_run_finds_none() {
         let home =
@@ -133,6 +143,30 @@ mod tests {
             "a second run has nothing to do"
         );
         std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
+    }
+
+    #[test]
+    fn a_linked_retired_skill_loses_its_link_and_keeps_its_target() {
+        let home =
+            std::env::temp_dir().join(format!("agent-gossip-retired-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let target = home.join("dotfiles/gossip-msg");
+        std::fs::create_dir_all(&target).expect("the test temp directory is writable");
+        std::fs::write(target.join("SKILL.md"), "mine")
+            .expect("the test temp directory is writable");
+        std::fs::create_dir_all(home.join(".claude/skills"))
+            .expect("the test temp directory is writable");
+        let link = home.join(".claude/skills/gossip-msg");
+        symlink(&target, &link).expect("the test temp directory is writable");
+
+        let outcomes: anyhow::Result<Vec<_>> = super::remove(&home).into_iter().collect();
+        let removed = outcomes.expect("a link is removed, not failed with ENOTDIR");
+        let link_left = link.symlink_metadata().is_ok();
+        let target_kept = target.join("SKILL.md").is_file();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(removed, [link], "the link goes");
+        assert!(!link_left, "nothing is left at the retired path");
+        assert!(target_kept, "the folder the link named is the user's");
     }
 
     #[test]

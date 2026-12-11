@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
@@ -9,6 +9,10 @@ use super::plug_bin::PlugBin;
 use super::presence::Presence;
 
 const SERVER_NAME: &str = "agent-gossip";
+
+/// How many symlinks a config path may pass through before its file: the
+/// `ELOOP` limit of Linux, so a loop of links fails instead of spinning.
+const MAX_LINKS: usize = 40;
 
 /// The `agent-gossip` entry in one harness's MCP config.
 ///
@@ -36,8 +40,9 @@ enum Format {
 enum Removal {
     Absent,
     Rest(String),
-    /// Nothing else was in the file, so it goes.
-    Empty,
+    /// Nothing else is in the file, so it goes; the text is what a file that
+    /// must stay (a symlink's target) is left holding.
+    Empty(String),
 }
 
 impl McpEntry {
@@ -113,7 +118,11 @@ impl McpEntry {
         match removal {
             Removal::Absent => Ok(false),
             Removal::Rest(rest) => write_atomic(&self.path, &rest).map(|()| true),
-            Removal::Empty => {
+            // Removing a link would leave our entry in its target, a file in the user's dotfiles.
+            Removal::Empty(rest) if self.path.is_symlink() => {
+                write_atomic(&self.path, &rest).map(|()| true)
+            }
+            Removal::Empty(_) => {
                 std::fs::remove_file(&self.path)
                     .with_context(|| format!("removing {}", self.path.display()))?;
                 Ok(true)
@@ -178,28 +187,73 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<String>> {
 
 /// Write through a temp file and a rename, so a crash never leaves a half
 /// config. A symlinked config (a dotfiles repo) is written at its target, so
-/// the link stays.
+/// the link stays, even when the target does not exist yet. The temp file is
+/// the user's alone until it takes the mode of the file it replaces: a config
+/// can hold the secrets of a server's `env`.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
-    let target: PathBuf = if path.is_symlink() {
-        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-    } else {
-        path.to_path_buf()
-    };
+    use std::io::Write as _;
+
+    let target = link_target(path)?;
     let parent = target
         .parent()
         .context("a config path has a parent folder")?;
     std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    let name = target
-        .file_name()
-        .context("a config path names a file")?
-        .to_string_lossy();
-    let staged = parent.join(format!(".{name}.agent-gossip-{}.tmp", std::process::id()));
-    std::fs::write(&staged, text).with_context(|| format!("writing {}", staged.display()))?;
-    if let Ok(metadata) = std::fs::metadata(&target) {
-        std::fs::set_permissions(&staged, metadata.permissions())
-            .with_context(|| format!("copying the mode of {}", target.display()))?;
+    let (staged, mut file) = crate::private_file::create_scratch(&target)
+        .with_context(|| format!("creating a temp file beside {}", target.display()))?;
+    let filled = file.write_all(text.as_bytes());
+    let written: Result<()> = filled
+        .with_context(|| format!("writing {}", staged.display()))
+        .and_then(|()| keep_mode(&file, &target));
+    drop(file);
+    let replaced = written.and_then(|()| {
+        std::fs::rename(&staged, &target).with_context(|| format!("replacing {}", target.display()))
+    });
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&staged);
     }
-    std::fs::rename(&staged, &target).with_context(|| format!("replacing {}", target.display()))
+    replaced
+}
+
+/// Give `staged` the mode of `target`, the config it replaces; a new config
+/// keeps the private mode it was made with.
+fn keep_mode(staged: &std::fs::File, target: &Path) -> Result<()> {
+    let Ok(metadata) = std::fs::metadata(target) else {
+        return Ok(());
+    };
+    staged
+        .set_permissions(metadata.permissions())
+        .with_context(|| format!("copying the mode of {}", target.display()))
+}
+
+/// The file at the end of the symlinks from `path`, which need not exist.
+fn link_target(path: &Path) -> Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        match std::fs::read_link(&target) {
+            // A relative link is relative to its own folder; `join` keeps an absolute one whole.
+            Ok(next) => {
+                target = target
+                    .parent()
+                    .map_or_else(|| next.clone(), |folder| folder.join(&next));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                return Ok(target);
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("reading the link {}", target.display()));
+            }
+        }
+    }
+    bail!(
+        "{} passes through more than {MAX_LINKS} links",
+        path.display()
+    )
 }
 
 fn upsert_json(text: &str, format: Format, bin: &PlugBin) -> Result<String> {
@@ -216,7 +270,7 @@ fn remove_json(text: &str, container: &str) -> Result<Removal> {
         return Ok(Removal::Absent);
     }
     Ok(if config.is_empty() {
-        Removal::Empty
+        Removal::Empty(config.into_string())
     } else {
         Removal::Rest(config.into_string())
     })
@@ -280,7 +334,7 @@ fn remove_toml(text: &str) -> Result<Removal> {
     }
     let rest = doc.to_string();
     Ok(if rest.trim().is_empty() {
-        Removal::Empty
+        Removal::Empty(rest)
     } else {
         Removal::Rest(rest)
     })
@@ -303,7 +357,9 @@ mod tests {
     fn rest(removal: Removal) -> String {
         match removal {
             Removal::Rest(text) => text,
-            Removal::Absent | Removal::Empty => panic!("the other entries stay, so the file stays"),
+            Removal::Absent | Removal::Empty(_) => {
+                panic!("the other entries stay, so the file stays")
+            }
         }
     }
 
@@ -353,7 +409,7 @@ mod tests {
         assert!(
             matches!(
                 remove_json(&created, "mcpServers").expect("the written config is valid JSON"),
-                Removal::Empty
+                Removal::Empty(_)
             ),
             "a file that only held our entry is removed"
         );
@@ -591,6 +647,71 @@ args = ["serve"]
                 .contains("agent-gossip"),
             "the target holds the entry"
         );
+        assert!(
+            McpEntry::mcp_servers(link.clone())
+                .remove()
+                .expect("the test config is writable"),
+            "the entry was there"
+        );
+        assert!(
+            link.is_symlink(),
+            "unplug keeps the link of a dotfiles repo"
+        );
+        let left = std::fs::read_to_string(&real).expect("the target is readable");
+        assert!(
+            !left.contains("agent-gossip"),
+            "the entry leaves the target, not just the link:\n{left}"
+        );
+        std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
+    }
+
+    #[test]
+    fn a_link_to_a_config_not_made_yet_stays_a_link() {
+        let home = temp_home("dangling");
+        let real = home.join("dotfiles/codex.toml");
+        std::fs::create_dir_all(real.parent().expect("the test path has a parent"))
+            .expect("the test temp directory is writable");
+        let link = home.join("config.toml");
+        symlink("dotfiles/codex.toml", &link).expect("the test temp directory is writable");
+        McpEntry::codex(link.clone())
+            .install(&bin())
+            .expect("the test config is writable");
+        assert!(link.is_symlink(), "the link is not replaced by a file");
+        assert!(
+            std::fs::read_to_string(&real)
+                .expect("the relative link's target was made")
+                .contains("[mcp_servers.agent-gossip]"),
+            "the target holds the entry"
+        );
+        std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
+    }
+
+    /// A config can hold a server's `env` secrets: a rewrite keeps the mode
+    /// the user gave it, and a new one is the user's alone.
+    #[test]
+    fn a_rewrite_keeps_a_private_mode_and_a_new_config_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let home = temp_home("mode");
+        let kept = home.join("mcp.json");
+        std::fs::write(&kept, "{}\n").expect("the test temp directory is writable");
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o640))
+            .expect("the test file is the user's");
+        let fresh = home.join("new/mcp.json");
+        for path in [&kept, &fresh] {
+            McpEntry::mcp_servers(path.clone())
+                .install(&bin())
+                .expect("the test config is writable");
+        }
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .expect("the config was written")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&kept), 0o640, "the user's mode stays");
+        assert_eq!(mode(&fresh), 0o600, "no other user reads a new config");
         std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
     }
 }
