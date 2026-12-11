@@ -1,16 +1,19 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use habilis_network::protocol::{MeshId, Nickname};
 use habilis_network::runtime::state_file;
 use habilis_network::util::process;
+use habilis_network::util::tuning::PING_WINDOW;
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
 use super::daemon_cursor::{self, CursorWrites, DaemonCursor};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::OwnedDaemon;
 use crate::cli::viewer::Viewer;
@@ -28,6 +31,10 @@ pub(crate) struct ResolvedDaemon {
     /// a pid read again later could name a later process.
     pub(crate) process: ProcessRef,
 }
+
+/// What a daemon may take beyond the wait a command asks for. It answers a command in one turn of
+/// its loop, so a reply this late means it stopped or wedged.
+const IPC_REPLY_SLACK: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DaemonTuning {
@@ -367,19 +374,62 @@ impl DaemonBridge {
         Ok(LeaveResult::left())
     }
 
+    /// Send `command` to `daemon` and wait for its reply, at most as long as the command may wait
+    /// plus [`IPC_REPLY_SLACK`]. A daemon that stops or wedges after `resolve` found it would else
+    /// hold the tool call, and the agent's turn, for ever.
     pub(crate) async fn send_ipc(
         &self,
         daemon: &ResolvedDaemon,
         command: &IpcCommand,
     ) -> Result<String, McpError> {
-        send::send(command, &daemon.nickname)
-            .await
-            .map_err(|error| McpError::internal_error(error.to_string(), None))
+        let limit = reply_limit(&self.tuning, command);
+        let reply = tokio::time::timeout(limit, send::send(command, &daemon.nickname)).await;
+        match reply {
+            Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
+            Err(_) => Err(McpError::internal_error(
+                format!(
+                    "the daemon of gossip {} did not answer in {} s",
+                    daemon.mesh,
+                    limit.as_secs()
+                ),
+                None,
+            )),
+        }
     }
 
     pub(crate) fn save_cursor(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
         self.cursor_writes.advance(cursor, seq)
     }
+}
+
+/// How long the reply to `command` may take: the wait the command asks the daemon for, plus
+/// the slack. The daemon may have been started by the CLI with the default waits, so the longer
+/// of this server's tuning and the default counts.
+fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
+    let waits = match command {
+        IpcCommand::Poll { read, .. } if read.is_long() => {
+            Duration::from_millis(tuning.longpoll_max_ms.max(LONGPOLL_MAX_MS))
+        }
+        IpcCommand::Ping { wait: true, .. } => {
+            Duration::from_secs(tuning.ping_window_secs).max(PING_WINDOW)
+        }
+        IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
+        IpcCommand::Poll { .. }
+        | IpcCommand::Ping { .. }
+        | IpcCommand::Broadcast { .. }
+        | IpcCommand::Msg { .. }
+        | IpcCommand::A2aStatus { .. }
+        | IpcCommand::A2aArtifact { .. }
+        | IpcCommand::Peers { .. }
+        | IpcCommand::StateMerge { .. }
+        | IpcCommand::StateGet { .. }
+        | IpcCommand::MetaMerge { .. }
+        | IpcCommand::MetaGet { .. }
+        | IpcCommand::Topology { .. }
+        | IpcCommand::Info
+        | IpcCommand::Invite { .. } => Duration::ZERO,
+    };
+    waits.saturating_add(IPC_REPLY_SLACK)
 }
 
 /// The error of a `join_gossip` with no password into a protected room. It gives the command that
@@ -554,7 +604,10 @@ fn classify_spawn_error(detail: &str) -> McpError {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::Duration;
 
+    use crate::a2a::ipc_command::IpcCommand;
+    use crate::a2a::poll_read::PollRead;
     use crate::process_ref::ProcessRef;
 
     /// The words that a POSIX shell makes of `command`, after the program name.
@@ -600,6 +653,47 @@ mod tests {
                 "gossip-id",
             ],
             "a split path joins another runtime folder: {command}"
+        );
+    }
+
+    /// A command that asks the daemon to wait gets that wait on top of the slack, so a long fetch
+    /// or a slow peer is not cut short, and every other command gets the slack alone.
+    #[test]
+    fn the_reply_limit_covers_the_wait_the_command_asks_for() {
+        let tuning = super::DaemonTuning {
+            directory_private: false,
+            ping_window_secs: 1,
+            longpoll_max_ms: 1000,
+        };
+        let mesh = habilis_network::protocol::MeshId::from("m");
+        let slack = super::IPC_REPLY_SLACK;
+        let call = IpcCommand::A2aCall {
+            mesh: mesh.clone(),
+            to: "worker".parse().expect("a valid nickname"),
+            method: "GetTask".to_owned(),
+            params: serde_json::Value::Null,
+            timeout_secs: 300,
+            file: None,
+            file_name: None,
+            file_mime: None,
+        };
+        assert_eq!(
+            super::reply_limit(&tuning, &call),
+            Duration::from_secs(300) + slack,
+            "a peer call waits its own timeout"
+        );
+        let long = IpcCommand::Poll {
+            mesh: mesh.clone(),
+            read: PollRead::new(Some(0), true, false),
+        };
+        assert!(
+            super::reply_limit(&tuning, &long) >= Duration::from_secs(60) + slack,
+            "a long poll waits at least the default park of a daemon the CLI started"
+        );
+        assert_eq!(
+            super::reply_limit(&tuning, &IpcCommand::Peers { mesh }),
+            slack,
+            "a command the daemon answers at once gets the slack"
         );
     }
 
