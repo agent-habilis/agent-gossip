@@ -211,7 +211,9 @@ async function watchRoom(
   runtime.activeWatchers.set(key, token);
   // Each await can outlive the room: a refresh can remove it, or start a successor under the same key.
   const owns = () => runtime.sessionAlive && runtime.activeWatchers.get(key) === token;
-  let lastLoggedNoticeSeq = 0;
+  // The events up to this seq are on the task board and in the log: a dropped prompt keeps the cursor,
+  // and the next poll answers them again, to submit, not to apply or log a second time.
+  let seenThrough = 0;
   // A dropped prompt keeps the cursor, so the next poll answers the same gap marker again.
   let lastGapLine = '';
   try {
@@ -241,7 +243,7 @@ async function watchRoom(
       const maxSeq = maxSeqOf(snapshot, 0);
       const taskChanged = applyTaskEvents(runtime, snapshot, gossip, nickname);
       setRoomCursor(key, maxSeq);
-      lastLoggedNoticeSeq = maxSeq;
+      seenThrough = maxSeq;
       if (taskChanged) {
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
@@ -288,23 +290,21 @@ async function watchRoom(
       if (parsed.length === 0) continue;
 
       const maxSeq = maxSeqOf(parsed, cursor);
-      if (applyTaskEvents(runtime, parsed, gossip, nickname)) {
+      const fresh = parsed.filter((ev) => typeof ev.seq !== 'number' || ev.seq > seenThrough);
+      if (applyTaskEvents(runtime, fresh, gossip, nickname)) {
         syncTaskShimmer($);
         await $.ui.invalidate('ui.render');
         if (!owns()) break;
       }
 
-      const { notices, waking } = splitPolledEvents(parsed, nickname);
-      for (const ev of notices) {
-        if (typeof ev.seq === 'number' && ev.seq <= lastLoggedNoticeSeq) continue;
+      const { waking } = splitPolledEvents(parsed, nickname);
+      for (const ev of splitPolledEvents(fresh, nickname).notices) {
         // A transcript row is plain text: the line is built from the event's fields, so no
         // markdown backtick of the daemon's `display` shows.
         await logLine($, paintSegments(noticeSegments(ev, room), PLAIN_PAINT));
         if (!owns()) return;
-        if (typeof ev.seq === 'number' && ev.seq > lastLoggedNoticeSeq) {
-          lastLoggedNoticeSeq = ev.seq;
-        }
       }
+      seenThrough = Math.max(seenThrough, maxSeq);
       const text = formatPushPrompt(room, waking);
       if (!text) {
         setRoomCursor(key, maxSeq);
@@ -572,10 +572,17 @@ export function register(on: On): void {
     return next(event);
   });
 
+  // The runtime outlives a session (a /clear starts the next in this module): the next session starts
+  // empty, so a failed first lookup cannot show the last session's tasks or reuse its cursors.
   on('session.end', async (_$, event, next) => {
     runtime.sessionAlive = false;
     runtime.activeWatchers.clear();
     toolInputs.clear();
+    runtime.tasks.clear();
+    runtime.rooms = [];
+    runtime.header = { rooms: [], graph: null };
+    runtime.lastFingerprint = '';
+    runtime.lastSeqByGossip.clear();
     if (runtime.stopPolling) {
       runtime.stopPolling();
       runtime.stopPolling = null;

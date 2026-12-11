@@ -1750,3 +1750,83 @@ test('the header never pairs a new room with the graph role of the old room', as
   expect(drawnAfter).toContain('#room-b');
   expect(drawnAfter).not.toContain('"worker"');
 });
+
+test('a dropped batch that comes back is submitted, not applied to the task list a second time', async ($, on) => {
+  const clock = mock.clock(on);
+  const polls = new Map<string, number>();
+  const brief = (seq: number, taskId: string, label: string) =>
+    JSON.stringify([{ seq, event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true }]);
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return ran(
+        JSON.stringify({
+          sessions: [
+            { gossip: 'retryroom001', nickname: 'alice', pid: 101 },
+            { gossip: 'otherroom001', nickname: 'alice', pid: 102 },
+          ],
+        }),
+      );
+    }
+    if (argv[1] !== 'poll' || !argv.includes('--long')) return ran('[]');
+    const gossip = argv[argv.indexOf('--gossip') + 1] ?? '';
+    const count = (polls.get(gossip) ?? 0) + 1;
+    polls.set(gossip, count);
+    if (gossip === 'retryroom001' && count <= 2) return ran(brief(1, 't-alpha', 'alpha'));
+    if (gossip === 'otherroom001' && count === 1) return ran(brief(1, 't-gamma', 'gamma'));
+    return ran('', 1);
+  });
+  let alphaDrops = 0;
+  on('prompt.submit', (_$, event) => {
+    if (event.text.includes('alpha') && alphaDrops === 0) {
+      alphaDrops += 1;
+      return { drop: 'a Stop stands' };
+    }
+    return { text: event.text };
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await clock.advance(1000);
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'no-reapply' } as never);
+
+  expect(polls.get('retryroom001'), 'the dropped batch came back').toBeGreaterThanOrEqual(2);
+  expect(drawn.indexOf('gamma'), 'gamma came after alpha, so it stays the newest row').toBeLessThan(drawn.indexOf('alpha'));
+});
+
+test('a new session starts with no task of the last one, even when its first lookup fails', async ($, on) => {
+  const clock = mock.clock(on);
+  let sessionFails = false;
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') {
+      return sessionFails ? ran('', 1) : ran(JSON.stringify({ sessions: [{ gossip: 'endroom00001', nickname: 'alice', pid: 103 }] }));
+    }
+    const first = argv[argv.indexOf('--after') + 1] === '0';
+    if (argv[1] === 'poll' && argv.includes('--long') && first && !sessionFails) {
+      return ran(JSON.stringify([{ seq: 1, event: 'task', task_id: 't-old', author: 'bob', to: 'alice', kind: 'message', label: 'stale', self: false }]));
+    }
+    return ran('', 1);
+  });
+  on('prompt.submit', (_$, event) => ({ text: event.text }));
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  await $.session.end({ sessionId: 'first' } as never);
+  sessionFails = true;
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'second' } as never);
+
+  expect(drawn).not.toContain('stale');
+});
