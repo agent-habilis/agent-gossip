@@ -1,6 +1,5 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::sync::Arc;
 
 use rmcp::model::{
     CallToolResult, CreateTaskResult, DetailedTask, ErrorData as McpError, GetTaskResult, Task,
@@ -16,9 +15,56 @@ const MAX_TASKS: usize = 128;
 const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
 const DEFAULT_TTL_MS: u64 = 600_000;
 
+type TaskOutcome = Result<CallToolResult, McpError>;
+
+/// The registry owns each running task's handle and reads its outcome when it is asked, so the task
+/// itself never writes back and needs no shared handle on the registry.
 struct TaskEntry {
     detail: DetailedTask,
-    handle: Option<JoinHandle<()>>,
+    run: Option<JoinHandle<TaskOutcome>>,
+}
+
+impl TaskEntry {
+    /// Moves a task that has ended to its terminal state.
+    fn settle(&mut self) {
+        use futures_util::FutureExt as _;
+
+        let Some(run) = self.run.as_mut() else {
+            return;
+        };
+        if !run.is_finished() {
+            return;
+        }
+        // A finished handle can still answer pending once, when the runtime's budget for this tick
+        // is spent; the next ask reads it.
+        let Some(joined) = run.now_or_never() else {
+            return;
+        };
+        self.run = None;
+        let mut base = self.detail.task.clone();
+        base.last_updated_at = iso_now();
+        let payload = match joined {
+            Ok(Ok(call_result)) => TaskPayload::Completed {
+                result: json_object(serde_json::to_value(call_result).ok()),
+            },
+            Ok(Err(error)) => TaskPayload::Failed {
+                error: json_object(serde_json::to_value(error).ok()),
+            },
+            Err(join_error) => TaskPayload::Failed {
+                error: json_object(
+                    serde_json::to_value(McpError::internal_error(join_error.to_string(), None))
+                        .ok(),
+                ),
+            },
+        };
+        self.detail = DetailedTask::new(base, payload);
+    }
+}
+
+fn json_object(value: Option<serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    value
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
 }
 
 struct RegistryInner {
@@ -27,22 +73,22 @@ struct RegistryInner {
 }
 
 pub(crate) struct McpTaskRegistry {
-    inner: Arc<Mutex<RegistryInner>>,
+    inner: Mutex<RegistryInner>,
 }
 
 impl McpTaskRegistry {
     pub(crate) fn new() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(RegistryInner {
+            inner: Mutex::new(RegistryInner {
                 tasks: HashMap::new(),
                 order: VecDeque::new(),
-            })),
+            }),
         }
     }
 
     pub(crate) async fn spawn<F>(&self, work: F) -> Result<CreateTaskResult, McpError>
     where
-        F: Future<Output = Result<CallToolResult, McpError>> + Send + 'static,
+        F: Future<Output = TaskOutcome> + Send + 'static,
     {
         let task_id = uuid::Uuid::new_v4().to_string();
         let now = iso_now();
@@ -50,78 +96,26 @@ impl McpTaskRegistry {
             .with_poll_interval_ms(DEFAULT_POLL_INTERVAL_MS)
             .with_ttl_ms(DEFAULT_TTL_MS);
 
-        {
-            let mut inner = self.inner.lock().await;
-            evict_if_full(&mut inner)?;
-            inner.order.push_back(task_id.clone());
-            inner.tasks.insert(
-                task_id.clone(),
-                TaskEntry {
-                    detail: DetailedTask::new(task.clone(), TaskPayload::Working),
-                    handle: None,
-                },
-            );
-        }
-
-        let shared = Arc::clone(&self.inner);
-        let id_for_task = task_id.clone();
-        let handle = tokio::spawn(async move {
-            let outcome = work.await;
-            let mut inner = shared.lock().await;
-            let Some(entry) = inner.tasks.get_mut(&id_for_task) else {
-                return;
-            };
-            if entry.detail.status().is_terminal() {
-                return;
-            }
-            let updated_at = iso_now();
-            let mut base = entry.detail.task.clone();
-            base.last_updated_at = updated_at;
-            entry.detail = match outcome {
-                Ok(call_result) => {
-                    let serialized = serde_json::to_value(call_result).ok();
-                    let result_object = serialized
-                        .and_then(|value| value.as_object().cloned())
-                        .unwrap_or_default();
-                    DetailedTask::new(
-                        base,
-                        TaskPayload::Completed {
-                            result: result_object,
-                        },
-                    )
-                }
-                Err(error) => {
-                    let serialized = serde_json::to_value(error).ok();
-                    let error_object = serialized
-                        .and_then(|value| value.as_object().cloned())
-                        .unwrap_or_default();
-                    DetailedTask::new(
-                        base,
-                        TaskPayload::Failed {
-                            error: error_object,
-                        },
-                    )
-                }
-            };
-            entry.handle = None;
-        });
-
         let mut inner = self.inner.lock().await;
-        if let Some(entry) = inner.tasks.get_mut(&task_id)
-            && !entry.detail.status().is_terminal()
-        {
-            entry.handle = Some(handle);
-        }
-
+        evict_if_full(&mut inner)?;
+        inner.order.push_back(task_id.clone());
+        inner.tasks.insert(
+            task_id,
+            TaskEntry {
+                detail: DetailedTask::new(task.clone(), TaskPayload::Working),
+                run: Some(tokio::spawn(work)),
+            },
+        );
         Ok(CreateTaskResult::new(task))
     }
 
     pub(crate) async fn get(&self, task_id: &str) -> Result<GetTaskResult, McpError> {
-        let inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().await;
         let entry = inner
             .tasks
-            .get(task_id)
+            .get_mut(task_id)
             .ok_or_else(|| McpError::invalid_params(format!("unknown task: {task_id}"), None))?;
+        entry.settle();
         Ok(GetTaskResult::new(entry.detail.clone()))
     }
 
@@ -131,8 +125,9 @@ impl McpTaskRegistry {
             .tasks
             .get_mut(task_id)
             .ok_or_else(|| McpError::invalid_params(format!("unknown task: {task_id}"), None))?;
-        if let Some(handle) = entry.handle.take() {
-            handle.abort();
+        entry.settle();
+        if let Some(run) = entry.run.take() {
+            run.abort();
         }
         if !entry.detail.status().is_terminal() {
             let mut base = entry.detail.task.clone();
@@ -143,21 +138,17 @@ impl McpTaskRegistry {
     }
 }
 
-fn is_terminal_task(inner: &RegistryInner, id: &str) -> bool {
-    inner
-        .tasks
-        .get(id)
-        .is_some_and(|entry| entry.detail.status().is_terminal())
-}
-
 fn evict_if_full(inner: &mut RegistryInner) -> Result<(), McpError> {
     if inner.tasks.len() < MAX_TASKS {
         return Ok(());
     }
-    let terminal_index: Option<usize> = inner
-        .order
-        .iter()
-        .position(|id| is_terminal_task(inner, id));
+    inner.tasks.values_mut().for_each(TaskEntry::settle);
+    let tasks = &inner.tasks;
+    let terminal_index: Option<usize> = inner.order.iter().position(|id| {
+        tasks
+            .get(id)
+            .is_some_and(|entry| entry.detail.status().is_terminal())
+    });
     if let Some(index) = terminal_index
         && let Some(evicted_id) = inner.order.remove(index)
     {
@@ -201,7 +192,8 @@ fn format_unix_secs_iso8601(secs: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rmcp::model::{CallToolResult, ErrorData as McpError};
+    use rmcp::model::{CallToolResult, ErrorData as McpError, TaskStatus};
+    use tokio::task::JoinHandle;
 
     use super::{MAX_TASKS, McpTaskRegistry};
 
@@ -216,7 +208,7 @@ mod tests {
             if inner
                 .tasks
                 .values()
-                .all(|entry| entry.detail.status().is_terminal())
+                .all(|entry| entry.run.as_ref().is_none_or(JoinHandle::is_finished))
             {
                 return;
             }
@@ -227,6 +219,34 @@ mod tests {
 
     async fn task_count(registry: &McpTaskRegistry) -> usize {
         registry.inner.lock().await.tasks.len()
+    }
+
+    #[tokio::test]
+    async fn a_finished_task_reads_as_completed() {
+        let registry = McpTaskRegistry::new();
+        let created = registry
+            .spawn(done())
+            .await
+            .expect("an empty registry takes a task");
+        wait_until_all_finished(&registry).await;
+        let status = || async {
+            registry
+                .get(&created.task.task_id)
+                .await
+                .expect("the task was just created")
+                .task
+                .status()
+        };
+        // A finished handle may answer pending once, when the runtime's budget is spent.
+        while status().await == TaskStatus::Working {
+            tokio::task::yield_now().await;
+        }
+        let status = status().await;
+        assert_eq!(
+            status,
+            TaskStatus::Completed,
+            "the outcome of the work is read when the task is asked for"
+        );
     }
 
     #[tokio::test]
