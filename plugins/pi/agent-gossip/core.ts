@@ -6,14 +6,14 @@ import {
   agentGossipBin,
   formatNickRef,
   formatRoomRef,
-  formatTaskMiddle,
+  layoutTaskRows,
   formatTaskSummaryHeader,
   getTaskIcon,
   isHiddenByEnv,
   isWorkingTask,
   selectVisibleTasks,
   shouldHideCompletedTasks,
-  splitShimmerSegments,
+  shimmerStateSegments,
   truncate,
 } from './gossip-core';
 
@@ -148,17 +148,13 @@ export function widgetLines(
     if (underHeader) lines.push('');
     lines.push(paint.dim(formatTaskSummaryHeader(tasks, { underHeader })));
     const { visible, overflowFooter } = selectVisibleTasks(tasks);
-    for (const task of visible) {
-      const nick = formatNickRef(task.counterparty);
-      const middle = formatTaskMiddle(task);
-      const label = truncate(task.label, Math.max(8, columns - 3 - nick.length - middle.length));
-      const body = isWorkingTask(task)
-        ? splitShimmerSegments(`${middle}${label}`, shimmerStep)
-            .map((segment) => (segment.dim ? paint.dim(segment.text) : segment.text))
-            .join('')
-        : `${middle}${label}`;
-      const row = `${getTaskIcon(task)} ${paint.accent(nick)}${body}`;
-      lines.push(task.status === 'open' ? row : paint.dim(row));
+    for (const row of layoutTaskRows(visible, columns)) {
+      // The wave runs over the bar (or the word `working`) alone, so the peer and label read still.
+      const shimmer = shimmerStateSegments(row.stateShimmer, shimmerStep)
+        .map((segment) => (segment.dim ? paint.dim(segment.text) : segment.text))
+        .join('');
+      const line = `${row.icon}${paint.accent(row.nick.trimEnd())}${row.nick.slice(row.nick.trimEnd().length)}${shimmer}${row.stateRest}${row.label}`;
+      lines.push(row.task.status === 'open' ? line : paint.dim(line));
     }
     if (overflowFooter) lines.push(paint.dim(overflowFooter));
   }

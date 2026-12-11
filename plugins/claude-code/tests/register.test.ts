@@ -6,6 +6,7 @@ import {
   COMPLETED_TASKS_HIDE_MS,
   formatPushPrompt,
   formatTaskRow,
+  layoutTaskRows,
   formatTaskSummaryHeader,
   graphRoleOf,
   isHiddenByEnv,
@@ -14,6 +15,7 @@ import {
   selectVisibleTasks,
   shouldHideCompletedTasks,
   splitPolledEvents,
+  shimmerStateSegments,
   splitShimmerSegments,
   syncRefreshed,
   trackTaskEvent,
@@ -419,7 +421,7 @@ test('tracks open and done tasks from task events and formats rows like native t
       'alice',
     ),
   ).toBe(true);
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast> · waiting · calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast>  waiting  calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -436,7 +438,7 @@ test('tracks open and done tasks from task events and formats rows like native t
     'room-1',
     'alice',
   );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 50% · calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast>  ●●●●●○○○○○  calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -451,7 +453,7 @@ test('tracks open and done tasks from task events and formats rows like native t
     'room-1',
     'alice',
   );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast> · working 75% · calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast>  ●●●●●●●●○○  calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -467,7 +469,7 @@ test('tracks open and done tasks from task events and formats rows like native t
     'room-1',
     'alice',
   );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast> · result · calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⬜ <stack-mast>  result  calculate 10!');
 
   trackTaskEvent(
     tasks,
@@ -483,7 +485,7 @@ test('tracks open and done tasks from task events and formats rows like native t
     'room-1',
     'alice',
   );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('✅ <stack-mast> · calculate 10!');
+  expect(formatTaskRow(tasks.get('t-1')!)).toBe('✅ <stack-mast>  done  calculate 10!');
 
   for (let idx = 2; idx <= 7; idx += 1) {
     trackTaskEvent(
@@ -753,6 +755,54 @@ test('with the header hidden, a blank row still sits above the task list', async
   expect(blank).toBeGreaterThan(-1);
   expect(blank).toBeLessThan(drawn.indexOf('tasks done'));
   expect(drawn).toContain('💬 0/1 tasks done');
+});
+
+test('the task list lines up its columns and draws progress as dots with no number', () => {
+  const base = { gossip: 'g', taskId: 't', updatedAt: 0 };
+  const tasks: TrackedTask[] = [
+    { ...base, counterparty: 'kelp-triple', label: 'measure', badge: 'working', status: 'open', progress: 88 },
+    { ...base, counterparty: 'keen-hive', label: 'assign', badge: 'working', status: 'open' },
+    { ...base, counterparty: 'page-hatch', label: 'review', badge: 'done', status: 'done' },
+  ];
+  const lines = layoutTaskRows(tasks, 80).map(
+    (row) => `${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`,
+  );
+  expect(lines).toEqual([
+    '🔄 <kelp-triple>  ●●●●●●●●●○  measure',
+    '🔄 <keen-hive>    working     assign',
+    '✅ <page-hatch>   done        review',
+  ]);
+  expect(lines.join('\n')).not.toContain('%');
+});
+
+test('the bar is at least 8 cells of label away from the edge, and cuts the label with …', () => {
+  const task: TrackedTask = {
+    gossip: 'g',
+    taskId: 't',
+    updatedAt: 0,
+    counterparty: 'kelp-triple',
+    label: 'a label far longer than the room this row has left',
+    badge: 'working',
+    status: 'open',
+    progress: 30,
+  };
+  const [row] = layoutTaskRows([task], 40);
+  if (!row) throw new Error('one task lays out as one row');
+  expect(row.stateShimmer).toBe('●●●○○○○○○○');
+  expect(row.label.endsWith('…')).toBe(true);
+  expect(Array.from(`${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`).length).toBeLessThanOrEqual(40);
+});
+
+test('the wave crosses the whole bar: a filled dot draws dim and a hollow dot turns to ◌', () => {
+  const frame = (step: number) =>
+    shimmerStateSegments('●●●●●●●○○○', step)
+      .map((segment) => (segment.dim ? `[${segment.text}]` : segment.text))
+      .join('');
+  const frames = Array.from({ length: 14 }, (_, step) => frame(step));
+  expect(frames).toContain('●●●●[●●●]◌○○');
+  expect(frames).toContain('●●●●●●●◌◌◌');
+  expect(frame(0)).toBe('●●●●●●●○○○');
+  expect(shimmerStateSegments('working', 3).every((segment) => segment.text !== '')).toBe(true);
 });
 
 test('the task summary carries the 💬 mark only when no header is above it', () => {

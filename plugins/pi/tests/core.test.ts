@@ -206,7 +206,7 @@ describe('widgetLines', () => {
     const lines = widgetLines([room], null, board, shown, 0) ?? [];
     expect(lines[1]).toBe('');
     expect(lines[2]).toBe('0/1 tasks done · 1 in progress');
-    expect(lines[3]).toBe('🔄 <p> · working · fix');
+    expect(lines[3]).toBe('🔄 <p>  working  fix');
   });
   test('AGENT_GOSSIP_HIDE_HEADER leaves only the tasks, with no blank line and the 💬 mark', () => {
     expect(widgetLines([room], null, emptyBoard(), { header: true, taskList: false }, 0)).toBeUndefined();

@@ -17,8 +17,8 @@ import {
   formatPushPrompt,
   formatRoomRef,
   formatStatusSection,
-  formatTaskMiddle,
   formatTaskSummaryHeader,
+  layoutTaskRows,
   getTaskIcon,
   graphRoleOf,
   hasWorkingTasks,
@@ -33,7 +33,7 @@ import {
   selectVisibleTasks,
   shouldHideCompletedTasks,
   splitPolledEvents,
-  splitShimmerSegments,
+  shimmerStateSegments,
   syncRefreshed,
   truncate,
   watcherKey,
@@ -690,40 +690,35 @@ export function register(on: On): void {
       // One blank row above the list: under the header it parts the two, and with the header hidden it
       // keeps the list off the spinner and tips the engine draws just above the band.
       rows.push(Text({ children: [' '] }));
-      rows.push(Text({ dimColor: true, children: [formatTaskSummaryHeader(allTasks, { underHeader: showHeader })] }));
+      // The summary and the overflow footer frame the rows, so both take the fainter `subtle` key:
+      // `dimColor` is the gray of the closed rows themselves.
+      rows.push(
+        Text({ color: 'subtle', children: [formatTaskSummaryHeader(allTasks, { underHeader: showHeader })] }),
+      );
       const columns =
         (event.props as { bodyColumns?: number }).bodyColumns ?? event.viewport?.columns ?? 80;
       const { visible, overflowFooter } = selectVisibleTasks(allTasks);
-      for (const task of visible) {
-        const isClosed = task.status !== 'open';
-        // Every status icon (✅, ❌, ⏳, ⬜) is a 2-cell emoji + 1 space = 3 cells.
-        const iconPrefix = `${getTaskIcon(task)} `;
-        const nickText = formatNickRef(task.counterparty);
-        const middleText = formatTaskMiddle(task);
-        const prefixWidth = 3 + nickText.length + middleText.length;
-        const available = Math.max(8, columns - prefixWidth);
-        const fittedLabel = truncate(task.label, available);
-        const bodyText = `${middleText}${fittedLabel}`;
-        const bodyNodes =
-          !isClosed && isWorkingTask(task)
-            ? splitShimmerSegments(bodyText, runtime.shimmerStep).map((seg) =>
-                Text({ dimColor: seg.dim, children: [seg.text] }),
-              )
-            : [Text({ dimColor: isClosed, children: [bodyText] })];
+      for (const row of layoutTaskRows(visible, columns)) {
+        const isClosed = row.task.status !== 'open';
+        // The wave runs over the bar (or the word `working`) alone, so the peer and label read still.
+        const shimmerNodes = shimmerStateSegments(row.stateShimmer, runtime.shimmerStep).map((seg) =>
+          Text({ dimColor: seg.dim, children: [seg.text] }),
+        );
         rows.push(
           Text({
             // One row per task: the label is fitted above, and the edge cuts anything wider still.
             wrap: 'truncate-end',
             children: [
-              Text({ dimColor: isClosed, children: [iconPrefix] }),
-              Text({ color: INLINE_CODE_COLOR, dimColor: isClosed, children: [nickText] }),
-              ...bodyNodes,
+              Text({ dimColor: isClosed, children: [row.icon] }),
+              Text({ color: INLINE_CODE_COLOR, dimColor: isClosed, children: [row.nick] }),
+              ...shimmerNodes,
+              Text({ dimColor: isClosed, children: [`${row.stateRest}${row.label}`] }),
             ],
           }),
         );
       }
       if (overflowFooter) {
-        rows.push(Text({ dimColor: true, children: [overflowFooter] }));
+        rows.push(Text({ color: 'subtle', children: [overflowFooter] }));
       }
     }
     return Box({

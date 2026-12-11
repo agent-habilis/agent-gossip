@@ -426,6 +426,20 @@ export function splitShimmerSegments(text: string, step: number): Array<{ text: 
   return segments;
 }
 
+/**
+ * The shimmer of a state cell: the band of {@link splitShimmerSegments} draws a filled dot dim and a hollow
+ * dot as `◌`, so the wave shows on the empty part of a bar too; any other text under it draws dim.
+ */
+export function shimmerStateSegments(text: string, step: number): Array<{ text: string; dim: boolean }> {
+  return splitShimmerSegments(text, step).flatMap((segment) => {
+    if (!segment.dim) return [segment];
+    const runs = segment.text.match(/○+|[^○]+/g) ?? [];
+    return runs.map((run) =>
+      run.startsWith('○') ? { text: '◌'.repeat(run.length), dim: false } : { text: run, dim: true },
+    );
+  });
+}
+
 export function getTaskIcon(task: TrackedTask): string {
   if (task.status === 'done') return '✅';
   if (task.status === 'dropped') return '❌';
@@ -434,14 +448,66 @@ export function getTaskIcon(task: TrackedTask): string {
   return '⬜';
 }
 
-export function formatTaskMiddle(task: TrackedTask): string {
-  if (task.status !== 'open') return ' · ';
-  const progress = task.badge === 'working' && typeof task.progress === 'number' ? ` ${task.progress}%` : '';
-  return ` · ${task.badge}${progress} · `;
+/** Dots in a working task's progress bar, filled ● for work done and hollow ○ for the rest: one a tenth. */
+const PROGRESS_DOTS = 10;
+/** The space between two columns of the task list. */
+const COLUMN_GAP = '  ';
+
+/**
+ * A task's state cell, in two parts: `shimmer`, the part that waves while the task works (the whole bar, or
+ * the word `working` before a first percent), and `rest`, which stays still.
+ */
+export function taskState(task: TrackedTask): { shimmer: string; rest: string } {
+  if (task.status === 'done') return { shimmer: '', rest: 'done' };
+  if (task.status === 'dropped') return { shimmer: '', rest: 'dropped' };
+  if (task.badge !== 'working') return { shimmer: '', rest: task.badge };
+  if (typeof task.progress !== 'number') return { shimmer: 'working', rest: '' };
+  const percent = Math.min(100, Math.max(0, task.progress));
+  const filled = Math.round((percent / 100) * PROGRESS_DOTS);
+  return { shimmer: '●'.repeat(filled) + '○'.repeat(PROGRESS_DOTS - filled), rest: '' };
+}
+
+/** One row of the task list, cut into the cells a plugin paints. */
+export interface TaskRowCells {
+  task: TrackedTask;
+  /** The status icon and the space after it: an emoji of 2 cells, so 3 cells. */
+  icon: string;
+  /** `<nick>`, padded to the widest nickname of the list, and the gap after it. */
+  nick: string;
+  /** The part of the state that waves while the task works. */
+  stateShimmer: string;
+  /** The rest of the state, padded to the widest state of the list, and the gap after it. */
+  stateRest: string;
+  /** The label, cut with … to the width that is left. */
+  label: string;
+}
+
+const cellWidth = (text: string) => Array.from(text).length;
+const padCells = (text: string, width: number) => text + ' '.repeat(Math.max(0, width - cellWidth(text)));
+
+/**
+ * The rows of the task list as a table: each column is as wide as its widest row, so the states and the
+ * labels line up, and the label takes the width that is left, at least 8 cells.
+ */
+export function layoutTaskRows(tasks: readonly TrackedTask[], columns: number): TaskRowCells[] {
+  const cells = tasks.map((task) => ({ task, nick: formatNickRef(task.counterparty), state: taskState(task) }));
+  const nickWidth = Math.max(0, ...cells.map((cell) => cellWidth(cell.nick)));
+  const stateWidth = Math.max(0, ...cells.map((cell) => cellWidth(cell.state.shimmer + cell.state.rest)));
+  const labelWidth = Math.max(8, columns - 3 - nickWidth - COLUMN_GAP.length - stateWidth - COLUMN_GAP.length);
+  return cells.map(({ task, nick, state }) => ({
+    task,
+    icon: `${getTaskIcon(task)} `,
+    nick: padCells(nick, nickWidth) + COLUMN_GAP,
+    stateShimmer: state.shimmer,
+    stateRest: padCells(state.rest, stateWidth - cellWidth(state.shimmer)) + COLUMN_GAP,
+    label: truncate(task.label, labelWidth),
+  }));
 }
 
 export function formatTaskRow(task: TrackedTask): string {
-  return `${getTaskIcon(task)} ${formatNickRef(task.counterparty)}${formatTaskMiddle(task)}${task.label}`;
+  return layoutTaskRows([task], Number.MAX_SAFE_INTEGER)
+    .map((row) => `${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`)
+    .join('');
 }
 
 /**
