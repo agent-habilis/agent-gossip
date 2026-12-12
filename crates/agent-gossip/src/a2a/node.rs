@@ -282,7 +282,8 @@ pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, 
 /// A peer's routine check-in (a `working` status) is data, not news: it goes on
 /// the ring without a wake, like a receipt, and the sender's skill updates its
 /// badge on the next batch. It wakes only when its progress moves into another
-/// quarter, so the sender's row can show the move. An overdue alarm wakes only
+/// quarter, so the sender's row can show the move, or when it parks the task, which
+/// stops the sender's alarm and so must be heard once. An overdue alarm wakes only
 /// while it asks to act ([`OverdueNotice::asks_to_act`](crate::output_event::OverdueNotice::asks_to_act)),
 /// the same rule [`pushes`] follows.
 pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
@@ -295,10 +296,8 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         // A beat is plumbing: it never wakes, whatever else the filter of the poll does.
         OutputEvent::Task { message, .. } if is_beat_frame(message) => false,
         OutputEvent::Task {
-            message,
-            quarter_moved,
-            ..
-        } if is_working_checkin(message) => *quarter_moved,
+            message, checkin, ..
+        } if is_working_checkin(message) => *checkin != emission::CheckinNews::Quiet,
         OutputEvent::Task { .. }
         | OutputEvent::TaskMessage { .. }
         | OutputEvent::TaskTimeout { .. }
@@ -324,15 +323,23 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
 /// event as `wakes`. Stricter than [`wakes`], which rings the bell of an agent
 /// that pulls: here presence and peer liveness are notices for the user, not
 /// turns, and a task leg is pushed only when it asks the agent to act (a
-/// message, a question or review, or a task that ended without a result), and an
-/// overdue alarm by the rule [`wakes`] follows. The agent's own frames never are.
+/// message, a question or review, or a task that ended without a result), a check-in that
+/// parks the task (once, since it stops the alarm), and an overdue alarm by the rule [`wakes`]
+/// follows. The agent's own frames never are.
 pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
     use emission::OutputEvent;
     match event {
         OutputEvent::Message { is_self, .. } | OutputEvent::TaskMessage { is_self, .. } => !is_self,
         OutputEvent::Task {
-            message, is_self, ..
-        } => !is_self && !is_beat_frame(message) && task_asks_to_act(message),
+            message,
+            is_self,
+            checkin,
+            ..
+        } => {
+            !is_self
+                && !is_beat_frame(message)
+                && (task_asks_to_act(message) || *checkin == emission::CheckinNews::Parked)
+        }
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskTimeout { .. }
@@ -637,7 +644,7 @@ fn handle_task_leg(
     }
     let mut surface = surfaceable;
     let mut replay = false;
-    let mut quarter_moved = false;
+    let mut checkin = emission::CheckinNews::Quiet;
     // The receiver's body is already unsealed here, so the task id parses out of it.
     if let Some(task_id) = status_update_params::frame_task_id(message) {
         // …and being the addressee is not enough: the leg must come from the
@@ -678,7 +685,7 @@ fn handle_task_leg(
             },
         );
         replay = !applied.news;
-        quarter_moved = applied.quarter_moved;
+        checkin = applied.checkin;
         let peer_key = message.key();
         if !known {
             app.closed_tasks
@@ -705,7 +712,7 @@ fn handle_task_leg(
             surface = false;
         }
     }
-    let shown = surface.then_some(emission::TaskOrigin::Peer { quarter_moved });
+    let shown = surface.then_some(emission::TaskOrigin::Peer { checkin });
     let loggable = handle_task(&app.output, message, shown, context.author);
     // A beat is liveness plumbing and never logged, so it earns no receipt.
     Routed {
@@ -1240,8 +1247,9 @@ mod classify_tests {
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::rpc_error::RpcError;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState, status_update_params, tuning, wire};
+    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, tuning, wire};
     use crate::emission::OutputEvent;
+    use crate::output_event::CheckinNews;
 
     fn mesh() -> MeshId {
         MeshId::from("test")
@@ -1335,7 +1343,7 @@ mod classify_tests {
             message: Box::new(message),
             is_self,
             to_name: None,
-            quarter_moved: false,
+            checkin: CheckinNews::Quiet,
         }
     }
 
@@ -1547,7 +1555,7 @@ mod classify_tests {
     fn a_working_leg_without_text_or_progress_is_incomplete() {
         let progress = |percent: &str| {
             status_update_params::status_metadata(
-                false,
+                Waiting::Nobody,
                 Some(percent.parse().expect("the test passes a percentage")),
                 1,
             )
@@ -1585,21 +1593,35 @@ mod classify_tests {
 
     // A check-in whose progress moves into another quarter wakes the sender, so its
     // row can show the move; any other working status stays quiet.
+    //
+    // A check-in that parks the task stops the sender's alarm, so it rings the bell and is pushed
+    // once: the sender's agent hears of a park it did not expect. One table for both rules.
     #[test]
     fn a_check_in_wakes_the_bell_only_when_its_quarter_moved() {
-        let check_in = |quarter_moved| OutputEvent::Task {
+        let check_in = |checkin| OutputEvent::Task {
             message: Box::new(working_with(Some("built it"), None)),
             is_self: false,
             to_name: None,
-            quarter_moved,
+            checkin,
         };
-        assert!(wakes(&check_in(true)), "a quarter move wakes");
-        assert!(!wakes(&check_in(false)), "the same quarter does not");
+        let table = [
+            (CheckinNews::Quiet, false, false),
+            (CheckinNews::QuarterMoved, true, false),
+            (CheckinNews::Parked, true, true),
+        ];
+        for (news, wake, push) in table {
+            let event = check_in(news);
+            assert_eq!(
+                (wakes(&event), pushes(&event)),
+                (wake, push),
+                "a check-in that is news of {news:?}"
+            );
+        }
         let own = OutputEvent::Task {
             message: Box::new(working_with(Some("built it"), None)),
             is_self: true,
             to_name: None,
-            quarter_moved: true,
+            checkin: CheckinNews::QuarterMoved,
         };
         assert!(!wakes(&own), "an own echo never wakes");
     }
@@ -1614,7 +1636,7 @@ mod classify_tests {
             )),
             is_self: false,
             to_name: None,
-            quarter_moved: true,
+            checkin: CheckinNews::QuarterMoved,
         };
         assert!(!wakes(&beat), "a beat is liveness, so it rings nothing");
     }
@@ -1623,33 +1645,33 @@ mod classify_tests {
     // the initiator to act unless the worker waits on its user; later ones are only shown.
     #[test]
     fn an_overdue_alarm_wakes_and_pushes_while_it_asks_to_act() {
-        let overdue = |alarm: u32, waiting_user: bool| OutputEvent::TaskOverdue {
+        let overdue = |alarm: u32, waiting: Waiting| OutputEvent::TaskOverdue {
             notice: crate::output_event::OverdueNotice {
                 task_id: TaskId::random(),
                 peer: Nickname::from("worker"),
                 label: None,
                 age_secs: 600,
-                waiting_user,
+                waiting,
                 not_picked_up: false,
                 alarm,
             },
         };
         let table = [
-            (1, false, true),
-            (2, false, true),
-            (3, false, true),
-            (4, false, false),
-            (1, true, false),
-            (2, true, false),
-            (3, true, false),
-            (4, true, false),
+            (1, Waiting::Nobody, true),
+            (2, Waiting::Nobody, true),
+            (3, Waiting::Nobody, true),
+            (4, Waiting::Nobody, false),
+            (1, Waiting::User, false),
+            (2, Waiting::User, false),
+            (3, Waiting::User, false),
+            (4, Waiting::User, false),
         ];
-        for (alarm, waiting_user, acts) in table {
-            let event = overdue(alarm, waiting_user);
+        for (alarm, waiting, acts) in table {
+            let event = overdue(alarm, waiting);
             assert_eq!(
                 (wakes(&event), pushes(&event)),
                 (acts, acts),
-                "alarm {alarm}, waiting on the user: {waiting_user}"
+                "alarm {alarm}, waiting on {waiting:?}"
             );
         }
     }

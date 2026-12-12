@@ -3,7 +3,7 @@ use std::sync::Arc;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MeshId, MeshName, Nickname, UnixSecs};
 
-use crate::a2a::{TaskId, TaskState, tuning};
+use crate::a2a::{TaskId, TaskState, Waiting, tuning};
 
 /// One thing a daemon surfaced to its operator or agent. Each variant maps to
 /// one `{"event": ...}` line of the `--output json` stream.
@@ -93,9 +93,9 @@ pub enum OutputEvent {
         /// The addressee's name, read from the roster when the line printed. `None` when the
         /// addressee is not live.
         to_name: Option<Nickname>,
-        /// `true` when the progress of this check-in is in another quarter than the last one
-        /// the record held, which wakes the sender so its row can show the move.
-        quarter_moved: bool,
+        /// What a check-in of the peer is news of, for the sender: a quiet check-in is data for
+        /// its row, not a turn.
+        checkin: CheckinNews,
     },
     /// A task leg that arrived over the request/response binding, so no frame backs it.
     TaskMessage {
@@ -215,9 +215,10 @@ pub struct OverdueNotice {
     /// Whole seconds since the last leg of the worker's agent. The sender's follow-ups do not
     /// shorten it, though they restart the clock of the alarm.
     pub age_secs: u64,
-    /// Whether the worker said in its last check-in that it waits on its own user.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub waiting_user: bool,
+    /// Whom the worker said in its last check-in it waits on. Never the initiator: a parked task
+    /// raises no alarm.
+    #[serde(skip_serializing_if = "Waiting::is_nobody")]
+    pub waiting: Waiting,
     /// `true` when the worker never accepted the task.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub not_picked_up: bool,
@@ -226,12 +227,27 @@ pub struct OverdueNotice {
     pub alarm: u32,
 }
 
+/// What a check-in of the worker is news of, for the initiator. Most check-ins are data for its
+/// row; two moves are worth a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CheckinNews {
+    /// Data for the row: no wake.
+    Quiet,
+    /// The progress moved into another quarter: it rings a pulling agent's bell, so the row shows
+    /// the move.
+    QuarterMoved,
+    /// The worker parked the task until the initiator's next leg, which stops the initiator's
+    /// alarm: it is pushed once, so the initiator's agent can object to a park it did not expect.
+    Parked,
+}
+
 impl OverdueNotice {
     /// Whether the alarm asks the initiator's agent to act: the one rule behind both the bell of
     /// a pulling agent and the push of a plugin. A worker that waits on its user leaves nothing
     /// to do.
     pub(crate) fn asks_to_act(&self) -> bool {
-        !self.waiting_user && self.alarm <= tuning::OVERDUE_PUSHED_ALARMS
+        self.waiting.is_nobody() && self.alarm <= tuning::OVERDUE_PUSHED_ALARMS
     }
 
     /// Whether this is the last alarm that asks to act, the one on which the agent tells the user

@@ -160,9 +160,9 @@ async fn status(args: StatusArgs) -> Result<()> {
         state,
         text,
         progress,
-        waiting_on_user,
+        waiting_on,
     } = args;
-    let leg = WorkerLeg::parse(state, text, progress, waiting_on_user)
+    let leg = WorkerLeg::parse(state, text, progress, waiting_on.unwrap_or_default())
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let command = IpcCommand::A2aStatus { mesh, task_id, leg };
     send_and_print_id(&command, &nickname, "task status").await

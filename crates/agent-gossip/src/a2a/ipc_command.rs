@@ -923,8 +923,8 @@ mod tests {
         EndpointCandidate, IpcCommand, MeshId, MessageBody, Nickname, TaskId, WorkerLeg,
         endpoint_entries,
     };
-    use crate::a2a::TaskState;
     use crate::a2a::poll_read::PollRead;
+    use crate::a2a::{TaskState, Waiting};
 
     // ── Topology endpoints ─────────────────────────────────────────
 
@@ -1110,7 +1110,7 @@ mod tests {
             TaskState::Working,
             Some("on it".to_string()),
             Some("40".parse().expect("40 is a valid progress")),
-            true,
+            Waiting::User,
         )
         .expect("a full check-in parses");
         let command = IpcCommand::A2aStatus {
@@ -1145,13 +1145,13 @@ mod tests {
                 TaskState::InputRequired,
                 Some("which port?".into()),
                 None,
-                false,
+                Waiting::Nobody,
             )
             .expect("a question parses"),
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(
-            !json.contains("waiting_user") && !json.contains("progress"),
+            !json.contains("waiting") && !json.contains("progress"),
             "the keys must be absent: {json}"
         );
     }

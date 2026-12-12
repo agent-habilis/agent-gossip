@@ -1233,7 +1233,7 @@ fn worker_status_leg(leg: StatusLegParams<'_>) -> crate::a2a::TaskStatusUpdate {
         leg,
         seq,
     } = leg;
-    let metadata = status_update_params::status_metadata(leg.waiting_user(), leg.progress(), seq);
+    let metadata = status_update_params::status_metadata(leg.waiting(), leg.progress(), seq);
     let update =
         status_update_params::StatusUpdateParams::new(task_id, leg.state()).with_metadata(metadata);
     let update = match leg.note() {

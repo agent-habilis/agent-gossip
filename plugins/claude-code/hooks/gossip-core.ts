@@ -52,7 +52,8 @@ export interface SurfacedEvent {
   kind?: string;
   state?: string;
   label?: string;
-  waiting_user?: boolean;
+  /** Whom a check-in or an overdue task waits on: the worker's user, or its initiator (parked). */
+  waiting?: 'user' | 'initiator';
   /** A `task_gap`: the task waits on a result to review, not on an answer to a question. */
   review?: boolean;
   progress?: number | null;
@@ -342,6 +343,9 @@ export const INITIATOR_TASK_CUE = '[reply or approve: a2a_call with task_id]';
 export const OVERDUE_CHECK_CUE = '[check: a2a_call GetTask, then a follow-up on the task asking for a check-in]';
 export const OVERDUE_LAST_CUE = '[last automatic nudge: tell the user, and cancel only if they ask]';
 export const OVERDUE_UNPICKED_CUE = "[send a follow-up on this task_id with the brief's key ask; never start a new task]";
+// A park stops the initiator's alarm by the worker's word alone, so it is pushed once; it owes no answer, and
+// any follow-up puts the worker back on the clock.
+export const PARKED_CUE = '[parked: nothing is owed — do not answer; send a leg only when you have work for it]';
 
 function overdueLine(ev: SurfacedEvent, where: string): string {
   // The twin of the daemon's display in `task_overdue_event` (emission/simple_event.rs).
@@ -363,6 +367,7 @@ function taskLine(ev: SurfacedEvent, where: string): string {
     return `💬 task question ${tail} ${INITIATOR_TASK_CUE}`;
   }
   if (ENDED_TASK_STATES.has(ev.state ?? '')) return `💬 task ${ev.state} ${tail}`;
+  if (ev.state === 'working' && ev.waiting === 'initiator') return `💬 task parked ${tail} ${PARKED_CUE}`;
   return `💬 task ${ev.state || ev.kind || 'update'} ${tail}`;
 }
 
@@ -420,7 +425,7 @@ export function trackTaskEvent(
     badge = 'dropped';
     status = 'dropped';
   } else if (ev.event === 'task_overdue') {
-    badge = ev.waiting_user ? 'waiting-user' : 'overdue';
+    badge = ev.waiting === 'user' ? 'waiting-user' : 'overdue';
     status = 'open';
   } else if (ev.event === 'task_progress') {
     badge = existing?.badge ?? 'working';
@@ -440,10 +445,12 @@ export function trackTaskEvent(
     else if (ev.kind === 'status-update') badge = isSelf ? 'asked' : 'question';
     status = 'open';
   } else if (ev.state === 'working') {
-    badge = ev.waiting_user ? 'waiting-user' : 'working';
+    badge = ev.waiting === 'user' ? 'waiting-user' : ev.waiting === 'initiator' ? 'parked' : 'working';
     status = 'open';
   } else if (ev.kind === 'message') {
-    badge = isSelf ? (existing ? existing.badge : 'waiting') : 'working';
+    // An own follow-up ends a park on the daemon, so the row waits again instead of reading parked.
+    const kept = existing && existing.badge !== 'parked' ? existing.badge : 'waiting';
+    badge = isSelf ? kept : 'working';
     status = 'open';
   }
   const progress =
@@ -522,9 +529,10 @@ export function isWorkingTask(task: TrackedTask): boolean {
   return task.status === 'open' && task.badge === 'working';
 }
 
-// Every open row waves: over a working row's bar, or the word of any other state.
+// Every open row waves, over a working row's bar or the word of any other state, but a parked one: it owes
+// nothing until its initiator's next leg, so it stays still.
 export function hasAnimatedTasks(board: TaskBoard): boolean {
-  for (const task of board.tasks.values()) if (task.status === 'open') return true;
+  for (const task of board.tasks.values()) if (task.status === 'open' && task.badge !== 'parked') return true;
   return false;
 }
 
@@ -578,6 +586,7 @@ const COLUMN_GAP = '  ';
 export function taskState(task: TrackedTask): { shimmer: string; rest: string } {
   if (task.status === 'done') return { shimmer: '', rest: 'done' };
   if (task.status === 'dropped') return { shimmer: '', rest: 'dropped' };
+  if (task.badge === 'parked') return { shimmer: '', rest: 'parked' };
   if (task.badge !== 'working') return { shimmer: task.badge, rest: '' };
   if (typeof task.progress !== 'number') return { shimmer: 'working', rest: '' };
   const percent = Math.min(100, Math.max(0, task.progress));

@@ -199,6 +199,14 @@ describe('task board', () => {
     trackTaskEvent(tasks, { ...brief, state: 'canceled' }, 'g1', 'me');
     expect(tasks.get('t')).toMatchObject({ badge: 'dropped', status: 'dropped' });
   });
+  test('a park reads parked, and an own follow-up after it waits again', () => {
+    const tasks = new Map();
+    const park = { event: 'task', task_id: 't', kind: 'status-update', state: 'working', waiting: 'initiator', author: 'p', progress: 0 };
+    trackTaskEvent(tasks, park, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'parked', status: 'open' });
+    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'message', author: 'me', self: true }, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'waiting', status: 'open' });
+  });
   test('leaving a room drops its tasks', () => {
     const board = emptyBoard();
     applyTaskEvents(board, [{ event: 'task', task_id: 't', kind: 'message', author: 'p' }], 'g1', 'me');

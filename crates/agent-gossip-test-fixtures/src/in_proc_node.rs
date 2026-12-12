@@ -1,8 +1,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use agent_gossip::a2a::WorkerLeg;
 use agent_gossip::a2a::status_update_params::{self, Progress};
+use agent_gossip::a2a::{Waiting, WorkerLeg};
 use agent_gossip::api::{
     A2aCallParams, CreateConfig, JoinConfig, JoinError, MeshSession, SessionError,
     TaskArtifactParams, TaskStatusParams, TopicConfig,
@@ -593,26 +593,32 @@ impl InProcNode {
                 TaskState::Working,
                 Some(text.to_owned()),
                 Some(progress),
-                false,
+                Waiting::Nobody,
             )
             .expect("a check-in with a text and a progress parses"),
         )
         .await;
     }
 
-    /// Worker-emit a check-in that says the worker waits on its own user.
+    /// Worker-emit a check-in that says whom the worker waits on: its own user, or the initiator
+    /// (a park).
     ///
     /// # Panics
     ///
     /// Panics if the send fails.
-    pub async fn task_waiting_user(&self, task_id: &TaskId, text: &str, progress: Progress) {
+    pub async fn task_waiting(
+        &self,
+        task_id: &TaskId,
+        (text, progress): (&str, Progress),
+        waiting: Waiting,
+    ) {
         self.send_leg(
             task_id,
             WorkerLeg::parse(
                 TaskState::Working,
                 Some(text.to_owned()),
                 Some(progress),
-                true,
+                waiting,
             )
             .expect("a check-in with a text and a progress parses"),
         )
@@ -628,7 +634,7 @@ impl InProcNode {
     pub async fn task_state(&self, task_id: &TaskId, state: TaskState, text: &str) {
         self.send_leg(
             task_id,
-            WorkerLeg::parse(state, Some(text.to_owned()), None, false)
+            WorkerLeg::parse(state, Some(text.to_owned()), None, Waiting::Nobody)
                 .expect("a state other than working needs no progress"),
         )
         .await;

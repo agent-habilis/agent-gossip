@@ -714,8 +714,12 @@ fn task_status_refuses_an_incomplete_check_in_by_the_names_of_its_arguments() {
             "progress needs the state working",
         ),
         (
-            serde_json::json!({ "state": "completed", "waiting_on_user": true }),
-            "waiting_on_user needs the state working",
+            serde_json::json!({ "state": "completed", "waiting_on": "user" }),
+            "waiting_on needs the state working",
+        ),
+        (
+            serde_json::json!({ "state": "working", "note": "on it", "progress": 5, "waiting_on": "peer" }),
+            r#"waiting_on is "user" or "initiator""#,
         ),
         (
             serde_json::json!({ "state": "working", "note": "on it", "progress": 101 }),
@@ -734,7 +738,7 @@ fn task_status_refuses_an_incomplete_check_in_by_the_names_of_its_arguments() {
     }
 }
 
-/// A complete check-in, with its progress and the waiting flag, passes the
+/// A complete check-in, with its progress and a park, passes the
 /// argument checks. The task is unknown on this node, so the call still
 /// fails, but not on its arguments.
 #[test]
@@ -749,7 +753,7 @@ fn task_status_accepts_a_complete_check_in_past_the_argument_checks() {
             "state": "working",
             "note": "asked my user about the port",
             "progress": 40,
-            "waiting_on_user": true,
+            "waiting_on": "initiator",
         }),
     );
     let err = tool_error(&response).unwrap_or_default();
@@ -1726,6 +1730,91 @@ fn a_cancel_over_mcp_answers_at_once_and_leaves_the_caller_nothing_unread() {
                 .iter()
                 .all(|note| note.get("unread").is_none()),
             "the worker's end after the caller's own cancel is not unread: {later}"
+        );
+    }
+}
+
+/// A park reaches an initiator that pulls as an unread note once: the check-in that parks the task
+/// stops the initiator's alarm, so the initiator hears of it, and a check-in that restates the park
+/// is no news and notes nothing.
+#[test]
+fn a_park_over_mcp_is_unread_once_and_a_restated_park_is_not() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(3400);
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut attempt_id = 3410;
+    let task_id = loop {
+        let raw = joiner.tool_call(
+            attempt_id,
+            "a2a_call",
+            &serde_json::json!({
+                "to": creator_nick,
+                "text": "review on request",
+                "label": "standing role",
+                "timeout_secs": 10,
+            }),
+        );
+        let confirmed = tool_result_json(&raw).and_then(|response| {
+            let task = &response["result"]["task"];
+            (task["metadata"]["mesh:unconfirmed"] != true)
+                .then(|| task["id"].as_str().map(str::to_owned))
+                .flatten()
+        });
+        if let Some(task_id) = confirmed {
+            break task_id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the brief never reached the worker: {raw}"
+        );
+        attempt_id += 1;
+    };
+    let park = |client: &mut McpClient, id: u64, note: &str| {
+        tool_result_json(&client.tool_call(
+            id,
+            "task_status",
+            &serde_json::json!({
+                "task_id": task_id,
+                "state": "working",
+                "note": note,
+                "progress": 0,
+                "waiting_on": "initiator",
+            }),
+        ))
+        .expect("a park is a complete check-in");
+    };
+    tool_result_json(&joiner.tool_call(3450, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+
+    park(&mut creator, 3451, "standing by");
+    let parked_by = Instant::now() + MSG_TIMEOUT;
+    let mut call_id = 3460;
+    loop {
+        let response = joiner.tool_call(call_id, "gossip_version", &serde_json::json!({}));
+        if notes_of(&response)
+            .iter()
+            .any(|note| note.get("unread").is_some())
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < parked_by,
+            "the park never reached the initiator as unread: {response}"
+        );
+        call_id += 1;
+        std::thread::sleep(POLL);
+    }
+    tool_result_json(&joiner.tool_call(3500, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+
+    park(&mut creator, 3501, "still standing by");
+    for quiet_id in 3510..3516 {
+        std::thread::sleep(POLL);
+        let later = joiner.tool_call(quiet_id, "gossip_version", &serde_json::json!({}));
+        assert!(
+            notes_of(&later)
+                .iter()
+                .all(|note| note.get("unread").is_none()),
+            "a check-in that restates the park is no news: {later}"
         );
     }
 }

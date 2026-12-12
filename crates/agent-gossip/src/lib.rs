@@ -53,7 +53,7 @@ pub use self::emission::{event_json, surfaced_event_json};
 // construction (nicknames, counts, and two field-less enums), so re-exporting
 // them keeps the roster readable without widening the surface.
 pub use self::output_event::{
-    CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
+    CheckinNews, CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
 };
 
 // Application-layer modules. The engine modules (protocol, gossip, daemon,

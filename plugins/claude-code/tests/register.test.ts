@@ -1194,7 +1194,7 @@ test('a waking task_overdue asks Claude to act, and a quiet one stays a transcri
     overdue(2, { alarm: 3, last_nudge: true, age_secs: 1810, wakes: true }),
     overdue(3, { alarm: 1, not_picked_up: true, wakes: true }),
     overdue(4, { alarm: 4, age_secs: 2415, wakes: false }),
-    overdue(5, { alarm: 1, waiting_user: true, wakes: false }),
+    overdue(5, { alarm: 1, waiting: 'user', wakes: false }),
   ];
   const { notices, waking } = splitPolledEvents(events, 'alice');
   expect(waking.map((ev) => ev.seq)).toEqual([1, 2, 3]);
@@ -1870,6 +1870,7 @@ test('every waiting state draws ⏳, whoever it waits on, and an overdue one ⌛
   expect(icon('waiting')).toBe('⏳');
   expect(icon('working')).toBe('🔄');
   expect(icon('waiting-user')).toBe('⏳');
+  expect(icon('parked')).toBe('⏳');
   expect(icon('sent')).toBe('⏳');
   expect(icon('asked')).toBe('⏳');
   expect(icon('result')).toBe('⏳');
@@ -1885,6 +1886,7 @@ test('the wave runs over every open state\'s name, and only open rows keep the t
   expect(taskState(task('asked'))).toEqual({ shimmer: 'asked', rest: '' });
   expect(taskState(task('waiting-user'))).toEqual({ shimmer: 'waiting-user', rest: '' });
   expect(taskState(task('overdue'))).toEqual({ shimmer: 'overdue', rest: '' });
+  expect(taskState(task('parked')), 'a parked row owes nothing, so it does not wave').toEqual({ shimmer: '', rest: 'parked' });
   expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
   expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
   const board = (...tasks: TrackedTask[]) => ({ tasks: new Map(tasks.map((one, index) => [String(index), one])) }) as TaskBoard;
@@ -1892,6 +1894,36 @@ test('the wave runs over every open state\'s name, and only open rows keep the t
   expect(hasAnimatedTasks(board(task('working')))).toBe(true);
   expect(hasAnimatedTasks(board(task('overdue')))).toBe(true);
   expect(hasAnimatedTasks(board(task('done', 'done'), task('dropped', 'dropped')))).toBe(false);
+  expect(hasAnimatedTasks(board(task('parked')))).toBe(false);
+});
+
+test('a park is pushed once with a cue that no answer is owed, and the row reads parked', () => {
+  const room = { gossip: 'room-1', name: 'cairn-trace', nickname: 'alice' } as never;
+  const parked = {
+    event: 'task',
+    seq: 1,
+    task_id: 't-1',
+    author: 'bob-ray',
+    kind: 'status-update',
+    state: 'working',
+    waiting: 'initiator',
+    progress: 10,
+    body: 'standing by',
+    wakes: true,
+  } as never;
+  const { waking } = splitPolledEvents([parked], 'alice');
+  expect(formatPushPrompt(room, waking).split('\n')).toEqual([
+    '💬 task parked from <bob-ray> in #cairn-trace (task_id=t-1): standing by [parked: nothing is owed — do not answer; send a leg only when you have work for it]',
+  ]);
+  const tasks = new Map<string, TrackedTask>();
+  trackTaskEvent(tasks, parked, 'room-1', 'alice');
+  expect(tasks.get('t-1')?.badge).toBe('parked');
+
+  const followUp = { event: 'task', seq: 2, task_id: 't-1', author: 'alice', kind: 'message', self: true } as never;
+  trackTaskEvent(tasks, followUp, 'room-1', 'alice');
+  const row = tasks.get('t-1') as TrackedTask;
+  expect(row.badge, 'an own follow-up ends the park, so the row waits again').toBe('waiting');
+  expect(hasAnimatedTasks({ tasks: new Map([['t-1', row]]) } as TaskBoard), 'and it waves again').toBe(true);
 });
 
 test('each row runs the tick at its own fixed offset, so rows do not wave in step', () => {

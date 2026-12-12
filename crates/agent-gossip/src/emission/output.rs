@@ -9,8 +9,8 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use super::simple_event::{self, emit};
 use super::{
-    CheckinNotice, GapNotice, OutputEvent, OutputMode, OverdueNotice, PingPeer, ReadyParams,
-    ReceiptParams, StateChangedParams, TaskGoneReason, TaskId,
+    CheckinNews, CheckinNotice, GapNotice, OutputEvent, OutputMode, OverdueNotice, PingPeer,
+    ReadyParams, ReceiptParams, StateChangedParams, TaskGoneReason, TaskId,
 };
 use crate::a2a::{node, wire};
 
@@ -54,9 +54,8 @@ pub(crate) enum Output {
 pub(crate) enum TaskOrigin {
     /// The echo of a leg that this node sent.
     Own,
-    /// A leg of the peer. `quarter_moved` says that its progress is in another quarter than the
-    /// last one that the record held, which wakes the sender.
-    Peer { quarter_moved: bool },
+    /// A leg of the peer, with what it is news of when it is a check-in.
+    Peer { checkin: CheckinNews },
 }
 
 /// The sender end of the tap that feeds the surfaced ring: a bounded channel, so a loop that does not
@@ -227,11 +226,10 @@ impl Output {
         addressee_name: Option<&Nickname>,
         origin: TaskOrigin,
     ) {
-        let is_self = origin == TaskOrigin::Own;
-        let quarter_moved = origin
-            == TaskOrigin::Peer {
-                quarter_moved: true,
-            };
+        let (is_self, checkin) = match origin {
+            TaskOrigin::Own => (true, CheckinNews::Quiet),
+            TaskOrigin::Peer { checkin } => (false, checkin),
+        };
         // Only worker-pushed status/artifact frames surface as a `task` event.
         let MessageKind::App {
             tag, to: Some(_), ..
@@ -249,7 +247,7 @@ impl Output {
             message: Box::new(message.clone()),
             is_self,
             to_name: addressee_name.cloned(),
-            quarter_moved,
+            checkin,
         });
     }
 

@@ -78,8 +78,13 @@ TASKS arrive as `event:\"task\"` records addressed to you, carrying the \
 status needs a `note` (what changed) and a `progress` (0 to 100). Send one at \
 least every 5 minutes and answer each \"checkin_due\" event with one; a worker \
 that goes silent raises a \"task_overdue\" event for the initiator, and the \
-daemon cancels nothing. Set the argument \"waiting_on_user\" to true on the check-in you send \
-before you ask your own user something; the next check-in clears it. \
+daemon cancels nothing. Set the argument \"waiting_on\" to \"user\" on the check-in you send \
+before you ask your own user something; the next check-in clears it. Set it to \"initiator\" to park \
+the task when nothing is owed (a standing role, or no work until the initiator sends more): no \
+reminders and no alarms until the initiator's next leg, which ends the park, so park again after it \
+if there is still nothing to do. A question that needs an answer is \"input-required\", not a park. \
+A parked task still ends after 24 hours with no leg. When a check-in of your worker parks a task, \
+you owe it no answer; object with a follow-up only if you expected work. \
 `task_status` \"failed\" with a note to decline, `task_artifact` to return \
 the result — which parks the task in input-required for the initiator's approval — and `task_status` \"completed\" \
 once that approval arrives as a message leg on the same task. Only you can \

@@ -3,7 +3,7 @@ use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, Prese
 use serde::Serialize;
 
 use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
-use crate::a2a::{node, status_update_params, wire};
+use crate::a2a::{Waiting, node, status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
@@ -179,10 +179,10 @@ struct TaskLine<'source> {
     /// opening brief only, and is absent from a peer that does not set it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<&'source str>,
-    /// `true` while the worker waits on its own user, from the leg's `mesh:waiting_user`.
-    /// Absent on every other leg, so the leg that clears it carries no key.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub waiting_user: bool,
+    /// Whom a check-in waits on, `user` or `initiator`, from the leg's `mesh:waiting`. Absent
+    /// on every other leg, so the leg that clears it carries no key.
+    #[serde(skip_serializing_if = "Waiting::is_nobody")]
+    pub waiting: Waiting,
     /// How far the work is, 0 to 100, from a check-in. Absent on a leg with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<u8>,
@@ -329,7 +329,7 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
         peer,
         label,
         age_secs,
-        waiting_user,
+        waiting,
         not_picked_up,
         alarm,
     } = notice;
@@ -343,7 +343,7 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
     let mut parts = vec![format!(
         "{DISPLAY_GLYPH} task overdue · `<{peer}>` · {name} · no check-in for {silence} · alarm {alarm}"
     )];
-    if *waiting_user {
+    if *waiting == Waiting::User {
         parts.push(" · waiting on user".to_owned());
     }
     if *not_picked_up {
@@ -608,20 +608,23 @@ pub(super) fn format_task_json(
     let checkin = status_update_params::status_payload(message)
         .ok()
         .filter(|payload| payload.status.state == crate::a2a::TaskState::Working);
-    let waiting_user = checkin
+    let waiting = checkin
         .as_ref()
-        .is_some_and(status_update_params::status_waiting_user);
+        .map_or(Waiting::Nobody, status_update_params::status_waiting);
     let progress: Option<u8> = checkin
         .as_ref()
         .and_then(status_update_params::leg_progress)
         .map(status_update_params::Progress::percent);
-    let display = task_display(TaskDisplayParams {
+    let mut display = task_display(TaskDisplayParams {
         author,
         to: &to_text,
         kind,
         state,
         body: &body,
     });
+    if waiting == Waiting::Initiator {
+        display.push_str(" · parked until the initiator's next leg");
+    }
     let payload: Option<serde_json::Value> = serde_json::from_str(message.body.as_str()).ok();
     stamp_visibility(
         serde_json::to_string(&TaskLine {
@@ -639,7 +642,7 @@ pub(super) fn format_task_json(
             // The label rides the opening brief, which arrives over the RPC
             // binding (`OutputEvent::TaskMessage`), never as a frame.
             label: None,
-            waiting_user,
+            waiting,
             progress,
             display,
             body,
@@ -788,7 +791,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 kind: "message",
                 state: state.map(crate::a2a::TaskState::friendly_name),
                 label: label.as_deref(),
-                waiting_user: false,
+                waiting: Waiting::Nobody,
                 progress: None,
                 display,
                 body: text.clone(),

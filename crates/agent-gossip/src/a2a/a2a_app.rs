@@ -17,7 +17,7 @@ use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
 use crate::a2a::extensions::{
-    META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING_USER,
+    META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
@@ -27,7 +27,8 @@ use crate::a2a::task_list_file::TaskListFile;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, a2a_binding, broadcast_params, node, task_record, tuning,
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
+    tuning,
 };
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
@@ -983,14 +984,14 @@ fn returned_task(body: &str) -> Option<ReturnedTask> {
     if let Some(capped) = text.as_mut() {
         capped.truncated |= meta[META_STATUS_TRUNCATED].as_bool().unwrap_or(false);
     }
-    let waiting_user = meta[META_WAITING_USER].as_bool().unwrap_or(false);
+    let waiting = Waiting::parse_wire(meta.get(META_WAITING));
     let review = meta["mesh:review"].as_bool().unwrap_or(false);
     let snapshot = task_record::Snapshot {
         state,
         seq: meta[META_SEQ].as_u64(),
         progress: progress_of(meta),
         text,
-        waiting_user,
+        waiting,
         review,
     };
     let label = meta[META_LABEL].as_str().and_then(clean_label);

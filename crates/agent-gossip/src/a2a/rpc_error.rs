@@ -6,7 +6,7 @@ use tokio::sync::oneshot;
 
 use super::extensions::{
     META_LABEL, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_UNCONFIRMED,
-    META_WAITING_USER,
+    META_WAITING,
 };
 use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
@@ -257,8 +257,8 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         "mesh:review": rec.review,
         META_SEQ: rec.applied_seq,
     });
-    if rec.waiting_user {
-        metadata[META_WAITING_USER] = Value::from(true);
+    if !rec.waiting.is_nobody() {
+        metadata[META_WAITING] = Value::from(rec.waiting.as_str());
     }
     if let Some(label) = &rec.label {
         metadata[META_LABEL] = Value::from(label.as_str());

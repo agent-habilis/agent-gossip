@@ -6,9 +6,10 @@ use habilis_network::protocol::messages::{Authored, Verified};
 use habilis_network::protocol::{Message, MessageKind, PresenceSubtype};
 
 use super::simple_event::{format_msg_json, format_presence_json};
-use crate::a2a::{node, status_update_params, wire};
+use crate::a2a::{Waiting, node, status_update_params, wire};
 use crate::emission::capture_events::capture_events;
 use crate::emission::simple_event;
+use crate::output_event::CheckinNews;
 
 fn parse(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("invalid JSON: {error}\n{text}"))
@@ -332,7 +333,7 @@ fn task_event_json_shape() {
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("calm-otter")),
-        quarter_moved: false,
+        checkin: CheckinNews::Quiet,
     })
     .expect("task event produces a JSON line");
     let parsed = parse(&json);
@@ -382,7 +383,7 @@ fn task_self_echo_flag() {
         message: Box::new(message),
         is_self: true,
         to_name: Some(nick("calm-otter")),
-        quarter_moved: false,
+        checkin: CheckinNews::Quiet,
     })
     .expect("task event produces a JSON line");
     let parsed = parse(&json);
@@ -416,19 +417,19 @@ fn task_event_carries_the_waiting_flag_only_when_the_leg_has_one() {
             message: Box::new(message),
             is_self: false,
             to_name: Some(nick("drift-oak")),
-            quarter_moved: false,
+            checkin: CheckinNews::Quiet,
         })
         .expect("task event produces a JSON line");
         parse(&json)
     };
-    let waiting = line(status_update_params::waiting_metadata(true));
+    let waiting = line(status_update_params::waiting_metadata(Waiting::User));
     assert_eq!(waiting["event"], "task", "the event field is task");
     assert_eq!(
-        waiting["waiting_user"], true,
-        "the waiting_user field is true"
+        waiting["waiting"], "user",
+        "the waiting field names the user"
     );
     let plain = line(None);
-    assert!(plain.get("waiting_user").is_none(), "got: {plain}");
+    assert!(plain.get("waiting").is_none(), "got: {plain}");
     assert!(plain.get("progress").is_none(), "got: {plain}");
 }
 
@@ -444,7 +445,7 @@ fn task_event_carries_the_progress_of_a_check_in() {
             state: crate::a2a::TaskState::Working,
             note: Some("tests pass"),
             metadata: Some(status_update_params::status_metadata(
-                true,
+                Waiting::User,
                 Some("60".parse().expect("60 is a valid progress")),
                 7,
             )),
@@ -454,16 +455,16 @@ fn task_event_carries_the_progress_of_a_check_in() {
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("drift-oak")),
-        quarter_moved: false,
+        checkin: CheckinNews::Quiet,
     })
     .expect("task event produces a JSON line");
     let parsed = parse(&json);
     assert_eq!(parsed["progress"], 60, "the progress is a percentage");
-    assert_eq!(parsed["waiting_user"], true, "the flag rides along");
+    assert_eq!(parsed["waiting"], "user", "the wait rides along");
 }
 
 /// The record keeps the reason from a `working` leg only, so the event key
-/// follows: a peer that sends `input-required` with `mesh:waiting_user` must not
+/// follows: a peer that sends `input-required` with `mesh:waiting` must not
 /// make the initiator badge a task that is not working.
 #[test]
 fn task_event_has_no_waiting_key_on_a_leg_that_is_not_working() {
@@ -476,7 +477,7 @@ fn task_event_has_no_waiting_key_on_a_leg_that_is_not_working() {
             state: crate::a2a::TaskState::InputRequired,
             note: None,
             metadata: Some(status_update_params::status_metadata(
-                true,
+                Waiting::User,
                 Some("40".parse().expect("40 is a percentage")),
                 1,
             )),
@@ -486,7 +487,7 @@ fn task_event_has_no_waiting_key_on_a_leg_that_is_not_working() {
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("drift-oak")),
-        quarter_moved: false,
+        checkin: CheckinNews::Quiet,
     })
     .expect("task event produces a JSON line");
     let parsed = parse(&json);
@@ -494,7 +495,7 @@ fn task_event_has_no_waiting_key_on_a_leg_that_is_not_working() {
         parsed["state"], "input-required",
         "the state field is input-required"
     );
-    assert!(parsed.get("waiting_user").is_none(), "got: {parsed}");
+    assert!(parsed.get("waiting").is_none(), "got: {parsed}");
     assert!(parsed.get("progress").is_none(), "got: {parsed}");
 }
 
@@ -517,7 +518,7 @@ fn task_progress_event_json_shape() {
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("drift-oak")),
-        quarter_moved: false,
+        checkin: CheckinNews::Quiet,
     })
     .expect("progress event produces a JSON line");
     let parsed = parse(&json);
@@ -578,7 +579,7 @@ fn task_overdue_event_json_shape() {
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
             label: Some("review the diff".to_owned()),
             age_secs: 660,
-            waiting_user: true,
+            waiting: Waiting::User,
             not_picked_up: true,
             alarm: 3,
         },
@@ -621,7 +622,7 @@ fn task_overdue_display_leaves_out_unset_parts() {
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
             label: None,
             age_secs: 600,
-            waiting_user: false,
+            waiting: Waiting::Nobody,
             not_picked_up: false,
             alarm: 1,
         },
@@ -646,7 +647,7 @@ fn task_overdue_leaves_out_an_unset_flag_and_shows_short_silence_in_seconds() {
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
             label: None,
             age_secs,
-            waiting_user: false,
+            waiting: Waiting::Nobody,
             not_picked_up,
             alarm: 1,
         },
@@ -689,7 +690,7 @@ fn task_overdue_marks_the_last_nudge() {
                 peer: habilis_network::protocol::Nickname::from("calm-otter"),
                 label: None,
                 age_secs: 600,
-                waiting_user: false,
+                waiting: Waiting::Nobody,
                 not_picked_up: false,
                 alarm,
             },
@@ -715,7 +716,7 @@ fn task_overdue_marks_the_last_nudge() {
 
 /// An alarm that says the worker waits on its user is shown, but does not wake.
 #[test]
-fn task_overdue_waiting_on_user_does_not_wake() {
+fn task_overdue_waiting_on_the_user_does_not_wake() {
     use super::OutputEvent;
     use crate::a2a::TaskId;
     let event = OutputEvent::TaskOverdue {
@@ -724,7 +725,7 @@ fn task_overdue_waiting_on_user_does_not_wake() {
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
             label: None,
             age_secs: 600,
-            waiting_user: true,
+            waiting: Waiting::User,
             not_picked_up: false,
             alarm: 1,
         },

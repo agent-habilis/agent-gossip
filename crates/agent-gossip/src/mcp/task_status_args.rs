@@ -26,10 +26,13 @@ pub(crate) struct TaskStatusArgs {
     #[serde(default)]
     #[schemars(range(min = 0, max = 100))]
     pub(crate) progress: Option<u8>,
-    /// Set to true when the task waits on your own user. Only valid with state "working";
-    /// the next check-in clears it.
-    #[serde(default)]
-    pub(crate) waiting_on_user: bool,
+    /// Whom the task waits on: "user" (your own user), or "initiator" to park it until the
+    /// initiator's next leg when nothing is owed to it (a standing role, or no work until the
+    /// initiator sends more; a question is state "input-required" instead). Only valid with state
+    /// "working"; the next check-in clears it.
+    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[schemars(extend("enum" = ["user", "initiator"]))]
+    pub(crate) waiting_on: Option<String>,
 }
 
 #[cfg(test)]

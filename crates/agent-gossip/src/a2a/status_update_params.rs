@@ -1,10 +1,10 @@
 use habilis_network::protocol::{MeshId, Message as Frame, MessageBody};
 
-use super::extensions::{META_CHECKIN_AGE, META_SEQ, META_WAITING_USER};
+use super::extensions::{META_CHECKIN_AGE, META_SEQ, META_WAITING};
 use super::frame_payload_error::FramePayloadError;
 use super::{
     EXT_MESH_BROADCAST, META_BEAT, META_LABEL, META_PROGRESS, Message, Part, Role,
-    TaskArtifactUpdate, TaskId, TaskState, TaskStatus, TaskStatusUpdate, wire,
+    TaskArtifactUpdate, TaskId, TaskState, TaskStatus, TaskStatusUpdate, Waiting, wire,
 };
 
 /// Compose a broadcast chat payload.
@@ -453,32 +453,28 @@ pub(crate) fn clean_text(raw: &str, max: usize) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// The `mesh:waiting_user` metadata of a `working` status leg that waits on its user, and none
-/// for one that does not. The counterpart of [`status_waiting_user`].
+/// The `mesh:waiting` metadata of a `working` status leg that waits on someone, and none for one
+/// that waits on nobody. The counterpart of [`status_waiting`].
 #[must_use]
 #[cfg(test)]
-pub(crate) fn waiting_metadata(
-    // `true` while the worker waits on its own user.
-    waiting_user: bool,
-) -> Option<serde_json::Value> {
-    waiting_user.then(|| serde_json::json!({ META_WAITING_USER: true }))
+pub(crate) fn waiting_metadata(waiting: Waiting) -> Option<serde_json::Value> {
+    (!waiting.is_nobody()).then(|| serde_json::json!({ META_WAITING: waiting.as_str() }))
 }
 
 /// The metadata of a status leg.
 ///
-/// It holds the `mesh:seq` of the leg, `mesh:waiting_user` while the worker waits on its user, and
-/// the progress of a check-in as a percentage. The counterpart of [`status_seq`],
-/// [`status_waiting_user`] and [`leg_progress`].
+/// It holds the `mesh:seq` of the leg, `mesh:waiting` while the worker waits on someone, and the
+/// progress of a check-in as a percentage. The counterpart of [`status_seq`], [`status_waiting`]
+/// and [`leg_progress`].
 #[must_use]
 pub fn status_metadata(
-    // `true` while the worker waits on its own user.
-    waiting_user: bool,
+    waiting: Waiting,
     progress: Option<Progress>,
     seq: u64,
 ) -> serde_json::Value {
     let mut meta = serde_json::json!({ META_SEQ: seq });
-    if waiting_user {
-        meta[META_WAITING_USER] = true.into();
+    if !waiting.is_nobody() {
+        meta[META_WAITING] = waiting.as_str().into();
     }
     if let Some(progress) = progress {
         meta[META_PROGRESS] = progress.percent().into();
@@ -492,14 +488,15 @@ pub fn status_seq(update: &TaskStatusUpdate) -> Option<u64> {
     update.metadata.as_ref()?.get(META_SEQ)?.as_u64()
 }
 
-/// Whether the status leg says the worker waits on its own user (`mesh:waiting_user`).
+/// Whom the status leg says the worker waits on (`mesh:waiting`).
 #[must_use]
-pub fn status_waiting_user(update: &TaskStatusUpdate) -> bool {
-    let flag = update
-        .metadata
-        .as_ref()
-        .and_then(|meta| meta.get(META_WAITING_USER));
-    flag.and_then(serde_json::Value::as_bool).unwrap_or(false)
+pub fn status_waiting(update: &TaskStatusUpdate) -> Waiting {
+    Waiting::parse_wire(
+        update
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get(META_WAITING)),
+    )
 }
 
 /// A text of a peer, as the agent reads it: cleaned, and capped with a note of whether the cap cut.
@@ -713,9 +710,9 @@ mod tests {
         BeatExtras, Frame, Progress, StatusUpdateParams, artifact_seq, artifact_update,
         beat_metadata_with_extras, broadcast_payload, compose_broadcast, compose_msg, display_text,
         leg_progress, msg_payload, payload_body, status_metadata, status_seq, status_update,
-        status_waiting_user, waiting_metadata,
+        status_waiting, waiting_metadata,
     };
-    use crate::a2a::{META_PROGRESS, wire};
+    use crate::a2a::{META_PROGRESS, Waiting, wire};
 
     fn mesh() -> MeshId {
         MeshId::from("test")
@@ -846,7 +843,7 @@ mod tests {
     }
 
     /// The writer of a leg (`status_metadata`, which the emit path puts on every status leg) and
-    /// the reader (`status_waiting_user`) agree, and a leg that does not wait carries no flag.
+    /// the reader (`status_waiting`) agree, and a leg that waits on nobody carries no key.
     #[test]
     fn waiting_flag_round_trips_through_a_status_update() {
         let task_id = crate::a2a::TaskId::random();
@@ -861,13 +858,23 @@ mod tests {
                 },
             )
         };
+        for waiting in [Waiting::User, Waiting::Initiator, Waiting::Nobody] {
+            assert_eq!(
+                status_waiting(&update(Some(status_metadata(waiting, None, 1)))),
+                waiting,
+                "the status payload is the one sent"
+            );
+        }
         assert!(
-            status_waiting_user(&update(Some(status_metadata(true, None, 1)))),
-            "the status payload is the one sent"
+            status_metadata(Waiting::Nobody, None, 2)
+                .get("mesh:waiting")
+                .is_none(),
+            "a status that waits on nobody carries no key"
         );
-        assert!(
-            !status_waiting_user(&update(Some(status_metadata(false, None, 2)))),
-            "a status that does not wait carries no flag"
+        assert_eq!(
+            status_waiting(&update(Some(serde_json::json!({ "mesh:waiting": "boss" })))),
+            Waiting::Nobody,
+            "a word this build does not know stops no clock"
         );
     }
 
@@ -883,15 +890,16 @@ mod tests {
                     .with_metadata(metadata),
             )
         };
-        let leg = update(status_metadata(true, None, 7));
+        let leg = update(status_metadata(Waiting::User, None, 7));
         assert_eq!(status_seq(&leg), Some(7), "the status seq is the one given");
-        assert!(
-            status_waiting_user(&leg),
-            "the waiting flag is the one given"
+        assert_eq!(
+            status_waiting(&leg),
+            Waiting::User,
+            "the wait is the one given"
         );
         assert_eq!(
             status_seq(&update(
-                waiting_metadata(true).expect("the test metadata is valid")
+                waiting_metadata(Waiting::User).expect("the test metadata is valid")
             )),
             None,
             "the status payload carries its fields"
@@ -914,7 +922,7 @@ mod tests {
             );
         }
         assert_eq!(
-            status_metadata(false, Progress::try_from(100).ok(), 1)[META_PROGRESS],
+            status_metadata(Waiting::Nobody, Progress::try_from(100).ok(), 1)[META_PROGRESS],
             100,
             "a progress goes on the wire as a percentage"
         );

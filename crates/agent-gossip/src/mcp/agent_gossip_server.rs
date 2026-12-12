@@ -38,7 +38,7 @@ use super::{
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::status_update_params::Progress;
-use crate::a2a::{WorkerLeg, surfaced_event};
+use crate::a2a::{Waiting, WorkerLeg, surfaced_event};
 use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
@@ -604,7 +604,16 @@ impl AgentGossipServer {
             .map(Progress::try_from)
             .transpose()
             .map_err(|error| McpError::invalid_params(error, None))?;
-        let leg = WorkerLeg::parse(state, args.note, progress, args.waiting_on_user)
+        let named: Option<Waiting> = args
+            .waiting_on
+            .as_deref()
+            .map(Waiting::parse_on)
+            .transpose()
+            .map_err(|_| {
+                McpError::invalid_params(r#"waiting_on is "user" or "initiator""#, None)
+            })?;
+        let waiting = named.unwrap_or_default();
+        let leg = WorkerLeg::parse(state, args.note, progress, waiting)
             .map_err(|error| McpError::invalid_params(worker_leg_message(error), None))?;
         let raw = self
             .bridge
