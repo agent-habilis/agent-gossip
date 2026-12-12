@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MessageKind, Nickname};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedSender;
@@ -9,8 +8,8 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use super::simple_event::{self, emit};
 use super::{
-    CheckinNotice, GapNotice, OutputEvent, OutputMode, OverdueNotice, PingPeer, ReadyParams,
-    ReceiptParams, StateChangedParams, TaskGoneReason, TaskId,
+    CheckinNotice, GapNotice, InMesh, OutputEvent, OutputMode, OverdueNotice, PingPeer,
+    ReadyParams, ReceiptParams, StateChangedParams, TaskGoneReason, TaskId,
 };
 use crate::a2a::{node, wire};
 
@@ -199,10 +198,11 @@ impl Output {
     /// self-authored messages are suppressed. Presence events should use `print_presence` instead.
     pub(crate) fn print_message(
         &self,
-        message: &Authored,
+        framed: InMesh<'_>,
         is_self: bool,
         addressee_name: Option<&Nickname>,
     ) {
+        let InMesh { mesh, message } = framed;
         if matches!(
             message.kind,
             MessageKind::PeerInfo | MessageKind::Ping | MessageKind::Pong { .. }
@@ -213,6 +213,7 @@ impl Output {
             return;
         }
         self.dispatch(|| OutputEvent::Message {
+            mesh: mesh.clone(),
             message: Box::new(message.clone()),
             is_self,
             to_name: addressee_name.cloned(),
@@ -225,10 +226,11 @@ impl Output {
     /// suppressed.
     pub(crate) fn print_task(
         &self,
-        message: &Authored,
+        framed: InMesh<'_>,
         addressee_name: Option<&Nickname>,
         origin: TaskOrigin,
     ) {
+        let InMesh { mesh, message } = framed;
         let is_self = origin == TaskOrigin::Own;
         let quarter_moved = origin
             == TaskOrigin::Peer {
@@ -248,6 +250,7 @@ impl Output {
             return;
         }
         self.dispatch(|| OutputEvent::Task {
+            mesh: mesh.clone(),
             message: Box::new(message.clone()),
             is_self,
             to_name: addressee_name.cloned(),
@@ -309,12 +312,14 @@ impl Output {
     /// self-skip is the Monitor's job.
     pub(crate) fn state_changed(&self, params: StateChangedParams<'_>) {
         let StateChangedParams {
+            mesh,
             channel,
             event,
             document,
             is_self,
         } = params;
         let make = |keep_document: bool| OutputEvent::StateChanged {
+            mesh: mesh.clone(),
             channel,
             event: Box::new(event.clone()),
             document: keep_document.then(|| Arc::clone(document)),
@@ -343,11 +348,13 @@ impl Output {
 
     /// `peer` is the key of the member that the presence is about. A synthetic presence is signed by
     /// this node, so the key of its frame is ours and says nothing about the peer.
-    pub(crate) fn print_presence(&self, message: &Authored, peer: &AuthorKey) {
+    pub(crate) fn print_presence(&self, framed: InMesh<'_>, peer: &AuthorKey) {
+        let InMesh { mesh, message } = framed;
         if !matches!(message.kind, MessageKind::Presence { .. }) {
             return;
         }
         self.dispatch(|| OutputEvent::Presence {
+            mesh: mesh.clone(),
             message: Box::new(message.clone()),
             peer: *peer,
         });
@@ -427,8 +434,8 @@ impl Output {
 mod tests {
     use std::sync::Arc;
 
-    use habilis_network::embed::{NodeEvent, NodeSink};
-    use habilis_network::protocol::{Channel, Identity, Message, MessageKind};
+    use habilis_network::embed::NodeEvent;
+    use habilis_network::protocol::{Channel, Identity, MeshId, Message, MessageKind};
     use tokio::sync::mpsc::{Receiver, UnboundedReceiver, unbounded_channel};
 
     use super::{Output, SurfacedTap};
@@ -502,7 +509,8 @@ mod tests {
         let (live_tx, _live) = unbounded_channel();
         let mut app = A2aApp::new_with_io(SurfacedIo::new(Output::capture(live_tx)));
         for turn in 0..count {
-            app.output.emit(change(channel, kind.clone()));
+            app.output
+                .node_event(Some(&MeshId::from("test")), change(channel, kind.clone()));
             // The loop drains the tap at each turn, so a burst never passes the tap cap here.
             if turn % SURFACED_TAP_CAP == 0 {
                 app.drain_surfaced_ring();
@@ -566,7 +574,10 @@ mod tests {
     #[test]
     fn the_live_copy_of_a_meta_change_still_carries_the_document() {
         let (output, mut live, _ring) = tapped();
-        output.emit(change(Channel::Meta, MessageKind::Meta));
+        output.node_event(
+            Some(&MeshId::from("test")),
+            change(Channel::Meta, MessageKind::Meta),
+        );
         let events = drain(&mut live);
         assert_eq!(events.len(), 1, "one live event");
         assert!(
@@ -591,7 +602,10 @@ mod tests {
     #[test]
     fn the_copies_of_a_state_change_share_one_document() {
         let (output, mut live, mut ring) = tapped();
-        output.emit(change(Channel::State, MessageKind::State));
+        output.node_event(
+            Some(&MeshId::from("test")),
+            change(Channel::State, MessageKind::State),
+        );
         let (live, ring) = (drain(&mut live), drain_ring(&mut ring));
         let (
             [

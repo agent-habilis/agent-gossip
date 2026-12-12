@@ -890,6 +890,7 @@ mod tests {
 
     fn sized_event(bytes: usize) -> OutputEvent {
         OutputEvent::StateChanged {
+            mesh: MeshId::from("test"),
             channel: Channel::Meta,
             event: Box::new(
                 Message::fixture(MessageKind::Meta, &"x".repeat(bytes))
@@ -991,6 +992,7 @@ mod tests {
         for _ in 0..40 {
             let document = serde_json::json!({ "notes": "x".repeat(MIB) });
             buffer.push(OutputEvent::StateChanged {
+                mesh: MeshId::from("test"),
                 channel: Channel::State,
                 event: Box::new(
                     Message::fixture(MessageKind::State, "{}")
@@ -1024,6 +1026,7 @@ mod tests {
         for _ in 0..40 {
             let document = serde_json::json!({ "notes": "x".repeat(MIB) });
             buffer.push(OutputEvent::StateChanged {
+                mesh: MeshId::from("test"),
                 channel: Channel::State,
                 event: Box::new(
                     Message::fixture(MessageKind::State, "{}")
@@ -1208,6 +1211,7 @@ mod tests {
     /// A meta/state document echo — pollable but non-waking.
     fn meta_changed() -> OutputEvent {
         OutputEvent::StateChanged {
+            mesh: MeshId::from("test"),
             channel: Channel::Meta,
             event: Box::new(
                 Message::fixture(MessageKind::Meta, "{}")
@@ -1226,6 +1230,7 @@ mod tests {
             Some(key_of("initiator")),
         );
         OutputEvent::Task {
+            mesh: MeshId::from("test"),
             message: Box::new(message.sign(&Identity::generate()).authored()),
             is_self: true,
             to_name: None,
@@ -1256,6 +1261,7 @@ mod tests {
 
     fn directed_msg_event(author: &str, to: &str, is_self: bool) -> OutputEvent {
         OutputEvent::Message {
+            mesh: MeshId::from("test"),
             message: Box::new(directed_frame(wire::MSG, author, to)),
             is_self,
             to_name: None,
@@ -1308,6 +1314,7 @@ mod tests {
         let second = directed_frame_named(wire::MSG, "bob", "bob-twin", "me");
         for message in [first, second] {
             state.push(OutputEvent::Message {
+                mesh: MeshId::from("test"),
                 message: Box::new(message),
                 is_self: false,
                 to_name: None,
@@ -1329,6 +1336,7 @@ mod tests {
         state.push(directed_msg_event("alice", "me", true));
         state.push(directed_msg_event("alice", "someone-else", false));
         state.push(OutputEvent::Message {
+            mesh: MeshId::from("test"),
             message: Box::new(directed_frame(wire::BROADCAST, "alice", "me")),
             is_self: false,
             to_name: None,
@@ -1346,6 +1354,7 @@ mod tests {
         let mut state = SurfacedState::new();
         for tag in [wire::STATUS, wire::ARTIFACT] {
             state.push(OutputEvent::Task {
+                mesh: MeshId::from("test"),
                 message: Box::new(directed_frame(tag, "worker", "me")),
                 is_self: false,
                 to_name: None,
@@ -1963,6 +1972,7 @@ mod tests {
     }
     fn joined_event(name: &str) -> OutputEvent {
         OutputEvent::Presence {
+            mesh: MeshId::from("test"),
             message: Box::new(
                 Message::new_joined(&MeshId::from("test"), &nick(name))
                     .sign(&Identity::generate())
@@ -1978,10 +1988,16 @@ mod tests {
     fn the_same_frame_is_served_once() {
         let mut state = SurfacedState::new();
         let event = joined_event("swift-cedar");
-        let OutputEvent::Presence { message, peer } = &event else {
+        let OutputEvent::Presence {
+            mesh,
+            message,
+            peer,
+        } = &event
+        else {
             unreachable!()
         };
         let copy = OutputEvent::Presence {
+            mesh: mesh.clone(),
             message: message.clone(),
             peer: *peer,
         };

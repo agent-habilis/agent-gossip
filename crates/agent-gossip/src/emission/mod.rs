@@ -1,3 +1,5 @@
+pub(crate) use self::in_mesh::InMesh;
+pub(crate) use self::mesh_sink::MeshSink;
 pub(crate) use self::output::{Output, SurfacedTap, TaskOrigin};
 pub(crate) use self::output_mode::OutputMode;
 pub(crate) use self::ready_params::ReadyParams;
@@ -10,6 +12,8 @@ pub(crate) use crate::output_event::{
 };
 
 pub(crate) mod capture_events;
+mod in_mesh;
+mod mesh_sink;
 mod node_sink;
 mod output;
 mod output_mode;

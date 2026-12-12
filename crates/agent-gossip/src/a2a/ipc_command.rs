@@ -26,6 +26,7 @@ use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
 use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
 use crate::emission;
+use crate::emission::MeshSink;
 
 /// Command sent from CLI to the running server over IPC. App-side because its
 /// arms carry a2a-typed payloads (task id/state, gossip A2A calls); the engine's
@@ -485,9 +486,10 @@ impl IpcRequest<'_> {
             sender,
             ..
         } = *context;
+        let sink = MeshSink { output, mesh };
         let outcome = broadcast_state_merge(
             state,
-            StateMergeParams::new(MergeCtx::new(mesh, author, sender, output), channel, merge),
+            StateMergeParams::new(MergeCtx::new(mesh, author, sender, &sink), channel, merge),
         )
         .await;
         let (response, broadcast) = state_merge_response(outcome.map_err(anyhow::Error::from));
@@ -869,7 +871,7 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
     }
     record.insert(
         "mesh".into(),
-        serde_json::to_value(&message.mesh).expect("a mesh id serializes"),
+        serde_json::to_value(message.mesh).expect("a mesh tag serializes"),
     );
     record.insert(
         "author".into(),

@@ -1,9 +1,13 @@
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
+use habilis_network::protocol::{
+    AuthorKey, Channel, MeshId, MessageKind, Nickname, PresenceSubtype,
+};
 use serde::Serialize;
 
 use super::peer_text::peer_text;
-use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
+use super::{
+    CheckinNotice, GapNotice, InMesh, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
+};
 use crate::a2a::{status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
@@ -236,13 +240,17 @@ struct StateLine<'source> {
     is_self: bool,
 }
 
-fn message_header<'a>(message: &'a Authored, ty: &'static str) -> MessageHeader<'a> {
+fn message_header<'a>(
+    mesh: &'a MeshId,
+    message: &'a Authored,
+    ty: &'static str,
+) -> MessageHeader<'a> {
     let pubkey = message.key().to_string();
     MessageHeader {
         event: "message",
         id: message.id.as_str(),
         ty,
-        gossip: message.mesh.as_str(),
+        gossip: mesh.as_str(),
         author: message.author.as_str(),
         pubkey,
         ts: message.timestamp.as_secs(),
@@ -487,6 +495,7 @@ fn stamp_visibility(line: String, is_visible: bool) -> String {
 /// pins the field order (`event`, `id`, `type`, `gossip`, `author`,
 /// `pubkey`, `ts`, …) and `Value::to_string` would sort keys alphabetically.
 pub(super) fn format_presence_json(
+    mesh: &MeshId,
     message: &Authored,
     subtype: PresenceSubtype,
     peer: &AuthorKey,
@@ -495,7 +504,7 @@ pub(super) fn format_presence_json(
     let line = serde_json::to_string(&PresenceLine {
         header: MessageHeader {
             pubkey: peer.to_string(),
-            ..message_header(message, "presence")
+            ..message_header(mesh, message, "presence")
         },
         subtype,
         display: presence_display(message.author.as_str(), subtype),
@@ -515,6 +524,7 @@ pub(super) fn format_presence_json(
 /// `"msg"`) and `to` (`null` vs the addressee, which also turns on the `→` in
 /// `display`).
 pub(super) fn format_msg_json(
+    mesh: &MeshId,
     message: &Authored,
     is_self: bool,
     addressee_name: Option<&Nickname>,
@@ -541,6 +551,7 @@ pub(super) fn format_msg_json(
     stamp_visibility(
         serde_json::to_string(&MsgLine {
             header: message_header(
+                mesh,
                 message,
                 if to_text.is_some() {
                     "msg"
@@ -565,6 +576,7 @@ pub(super) fn format_msg_json(
 /// as a `task` event carrying the native A2A `kind` + `state`, the text
 /// projection as `body`, and the whole A2A payload.
 pub(super) fn format_task_json(
+    mesh: &MeshId,
     message: &Authored,
     is_self: bool,
     addressee_name: Option<&Nickname>,
@@ -596,7 +608,7 @@ pub(super) fn format_task_json(
             serde_json::to_string(&TaskProgressLine {
                 event: "task_progress",
                 id: message.id.as_str(),
-                gossip: message.mesh.as_str(),
+                gossip: mesh.as_str(),
                 author,
                 ts: message.timestamp.as_secs(),
                 to: &to_text,
@@ -640,7 +652,7 @@ pub(super) fn format_task_json(
         serde_json::to_string(&TaskLine {
             event: "task",
             id: message.id.as_str(),
-            gossip: message.mesh.as_str(),
+            gossip: mesh.as_str(),
             author,
             pubkey,
             ts: message.timestamp.as_secs(),
@@ -700,11 +712,15 @@ pub(super) fn poll_carries_document(channel: Channel) -> bool {
 /// Render a `StateChanged` event as its `{"event":"state",...}` JSON line: the
 /// header, the freshly-derived `document`, the `display` line, and `self`.
 pub(super) fn format_state_json(
+    framed: InMesh<'_>,
     channel: Channel,
-    event: &Authored,
     document: Option<&serde_json::Value>,
     is_self: bool,
 ) -> String {
+    let InMesh {
+        mesh,
+        message: event,
+    } = framed;
     let label = channel.label();
     let author = event.author.as_str();
     let pubkey = event.key().to_string();
@@ -713,7 +729,7 @@ pub(super) fn format_state_json(
             event: label,
             id: event.id.as_str(),
             ty: label,
-            gossip: event.mesh.as_str(),
+            gossip: mesh.as_str(),
             author,
             pubkey,
             ts: event.timestamp.as_secs(),
@@ -760,16 +776,18 @@ pub fn event_json(event: &OutputEvent) -> Option<String> {
 fn formatted_json(event: &OutputEvent) -> Option<String> {
     let line = match event {
         OutputEvent::Message {
+            mesh,
             message,
             is_self,
             to_name,
-        } => format_msg_json(message, *is_self, to_name.as_ref()),
+        } => format_msg_json(mesh, message, *is_self, to_name.as_ref()),
         OutputEvent::Task {
+            mesh,
             message,
             is_self,
             to_name,
             ..
-        } => format_task_json(message, *is_self, to_name.as_ref()),
+        } => format_task_json(mesh, message, *is_self, to_name.as_ref()),
         OutputEvent::TaskMessage {
             id,
             ts,
@@ -819,18 +837,31 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 false,
             )
         }
-        OutputEvent::Presence { message, peer } => {
+        OutputEvent::Presence {
+            mesh,
+            message,
+            peer,
+        } => {
             let MessageKind::Presence { subtype } = &message.kind else {
                 return None;
             };
-            format_presence_json(message, *subtype, peer)
+            format_presence_json(mesh, message, *subtype, peer)
         }
         OutputEvent::StateChanged {
+            mesh,
             channel,
             event,
             document,
             is_self,
-        } => format_state_json(*channel, event, document.as_deref(), *is_self),
+        } => format_state_json(
+            InMesh {
+                mesh,
+                message: event,
+            },
+            *channel,
+            document.as_deref(),
+            *is_self,
+        ),
         OutputEvent::Ready { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }

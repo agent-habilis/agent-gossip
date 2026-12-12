@@ -31,6 +31,8 @@ pub enum OutputEvent {
     },
     /// A chat message from a peer, or an echo of the local node's own.
     Message {
+        /// The id of the mesh. The frame holds only a one-way tag of it.
+        mesh: MeshId,
         /// The signed message as it came off the mesh.
         message: Box<Authored>,
         /// `true` when the local node wrote it.
@@ -41,6 +43,8 @@ pub enum OutputEvent {
     },
     /// A presence frame (a peer's join, leave, or other status change).
     Presence {
+        /// The id of the mesh. The frame holds only a one-way tag of it.
+        mesh: MeshId,
         /// The signed presence frame.
         message: Box<Authored>,
         /// The key of the member that the presence is about. A synthetic presence is signed by
@@ -88,6 +92,8 @@ pub enum OutputEvent {
     },
     /// A task frame from the gossip binding.
     Task {
+        /// The id of the mesh. The frame holds only a one-way tag of it.
+        mesh: MeshId,
         /// The signed frame that carries the task leg.
         message: Box<Authored>,
         /// `true` when the local node sent it.
@@ -166,6 +172,8 @@ pub enum OutputEvent {
     },
     /// A shared-state document changed.
     StateChanged {
+        /// The id of the mesh. The frame holds only a one-way tag of it.
+        mesh: MeshId,
         /// The state channel that changed.
         channel: habilis_network::protocol::Channel,
         /// The signed event that caused the change.

@@ -36,20 +36,28 @@ use crate::a2a::{
     META_LABEL, WorkerLeg, ipc_command, node, receipt, served, status_update_params, task_record,
     wire,
 };
-use crate::emission;
+use crate::emission::{self, InMesh, MeshSink};
 
 /// Write the dev log of a just-built outbound `Msg` and — when `echo` — print
 /// the operator line. The raw shards of a split body commit silently
 /// (`echo == false`); only the reassembled logical message is echoed.
 fn commit_outbound_part(
     state: &EventLoopState,
-    message: &Verified,
+    part: (&MeshId, &Verified),
     out: &emission::Output,
     echo: bool,
 ) {
+    let (mesh, message) = part;
     if echo {
         let authored = message.authored();
-        out.print_message(&authored, true, addressee_name(state, &authored).as_ref());
+        out.print_message(
+            InMesh {
+                mesh,
+                message: &authored,
+            },
+            true,
+            addressee_name(state, &authored).as_ref(),
+        );
     }
     logging::log_out(message);
 }
@@ -270,6 +278,7 @@ fn answer_when_sent(
 /// [`send_msg_part`] commits/delivers, grouped so the state/sender/out handles
 /// stay their own leading params.
 struct OutboundPart<'source> {
+    mesh: &'source MeshId,
     message: &'source Verified,
     bytes: WireFrame,
     echo: bool,
@@ -318,13 +327,14 @@ async fn send_msg_part(
     part: OutboundPart<'_>,
 ) -> anyhow::Result<()> {
     let OutboundPart {
+        mesh,
         message,
         bytes,
         echo,
     } = part;
     if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
         check_relay_only(state, &message.kind).await?;
-        commit_outbound_part(state, message, out, echo);
+        commit_outbound_part(state, (mesh, message), out, echo);
         // Single send decision: a directed message goes point-to-point over
         // unicast, a broadcast over gossip (see `transport::deliver`). Inline,
         // not `deliver_in_background`: the CLI needs the delivery verdict to
@@ -335,7 +345,7 @@ async fn send_msg_part(
         );
     } else if state.pending_outbound_mut().push((message.clone(), bytes)) {
         // Buffered until the meshed edge flushes it through the send decision.
-        commit_outbound_part(state, message, out, echo);
+        commit_outbound_part(state, (mesh, message), out, echo);
     } else {
         // Full buffer: the frame reaches no plane, so the reported drop matches
         // reality.
@@ -557,6 +567,7 @@ impl<'run> BroadcastShards<'run> {
                 sender,
                 out,
                 OutboundPart {
+                    mesh: self.frames.mesh,
                     message: &message,
                     bytes,
                     echo: false,
@@ -578,6 +589,7 @@ impl<'run> BroadcastShards<'run> {
 
 /// The one frame of a broadcast that fits the wire cap, with the body it carries.
 struct SingleBroadcast<'source> {
+    mesh: &'source MeshId,
     frame: Verified,
     body: &'source BroadcastBody,
 }
@@ -589,7 +601,7 @@ async fn send_single_broadcast(
     sender: &MeshSender,
     out: &emission::Output,
 ) -> anyhow::Result<(MessageId, Authored)> {
-    let SingleBroadcast { frame, body } = single;
+    let SingleBroadcast { mesh, frame, body } = single;
     let bytes = frame.serialize()?;
     let id = frame.id.clone();
     if body.encrypted {
@@ -600,6 +612,7 @@ async fn send_single_broadcast(
             sender,
             out,
             OutboundPart {
+                mesh,
                 message: &frame,
                 bytes,
                 echo: false,
@@ -611,7 +624,14 @@ async fn send_single_broadcast(
             .ok_or_else(|| {
                 anyhow::anyhow!("a sealed frame opens to the body it was sealed from")
             })?;
-        out.print_message(&plain, true, addressee_name(state, &plain).as_ref());
+        out.print_message(
+            InMesh {
+                mesh,
+                message: &plain,
+            },
+            true,
+            addressee_name(state, &plain).as_ref(),
+        );
         return Ok((id, plain));
     }
     send_msg_part(
@@ -619,6 +639,7 @@ async fn send_single_broadcast(
         sender,
         out,
         OutboundPart {
+            mesh,
             message: &frame,
             bytes,
             echo: true,
@@ -673,6 +694,7 @@ pub(crate) async fn send_broadcast(
     if single.wire_len() <= MAX_MESSAGE_SIZE {
         return send_single_broadcast(
             SingleBroadcast {
+                mesh,
                 frame: single,
                 body: &body,
             },
@@ -695,7 +717,14 @@ pub(crate) async fn send_broadcast(
     )?;
     let (header, group) = shards.send(state, sender, out).await?;
     let logical = reassembly::synthesize_from(&header, body.plain, &group);
-    out.print_message(&logical, true, addressee_name(state, &logical).as_ref());
+    out.print_message(
+        InMesh {
+            mesh,
+            message: &logical,
+        },
+        true,
+        addressee_name(state, &logical).as_ref(),
+    );
     Ok((logical.id.clone(), logical))
 }
 
@@ -797,6 +826,7 @@ async fn broadcast_directed_frame(
             sender,
             out,
             DirectedLegPart {
+                mesh,
                 message: &single,
                 bytes,
                 echo: Some(&echo),
@@ -806,6 +836,7 @@ async fn broadcast_directed_frame(
         )
         .await?;
         let own_echo = OwnEcho {
+            mesh: mesh.clone(),
             message: echo.clone(),
             echo_as,
             addressee: addressee_name(state, &echo),
@@ -852,6 +883,7 @@ async fn broadcast_directed_frame(
                 sender,
                 out,
                 DirectedLegPart {
+                    mesh,
                     message: &message,
                     bytes,
                     echo: None,
@@ -871,6 +903,7 @@ async fn broadcast_directed_frame(
     // (the logical body is sealed).
     let addressee = addressee_name(state, &echo);
     let own_echo = OwnEcho {
+        mesh: mesh.clone(),
         message: echo.clone(),
         echo_as,
         addressee,
@@ -967,13 +1000,27 @@ pub(crate) fn addressee_name(state: &EventLoopState, message: &Authored) -> Opti
 /// Print a directed leg's self-echo down the surface its kind belongs to.
 fn print_echo(
     out: &emission::Output,
-    echo: &Authored,
+    (mesh, echo): (&MeshId, &Authored),
     echo_as: EchoAs,
     addressee: Option<&Nickname>,
 ) {
     match echo_as {
-        EchoAs::Task => out.print_task(echo, addressee, emission::TaskOrigin::Own),
-        EchoAs::Chat => out.print_message(echo, true, addressee),
+        EchoAs::Task => out.print_task(
+            InMesh {
+                mesh,
+                message: echo,
+            },
+            addressee,
+            emission::TaskOrigin::Own,
+        ),
+        EchoAs::Chat => out.print_message(
+            InMesh {
+                mesh,
+                message: echo,
+            },
+            true,
+            addressee,
+        ),
     }
 }
 
@@ -1161,7 +1208,8 @@ pub(crate) fn seal_directed(
         let name: String = known.map_or_else(|| to.to_string(), |nickname| nickname.to_string());
         anyhow::anyhow!("cannot seal to '{name}': its encryption key is not known yet")
     })?;
-    habilis_network::protocol::seal_to_body(key, body.as_str()).map_err(anyhow::Error::from)
+    habilis_network::protocol::seal_to_body(key, &state.identity().author_key(), body.as_str())
+        .map_err(anyhow::Error::from)
 }
 
 /// The status leg a worker emits: its state and note, its `mesh:seq`, and the check-in fields.
@@ -1424,6 +1472,7 @@ pub(crate) async fn attach_call_file(
 /// cap-tracking flag — the part [`send_directed_leg`] retains/delivers, grouped
 /// so the state/sender/out handles stay their own leading params.
 struct DirectedLegPart<'source> {
+    mesh: &'source MeshId,
     echo_as: EchoAs,
     message: &'source Verified,
     bytes: WireFrame,
@@ -1442,6 +1491,7 @@ async fn send_directed_leg(
     part: DirectedLegPart<'_>,
 ) -> anyhow::Result<Option<PendingSend>> {
     let DirectedLegPart {
+        mesh,
         message,
         bytes,
         echo,
@@ -1460,7 +1510,12 @@ async fn send_directed_leg(
         Delivered::Done => {
             retain_leg(message, content);
             if let Some(echo) = echo {
-                print_echo(out, echo, echo_as, addressee_name(state, echo).as_ref());
+                print_echo(
+                    out,
+                    (mesh, echo),
+                    echo_as,
+                    addressee_name(state, echo).as_ref(),
+                );
             }
             Ok(None)
         }
@@ -1559,6 +1614,7 @@ pub(crate) fn retain_sent_legs(app: &mut A2aApp, state: &mut EventLoopState) {
 /// An own line to print once its sends succeed: the plaintext twin of the frame, the surface it
 /// goes down, and the addressee's name as the roster gave it when the line was sent.
 struct OwnEcho {
+    mesh: MeshId,
     message: Authored,
     echo_as: EchoAs,
     addressee: Option<Nickname>,
@@ -1570,18 +1626,19 @@ struct OwnEcho {
 /// now, and the echo prints at once.
 fn echo_when_sent(out: &emission::Output, echo: OwnEcho, pending: Vec<Decided>) -> Vec<Decided> {
     let OwnEcho {
+        mesh,
         message,
         echo_as,
         addressee,
     } = echo;
     if pending.is_empty() {
-        print_echo(out, &message, echo_as, addressee.as_ref());
+        print_echo(out, (&mesh, &message), echo_as, addressee.as_ref());
         return pending;
     }
     let out = out.clone();
     vec![Decided::follow(pending, move |verdict| {
         if *verdict == SendVerdict::Delivered {
-            print_echo(&out, &message, echo_as, addressee.as_ref());
+            print_echo(&out, (&mesh, &message), echo_as, addressee.as_ref());
         }
     })]
 }
@@ -2341,7 +2398,11 @@ async fn session_merge(
     state: &mut EventLoopState,
 ) -> bool {
     let SessionMerge(channel, merge, response) = request;
-    let merge_ctx = MergeCtx::new(scope.mesh, scope.author, scope.sender, scope.output);
+    let sink = MeshSink {
+        output: scope.output,
+        mesh: scope.mesh,
+    };
+    let merge_ctx = MergeCtx::new(scope.mesh, scope.author, scope.sender, &sink);
     let outcome =
         broadcast_state_merge(state, StateMergeParams::new(merge_ctx, channel, merge)).await;
     let sent = outcome.is_ok();
@@ -2638,6 +2699,7 @@ mod echo_when_sent_tests {
         let (verdict_tx, verdict_rx): (_, PendingSend) = oneshot::channel();
 
         let own_echo = OwnEcho {
+            mesh: MeshId::from("test"),
             message: echo(),
             echo_as: EchoAs::Chat,
             addressee: None,
@@ -2664,6 +2726,7 @@ mod echo_when_sent_tests {
         let (verdict_tx, verdict_rx): (_, PendingSend) = oneshot::channel();
 
         let own_echo = OwnEcho {
+            mesh: MeshId::from("test"),
             message: echo(),
             echo_as: EchoAs::Chat,
             addressee: None,

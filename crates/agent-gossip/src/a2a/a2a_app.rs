@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use habilis_network::ops::SendVerdict;
@@ -58,6 +58,9 @@ pub(crate) struct Startup {
 struct StartupSink {
     output: Output,
     startup: Startup,
+    /// The id that `Ready` carried. The event loop emits `Ready` before any other event, except
+    /// when its IPC socket did not bind; then no `gossip` line can name the mesh.
+    mesh: OnceLock<MeshId>,
 }
 
 impl habilis_network::embed::NodeSink for StartupSink {
@@ -70,6 +73,7 @@ impl habilis_network::embed::NodeSink for StartupSink {
         } = &event
         {
             self.startup.ready_seen.store(true, Ordering::Release);
+            let _ = self.mesh.set(mesh.clone());
             self.output.ready(crate::emission::ReadyParams {
                 mesh,
                 name,
@@ -79,7 +83,7 @@ impl habilis_network::embed::NodeSink for StartupSink {
             });
             return;
         }
-        self.output.emit(event);
+        self.output.node_event(self.mesh.get(), event);
     }
 }
 
@@ -110,6 +114,7 @@ impl SurfacedIo {
         StartupSink {
             output: self.output.clone(),
             startup: self.startup.clone(),
+            mesh: OnceLock::new(),
         }
     }
 }

@@ -26,6 +26,7 @@ use crate::a2a::{
 };
 use crate::cli::bell;
 use crate::emission;
+use crate::emission::InMesh;
 
 #[async_trait::async_trait]
 impl NodeApp for A2aApp {
@@ -440,7 +441,14 @@ fn route_content(
         (wire::BROADCAST, None) => Routed {
             loggable: surface_chat(message, surfaceable, app, |out, surface| {
                 if surface {
-                    out.print_message(message, false, None);
+                    out.print_message(
+                        InMesh {
+                            mesh: context.mesh,
+                            message,
+                        },
+                        false,
+                        None,
+                    );
                 }
                 true
             }),
@@ -458,7 +466,7 @@ fn route_content(
         (wire::MSG, Some(_)) => {
             let fresh_for_us = surfaceable && !is_replayed_chat(&app.surfaced_chat, message);
             let loggable = surface_chat(message, surfaceable, app, |out, surface| {
-                handle_msg(out, message, surface, context.author)
+                handle_msg(out, message, surface, context)
             });
             Routed {
                 loggable,
@@ -639,7 +647,7 @@ fn handle_task_leg(
         }
     }
     let shown = surface.then_some(emission::TaskOrigin::Peer { quarter_moved });
-    let loggable = handle_task(&app.output, message, shown, context.author);
+    let loggable = handle_task(&app.output, message, shown, context);
     // A beat is liveness plumbing and never logged, so it earns no receipt.
     Routed {
         loggable,
@@ -695,10 +703,17 @@ fn handle_msg(
     out: &emission::Output,
     message: &Authored,
     surfaceable: bool,
-    self_name: &Nickname,
+    context: &HandlerCtx<'_>,
 ) -> bool {
     if surfaceable {
-        out.print_message(message, false, Some(self_name));
+        out.print_message(
+            InMesh {
+                mesh: context.mesh,
+                message,
+            },
+            false,
+            Some(context.author),
+        );
     }
     true
 }
@@ -711,10 +726,17 @@ fn handle_task(
     out: &emission::Output,
     message: &Authored,
     shown: Option<emission::TaskOrigin>,
-    self_name: &Nickname,
+    context: &HandlerCtx<'_>,
 ) -> bool {
     if let Some(origin) = shown {
-        out.print_task(message, Some(self_name), origin);
+        out.print_task(
+            InMesh {
+                mesh: context.mesh,
+                message,
+            },
+            Some(context.author),
+            origin,
+        );
     }
     // Content legs log; a liveness beat (a status marked `mesh:beat`) is
     // plumbing — surfaced as a `task_progress` widget event but never retained.
@@ -1303,6 +1325,7 @@ mod classify_tests {
 
     fn task_event(message: Authored, is_self: bool) -> OutputEvent {
         OutputEvent::Task {
+            mesh: mesh(),
             message: Box::new(message),
             is_self,
             to_name: None,
@@ -1526,6 +1549,7 @@ mod classify_tests {
     #[test]
     fn a_check_in_wakes_the_bell_only_when_its_quarter_moved() {
         let check_in = |quarter_moved| OutputEvent::Task {
+            mesh: mesh(),
             message: Box::new(working_with(Some("built it"), None)),
             is_self: false,
             to_name: None,
@@ -1534,6 +1558,7 @@ mod classify_tests {
         assert!(wakes(&check_in(true)), "a quarter move wakes");
         assert!(!wakes(&check_in(false)), "the same quarter does not");
         let own = OutputEvent::Task {
+            mesh: mesh(),
             message: Box::new(working_with(Some("built it"), None)),
             is_self: true,
             to_name: None,
@@ -1546,6 +1571,7 @@ mod classify_tests {
     #[test]
     fn a_beat_never_wakes_the_bell() {
         let beat = OutputEvent::Task {
+            mesh: mesh(),
             message: Box::new(working_with(
                 None,
                 Some(status_update_params::beat_metadata(None)),

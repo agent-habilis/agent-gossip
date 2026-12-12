@@ -1,31 +1,17 @@
 use std::sync::Arc;
 
-use super::{Output, PingPeer, ReadyParams, StateChangedParams};
+use habilis_network::embed::NodeEvent;
+use habilis_network::protocol::MeshId;
 
-/// The app renders the engine's generic
-/// [`NodeEvent`](habilis_network::embed::NodeEvent)s by mapping each onto the
-/// existing `Output` method, so the stdout JSON and tap forms stay
-/// byte-identical. This seam lets the engine emit surfacings without naming the
-/// concrete `Output`.
-impl habilis_network::embed::NodeSink for Output {
-    fn emit(&self, event: habilis_network::embed::NodeEvent) {
-        use habilis_network::embed::NodeEvent;
+use super::{InMesh, Output, PingPeer, StateChangedParams};
+
+impl Output {
+    /// Render the engine's [`NodeEvent`] through the matching `Output` method, so the stdout
+    /// JSON and tap forms stay byte-identical. `mesh` is the id that `Ready` carried: the
+    /// frames of the engine hold only a tag of it. `Ready` is not rendered here: the app
+    /// splices its startup diagnostics into it.
+    pub(crate) fn node_event(&self, mesh: Option<&MeshId>, event: NodeEvent) {
         match event {
-            // Bare identity: startup diagnostics (skill drift, the `--a2a-serve`
-            // port) are ours, not the engine's, and are spliced in by
-            // `StartupSink` for the paths that have them. Reached directly only
-            // by a session with none.
-            NodeEvent::Ready {
-                mesh,
-                name,
-                nickname,
-            } => self.ready(ReadyParams {
-                mesh: &mesh,
-                name: &name,
-                nickname: &nickname,
-                drift: None,
-                a2a_port: None,
-            }),
             NodeEvent::Info(message) => self.info(&message),
             NodeEvent::Error(message) => self.error(&message),
             NodeEvent::PeerTimeout {
@@ -34,7 +20,17 @@ impl habilis_network::embed::NodeSink for Output {
                 last_seen_secs_ago,
             } => self.peer_timeout(&nickname, &key, last_seen_secs_ago),
             NodeEvent::PeerReturn { nickname, key } => self.peer_return(&nickname, &key),
-            NodeEvent::Presence { message, peer, .. } => self.print_presence(&message, &peer),
+            NodeEvent::Presence { message, peer, .. } => {
+                if let Some(mesh) = mesh {
+                    self.print_presence(
+                        InMesh {
+                            mesh,
+                            message: &message,
+                        },
+                        &peer,
+                    );
+                }
+            }
             NodeEvent::PingReport { peers, known } => self.ping_report(
                 peers
                     .into_iter()
@@ -47,13 +43,18 @@ impl habilis_network::embed::NodeSink for Output {
                 event,
                 document,
                 is_self,
-            } => self.state_changed(StateChangedParams {
-                channel,
-                event: &event,
-                document: &Arc::new(document),
-                is_self,
-            }),
-            _ => {}
+            } => {
+                if let Some(mesh) = mesh {
+                    self.state_changed(StateChangedParams {
+                        mesh,
+                        channel,
+                        event: &event,
+                        document: &Arc::new(document),
+                        is_self,
+                    });
+                }
+            }
+            NodeEvent::Ready { .. } | _ => {}
         }
     }
 }

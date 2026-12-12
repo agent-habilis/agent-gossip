@@ -4327,6 +4327,7 @@ mod tests {
             ),
         );
         let line = crate::emission::event_json(&crate::emission::OutputEvent::Task {
+            mesh: MeshId::from("test"),
             message: Box::new(plaintext.sign(&Identity::generate()).authored()),
             is_self: true,
             to_name: None,

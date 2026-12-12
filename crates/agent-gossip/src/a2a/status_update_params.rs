@@ -1,3 +1,4 @@
+use habilis_network::protocol::meshes::MeshTag;
 use habilis_network::protocol::{MeshId, Message as Frame, MessageBody};
 
 use super::extensions::{META_CHECKIN_AGE, META_SEQ, META_WAITING_USER};
@@ -74,6 +75,13 @@ pub(crate) fn payload_body<T: serde::Serialize>(
     MessageBody::try_new(&json).map_err(|error| FramePayloadError::Body(error.to_string()))
 }
 
+/// Whether `context_id` is the id of the mesh that the frame's one-way tag stands for.
+fn names_mesh(context_id: &str, tag: MeshTag) -> bool {
+    context_id
+        .parse()
+        .is_ok_and(|mesh: MeshId| mesh.wire_tag() == tag)
+}
+
 /// The checks both chat tags share, on a **logical** frame (a single wire
 /// message, or the reassembled view of a sharded body — never a raw shard).
 /// The frame is transport, the payload is the A2A layer, and a mismatch is a
@@ -95,7 +103,11 @@ fn chat_common(frame: &Frame) -> Result<Message, FramePayloadError> {
             "a2a messageId does not match the frame id",
         ));
     }
-    if payload.context_id.as_deref() != Some(frame.mesh.as_str()) {
+    if !payload
+        .context_id
+        .as_deref()
+        .is_some_and(|context| names_mesh(context, frame.mesh))
+    {
         return Err(FramePayloadError::Shape(
             "a2a contextId does not name the frame's gossip",
         ));
@@ -371,7 +383,7 @@ pub fn status_payload(frame: &Frame) -> Result<TaskStatusUpdate, FramePayloadErr
             what: "invalid a2a status payload",
             source,
         })?;
-    if payload.context_id != frame.mesh.as_str() {
+    if !names_mesh(&payload.context_id, frame.mesh) {
         return Err(FramePayloadError::Shape(
             "a2a status contextId does not name the frame's gossip",
         ));
@@ -392,7 +404,7 @@ pub fn artifact_payload(frame: &Frame) -> Result<TaskArtifactUpdate, FramePayloa
             what: "invalid a2a artifact payload",
             source,
         })?;
-    if payload.context_id != frame.mesh.as_str() {
+    if !names_mesh(&payload.context_id, frame.mesh) {
         return Err(FramePayloadError::Shape(
             "a2a artifact contextId does not name the frame's gossip",
         ));

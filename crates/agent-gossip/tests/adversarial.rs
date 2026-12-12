@@ -480,6 +480,7 @@ async fn a_working_leg_with_no_text_or_progress_is_dropped() {
     let victim_key: AuthorKey = victim.key_seen_by(&attacker).await;
     let crafted = CraftedMsg::sealed_task_status(
         attacker.session.mesh_id(),
+        &test_key::author_key_of(&key),
         test_key::SealedTaskStatusParams::new(
             "wire-thistle",
             victim_key,
@@ -956,6 +957,7 @@ async fn a_bystanders_task_status_is_dropped() {
     let key = test_key::new_key();
     let evil = CraftedMsg::sealed_task_status(
         attacker.session.mesh_id(),
+        &test_key::author_key_of(&key),
         test_key::SealedTaskStatusParams::new("wire-thistle", initiator_key, &task_id, seal_key)
             .with_state(TaskState::Completed),
     )
@@ -1013,8 +1015,10 @@ async fn a_msg_from_before_the_join_horizon_earns_no_receipt() {
     let seal_key = seal_key_of_peer(&attacker, &victim).await;
     let victim_key: AuthorKey = victim.key_seen_by(&attacker).await;
 
+    let old_signer = test_key::new_key();
     let old = CraftedMsg::sealed_msg(
         attacker.session.mesh_id(),
+        &test_key::author_key_of(&old_signer),
         test_key::SealedMsgParams::new(
             &attacker.nickname,
             victim_key,
@@ -1023,7 +1027,7 @@ async fn a_msg_from_before_the_join_horizon_earns_no_receipt() {
         ),
     )
     .timestamp(habilis_network::protocol::UnixSecs::from(1_000_000_000))
-    .sign(&test_key::new_key());
+    .sign(&old_signer);
     let old_id = old.frame_id();
     attacker
         .session
@@ -1080,11 +1084,13 @@ async fn a_bystanders_forged_receipt_is_dropped() {
 
     let seal_key = seal_key_of_peer(&attacker, &sender).await;
     let sender_key: AuthorKey = sender.key_seen_by(&attacker).await;
+    let receipt_signer = test_key::new_key();
     let forged = CraftedMsg::sealed_receipt(
         attacker.session.mesh_id(),
+        &test_key::author_key_of(&receipt_signer),
         test_key::SealedMsgParams::new(&attacker.nickname, sender_key, id.as_str(), seal_key),
     )
-    .sign(&test_key::new_key())
+    .sign(&receipt_signer)
     .bytes();
     attacker
         .session
@@ -1665,7 +1671,8 @@ async fn inject_offer(
     key: &test_key::TestKey,
     offer: test_key::SealedMsgParams<'_>,
 ) {
-    let frame = CraftedMsg::sealed_task_offer(attacker.session.mesh_id(), offer)
+    let sender = test_key::author_key_of(key);
+    let frame = CraftedMsg::sealed_task_offer(attacker.session.mesh_id(), &sender, offer)
         .sign(key)
         .bytes();
     attacker
@@ -2017,6 +2024,7 @@ async fn x1b_a_real_member_cannot_get_the_status_legs_under_another_nickname() {
 
     let offer = CraftedMsg::sealed_task_offer(
         attacker.session.mesh_id(),
+        &attacker_key,
         test_key::SealedMsgParams::new(&friend.nickname, victim_key, "forged-brief", seal_key),
     );
     attacker
