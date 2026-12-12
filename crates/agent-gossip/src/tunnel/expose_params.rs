@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use futures_util::stream::FuturesUnordered;
 use habilis_network::iroh::Endpoint;
 use habilis_network::iroh::endpoint::{Connection, Incoming, RecvStream, SendStream};
@@ -20,6 +20,7 @@ use tokio::net::TcpStream;
 
 use super::a2a_ticket::A2aTicket;
 use super::ticket_directory::{TicketAd, spawn_ticket_advertiser};
+use super::unpaired::Unpaired;
 use super::{A2A_ALPN, A2A_TICKET_LABEL, SECRET_LEN};
 use crate::api::directory;
 
@@ -30,6 +31,10 @@ const BRIDGE_BUSY: u32 = 4;
 const WRONG_PASSWORD: u32 = 3;
 /// Close code for a stream whose auth token matches no secret at all.
 const BAD_SECRET: u32 = 1;
+/// Close code for a connection that sent no auth token in time.
+const NOT_AUTHENTICATED: u32 = 2;
+/// How long a new connection has to send the token of its first stream.
+const AUTH_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The a2a bridge's target + lookup/advertise/output configuration — grouped
 /// (matching the api's `*Config` structs) since `expose` is a single
@@ -94,14 +99,14 @@ pub(crate) async fn expose(params: ExposeParams<'_>) -> Result<()> {
 pub(super) async fn serve(endpoint: &Endpoint, origin: &str, auth: &TicketAuth) {
     use futures_util::StreamExt as _;
 
-    let paired = AtomicBool::new(false);
+    let slot = Slot::default();
     let mut connections = FuturesUnordered::new();
     loop {
         tokio::select! {
             accepted = endpoint.accept() => {
                 let Some(incoming) = accepted else { break };
                 connections.push(async {
-                    if let Err(error) = serve_connection(incoming, origin, auth, &paired).await {
+                    if let Err(error) = serve_connection(incoming, origin, auth, &slot).await {
                         tracing::debug!(%error, "a2a bridge connection ended");
                     }
                 });
@@ -142,65 +147,100 @@ pub(super) async fn bind(
     Ok((endpoint, ticket, auth))
 }
 
-/// Serve one inbound connection, holding the 1:1 slot for its lifetime. A
-/// second connection arriving while one is paired is closed immediately with
-/// [`BRIDGE_BUSY`]; the slot frees when the paired connection drops so a
-/// reconnect can re-pair.
+/// The 1:1 pairing, and the connections that did not show a token yet.
+#[derive(Default)]
+struct Slot {
+    paired: AtomicBool,
+    unpaired: Unpaired,
+}
+
+/// Serve one inbound connection. It takes the 1:1 slot only after the token of its first stream,
+/// so a peer with no token cannot hold the slot. A connection that arrives while one is paired
+/// is closed with [`BRIDGE_BUSY`]; the slot frees when the paired connection drops.
 async fn serve_connection(
     incoming: Incoming,
     origin: &str,
     auth: &TicketAuth,
-    paired: &AtomicBool,
+    slot: &Slot,
 ) -> Result<()> {
     let connection = incoming.await?;
-    if paired.swap(true, Ordering::SeqCst) {
-        connection.close(BRIDGE_BUSY.into(), b"bridge busy: already paired");
-        tracing::info!("refused a second consumer — the 1:1 bridge is already paired");
+    if slot.paired.load(Ordering::SeqCst) {
+        refuse_busy(&connection);
         return Ok(());
     }
-    let result = serve_streams(&connection, origin, auth).await;
-    paired.store(false, Ordering::SeqCst);
+    let mut place = slot.unpaired.enter();
+    let first = tokio::select! {
+        first = tokio::time::timeout(AUTH_DEADLINE, first_stream(&connection, auth)) => first.ok(),
+        _ = &mut place.evicted => None,
+    };
+    slot.unpaired.leave(place.id());
+    let Some(first) = first else {
+        connection.close(NOT_AUTHENTICATED.into(), b"no token in time");
+        return Ok(());
+    };
+    let Some(first) = first else {
+        return Ok(());
+    };
+    if slot.paired.swap(true, Ordering::SeqCst) {
+        refuse_busy(&connection);
+        return Ok(());
+    }
+    let result = serve_streams(&connection, first, origin, auth).await;
+    slot.paired.store(false, Ordering::SeqCst);
     result
+}
+
+fn refuse_busy(connection: &Connection) {
+    connection.close(BRIDGE_BUSY.into(), b"bridge busy: already paired");
+    tracing::info!("refused a second consumer — the 1:1 bridge is already paired");
+}
+
+async fn first_stream(connection: &Connection, auth: &TicketAuth) -> Option<Authenticated> {
+    let (send, recv) = connection.accept_bi().await.ok()?;
+    authenticate(connection, BiStreamHalves { send, recv }, auth).await
 }
 
 /// Serve each bi-stream of the paired connection as an independent HTTP flow.
 /// Ends when the peer closes the connection (or a bad token closes it).
-async fn serve_streams(connection: &Connection, origin: &str, auth: &TicketAuth) -> Result<()> {
+async fn serve_streams(
+    connection: &Connection,
+    first: Authenticated,
+    origin: &str,
+    auth: &TicketAuth,
+) -> Result<()> {
+    spawn_proxy(first, origin);
     while let Ok((send, recv)) = connection.accept_bi().await {
         let connection = connection.clone();
         let auth = auth.clone();
         let origin = origin.to_owned();
         tokio::spawn(async move {
-            if let Err(error) =
-                serve_stream(&connection, BiStreamHalves { send, recv }, &auth, &origin).await
-            {
-                tracing::debug!(%error, "a2a bridge stream ended");
+            let streams = BiStreamHalves { send, recv };
+            if let Some(stream) = authenticate(&connection, streams, &auth).await {
+                spawn_proxy(stream, &origin);
             }
         });
     }
     Ok(())
 }
 
-/// The QUIC bi-stream's two halves — grouped so `serve_stream` stays within
-/// the argument budget alongside its connection/auth/origin params.
+/// The QUIC bi-stream's two halves.
 struct BiStreamHalves {
     send: SendStream,
     recv: RecvStream,
 }
 
-/// Authenticate one bi-stream by its 32-byte token header, dial the origin, and
-/// raw-proxy. A bad token closes the whole connection (the bearer is poisoned).
-async fn serve_stream(
+/// A stream that showed the token. Only [`authenticate`] builds one.
+struct Authenticated(BiStreamHalves);
+
+/// Check the 32-byte token header of one bi-stream. A bad token closes the whole
+/// connection (the bearer is poisoned).
+async fn authenticate(
     connection: &Connection,
-    streams: BiStreamHalves,
+    mut streams: BiStreamHalves,
     auth: &TicketAuth,
-    origin: &str,
-) -> Result<()> {
-    let BiStreamHalves { send, mut recv } = streams;
+) -> Option<Authenticated> {
     let mut token = [0u8; SECRET_LEN];
-    if recv.read_exact(&mut token).await.is_err() {
-        return Ok(());
-    }
+    streams.recv.read_exact(&mut token).await.ok()?;
     if !ct_eq(&token, auth.token.as_bytes()) {
         let code = if auth.password_protected {
             WRONG_PASSWORD
@@ -208,13 +248,22 @@ async fn serve_stream(
             BAD_SECRET
         };
         connection.close(code.into(), b"bad token");
-        return Ok(());
+        return None;
     }
-    let tcp = TcpStream::connect(origin)
-        .await
-        .with_context(|| format!("connecting to the A2A origin {origin} failed"))?;
-    raw_proxy(tcp, send, recv).await;
-    Ok(())
+    Some(Authenticated(streams))
+}
+
+/// Dial the origin for one authenticated stream and raw-proxy, in its own task.
+fn spawn_proxy(Authenticated(streams): Authenticated, origin: &str) {
+    let origin = origin.to_owned();
+    tokio::spawn(async move {
+        match TcpStream::connect(&origin).await {
+            Ok(tcp) => raw_proxy(tcp, streams.send, streams.recv).await,
+            Err(error) => {
+                tracing::debug!(%error, %origin, "connecting to the A2A origin failed");
+            }
+        }
+    });
 }
 
 /// Bidirectionally splice the origin TCP stream and the QUIC bi-stream: the

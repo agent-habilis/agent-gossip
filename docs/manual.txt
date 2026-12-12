@@ -586,7 +586,9 @@ COMMANDS
               of scope) and forwards each connecting peer's requests to it,
               rewriting the Agent Card's URLs so discovery resolves through
               the tunnel. Strictly 1:1 — one consumer is served at a time; a
-              second is refused until the first disconnects.
+              second is refused until the first disconnects. A peer takes the
+              1 place only after it sends the token, and has 10 seconds to
+              send it.
 
               Lookups are the same flags as create: --lookup restricts to the
               named mechanisms; naming none is the all-on public preset
