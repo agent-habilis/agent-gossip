@@ -24,8 +24,8 @@ fn create_new(path: &Path) -> std::io::Result<bool> {
 ///
 /// Every daemon start and every `session` or `leave` sweeps the dead members of its runtime base. A test
 /// that `SIGKILL`s a member and then asserts that its files stay would lose them to any other test that
-/// starts a daemon at the same time, so such a test takes a base of its own. [`crate::runtime_base`] and
-/// [`crate::test_cmd`] then name this folder on the test's thread, and the guard removes it. Take the
+/// starts a daemon at the same time, so such a test takes a base of its own. [`crate::runtime_base()`] and
+/// [`crate::test_cmd()`] then name this folder on the test's thread, and the guard removes it. Take the
 /// guard first in the test, so that it drops last.
 ///
 /// A daemon that is still running when the guard drops can make its folder again on its next write, so a

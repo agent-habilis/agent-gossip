@@ -15,7 +15,7 @@ thread_local! {
 /// private (`0o700`) via `ensure_runtime_base`.
 ///
 /// While a test holds an [`crate::IsolatedBase`], this names that folder on the test's thread only: call it,
-/// and [`crate::test_cmd`], from the test's own thread, since another thread sees the shared base.
+/// and [`crate::test_cmd()`], from the test's own thread, since another thread sees the shared base.
 ///
 /// # Panics
 ///
