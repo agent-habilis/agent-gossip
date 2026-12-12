@@ -1764,6 +1764,14 @@ fn breaks_a_line(display: &str) -> bool {
     display.contains(['\n', '\r', '\u{1b}'])
 }
 
+/// Whether the body of the `bcast6` line still holds a character or a markup form of the sender.
+fn keeps_markup(line: &str, unseen: &str) -> bool {
+    let body = line.split_once("bcast6").map_or("", |(_, body)| body);
+    let markup = ["`", "![", " <b", "  ", "\u{1f5e8}", "\u{1f4ad}"];
+    let unseen_kept = unseen.chars().any(|hidden| body.contains(hidden));
+    unseen_kept || markup.iter().any(|part| body.contains(part))
+}
+
 async fn settle_displays(node: &mut InProcNode, marker: &str) -> Vec<String> {
     let deadline = Instant::now() + MSG_TIMEOUT;
     loop {
@@ -1871,6 +1879,19 @@ async fn x2_a_peer_text_cannot_forge_a_display_line() {
     assert!(
         broken.is_empty(),
         "peer text put a newline, CR or ESC into display: {broken:?}"
+    );
+
+    let unseen = "\u{e0041}\u{200b}\u{2060}\u{feff}\u{ad}";
+    let markup = "` ![i](u) <b> a|b     \u{1f5e8}\u{1f4ad}";
+    attacker
+        .broadcast(&format!("bcast6 {unseen} {markup}"))
+        .await;
+    let shown = settle_displays(&mut victim, "bcast6").await;
+    println!("X2 markup: {shown:?}");
+    let kept = shown.iter().find(|entry| keeps_markup(entry, unseen));
+    assert!(
+        !shown.is_empty() && kept.is_none(),
+        "peer text kept unseen characters or markup in display: {shown:?}"
     );
     victim.leave().await;
     attacker.leave().await;

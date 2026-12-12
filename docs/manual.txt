@@ -1539,8 +1539,11 @@ JSON EVENTS
               display   A ready-to-show, markdown-safe render of the event;
                         use as-is or build your own from the fields.
                         A peer value in it stays on one line: a line break
-                        shows as ⏎, and a control character, a
-                        bidirectional mark and the speech balloon show as �.
+                        shows as ⏎, a run of spaces as one space, and a
+                        control character, a bidirectional mark and a speech
+                        or thought balloon as �. An invisible character is
+                        dropped. A backtick shows as ˋ, and [ ] < | and the
+                        backslash get a backslash before them.
                         A value over 4000 characters is cut and says so.
                         body and message hold the value as sent.
               self      true if you sent this (echo-back).
