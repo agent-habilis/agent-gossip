@@ -32,6 +32,7 @@ pub(crate) struct A2aBinding {
     /// the Unix socket's filesystem permissions, so possession of the
     /// token — written to the mode-600 session state file — is the gate.
     pub token: String,
+    // (The hex form is kept for the state file; the check uses the bytes below.)
     /// The same token as raw bytes, for the constant-time comparison.
     pub token_bytes: [u8; TOKEN_BYTES],
 }
@@ -129,9 +130,11 @@ fn rpc_error_response(id: &serde_json::Value, error: &RpcError) -> Response<Full
 /// Route one request. The URL names the target agent: `/` and `/mesh` are
 /// the mesh-collective endpoint (broadcast), `/peers/<nick>` a peer.
 /// Every request, of any method, must name a loopback `Host` (see
-/// [`host_is_loopback`]) or it is refused with 403 before routing: a web page
-/// on another origin, or a DNS-rebinding name that resolves to 127.0.0.1,
-/// reaches this port with its own `Host`. Cards are served unauthenticated
+/// [`host_is_loopback`]) or it is refused with 403 before routing: a
+/// DNS-rebinding name that resolves to 127.0.0.1 reaches this port carrying
+/// its own foreign `Host`. (A cross-origin fetch to `127.0.0.1:<port>` sends
+/// `Host: 127.0.0.1:<port>` and passes this check; the bearer token is what
+/// stops it from calling JSON-RPC.) Cards are served unauthenticated
 /// (they are public on the mesh already) but only to a loopback `Host`; every
 /// JSON-RPC call also requires the bearer token.
 async fn handle(
@@ -183,9 +186,14 @@ fn host_is_loopback(headers: &hyper::HeaderMap) -> bool {
         && (name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
 }
 
-/// Decode the 64 hex digits of a bearer token; anything else is `None`.
+/// Decode the 64 lowercase hex digits of a bearer token; anything else is `None`.
 fn decode_token(hex: &str) -> Option<[u8; TOKEN_BYTES]> {
-    if hex.len() != TOKEN_BYTES * 2 {
+    // Lowercase hex only, the one form the daemon mints: `from_str_radix` alone
+    // would also take uppercase digits and a leading `+`.
+    let lowercase_hex = hex
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if hex.len() != TOKEN_BYTES * 2 || !lowercase_hex {
         return None;
     }
     let mut out = [0u8; TOKEN_BYTES];
