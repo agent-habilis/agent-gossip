@@ -20,12 +20,12 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       # `cache: false`: fmt compiles nothing, so restoring and saving the
       # build cache costs time and buys nothing.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           cache: false
       - run: cargo fmt --all -- --check
@@ -35,10 +35,10 @@ jobs:
   style:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Style rules without a lint
         run: |
           bun test scripts/style-check/style-check.test.ts
@@ -66,7 +66,7 @@ jobs:
       # Needs a Rust toolchain: the test runs rustdoc and clippy on a scratch crate.
       # `cache: false`: that crate builds in a temp `CARGO_TARGET_DIR`, which the
       # cache never holds.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           cache: false
       - name: Doc lints
@@ -80,18 +80,18 @@ jobs:
     env:
       CARGO_DENY_VERSION: 0.20.2
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       # `cache: false`: the job compiles nothing but cargo-deny. The build cache
       # is keyed on the lockfiles, so each bump of Cargo.lock lost the cargo-deny
       # binary and paid its install again. The cache below keeps that binary
       # under a key that only its version and the runner OS change.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           cache: false
       - id: cargo-deny-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cargo/bin/cargo-deny
           key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}
@@ -106,10 +106,10 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
       # `--workspace`: clippy lints only the packages it is given. Naming the
       # app left the engine, the transport, the template crate and the shared
       # test harness compiled as dependencies but never linted.
@@ -129,10 +129,10 @@ jobs:
   doc:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
       # The two features bring in the `harness` shims, whose docs rustdoc skips without them.
       - run: cargo doc --workspace --no-deps --document-private-items --features agent-gossip/bench,agent-gossip/adversarial
         env:
@@ -161,10 +161,10 @@ jobs:
     # mid-suite, reporting a red X with no failing step.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
       # Build every test binary, capturing the artifact list. `--no-run`
       # so the build is a separate, readable step from the run, and
       # `--message-format=json` because the executable paths it reports
@@ -321,10 +321,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
       - run: >-
           cargo test -p agent-gossip --features adversarial --test adversarial
           --profile ci --no-fail-fast -- --test-threads=4
@@ -334,13 +334,13 @@ jobs:
   wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       # `cache-workspaces`: the client is its own workspace with its own
       # `target/`. The default (the root workspace) caches a `target/` that
       # this job never builds into, and never caches the one it does.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           cache-workspaces: crates/agent-gossip-wasm-client
       - run: rustup target add wasm32-unknown-unknown

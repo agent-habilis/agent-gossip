@@ -9,9 +9,15 @@ on:
       tag:
         required: true
         type: string
+    secrets:
+      RELEASE_APP_ID:
+        required: true
+      RELEASE_APP_PRIVATE_KEY:
+        required: true
 
+# Only a job that writes to the release asks for a write token.
 permissions:
-  contents: write
+  contents: read
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
@@ -20,9 +26,10 @@ jobs:
   verify-version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       - name: Verify tag matches Cargo.toml version
         run: |
           tag="${TAG#v}"
@@ -35,6 +42,8 @@ jobs:
   create-release:
     needs: verify-version
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Create the GitHub Release (idempotent)
         run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag
@@ -50,18 +59,21 @@ jobs:
     needs: verify-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       - name: Generate roff man pages
         run: cargo task man
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: man-pages
           path: target/man/
 
   upload:
     needs: [create-release, man-pages]
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -86,18 +98,19 @@ jobs:
             os: macos-26
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       # Pull the once-built man pages into ./man so the archive can bundle
       # them; Homebrew installs them from there (see Formula/agent-gossip.rb in
       # agent-habilis/homebrew-tap).
       - name: Download man pages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: man-pages
           path: man
-      - uses: taiki-e/upload-rust-binary-action@v1
+      - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1
         with:
           bin: agent-gossip
           # The root manifest is a virtual workspace, so the action cannot
@@ -123,12 +136,13 @@ jobs:
       # The formula lives only in the org tap. GITHUB_TOKEN is scoped to this
       # repo, so the push there goes through the release App.
       - id: app-token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           repositories: homebrew-tap
-      - uses: actions/checkout@v5
+          permission-contents: write
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: agent-habilis/homebrew-tap
           token: ${{ steps.app-token.outputs.token }}
