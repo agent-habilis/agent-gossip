@@ -299,7 +299,7 @@ describe('shimmer', () => {
     applyTaskEvents(board, [{ event: 'task', task_id: 'b', state: 'working', author: 'p', progress: 50 }], 'g1', 'me');
     const dimmed = { ...paint, dim: (text: string) => `<d>${text}</d>` };
     const rows = Array.from({ length: 30 }, (_, tick) => (widgetLines(room, null, board, shown, 0, 80, dimmed, tick) ?? []).at(-1) ?? '');
-    expect(rows.some((row) => row.includes('<d>●'))).toBe(true);
+    expect(rows.some((row) => row.includes('<d>■'))).toBe(true);
     expect(rows.some((row) => row.includes('<s>'))).toBe(false);
   });
   test('an overdue task, a wait and a warning, waves a band of the warning color', () => {
