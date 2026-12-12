@@ -850,16 +850,16 @@ async fn msg_addressed_to_a_third_party_is_not_surfaced_by_a_relay() {
     attacker.leave().await;
 }
 
-/// The same relay rule, with the one author the old gate let through: our own
-/// nickname.
+/// The same relay rule, with one more author: our own nickname.
 ///
-/// `handle_msg` used to admit a frame when `to != self` provided
-/// `author == self`, documented as the sender's echo path. The echo never
-/// comes through there — it is rendered from a plaintext twin on the send path,
-/// and the engine drops our own frames by pubkey before the receive hooks — so
-/// the clause only ever fired on a frame someone else signed while wearing our
-/// nickname. A relayed msg between two other peers then surfaced to us as one
-/// we had sent, in our own `--output json` stream, with `self: false`.
+/// `route_content` (`a2a/node.rs`) is the gate: it routes a msg with
+/// `to != self` to the relay arm before `handle_msg` runs, whatever the
+/// author. An `author == self` exception there would be wrong. Our own echo
+/// never comes through there: it is rendered from a plaintext twin on the send
+/// path, and the engine drops our own frames by pubkey before the receive
+/// hooks. So such a frame is one someone else signed while wearing our
+/// nickname. A relayed msg between two other peers would then surface to us as
+/// one we had sent, in our own `--output json` stream, with `self: false`.
 ///
 /// The sibling test above misses this because its fixture authors as "replayer";
 /// only the victim's own nickname reaches the clause.
@@ -909,11 +909,10 @@ async fn msg_forged_under_our_own_nickname_is_not_surfaced_by_a_relay() {
 /// passes — tag, addressing, seal, payload/context consistency — because the
 /// only thing wrong with the frame is who sent it.
 ///
-/// Pre-fix this landed twice over: `apply` looked the record up by task id
-/// alone and `advance` derived the sender from the *local* record's role, so
-/// the leg was credited to the worker and froze the record terminal (dropping
-/// the real worker's artifact forever); and the leg was surfaced to the skill
-/// as the worker's own, which is the half no state machine can undo.
+/// A lookup by task id alone would credit the leg to the worker and freeze the
+/// record terminal (dropping the real worker's artifact forever), and the leg
+/// would surface to the skill as the worker's own, which is the half no state
+/// machine can undo.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bystanders_task_status_is_dropped() {
     let mut initiator = InProcNode::create("adv-taskparty").await;

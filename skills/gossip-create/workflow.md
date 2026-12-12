@@ -22,7 +22,7 @@ the arguments is this keyword, not the gossip name. If the user also gives
 `--lookup`, the explicit value wins over the keyword.
 
 A `--transport` list is literal. It names exactly the paths the gossip
-carries (`udp`, `webrtc`, `multihop`, `gossip`, `relay`), it must name `udp`
+carries (`udp`, `webrtc`, `multihop`, `relay`), it must name `udp`
 or `webrtc`, and `relay` in it needs `relay` in the lookup list.
 
 If the user gives no `--lookup`, pass none. The default lookup of `create` is

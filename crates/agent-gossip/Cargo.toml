@@ -1,6 +1,6 @@
 [package]
 name = "agent-gossip"
-version = "0.19.1"
+version = "0.20.0"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Caio Gondim <me@caiogondim.com>"]
@@ -93,7 +93,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 
 # Compact global allocator, Linux only (see src/main.rs). The halved resident
 # memory behind it was measured against musl's malloc, which nothing here
-# targets any more; on macOS the system allocator wins, so it is not pulled
+# targets; on macOS the system allocator wins, so it is not pulled
 # there.
 [target.'cfg(target_os = "linux")'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
@@ -127,10 +127,9 @@ divan.workspace = true
 # directly — that call is what an AF_ROUTE message costs us, and pricing it is
 # the whole point.
 #
-# Named by `git` at the same fork+rev iroh itself resolves, not by version. It
-# used to be `"0.19.1"` and rely on this workspace's `[patch.crates-io]` to
-# redirect it; that patch is gone (the fork now pins netwatch itself), so a bare
-# version dep would quietly resolve to *crates.io* netwatch and the bench would
+# Named by `git` at the same fork+rev iroh itself resolves, not by version.
+# This workspace has no `[patch.crates-io]` for it (the fork pins netwatch
+# itself), so a bare version dep would quietly resolve to *crates.io* netwatch and the bench would
 # time the unfixed code — invalidating the very measurement the RTM_MISS pin was
 # justified by, while still compiling and still looking right.
 netwatch = { version = "0.19.1", git = "https://github.com/agent-habilis/net-tools", rev = "e02960255ef2f5b2ba4aa3d4cf195e0b8673f370" }

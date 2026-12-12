@@ -128,7 +128,7 @@ pub struct CreateConfig {
     /// the default: the CLI `create` names all three when none is given.
     pub lookups: LookupSet,
     /// Which transports may carry mesh payload. [`CreateConfig::new`] takes
-    /// `udp,webrtc,multihop`, with no gossip and no relay. Mirrors the CLI
+    /// `udp,webrtc,multihop`, with no relay. Mirrors the CLI
     /// `--transport` flag; a list set here is literal.
     pub transport: TransportPolicy,
     /// List this mesh in a directory so discoverers can find it

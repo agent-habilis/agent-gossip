@@ -3,9 +3,7 @@ use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, PathLabel, RosterEntry};
 use habilis_network::iroh::{Endpoint, TransportAddr};
-use habilis_network::net::{
-    GOSSIP_TRANSPORT_ID, MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, active_transport_addrs,
-};
+use habilis_network::net::{MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, active_transport_addrs};
 use habilis_network::ops::MeshSender;
 use habilis_network::protocol::{MeshId, Nickname};
 use tokio::sync::oneshot;
@@ -17,7 +15,7 @@ use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::served::READER_GET;
 use crate::a2a::tuning::POLL_WAITERS_CAP;
 
-const KIND_ORDER: [&str; 6] = ["ip", "webrtc", "multihop", "gossip", "custom", "relay"];
+const KIND_ORDER: [&str; 5] = ["ip", "webrtc", "multihop", "custom", "relay"];
 
 // Built from the *active* addresses, not the one iroh selected: `remote_info`
 // cannot say which is selected, so a pair with both a direct path and the
@@ -51,7 +49,6 @@ fn kind_of(address: &TransportAddr) -> Option<&'static str> {
         TransportAddr::Custom(custom) => Some(match custom.id() {
             WEBRTC_TRANSPORT_ID => "webrtc",
             MULTIHOP_TRANSPORT_ID => "multihop",
-            GOSSIP_TRANSPORT_ID => "gossip",
             _ => "custom",
         }),
         _ => None,
@@ -244,8 +241,8 @@ async fn add_readers(rows: &mut [serde_json::Value], asks: ReaderAsks) {
     }
 }
 
-/// The `reader` object of a row, from a peer's reply. An error reply (an older
-/// daemon answers `-32601`) or a malformed result gives `None`.
+/// The `reader` object of a row, from a peer's reply. An error reply or a
+/// malformed result gives `None`.
 fn reader_from_reply(reply: &serde_json::Value) -> Option<serde_json::Value> {
     let result = reply.get("result")?;
     let bell = result.get("bell")?.as_bool()?;
@@ -276,8 +273,8 @@ mod tests {
     use habilis_network::iroh::{RelayUrl, TransportAddr};
 
     use super::{
-        GOSSIP_TRANSPORT_ID, MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, path_label, peer_row_path,
-        reader_from_reply, rename_key_to_pubkey,
+        MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, path_label, peer_row_path, reader_from_reply,
+        rename_key_to_pubkey,
     };
 
     /// The engine names the key `key`; every surface of the app prints it as `pubkey`, and the row
@@ -342,11 +339,6 @@ mod tests {
             path_label(&[custom(MULTIHOP_TRANSPORT_ID)]),
             "multihop",
             "the multihop transport is labelled multihop"
-        );
-        assert_eq!(
-            path_label(&[custom(GOSSIP_TRANSPORT_ID)]),
-            "gossip",
-            "the gossip transport is labelled gossip"
         );
         assert_eq!(
             path_label(&[custom(7)]),
