@@ -198,6 +198,12 @@ pub(crate) enum Commands {
     /// stdin, writes to stdout; the caller is expected to be an MCP client
     /// that manages this process's lifetime.
     Mcp {
+        /// A folder that `task_artifact` can attach a file from (repeatable). Defaults to the
+        /// working folder of the server. A dot-file, a dot-folder and the runtime folder are
+        /// never attached.
+        #[arg(long = "file-root", value_name = "DIR")]
+        file_roots: Vec<std::path::PathBuf>,
+
         /// Browse directories over the loopback ladder and relax the
         /// advertise→public guard (test-only). Mirrors the server commands'
         /// hidden flag so the directory path runs hermetically.

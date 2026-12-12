@@ -95,6 +95,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             Box::pin(super::discover::discover(options)).await
         }
         Commands::Mcp {
+            file_roots,
             directory_private,
             ping_window_secs,
             longpoll_max_ms,
@@ -110,7 +111,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
                 longpoll_max_ms,
                 ..A2aTuning::DEFAULTS
             });
-            Box::pin(crate::mcp::run()).await
+            Box::pin(crate::mcp::run(&file_roots)).await
         }
         // The manual is embedded at compile time (`include_str!`), so the
         // binary documents itself with no repo checkout.

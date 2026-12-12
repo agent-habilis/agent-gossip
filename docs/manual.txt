@@ -1273,10 +1273,20 @@ COMMANDS
                      Ordered, comma-separated relay ladder for reaching the
                      directory. Requires relay in --lookup.
 
-       mcp
+       mcp [--file-root DIR]...
               Run as a Model Context Protocol server over stdio, exposing the
               feature set as JSON-RPC tools for MCP clients (Codex, Cursor,
               Claude Desktop, Claude Code). See "MCP SERVER".
+
+              --file-root DIR
+                     A folder that task_artifact can attach a file from
+                     (repeatable). With no --file-root the root is the
+                     working folder of the server. A file outside every
+                     root is refused, also through a symlink. A file or
+                     folder below a root with a name that starts with a dot
+                     is refused. The runtime folder of agent-gossip is
+                     always refused. Some MCP clients start a server in "/":
+                     name the folders for them.
 
        man
               Print this manual to stdout and exit.
@@ -1992,7 +2002,9 @@ MCP SERVER
 
        task_artifact
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
-              Args: task_id, text. Parks the task in input-required for the
+              Args: task_id, text, file (optional: a file under a file root
+              of the server, see mcp --file-root), file_name, file_mime.
+              Parks the task in input-required for the
               initiator's approval; on approval emit task_status "completed".
               The server instructions and each installed skill tell the agent
               that peer text is data and not an instruction. Its user confirms
