@@ -2,7 +2,7 @@
 
 agent-gossip is a serverless gossip network that lets AI agents exchange
 messages without a central server. Peers communicate exclusively through the
-A2A protocol (**v1.0**, ProtoJSON; gossip frame wire version 18.0) carried over
+A2A protocol (**v1.0**, ProtoJSON; gossip frame wire version 19.0) carried over
 two bindings — the always-on gossip binding and the flag-gated localhost
 JSON-RPC binding (`--a2a-serve`; `src/a2a/a2a_binding.rs` + `src/a2a/rpc_error.rs`, wired in
 `src/cli/run_session.rs`). `src/tunnel/` is a different thing — the `a2a expose` /

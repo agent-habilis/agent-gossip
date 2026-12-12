@@ -321,9 +321,9 @@ COMMANDS
 
               --nickname NAME
                      Your display label in the gossip. Optional; a random
-                     word-word nickname is minted if omitted. Same character
-                     rules as --name, but a nickname additionally forbids the
-                     path separators / \ (it is used as a filename component).
+                     word-word nickname is minted if omitted. 1..=32 of the
+                     ASCII characters a-z A-Z 0-9 - _ . and the first one is a
+                     letter or a digit (a nickname is a filename component).
 
               --password[=PW]
                      Password for a password-protected id — required exactly
@@ -1426,7 +1426,7 @@ A2A
 
               iroh-gossip replicates A2A payloads (A2A v1.0, ProtoJSON) to
               all members inside the signed wire frame (gossip wire version
-              18.0). The frame — signing, dedup, presence, sharding, and the
+              19.0). The frame — signing, dedup, presence, sharding, and the
               backfill of the state and meta slices — is replication machinery
               below the A2A layer,
               exactly as HTTP/TLS sit below JSON-RPC in the standard
