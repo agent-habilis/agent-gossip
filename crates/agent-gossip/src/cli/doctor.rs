@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::agent::{self, AgentState};
 use super::args::{DoctorOpts, OutputFormat};
-use super::info_response;
+use super::{base_check, info_response};
 use crate::status as output;
 
 /// Budget for the machine net-report (build endpoint + first completed report).
@@ -140,6 +140,16 @@ async fn machine_report(no_probe: bool) -> Report {
     Report::new("machine", sections)
 }
 
+/// A refused base is a failure here, not only in `session-file`: a user who runs `doctor` is looking for
+/// why gossips are missing, and under a refused base the engine lists none.
+fn runtime_dir_check(base: &Path) -> Check {
+    let shown = output::home_path(base);
+    match base_check::trusted(base) {
+        Ok(()) => Check::new("runtime dir", Verdict::Ok, &shown),
+        Err(error) => Check::new("runtime dir", Verdict::Fail, &error.to_string()),
+    }
+}
+
 fn environment_section(base: &Path) -> Section {
     let checks = vec![
         Check::new("agent-gossip", Verdict::Ok, crate::version()),
@@ -149,7 +159,7 @@ fn environment_section(base: &Path) -> Section {
             &format!("{}/{}", consts::OS, consts::ARCH),
         ),
         Check::new("log dir", Verdict::Ok, &output::home_path(&logs::log_dir())),
-        Check::new("runtime dir", Verdict::Ok, &output::home_path(base)),
+        runtime_dir_check(base),
     ];
     Section {
         title: "Environment".to_owned(),
