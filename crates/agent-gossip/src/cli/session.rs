@@ -90,10 +90,9 @@ fn owned_by(target: &Target, anchor: u32) -> bool {
 ///
 /// The engine's error when it refuses the runtime base: that is not "no live session".
 pub(crate) fn mesh_for_nickname(nickname: &str) -> std::io::Result<Option<String>> {
-    Ok(discover(&runtime_base())?
-        .into_iter()
-        .find(|target| target.nickname == nickname)
-        .map(|target| target.mesh))
+    let live = discover(&runtime_base())?;
+    let claimed = live.into_iter().find(|target| target.nickname == nickname);
+    Ok(claimed.map(|target| target.mesh))
 }
 
 /// Split the live daemons into the calling session's own vs everyone
@@ -396,15 +395,18 @@ mod tests {
         }
     }
 
+    /// The folder and its parents with mode 0700 at any umask.
+    fn private_folders(path: &Path) {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path).expect("the temp dir is writable");
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("session-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         // Mode 0700 at any umask: create_dir_all gives 0775 at umask 002, which the registry refuses.
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(base.join("locks"))
-            .expect("the temp dir is writable");
+        private_folders(&base.join("locks"));
         base
     }
 
@@ -547,11 +549,7 @@ mod tests {
     fn a_folder_with_no_locks_lists_nothing() {
         let base = std::env::temp_dir().join(format!("session-nolocks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&base)
-            .expect("the temp dir is writable");
+        private_folders(&base);
 
         assert!(
             discover(&base)
