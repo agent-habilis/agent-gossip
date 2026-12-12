@@ -1,10 +1,3 @@
-//! The `--a2a-serve` localhost endpoint must serve only requests that name a loopback `Host`.
-//! A DNS-rebinding name that resolves to 127.0.0.1 reaches the port carrying its own foreign
-//! `Host`; the endpoint refuses it with 403 before routing, for cards and JSON-RPC alike. (A plain
-//! cross-origin fetch to `127.0.0.1:<port>` sends a loopback `Host` and passes this check; the
-//! bearer token is what stops it.)
-//! Raw HTTP/1.1 over `std::net::TcpStream`: the bytes are the contract.
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
@@ -133,7 +126,10 @@ fn the_a2a_endpoint_serves_only_a_loopback_host() {
         }
     };
 
-    // Refused: not a loopback Host, no Host, or more than one Host.
+    // Refused: not a loopback Host, no Host, or more than one Host. A DNS-rebinding name that
+    // resolves to 127.0.0.1 arrives with its own foreign Host and gets 403 before routing. A plain
+    // cross-origin fetch to 127.0.0.1:<port> sends a loopback Host and passes this check; the
+    // bearer token is what stops it.
     let foreign_hosts = [
         (
             "Host: 127.0.0.1.evil.example",
