@@ -1568,8 +1568,8 @@ fn task_creation_surfaces_to_worker_via_fetch() {
         if !timed_out || Instant::now() >= call_deadline {
             break raw;
         }
-        // The task that the attempt left unconfirmed must not outlive the retry. The creator may
-        // not hold it, and then the cancel is refused, which is fine.
+        // The task that the attempt left unconfirmed must not outlive the retry: the joiner cancels
+        // its own record of it, and the creator, if it holds the task, gets the cancel leg.
         if let Some(task_id) = unconfirmed {
             let _ = joiner.tool_call(
                 attempt_id + 100,
@@ -1633,6 +1633,101 @@ fn task_creation_surfaces_to_worker_via_fetch() {
         task["body"], "## Task\nport it",
         "the task body must arrive unchanged"
     );
+}
+
+/// A cancel over MCP is the caller's own: `a2a_call` `CancelTask` answers with the caller's record,
+/// canceled at once, and the worker's server gets the canceled leg. The worker's end that follows
+/// is no news to the caller, so no tool result of the caller notes it as unread: an agent that
+/// pulls is not woken by a cancel that it asked for.
+#[test]
+fn a_cancel_over_mcp_answers_at_once_and_leaves_the_caller_nothing_unread() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(3200);
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut attempt_id = 3210;
+    let task_id = loop {
+        let raw = joiner.tool_call(
+            attempt_id,
+            "a2a_call",
+            &serde_json::json!({
+                "to": creator_nick,
+                "text": "never mind",
+                "label": "cancel me",
+                "timeout_secs": 10,
+            }),
+        );
+        let confirmed = tool_result_json(&raw).and_then(|response| {
+            let task = &response["result"]["task"];
+            (task["metadata"]["mesh:unconfirmed"] != true)
+                .then(|| task["id"].as_str().map(str::to_owned))
+                .flatten()
+        });
+        if let Some(task_id) = confirmed {
+            break task_id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the brief never reached the worker: {raw}"
+        );
+        attempt_id += 1;
+    };
+    // The caller has read everything up to the cancel, so only what comes after it can be unread.
+    tool_result_json(&joiner.tool_call(3250, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+
+    let canceled = tool_result_json(&joiner.tool_call(
+        3251,
+        "a2a_call",
+        &serde_json::json!({
+            "to": creator_nick,
+            "method": "CancelTask",
+            "task_id": task_id,
+        }),
+    ))
+    .expect("a cancel of an open task succeeds");
+    assert_eq!(
+        canceled["result"]["status"]["state"], "TASK_STATE_CANCELED",
+        "the answer is the caller's record, canceled at once: {canceled}"
+    );
+
+    let ends_by = Instant::now() + MSG_TIMEOUT;
+    let mut probe = 3260;
+    loop {
+        let fetched = tool_result_json(&creator.tool_call(
+            probe,
+            "fetch_messages",
+            &serde_json::json!({ "after": FROM_START }),
+        ))
+        .expect("fetch_messages must succeed");
+        let ended: bool = fetched["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|event| {
+                event["event"] == "task"
+                    && event["task_id"] == task_id.as_str()
+                    && event["state"] == "canceled"
+            });
+        if ended {
+            break;
+        }
+        assert!(
+            Instant::now() < ends_by,
+            "the worker never got the cancel: {}",
+            fetched["messages"]
+        );
+        probe += 1;
+        std::thread::sleep(POLL);
+    }
+    for quiet_id in 3300..3306 {
+        std::thread::sleep(POLL);
+        let later = joiner.tool_call(quiet_id, "gossip_version", &serde_json::json!({}));
+        assert!(
+            notes_of(&later)
+                .iter()
+                .all(|note| note.get("unread").is_none()),
+            "the worker's end after the caller's own cancel is not unread: {later}"
+        );
+    }
 }
 
 /// A directed `message/send` (task creation) to a nickname that is not a

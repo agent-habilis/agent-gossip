@@ -26,7 +26,9 @@ use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::poll_read::PollRead;
-use crate::a2a::rpc_error::{PeerRef, RpcError, is_send_message};
+use crate::a2a::rpc_error::{
+    CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reply_body, task_id_param,
+};
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
@@ -904,6 +906,66 @@ fn recorded_counterparty(
         .get(&task_id)
         .filter(|rec| rec.peer == *peer)
         .map(|rec| rec.peer_key)
+}
+
+/// Answer a `CancelTask` call on this node. A cancel is the decision of this node, so this node
+/// makes it: it records the cancel and sends the leg, and the peer's own end then finds the task
+/// over and wakes no one. Asking the peer to cancel instead made its end the first news of a cancel
+/// that the agent asked for.
+async fn cancel_call(
+    call: BroadcastA2aCallParams<'_>,
+    state: &mut EventLoopState,
+    app: &mut A2aApp,
+    sender: &MeshSender,
+) {
+    let BroadcastA2aCallParams {
+        mesh,
+        author,
+        peer,
+        params,
+        responder,
+        ..
+    } = call;
+    let output = app.output.clone();
+    let cancel = CancelParams {
+        mesh,
+        author,
+        sender,
+        output: &output,
+    };
+    let outcome = match task_id_param(&params) {
+        Ok(task_id) => match other_peers_task(&app.tasks, &task_id, &peer) {
+            Some(error) => Err(error),
+            None => cancel_task(cancel, &task_id, app, state).await,
+        },
+        Err(error) => Err(error),
+    };
+    responder.send_response(&reply_body(outcome).to_string());
+}
+
+/// The refusal of a cancel addressed to a peer that is not the party of the task: a mistyped name
+/// must not end a task of someone else without a word. A task that this node does not hold is left
+/// to the cancel, which answers it as not found.
+fn other_peers_task(
+    tasks: &HashMap<crate::a2a::TaskId, TaskRecord>,
+    task_id: &crate::a2a::TaskId,
+    peer: &PeerRef,
+) -> Option<RpcError> {
+    let rec = tasks.get(task_id)?;
+    let named = match peer {
+        PeerRef::Nickname(nickname) => rec.peer == *nickname,
+        PeerRef::Key(key) => rec.peer_key == *key,
+    };
+    (!named).then(|| {
+        let called = match peer {
+            PeerRef::Nickname(nickname) => nickname.to_string(),
+            PeerRef::Key(key) => key.to_string(),
+        };
+        RpcError::invalid_params(&format!(
+            "task {task_id} is with <{}>, not with <{called}>",
+            rec.peer
+        ))
+    })
 }
 
 /// The key a call goes to, or why the call is refused. A call on a task that we hold goes to the
@@ -1932,6 +1994,10 @@ pub(crate) async fn broadcast_a2a_call(
     app: &mut A2aApp,
     sender: &MeshSender,
 ) {
+    if call.method == "CancelTask" {
+        cancel_call(call, state, app, sender).await;
+        return;
+    }
     let BroadcastA2aCallParams {
         mesh,
         author,

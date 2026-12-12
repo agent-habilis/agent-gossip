@@ -548,10 +548,12 @@ COMMANDS
                     list the tasks you and the peer share — not the peer's
                     whole registry; each task carries the same metadata
                 CancelTask
-                    cancel a task you're a party to (--task-id). A task that
+                    cancel a task you're a party to (--task-id). Your own
+                    daemon cancels it and sends the peer the canceled leg,
+                    so the peer's end that follows wakes no one. A task that
                     is finished or reaped is refused with -32002 "task <id>
                     is already <state> and cannot be canceled"; an id that
-                    the peer does not hold answers -32001, task not found.
+                    you do not hold answers -32001, task not found.
                 SubscribeToTask
                     snapshot a task you're a party to (--task-id); the
                     worker's status/artifact frames then stream to you (the

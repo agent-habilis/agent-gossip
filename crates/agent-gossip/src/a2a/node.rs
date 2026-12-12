@@ -903,13 +903,7 @@ async fn handle_a2a_req(
                 "malformed JSON-RPC request: {error}"
             ))),
         };
-    let response = match outcome {
-        Ok(result) => serde_json::json!({ "result": result }),
-        Err(error) => {
-            serde_json::json!({ "error": { "code": error.code, "message": error.message } })
-        }
-    };
-    let Ok(body) = MessageBody::try_new(&response.to_string()) else {
+    let Ok(body) = MessageBody::try_new(&rpc_error::reply_body(outcome).to_string()) else {
         tracing::warn!("a2a rpc response body invalid");
         return;
     };

@@ -289,10 +289,14 @@ async fn own_sharded_status_leg_completes_the_workers_own_record() {
 /// and never advanced its own record — then `rpc.rs` built the RPC *response*
 /// from that same un-advanced record. So the reply told its caller the task was
 /// not canceled, while the peer was told it was. Both halves are asserted here:
-/// the response, and the record it is served from.
+/// the response, and the worker's record that the leg reaches.
+///
+/// The caller is the canceller: its daemon records the cancel and sends the leg, so the worker's
+/// own end then finds the task over. It never surfaces on the caller as news, which would hand the
+/// agent a turn about the cancel that it has just asked for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_advances_the_cancellers_own_record_and_response() {
-    let alice = InProcNode::create("t-cancel").await;
+    let mut alice = InProcNode::create("t-cancel").await;
     let mut bob = InProcNode::join(&alice.mesh, "t-cancel-bob").await;
     common::warm_up(&alice, &mut [&mut bob]).await;
 
@@ -302,12 +306,9 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
         "bob saw the brief"
     );
 
-    // `CancelTask` is served by whoever *receives* the RPC, so alice is the
-    // canceller: she emits the `canceled` status and answers from her own record.
-    let alice_nick = alice.nickname.clone();
-    let canceled = bob
+    let canceled = alice
         .a2a_call(
-            &alice_nick,
+            "t-cancel-bob",
             "CancelTask",
             serde_json::json!({ "id": task_id.as_str() }),
         )
@@ -316,13 +317,22 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
         canceled["result"]["status"]["state"], "TASK_STATE_CANCELED",
         "CancelTask's response must report the task canceled: {canceled}"
     );
-    // And the record it was served from. Asserting bob's copy instead would prove
-    // nothing: the *peer* of a cancel always converged correctly — it is the
-    // canceller's own record that never advanced.
+    assert!(
+        bob.wait_for(MSG_TIMEOUT, |events| peer_canceled_legs(events) >= 1)
+            .await,
+        "the worker gets the cancel as a leg of its peer"
+    );
     assert_eq!(
-        served_state(&bob, &alice_nick, &task_id).await,
+        served_state(&alice, "t-cancel-bob", &task_id).await,
         "TASK_STATE_CANCELED",
-        "the canceller's own record never went terminal"
+        "the worker's record follows the cancel leg"
+    );
+    assert!(
+        !alice
+            .wait_for(Duration::from_secs(1), |events| peer_canceled_legs(events)
+                >= 1)
+            .await,
+        "an end of the worker after the caller's own cancel is no news to the caller"
     );
 
     alice.leave().await;
@@ -335,7 +345,7 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
 /// the owed end, which the canceller sends again when the worker beats on a task that it ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg() {
-    let mut alice = InProcNode::create("t-cancel-twice").await;
+    let alice = InProcNode::create("t-cancel-twice").await;
     let mut bob = InProcNode::join(&alice.mesh, "t-cancel-twice-bob").await;
     common::warm_up(&alice, &mut [&mut bob]).await;
     let task_id = task_id_of(&alice.create_task("t-cancel-twice-bob", "never mind").await);
@@ -343,11 +353,10 @@ async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg()
         bob.wait_task_message(MSG_TIMEOUT).await,
         "bob saw the brief"
     );
-    let alice_nick = alice.nickname.clone();
     let cancel = serde_json::json!({ "id": task_id.as_str() });
 
-    let first = bob
-        .a2a_call(&alice_nick, "CancelTask", cancel.clone())
+    let first = alice
+        .a2a_call("t-cancel-twice-bob", "CancelTask", cancel.clone())
         .await;
     // The canceller records the cancel at the call, so the repeat below mends a leg and not a record.
     assert_eq!(
@@ -355,20 +364,21 @@ async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg()
         "the first cancel answers from the record that it has just changed: {first}"
     );
     assert!(
-        alice
-            .wait_for(MSG_TIMEOUT, |events| canceled_legs(events) >= 1)
+        bob.wait_for(MSG_TIMEOUT, |events| peer_canceled_legs(events) >= 1)
             .await,
         "the first cancel sends its leg"
     );
-    let second = bob.a2a_call(&alice_nick, "CancelTask", cancel).await;
+    let second = alice
+        .a2a_call("t-cancel-twice-bob", "CancelTask", cancel)
+        .await;
 
     assert_eq!(
         second["error"]["code"], -32002,
         "the repeat of a cancel on a canceled task is refused as not cancelable: {second}"
     );
     assert!(
-        !alice
-            .wait_for(Duration::from_secs(1), |events| canceled_legs(events) >= 2)
+        !bob.wait_for(Duration::from_secs(1), |events| peer_canceled_legs(events)
+            >= 2)
             .await,
         "the task is over, so a refused cancel owes no leg: the owed end mends a leg that the worker missed"
     );
@@ -377,11 +387,51 @@ async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg()
     bob.leave().await;
 }
 
-/// How many canceled legs the node sent, counted by the echo that it prints once the peer has the
-/// leg.
-fn canceled_legs(events: &[OutputEvent]) -> usize {
+/// A cancel names the peer it is for, and a name that is not the party of the task is refused: a
+/// mistyped `to` must not end a task of another peer without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_that_names_another_peer_is_refused_and_ends_nothing() {
+    let (alice, mut bob, mut gamma) = three_peers("t-cancel-to").await;
+    common::warm_up(&alice, &mut [&mut bob, &mut gamma]).await;
+    let task_id = task_id_of(&alice.create_task(bob.nickname.as_str(), "never mind").await);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+
+    let refused = alice
+        .a2a_call(
+            gamma.nickname.as_str(),
+            "CancelTask",
+            serde_json::json!({ "id": task_id.as_str() }),
+        )
+        .await;
+
+    assert_eq!(
+        refused["error"]["code"], -32602,
+        "the cancel names a peer that is not the party of the task: {refused}"
+    );
+    assert!(
+        !bob.wait_for(Duration::from_secs(1), |events| peer_canceled_legs(events)
+            >= 1)
+            .await,
+        "a refused cancel sends no leg"
+    );
+    assert_eq!(
+        served_state(&alice, bob.nickname.as_str(), &task_id).await,
+        "TASK_STATE_SUBMITTED",
+        "the task goes on"
+    );
+
+    alice.leave().await;
+    bob.leave().await;
+    gamma.leave().await;
+}
+
+/// How many canceled legs of its peer the node surfaced.
+fn peer_canceled_legs(events: &[OutputEvent]) -> usize {
     let is_canceled = |event: &&OutputEvent| {
-        matches!(event, OutputEvent::Task { message, .. }
+        matches!(event, OutputEvent::Task { message, is_self: false, .. }
             if status_update_params::frame_task_state(message)
                 == Some(TaskState::Canceled))
     };

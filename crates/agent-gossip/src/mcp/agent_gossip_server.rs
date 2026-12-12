@@ -665,7 +665,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Call a peer's A2A server over gossip (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`, `SubscribeToTask`, `mesh/state.get`, `mesh/meta.get`) and return its JSON-RPC response."
+        description = "Call a peer's A2A server over gossip (`SendMessage`, `GetTask`, `ListTasks`, `SubscribeToTask`, `mesh/state.get`, `mesh/meta.get`) and return its JSON-RPC response. `CancelTask` runs on your own daemon: it answers with your record at once and sends the peer the canceled leg."
     )]
     async fn a2a_call(
         &self,
