@@ -31,7 +31,7 @@ use crate::a2a::session_request::InjectedFrame;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
-use crate::a2a::task_record::TaskRecord;
+use crate::a2a::task_record::{Signer, TaskRecord};
 use crate::a2a::{
     META_LABEL, WorkerLeg, ipc_command, node, receipt, served, status_update_params, task_record,
     wire,
@@ -1742,7 +1742,7 @@ fn stamp_send_message(
         return Ok(None);
     };
     let (task_id, seq, opened) = if message["taskId"].is_null() {
-        if let Some(error) = node::task_admission_error(app, &peer.key) {
+        if let Some(error) = node::task_admission_error(app, &peer.key, Signer::Proven) {
             return Err(error);
         }
         let name = peer

@@ -482,6 +482,9 @@ COMMANDS
                     A peer caps how many live tasks any one
                     caller may hold with it, and refuses opens past that
                     (-32004); closing finished tasks frees the allowance.
+                    A peer holds 1024 tasks at most. The last 256 places are
+                    for callers that proved a member key, so a flood of new
+                    keys cannot take every place.
                 GetTask
                     read one task you're a party to (--task-id). A task
                     between the peer and someone else answers the same
@@ -666,6 +669,11 @@ COMMANDS
               events and how many bytes of body the byte cap dropped among the
               events above the cursor of this reader. The counts are left out
               when the daemon no longer knows them.
+
+              An inbound task message that leaves the ring is kept: a later
+              poll returns it before the events of the ring. The daemon keeps
+              256 of them at most. Past that, the sender that holds the most
+              loses its oldest one.
 
               --long
                      The receive bell: block until the daemon holds a WAKING

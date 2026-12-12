@@ -1009,6 +1009,24 @@ pub(crate) enum Admission {
     RegistryFull,
 }
 
+/// What a node knows of the peer on the other side of a new task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signer {
+    /// The engine verified the member key of its session, or this node opens the task itself.
+    Proven,
+    Unproven,
+}
+
+impl Signer {
+    /// How many records the registry may hold for this signer to add one.
+    pub(crate) fn registry_cap(self) -> usize {
+        match self {
+            Signer::Proven => tuning::TASKS_CAP,
+            Signer::Unproven => tuning::TASKS_CAP - tuning::TASKS_PROVEN_RESERVE,
+        }
+    }
+}
+
 /// May `peer` open one more task with us?
 ///
 /// A task offer is the only registry entry a remote peer mints directly, so
@@ -1022,8 +1040,9 @@ pub(crate) enum Admission {
 pub(crate) fn admit_new_task(
     tasks: &HashMap<TaskId, TaskRecord>,
     peer_key: &AuthorKey,
+    signer: Signer,
 ) -> Admission {
-    if tasks.len() >= tuning::TASKS_CAP {
+    if tasks.len() >= signer.registry_cap() {
         return Admission::RegistryFull;
     }
     let live_with_peer = tasks
@@ -1870,6 +1889,7 @@ mod tests {
         IngestLegParams, LegInfo, LegKind, TaskRecord, TaskRole, TaskState, Unanswered, apply,
     };
     use crate::a2a::status_update_params::Progress;
+    use crate::a2a::task_record::Signer;
     use crate::a2a::tuning::{TASK_STATUS_TEXT_MAX_CHARS, TASK_UNANSWERED_TEXT_MAX_CHARS};
     use crate::a2a::{
         TaskId, extensions, rpc_error, status_update_params, task_record, tuning, wire,
@@ -3978,12 +3998,12 @@ mod tests {
         }
 
         assert_eq!(
-            admit_new_task(&tasks, &flooder),
+            admit_new_task(&tasks, &flooder, Signer::Proven),
             Admission::PeerAtCap,
             "the flooder is refused at the peer cap"
         );
         assert_eq!(
-            admit_new_task(&tasks, &honest),
+            admit_new_task(&tasks, &honest, Signer::Proven),
             Admission::Ok,
             "one peer's flood must not lock another peer out"
         );
@@ -3996,9 +4016,21 @@ mod tests {
             .expect("the test inserted this task earlier")
             .state = TaskState::Completed;
         assert_eq!(
-            admit_new_task(&tasks, &flooder),
+            admit_new_task(&tasks, &flooder, Signer::Proven),
             Admission::Ok,
             "a new task is admitted under the cap"
+        );
+    }
+
+    #[test]
+    fn the_last_places_of_the_registry_are_for_a_proven_signer() {
+        assert_eq!(
+            (
+                Signer::Unproven.registry_cap(),
+                Signer::Proven.registry_cap()
+            ),
+            (768, 1024),
+            "a flood of new keys leaves 256 places for members that proved a key"
         );
     }
 
@@ -5906,12 +5938,12 @@ mod tests {
             );
         }
         assert_eq!(
-            admit_new_task(&tasks, &flooder),
+            admit_new_task(&tasks, &flooder, Signer::Proven),
             Admission::PeerAtCap,
             "the live tasks of one key fill its quota"
         );
         assert_eq!(
-            admit_new_task(&tasks, &twin),
+            admit_new_task(&tasks, &twin, Signer::Proven),
             Admission::Ok,
             "a key with the same name has its own quota"
         );

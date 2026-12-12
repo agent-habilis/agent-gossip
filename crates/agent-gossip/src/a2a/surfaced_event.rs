@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use habilis_network::protocol::messages::Authored;
@@ -48,6 +48,9 @@ pub(crate) struct SurfacedEvents {
     evictions: VecDeque<Eviction>,
     next_seq: u64,
     events: VecDeque<SurfacedEvent>,
+    /// The inbound task messages that left `events`, oldest first, all below its front. At most
+    /// `HELD_TASK_MESSAGES_CAP` of them: when full, the sender that holds the most loses its oldest.
+    held: VecDeque<SurfacedEvent>,
     /// The size of each event in `events`, in the same order: sized once at the push, so a drop
     /// does not serialize a State document again.
     sizes: VecDeque<usize>,
@@ -76,6 +79,7 @@ impl SurfacedEvents {
             // buffer without a spurious eviction signal.
             next_seq: 1,
             events: VecDeque::with_capacity(capacity.min(64)),
+            held: VecDeque::new(),
             sizes: VecDeque::with_capacity(capacity.min(64)),
             latest_waking_seq: 0,
         }
@@ -121,6 +125,28 @@ impl SurfacedEvents {
         });
         if self.evictions.len() > self.capacity {
             self.evictions.pop_front();
+        }
+        if task_sender(&oldest.event).is_some() {
+            self.hold(oldest);
+        }
+    }
+
+    fn hold(&mut self, event: SurfacedEvent) {
+        self.held.push_back(event);
+        if self.held.len() <= tuning::HELD_TASK_MESSAGES_CAP {
+            return;
+        }
+        let mut counts: HashMap<AuthorKey, usize> = HashMap::new();
+        for sender in self.held.iter().filter_map(|item| task_sender(&item.event)) {
+            *counts.entry(sender).or_default() += 1;
+        }
+        let most = counts.values().copied().max().unwrap_or_default();
+        let holds_most = |item: &SurfacedEvent| {
+            task_sender(&item.event).is_some_and(|sender| counts.get(&sender) == Some(&most))
+        };
+        let victim = self.held.iter().position(holds_most);
+        if let Some(index) = victim {
+            self.held.remove(index);
         }
     }
 
@@ -193,20 +219,17 @@ impl SurfacedEvents {
     /// (caller is simply up to date).
     pub(crate) fn since(&self, after: Option<u64>) -> (Vec<SurfacedEvent>, Option<u64>) {
         let Some(after) = after else {
-            return (self.events.iter().cloned().collect(), None);
+            let all = self.held.iter().chain(&self.events);
+            return (all.cloned().collect(), None);
         };
         let missed_before = self
             .events
             .front()
             .filter(|oldest| after != 0 && after < oldest.seq.saturating_sub(1))
             .map(|oldest| oldest.seq);
-        let slice = self
-            .events
-            .iter()
-            .filter(|item| item.seq > after)
-            .cloned()
-            .collect();
-        (slice, missed_before)
+        let all = self.held.iter().chain(&self.events);
+        let newer = all.filter(|item| item.seq > after);
+        (newer.cloned().collect(), missed_before)
     }
 
     #[cfg(test)]
@@ -233,6 +256,20 @@ struct Eviction {
     seq: u64,
     lost_to_bytes: u64,
     lost_bytes: u64,
+}
+
+/// The key of the peer that sent `event`, when it is a task message from another node.
+fn task_sender(event: &OutputEvent) -> Option<AuthorKey> {
+    if let OutputEvent::TaskMessage {
+        author_key,
+        is_self: false,
+        ..
+    } = event
+    {
+        Some(*author_key)
+    } else {
+        None
+    }
 }
 
 /// The bytes of body that a surfaced event holds, and of the document of a State change. Only
@@ -585,12 +622,15 @@ impl SurfacedState {
         // a no-op; it only trims if a future ring grows past the window.
         if events.len() > tuning::POLL_RESPONSE_MAX_MSGS {
             let drop_count = events.len() - tuning::POLL_RESPONSE_MAX_MSGS;
-            events.drain(0..drop_count);
+            // The held task messages lead the batch, below the front of the ring. They stay.
+            let floor = self.surfaced_events.oldest_seq().unwrap_or_default();
+            let held = events.partition_point(|item| item.seq < floor);
+            events.drain(held..held + drop_count);
             tracing::debug!(dropped = drop_count, "poll: response capped to the window");
             // Trimming drops events the caller had not seen — the same loss as
             // an aged-out cursor, and it must be reported the same way. The
             // surviving front is the new floor.
-            missed_before = events.first().map(|item| item.seq).or(missed_before);
+            missed_before = events.get(held).map(|item| item.seq).or(missed_before);
         }
         tracing::debug!(returned = events.len(), missed_before, "poll served");
         let (lost_to_bytes, lost_bytes) = after
@@ -816,13 +856,14 @@ mod tests {
     use habilis_network::protocol::messages::Authored;
     use habilis_network::protocol::{
         AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageKind, Nickname,
+        UnixSecs,
     };
     use tokio::sync::oneshot;
     use tokio::time::Instant as TokioInstant;
 
     use super::{
-        PollBaseline, PollOrRegisterParams, PollResponder, SurfacedEvents, SurfacedState,
-        render_poll_array,
+        PollBaseline, PollOrRegisterParams, PollResponder, SurfacedEvent, SurfacedEvents,
+        SurfacedState, render_poll_array, task_sender,
     };
     use crate::a2a::{TaskState, status_update_params, tuning, wire};
     use crate::emission::OutputEvent;
@@ -858,6 +899,70 @@ mod tests {
             document: None,
             is_self: false,
         }
+    }
+
+    fn brief_from(sender: &str) -> OutputEvent {
+        let [leg, me] = ["leg", "me"].map(str::to_owned);
+        OutputEvent::TaskMessage {
+            id: leg,
+            ts: UnixSecs::from_secs(1),
+            mesh: "mesh".to_owned(),
+            author: sender.to_owned(),
+            author_key: key_of(sender),
+            peer: me,
+            task_id: sender.to_owned(),
+            state: None,
+            message: None,
+            label: None,
+            text: "brief".to_owned(),
+            is_self: false,
+        }
+    }
+
+    fn briefs_of(buffer: &SurfacedEvents, sender: &str) -> usize {
+        let (events, _) = buffer.since(None);
+        let wanted = Some(key_of(sender));
+        let matches = |item: &&SurfacedEvent| task_sender(&item.event) == wanted;
+        events.iter().filter(matches).count()
+    }
+
+    #[test]
+    fn a_brief_that_chat_pushes_out_stays_readable() {
+        let mut buffer = SurfacedEvents::new(4);
+        let brief = buffer.push(brief_from("friend"));
+        for _ in 0..40 {
+            buffer.push(sized_event(1));
+        }
+
+        let (events, _) = buffer.since(None);
+        assert_eq!(
+            (
+                briefs_of(&buffer, "friend"),
+                events.first().map(|item| item.seq)
+            ),
+            (1, Some(brief)),
+            "the brief leads the batch, before the ring"
+        );
+    }
+
+    #[test]
+    fn the_held_briefs_are_bounded_and_one_sender_cannot_take_them_all() {
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(brief_from("friend"));
+        for _ in 0..10 * tuning::HELD_TASK_MESSAGES_CAP {
+            buffer.push(brief_from("flooder"));
+        }
+
+        assert_eq!(
+            buffer.held.len(),
+            tuning::HELD_TASK_MESSAGES_CAP,
+            "10 times the cap went in"
+        );
+        assert_eq!(
+            briefs_of(&buffer, "friend"),
+            1,
+            "the sender that holds the most loses its own"
+        );
     }
 
     #[test]

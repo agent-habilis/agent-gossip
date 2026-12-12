@@ -19,6 +19,7 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
+use crate::a2a::task_record::Signer;
 use crate::a2a::{
     broadcast_params, ipc_command, rpc_error, served, status_update_params, task_record, tuning,
     wire,
@@ -809,6 +810,7 @@ async fn handle_a2a_req(
                             key: &requester_key,
                             name: &requester,
                             sent_at: message.timestamp,
+                            signer: signer_standing(state, &requester_key),
                         };
                         ingest_remote_message(&payload, &remote, app, context)
                     }
@@ -941,9 +943,13 @@ async fn resend_cached_shards(
 }
 
 /// Refusal for an offer the registry has no room for, or `None` to admit.
-pub(crate) fn task_admission_error(app: &A2aApp, requester: &AuthorKey) -> Option<RpcError> {
+pub(crate) fn task_admission_error(
+    app: &A2aApp,
+    requester: &AuthorKey,
+    signer: Signer,
+) -> Option<RpcError> {
     use crate::a2a::task_record::Admission;
-    use crate::a2a::tuning::{TASKS_CAP, TASKS_PER_PEER_CAP};
+    use crate::a2a::tuning::TASKS_PER_PEER_CAP;
     // A2A has no "too many tasks" error, so this is an application code in the
     // implementation-defined server range, alongside the party check's -32003.
     let refuse = |message: String| {
@@ -952,11 +958,12 @@ pub(crate) fn task_admission_error(app: &A2aApp, requester: &AuthorKey) -> Optio
             message,
         })
     };
-    match task_record::admit_new_task(&app.tasks, requester) {
+    let cap = signer.registry_cap();
+    match task_record::admit_new_task(&app.tasks, requester, signer) {
         Admission::Ok => None,
-        Admission::RegistryFull => refuse(format!(
-            "this peer is holding its maximum of {TASKS_CAP} tasks"
-        )),
+        Admission::RegistryFull => {
+            refuse(format!("this peer is holding its maximum of {cap} tasks"))
+        }
         Admission::PeerAtCap => refuse(format!(
             "you already hold {TASKS_PER_PEER_CAP} live tasks with this peer"
         )),
@@ -969,6 +976,7 @@ struct RemoteRequest<'caller> {
     key: &'caller AuthorKey,
     name: &'caller Nickname,
     sent_at: UnixSecs,
+    signer: Signer,
 }
 
 /// The task, whether the leg is new and the label of the brief, as [`apply_remote_leg`] applied it.
@@ -979,6 +987,18 @@ struct RemoteLeg {
     label: Option<String>,
     /// Whether the message opens the task.
     brief: bool,
+}
+
+fn signer_standing(state: &EventLoopState, key: &AuthorKey) -> Signer {
+    let peers = state.roster_snapshot().peers;
+    let proven = peers
+        .iter()
+        .any(|entry| entry.key == *key && entry.member.is_some());
+    if proven {
+        Signer::Proven
+    } else {
+        Signer::Unproven
+    }
 }
 
 /// The `mesh:seq` the initiator stamped on a message: 1 on the opening, then one more on each
@@ -1010,6 +1030,7 @@ fn apply_remote_leg(
         key: requester_key,
         name: requester,
         sent_at,
+        signer,
     } = *request;
     let (Some(task_id), Some(seq)) = (payload.task_id.clone(), message_seq(payload)) else {
         return Err(RpcError::invalid_params(
@@ -1057,7 +1078,7 @@ fn apply_remote_leg(
                     "the opening is older than the task timeout (or the clocks differ)",
                 ));
             }
-            if let Some(error) = task_admission_error(app, requester_key) {
+            if let Some(error) = task_admission_error(app, requester_key, signer) {
                 return Err(error);
             }
             LegKind::Offer
@@ -1189,7 +1210,7 @@ mod classify_tests {
     };
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::rpc_error::RpcError;
-    use crate::a2a::task_record::{TaskRecord, TaskRole};
+    use crate::a2a::task_record::{Signer, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, status_update_params, tuning, wire};
     use crate::emission::OutputEvent;
 
@@ -1594,6 +1615,7 @@ mod classify_tests {
             key: &key(peer),
             name: &Nickname::from(peer),
             sent_at,
+            signer: Signer::Proven,
         };
         apply_remote_leg(message, &request, app, now)
     }
