@@ -2,13 +2,17 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::base_check;
 use crate::runtime_base;
 
 const ACQUIRE_RETRY_FOR: Duration = Duration::from_millis(500);
 const ACQUIRE_RETRY_EVERY: Duration = Duration::from_millis(10);
 
-fn lock_path(base: &Path, mesh: &str, nickname: &str) -> PathBuf {
-    habilis_network::util::mesh_runtime_dir(base, mesh).join(format!("{nickname}.bell"))
+/// `None` for a base that cannot be trusted: no bell is armed or taken there. The refusal is reported by
+/// `session-file` and `send`, so a bell, which has only an `Option` to answer with, does not repeat it.
+fn lock_path(base: &Path, mesh: &str, nickname: &str) -> Option<PathBuf> {
+    base_check::trusted(base).ok()?;
+    Some(habilis_network::util::mesh_runtime_dir(base, mesh).join(format!("{nickname}.bell")))
 }
 
 /// Hold the bell lock for as long as the returned file lives. `None` when a
@@ -28,7 +32,7 @@ async fn acquire_in(base: &Path, mesh: &str, nickname: &str) -> Option<File> {
 
     let mut options: OpenOptions = OpenOptions::new();
     options.create(true).truncate(false).write(true).mode(0o600);
-    let file: File = options.open(lock_path(base, mesh, nickname)).ok()?;
+    let file: File = options.open(lock_path(base, mesh, nickname)?).ok()?;
     // Retry to ride out a probe's momentary shared lock.
     let deadline = tokio::time::Instant::now() + ACQUIRE_RETRY_FOR;
     loop {
@@ -49,7 +53,10 @@ pub(crate) fn is_armed(mesh: &str, nickname: &str) -> bool {
 }
 
 fn is_armed_in(base: &Path, mesh: &str, nickname: &str) -> bool {
-    let Ok(file) = File::open(lock_path(base, mesh, nickname)) else {
+    let Some(path) = lock_path(base, mesh, nickname) else {
+        return false;
+    };
+    let Ok(file) = File::open(path) else {
         return false;
     };
     matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
@@ -84,7 +91,7 @@ mod tests {
             );
             assert!(
                 !is_armed_in(base, MESH, NICKNAME),
-                "{what}: no bell is armed"
+                "{what}: a probe of an untrusted base never reports a bell"
             );
         }
     }

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 use habilis_network::runtime::{DaemonState, read_record, registry};
 use habilis_network::util::mesh_runtime_dir;
 
+use super::base_check;
+
 /// The name that a sweep adds to a chunk folder that it sets aside, then the pid of the sweep.
 const ASIDE_MARK: &str = ".removing-";
 
@@ -33,6 +35,10 @@ const MAX_STATE_FILE_BYTES: usize = 64 * 1024;
 /// A daemon removes its own socket and chunk folder at a clean stop. What a killed daemon leaves is
 /// removed by [`sweep_dead_members`].
 pub(super) fn sweep_logs(base: &Path) {
+    // Removes nothing from a base that another user can change; the refusal is reported by `session-file`.
+    if base_check::trusted(base).is_err() {
+        return;
+    }
     sweep_orphan_logs(base, SystemTime::now());
 }
 
@@ -369,11 +375,11 @@ mod tests {
         let log = folder.join("dead-one.tracing.log");
         std::fs::write(&log, "log").expect("the folder is writable");
         let eight_days = Duration::from_hours(8 * 24);
-        std::fs::File::options()
+        let file = std::fs::File::options()
             .write(true)
             .open(&log)
-            .expect("the log was just made")
-            .set_modified(SystemTime::now() - eight_days)
+            .expect("the log was just made");
+        file.set_modified(SystemTime::now() - eight_days)
             .expect("the file system keeps a modified time");
         log
     }
@@ -658,7 +664,7 @@ mod tests {
             .lock()
             .expect("no other process holds this test lock");
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(30));
             drop(held_lock);
         });
 
