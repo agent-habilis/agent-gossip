@@ -46,6 +46,12 @@ gossip's own wire.
 - The Agent Card is served unauthenticated at `/.well-known/agent-card.json`
   (own) and `/peers/<nick>/.well-known/agent-card.json` (a member's).
 - Every RPC requires `Authorization: Bearer <token>`.
+- A request whose `Host` header is not `127.0.0.1` or `localhost` (any port or
+  none, any case), or that has no `Host` header or two, gets `403`. This
+  defeats DNS rebinding. The Agent Cards stay unauthenticated but need a
+  loopback `Host` too. A reverse proxy in front of the endpoint must send a
+  loopback `Host`, and a client that sends no `Host` header (an HTTP/1.0
+  client, for example) is refused.
 - `POST /mesh` is the mesh-collective broadcast endpoint. `POST /peers/<nick>`
   or `POST /peers/<hex key>` reaches a peer. Use the hex key when two members
   share a nickname.
