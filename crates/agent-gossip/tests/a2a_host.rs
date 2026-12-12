@@ -133,8 +133,9 @@ fn the_a2a_endpoint_serves_only_a_loopback_host() {
 
     // Refused: not a loopback Host, no Host, or more than one Host. A DNS-rebinding name that
     // resolves to 127.0.0.1 arrives with its own foreign Host and gets 403 before routing. A plain
-    // cross-origin fetch to 127.0.0.1:<port> sends a loopback Host and passes this check; the
-    // bearer token is what stops it.
+    // cross-origin fetch to 127.0.0.1:<port> sends a loopback Host and passes this check. For a
+    // card GET that needs no token, but the answer carries no CORS permission, so the page's
+    // JavaScript cannot read it; for JSON-RPC the bearer token is what stops it.
     let foreign_hosts = [
         (
             "Host: 127.0.0.1.evil.example",
