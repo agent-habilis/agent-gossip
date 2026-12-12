@@ -11,12 +11,13 @@ use habilis_network::iroh::{Endpoint, EndpointAddr};
 use habilis_network::net::{add_peer_addr, address_book, build_peer_endpoint};
 use habilis_network::protocol::{Password, TicketAuth};
 use tokio::io::AsyncWriteExt;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
 use super::a2a_ticket::A2aTicket;
 use super::card_rewriter::{CardRewriter, find_head_end};
-use super::local_gate::{LocalGate, MAX_HEAD_BYTES, Refusal, refusal_response};
+use super::local_gate::{LocalGate, MAX_HEAD_BYTES, Refusal, body_length, refusal_response};
 use super::{A2A_ALPN, A2A_TICKET_LABEL};
 
 /// How long the first dial keeps retrying while the exposer's address
@@ -129,18 +130,16 @@ async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> 
 
 /// Screen the local client's opening request, then open a bi-stream on the
 /// shared connection, present the auth token, and proxy the connection over it
-/// (rewriting the response).
-///
-/// Screening only the first request of a connection is enough: a client that
-/// fails it is answered and dropped, so it never reaches a second.
+/// (rewriting the response). Each later request of the connection is screened too.
 pub(super) async fn forward_one(bridge: &Bridge<'_>, tcp: TcpStream) -> Result<()> {
-    let mut tcp = tcp;
-    let opening = match screen_opening_request(&mut tcp, &bridge.gate).await {
+    let (client_read, mut client_write) = tcp.into_split();
+    let mut requests = LocalRequests::new(client_read, &bridge.gate);
+    let opening = requests.next().await;
+    let opening = match opening.and_then(|request| request.ok_or(Refusal("malformed request"))) {
         Ok(opening) => opening,
         Err(refusal) => {
-            tracing::debug!(reason = refusal.0, "a2a bridge refused a local client");
-            let _ = tcp.write_all(&refusal_response(&refusal)).await;
-            let _ = tcp.shutdown().await;
+            refuse(&mut client_write, &refusal).await;
+            let _ = client_write.shutdown().await;
             return Ok(());
         }
     };
@@ -149,58 +148,123 @@ pub(super) async fn forward_one(bridge: &Bridge<'_>, tcp: TcpStream) -> Result<(
     send.write_all(bridge.auth.token.as_bytes())
         .await
         .context("sending the auth token failed")?;
-    send.write_all(&opening)
-        .await
-        .context("forwarding the screened request failed")?;
-    rewriting_proxy(tcp, send, recv, &bridge.local_base).await;
+    let upstream = async {
+        let refusal = requests.forward(opening, &mut send).await;
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
+        refusal
+    };
+    let response = rewrite_response(recv, &mut client_write, &bridge.local_base);
+    let (refusal, ()) = tokio::join!(upstream, response);
+    // After the responses, so that the refusal does not split one of them.
+    if let Some(refusal) = refusal {
+        refuse(&mut client_write, &refusal).await;
+    }
+    let _ = client_write.shutdown().await;
     Ok(())
 }
 
-/// Read the client's first request head, screen it, and return the bytes to
-/// forward: the screened head plus whatever body bytes arrived with it.
-async fn screen_opening_request(tcp: &mut TcpStream, gate: &LocalGate) -> Result<Vec<u8>, Refusal> {
-    use tokio::io::AsyncReadExt as _;
-
-    let mut buffer = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 2048];
-    let end = loop {
-        if let Some(at) = find_head_end(&buffer) {
-            break at;
-        }
-        if buffer.len() > MAX_HEAD_BYTES {
-            return Err(Refusal("request head too large"));
-        }
-        match tcp.read(&mut chunk).await {
-            Ok(0) | Err(_) => return Err(Refusal("malformed request")),
-            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-        }
-    };
-    let head = std::str::from_utf8(&buffer[..end])
-        .map_err(|_| Refusal("request head is not valid utf-8"))?;
-    let mut out = gate.screen(head)?.into_bytes();
-    out.extend_from_slice(&buffer[end + 4..]);
-    Ok(out)
+async fn refuse(client: &mut OwnedWriteHalf, refusal: &Refusal) {
+    tracing::debug!(reason = refusal.0, "a2a bridge refused a local client");
+    let _ = client.write_all(&refusal_response(refusal)).await;
 }
 
-/// Splice the local client and the QUIC bi-stream: the client's request is
-/// written to QUIC untouched; the response is streamed back through the
-/// [`CardRewriter`], which rewrites only Agent Card URLs and passes everything
-/// else (SSE, task results) byte-for-byte.
-async fn rewriting_proxy(
-    client: TcpStream,
-    mut quic_send: SendStream,
-    quic_recv: RecvStream,
-    local_base: &str,
-) {
-    let (mut client_read, mut client_write) = client.into_split();
-    let request = async {
-        let _ = tokio::io::copy(&mut client_read, &mut quic_send).await;
-        let _ = quic_send.finish();
-        let _ = tokio::time::timeout(Duration::from_secs(2), quic_send.stopped()).await;
-    };
-    let response = rewrite_response(quic_recv, &mut client_write, local_base);
-    tokio::join!(request, response);
-    let _ = client_write.shutdown().await;
+/// A screened head, ready to forward, and the length of the body that follows it.
+struct Request {
+    head: String,
+    body_length: u64,
+}
+
+/// The requests of one local connection, each one screened before its first byte goes out.
+struct LocalRequests<'gate> {
+    client: OwnedReadHalf,
+    gate: &'gate LocalGate,
+    /// Bytes read and not yet used: at most one head past [`MAX_HEAD_BYTES`].
+    buffer: Vec<u8>,
+}
+
+impl<'gate> LocalRequests<'gate> {
+    fn new(client: OwnedReadHalf, gate: &'gate LocalGate) -> Self {
+        Self {
+            client,
+            gate,
+            buffer: Vec::with_capacity(2048),
+        }
+    }
+
+    /// Append what the client sends. `false` when it sends no more.
+    async fn fill(&mut self) -> bool {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut chunk = [0u8; 2048];
+        match self.client.read(&mut chunk).await {
+            Ok(0) | Err(_) => false,
+            Ok(read) => {
+                self.buffer.extend_from_slice(&chunk[..read]);
+                true
+            }
+        }
+    }
+
+    /// The next screened request, or `None` when the client is done between two requests.
+    async fn next(&mut self) -> Result<Option<Request>, Refusal> {
+        let end = loop {
+            if let Some(at) = find_head_end(&self.buffer) {
+                break at;
+            }
+            if self.buffer.len() > MAX_HEAD_BYTES {
+                return Err(Refusal("request head too large"));
+            }
+            if !self.fill().await {
+                return self.ended();
+            }
+        };
+        let head = std::str::from_utf8(&self.buffer[..end])
+            .map_err(|_| Refusal("request head is not valid utf-8"))?;
+        let head = self.gate.screen(head)?;
+        let body_length = body_length(&head)?;
+        self.buffer.drain(..end + 4);
+        Ok(Some(Request { head, body_length }))
+    }
+
+    /// The client sends no more: clean between two requests, not inside a head.
+    fn ended(&self) -> Result<Option<Request>, Refusal> {
+        if self.buffer.is_empty() {
+            Ok(None)
+        } else {
+            Err(Refusal("malformed request"))
+        }
+    }
+
+    /// Send `request` and each request after it. Returns why it stopped, when the gate refused
+    /// a later one.
+    async fn forward(&mut self, request: Request, send: &mut SendStream) -> Option<Refusal> {
+        let mut request = request;
+        loop {
+            send.write_all(request.head.as_bytes()).await.ok()?;
+            self.forward_body(request.body_length, send).await?;
+            match self.next().await {
+                Ok(next) => request = next?,
+                Err(refusal) => return Some(refusal),
+            }
+        }
+    }
+
+    /// Copy `length` body bytes. `None` when either side ends first.
+    async fn forward_body(&mut self, length: u64, send: &mut SendStream) -> Option<()> {
+        let mut left = length;
+        while left > 0 {
+            if self.buffer.is_empty() && !self.fill().await {
+                return None;
+            }
+            let take =
+                usize::try_from(left).map_or(self.buffer.len(), |left| left.min(self.buffer.len()));
+            send.write_all(&self.buffer[..take]).await.ok()?;
+            self.buffer.drain(..take);
+            left -= take as u64;
+        }
+        Some(())
+    }
 }
 
 /// Read the response side of the bi-stream, feed it through the rewriter, and

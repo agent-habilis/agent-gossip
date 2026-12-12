@@ -623,6 +623,10 @@ COMMANDS
               client that cannot send a header — it hands the bridge to
               every process on the machine, so prefer the token.
 
+              The bridge screens each request of a local connection and removes
+              the token from each. It ends a request body by its
+              Content-Length, so it refuses a chunked request body.
+
        a2a discover [--directory NAME] [--lookup LOOKUPS] [--relay-url URLS]
               Browse a directory for advertised a2a bridges — the receiver
               side of `a2a expose --advertise`, no ticket to copy. Streams one
