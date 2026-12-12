@@ -32,7 +32,9 @@ pub(crate) struct SharedServerOpts {
     /// written to the session state file and the `ready` event
     /// (`a2a_port`), so a local A2A client can discover both. The card is
     /// served unauthenticated at `/.well-known/agent-card.json`; every
-    /// JSON-RPC call requires `Authorization: Bearer <token>`.
+    /// JSON-RPC call requires `Authorization: Bearer <token>`. A request
+    /// whose `Host` header is not `127.0.0.1` or `localhost` gets 403,
+    /// which defeats DNS rebinding.
     #[arg(long = "a2a-serve", num_args = 0..=1, default_missing_value = "0")]
     pub a2a_serve: Option<u16>,
 
