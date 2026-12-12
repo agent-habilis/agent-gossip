@@ -1,5 +1,6 @@
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
+use std::marker::PhantomData;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -30,9 +31,20 @@ fn create_new(path: &Path) -> std::io::Result<bool> {
 ///
 /// A daemon that is still running when the guard drops can make its folder again on its next write, so a
 /// test that panics with a live daemon can leave an empty folder in `/tmp`.
+///
+/// The guard is not `Send`: the override lives in a thread-local slot, so the guard must drop on the
+/// thread that made it. Dropped elsewhere, it would clear that thread's slot, remove the folder, and leave
+/// the original thread naming a deleted path.
+///
+/// ```compile_fail
+/// fn is_send<T: Send>() {}
+/// is_send::<agent_gossip_test_fixtures::IsolatedBase>();
+/// ```
 #[derive(Debug)]
 pub struct IsolatedBase {
     path: PathBuf,
+    /// Makes the guard `!Send`; a raw pointer is neither `Send` nor `Sync`.
+    thread_bound: PhantomData<*const ()>,
 }
 
 impl Drop for IsolatedBase {
@@ -68,5 +80,8 @@ pub fn isolated_runtime_base() -> IsolatedBase {
     habilis_network::util::ensure_runtime_base(&path)
         .expect("the test runtime base must be private and owned by this user");
     OWN.with(|slot| *slot.borrow_mut() = Some(path.clone()));
-    IsolatedBase { path }
+    IsolatedBase {
+        path,
+        thread_bound: PhantomData,
+    }
 }
