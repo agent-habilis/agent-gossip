@@ -13,6 +13,7 @@ pub(crate) mod capture_events;
 mod node_sink;
 mod output;
 mod output_mode;
+mod peer_text;
 mod ready_params;
 mod receipt_params;
 pub(crate) mod simple_event;

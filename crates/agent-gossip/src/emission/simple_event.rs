@@ -2,6 +2,7 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
 use serde::Serialize;
 
+use super::peer_text::peer_text;
 use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
 use crate::a2a::{status_update_params, wire};
 
@@ -252,13 +253,14 @@ fn message_header<'a>(message: &'a Authored, ty: &'static str) -> MessageHeader<
 /// the single source of truth the `/mesh` skill echoes verbatim, so the
 /// model never composes or re-types a body. Nicks are wrapped in literal
 /// backticks: the skill renders into markdown, where a bare `<nick>` is
-/// stripped as an HTML tag, and the code span prevents that. The body is
-/// embedded **raw** (never trimmed, escaped, or re-spaced).
+/// stripped as an HTML tag, and the code span prevents that. The nicks and the body
+/// are peer values, so each one goes through [`peer_text`].
 ///
 /// `to` is the msg addressee, and the `→` it renders is the only
 /// thing distinguishing a private line from a gossip-wide one on screen.
 fn msg_display(author: &str, body: &str, to: Option<&str>) -> String {
-    match to {
+    let (author, body) = (peer_text(author), peer_text(body));
+    match to.map(peer_text) {
         Some(target) => format!("{DISPLAY_GLYPH} `<{author}>` → `<{target}>`: {body}"),
         None => format!("{DISPLAY_GLYPH} `<{author}>`: {body}"),
     }
@@ -295,6 +297,7 @@ fn task_display(params: TaskDisplayParams<'_>) -> String {
         body,
     } = params;
     let label = state.map_or_else(|| kind.to_owned(), |state| format!("{kind} {state}"));
+    let (author, to, body) = (peer_text(author), peer_text(to), peer_text(body));
     format!("{DISPLAY_GLYPH} task {label} `<{author}>` → `<{to}>`: {body}")
 }
 
@@ -302,6 +305,7 @@ fn task_display(params: TaskDisplayParams<'_>) -> String {
 /// `` 💬️ task progress `<author>` → `<to>`: 35% `` (or
 /// `working` when indeterminate).
 fn task_progress_display(author: &str, to: &str, progress: Option<u8>) -> String {
+    let (author, to) = (peer_text(author), peer_text(to));
     match progress {
         Some(percent) => {
             format!("{DISPLAY_GLYPH} task progress `<{author}>` → `<{to}>`: {percent}%")
@@ -313,11 +317,13 @@ fn task_progress_display(author: &str, to: &str, progress: Option<u8>) -> String
 /// `display` line for a presence event: `` 💬️ `<author>` has joined `` /
 /// `… has left`. See [`msg_display`] for the backtick rationale.
 fn presence_display(author: &str, subtype: PresenceSubtype) -> String {
+    let author = peer_text(author);
     format!("{DISPLAY_GLYPH} `<{author}>` has {subtype}")
 }
 
 /// `display` line for a `peer_timeout` event.
 fn peer_timeout_display(nickname: &str) -> String {
+    let nickname = peer_text(nickname);
     format!("{DISPLAY_GLYPH} `<{nickname}>` went quiet")
 }
 
@@ -333,7 +339,8 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
         not_picked_up,
     } = notice;
     let short_id: String = task_id.as_str().chars().take(8).collect();
-    let name = label.clone().unwrap_or(short_id);
+    let name = peer_text(label.as_ref().unwrap_or(&short_id));
+    let peer = peer_text(peer.as_str());
     let silence = if *age_secs < 60 {
         format!("{age_secs} s")
     } else {
@@ -359,7 +366,10 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
 pub(super) fn checkin_due_event(notice: &CheckinNotice) -> SimpleEvent<'_> {
     SimpleEvent::CheckinDue {
         notice,
-        display: format!("{DISPLAY_GLYPH} check-in due · `<{}>`", notice.peer),
+        display: format!(
+            "{DISPLAY_GLYPH} check-in due · `<{}>`",
+            peer_text(notice.peer.as_str())
+        ),
     }
 }
 
@@ -368,12 +378,16 @@ pub(super) fn checkin_due_event(notice: &CheckinNotice) -> SimpleEvent<'_> {
 pub(super) fn task_gap_event(notice: &GapNotice) -> SimpleEvent<'_> {
     SimpleEvent::TaskGap {
         notice,
-        display: format!("{DISPLAY_GLYPH} task gap · `<{}>`", notice.peer),
+        display: format!(
+            "{DISPLAY_GLYPH} task gap · `<{}>`",
+            peer_text(notice.peer.as_str())
+        ),
     }
 }
 
 /// `display` line for a `peer_return` event.
 fn peer_return_display(nickname: &str) -> String {
+    let nickname = peer_text(nickname);
     format!("{DISPLAY_GLYPH} `<{nickname}>` came back")
 }
 
@@ -403,7 +417,8 @@ fn ping_report_display(peers: &[PingPeer], known: usize) -> String {
     }
     let mut out = format!("{DISPLAY_GLYPH} ping\n| peer | RTT |\n|---|---|\n");
     for peer in peers {
-        let _ = writeln!(out, "| `<{}>` | {}ms |", peer.nickname, peer.rtt_ms);
+        let nickname = peer_text(peer.nickname.as_str());
+        let _ = writeln!(out, "| `<{nickname}>` | {}ms |", peer.rtt_ms);
     }
     let _ = write!(out, "{}/{known} online", peers.len());
     out
@@ -668,6 +683,7 @@ fn state_display(author: &str, is_self: bool) -> String {
     if is_self {
         format!("{DISPLAY_GLYPH} you changed shared state")
     } else {
+        let author = peer_text(author);
         format!("{DISPLAY_GLYPH} `<{author}>` changed shared state")
     }
 }

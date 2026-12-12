@@ -1515,6 +1515,11 @@ JSON EVENTS
                         unless you are A2A-aware tooling.
               display   A ready-to-show, markdown-safe render of the event;
                         use as-is or build your own from the fields.
+                        A peer value in it stays on one line: a line break
+                        shows as ⏎, and a control character, a
+                        bidirectional mark and the speech balloon show as �.
+                        A value over 4000 characters is cut and says so.
+                        body and message hold the value as sent.
               self      true if you sent this (echo-back).
               is_visible
                         The daemon's print decision, on every event: echo
