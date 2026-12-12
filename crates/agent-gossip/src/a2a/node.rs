@@ -968,11 +968,10 @@ async fn resend_cached_shards(
 pub(crate) fn task_admission_error(
     app: &A2aApp,
     requester: &AuthorKey,
-    signer: Signer,
     role: task_record::TaskRole,
 ) -> Option<RpcError> {
     use crate::a2a::task_record::Admission;
-    use crate::a2a::tuning::TASKS_PER_PEER_CAP;
+    use crate::a2a::tuning::{TASKS_CAP, TASKS_PER_PEER_CAP};
     // A2A has no "too many tasks" error, so this is an application code in the
     // implementation-defined server range, alongside the party check's -32003.
     let refuse = |message: String| {
@@ -981,31 +980,28 @@ pub(crate) fn task_admission_error(
             message,
         })
     };
-    let cap = signer.registry_cap();
-    match task_record::admit_new_task(&app.tasks, requester, signer, role) {
+    match task_record::admit_new_task(&app.tasks, requester, role) {
         Admission::Ok => None,
-        Admission::RegistryFull => {
-            refuse(format!("this peer is holding its maximum of {cap} tasks"))
-        }
+        Admission::RegistryFull => refuse(format!(
+            "this peer is holding its maximum of {TASKS_CAP} tasks"
+        )),
         Admission::PeerAtCap => refuse(format!(
             "you already hold {TASKS_PER_PEER_CAP} live tasks with this peer"
         )),
     }
 }
 
-/// Admit an offer. A proven sender takes a place in a full registry from an offer that this node
-/// did not accept, so that a flood of members does not lock an honest one out.
-fn admit_offer(app: &mut A2aApp, requester: &AuthorKey, signer: Signer) -> Result<(), RpcError> {
+/// Admit an offer. A sender takes a place in a full registry from an offer that this node did not
+/// accept, so that a flood of members does not lock an honest one out.
+fn admit_offer(app: &mut A2aApp, requester: &AuthorKey) -> Result<(), RpcError> {
     use crate::a2a::task_record::{Admission, TaskRole};
-    let admission =
-        || task_record::admit_new_task(&app.tasks, requester, signer, TaskRole::Receiver);
-    if signer == Signer::Proven
-        && admission() == Admission::RegistryFull
+    let admission = task_record::admit_new_task(&app.tasks, requester, TaskRole::Receiver);
+    if admission == Admission::RegistryFull
         && let Some(evicted) = task_record::offer_to_evict(&app.tasks, requester)
     {
         app.reject_offer(&evicted);
     }
-    task_admission_error(app, requester, signer, TaskRole::Receiver).map_or(Ok(()), Err)
+    task_admission_error(app, requester, TaskRole::Receiver).map_or(Ok(()), Err)
 }
 
 /// Who sent a `message/send` over RPC, and when the frame that carried it was sent.
@@ -1070,6 +1066,16 @@ fn apply_remote_leg(
         sent_at,
         signer,
     } = *request;
+    // A new key can sign under any free nickname, so work is taken only from a key that proved
+    // it is the member of that name.
+    if signer == Signer::Unproven {
+        return Err(RpcError {
+            code: -32004,
+            message: "this peer takes a task only from a member that proved its nickname; try \
+                      again when the roster holds your proof"
+                .to_owned(),
+        });
+    }
     let (Some(task_id), Some(seq)) = (payload.task_id.clone(), message_seq(payload)) else {
         return Err(RpcError::invalid_params(
             "SendMessage needs a taskId and a mesh:seq from 1",
@@ -1116,7 +1122,7 @@ fn apply_remote_leg(
                     "the opening is older than the task timeout (or the clocks differ)",
                 ));
             }
-            admit_offer(app, requester_key, signer)?;
+            admit_offer(app, requester_key)?;
             LegKind::Offer
         }
     };
@@ -1711,6 +1717,40 @@ mod classify_tests {
             "honest",
         )
         .expect("own tasks and offers have separate bounds");
+    }
+
+    #[test]
+    fn a_signer_with_no_proof_opens_no_task_and_drives_none() {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        let mut send = |seq, signer| {
+            let request = RemoteRequest {
+                key: &key("initiator"),
+                name: &Nickname::from("initiator"),
+                sent_at: UnixSecs::now(),
+                signer,
+            };
+            apply_remote_leg(
+                &stamped(Some(&task_id), Some(seq)),
+                &request,
+                &mut app,
+                Instant::now(),
+            )
+            .map(|leg| leg.news)
+            .map_err(|error| error.code)
+        };
+
+        assert_eq!(
+            send(1, Signer::Unproven),
+            Err(-32004),
+            "an opening needs a proof"
+        );
+        send(1, Signer::Proven).expect("the follow-up case needs an open task");
+        assert_eq!(
+            send(2, Signer::Unproven),
+            Err(-32004),
+            "a follow-up needs a proof"
+        );
     }
 
     /// A `SendMessage` as the initiator's daemon stamps it: the task id it minted and the seq.

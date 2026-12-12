@@ -482,12 +482,12 @@ COMMANDS
                     A peer caps how many live tasks any one
                     caller may hold with it, and refuses opens past that
                     (-32004); closing finished tasks frees the allowance.
+                    A peer takes an opening or a follow-up only from a caller
+                    that proved its nickname with a member key, and refuses
+                    any other one (-32004). Reads need no proof.
                     A peer holds 1024 tasks that callers offered to it, and
-                    1024 tasks that it opened itself, at most. The last 256
-                    places for offers are for callers that proved a member
-                    key, so a flood of new keys cannot take every place.
-                    When the places for offers are full, an offer from such
-                    a caller can take the place of an offer that the peer did
+                    1024 tasks that it opened itself, at most. When the places
+                    for offers are full, an offer can take the place of an offer that the peer did
                     not accept. The peer takes it from the caller that holds
                     the most of these offers, and that caller gets the state
                     rejected. An accepted task never loses its place.
@@ -1655,12 +1655,16 @@ JSON EVENTS
               (on a status/artifact leg), the body, and a pre-built display line.
 
                  {"event":"task","id":"<uuid>","gossip":"<hash>",
-                  "author":"word-word","pubkey":"<hex>","ts":1234567890,
+                  "author":"word-word","pubkey":"<hex>",
+                  "fingerprint":"<16 hex>","ts":1234567890,
                   "to":"word-word","to_pubkey":"<hex>","task_id":"<uuid>",
                   "kind":"status-update","state":"working","body":"on it",
                   "payload":{…the A2A object the wire carried…},
                   "display":"💬️ task status-update working `<from>` → `<to>`: …",
                   "self":false}
+
+              fingerprint is the first 16 digits of pubkey. Compare it to
+              know that a nickname still belongs to the same key.
 
               kind is the native A2A construct: "message" (an incoming
               SendMessage leg — the brief, an answer, an approval), or

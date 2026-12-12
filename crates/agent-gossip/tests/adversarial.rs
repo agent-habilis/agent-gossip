@@ -1691,23 +1691,27 @@ async fn x1_a_task_brief_under_a_held_nickname_is_refused() {
     let victim_key = victim.key_seen_by(&attacker).await;
     let seal_key = seal_key_of_peer(&attacker, &victim).await;
 
-    let stranger = test_key::new_key();
-    inject_offer(
-        &attacker,
-        &stranger,
-        test_key::SealedMsgParams::new("x1-stranger", victim_key, "control-brief", seal_key),
-    )
-    .await;
+    // The control comes from a member with a proof: the attacker under its own nickname.
+    let attacker_key = attacker.key_seen_by(&victim).await;
+    let offer =
+        test_key::SealedMsgParams::new(&attacker.nickname, victim_key, "control-brief", seal_key);
+    let crafted = CraftedMsg::sealed_task_offer(attacker.session.mesh_id(), &attacker_key, offer);
+    attacker
+        .session
+        .inject_as_self(crafted)
+        .await
+        .expect("the attacker session stays connected to the mesh for the whole test");
+    let attacker_nickname = attacker.nickname.clone();
     let control = victim
         .wait_for(MSG_TIMEOUT, |events| {
             events.iter().any(|event| {
-                matches!(event, OutputEvent::TaskMessage { author, .. } if author == "x1-stranger")
+                matches!(event, OutputEvent::TaskMessage { author, .. } if *author == attacker_nickname)
             })
         })
         .await;
     assert!(
         control,
-        "precondition: a crafted offer under a free nickname opens a task"
+        "precondition: a crafted offer from a proven member opens a task"
     );
 
     let imposter = test_key::new_key();
@@ -1927,6 +1931,46 @@ fn x3_a_nickname_cannot_hold_shell_syntax() {
         }
     }
     assert!(accepted.is_empty(), "accepted nicknames: {accepted:?}");
+}
+
+/// Whether a task that an unproven key opens under `nickname` reaches `victim`.
+async fn an_unproven_offer_surfaces(
+    victim: &mut InProcNode,
+    attacker: &InProcNode,
+    nickname: &str,
+) -> bool {
+    let victim_key = victim.key_seen_by(attacker).await;
+    let seal_key = seal_key_of_peer(attacker, victim).await;
+    let offer = test_key::SealedMsgParams::new(nickname, victim_key, "forged-brief", seal_key);
+    inject_offer(attacker, &test_key::new_key(), offer).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    task_openings(victim)
+        .iter()
+        .any(|(author, ..)| author == nickname)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn x1c_a_task_under_the_nickname_of_a_departed_peer_is_refused() {
+    let (mut victim, attacker) = meshed_pair("x1c").await;
+    let friend = InProcNode::join(&victim.mesh, "adv-x1c-friend").await;
+    common::warm_up(&friend, &mut [&mut victim]).await;
+    let nickname = friend.nickname.clone();
+    friend.leave().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let surfaced = an_unproven_offer_surfaces(&mut victim, &attacker, &nickname).await;
+    assert!(!surfaced, "a new key opened a task as the peer that left");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn x1d_a_task_from_a_signer_with_no_proof_is_refused() {
+    let (mut victim, attacker) = meshed_pair("x1d").await;
+
+    let surfaced = an_unproven_offer_surfaces(&mut victim, &attacker, "x1d-nobody").await;
+    assert!(
+        !surfaced,
+        "a key with no proof of its nickname opened a task"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

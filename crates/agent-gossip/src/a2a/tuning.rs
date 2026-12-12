@@ -162,10 +162,6 @@ pub(crate) const TASKS_PER_PEER_CAP: usize = 64;
 /// bounded.
 pub(crate) const TASKS_CAP: usize = 1024;
 
-/// The places of [`TASKS_CAP`] that only a signer with a member proof can take. Keys are free, so
-/// a flood of new keys stops here, and a member that proved itself still opens a task.
-pub(crate) const TASKS_PROVEN_RESERVE: usize = 256;
-
 /// Inbound task messages that the event ring keeps after it drops them, so that a flood of chat
 /// does not take a brief from a reader that did not poll yet.
 pub(crate) const HELD_TASK_MESSAGES_CAP: usize = 256;

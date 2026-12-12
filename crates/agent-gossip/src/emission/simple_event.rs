@@ -160,6 +160,10 @@ struct PresenceLine<'source> {
 /// (`"message"` / `"status-update"` / `"artifact-update"`), `state` the task's
 /// A2A state; `payload` is the construct whole for A2A-aware consumers, except
 /// that a `message` leg drops the text parts `body` already holds.
+fn fingerprint_of(pubkey: &str) -> String {
+    pubkey.chars().take(16).collect()
+}
+
 #[derive(Serialize)]
 struct TaskLine<'source> {
     pub event: &'static str,
@@ -167,6 +171,9 @@ struct TaskLine<'source> {
     pub gossip: &'source str,
     pub author: &'source str,
     pub pubkey: String,
+    /// The first 16 hex digits of `pubkey`, short enough to compare by eye: a nickname is a label
+    /// that a later key can take.
+    pub fingerprint: String,
     pub ts: i64,
     pub to: &'source str,
     /// The addressee's key. Absent on a leg that arrived over the request/response binding,
@@ -654,6 +661,7 @@ pub(super) fn format_task_json(
             id: message.id.as_str(),
             gossip: mesh.as_str(),
             author,
+            fingerprint: fingerprint_of(&pubkey),
             pubkey,
             ts: message.timestamp.as_secs(),
             to: &to_text,
@@ -817,6 +825,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 id,
                 gossip: mesh,
                 author,
+                fingerprint: fingerprint_of(&pubkey),
                 pubkey,
                 to_pubkey: None,
                 ts,
