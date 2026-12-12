@@ -249,9 +249,18 @@ opt-level = 3
 # release: where the profile unwinds, `main.rs` installs a panic hook that
 # aborts after the default report. A panic in a detached tokio task of the
 # exec'd daemon still ends the process, not just the task.
+#
+# `opt-level = 1` for the workspace crates, 3 for every dependency. CI caches the
+# dependencies but rebuilds the workspace crates in each test shard, and at 3 that
+# rebuild was 1508 s of CPU (about 5.8 min on a 4-core runner) against 414 s at 1.
+# The handshake math (curve, AEAD, hash) lives in dependencies, so it stays at 3.
 [profile.ci]
 inherits = "release"
+opt-level = 1
 lto = false
 codegen-units = 256
 strip = false
 panic = "unwind"
+
+[profile.ci.package."*"]
+opt-level = 3
