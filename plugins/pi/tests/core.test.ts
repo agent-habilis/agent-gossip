@@ -127,9 +127,31 @@ describe('splitPolledEvents', () => {
     expect(waking.map((ev) => ev.display)).toEqual(['x']);
     expect(notices.map((ev) => ev.display)).toEqual(['joined']);
   });
+  test('an overdue alarm wakes the agent only while the daemon says so, else it is a notice', () => {
+    const { notices, waking } = splitPolledEvents(
+      [
+        { seq: 1, event: 'task_overdue', task_id: 'o', peer: 'p', alarm: 1, display: 'a', wakes: true },
+        { seq: 2, event: 'task_overdue', task_id: 'o', peer: 'p', alarm: 4, display: 'b', wakes: false },
+      ],
+      'me',
+    );
+    expect(waking.map((ev) => ev.seq)).toEqual([1]);
+    expect(notices.map((ev) => ev.seq)).toEqual([2]);
+  });
 });
 
 describe('formatPushPrompt', () => {
+  test('an overdue alarm carries its number and the cue for what to do', () => {
+    const alarm = (fields: Record<string, unknown>) =>
+      formatPushPrompt(room, [{ event: 'task_overdue', task_id: 'T1', peer: 'p', age_secs: 600, alarm: 1, ...fields }]);
+    expect(alarm({})).toBe(
+      '💬 task overdue in #dagger (task_id=T1, alarm 1): no check-in from <p> for 10 min [check: a2a_call GetTask, then a follow-up on the task asking for a check-in]',
+    );
+    expect(alarm({ alarm: 3, last_nudge: true })).toContain('[last automatic nudge: tell the user, and cancel only if they ask]');
+    expect(alarm({ not_picked_up: true })).toContain(
+      "not picked up [send a follow-up on this task_id with the brief's key ask; never start a new task]",
+    );
+  });
   test('names the room and the author, as the Claude Code plugin does', () => {
     const text = formatPushPrompt(room, [{ event: 'message', author: 'peer', body: 'hello' }]);
     expect(text).toBe('💬 in #dagger, <peer>: hello');

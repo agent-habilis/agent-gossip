@@ -1177,6 +1177,43 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
   expect(prompt).toContain('failed');
 });
 
+test('a waking task_overdue asks Claude to act, and a quiet one stays a transcript line', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const overdue = (seq: number, fields: Record<string, unknown>) => ({
+    seq,
+    event: 'task_overdue',
+    task_id: `t-${seq}`,
+    peer: 'bob-ray',
+    age_secs: 600,
+    display: `💬️ task overdue · \`<bob-ray>\` · t-${seq} · no check-in for 10 min`,
+    is_visible: true,
+    ...fields,
+  });
+  const events = [
+    overdue(1, { alarm: 1, wakes: true }),
+    overdue(2, { alarm: 3, last_nudge: true, age_secs: 1810, wakes: true }),
+    overdue(3, { alarm: 1, not_picked_up: true, wakes: true }),
+    overdue(4, { alarm: 4, age_secs: 2415, wakes: false }),
+    overdue(5, { alarm: 1, waiting_user: true, wakes: false }),
+  ];
+  const { notices, waking } = splitPolledEvents(events, 'alice');
+  expect(waking.map((ev) => ev.seq)).toEqual([1, 2, 3]);
+  expect(notices.map((ev) => ev.seq), 'past the last nudge, or waiting on the user, it is only shown').toEqual([4, 5]);
+
+  expect(formatPushPrompt(room, waking).split('\n')).toEqual([
+    '💬 task overdue in #cairn-trace (task_id=t-1, alarm 1): no check-in from <bob-ray> for 10 min [check: a2a_call GetTask, then a follow-up on the task asking for a check-in]',
+    '💬 task overdue in #cairn-trace (task_id=t-2, alarm 3): no check-in from <bob-ray> for 30 min [last automatic nudge: tell the user, and cancel only if they ask]',
+    "💬 task overdue in #cairn-trace (task_id=t-3, alarm 1): no check-in from <bob-ray> for 10 min, not picked up [send a follow-up on this task_id with the brief's key ask; never start a new task]",
+  ]);
+
+  const tasks = new Map<string, TrackedTask>();
+  for (const ev of events) trackTaskEvent(tasks, ev, 'room-1', 'alice');
+  expect(
+    [1, 2, 3, 4].map((seq) => tasks.get(`t-${seq}`)?.badge),
+    'every alarm draws the hourglass, pushed or not',
+  ).toEqual(['overdue', 'overdue', 'overdue', 'overdue']);
+});
+
 test('nickname_held wakes Claude and events_lost is logged', () => {
   const { notices, waking } = splitPolledEvents(
     [

@@ -65,6 +65,14 @@ export interface SurfacedEvent {
   wakes?: boolean;
   reason?: string;
   peer?: string;
+  /** A `task_overdue`: seconds since the worker's last check-in. */
+  age_secs?: number;
+  /** A `task_overdue`: its number since the worker's agent last sent a leg. */
+  alarm?: number;
+  /** A `task_overdue`: the last alarm that asks to act, so the agent tells the user. */
+  last_nudge?: boolean;
+  /** A `task_overdue`: the worker never accepted the task. */
+  not_picked_up?: boolean;
   nickname?: string;
   lost?: number;
   /** A `gap` marker: the events before this seq aged out of the daemon's ring. */
@@ -196,14 +204,7 @@ export function formatNickRef(nickname: string | undefined): string {
 }
 
 // Presence and peer liveness: a plugin draws them in the transcript and never wakes the agent on them.
-const NOTICE_EVENTS = new Set([
-  'presence',
-  'ping_report',
-  'peer_timeout',
-  'peer_return',
-  'task_overdue',
-  'events_lost',
-]);
+const NOTICE_EVENTS = new Set(['presence', 'ping_report', 'peer_timeout', 'peer_return', 'events_lost']);
 
 /**
  * Whether this agent wrote the event. The daemon's `self` is decided by author key and wins: a nickname
@@ -215,7 +216,10 @@ export function isOwn(ev: SurfacedEvent, ownNickname: string | undefined): boole
   return Boolean(ownNickname) && ev.author === ownNickname;
 }
 
+// An overdue alarm asks the initiator's agent to act only while the daemon says it wakes: past its
+// last nudge, or about a worker that waits on its user, it is a line for the user.
 function isNotice(ev: SurfacedEvent): boolean {
+  if (ev.event === 'task_overdue') return ev.wakes !== true;
   return ev.type === 'presence' || (Boolean(ev.event) && NOTICE_EVENTS.has(ev.event ?? ''));
 }
 
@@ -332,6 +336,21 @@ export function formatEventLine(ev: SurfacedEvent): string {
 // weak model otherwise replies with send_msg, or closes a task before its initiator approves.
 export const WORKER_TASK_CUE = '[worker: task_status / task_artifact; close only after approval]';
 export const INITIATOR_TASK_CUE = '[reply or approve: a2a_call with task_id]';
+// The cues of an overdue alarm. A follow-up from the initiator's agent is what usually unsticks a
+// quiet worker; on the last nudge the user decides, and a task that was never picked up gets its ask
+// again on the same task, since a new one would leave the first open.
+export const OVERDUE_CHECK_CUE = '[check: a2a_call GetTask, then a follow-up on the task asking for a check-in]';
+export const OVERDUE_LAST_CUE = '[last automatic nudge: tell the user, and cancel only if they ask]';
+export const OVERDUE_UNPICKED_CUE = "[send a follow-up on this task_id with the brief's key ask; never start a new task]";
+
+function overdueLine(ev: SurfacedEvent, where: string): string {
+  // The twin of the daemon's display in `task_overdue_event` (emission/simple_event.rs).
+  const age = ev.age_secs ?? 0;
+  const silence = age < 60 ? `${age} s` : `${Math.floor(age / 60)} min`;
+  const unpicked = ev.not_picked_up ? ', not picked up' : '';
+  const cue = ev.last_nudge ? OVERDUE_LAST_CUE : ev.not_picked_up ? OVERDUE_UNPICKED_CUE : OVERDUE_CHECK_CUE;
+  return `💬 task overdue in ${where} (task_id=${ev.task_id ?? ''}, alarm ${ev.alarm ?? 1}): no check-in from ${formatNickRef(ev.peer)} for ${silence}${unpicked} ${cue}`;
+}
 
 function taskLine(ev: SurfacedEvent, where: string): string {
   const from = formatNickRef(ev.author);
@@ -354,6 +373,8 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
   for (const ev of events) {
     if (ev.event === 'task') {
       lines.push(taskLine(ev, where));
+    } else if (ev.event === 'task_overdue') {
+      lines.push(overdueLine(ev, where));
     } else if (ev.event === 'task_timeout') {
       lines.push(`💬 task timeout in ${where} (task_id=${ev.task_id ?? ''}): ${ev.reason ?? 'unknown'}`);
     } else if (ev.event === 'checkin_due' || ev.event === 'task_gap') {

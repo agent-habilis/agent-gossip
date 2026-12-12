@@ -44,6 +44,18 @@ test('the pushed text names the room, the sender and how to answer', () => {
   expect(text, 'the agent knows how to answer').toMatch(/agent-gossip MCP tools/);
 });
 
+test('a waking overdue alarm is posted with its cue, and a quiet one is not', () => {
+  const events = [
+    { seq: 1, event: 'task_overdue', task_id: 't-1', peer: 'narrow-copper', age_secs: 600, alarm: 1, wakes: true },
+    { seq: 2, event: 'task_overdue', task_id: 't-1', peer: 'narrow-copper', age_secs: 2415, alarm: 4, wakes: false },
+  ];
+  const { waking } = splitPolledEvents(events, 'quake-mesh');
+  expect(waking.map((ev) => ev.seq), 'past the last nudge the alarm asks nothing').toEqual([1]);
+  expect(formatPush(room, waking), 'the agent is told how to nudge the worker').toMatch(
+    /task overdue in #dagger-tack \(task_id=t-1, alarm 1\): no check-in from <narrow-copper> for 10 min \[check: a2a_call GetTask/,
+  );
+});
+
 test('a gap is posted with the batch, since the lost events may have asked something of the agent', () => {
   const gap = { event: 'gap', missed_before: 40 };
   const withEvents = formatPush(room, [{ seq: 41, event: 'message', author: 'narrow-copper', body: 'hi' }], gap);
