@@ -129,11 +129,16 @@ fn ready_event_implies_the_ipc_socket_accepts() {
 /// pollable (delivered, `is_visible: false`) but non-waking — a parked
 /// `poll --long` bell must NOT fire for it, and must still fire for the next
 /// real message, carrying the meta echo along in the same batch.
+///
+/// The waking message comes from another peer: the echo of the agent's own
+/// chat does not wake the bell either, since the tool that sent it answered.
 #[test]
 fn bell_ignores_own_meta_report_but_delivers_it_with_the_next_message() {
-    use std::io::Read as _;
-
     let (_daemon, mesh, nick) = spawn_create("bellmeta");
+    let peer = Node::join(&mesh, "bellmeta-peer");
+    common::await_link_cli(&mesh, &peer.nickname, &nick);
+    // Drain the join and the probes, so only the meta report is unread.
+    let _ = cli_poll(&mesh, &nick, None);
 
     // The create flow's self report: the agent writes its own entry, as the MCP join tool does.
     let merge = r#"{"model":"test-model","status":"idle"}"#;
@@ -153,37 +158,11 @@ fn bell_ignores_own_meta_report_but_delivers_it_with_the_next_message() {
     assert!(out.status.success(), "meta merge failed");
 
     // Arm the bell AFTER the report landed: it must park, not fire.
-    let mut bell_command = test_cmd();
-    bell_command
-        .args(["poll", "--gossip", &mesh, "--nickname", &nick, "--long"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut bell: Child = bell_command.spawn().expect("bell spawns");
-    // Give an immediate fire ample time to have exited.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(
-        bell.try_wait()
-            .expect("polling a child we own and have not reaped cannot hit an OS error")
-            .is_none(),
-        "the bell fired on the agent's own meta report"
-    );
+    let mut bell = park_bell(&mesh, &nick);
 
-    // A real message wakes it, and the batch carries the meta echo along.
-    let _ = cli_message_checked(&mesh, &nick, "wake up");
-    let deadline = Instant::now() + MSG_TIMEOUT;
-    while bell
-        .try_wait()
-        .expect("polling a child we own and have not reaped cannot hit an OS error")
-        .is_none()
-    {
-        assert!(Instant::now() < deadline, "bell never woke on a message");
-        std::thread::sleep(POLL);
-    }
-    let mut body = String::new();
-    let mut bell_stdout = bell.stdout.take().expect("piped");
-    bell_stdout
-        .read_to_string(&mut body)
-        .expect("read bell output");
+    // A peer's message wakes it, and the batch carries the meta echo along.
+    let _ = cli_message_checked(&mesh, &peer.nickname, "wake up");
+    let body = common::wait_bell_output(&mut bell);
     assert!(
         body.contains(r#""event":"meta""#),
         "meta rode along: {body}"
