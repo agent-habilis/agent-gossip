@@ -23,7 +23,11 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache: false`: fmt compiles nothing, so restoring and saving the
+      # build cache costs time and buys nothing.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - run: cargo fmt --all -- --check
 
   # The rules of the Google Rust Style Guide that no lint checks. Each script keeps its
@@ -60,7 +64,11 @@ jobs:
           bun test scripts/naming/naming.test.ts
           bun scripts/naming/naming.ts
       # Needs a Rust toolchain: the test runs rustdoc and clippy on a scratch crate.
+      # `cache: false`: that crate builds in a temp `CARGO_TARGET_DIR`, which the
+      # cache never holds.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - name: Doc lints
         run: bun test scripts/rustdoc-lints/rustdoc-lints.test.ts
 
@@ -69,14 +77,28 @@ jobs:
   # change the gate without a commit.
   advisories:
     runs-on: ubuntu-latest
+    env:
+      CARGO_DENY_VERSION: 0.20.2
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache: false`: the job compiles nothing but cargo-deny. The build cache
+      # is keyed on the lockfiles, so each bump of Cargo.lock lost the cargo-deny
+      # binary and paid its install again. The cache below keeps that binary
+      # under a key that only its version and the runner OS change.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - id: cargo-deny-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}
+      - if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked "cargo-deny@$CARGO_DENY_VERSION"
       - name: Advisories
         run: |
-          cargo install --locked cargo-deny@0.20.2
           for manifest in Cargo.toml crates/agent-gossip-wasm-client/Cargo.toml; do
             cargo deny --manifest-path "$manifest" --locked --config deny.toml check advisories
           done
@@ -130,7 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     # Per-shard cap: a shard is a workspace build (~2m warm, longer on a
     # cold `rust-cache` run that recompiles the whole iroh/gossip/DHT
     # graph) plus at most the reliability slice. Well clear of both, and
@@ -150,10 +172,10 @@ jobs:
       # build, never a hand-maintained list that a new test file could
       # silently fall off.
       #
-      # `--profile ci` is release-quality runtime (opt-level=3,
-      # panic=abort) without LTO — fast enough build for CI, fast enough
+      # `--profile ci` is release-quality runtime (opt-level=3) without
+      # LTO and with panic=unwind — fast enough build for CI, fast enough
       # crypto/network paths for integration tests. See Cargo.toml
-      # `[profile.ci]` for why LTO is off.
+      # `[profile.ci]` for why LTO is off and why it unwinds.
       #
       # `--workspace`, not `-p agent-gossip`: it also covers the shared test
       # harness (`agent-gossip-test-fixtures`). The engine's own
@@ -164,10 +186,13 @@ jobs:
       # `--exclude tasks`: the dev-only `cargo task` crate has no tests at
       # all, so under `--workspace` CI paid to build it — and its
       # `clap_mangen` line — under an optimizing profile purely to run
-      # nothing. `cargo task lint`/`ci` still cover it locally. Both steps
-      # below take that same flag set.
-      - name: Build workspace artifacts
-        run: cargo build --workspace --exclude tasks --profile ci
+      # nothing. `cargo task lint`/`ci` still cover it locally.
+      #
+      # No separate `cargo build` step: `cargo test` already builds the
+      # `agent-gossip` bin that the subprocess tests exec, and a plain
+      # `cargo build` resolves other features (the dev-dependencies add
+      # `test-fixtures` to habilis-network), so it rebuilt the engine and
+      # the app a second time for nothing.
       - name: Build test binaries
         run: |
           cargo test --workspace --exclude tasks --profile ci --no-run \
@@ -178,10 +203,29 @@ jobs:
       # printed: a shard that silently ran nothing is visible in the log,
       # not inferred from a green check.
       #
-      # `gossip_network` is pinned to shard 1 rather than left to the
-      # round-robin: at ~5m it is longer than every other binary combined,
-      # so isolating it makes the shards even instead of stacking it on
-      # top of an already-full slice.
+      # The split is by measured time, not round-robin: a round-robin put
+      # churn_repro (~205s), task_overdue (~105s) and monitor_contract
+      # (~75s) on one shard, which took ~525s while shard 2 took ~165s.
+      # `gossip_network` alone took ~370s, so it was the floor of the job; it
+      # now runs as two units. `HEAVY` names its four longest tests (~168s at
+      # `--test-threads=2`), which run `--exact` on shard 2. Every other test of
+      # the binary (~214s) runs `--exact --skip <HEAVY>` on shard 1, so a new
+      # test lands there. Before it runs, the step lists both selections and
+      # fails unless HEAVY matches 4 tests and the rest is the whole list minus
+      # those 4: each test runs exactly once, and a renamed HEAVY test is a red
+      # step, not a silent move of 168s onto shard 1.
+      #
+      #   shard 1: gossip_network (rest), stability                    ~247s
+      #   shard 2: gossip_network (HEAVY), task_overdue                ~272s
+      #   shard 3: churn_repro, monitor_contract                       ~280s
+      #   shard 4: every other binary, so a new test file lands here   ~273s
+      #
+      # Times are from a `--profile ci` run of every binary; re-measure and
+      # move a unit when one shard outgrows the others. Keep HEAVY to serial
+      # tests: `leave_removes_nothing_while_the_lock_of_the_member_is_held`
+      # (serial) fails whenever `leave_explicit_target_stops_only_that_mesh`
+      # (not serial) runs beside it, so those two must not be split into a
+      # half-sized process whose neighbours differ from the whole binary's.
       #
       # `--test-threads=2`, not 4 (kept in sync with `cargo task ci`/`test`):
       # the daemon-spawning reliability tests in `gossip_network.rs` assert
@@ -189,10 +233,10 @@ jobs:
       # anti-entropy). At 4 those active windows overlap and starve each
       # other's timing, flaking even though the daemons mesh fine; 2 still
       # overlaps the long deliberate sleeps for speed.
-      - name: Run shard ${{ matrix.shard }} of 3
+      - name: Run shard ${{ matrix.shard }} of 4
         env:
           SHARD: ${{ matrix.shard }}
-          TOTAL: 3
+          TOTAL: 4
         run: |
           set -uo pipefail
           # `while read`, not `mapfile`: mapfile is bash 4+, and this loop
@@ -209,28 +253,61 @@ jobs:
           printf '%s\n' "${ALL[@]}"
           echo "::endgroup::"
 
-          mine=(); rest=0
+          # The longest tests of `gossip_network`, run apart from the rest of the binary.
+          HEAVY=(
+            test_flap_storm_all_rosters_recover
+            test_first_message_after_post_departure_join_is_delivered
+            test_creator_sigkill_independence
+            test_lone_creator_never_trips_starvation
+          )
+          heavy_args=(--exact "${HEAVY[@]}")
+          rest_args=(--exact)
+          for t in "${HEAVY[@]}"; do rest_args+=(--skip "$t"); done
+
+          # A unit is `<exe>` (the whole binary) or `<exe>#heavy` / `<exe>#rest`.
+          mine=()
           for exe in "${ALL[@]}"; do
             stem=$(basename "$exe"); stem=${stem%-*}
             if [ "$stem" = gossip_network ]; then
-              want=1
-            else
-              want=$(( rest % (TOTAL - 1) + 2 )); rest=$(( rest + 1 ))
+              [ "$SHARD" -eq 1 ] && mine+=("$exe#rest")
+              [ "$SHARD" -eq 2 ] && mine+=("$exe#heavy")
+              continue
             fi
+            case "$stem" in
+              stability) want=1 ;;
+              task_overdue) want=2 ;;
+              churn_repro|monitor_contract) want=3 ;;
+              *) want=4 ;;
+            esac
             [ "$want" -eq "$SHARD" ] && mine+=("$exe")
           done
 
-          echo "Shard $SHARD/$TOTAL selected ${#mine[@]} of ${#ALL[@]} binaries"
+          echo "Shard $SHARD/$TOTAL selected ${#mine[@]} units of ${#ALL[@]} binaries"
           status=0
-          for exe in "${mine[@]}"; do
+          for unit in "${mine[@]}"; do
+            exe=${unit%%#*}
             name=$(basename "$exe")
+            args=()
+            case "$unit" in
+              *'#heavy')
+                # Guard the split: HEAVY must match its own length, and the two
+                # selections must add up to the binary's whole list.
+                all=$("$exe" --list 2>/dev/null | grep -c ': test$')
+                nheavy=$("$exe" --list "${heavy_args[@]}" 2>/dev/null | grep -c ': test$')
+                nrest=$("$exe" --list "${rest_args[@]}" 2>/dev/null | grep -c ': test$')
+                echo "$name: $all tests = $nheavy heavy + $nrest rest"
+                if [ "$nheavy" -ne "${#HEAVY[@]}" ] || [ $((nheavy + nrest)) -ne "$all" ]; then
+                  echo "::error::the HEAVY list of $name no longer matches its tests"; exit 1
+                fi
+                args=("${heavy_args[@]}") ;;
+              *'#rest') args=("${rest_args[@]}") ;;
+            esac
             # `--nocapture` for the mDNS lane only: it skips itself when the
             # host cannot send multicast, and libtest hides a passing test's
             # output, so without this the skip would read as a silent pass.
-            extra=""
-            case "$name" in topic_split-*) extra="--nocapture" ;; esac
-            echo "::group::$name"
-            "$exe" --test-threads=2 $extra || status=1
+            case "$name" in topic_split-*) args+=(--nocapture) ;; esac
+            echo "::group::$unit"
+            "$exe" --test-threads=2 ${args[@]+"${args[@]}"} || status=1
             echo "::endgroup::"
           done
           exit $status
@@ -259,7 +336,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache-workspaces`: the client is its own workspace with its own
+      # `target/`. The default (the root workspace) caches a `target/` that
+      # this job never builds into, and never caches the one it does.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-workspaces: crates/agent-gossip-wasm-client
       - run: rustup target add wasm32-unknown-unknown
       - run: >-
           cargo check --manifest-path crates/agent-gossip-wasm-client/Cargo.toml

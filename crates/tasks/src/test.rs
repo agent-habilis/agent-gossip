@@ -14,14 +14,12 @@ pub(crate) fn run() -> TaskOutcome {
     // once let a log-asserting test pass locally while failing 100% in CI.
     //
     // The trade: the one `debug_assert!` (in `lookup`) no longer fires here.
-    output::status("Building", "test binaries (ci profile)");
-    // `cargo build` as well as `cargo test --no-run`, under the same profile:
-    // `cargo test` builds test targets plus the bins an integration test execs,
-    // and the suite's subprocess layer runs the real `agent-gossip` binary.
-    Invocation::cargo(["build", "--workspace", "--profile", "ci"])
-        .quiet()
-        .run()?;
-
+    //
+    // No `cargo build` before the runs: `cargo test` builds the `agent-gossip`
+    // bin that the subprocess layer execs, and a plain `cargo build` resolves
+    // other features (the dev-dependencies add `test-fixtures` to the engine),
+    // so it compiled the engine and the app a second time for nothing.
+    //
     // Two runs at different parallelism: the suites want opposite thread counts.
     // The subprocess reliability tests (`gossip_network.rs`: SIGSTOP storms,
     // beacon migration, backfill, flap storms) oversubscribe the host at -j4
@@ -41,19 +39,23 @@ pub(crate) fn run() -> TaskOutcome {
     // `serial_guard()` is a process-local mutex, so two processes of the same
     // binary would each take their own gate and not serialize at all.
     //
-    // `--workspace`, not `-p agent-gossip`: the engine crate holds the wire
-    // version, every crypto byte-domain and `runtime_base()`, and its snapshots
-    // pin the frame format. Scoped to the app, none of that was ever tested and a
-    // stale engine snapshot stayed green. `--no-fail-fast` because cargo otherwise
-    // stops at the first failing binary and leaves every later one unreported,
-    // which reads as "only one thing broke".
+    // `--workspace --exclude tasks`, the same set as the CI test job: it covers the
+    // shared test harness (`agent-gossip-test-fixtures`) and `slot-template`, whose
+    // renderer decides the bytes of every embedded skill. The engine is a git
+    // dependency now and its own repo runs its tests. `tasks` has no tests, and
+    // under `--profile ci` it would only build `clap_mangen` with optimizations.
+    // `--no-fail-fast` because cargo otherwise stops at the first failing binary
+    // and leaves every later one unreported, which reads as "only one thing broke".
     //
     // Both runs always happen and a red in either fails the task at the end. A
     // `?` after the first run once returned early on a red there, so the
     // adversarial binary never ran and its own red stayed hidden.
+    output::status("Running", "tests (ci profile)");
     let workspace = Invocation::cargo([
         "test",
         "--workspace",
+        "--exclude",
+        "tasks",
         "--profile",
         "ci",
         "--no-fail-fast",
