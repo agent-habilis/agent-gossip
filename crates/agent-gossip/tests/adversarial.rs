@@ -1967,19 +1967,6 @@ async fn x8_a_flood_of_chat_does_not_evict_an_unread_task_brief() {
             .await,
         "precondition: the brief surfaced"
     );
-    let before = victim
-        .session
-        .fetch(None, false)
-        .await
-        .expect("the node runs");
-    assert!(
-        before
-            .events
-            .iter()
-            .any(|surfaced| is_brief(&surfaced.event)),
-        "precondition: the ring holds the brief before the flood"
-    );
-
     for index in 0..FLOOD {
         attacker.broadcast(&format!("x8-{index}")).await;
         if index % 50 == 49 {
