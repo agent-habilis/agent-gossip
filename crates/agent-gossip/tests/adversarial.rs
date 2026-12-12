@@ -1648,6 +1648,18 @@ fn task_openings(node: &mut InProcNode) -> Vec<(String, AuthorKey, String)> {
     openings
 }
 
+fn secret_status(task_id: &str) -> TaskStatusParams {
+    let task_id = TaskId::from_uuid_str(task_id).expect("a surfaced task id is a uuid");
+    let progress = Progress::try_from(1u8).expect("1 is a percent");
+    let note = Some("secret-status".to_owned());
+    let leg = WorkerLeg::parse(TaskState::Working, note, Some(progress), false);
+    TaskStatusParams::new(task_id, leg.expect("a working leg with progress"))
+}
+
+fn event_lines(node: &mut InProcNode) -> Vec<String> {
+    node.events().iter().filter_map(event_json).collect()
+}
+
 async fn inject_offer(
     attacker: &InProcNode,
     key: &test_key::TestKey,
@@ -1708,19 +1720,8 @@ async fn x1_a_task_brief_under_a_held_nickname_is_refused() {
         println!("X1 surfaced author={author} author_key={author_key}");
         println!("X1 friend_key={friend_key}");
         println!("X1 imposter_key={}", test_key::author_key_of(&imposter));
-        let status = victim
-            .session
-            .task_status(TaskStatusParams::new(
-                TaskId::from_uuid_str(task_id).expect("a surfaced task id is a uuid"),
-                WorkerLeg::parse(
-                    TaskState::Working,
-                    Some("secret-status".to_owned()),
-                    Some(Progress::try_from(1u8).expect("1 is a percent")),
-                    false,
-                )
-                .expect("a working leg with progress"),
-            ))
-            .await;
+        let leg = secret_status(task_id);
+        let status = victim.session.task_status(leg).await;
         // The imposter publishes no seal key, so the send can fail; the error names the addressee.
         match status {
             Ok(frame) => println!("X1 status leg sent: {:?}", frame.kind),
@@ -1742,13 +1743,14 @@ const CONTROL_TEXT: &str = "a\u{1b}]0;x\u{7}b\rc";
 
 /// The `display` strings of the events of `node` that carry `marker`.
 fn displays(node: &mut InProcNode, marker: &str) -> Vec<String> {
-    node.events()
-        .iter()
-        .filter_map(event_json)
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
-        .filter_map(|value| value["display"].as_str().map(str::to_owned))
-        .filter(|display| display.contains(marker))
-        .collect()
+    let lines = event_lines(node);
+    let all = lines.iter().filter_map(|line| display_of(line));
+    all.filter(|display| display.contains(marker)).collect()
+}
+
+fn display_of(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    value["display"].as_str().map(str::to_owned)
 }
 
 fn breaks_a_line(display: &str) -> bool {
@@ -1838,10 +1840,8 @@ async fn x2_a_peer_text_cannot_forge_a_display_line() {
     // The filename can sit outside `display`, so find the event by its whole line.
     let deadline = Instant::now() + MSG_TIMEOUT;
     let line = loop {
-        let found = victim
-            .events()
-            .iter()
-            .filter_map(event_json)
+        let found = event_lines(&mut victim)
+            .into_iter()
             .find(|line| line.contains("name6"));
         if found.is_some() || Instant::now() >= deadline {
             break found.expect("precondition: the file artifact surfaced");
@@ -1886,12 +1886,13 @@ fn x3_a_nickname_cannot_hold_shell_syntax() {
         let by_type = Nickname::try_new(case).is_ok();
         // A test build gives `Nickname` a `From<&str>` that panics, and clap takes it before
         // `FromStr`. So a panic here is a refusal too.
-        let by_cli = std::panic::catch_unwind(|| {
-            agent_gossip::cli_command()
-                .try_get_matches_from(["agent-gossip", "create", "--nickname", case])
-                .is_ok()
-        })
-        .unwrap_or(false);
+        let parse = std::thread::spawn(move || {
+            let command = agent_gossip::cli_command();
+            let parsed =
+                command.try_get_matches_from(["agent-gossip", "create", "--nickname", case]);
+            parsed.is_ok()
+        });
+        let by_cli = parse.join().unwrap_or(false);
         println!("X3 {case:?}: try_new accepts={by_type} cli accepts={by_cli}");
         if by_type || by_cli {
             accepted.push(case);
@@ -2046,33 +2047,19 @@ async fn x1b_a_real_member_cannot_get_the_status_legs_under_another_nickname() {
     println!("X1b attacker_key={attacker_key}");
     let mut received = false;
     if let Some((_, _, task_id)) = &forged {
-        let status = victim
-            .session
-            .task_status(TaskStatusParams::new(
-                TaskId::from_uuid_str(task_id).expect("a surfaced task id is a uuid"),
-                WorkerLeg::parse(
-                    TaskState::Working,
-                    Some("secret-status".to_owned()),
-                    Some(Progress::try_from(1u8).expect("1 is a percent")),
-                    false,
-                )
-                .expect("a working leg with progress"),
-            ))
-            .await;
+        let leg = secret_status(task_id);
+        let status = victim.session.task_status(leg).await;
         let sent = status.as_ref().map(|frame| frame.id.clone());
         println!("X1b status leg sent={sent:?}");
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let arrived = std::iter::from_fn(|| wire.try_recv().ok())
-            .find(|frame| sent.as_ref().is_ok_and(|id| *id == frame.id));
+        let mut frames = std::iter::from_fn(|| wire.try_recv().ok());
+        let arrived = frames.find(|frame| sent.as_ref().is_ok_and(|id| *id == frame.id));
         if let Some(frame) = &arrived {
             println!("X1b attacker got the leg, body: {}", frame.body.as_str());
         }
         received = arrived.is_some();
-        let surfaced_to_attacker = attacker
-            .events()
-            .iter()
-            .filter_map(event_json)
-            .any(|line| line.contains("secret-status"));
+        let lines = event_lines(&mut attacker);
+        let surfaced_to_attacker = lines.iter().any(|line| line.contains("secret-status"));
         println!("X1b surfaced to the attacker session: {surfaced_to_attacker}");
         received |= surfaced_to_attacker;
     }

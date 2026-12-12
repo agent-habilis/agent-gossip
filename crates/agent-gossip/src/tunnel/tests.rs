@@ -441,10 +441,10 @@ async fn x5_the_origin_never_sees_the_token_of_a_second_request() {
     .await;
 
     let text = String::from_utf8_lossy(&seen.lock().expect("no holder panics")).into_owned();
-    println!(
-        "X5 token bridge origin saw: {:?}",
-        text.replace(&token, "<token>")
-    );
+    println!("X5 token bridge origin saw: {:?}", {
+        let pieces: Vec<&str> = text.split(&token).collect();
+        pieces.join("<token>")
+    });
     assert!(
         text.contains("GET /first"),
         "precondition: the first request arrived"
