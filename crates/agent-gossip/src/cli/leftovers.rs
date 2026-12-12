@@ -312,7 +312,8 @@ fn remove_old_log(path: &Path, now: SystemTime) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::{DirBuilderExt as _, symlink};
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
@@ -326,7 +327,12 @@ mod tests {
     fn scratch(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("leftovers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).expect("the temp dir is writable");
+        // Mode 0700 at any umask: create_dir_all gives 0775 at umask 002, which the registry refuses.
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&base)
+            .expect("the temp dir is writable");
         base
     }
 
