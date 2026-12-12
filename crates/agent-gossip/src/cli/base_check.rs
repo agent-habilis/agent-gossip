@@ -1,3 +1,29 @@
+use std::path::Path;
+
+use anyhow::{Result, bail};
+use habilis_network::util::{RuntimeBaseCheck, check_runtime_base};
+
+/// Fail when the runtime base cannot be trusted. A client writes nothing into a base that another user can
+/// change (a link, a file, a folder of another user, or one that group or others can write), because the
+/// other user chose what is behind it. An absent base is fine: nothing is there, and this never makes it.
+pub(super) fn trusted(base: &Path) -> Result<()> {
+    let remedy = "point the runtime dir elsewhere with AGENT_GOSSIP_RUNTIME_DIR";
+    match check_runtime_base(base) {
+        Ok(RuntimeBaseCheck::Private | RuntimeBaseCheck::Absent) => Ok(()),
+        Ok(RuntimeBaseCheck::Refused(error)) | Err(error) => {
+            bail!(
+                "the runtime base {} cannot be trusted: {error}; {remedy}",
+                base.display()
+            )
+        }
+        // The enum is `non_exhaustive`: a result that a later engine adds is refused until it is handled.
+        Ok(_) => bail!(
+            "the runtime base {} cannot be trusted: the check gave an unknown result; {remedy}",
+            base.display()
+        ),
+    }
+}
+
 #[cfg(test)]
 pub(super) mod fixtures {
     use std::os::unix::fs::{PermissionsExt as _, symlink};

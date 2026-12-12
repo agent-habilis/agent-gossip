@@ -5,7 +5,7 @@ use habilis_network::util::process;
 use habilis_network::util::process_start::ProcessStart;
 
 use super::args::SessionFileOpts;
-use super::session;
+use super::{base_check, session};
 
 pub(super) fn session_file(options: &SessionFileOpts) -> Result<()> {
     let path = session_file_path(&crate::runtime_base(), options.session_pid)?;
@@ -27,6 +27,8 @@ fn session_file_path(base: &Path, pid: u32) -> Result<PathBuf> {
             "the system gave no start time for pid {pid}, so no session file is named: {error}"
         ),
     };
+    // After the pid checks, so a bad pid keeps its own message. The skill line writes in this folder.
+    base_check::trusted(base)?;
     Ok(base.join("sessions").join(session_file_name(pid, start)))
 }
 
