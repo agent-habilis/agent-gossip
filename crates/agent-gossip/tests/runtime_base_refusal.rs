@@ -9,7 +9,9 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use agent_gossip_test_fixtures::test_cmd;
+use agent_gossip::TaskState;
+use agent_gossip::a2a::status_update_params;
+use agent_gossip_test_fixtures::{InProcNode, MSG_TIMEOUT, task_id_of, test_cmd, warm_up};
 use habilis_network::protocol::MeshId;
 use habilis_network::util::mesh_runtime_dir;
 
@@ -269,5 +271,104 @@ fn an_own_private_base_sweeps_the_files_of_a_dead_member() {
     assert!(
         kept.is_empty(),
         "a dead member of a private base is swept by session and by leave, socket and chunk folder: {kept:#?}"
+    );
+}
+
+/// The Stop hook's probe, with the args of `skills/shared/bell-hook.yaml` (the grace is 0 so a test
+/// does not wait).
+const BELL_CHECK: &[&str] = &["bell-check", "--session-pid", "4242", "--grace-ms", "0"];
+
+#[test]
+fn bell_check_under_a_refused_base_fails_names_the_base_and_blocks_nothing() {
+    let scratch = Scratch::new("bell");
+    let link = scratch.link_to_own_folder();
+    let open = scratch.folder("open", 0o777);
+    let mut failures = Vec::new();
+    for (label, base) in [("a link", &link), ("a folder others can write", &open)] {
+        let output = run(base, BELL_CHECK);
+        let named = stderr_of(&output).contains(&base.display().to_string());
+        // A decision on stdout would stop the agent from ending its turn.
+        let silent = !String::from_utf8_lossy(&output.stdout).contains("decision");
+        if output.status.success() || !named || !silent {
+            failures.push(format!(
+                "under {label}: exit {:?}, stdout {:?}, stderr {:?}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout),
+                stderr_of(&output)
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "bell-check must exit non-zero, name the base and print no decision: {failures:#?}"
+    );
+}
+
+/// A blob ticket that decodes, from a worker that returns a file. `a2a fetch` decodes the ticket
+/// before it looks for the session of a nickname, so the test needs a real one.
+async fn a_blob_ticket() -> String {
+    let mut alice = InProcNode::create("t-base-ticket").await;
+    let mut bob = InProcNode::join(&alice.mesh, "t-base-ticket-bob").await;
+    warm_up(&alice, &mut [&mut bob]).await;
+    warm_up(&bob, &mut [&mut alice]).await;
+    let response = alice
+        .create_task("t-base-ticket-bob", "render the report")
+        .await;
+    let task_id = task_id_of(&response);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+    let path = std::env::temp_dir().join(format!("base-refusal-ticket-{}.bin", std::process::id()));
+    std::fs::write(&path, vec![0x5a_u8; 128 * 1024]).expect("the temp dir is writable");
+    bob.task_artifact_file(&task_id, &path).await;
+    assert!(
+        alice
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "the initiator saw the file result"
+    );
+    let (artifact, _) = alice
+        .tasks()
+        .into_iter()
+        .find(|(message, _)| {
+            status_update_params::frame_task_state(message) == Some(TaskState::InputRequired)
+        })
+        .expect("the initiator surfaced the artifact");
+    let payload: serde_json::Value = serde_json::from_str(artifact.body.as_str())
+        .expect("the decrypted artifact payload is JSON");
+    let url = payload["artifact"]["parts"][0]["url"]
+        .as_str()
+        .expect("the file part carries a url")
+        .to_owned();
+    std::fs::remove_file(&path).ok();
+    alice.leave().await;
+    bob.leave().await;
+    url
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a2a_fetch_by_nickname_under_a_linked_base_names_the_base() {
+    let ticket = a_blob_ticket().await;
+    let scratch = Scratch::new("fetch");
+    let link = scratch.link_to_own_folder();
+
+    let output = run(
+        &link,
+        &["a2a", "fetch", &ticket, "--nickname", "swift-cedar"],
+    );
+
+    let stderr = stderr_of(&output);
+    assert!(
+        !output.status.success(),
+        "a fetch by nickname must fail under a refused base"
+    );
+    assert!(
+        stderr.contains(&link.display().to_string()),
+        "the error names the base, stderr was {stderr:?}"
+    );
+    assert!(
+        !stderr.contains("no live session"),
+        "a refused base is not \"no live session\", stderr was {stderr:?}"
     );
 }
