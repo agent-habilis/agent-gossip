@@ -20,8 +20,8 @@ fn raw_status(port: u16, request: &str) -> u16 {
     stream
         .read_to_string(&mut raw)
         .expect("the server closes the connection after the answer (Connection: close)");
-    raw.split_whitespace()
-        .nth(1)
+    let status_code = raw.split_whitespace().nth(1);
+    status_code
         .and_then(|code| code.parse().ok())
         .unwrap_or_else(|| panic!("no numeric status code in the answer: {raw:?}"))
 }
