@@ -226,55 +226,57 @@ test('a watcher whose room left and came back stops, and leaves its successor th
   }
 });
 
-test('a daemon that started before the session is seeded, even when the first lookup failed', async () => {
-  const old = { gossip: 'oldgossip001', nickname: 'me', pid: 5, started_at_ms: Date.now() - 60_000 };
-  const late = { gossip: 'lategossip01', nickname: 'me', pid: 6, started_at_ms: Date.now() + 60_000 };
-  let lookups = 0;
-  const longPollAfter: string[] = [];
-  const harness = fakePi((args, signal) => {
-    if (args[0] === 'session') {
-      lookups += 1;
-      return lookups === 1 ? failed : ok({ sessions: [old, late] });
-    }
-    const gossip = args[args.indexOf('--gossip') + 1];
-    if (args[0] === 'poll' && !isLongPoll(args)) {
-      return ok([{ seq: 5, event: 'message', author: 'p', body: 'seen before', wakes: true }]);
-    }
-    if (isLongPoll(args)) {
-      const after = args[args.indexOf('--after') + 1] ?? '';
-      longPollAfter.push(`${gossip}@${after}`);
-      if (gossip === late.gossip && after === '0') {
-        return ok([{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }]);
+for (const [label, started, pushed, polledAfter] of [
+  ['before', -60_000, [], 'oldgossip001@5'],
+  ['after', 60_000, ['💬 in #oldgossip001, <q>: brief'], 'oldgossip001@1'],
+] as const) {
+  test(`a daemon that started ${label} the session is ${started < 0 ? '' : 'not '}seeded, even when the first lookup failed`, async () => {
+    const room = { gossip: 'oldgossip001', nickname: 'me', pid: 5, started_at_ms: Date.now() + started };
+    let lookups = 0;
+    const longPollAfter: string[] = [];
+    const harness = fakePi((args, signal) => {
+      if (args[0] === 'session') {
+        lookups += 1;
+        return lookups === 1 ? failed : ok({ sessions: [room] });
       }
-      return parked(signal);
+      if (args[0] === 'poll' && !isLongPoll(args)) {
+        return ok([{ seq: 5, event: 'message', author: 'p', body: 'seen before', wakes: true }]);
+      }
+      if (isLongPoll(args)) {
+        const after = args[args.indexOf('--after') + 1] ?? '';
+        longPollAfter.push(`${room.gossip}@${after}`);
+        if (after === '0') return ok([{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }]);
+        return parked(signal);
+      }
+      return ok({});
+    });
+    try {
+      await harness.start();
+      await advance(3000);
+      expect(harness.sent.map((message) => message.content), 'a seeded daemon pushes no history').toEqual([...pushed]);
+      expect(longPollAfter, 'the poll goes on past what the daemon held').toContain(polledAfter);
+    } finally {
+      await harness.stop();
     }
-    return ok({});
   });
-  try {
-    await harness.start();
-    await advance(3000);
-    expect(harness.sent.map((message) => message.content), 'only the late daemon pushes').toEqual([
-      '💬 in #lategossip01, <q>: brief',
-    ]);
-    expect(longPollAfter, 'the old daemon polls past its history').toContain('oldgossip001@5');
-  } finally {
-    await harness.stop();
-  }
-});
+}
 
-test(`at most ${64} watchers run when the session reports 10 times as many rooms`, async () => {
-  const rooms = Array.from({ length: 640 }, (_, index) => ({ gossip: `manygossip${index}`, nickname: 'me', pid: 1000 + index }));
-  let parkedPolls = 0;
+test('one watcher runs for the room, and a room that a leave and a join replaced gets its own', async () => {
+  let room = { gossip: 'firstroom001', nickname: 'me', pid: 1001 };
+  const polled: string[] = [];
   const harness = fakePi((args, signal) => {
-    if (args[0] === 'session') return ok({ sessions: rooms });
+    if (args[0] === 'session') return ok({ sessions: [room] });
     if (!isLongPoll(args)) return ok({});
-    parkedPolls += 1;
+    polled.push(args[args.indexOf('--gossip') + 1] ?? '');
     return parked(signal);
   });
   try {
     await harness.start();
     await advance(3000);
-    expect(parkedPolls).toBe(64);
+    expect(polled, 'one long poll, of the one room').toEqual(['firstroom001']);
+    room = { gossip: 'nextroom0001', nickname: 'me', pid: 1002 };
+    await advance(6000);
+    expect(polled, 'the next room gets its own watcher').toEqual(['firstroom001', 'nextroom0001']);
   } finally {
     await harness.stop();
   }

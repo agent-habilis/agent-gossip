@@ -17,7 +17,7 @@ import {
   pruneGoneAgyState,
   pusherFile,
   readPusher,
-  roomsOf,
+  roomOf,
   runCli,
   writeJsonAtomic,
 } from './lib/host.ts';
@@ -26,8 +26,6 @@ const ROOMS_EVERY_MS = 5_000;
 const RETRY_MS = 3_000;
 // The daemon parks a long poll ~60s; the CLI re-issues on an empty window until this cap.
 const LONG_POLL_MAX_SECS = 300;
-// A room's daemon holds a bounded event log; more rooms than this per agy process are not watched.
-const MAX_ROOMS = 32;
 
 function argValue(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -80,8 +78,9 @@ export class Pusher {
   agyPid: number;
   conversationId: string;
   deps: PusherDeps;
-  // One per room of the agy process, capped at MAX_ROOMS; a room that leaves aborts its watcher.
-  watchers = new Map<string, AbortController>();
+  // The long poll of the agy process's room, by its key: a room that leaves aborts it, and the room
+  // that a leave and a join bring gets its own.
+  watcher: { key: string; controller: AbortController } | null = null;
   controller = new AbortController();
 
   constructor({ bin, dir, agyPid, conversationId }: PusherOptions, deps: PusherDeps = { cli: runCli, send: sendMessage }) {
@@ -139,36 +138,32 @@ export class Pusher {
   /** Stop at once: abort every long poll, so no `poll --long` child outlives the pusher. */
   stop(): void {
     this.controller.abort();
-    for (const watcher of this.watchers.values()) watcher.abort();
-    this.watchers.clear();
+    this.watcher?.controller.abort();
+    this.watcher = null;
     this.release();
   }
 
   async run(): Promise<void> {
     this.claim();
     while (this.running) {
-      const found = await roomsOf(this.bin, this.agyPid, this.deps.cli);
+      const found = await roomOf(this.bin, this.agyPid, this.deps.cli);
       if (found === null) {
         await sleep(ROOMS_EVERY_MS);
         continue;
       }
-      const rooms = found.slice(0, MAX_ROOMS);
-      const keys = new Set(rooms.map(roomKey));
-      for (const [key, watcher] of this.watchers) {
-        if (!keys.has(key)) {
-          watcher.abort();
-          this.watchers.delete(key);
-        }
+      const { room } = found;
+      const key = room ? roomKey(room) : null;
+      if (this.watcher && this.watcher.key !== key) {
+        this.watcher.controller.abort();
+        this.watcher = null;
       }
-      for (const room of rooms) {
-        const key = roomKey(room);
-        if (this.watchers.has(key)) continue;
+      if (room && key !== null && !this.watcher) {
         const controller = new AbortController();
-        this.watchers.set(key, controller);
+        this.watcher = { key, controller };
         this.watch(room, key, controller.signal)
           .catch(() => undefined)
           .finally(() => {
-            if (this.watchers.get(key) === controller) this.watchers.delete(key);
+            if (this.watcher?.controller === controller) this.watcher = null;
           });
       }
       await sleep(ROOMS_EVERY_MS);

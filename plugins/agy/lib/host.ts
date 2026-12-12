@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { parseSessionList } from './gossip-core.ts';
+import { parseSessionRoom } from './gossip-core.ts';
 import type { RoomEntry } from './gossip-core.ts';
 
-/** One room of the agy process, as `agent-gossip session` reports it: one this agent has a name in. */
+/** The room of the agy process, as `agent-gossip session` reports it: one this agent has a name in. */
 export type Room = RoomEntry & { nickname: string };
 
 /** The record of the pusher that serves one agy process. */
@@ -107,15 +107,23 @@ function isRoom(room: RoomEntry | null): room is Room {
   return typeof room?.gossip === 'string' && typeof room?.nickname === 'string';
 }
 
-/** The rooms `agent-gossip session` reports, as a list; empty on any failure. */
-export function parseRooms(stdout: string): Room[] {
-  return parseSessionList(stdout).filter(isRoom);
+/** The room `agent-gossip session` reports, or `null` when there is none or it cannot be read. */
+export function parseRoom(stdout: string): Room | null {
+  const room = parseSessionRoom(stdout);
+  return isRoom(room) ? room : null;
 }
 
-/** The rooms of the agy process, or `null` when the lookup failed: a failure is not a session that left them all. */
-export async function roomsOf(bin: string, agyPid: number, cli: typeof runCli = runCli): Promise<Room[] | null> {
+/**
+ * The room of the agy process, which is in one room at a time, or `null` when the lookup failed: a failure
+ * is not a session that left its room.
+ */
+export async function roomOf(
+  bin: string,
+  agyPid: number,
+  cli: typeof runCli = runCli,
+): Promise<{ room: Room | null } | null> {
   const res = await cli(bin, ['session', '--session-pid', String(agyPid)]);
-  return res.ok ? parseRooms(res.stdout) : null;
+  return res.ok ? { room: parseRoom(res.stdout) } : null;
 }
 
 /** Where the record of the pusher that serves the agy process `agyPid` lives. */

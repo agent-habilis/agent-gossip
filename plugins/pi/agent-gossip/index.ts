@@ -24,8 +24,6 @@ import {
   widgetLines,
 } from './core';
 import {
-  MAX_TRACKED_CURSORS,
-  MAX_WATCHERS,
   TASK_TICK_MS,
   type GraphRole,
   type RoomEntry,
@@ -41,7 +39,7 @@ import {
   parseEventArray,
   parseMetaDocument,
   parsePeers,
-  parseSessionList,
+  parseSessionRoom,
   pruneTasks,
   splitGap,
   splitPolledEvents,
@@ -68,14 +66,16 @@ interface RowState {
 interface Session {
   ctx: ExtensionContext;
   abort: AbortController;
-  rooms: RoomEntry[];
+  // The session's room: a session is in one room at a time.
+  room: RoomEntry | null;
   graph: GraphRole | null;
   board: TaskBoard;
-  // Keyed by watcherKey, capped at MAX_TRACKED_CURSORS: a room this session left drops its cursor.
-  cursors: Map<string, number>;
-  // Keyed by watcherKey, capped at MAX_WATCHERS: one long poll per joined daemon. A refresh that drops
-  // a room aborts its watcher; one that brings it back starts a new one, which the old must not outlive.
-  watchers: Map<string, AbortController>;
+  // The last seq the room's watcher handed on, by its watcherKey: a new daemon or room starts at 0.
+  cursor: { key: string; seq: number } | null;
+  // The long poll of the room's daemon, by its watcherKey. A refresh that drops the room aborts it; one
+  // that brings it back, or another room after a leave and a join, starts a new one, which the old must
+  // not outlive.
+  watcher: { key: string; controller: AbortController } | null;
   // The wall-clock start of this session: a daemon that started before it holds old events to skip.
   startedAt: number;
   hidden: Hidden;
@@ -191,7 +191,7 @@ export default function agentGossip(pi: ExtensionAPI) {
     const theme = current.ctx.ui.theme;
     // Room and nickname refs are blue, as in the Claude Code band: the theme's link color.
     const lines = widgetLines(
-      current.rooms,
+      current.room,
       current.graph,
       current.board,
       current.hidden,
@@ -237,7 +237,7 @@ export default function agentGossip(pi: ExtensionAPI) {
     }
   }
 
-  async function readGraph(current: Session, room: RoomEntry | undefined): Promise<GraphRole | null> {
+  async function readGraph(current: Session, room: RoomEntry | null): Promise<GraphRole | null> {
     if (current.hidden.header || !room?.nickname) return null;
     const out = await run(['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname], current.abort.signal);
     return out ? graphRoleOf(parseMetaDocument(out), room) : null;
@@ -247,12 +247,12 @@ export default function agentGossip(pi: ExtensionAPI) {
     const key = watcherKey(room);
     const nickname = room.nickname ?? '';
     const signal = AbortSignal.any([current.abort.signal, controller.signal]);
-    const live = () => !signal.aborted && current.watchers.get(key) === controller;
+    const live = () => !signal.aborted && current.watcher?.controller === controller;
     const base = ['poll', '--gossip', room.gossip, '--nickname', nickname];
     // The cursor stays below a gap until events past it come, so the next poll can answer the same marker.
     let lastGapLine = '';
     try {
-      if (startedBeforeSession(current, room) && !current.cursors.has(key)) {
+      if (startedBeforeSession(current, room) && current.cursor?.key !== key) {
         // A daemon that started before this session holds events the agent saw or does not need pushed:
         // they seed the cursor. A daemon that started later, or gives no start, holds only new events, and
         // a seed would swallow a brief sent in its first seconds.
@@ -262,11 +262,11 @@ export default function agentGossip(pi: ExtensionAPI) {
           if (snapshot === null) await sleep(RETRY_DELAY_MS, signal);
         }
         if (!snapshot || !live()) return;
-        current.cursors.set(key, maxSeqOf(snapshot, 0));
+        current.cursor = { key, seq: maxSeqOf(snapshot, 0) };
         if (applyTaskEvents(current.board, snapshot, room.gossip, nickname)) draw(current);
       }
       while (live()) {
-        const cursor = current.cursors.get(key) ?? 0;
+        const cursor = current.cursor?.key === key ? current.cursor.seq : 0;
         const out = await run(
           [...base, '--long', '--after', String(cursor), '--max-secs', String(LONG_POLL_MAX_SECS)],
           signal,
@@ -279,7 +279,7 @@ export default function agentGossip(pi: ExtensionAPI) {
           continue;
         }
         const { gap, events } = splitGap(answer);
-        const known = current.rooms.find((item) => watcherKey(item) === key) ?? room;
+        const known = current.room && watcherKey(current.room) === key ? current.room : room;
         const gapLine = gap ? formatGapLine(known, gap) : '';
         const logGap = gapLine !== '' && gapLine !== lastGapLine;
         if (logGap) {
@@ -306,10 +306,10 @@ export default function agentGossip(pi: ExtensionAPI) {
             { triggerTurn: true, deliverAs: 'followUp' },
           );
         }
-        current.cursors.set(key, maxSeqOf(events, cursor));
+        current.cursor = { key, seq: maxSeqOf(events, cursor) };
       }
     } finally {
-      if (current.watchers.get(key) === controller) current.watchers.delete(key);
+      if (current.watcher?.controller === controller) current.watcher = null;
     }
   }
 
@@ -317,38 +317,33 @@ export default function agentGossip(pi: ExtensionAPI) {
     return typeof room.started_at_ms === 'number' && room.started_at_ms < current.startedAt;
   }
 
-  function syncWatchers(current: Session): void {
-    const keys = new Set(current.rooms.filter((room) => room.nickname).map(watcherKey));
-    for (const [key, controller] of Array.from(current.watchers)) {
-      if (keys.has(key)) continue;
-      controller.abort();
-      current.watchers.delete(key);
+  function syncWatcher(current: Session): void {
+    const { room } = current;
+    const key = room?.nickname ? watcherKey(room) : null;
+    if (current.watcher && current.watcher.key !== key) {
+      current.watcher.controller.abort();
+      current.watcher = null;
     }
-    for (const key of Array.from(current.cursors.keys())) if (!keys.has(key)) current.cursors.delete(key);
-    pruneTasks(current.board, new Set(current.rooms.map((room) => room.gossip)));
-    for (const room of current.rooms) {
-      const key = watcherKey(room);
-      if (!room.nickname || current.watchers.has(key)) continue;
-      if (current.watchers.size >= MAX_WATCHERS) break;
-      if (!current.cursors.has(key) && current.cursors.size >= MAX_TRACKED_CURSORS) continue;
-      const controller = new AbortController();
-      current.watchers.set(key, controller);
-      void watch(current, room, controller);
-    }
+    if (current.cursor && current.cursor.key !== key) current.cursor = null;
+    pruneTasks(current.board, new Set(room ? [room.gossip] : []));
+    if (!room || key === null || current.watcher) return;
+    const controller = new AbortController();
+    current.watcher = { key, controller };
+    void watch(current, room, controller);
   }
 
   async function refreshOnce(current: Session): Promise<void> {
     const out = await run(['session', '--session-pid', String(process.pid)], current.abort.signal);
     if (out === null || current.abort.signal.aborted) return;
-    current.rooms = parseSessionList(out);
+    current.room = parseSessionRoom(out);
     // Before the meta lookup: a watcher of a room that left must not wake the agent while it runs.
-    syncWatchers(current);
-    current.graph = await readGraph(current, current.rooms[0]);
+    syncWatcher(current);
+    current.graph = await readGraph(current, current.room);
     if (current.abort.signal.aborted) return;
     draw(current);
   }
 
-  /** One refresh at a time: a slower run would write its older rooms over a newer one's. */
+  /** One refresh at a time: a slower run would write its older room over a newer one's. */
   function refresh(current: Session): Promise<void> {
     if (!current.refreshing) {
       current.refreshing = refreshOnce(current).finally(() => {
@@ -363,27 +358,23 @@ export default function agentGossip(pi: ExtensionAPI) {
     session.abort.abort();
     if (session.timer) clearInterval(session.timer);
     if (session.ticker) clearInterval(session.ticker);
-    for (const controller of session.watchers.values()) controller.abort();
-    session.watchers.clear();
+    session.watcher?.controller.abort();
+    session.watcher = null;
     if (session.ctx.hasUI) session.ctx.ui.setWidget(WIDGET_ID, undefined);
     session = null;
   }
 
   async function statusReport(current: Session): Promise<string> {
     await refresh(current);
-    if (current.rooms.length === 0) return '💬 not in a gossip.';
+    const { room } = current;
+    if (!room) return '💬 not in a gossip.';
+    if (!room.nickname) return formatStatusSection(room, [], {});
     const { signal } = current.abort;
-    const sections = await Promise.all(
-      current.rooms.map(async (room) => {
-        if (!room.nickname) return formatStatusSection(room, [], {});
-        const [peersOut, metaOut] = await Promise.all([
-          run(['peers', '--gossip', room.gossip, '--nickname', room.nickname], signal),
-          run(['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname], signal),
-        ]);
-        return formatStatusSection(room, parsePeers(peersOut), parseMetaDocument(metaOut));
-      }),
-    );
-    return sections.join('\n\n');
+    const [peersOut, metaOut] = await Promise.all([
+      run(['peers', '--gossip', room.gossip, '--nickname', room.nickname], signal),
+      run(['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname], signal),
+    ]);
+    return formatStatusSection(room, parsePeers(peersOut), parseMetaDocument(metaOut));
   }
 
   // The model reads the command's whole brief; the transcript shows the command as typed, as Claude
@@ -473,7 +464,7 @@ export default function agentGossip(pi: ExtensionAPI) {
 
   // Zero-turn, as in Claude Code: the report is drawn in the transcript and never reaches the model.
   pi.registerCommand('gossip-status', {
-    description: 'Show the peers and metadata of the current gossip rooms',
+    description: 'Show the peers and metadata of the current gossip room',
     handler: async () => {
       if (!session) return;
       pi.appendEntry(REPORT_TYPE, { markdown: await statusReport(session) });
@@ -514,11 +505,11 @@ export default function agentGossip(pi: ExtensionAPI) {
     const current: Session = {
       ctx,
       abort: new AbortController(),
-      rooms: [],
+      room: null,
       graph: null,
       board: emptyTaskBoard(),
-      cursors: new Map(),
-      watchers: new Map(),
+      cursor: null,
+      watcher: null,
       startedAt: Date.now(),
       hidden: hiddenParts(process.env),
       refreshing: null,

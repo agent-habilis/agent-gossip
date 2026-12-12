@@ -16,10 +16,10 @@ import {
   isAgyCommand,
   isMainModule,
   isPusherCommand,
-  parseRooms,
+  parseRoom,
   pruneGoneAgyState,
   pusherFile,
-  roomsOf,
+  roomOf,
   shellQuote,
   writeJsonAtomic,
 } from '../lib/host.ts';
@@ -77,14 +77,15 @@ test('the asked command is absolute and quoted', () => {
   expect(command, 'spaces and quotes survive sh, and the launcher detaches').toBe(
     `node '/a b/plug'\\''in/push.ts' --data '/data dir' --agy-pid 42 --detach`,
   );
-  expect(askText([room], command), 'the ask names the room').toMatch(/#dagger-tack/);
+  expect(askText(room, command), 'the ask names the room').toMatch(/#dagger-tack/);
 });
 
 test('helpers', () => {
   expect(isAgyCommand('/opt/homebrew/Caskroom/antigravity-cli/1.5.24/antigravity'), 'the cask binary').toBe(true);
   expect(isAgyCommand('/bin/zsh'), 'a shell is not agy').toBe(false);
-  expect(parseRooms('{"sessions":[{"gossip":"g","nickname":"n"},{"gossip":"x"}]}'), 'a room needs both keys').toEqual([{ gossip: 'g', nickname: 'n' }]);
-  expect(parseRooms('not json'), 'garbage reads as no rooms').toEqual([]);
+  expect(parseRoom('{"sessions":[{"gossip":"g","nickname":"n"}]}'), 'the room of the session').toEqual({ gossip: 'g', nickname: 'n' });
+  expect(parseRoom('{"sessions":[{"gossip":"x"}]}'), 'a room needs both keys').toBeNull();
+  expect(parseRoom('not json'), 'garbage reads as no room').toBeNull();
   expect(shellQuote("it's"), 'a quote closes, escapes and reopens').toBe(`'it'\\''s'`);
   expect(agentGossipBin('{{AGENT_GOSSIP_BIN}}'), 'an unsubstituted placeholder falls back to PATH').toBe('agent-gossip');
   expect(agentGossipBin('/opt/homebrew/bin/agent-gossip'), 'plug writes the absolute path').toBe('/opt/homebrew/bin/agent-gossip');
@@ -159,16 +160,18 @@ test('the records and cursors of gone agy processes are pruned, and a live one k
   expect(fs.readdirSync(path.join(dir, 'cursors'))).toEqual(['202']);
 });
 
-test('a failed session lookup is no room list, so the pusher keeps its watchers', async () => {
+test('a failed session lookup is no answer, so the pusher keeps its watcher', async () => {
   const failed = async () => ({ ok: false, stdout: '' });
   const answered = async () => ({ ok: true, stdout: '{"sessions":[{"gossip":"g","nickname":"n"}]}' });
-  expect(await roomsOf('agent-gossip', 1, failed)).toBeNull();
-  expect(await roomsOf('agent-gossip', 1, answered)).toEqual([{ gossip: 'g', nickname: 'n' }]);
+  const none = async () => ({ ok: true, stdout: '{"sessions":[]}' });
+  expect(await roomOf('agent-gossip', 1, failed)).toBeNull();
+  expect(await roomOf('agent-gossip', 1, answered)).toEqual({ room: { gossip: 'g', nickname: 'n' } });
+  expect(await roomOf('agent-gossip', 1, none), 'a session in no room').toEqual({ room: null });
 });
 
 test("a subagent's model call does not take the pusher of the conversation the user talks in", async () => {
   const dir = tempDir();
-  const deps = { rooms: async () => [room], isPusher: (pid: number) => pid === process.pid };
+  const deps = { room: async () => ({ room }), isPusher: (pid: number) => pid === process.pid };
   writeJsonAtomic(pusherFile(dir, 42), { pid: process.pid, conversationId: 'parent', started: 0 });
   expect(await stepFor(dir, 'parent', 42, deps), 'the served conversation is left alone').toBeNull();
   const step = await stepFor(dir, 'subagent', 42, deps);
@@ -232,15 +235,15 @@ test('a brief sent before the pusher started is posted, not skipped as history',
   expect(sent[0]).toMatch(/<lead>: start/);
 });
 
-test('stopping the pusher aborts every long poll, so no poll child outlives it', async () => {
-  const rooms = [1, 2].map((pid) => ({ gossip: `stoproom000${pid}`, nickname: 'me', pid }));
+test('stopping the pusher aborts the long poll, so no poll child outlives it', async () => {
+  const joined = { gossip: 'stoproom0001', nickname: 'me', pid: 1 };
   const { pusher, signals } = testPusher(async (args, signal) => {
-    if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: rooms }) };
+    if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: [joined] }) };
     return parkedPoll(signal);
   });
   void pusher.run();
   await settle();
-  expect(signals, 'one long poll per room').toHaveLength(2);
+  expect(signals, 'one long poll for the one room').toHaveLength(1);
   pusher.stop();
-  expect(signals.every((signal) => signal.aborted), 'each poll is told to end').toBe(true);
+  expect(signals.every((signal) => signal.aborted), 'the poll is told to end').toBe(true);
 });

@@ -66,7 +66,7 @@ const PLAIN: Paint = {
  * nothing to show, which clears the widget. The blank line between them is there only when both are.
  */
 export function widgetLines(
-  rooms: RoomEntry[],
+  room: RoomEntry | null,
   graph: GraphRole | null,
   board: TaskBoard,
   hidden: Hidden,
@@ -76,16 +76,14 @@ export function widgetLines(
   tick = 0,
 ): string[] | undefined {
   const lines: string[] = [];
-  const primary = rooms[0];
-  if (primary && !hidden.header) {
-    const peers = primary.peer_count ?? 1;
-    const extra = rooms.length > 1 ? ` +${rooms.length - 1}` : '';
-    const nick = primary.nickname ? ` as ${paint.accent(formatNickRef(primary.nickname))}` : '';
+  if (room && !hidden.header) {
+    const peers = room.peer_count ?? 1;
+    const nick = room.nickname ? ` as ${paint.accent(formatNickRef(room.nickname))}` : '';
     const role = graph
       ? ` · ${paint.accent(graph.node)}${graph.instance ? ` in graph ${paint.accent(graph.instance)}` : ''}`
       : '';
     lines.push(
-      `💬 on ${paint.accent(formatRoomRef(primary, 10))}${extra}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`,
+      `💬 on ${paint.accent(formatRoomRef(room, 10))}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`,
     );
   }
   const tasks = Array.from(board.tasks.values());

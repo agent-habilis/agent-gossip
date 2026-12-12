@@ -1,5 +1,3 @@
-export const MAX_TRACKED_CURSORS = 64;
-export const MAX_WATCHERS = 64;
 export const MAX_TRACKED_TASKS = 64;
 export const MAX_VISIBLE_TASKS = 5;
 export const COMPLETED_TASKS_HIDE_MS = 2 * 60 * 1000;
@@ -279,14 +277,17 @@ export function maxSeqOf(events: readonly (SurfacedEvent | null)[], floor: numbe
   return maxSeq;
 }
 
-/** The rooms `agent-gossip session` reports, as a list; empty on any failure. */
-export function parseSessionList(stdout: string): RoomEntry[] {
-  if (!stdout) return [];
+/**
+ * The room that `agent-gossip session` reports for the session, or `null` when it is in none or the answer
+ * cannot be read. A session is in one room at a time, so the list holds at most one entry.
+ */
+export function parseSessionRoom(stdout: string): RoomEntry | null {
+  if (!stdout) return null;
   try {
     const sessions = (JSON.parse(stdout) as { sessions?: unknown } | null)?.sessions;
-    return Array.isArray(sessions) ? (sessions as RoomEntry[]) : [];
+    return Array.isArray(sessions) ? ((sessions[0] as RoomEntry | undefined) ?? null) : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -360,7 +361,7 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
       const text = ev.text ? `: ${ev.text}` : '';
       lines.push(`${formatEventLine(ev)} in ${where} (task_id=${ev.task_id ?? ''}${state})${text}`);
     } else if (ev.event === 'message') {
-      // An agent in several rooms must know which one a chat came from to answer in it. The room goes
+      // The room names where the chat came from, so the agent answers there and not in this chat. It goes
       // first: the daemon's line ends with the body, where it would read as the peer's words.
       lines.push(`💬 in ${where}, ${formatEventLine(ev).replace(/^💬\uFE0F?\s*/u, '')}`);
     } else {

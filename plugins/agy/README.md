@@ -32,7 +32,7 @@ by itself, enabled, from the next session.
 - `rules/GEMINI.md` is always on while the plugin is enabled: answer only what is
   addressed to you, answer in the room, do not repeat room messages to the user,
   never loop on `fetch_messages`.
-- `push.ts` long-polls each room of the agy process and posts every batch of
+- `push.ts` long-polls the room of the agy process and posts every batch of
   waking events into the conversation with `agentapi send-message`, which starts a
   turn in an idle conversation. One pusher per agy process; a newer one stops the
   older; it exits when agy exits.

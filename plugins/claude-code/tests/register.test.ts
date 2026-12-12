@@ -20,7 +20,7 @@ import {
   graphRoleOf,
   isHiddenByEnv,
   isWorkingTask,
-  parseSessionList,
+  parseSessionRoom,
   selectVisibleTasks,
   shouldHideCompletedTasks,
   splitPolledEvents,
@@ -163,21 +163,19 @@ test('identifies and formats agent-gossip MCP tool rows compactly', () => {
   expect(formatToolSummary('list_gossips', {}, JSON.stringify({ room: null }))).toBe('gossip: not in a room');
 });
 
-test('formats AbovePrompt status band only when rooms are active', () => {
-  expect(formatAbovePromptText([])).toBeNull();
+test('formats AbovePrompt status band only when the session is in a room', () => {
+  expect(formatAbovePromptText(null)).toBeNull();
   expect(
-    formatAbovePromptText([
-      { gossip: 'abc123', name: 'swift-cedar', nickname: 'alice', peer_count: 3 },
-    ]),
+    formatAbovePromptText({ gossip: 'abc123', name: 'swift-cedar', nickname: 'alice', peer_count: 3 }),
   ).toBe('💬 on #swift-cedar as <alice> with 3 peers');
 });
 
 test('the header names the graph role and instance when the agent holds a node', () => {
-  const rooms = [{ gossip: 'abc123', name: 'dawn-abyss', nickname: 'equal-stoop', peer_count: 4 }];
-  expect(formatAbovePromptText(rooms, { node: 'worker', instance: '1df4656' })).toBe(
+  const room = { gossip: 'abc123', name: 'dawn-abyss', nickname: 'equal-stoop', peer_count: 4 };
+  expect(formatAbovePromptText(room, { node: 'worker', instance: '1df4656' })).toBe(
     '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker in graph 1df4656',
   );
-  expect(formatAbovePromptText(rooms, { node: 'worker' })).toBe(
+  expect(formatAbovePromptText(room, { node: 'worker' })).toBe(
     '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker',
   );
 });
@@ -212,13 +210,14 @@ test('only 1 and true hide the header', () => {
   expect(isHiddenByEnv('yes')).toBe(false);
 });
 
-test('parses session list JSON shapes', () => {
-  expect(parseSessionList('')).toEqual([]);
-  expect(parseSessionList('not json')).toEqual([]);
+test('parses the room of the session from its JSON', () => {
+  expect(parseSessionRoom('')).toBeNull();
+  expect(parseSessionRoom('not json')).toBeNull();
+  expect(parseSessionRoom(JSON.stringify({ sessions: [] }))).toBeNull();
   expect(
-    parseSessionList(JSON.stringify({ sessions: [{ gossip: 'g1', name: 'alpha', peer_count: 2 }] })),
-  ).toHaveLength(1);
-  expect(parseSessionList(JSON.stringify([{ gossip: 'g1' }])), 'the daemon answers an object, never a bare list').toEqual([]);
+    parseSessionRoom(JSON.stringify({ sessions: [{ gossip: 'g1', name: 'alpha', peer_count: 2 }] }))?.gossip,
+  ).toBe('g1');
+  expect(parseSessionRoom(JSON.stringify([{ gossip: 'g1' }])), 'the daemon answers an object, never a bare list').toBeNull();
 });
 
 test('registers session, command, and ui.render hooks', () => {
@@ -1758,28 +1757,20 @@ test('the header never pairs a new room with the graph role of the old room', as
 
 test('a dropped batch that comes back is submitted, not applied to the task list a second time', async ($, on) => {
   const clock = mock.clock(on);
-  const polls = new Map<string, number>();
+  let polls = 0;
   const brief = (seq: number, taskId: string, label: string) =>
-    JSON.stringify([{ seq, event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true }]);
+    ({ seq, event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true });
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
     const argv = event.argv;
     if (argv[1] === 'session') {
-      return ran(
-        JSON.stringify({
-          sessions: [
-            { gossip: 'retryroom001', nickname: 'alice', pid: 101 },
-            { gossip: 'otherroom001', nickname: 'alice', pid: 102 },
-          ],
-        }),
-      );
+      return ran(JSON.stringify({ sessions: [{ gossip: 'retryroom001', nickname: 'alice', pid: 101 }] }));
     }
     if (argv[1] !== 'poll' || !argv.includes('--long')) return ran('[]');
-    const gossip = argv[argv.indexOf('--gossip') + 1] ?? '';
-    const count = (polls.get(gossip) ?? 0) + 1;
-    polls.set(gossip, count);
-    if (gossip === 'retryroom001' && count <= 2) return ran(brief(1, 't-alpha', 'alpha'));
-    if (gossip === 'otherroom001' && count === 1) return ran(brief(1, 't-gamma', 'gamma'));
+    polls += 1;
+    // The second answer brings alpha back alone: applied again, it would rank above gamma.
+    if (polls === 1) return ran(JSON.stringify([brief(1, 't-alpha', 'alpha'), brief(2, 't-gamma', 'gamma')]));
+    if (polls === 2) return ran(JSON.stringify([brief(1, 't-alpha', 'alpha')]));
     return ran('', 1);
   });
   let alphaDrops = 0;
@@ -1800,7 +1791,7 @@ test('a dropped batch that comes back is submitted, not applied to the task list
   band.unmount();
   await $.session.end({ sessionId: 'no-reapply' } as never);
 
-  expect(polls.get('retryroom001'), 'the dropped batch came back').toBeGreaterThanOrEqual(2);
+  expect(polls, 'the dropped batch came back').toBeGreaterThanOrEqual(2);
   expect(drawn.indexOf('gamma'), 'gamma came after alpha, so it stays the newest row').toBeLessThan(drawn.indexOf('alpha'));
 });
 
