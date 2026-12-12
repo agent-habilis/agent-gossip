@@ -751,6 +751,18 @@ async fn handle_a2a_rpc(
         return;
     }
     if tag == wire::REQ {
+        // The engine refuses a session that claims a nickname which another member proved: the
+        // roster does not take that claim, but the frame still reaches the app.
+        let claimed = state.known_nickname_of(&message.key());
+        if claimed.as_ref() != Some(&message.author) {
+            tracing::warn!(
+                target: "agent_gossip::a2a",
+                requester_key = %message.key(),
+                nickname = %message.author,
+                "request dropped: the roster does not hold its signer under this nickname"
+            );
+            return;
+        }
         handle_a2a_req(A2aReqParams { message, corr }, state, app, context).await;
     } else if tag == wire::RESP && app.has_a2a_waiter(corr, &message.key()) {
         // Only act on a response to a call WE actually issued (a matching

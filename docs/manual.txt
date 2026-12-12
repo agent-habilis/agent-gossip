@@ -183,6 +183,10 @@ DESCRIPTION
               next reboot of the host, and a process that copies them can act
               as this member.
 
+              While a member holds a nickname by its proof, a node does not
+              serve a request from another member that claims it. A task
+              does not open, and the sender gets no answer.
+
 COMMANDS
        create [OPTIONS]
               Create and join a new gossip. Long-running. Prints a ready event
