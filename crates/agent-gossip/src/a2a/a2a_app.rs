@@ -595,6 +595,30 @@ impl A2aApp {
             .any(|waiter| waiter.corr == *corr && waiter.peer_key == *peer_key)
     }
 
+    /// End an offer that this node did not accept, to give its place to another one. The record
+    /// goes to the closed tasks, and the sender gets `rejected`.
+    pub(crate) fn reject_offer(&mut self, task_id: &TaskId) {
+        let Some(mut rec) = self.tasks.remove(task_id) else {
+            return;
+        };
+        rec.close(crate::a2a::TaskState::Rejected, Instant::now());
+        let seq = rec.seq.saturating_add(1);
+        self.closed_tasks.insert(
+            task_id.clone(),
+            task_record::ClosedTask {
+                peer_key: rec.peer_key,
+                peer: rec.peer,
+                state: rec.state,
+                seq,
+                owes_end: true,
+                cancel_unconfirmed: false,
+            },
+        );
+        self.owe_end(task_id, &rec.peer_key);
+        self.output
+            .task_timeout(task_id, crate::emission::TaskGoneReason::Evicted);
+    }
+
     /// Owe `peer_key` the end of `task_id`. A task that is already owed is not listed twice.
     pub(crate) fn owe_end(&mut self, task_id: &TaskId, peer_key: &AuthorKey) {
         if !self.owed_ends.iter().any(|(owed, _)| owed == task_id) {

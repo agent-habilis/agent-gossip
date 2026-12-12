@@ -208,6 +208,8 @@ pub enum TaskGoneReason {
     Timeout,
     /// The counterparty left the mesh gracefully.
     PeerLeft,
+    /// This node did not accept the offer, and gave its place to another one in a full registry.
+    Evicted,
 }
 
 /// The alarm a sender raises when a worker's agent has not checked in for 2·X. The fields are

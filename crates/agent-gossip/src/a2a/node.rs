@@ -969,6 +969,7 @@ pub(crate) fn task_admission_error(
     app: &A2aApp,
     requester: &AuthorKey,
     signer: Signer,
+    role: task_record::TaskRole,
 ) -> Option<RpcError> {
     use crate::a2a::task_record::Admission;
     use crate::a2a::tuning::TASKS_PER_PEER_CAP;
@@ -981,7 +982,7 @@ pub(crate) fn task_admission_error(
         })
     };
     let cap = signer.registry_cap();
-    match task_record::admit_new_task(&app.tasks, requester, signer) {
+    match task_record::admit_new_task(&app.tasks, requester, signer, role) {
         Admission::Ok => None,
         Admission::RegistryFull => {
             refuse(format!("this peer is holding its maximum of {cap} tasks"))
@@ -990,6 +991,21 @@ pub(crate) fn task_admission_error(
             "you already hold {TASKS_PER_PEER_CAP} live tasks with this peer"
         )),
     }
+}
+
+/// Admit an offer. A proven sender takes a place in a full registry from an offer that this node
+/// did not accept, so that a flood of members does not lock an honest one out.
+fn admit_offer(app: &mut A2aApp, requester: &AuthorKey, signer: Signer) -> Result<(), RpcError> {
+    use crate::a2a::task_record::{Admission, TaskRole};
+    let admission =
+        || task_record::admit_new_task(&app.tasks, requester, signer, TaskRole::Receiver);
+    if signer == Signer::Proven
+        && admission() == Admission::RegistryFull
+        && let Some(evicted) = task_record::offer_to_evict(&app.tasks, requester)
+    {
+        app.reject_offer(&evicted);
+    }
+    task_admission_error(app, requester, signer, TaskRole::Receiver).map_or(Ok(()), Err)
 }
 
 /// Who sent a `message/send` over RPC, and when the frame that carried it was sent.
@@ -1100,9 +1116,7 @@ fn apply_remote_leg(
                     "the opening is older than the task timeout (or the clocks differ)",
                 ));
             }
-            if let Some(error) = task_admission_error(app, requester_key, signer) {
-                return Err(error);
-            }
+            admit_offer(app, requester_key, signer)?;
             LegKind::Offer
         }
     };
@@ -1621,6 +1635,82 @@ mod classify_tests {
             app.tasks[&opened.task_id].last_skill_activity, first,
             "the replay left the clock where the first copy set it"
         );
+    }
+
+    /// 16 senders that each fill their quota, which fills the registry. Returns the last task.
+    fn flood_the_registry(app: &mut A2aApp) -> TaskId {
+        let mut last = TaskId::random();
+        for index in 0..tuning::TASKS_CAP {
+            let sender = format!("flood-{}", index / tuning::TASKS_PER_PEER_CAP);
+            last = TaskId::random();
+            serve(app, &stamped(Some(&last), Some(1)), &sender).expect("the registry has room");
+        }
+        last
+    }
+
+    #[test]
+    fn an_offer_in_a_full_registry_takes_the_place_of_the_newest_unaccepted_one() {
+        let mut app = A2aApp::new();
+        let newest = flood_the_registry(&mut app);
+
+        let honest = TaskId::random();
+        serve(&mut app, &stamped(Some(&honest), Some(1)), "honest")
+            .expect("a peer with no offer gets a place");
+
+        assert_eq!(app.tasks.len(), tuning::TASKS_CAP, "the bound holds");
+        assert!(!app.tasks.contains_key(&newest), "the newest offer left");
+        assert_eq!(
+            app.closed_tasks.get(&newest).map(|gone| gone.state),
+            Some(TaskState::Rejected),
+            "the sender must get an end for its task"
+        );
+        assert_eq!(
+            app.take_owed_ends(),
+            vec![(newest, key("flood-15"))],
+            "the daemon owes the end to the sender of the offer"
+        );
+    }
+
+    #[test]
+    fn an_offer_never_takes_the_place_of_an_accepted_task() {
+        let mut app = A2aApp::new();
+        flood_the_registry(&mut app);
+        for rec in app.tasks.values_mut() {
+            rec.state = TaskState::Working;
+        }
+
+        let refused = serve(
+            &mut app,
+            &stamped(Some(&TaskId::random()), Some(1)),
+            "honest",
+        );
+        assert_eq!(
+            refused.map(|leg| leg.news).map_err(|error| error.code),
+            Err(-32004),
+            "accepted work must not be thrown away"
+        );
+        assert!(app.take_owed_ends().is_empty(), "nothing was rejected");
+    }
+
+    #[test]
+    fn a_task_that_this_node_opened_takes_no_place_from_offers() {
+        let mut app = A2aApp::new();
+        for _ in 0..tuning::TASKS_CAP {
+            let opened = TaskRecord::open(
+                (key("worker"), Nickname::from("worker")),
+                TaskRole::Initiator,
+                TaskState::Submitted,
+                Instant::now(),
+            );
+            app.tasks.insert(TaskId::random(), opened);
+        }
+
+        serve(
+            &mut app,
+            &stamped(Some(&TaskId::random()), Some(1)),
+            "honest",
+        )
+        .expect("own tasks and offers have separate bounds");
     }
 
     /// A `SendMessage` as the initiator's daemon stamps it: the task id it minted and the seq.

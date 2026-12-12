@@ -1977,6 +1977,45 @@ async fn x7_a_task_flood_does_not_lock_out_an_honest_opener() {
     attacker.leave().await;
 }
 
+/// As x7, but each flooder is a real member: it has its own session and its own member proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn x7b_a_task_flood_by_proven_peers_does_not_lock_out_an_honest_opener() {
+    const FLOODERS: usize = 16;
+    const PER_PEER: usize = 64;
+    let mut victim = InProcNode::create("adv-x7b-victim").await;
+    let friend = InProcNode::join(&victim.mesh, "adv-x7b-friend").await;
+    common::warm_up(&friend, &mut [&mut victim]).await;
+
+    let mut flooders = Vec::new();
+    let mut accepted = 0;
+    for index in 0..FLOODERS {
+        let flooder = InProcNode::join(&victim.mesh, &format!("adv-x7b-flood-{index}")).await;
+        common::warm_up(&flooder, &mut [&mut victim]).await;
+        for _ in 0..PER_PEER {
+            let response = flooder.create_task(&victim.nickname, "flood").await;
+            accepted += usize::from(response["error"].is_null());
+        }
+        flooders.push(flooder);
+    }
+    println!(
+        "X7b proven flooders opened {accepted} of {} tasks",
+        FLOODERS * PER_PEER
+    );
+
+    let response = friend.create_task(&victim.nickname, "honest work").await;
+    println!("X7b honest opener response: {response}");
+    assert!(
+        response["error"].is_null(),
+        "an honest opener is refused after the flood: {response}"
+    );
+    let last = flooders.last_mut().expect("16 flooders joined");
+    assert!(
+        last.wait_task_state(TaskState::Rejected, Duration::from_secs(30))
+            .await,
+        "the sender of the evicted offer got no end for it"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x8_a_flood_of_chat_does_not_evict_an_unread_task_brief() {
     const FLOOD: usize = 1001;

@@ -482,9 +482,15 @@ COMMANDS
                     A peer caps how many live tasks any one
                     caller may hold with it, and refuses opens past that
                     (-32004); closing finished tasks frees the allowance.
-                    A peer holds 1024 tasks at most. The last 256 places are
-                    for callers that proved a member key, so a flood of new
-                    keys cannot take every place.
+                    A peer holds 1024 tasks that callers offered to it, and
+                    1024 tasks that it opened itself, at most. The last 256
+                    places for offers are for callers that proved a member
+                    key, so a flood of new keys cannot take every place.
+                    When the places for offers are full, an offer from such
+                    a caller can take the place of an offer that the peer did
+                    not accept. The peer takes it from the caller that holds
+                    the most of these offers, and that caller gets the state
+                    rejected. An accepted task never loses its place.
                 GetTask
                     read one task you're a party to (--task-id). A task
                     between the peer and someone else answers the same
@@ -1707,10 +1713,12 @@ JSON EVENTS
               gracefully and the task was canceled on the spot (reason
               "peer-left"). A worker that restarted has no record of the
               task and sends no beat for it, so the sender hears it as a
-              timeout. Marks the tasks widget entry as timed out.
+              timeout. The reason "evicted" means that this node did not
+              accept the offer and gave its place to another one (see
+              SendMessage). Marks the tasks widget entry as timed out.
 
                  {"event":"task_timeout","task_id":"<uuid>",
-                  "reason":"timeout"|"peer-left"}
+                  "reason":"timeout"|"peer-left"|"evicted"}
 
        task_overdue
               The initiator's daemon saw that the worker sent no check-in for

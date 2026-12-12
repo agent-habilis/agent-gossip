@@ -1799,7 +1799,8 @@ fn stamp_send_message(
         return Ok(None);
     };
     let (task_id, seq, opened) = if message["taskId"].is_null() {
-        if let Some(error) = node::task_admission_error(app, &peer.key, Signer::Proven) {
+        let role = task_record::TaskRole::Initiator;
+        if let Some(error) = node::task_admission_error(app, &peer.key, Signer::Proven, role) {
             return Err(error);
         }
         let name = peer
@@ -3301,6 +3302,25 @@ mod stamp_tests {
 
     fn send(message: &serde_json::Value) -> serde_json::Value {
         serde_json::json!({ "message": message })
+    }
+
+    #[test]
+    fn offers_from_peers_do_not_stop_this_node_from_an_opening() {
+        use crate::a2a::task_record::{TaskRecord, TaskRole};
+        let mut app = A2aApp::new();
+        for _ in 0..TASKS_CAP {
+            let offered = TaskRecord::open(
+                (AuthorKey::from([0x11; 32]), Nickname::from("flood")),
+                TaskRole::Receiver,
+                TaskState::Submitted,
+                Instant::now(),
+            );
+            app.tasks.insert(TaskId::random(), offered);
+        }
+
+        let mut params = send(&serde_json::json!({ "messageId": "m1" }));
+        stamp_send_message(&mut params, &bob(), &mut app)
+            .expect("own tasks and offers have separate bounds");
     }
 
     /// The daemon of the initiator mints the id and opens the record before the request leaves.
