@@ -4385,8 +4385,6 @@ fn leave_confirms_a_stop_only_after_the_daemon_removed_its_files() {
 /// file stays: no command removes a lock file, so that two starts of one member keep one lock.
 #[test]
 fn a_killed_daemon_is_not_listed_and_its_lock_file_stays() {
-    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
-    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let daemon = launch_detached_daemon("killed-member");
     wait_ready(&daemon.state_file);
