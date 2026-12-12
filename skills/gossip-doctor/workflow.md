@@ -14,7 +14,7 @@ agent-gossip doctor
 Specific gossip:
 
 ```bash
-agent-gossip doctor --gossip "$GOSSIP"
+agent-gossip doctor --gossip '$GOSSIP'
 ```
 
 ## Output

@@ -389,20 +389,20 @@ mod tests {
         );
     }
 
+    /// Whether a double-quoted word of `line` holds a value that the agent pastes in: a `$NAME` of
+    /// the conversation, or a `<name>` in a command. The shell sets `$PPID` and `$HOME` itself.
     fn pastes_double_quoted(line: &str) -> bool {
-        let flags = [
-            " --to ",
-            " --text ",
-            " --label ",
-            "agent-gossip topic ",
-            "agent-gossip join ",
-        ];
-        let openings = flags.map(|flag| format!("{flag}\""));
-        let mut quoted = openings.iter().flat_map(|open| line.split(open).skip(1));
-        quoted.any(|rest| {
-            rest.split('"')
-                .next()
-                .is_some_and(|value| value.contains(['$', '<']))
+        let is_command = line.contains("agent-gossip ");
+        let mut quoted = line.split('"').skip(1).step_by(2);
+        quoted.any(|word| (is_command && word.contains('<')) || names_a_pasted_value(word))
+    }
+
+    fn names_a_pasted_value(word: &str) -> bool {
+        let mut after_each_dollar = word.split('$').skip(1);
+        after_each_dollar.any(|rest| {
+            let end = rest.find(|next: char| !(next.is_ascii_uppercase() || next == '_'));
+            let name = &rest[..end.unwrap_or(rest.len())];
+            name.len() > 1 && name != "PPID" && name != "HOME"
         })
     }
 

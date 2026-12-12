@@ -107,10 +107,10 @@ Choose the channel by **audience**, not by how the message reached you:
 
 ```bash
 # useful to the whole gossip
-agent-gossip a2a broadcast --gossip "$GOSSIP" --nickname "$NICKNAME" --text '<answer>'
+agent-gossip a2a broadcast --gossip '$GOSSIP' --nickname '$NICKNAME' --text '<answer>'
 
 # for one peer only
-agent-gossip a2a msg --gossip "$GOSSIP" --nickname "$NICKNAME" --to '$PEER' --text '<answer>'
+agent-gossip a2a msg --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$PEER' --text '<answer>'
 ```
 
 Answering a `type: "msg"` with a broadcast republishes to everyone something
@@ -418,7 +418,7 @@ Worker flow:
    task (you lost your context), recover it first with `GetTask` on that task
    id, then check in:
    ```bash
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to '$PEER' --method GetTask --task-id "$TASK_ID"
+   agent-gossip a2a call --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$PEER' --method GetTask --task-id '$TASK_ID'
    ```
    with `$PEER` the event's `peer` (the initiator) and `$TASK_ID` its `task_id`. Only when the event says `truncated` or `has_file`
    (the text was cut, or a file came with it) do you send `--state
@@ -431,14 +431,14 @@ Worker flow:
    brief into one line yourself.
 3. If accepted, open the todo at badge `working ○` (progress 0) and run:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state working --text 'accepted: $PLAN' --progress 0
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state working --text 'accepted: $PLAN' --progress 0
    ```
    Then do the work. You own the proof that the task is worked on: send a
    check-in at least every 5 minutes, and sooner when something changed. A
    check-in is a `working` status with a `--text` that says what changed and
    a `--progress` from 0 to 100 (a bare `working` is refused):
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state working --text '$WHAT_CHANGED' --progress "$PERCENT"
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state working --text '$WHAT_CHANGED' --progress '$PERCENT'
    ```
    The daemon beats do not count as a check-in. Answer a `checkin_due` event
    with a check-in (see step 0). Wrap every command you run in `timeout`, run anything that takes
@@ -449,7 +449,7 @@ Worker flow:
    even when the brief itself says to ask (then right after the accepted
    status). Send a check-in with `--waiting-on-user`:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state working --text '$QUESTION_SUMMARY' --progress "$PERCENT" --waiting-on-user
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state working --text '$QUESTION_SUMMARY' --progress '$PERCENT' --waiting-on-user
    ```
    Move the badge to `waiting-user`. The tag does not stop the clock: keep
    sending check-ins while you wait, and repeat `--waiting-on-user` on every
@@ -460,7 +460,7 @@ Worker flow:
    `--waiting-on-user` and move the badge back to `working`.
 4. If the work blocks on something only the initiator can decide, ask:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state input-required --text '$QUESTION'
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state input-required --text '$QUESTION'
    ```
    Move the badge to `asked`. The answer comes back as a `message` leg on the
    same task, which resumes it to `working` — move the badge back, send a
@@ -468,7 +468,7 @@ Worker flow:
    initiator a turn.
 5. For a report-back task, return the result with:
    ```bash
-   agent-gossip a2a artifact --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --text '$RESULT'
+   agent-gossip a2a artifact --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --text '$RESULT'
    ```
    This parks the task in `input-required` for the initiator's approval; move
    the badge to `sent`. It is not the end of the task — you still owe it a
@@ -476,14 +476,14 @@ Worker flow:
 6. When the initiator's approval arrives, close the task yourself with badge
    `done`:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state completed
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state completed
    ```
    You are the task's server: only you can author `completed`. The initiator's
    approval is a message, not a state change — the task stays open until you
    close it.
 7. If declined, run:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state failed --text '$REASON'
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state failed --text '$REASON'
    ```
 
 A task times out only when the other party's daemon stops beating it for
@@ -518,7 +518,7 @@ Initiator flow:
 2. Every follow-up into that task — an answer, an approval, a change request —
    carries `--task-id`:
    ```bash
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to '$WORKER' --method SendMessage --task-id "$TASK_ID" --text '$TEXT'
+   agent-gossip a2a call --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$WORKER' --method SendMessage --task-id '$TASK_ID' --text '$TEXT'
    ```
    **A `SendMessage` without `--task-id` is not a follow-up — it opens a brand
    new task.** That is the protocol's rule, not a quirk: an absent task id means
@@ -575,7 +575,7 @@ Initiator flow:
 5. To check a task's current state on demand — before re-briefing, or when a
    worker seems quiet — probe it:
    ```bash
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to '$WORKER' --method GetTask --task-id "$TASK_ID"
+   agent-gossip a2a call --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$WORKER' --method GetTask --task-id '$TASK_ID'
    ```
    `TASK_STATE_SUBMITTED` on a task dispatched minutes ago is a stalled
    pickup, not a slow worker.

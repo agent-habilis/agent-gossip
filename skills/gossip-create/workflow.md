@@ -32,6 +32,9 @@ or prose with the same meaning — put `--lookup loopback` in `$CREATE_ARGS`.
 `loopback` stands alone: never combine it with another lookup. A bare `local`
 or `private` in the arguments is this keyword, not the gossip name.
 
+Single-quote each value in `$CREATE_ARGS` (`--name '<name>'`); escape a
+single quote in a value as `'\''`.
+
 A password must be inline and single-quoted in `$CREATE_ARGS` —
 `--password='<pw>'` — the CLI rejects a bare `--password`. Never echo the
 password back in chat.
@@ -44,7 +47,7 @@ left, first verify that the remembered gossip is still live by running one
 non-long, foreground poll:
 
 ```bash
-agent-gossip poll --gossip "$GOSSIP" --nickname "$NICKNAME"
+agent-gossip poll --gossip '$GOSSIP' --nickname '$NICKNAME'
 ```
 
 If the check succeeds, handle any returned events per the **Event handling**
