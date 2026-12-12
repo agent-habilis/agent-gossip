@@ -178,8 +178,7 @@ jobs:
       # `[profile.ci]` for why LTO is off and why it unwinds.
       #
       # `--workspace`, not `-p agent-gossip`: it also covers the shared test
-      # harness (`agent-gossip-test-fixtures`) and `slot-template`, whose
-      # renderer decides the bytes of every embedded skill. The engine's own
+      # harness (`agent-gossip-test-fixtures`). The engine's own
       # tests are not ours to run — `habilis-network` is a separate repo
       # with its own CI; this job builds it as a dependency and tests the app
       # against it.
@@ -347,3 +346,25 @@ jobs:
       - run: >-
           cargo check --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
           --target wasm32-unknown-unknown
+
+  # Validate and run tests for the embedded harness plugins (Claude Code, pi, agy).
+  # Both commands execute offline in a child of the `claude` CLI with no API key.
+  claude-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Claude Code CLI
+        run: bun add -g @anthropic-ai/claude-code
+      - name: Validate Claude Code plugin
+        run: claude plugin validate --strict plugins/claude-code
+      - name: Run Claude Code mod tests
+        run: claude plugin test plugins/claude-code
+      - name: Validate the Claude Code companion plugin
+        run: claude plugin validate --strict plugins/claude-code-ui
+      - name: Run the Claude Code companion plugin tests
+        run: claude plugin test plugins/claude-code-ui
+      - name: Run the pi extension and agy plugin tests
+        run: bun test plugins/pi/tests plugins/agy/tests

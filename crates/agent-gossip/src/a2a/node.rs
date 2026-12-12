@@ -16,12 +16,12 @@ use tokio::time::Instant as TokioInstant;
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::ipc_command::IpcCommand;
-use crate::a2a::receipt::{Receipt, ReceiptState, send_receipt};
+use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::{
-    broadcast_params, ipc_command, rpc_error, served, status_update_params, task_record, tuning,
-    wire,
+    TaskState, broadcast_params, ipc_command, rpc_error, served, status_update_params, task_record,
+    tuning, wire,
 };
 use crate::cli::bell;
 use crate::emission;
@@ -100,7 +100,7 @@ impl NodeDriver for A2aApp {
             return;
         };
         // The `a2a_port` / `a2a_token` keys are a documented contract — the
-        // manual specifies them and the skills read them — so they are named
+        // manual specifies them and local A2A clients read them — so they are named
         // here, in the layer that owns A2A, and merged into a state file the
         // engine writes without interpreting. `member` is always there: `null` means that
         // no key is kept for this node.
@@ -111,6 +111,15 @@ impl NodeDriver for A2aApp {
         }
         let member = self.member().map(|key| key.to_string());
         fields.insert("member".to_owned(), member.into());
+        // `session` and the MCP server find the daemons of a session by these two, not by the path.
+        if let Ok(serde_json::Value::Object(ownership)) = serde_json::to_value(self.ownership()) {
+            fields.extend(ownership);
+        }
+        // A status line reads the task list from this file, which the app rewrites as tasks move.
+        if let Some(path) = self.task_list_path() {
+            let shown = path.display().to_string();
+            fields.insert("tasks_file".to_owned(), shown.into());
+        }
         state_file.set_discovery(fields);
     }
 
@@ -123,6 +132,10 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
+        // A long read that the loop fulfilled was served where nothing can send: its receipts go here.
+        send_read_receipts(self, state, context).await;
+        // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
+        // engine runs after every loop turn, this one included.
         // Chase down any stalled big (unlogged) shard groups: ask their authors
         // to re-send the missing shards from their sender-side cache.
         broadcast_params::send_shard_repair_requests(
@@ -139,6 +152,7 @@ impl NodeDriver for A2aApp {
         // clean timeout, then close the blob-serving endpoint (dropping its
         // store removes the `<nick>.blobs/` spool).
         self.close_a2a_waiters();
+        self.remove_task_list();
         if let Some(server) = self.blob_server.take() {
             server.shutdown().await;
         }
@@ -155,6 +169,8 @@ impl NodeDriver for A2aApp {
     fn drain_surfaced(&mut self) {
         self.drain_delivered_legs();
         self.drain_surfaced_ring();
+        self.waited_ping.settle();
+        self.refresh_task_list();
     }
 
     fn earliest_poll_deadline(&self) -> Option<TokioInstant> {
@@ -266,16 +282,16 @@ pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, 
 /// A peer's routine check-in (a `working` status) is data, not news: it goes on
 /// the ring without a wake, like a receipt, and the sender's skill updates its
 /// badge on the next batch. It wakes only when its progress moves into another
-/// quarter, so the sender's row can show the move. An alarm that says the worker
-/// waits on its user is shown but does not wake either, since there is nothing
-/// to do.
+/// quarter, so the sender's row can show the move. An overdue alarm wakes only
+/// while it asks to act ([`OverdueNotice::asks_to_act`](crate::output_event::OverdueNotice::asks_to_act)),
+/// the same rule [`pushes`] follows.
 pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
     use emission::OutputEvent;
-    if is_self_task_echo(event) {
+    if is_own_echo(event) {
         return false;
     }
     match event {
-        OutputEvent::TaskOverdue { notice } => !notice.waiting_user,
+        OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         // A beat is plumbing: it never wakes, whatever else the filter of the poll does.
         OutputEvent::Task { message, .. } if is_beat_frame(message) => false,
         OutputEvent::Task {
@@ -303,6 +319,56 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
     }
 }
 
+/// Whether a harness plugin that pushes events into the agent's turn should
+/// hand it this one: the rule every plugin follows, stamped on each polled
+/// event as `wakes`. Stricter than [`wakes`], which rings the bell of an agent
+/// that pulls: here presence and peer liveness are notices for the user, not
+/// turns, and a task leg is pushed only when it asks the agent to act (a
+/// message, a question or review, or a task that ended without a result), and an
+/// overdue alarm by the rule [`wakes`] follows. The agent's own frames never are.
+pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
+    use emission::OutputEvent;
+    match event {
+        OutputEvent::Message { is_self, .. } | OutputEvent::TaskMessage { is_self, .. } => !is_self,
+        OutputEvent::Task {
+            message, is_self, ..
+        } => !is_self && !is_beat_frame(message) && task_asks_to_act(message),
+        OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
+        OutputEvent::NicknameHeld { .. }
+        | OutputEvent::TaskTimeout { .. }
+        | OutputEvent::CheckinDue { .. }
+        | OutputEvent::TaskGap { .. } => true,
+        OutputEvent::Presence { .. }
+        | OutputEvent::PingReport { .. }
+        | OutputEvent::PeerTimeout { .. }
+        | OutputEvent::PeerReturn { .. }
+        | OutputEvent::Receipt { .. }
+        | OutputEvent::StateChanged { .. }
+        | OutputEvent::EventsLost { .. }
+        | OutputEvent::Info { .. }
+        | OutputEvent::Error { .. }
+        | OutputEvent::Ready { .. } => false,
+    }
+}
+
+/// Whether a task leg asks the agent to act: a question or a review park
+/// (`input-required`), a request for credentials (`auth-required`), or an end.
+/// A `completed` leg counts: a worker may complete straight from `working`
+/// with no artifact to review, and then the leg is the only news of the end.
+fn task_asks_to_act(message: &Authored) -> bool {
+    match status_update_params::frame_task_state(message) {
+        Some(
+            TaskState::InputRequired
+            | TaskState::AuthRequired
+            | TaskState::Completed
+            | TaskState::Failed
+            | TaskState::Rejected
+            | TaskState::Canceled,
+        ) => true,
+        Some(TaskState::Submitted | TaskState::Working | TaskState::Unspecified) | None => false,
+    }
+}
+
 /// Whether `message` is a status beat.
 fn is_beat_frame(message: &Authored) -> bool {
     status_update_params::status_payload(message)
@@ -312,15 +378,17 @@ fn is_beat_frame(message: &Authored) -> bool {
 /// A `working` status that is not a beat: a check-in, or the accept leg.
 fn is_working_checkin(message: &Authored) -> bool {
     status_update_params::status_payload(message).is_ok_and(|payload| {
-        !status_update_params::is_beat(&payload)
-            && payload.status.state == super::TaskState::Working
+        !status_update_params::is_beat(&payload) && payload.status.state == TaskState::Working
     })
 }
 
-fn is_self_task_echo(event: &emission::OutputEvent) -> bool {
+/// The echo of a chat message or task leg this node sent: the agent already knows it, since the
+/// tool that sent it answered.
+fn is_own_echo(event: &emission::OutputEvent) -> bool {
     matches!(
         event,
-        emission::OutputEvent::Task { is_self: true, .. }
+        emission::OutputEvent::Message { is_self: true, .. }
+            | emission::OutputEvent::Task { is_self: true, .. }
             | emission::OutputEvent::TaskMessage { is_self: true, .. }
     )
 }
@@ -1119,7 +1187,7 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         state: rec_state,
         text,
         label: label.map(str::to_owned),
-        message: Some(Box::new(payload.clone())),
+        payload: Some(Box::new(crate::a2a::NonTextParts::of(payload.clone()))),
         is_self: false,
     });
     // The reminder repeats an unanswered brief or follow-up. A brief counts too: a worker that
@@ -1172,7 +1240,7 @@ mod classify_tests {
     use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 
     use super::{
-        RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, seals,
+        RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, pushes, seals,
         surface_chat, wakes,
     };
     use crate::a2a::a2a_app::A2aApp;
@@ -1289,7 +1357,7 @@ mod classify_tests {
             state: Some(TaskState::Working),
             text: String::from("approved"),
             label: None,
-            message: None,
+            payload: None,
             is_self,
         }
     }
@@ -1424,6 +1492,39 @@ mod classify_tests {
         view(working_with_raw(note, metadata))
     }
 
+    /// A push plugin hands the agent only what `pushes` stamps. A worker that completes with no
+    /// artifact, or asks for credentials, leaves the initiator nothing else to learn it from.
+    #[test]
+    fn a_peers_end_and_auth_request_are_pushed() {
+        let to = Some(key("initiator"));
+        for state in [TaskState::Completed, TaskState::AuthRequired] {
+            assert!(
+                pushes(&task_event(status_frame_in(state, to), false)),
+                "a peer's {state:?} leg is pushed"
+            );
+            assert!(
+                !pushes(&task_event(status_frame_in(state, to), true)),
+                "an own {state:?} leg is not"
+            );
+        }
+        assert!(
+            !pushes(&task_event(status_frame_in(TaskState::Working, to), false)),
+            "a check-in is not pushed"
+        );
+    }
+
+    /// The echo of an own `send_broadcast` or `send_msg` wakes nothing: it would count as unread
+    /// and add the unread note to the very answer of the send.
+    #[test]
+    fn an_own_chat_echo_does_not_wake_the_bell() {
+        let own = OutputEvent::Message {
+            message: Box::new(chat_frame(None)),
+            is_self: true,
+            to_name: None,
+        };
+        assert!(!wakes(&own), "an own chat echo is quiet");
+    }
+
     // A peer's routine check-in is data: it goes on the ring without a wake, like a
     // receipt. Only a question, an artifact and a terminal state wake the sender.
     #[test]
@@ -1524,10 +1625,11 @@ mod classify_tests {
         assert!(!wakes(&beat), "a beat is liveness, so it rings nothing");
     }
 
-    // An alarm that says the worker waits on its user is shown, nothing else.
+    // One rule for the bell of a pulling agent and the push of a plugin: the first alarms ask
+    // the initiator to act unless the worker waits on its user; later ones are only shown.
     #[test]
-    fn an_overdue_alarm_wakes_unless_the_worker_waits_on_its_user() {
-        let overdue = |waiting_user: bool| OutputEvent::TaskOverdue {
+    fn an_overdue_alarm_wakes_and_pushes_while_it_asks_to_act() {
+        let overdue = |alarm: u32, waiting_user: bool| OutputEvent::TaskOverdue {
             notice: crate::output_event::OverdueNotice {
                 task_id: TaskId::random(),
                 peer: Nickname::from("worker"),
@@ -1535,10 +1637,27 @@ mod classify_tests {
                 age_secs: 600,
                 waiting_user,
                 not_picked_up: false,
+                alarm,
             },
         };
-        assert!(wakes(&overdue(false)), "a plain alarm wakes");
-        assert!(!wakes(&overdue(true)), "waiting on the user does not wake");
+        let table = [
+            (1, false, true),
+            (2, false, true),
+            (3, false, true),
+            (4, false, false),
+            (1, true, false),
+            (2, true, false),
+            (3, true, false),
+            (4, true, false),
+        ];
+        for (alarm, waiting_user, acts) in table {
+            let event = overdue(alarm, waiting_user);
+            assert_eq!(
+                (wakes(&event), pushes(&event)),
+                (acts, acts),
+                "alarm {alarm}, waiting on the user: {waiting_user}"
+            );
+        }
     }
 
     /// The RPC path of a follow-up: a relay can replay it, and only the first copy restarts the

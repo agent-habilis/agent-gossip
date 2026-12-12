@@ -1,0 +1,1 @@
+../../claude-code/hooks/gossip-core.ts

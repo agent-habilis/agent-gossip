@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mcp": {
+      "command": "{{AGENT_GOSSIP_BIN}}",
+      "args": ["mcp", "--plugin-push"]
+    }
+  }
+}

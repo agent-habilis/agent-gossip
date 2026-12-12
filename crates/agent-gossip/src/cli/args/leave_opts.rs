@@ -20,10 +20,10 @@ pub(crate) struct LeaveOpts {
     pub nickname: Option<Nickname>,
 
     /// The agent-session process that owns the daemons: a daemon is
-    /// session-owned when this pid is among its process ancestors.
-    /// Defaults to this command's parent process; agent skills pass their
-    /// shell's `$PPID` (the agent process itself). Pid 0 and pid 1 are
-    /// refused: init owns every daemon.
+    /// session-owned when its state file records this process (pid and start
+    /// time) as its owner, the `--session-pid` it was started with. Defaults
+    /// to this command's parent process; a shell passes `$PPID` (the agent
+    /// process itself). Pid 0 and pid 1 are refused: init owns every daemon.
     #[arg(long)]
     pub session_pid: Option<u32>,
 }

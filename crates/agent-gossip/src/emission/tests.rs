@@ -32,7 +32,7 @@ fn a_task_message_payload_keeps_its_non_text_parts_and_drops_the_text_parts() {
         state: None,
         text: "the brief".to_owned(),
         label: None,
-        message: Some(Box::new(message)),
+        payload: Some(Box::new(crate::a2a::NonTextParts::of(message))),
         is_self: false,
     })
     .expect("a task leg has a JSON line");
@@ -64,7 +64,7 @@ fn a_task_message_line_names_the_key_of_its_sender_when_two_senders_share_a_name
             state: None,
             text: "the brief".to_owned(),
             label: None,
-            message: None,
+            payload: None,
             is_self: false,
         };
         parse(&simple_event::event_json(&leg).expect("a task leg has a JSON line"))
@@ -186,34 +186,6 @@ fn json_signed_message_exposes_full_pubkey() {
         "event pubkey must be the message's key"
     );
     assert_eq!(pubkey.len(), 64, "full 32-byte key as hex");
-}
-
-#[test]
-fn ready_event_drift_is_present_only_when_stale() {
-    use super::OutputEvent;
-    let make = |drift: Option<&str>| {
-        simple_event::event_json(&OutputEvent::Ready {
-            mesh: sid(),
-            name: habilis_network::protocol::MeshName::try_new("team")
-                .expect("the test literal is a valid mesh name"),
-            nickname: nick("alice"),
-            drift: drift.map(str::to_owned),
-            a2a_port: None,
-        })
-        .expect("ready event produces a JSON line")
-    };
-
-    // In sync: no `drift` key on the wire.
-    let clean = parse(&make(None));
-    assert_eq!(clean["event"], "ready", "the event field is ready");
-    assert!(clean.get("drift").is_none(), "the drift key is absent");
-
-    // Stale: the warning rides along verbatim.
-    let stale = parse(&make(Some("💬️ run `agent-gossip plug` to update skills")));
-    assert_eq!(
-        stale["drift"], "💬️ run `agent-gossip plug` to update skills",
-        "a stale-skill warning reaches the drift field verbatim"
-    );
 }
 
 #[test]
@@ -608,6 +580,7 @@ fn task_overdue_event_json_shape() {
             age_secs: 660,
             waiting_user: true,
             not_picked_up: true,
+            alarm: 3,
         },
     };
     let json = simple_event::event_json(&event).expect("task_overdue event produces a JSON line");
@@ -618,10 +591,15 @@ fn task_overdue_event_json_shape() {
     );
     assert_eq!(parsed["peer"], "calm-otter", "the peer field is calm-otter");
     assert_eq!(parsed["age_secs"], 660, "the age is in seconds");
+    assert_eq!(parsed["alarm"], 3, "the alarm says its number");
+    assert!(
+        parsed.get("last_nudge").is_none(),
+        "an alarm about a worker that waits on its user asks for no nudge, so it is no last one"
+    );
     assert_eq!(
         parsed["display"],
         "💬️ task overdue · `<calm-otter>` · review the diff · no check-in for 11 min \
-         · waiting on user · not picked up",
+         · alarm 3 · waiting on user · not picked up",
         "the line carries every part that is set"
     );
     assert!(simple_event::is_visible(&event), "the user must see it");
@@ -645,12 +623,13 @@ fn task_overdue_display_leaves_out_unset_parts() {
             age_secs: 600,
             waiting_user: false,
             not_picked_up: false,
+            alarm: 1,
         },
     };
     let json = simple_event::event_json(&event).expect("task_overdue event produces a JSON line");
     assert_eq!(
         parse(&json)["display"],
-        "💬️ task overdue · `<calm-otter>` · 550e8400 · no check-in for 10 min",
+        "💬️ task overdue · `<calm-otter>` · 550e8400 · no check-in for 10 min · alarm 1",
         "unset parts are absent"
     );
 }
@@ -669,6 +648,7 @@ fn task_overdue_leaves_out_an_unset_flag_and_shows_short_silence_in_seconds() {
             age_secs,
             waiting_user: false,
             not_picked_up,
+            alarm: 1,
         },
     };
     let quiet = simple_event::event_json(&overdue(30, false)).expect("an event line");
@@ -678,7 +658,7 @@ fn task_overdue_leaves_out_an_unset_flag_and_shows_short_silence_in_seconds() {
     );
     assert_eq!(
         parse(&quiet)["display"],
-        "💬️ task overdue · `<calm-otter>` · 550e8400 · no check-in for 30 s",
+        "💬️ task overdue · `<calm-otter>` · 550e8400 · no check-in for 30 s · alarm 1",
         "under a minute the silence is in seconds"
     );
     let set = simple_event::event_json(&overdue(120, true)).expect("an event line");
@@ -695,6 +675,44 @@ fn task_overdue_leaves_out_an_unset_flag_and_shows_short_silence_in_seconds() {
     );
 }
 
+/// The daemon marks the last alarm that asks to act, so a plugin can say "tell the user" without
+/// knowing how many alarms there are; the key is absent on every other alarm.
+#[test]
+fn task_overdue_marks_the_last_nudge() {
+    use super::OutputEvent;
+    use crate::a2a::TaskId;
+    use crate::a2a::tuning::OVERDUE_PUSHED_ALARMS;
+    let line = |alarm: u32| {
+        let event = OutputEvent::TaskOverdue {
+            notice: crate::output_event::OverdueNotice {
+                task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
+                peer: habilis_network::protocol::Nickname::from("calm-otter"),
+                label: None,
+                age_secs: 600,
+                waiting_user: false,
+                not_picked_up: false,
+                alarm,
+            },
+        };
+        parse(&simple_event::event_json(&event).expect("an event line"))
+    };
+    let last = line(OVERDUE_PUSHED_ALARMS);
+    assert_eq!(
+        last["last_nudge"], true,
+        "the last alarm that asks to act says so"
+    );
+    assert_eq!(
+        last["alarm"], OVERDUE_PUSHED_ALARMS,
+        "the line names which alarm it is"
+    );
+    for alarm in [1, OVERDUE_PUSHED_ALARMS + 1] {
+        assert!(
+            line(alarm).get("last_nudge").is_none(),
+            "only the last alarm that asks to act carries the key, not alarm {alarm}"
+        );
+    }
+}
+
 /// An alarm that says the worker waits on its user is shown, but does not wake.
 #[test]
 fn task_overdue_waiting_on_user_does_not_wake() {
@@ -708,6 +726,7 @@ fn task_overdue_waiting_on_user_does_not_wake() {
             age_secs: 600,
             waiting_user: true,
             not_picked_up: false,
+            alarm: 1,
         },
     };
     assert!(simple_event::is_visible(&event), "the user must see it");
@@ -1329,7 +1348,7 @@ fn a_task_message_line_keeps_the_time_of_its_leg() {
         state: None,
         text: "the brief".to_owned(),
         label: None,
-        message: None,
+        payload: None,
         is_self: false,
     };
     let line = simple_event::event_json(&leg).expect("a task leg has a JSON line");

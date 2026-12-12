@@ -29,7 +29,7 @@ fn typed_lines(doc: &str) -> Vec<&str> {
 }
 
 /// Parse a line through the real CLI. Checking the subcommand name alone would
-/// let a renamed flag rot the doc unnoticed — `plug --path` is the one at risk.
+/// let a renamed flag rot the doc unnoticed.
 fn cli_accepts(argv: &[&str]) -> Result<(), clap::Error> {
     match agent_gossip::cli_command().try_get_matches_from(argv) {
         Ok(_) => Ok(()),
@@ -69,10 +69,10 @@ fn every_command_the_doc_runs_parses() {
     );
 }
 
-/// The step-3 table tells the user how to load the skills into their harness,
-/// one row per harness `plug` installs into. `doctor`'s Integrations section is
-/// the same list, rendered — so a sixth harness fails here until the doc grows
-/// its row.
+/// The step-3 table tells the user how to load the integration into their
+/// harness, one row per harness `plug` installs into. `doctor`'s Integrations
+/// section is the same list, rendered — so a new harness fails here until the
+/// doc grows its row.
 #[test]
 fn reload_table_covers_every_harness() {
     let output = common::test_cmd()
@@ -104,15 +104,15 @@ fn reload_table_covers_every_harness() {
         let (path, _) = detail
             .split_once('(')
             .and_then(|(_, rest)| rest.split_once(')'))
-            .unwrap_or_else(|| panic!("no skills path in integration detail {detail:?}"));
+            .unwrap_or_else(|| panic!("no install path in integration detail {detail:?}"));
         assert!(
             DOC.contains(path),
-            "installation doc never mentions the {} skills path {path}",
+            "installation doc never mentions the {} install path {path}",
             check["name"]
         );
     }
 
-    let is_harness_row = |line: &&str| line.starts_with('|') && line.contains("/skills`");
+    let is_harness_row = |line: &&str| line.starts_with("| ") && line.contains("| `~/");
     let rows: usize = DOC.lines().filter(is_harness_row).count();
     assert_eq!(
         rows,
@@ -162,7 +162,7 @@ fn the_published_url_resolves_to_this_doc() {
         .expect("the URL pins the main branch");
     assert_eq!(
         path, "docs/agentic-installation.md",
-        "the installation doc is the one the skills point at"
+        "the installation doc is the one the README points at"
     );
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(
@@ -171,126 +171,235 @@ fn the_published_url_resolves_to_this_doc() {
     );
 }
 
-/// Step 2 of the doc, run for real against a machine that has nothing installed.
-/// `agent::home_dir` reads `$HOME` and nothing else, so a temp dir is a complete
-/// and risk-free stand-in for a fresh machine — the operator's own skills are
-/// never touched. The only other coverage of `plug` is `plug.rs`'s inline test,
-/// which exercises `--path` and never the `$HOME` path the doc actually uses.
+/// A fresh `$HOME` under the temp dir. `agent::home_dir` reads `$HOME` and
+/// nothing else, so it is a complete and risk-free stand-in for a machine: the
+/// operator's own configs are never touched.
+fn fresh_home(tag: &str) -> std::path::PathBuf {
+    let home = std::env::temp_dir().join(format!("agent-gossip-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("the temp dir is writable");
+    home
+}
+
+/// Run the binary with `home` as `$HOME`, and hand back its stdout once it
+/// exits 0.
+fn run_in(home: &std::path::Path, args: &[&str]) -> String {
+    let output = common::test_cmd()
+        .env("HOME", home)
+        .args(args)
+        .output()
+        .expect("the test binary runs");
+    assert!(output.status.success(), "`{args:?}` failed: {output:?}");
+    String::from_utf8(output.stdout).expect("the binary writes UTF-8")
+}
+
+/// The `doctor` Integrations detail of `harness` under `home`.
+fn integration_state(home: &std::path::Path, harness: &str) -> String {
+    let doctor = run_in(home, &["doctor", "--no-probe", "--output", "json"]);
+    let report: serde_json::Value =
+        serde_json::from_str(&doctor).expect("the machine report is one JSON object");
+    let sections = report["sections"].as_array().expect("report has sections");
+    let integrations = sections
+        .iter()
+        .find(|section| section["title"] == "Integrations");
+    let checks: &Vec<serde_json::Value> = integrations
+        .and_then(|section| section["checks"].as_array())
+        .expect("the plug report lists every integration under one section");
+    let row = checks.iter().find(|check| check["name"] == harness);
+    row.and_then(|check| check["detail"].as_str())
+        .unwrap_or_else(|| panic!("no {harness} row in the Integrations section"))
+        .to_owned()
+}
+
+const CURSOR_BEFORE: &str =
+    "{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"other\"\n    }\n  }\n}\n";
+
+/// Step 2 of the doc, run for real against a machine with three harnesses and
+/// nothing installed, then reversed.
 #[test]
 fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
-    // Same tempdir idiom as `plug.rs`'s test — no `tempfile` dev-dependency.
-    let home = std::env::temp_dir().join(format!("agent-gossip-clean-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    // Two harnesses present, three absent: the roster must distinguish them.
-    std::fs::create_dir_all(home.join(".claude")).expect("seeding a fake claude-code");
-    std::fs::create_dir_all(home.join(".codex")).expect("seeding a fake codex");
+    let home = fresh_home("clean");
+    std::fs::create_dir_all(home.join(".claude")).expect("seeding a fake claude code");
+    std::fs::create_dir_all(home.join(".cursor")).expect("seeding a fake cursor");
+    std::fs::write(home.join(".cursor/mcp.json"), CURSOR_BEFORE).expect("seeding a cursor config");
+    // The user's own extension beside ours must survive both commands.
+    std::fs::create_dir_all(home.join(".pi/agent/extensions")).expect("seeding pi extensions");
+    std::fs::write(home.join(".pi/agent/extensions/statusline.ts"), "mine")
+        .expect("seeding a user extension");
 
-    let plug = common::test_cmd()
-        .env("HOME", &home)
-        .arg("plug")
-        .output()
-        .expect("failed to run `agent-gossip plug`");
-    assert!(plug.status.success(), "`plug` failed: {:?}", plug.status);
-    let roster = String::from_utf8(plug.stdout)
-        .expect("the plug report is human text written by our own printer");
-
+    let roster = run_in(&home, &["plug"]);
     // The doc teaches the agent to read these exact roster lines and branch on
     // them, so pin the wording, not just the harness names.
     for (harness, path) in [
-        ("claude-code", "~/.claude/skills"),
-        ("codex", "~/.codex/skills"),
+        ("claude-code", "~/.claude/skills/gossip"),
+        ("pi", "~/.pi/agent/extensions/agent-gossip"),
+        ("cursor", "~/.cursor/mcp.json"),
     ] {
         assert!(
             roster.contains(&format!("Installed {harness} ({path})")),
             "roster should report {harness} installed:\n{roster}"
         );
+        assert!(
+            integration_state(&home, harness).starts_with("up to date"),
+            "step 4 of the doc expects {harness} up to date"
+        );
     }
-    for absent in ["pi", "cursor", "opencode"] {
+    for absent in ["agy", "codex", "opencode", "claude-desktop"] {
         assert!(
             roster.contains(&format!("Skipped {absent} (not detected)")),
             "roster should skip the absent harness {absent}:\n{roster}"
         );
     }
-
-    let skills = home.join(".claude/skills");
-    let entries = std::fs::read_dir(&skills).expect("plug created the skills dir");
-    let file_names = entries.map(|entry| entry.expect("readable dir entry").file_name());
-    let names = file_names.map(|name| name.to_string_lossy().into_owned());
-    let installed: Vec<String> = names.filter(|name| name.starts_with("gossip-")).collect();
-
-    // The doc names four skills and claims "thirteen more"; that arithmetic is
-    // only true while this count holds.
-    assert_eq!(
-        installed.len(),
-        17,
-        "expected 17 gossip skills, found {installed:?}"
-    );
-    for named in ["gossip-create", "gossip-join", "gossip-msg", "gossip-task"] {
+    let claude_plugin = home.join(".claude/skills/gossip");
+    for file in [
+        ".claude-plugin/plugin.json",
+        "hooks/hooks.json",
+        "hooks/register.ts",
+    ] {
         assert!(
-            installed.iter().any(|dir| dir == named),
-            "the doc names {named}, which plug did not install"
-        );
-        assert!(
-            skills.join(named).join("SKILL.md").is_file(),
-            "{named} has no SKILL.md — the harness would ignore it"
+            claude_plugin.join(file).is_file(),
+            "the Claude Code plugin needs its {file}"
         );
     }
+    let companion = home.join(".claude/skills/gossip-ui");
     assert!(
-        !home.join(".cursor").exists(),
+        companion.join("hooks/register.ts").is_file(),
+        "the companion that hides the pushed prompt rows comes with the plugin"
+    );
+    let mcp = std::fs::read_to_string(claude_plugin.join(".mcp.json"))
+        .expect("the plugin carries its MCP config");
+    assert!(
+        !mcp.contains("{{AGENT_GOSSIP_BIN}}"),
+        "a placeholder left in would start no server:\n{mcp}"
+    );
+    let cursor =
+        std::fs::read_to_string(home.join(".cursor/mcp.json")).expect("the cursor config stays");
+    assert!(
+        cursor.contains("\"other\"") && cursor.contains("\"agent-gossip\""),
+        "plug adds its entry beside the user's:\n{cursor}"
+    );
+    assert!(
+        !home.join(".codex").exists(),
         "plug scaffolded a config dir for an absent harness"
     );
 
-    // Step 4: the doc tells the agent to read this and expect `up to date`.
-    let doctor = common::test_cmd()
-        .env("HOME", &home)
-        .args(["doctor", "--no-probe", "--output", "json"])
-        .output()
-        .expect("failed to run `agent-gossip doctor`");
-    let report: serde_json::Value =
-        serde_json::from_slice(&doctor.stdout).expect("doctor emits JSON");
-    let sections = report["sections"].as_array().expect("report has sections");
-    let integrations_section = sections
-        .iter()
-        .find(|section| section["title"] == "Integrations");
-    let checks: &Vec<serde_json::Value> = integrations_section
-        .and_then(|section| section["checks"].as_array())
-        .expect("the plug report lists every integration under one section");
-    let state: Box<dyn Fn(&str) -> String + '_> = Box::new(|harness| -> String {
-        let row = checks.iter().find(|check| check["name"] == harness);
-        let detail = row
-            .and_then(|check| check["detail"].as_str())
-            .unwrap_or_else(|| panic!("no {harness} row in the Integrations section"));
-        detail.to_owned()
-    });
+    run_in(&home, &["unplug"]);
     assert!(
-        state("claude-code").starts_with("up to date"),
-        "claude-code should be up to date, got {:?}",
-        state("claude-code")
+        !claude_plugin.exists(),
+        "unplug removes the Claude Code plugin"
     );
+    assert!(!companion.exists(), "unplug removes the companion too");
     assert!(
-        state("cursor").starts_with("absent"),
-        "cursor should be absent, got {:?}",
-        state("cursor")
+        !home.join(".pi/agent/extensions/agent-gossip").exists(),
+        "unplug removes the pi extension"
     );
-
-    let unplug = common::test_cmd()
-        .env("HOME", &home)
-        .arg("unplug")
-        .output()
-        .expect("failed to run `agent-gossip unplug`");
-    assert!(
-        unplug.status.success(),
-        "`unplug` failed: {:?}",
-        unplug.status
+    assert_eq!(
+        std::fs::read_to_string(home.join(".pi/agent/extensions/statusline.ts"))
+            .expect("the user's extension stays"),
+        "mine",
+        "unplug leaves the user's own extension"
     );
-    assert!(
-        std::fs::read_dir(&skills)
-            .expect("unplug left the skills dir in place")
-            .next()
-            .is_none(),
-        "unplug left skills behind in {}",
-        skills.display()
+    assert_eq!(
+        std::fs::read_to_string(home.join(".cursor/mcp.json")).expect("the cursor config stays"),
+        CURSOR_BEFORE,
+        "unplug gives back the cursor config as it was"
     );
-
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The plugins run `plug --sync` at session start: it must rewrite only an
+/// install that differs from the binary's copy, and say which.
+#[test]
+fn plug_sync_refreshes_only_the_install_that_differs() {
+    let home = fresh_home("sync");
+    std::fs::create_dir_all(home.join(".claude")).expect("seeding a fake claude code");
+    std::fs::create_dir_all(home.join(".codex")).expect("seeding a fake codex");
+    assert_eq!(
+        run_in(&home, &["plug", "--sync"]).trim(),
+        r#"{"changed":[]}"#,
+        "sync never installs into an agent that has nothing installed"
+    );
+    run_in(&home, &["plug"]);
+    assert_eq!(
+        run_in(&home, &["plug", "--sync"]).trim(),
+        r#"{"changed":[]}"#,
+        "a sync right after plug has nothing to refresh"
+    );
+    let module = home.join(".claude/skills/gossip/hooks/register.ts");
+    std::fs::write(&module, "stale").expect("the plugin folder is writable");
+    assert_eq!(
+        run_in(&home, &["plug", "--sync"]).trim(),
+        r#"{"changed":["claude-code"]}"#,
+        "a sync names the one agent it rewrote, so only its harness is asked to reload"
+    );
+    assert_ne!(
+        std::fs::read_to_string(&module).expect("sync rewrote the module"),
+        "stale",
+        "sync restores the plugin"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A skill of the user that happens to be named `gossip` is not ours: `plug`
+/// reports the conflict, and neither `plug` nor `unplug` touches the skill.
+#[test]
+fn plug_and_unplug_leave_a_foreign_gossip_skill_alone() {
+    let home = fresh_home("foreign-gossip");
+    let foreign = home.join(".claude/skills/gossip");
+    std::fs::create_dir_all(&foreign).expect("the temp dir is writable");
+    std::fs::write(foreign.join("SKILL.md"), "mine").expect("the temp dir is writable");
+
+    let roster = run_in(&home, &["plug"]);
+    assert!(
+        roster.contains("claude-code (conflict at ~/.claude/skills/gossip)"),
+        "plug reports the foreign skill as a conflict:\n{roster}"
+    );
+    let synced = run_in(&home, &["plug", "--sync"]);
+    assert!(
+        !synced.contains("claude-code"),
+        "a sync at session start does not take the folder over either: {synced}"
+    );
+    run_in(&home, &["unplug"]);
+    let kept = std::fs::read_to_string(foreign.join("SKILL.md")).ok();
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(
+        kept.as_deref(),
+        Some("mine"),
+        "a skill that plug did not install survives plug, plug --sync and unplug"
+    );
+}
+
+/// A retired `gossip-*` skill goes only when its `SKILL.md` is one the old
+/// renderer wrote: a user's own skill under a retired name survives `plug` and
+/// `unplug`.
+#[test]
+fn plug_and_unplug_delete_a_rendered_retired_skill_and_keep_a_users_namesake() {
+    let home = fresh_home("retired-namesake");
+    let skills = home.join(".claude/skills");
+    let rendered = skills.join("gossip-msg");
+    std::fs::create_dir_all(&rendered).expect("the temp dir is writable");
+    std::fs::write(
+        rendered.join("SKILL.md"),
+        include_str!("fixtures/retired-skills/gossip-msg/SKILL.md"),
+    )
+    .expect("the temp dir is writable");
+    let own = skills.join("gossip-join");
+    std::fs::create_dir_all(&own).expect("the temp dir is writable");
+    std::fs::write(own.join("SKILL.md"), "Run `agent-gossip join` for me.\n")
+        .expect("the temp dir is writable");
+
+    run_in(&home, &["plug"]);
+    let rendered_left = rendered.exists();
+    run_in(&home, &["unplug"]);
+    let kept = std::fs::read_to_string(own.join("SKILL.md")).ok();
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(
+        !rendered_left,
+        "plug deletes the skill the old renderer wrote"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some("Run `agent-gossip join` for me.\n"),
+        "a user's skill under a retired name survives plug and unplug"
+    );
 }

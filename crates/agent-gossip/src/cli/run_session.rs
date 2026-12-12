@@ -1,20 +1,23 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
 use habilis_network::runtime::{
-    Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
+    EventLoopConfig, Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
 };
 use habilis_network::util::logging;
 
 use super::args::SharedServerOpts;
-use super::detach_if_owned::detach_if_owned;
-use super::{agent, leftovers, start_failure};
+use super::daemon_ownership::DaemonOwnership;
+use super::session_claim::SessionClaim;
+use super::{detach, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
+use crate::a2a::task_list_file::TaskListFile;
 use crate::api;
 use crate::emission::{Output, OutputMode};
+use crate::process_ref::ProcessRef;
 
 /// Validate an operator-supplied `--state-file` path at startup: it must be valid UTF-8 (so the
 /// daemon record and CLI commands can round-trip it) and its parent directory, if named, must
@@ -41,19 +44,49 @@ fn validate_state_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The owner this daemon records in its state file, read once with its start time. It runs before the
+/// launcher detaches and before the mesh is set up, so a bad pid fails the start with one line and
+/// leaves no endpoint, lock or key behind.
+fn ownership(shared: &SharedServerOpts) -> Result<DaemonOwnership> {
+    let live = |pid: u32| {
+        // Init outlives every session, so a daemon owned by it would never stop.
+        if pid <= 1 {
+            bail!(
+                "--session-pid {pid} is init or invalid: give the pid of a live process greater than 1"
+            );
+        }
+        ProcessRef::live(pid)
+            .ok_or_else(|| anyhow::anyhow!("--session-pid {pid} names no live process"))
+    };
+    Ok(DaemonOwnership {
+        owner: shared.session_pid.map(live).transpose()?,
+    })
+}
+
 /// Build the output sink, set up the mesh, and run the event loop. The
 /// shared spine of `create` and `join` — `resolved` carries the
 /// already-resolved [`SetupKind`], author,
 /// and advertise directory (see [`habilis_network::runtime::Resolved`]).
-pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) -> Result<()> {
+pub(super) async fn run_session(
+    resolved: Resolved,
+    shared: SharedServerOpts,
+    stdin_secret: Option<&str>,
+) -> Result<()> {
     if let Some(state_file) = shared.state_file.as_deref() {
         validate_state_file(state_file)?;
     }
-    detach_if_owned(&shared)?;
+    let ownership = ownership(&shared)?;
+    detach::detach_if_asked(&shared, stdin_secret).await?;
+    // The daemon claims its session, not the `--detach` launcher: a launcher that is killed while it
+    // waits would let the claim go while its daemon still starts.
+    let claim = ownership.owner.map(SessionClaim::take).transpose()?;
     leftovers::sweep_dead_members(&crate::runtime_base());
     let state_file = shared.state_file.clone();
     let ready_seen = Arc::new(AtomicBool::new(false));
-    let result = serve(resolved, shared, &ready_seen).await;
+    if let Some(claim) = claim {
+        tokio::spawn(claim.release_when_ready(Arc::clone(&ready_seen)));
+    }
+    let result = serve(resolved, shared, ownership, &ready_seen).await;
     // Only an error before `Ready` is a failed start. The engine takes the lock of the member inside
     // the event loop, before `Ready`, so the line is not the end of the setup. An error after `Ready`
     // comes when the daemon has removed its own state file, and a record then would read as the
@@ -70,6 +103,7 @@ pub(super) async fn run_session(resolved: Resolved, shared: SharedServerOpts) ->
 async fn serve(
     resolved: Resolved,
     shared: SharedServerOpts,
+    ownership: DaemonOwnership,
     ready_seen: &Arc<AtomicBool>,
 ) -> Result<()> {
     let Resolved {
@@ -86,12 +120,6 @@ async fn serve(
         None
     };
     let out = Output::new(OutputMode::Json, shared.filter_self);
-    // Nag once at startup if an installed integration has fallen behind this
-    // binary. CLI-only: the in-process paths pass `None` so in-process tests
-    // stay hermetic. `agent-gossip status` is the on-demand counterpart.
-    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase started");
-    let drift = agent::home_drift_warning();
-    tracing::info!(target: "habilis_network::lifecycle", phase = "drift_check", "daemon startup phase completed");
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
     // through `io.sink()` (`cfg.sink`) and the app's own `Output` render the
@@ -109,7 +137,6 @@ async fn serve(
     tracing::info!(target: "habilis_network::lifecycle", phase = "a2a_bind", "daemon startup phase completed");
     let a2a_serve_port = binding.as_ref().map(|bound| bound.port);
     let io = SurfacedIo::new(out).set_startup(Startup {
-        drift,
         a2a_port: a2a_serve_port,
         ready_seen: Arc::clone(ready_seen),
     });
@@ -135,11 +162,15 @@ async fn serve(
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");
     let config = setup_mesh(kind, setup_params).await?;
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase completed");
-    let config = match shared.owner_pid {
+    let config = match shared.session_pid {
         Some(owner) => config.set_owner_pid(owner)?,
         None => config,
     };
     app.set_member(config.member_key());
+    app.set_ownership(ownership);
+    if let Some(state_file) = state_file_of(shared.state_file.as_deref(), &config) {
+        app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
+    }
     // Advertising (`create --advertise`): start the re-broadcast task. It
     // reaches the directory over this mesh's own lookups. The handle is
     // held for the session's lifetime — on the CLI the process exits (via
@@ -164,6 +195,17 @@ async fn serve(
     Box::pin(run_event_loop(config, app, None, http_rx))
         .await
         .map_err(anyhow::Error::from)
+}
+
+/// The state file the engine writes for this daemon: the one named by `--state-file`, else the
+/// default `<mesh folder>/<nickname>.state.json`. `None` when the mesh folder cannot be made, and
+/// then the daemon keeps no task list either.
+fn state_file_of(named: Option<&Path>, config: &EventLoopConfig) -> Option<PathBuf> {
+    if let Some(named) = named {
+        return Some(named.to_path_buf());
+    }
+    let mesh_dir = crate::ensure_mesh_runtime_dir(config.mesh_id().as_str()).ok()?;
+    Some(mesh_dir.join(format!("{}.state.json", config.author())))
 }
 
 #[cfg(test)]

@@ -6,11 +6,17 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, MSG_TIMEOUT, POLL, flag_args, test_cmd, tmp_log};
+use habilis_network::util::process;
+
+static RUNTIME_BASE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The before-anything seq cursor. Passing `0` as `after` returns the full
 /// buffered log and, being an *explicit* override, never advances the
@@ -22,8 +28,13 @@ const FROM_START: u64 = 0;
 /// collects responses keyed by id. Tests drive it synchronously.
 struct McpClient {
     child: Child,
-    stdin: ChildStdin,
-    reader: BufReader<std::process::ChildStdout>,
+    /// `None` once the test closed it, which ends the server the way a harness that exits does.
+    stdin: Option<ChildStdin>,
+    /// The lines of stdout, read on their own thread so a wait can end at its deadline while the server
+    /// writes nothing.
+    lines: mpsc::Receiver<String>,
+    runtime_base: PathBuf,
+    owns_runtime_base: bool,
 }
 
 impl McpClient {
@@ -38,8 +49,45 @@ impl McpClient {
     }
 
     fn spawn_raw_with_args(extra: &[&str]) -> Self {
+        let seq = RUNTIME_BASE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let runtime_base = PathBuf::from(format!("/tmp/agm-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&runtime_base);
+        fs::create_dir_all(&runtime_base).expect("create isolated mcp runtime_base");
+        Self::spawn_raw_in_runtime_base(runtime_base, true, extra)
+    }
+
+    fn spawn_raw_in_runtime_base(
+        runtime_base: PathBuf,
+        owns_runtime_base: bool,
+        extra: &[&str],
+    ) -> Self {
         let mut command = test_cmd();
-        command.arg("mcp").args(extra);
+        command
+            .arg("--runtime-base")
+            .arg(&runtime_base)
+            .arg("mcp")
+            .args(extra);
+        Self::start(command, runtime_base, owns_runtime_base)
+    }
+
+    /// Spawn and initialize the MCP server the way a harness runs it: the
+    /// runtime folder comes from the environment, so no test override is set,
+    /// and the server leaves its daemons running when it exits.
+    fn spawn_as_installed(runtime_base: PathBuf) -> Self {
+        let mut command = test_cmd();
+        command
+            .env("AGENT_GOSSIP_RUNTIME_DIR", &runtime_base)
+            .arg("mcp");
+        let mut client = Self::start(command, runtime_base, false);
+        client.handshake();
+        client
+    }
+
+    fn start(
+        mut command: std::process::Command,
+        runtime_base: PathBuf,
+        owns_runtime_base: bool,
+    ) -> Self {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child: Child = command
             .stderr(Stdio::piped())
@@ -53,48 +101,99 @@ impl McpClient {
             .stdout
             .take()
             .expect("the child was spawned with a piped stdout, so the handle is present");
-        let reader = BufReader::new(stdout);
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || forward_lines(stdout, &sender));
         McpClient {
             child,
-            stdin,
-            reader,
+            stdin: Some(stdin),
+            lines,
+            runtime_base,
+            owns_runtime_base,
         }
+    }
+
+    /// The next line of stdout before `deadline`. A server that closed stdout fails the test, and so does
+    /// one that writes no whole line in time.
+    fn next_line(&self, deadline: Instant, waiting_for: &str) -> String {
+        line_before(&self.lines, deadline, waiting_for)
+    }
+
+    /// Close stdin, as a harness that exits does, and wait for the server to end.
+    fn close_and_wait(&mut self) {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if self
+                .child
+                .try_wait()
+                .expect("the server can be polled")
+                .is_some()
+            {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+        panic!("the server did not exit within 10 s after its stdin closed");
+    }
+
+    fn spawn_in_runtime_base(runtime_base: PathBuf) -> Self {
+        let mut client = Self::spawn_raw_in_runtime_base(runtime_base, false, &[]);
+        client.handshake();
+        client
+    }
+
+    /// Spawn the server under a `sh` wrapper, which the server records as its session, so it is
+    /// another agent session than every server this test process starts directly: a session is in
+    /// one gossip at a time, and 2 members of one room need 2 sessions.
+    fn spawn_wrapped_in_runtime_base(runtime_base: PathBuf, owns_runtime_base: bool) -> Self {
+        let mut wrapper = std::process::Command::new("sh");
+        // The trailing command keeps the shell alive as the parent of the server.
+        wrapper.arg("-c").arg("\"$@\"; exit $?").arg("sh");
+        wrapper
+            .arg(common::bin())
+            .arg("--runtime-base")
+            .arg(&runtime_base)
+            .arg("mcp");
+        let mut client = Self::start(wrapper, runtime_base, owns_runtime_base);
+        client.handshake();
+        client
+    }
+
+    fn handshake(&mut self) {
+        self.send(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
+        );
+        let _ = self.recv_until_response(1);
+        self.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     }
 
     /// Spawn the MCP server with extra `mcp`-subcommand flags (e.g. the hidden
     /// `--directory-private` so the directory path runs on the loopback ladder).
     fn spawn_with_args(extra: &[&str]) -> Self {
         let mut client = Self::spawn_raw_with_args(extra);
-        // Complete the MCP handshake once so tests only worry about
-        // tool-call shapes.
-        client.send(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
-        );
-        let _ = client.recv_until_response(1);
-        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        client.handshake();
         client
     }
 
     fn send(&mut self, line: &str) {
-        writeln!(self.stdin, "{line}").expect("write stdin");
+        let stdin = self
+            .stdin
+            .as_mut()
+            .expect("the test sends only before it closes stdin");
+        writeln!(stdin, "{line}").expect("write stdin");
     }
 
     /// Wait (bounded) for a JSON-RPC response with the given id.
     /// Returns the parsed value. Intermediate notifications are
     /// skipped.
     fn recv_until_response(&mut self, id: u64) -> serde_json::Value {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        self.recv_until_response_within(id, Duration::from_secs(20))
+    }
+
+    fn recv_until_response_within(&mut self, id: u64, limit: Duration) -> serde_json::Value {
+        let deadline = Instant::now() + limit;
         loop {
-            assert!(
-                Instant::now() <= deadline,
-                "timed out waiting for response id={id}"
-            );
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => panic!("server closed stdout while awaiting id={id}"),
-                Ok(_) => {}
-                Err(error) => panic!("stdout read error: {error}"),
-            }
+            let line = self.next_line(deadline, &format!("response id={id}"));
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -108,11 +207,40 @@ impl McpClient {
         }
     }
 
+    /// Send each tool call without a wait, then wait for all of the responses,
+    /// so the server handles the calls at the same time.
+    fn tool_calls_at_once(&mut self, calls: &[(u64, &str, serde_json::Value)]) -> usize {
+        for (id, name, args) in calls {
+            let request = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            self.send(&request.to_string());
+        }
+        let mut pending: Vec<u64> = calls.iter().map(|(id, _, _)| *id).collect();
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !pending.is_empty() {
+            let line = self.next_line(deadline, &format!("the answers to calls {pending:?}"));
+            let parsed: Option<serde_json::Value> = serde_json::from_str(line.trim()).ok();
+            let answered =
+                parsed.and_then(|value| value.get("id").and_then(serde_json::Value::as_u64));
+            pending.retain(|id| Some(*id) != answered);
+        }
+        calls.len()
+    }
+
     /// Simple tool call: send and return the matching response,
-    /// skipping any notifications that arrive in the meantime. A
-    /// `create_gossip` that names no lookup and no advertise stays on loopback,
-    /// because the default lookup reaches the public network.
+    /// skipping any notifications that arrive in the meantime.
     fn tool_call(&mut self, id: u64, name: &str, args: &serde_json::Value) -> serde_json::Value {
+        self.send_tool_call(id, name, args);
+        self.recv_until_response(id)
+    }
+
+    /// Send a tool call without a wait for its response. A `create_gossip` that names no lookup and
+    /// no advertise stays on loopback, because the default lookup reaches the public network.
+    fn send_tool_call(&mut self, id: u64, name: &str, args: &serde_json::Value) {
         let mut args = args.clone();
         let names_no_lookup = args.get("lookup").is_none() && args.get("advertise").is_none();
         if name == "create_gossip" && names_no_lookup {
@@ -125,7 +253,6 @@ impl McpClient {
             "params": { "name": name, "arguments": args }
         });
         self.send(&request.to_string());
-        self.recv_until_response(id)
     }
 
     /// Shorthand for the `create_gossip` + extract-id ritual that
@@ -155,13 +282,78 @@ impl McpClient {
     }
 }
 
+/// Send each line of `stdout` to `sender` until the server closes it or the client is gone.
+fn line_before(lines: &mpsc::Receiver<String>, deadline: Instant, waiting_for: &str) -> String {
+    let now = Instant::now();
+    assert!(now < deadline, "timed out waiting for {waiting_for}");
+    match lines.recv_timeout(deadline - now) {
+        Ok(line) => line,
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for {waiting_for}"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("server closed stdout while waiting for {waiting_for}")
+        }
+    }
+}
+
+/// A server that writes lines faster than the test reads them always has one queued, and a receive with
+/// no time left still takes it. Only a check of the deadline before the read ends such a wait.
+#[test]
+#[should_panic(expected = "timed out waiting for a response")]
+fn a_wait_past_its_deadline_times_out_while_lines_are_queued() {
+    let (sender, lines) = mpsc::channel();
+    sender
+        .send("{}".to_owned())
+        .expect("the receiver lives until the end of the test");
+
+    let _ = line_before(&lines, Instant::now(), "a response");
+}
+
+fn forward_lines(stdout: std::process::ChildStdout, sender: &mpsc::Sender<String>) {
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if sender.send(line).is_err() {
+            return;
+        }
+    }
+}
+
+/// Stop every daemon that keeps its state in `runtime_base`. A detached daemon writes its state file at
+/// the default path, `<runtime_base>/<gossip prefix>/<nickname>.state.json`, and outlives the server
+/// while the test process, its session, runs.
+fn cleanup_spawned_daemons(runtime_base: &std::path::Path) {
+    let Ok(folders) = fs::read_dir(runtime_base) else {
+        return;
+    };
+    let gossip_folders = folders
+        .flatten()
+        .filter_map(|folder| fs::read_dir(folder.path()).ok());
+    let paths = gossip_folders.flat_map(|entries| entries.flatten().map(|entry| entry.path()));
+    let state_files = paths.filter(|path| path.to_string_lossy().ends_with(".state.json"));
+    for path in state_files {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(pid) = val.get("pid").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        if let Ok(pid_u32) = u32::try_from(pid) {
+            let _ = process::terminate(pid_u32);
+        }
+    }
+}
+
 impl Drop for McpClient {
     fn drop(&mut self) {
-        // All `tool_call`s are synchronous (send + read), so there
-        // is nothing to wait for. Kill the child unconditionally
-        // and reap it. Don't assert — we're in a Drop.
+        if self.owns_runtime_base {
+            cleanup_spawned_daemons(&self.runtime_base);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if self.owns_runtime_base {
+            let _ = fs::remove_dir_all(&self.runtime_base);
+        }
     }
 }
 
@@ -357,6 +549,31 @@ fn join_mesh_requires_the_password() {
         &serde_json::json!({ "gossip": mesh, "password": "hunter2" }),
     ))
     .expect("join with the right password must succeed");
+}
+
+/// A wrong argument is the caller's error (`invalid_params`, -32602), not the server's: a
+/// directory with no `advertise` would be dropped, and an invalid directory name cannot open.
+#[test]
+fn a_wrong_directory_argument_is_invalid_params() {
+    let mut client = McpClient::spawn();
+    let unadvertised = client.tool_call(
+        7100,
+        "create_gossip",
+        &serde_json::json!({ "name": "not-listed", "directory": "team" }),
+    );
+    assert_eq!(
+        unadvertised["error"]["code"], -32602,
+        "a directory without advertise is refused: {unadvertised}"
+    );
+    let invalid = client.tool_call(
+        7101,
+        "discover_gossips",
+        &serde_json::json!({ "directory": "x".repeat(40) }),
+    );
+    assert_eq!(
+        invalid["error"]["code"], -32602,
+        "an invalid directory name is the caller's error: {invalid}"
+    );
 }
 
 // ─── stdout cleanliness ──────────────────────────────────────────
@@ -616,7 +833,7 @@ fn create_mesh_twice_errors_cleanly() {
     let first = client.tool_call(
         20,
         "create_gossip",
-        &serde_json::json!({ "name": "twice1" }),
+        &serde_json::json!({ "name": "twice1", "nickname": "first-one" }),
     );
     let first_json = tool_result_json(&first).expect("first create_gossip should succeed");
     assert!(
@@ -639,10 +856,14 @@ fn create_mesh_twice_errors_cleanly() {
         "create_gossip",
         &serde_json::json!({ "name": "twice2" }),
     );
-    let err = tool_error(&second).expect("second create_gossip should error, but got success");
+    let error = tool_error(&second).expect("a session is in one gossip at a time");
     assert!(
-        err.contains("already in gossip"),
-        "expected 'already in gossip' error, got: {err}"
+        error.contains("already in #twice1 as `first-one` — leave first"),
+        "the refusal names the room to leave, so nothing switches silently: {error}"
+    );
+    assert_eq!(
+        second["error"]["code"], -32602,
+        "the agent asked for a second room, which is its own mistake: {second}"
     );
 }
 
@@ -718,6 +939,46 @@ fn leave_without_session_is_noop() {
         json["ok"],
         serde_json::json!(true),
         "leave without a session must report ok"
+    );
+}
+
+/// A registry record that cannot be read hides a daemon that still runs. A leave that finds no daemon
+/// only because the read failed must not report the room as left.
+#[test]
+fn a_leave_that_cannot_read_the_registry_is_not_ok() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut client = McpClient::spawn();
+    tool_result_json(&client.tool_call(
+        70,
+        "create_gossip",
+        &serde_json::json!({ "name": "hidden", "nickname": "hidden-one" }),
+    ))
+    .expect("a loopback create needs no network and cannot fail");
+    let registry = fs::read_dir(client.runtime_base.join("locks"))
+        .expect("a daemon that serves has a lock in the registry");
+    let locks: Vec<PathBuf> = registry
+        .map(|entry| entry.expect("the locks folder is readable").path())
+        .collect();
+    let set_mode = |mode: u32| {
+        for lock in &locks {
+            fs::set_permissions(lock, fs::Permissions::from_mode(mode))
+                .expect("the test owns the runtime folder");
+        }
+    };
+    set_mode(0o000);
+    let blind = client.tool_call(71, "leave_gossip", &serde_json::json!({}));
+    set_mode(0o600);
+    let confirmed = tool_result_json(&client.tool_call(72, "leave_gossip", &serde_json::json!({})));
+    assert_ne!(
+        tool_result_json(&blind).map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "the daemon still runs, so the leave must not answer ok: {blind}"
+    );
+    assert_eq!(
+        confirmed.map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "a readable registry lets the next leave stop the daemon"
     );
 }
 
@@ -1470,7 +1731,7 @@ fn mesh_info_reports_peer_roster() {
 #[test]
 fn a_mesh_info_row_names_the_pubkey_of_its_meta_slot() {
     let (mut creator, mut joiner, _mesh, _creator_nick) = create_pair(760);
-    // The daemon writes no entry: the joiner reports its own, as the join skill does.
+    // The daemon writes no entry: the joiner reports its own, as the MCP join tool does.
     let joiner_info =
         tool_result_json(&joiner.tool_call(762, "gossip_info", &serde_json::json!({})))
             .expect("joiner gossip_info");
@@ -1788,5 +2049,1191 @@ fn state_and_meta_round_trip_over_mcp() {
         !has_any_key(&state_doc["document"], "model"),
         "a meta key leaked into the state view: {}",
         state_doc["document"]
+    );
+}
+
+#[test]
+fn mcp_2026_07_28_capabilities_prompts_and_mcp_apps() {
+    let mut client = McpClient::spawn_raw();
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"elicitation":{},"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"test-mcp2","version":"1.0.0"}}}"#,
+    );
+    let init = client.recv_until_response(1);
+    let caps = &init["result"]["capabilities"];
+    assert!(caps["tools"].is_object(), "tools capability advertised");
+    assert!(
+        caps["resources"].is_object(),
+        "resources capability advertised"
+    );
+    assert!(
+        caps["prompts"].is_object(),
+        "the workflow playbooks are served as prompts, which every MCP client lists"
+    );
+    assert!(
+        caps["extensions"]["io.modelcontextprotocol/tasks"].is_object(),
+        "SEP-2663 tasks capability advertised"
+    );
+    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    client.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let tools_resp = client.recv_until_response(2);
+    let tools = tools_resp["result"]["tools"]
+        .as_array()
+        .expect("tools/list returns tools array");
+    let discover_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "discover_gossips")
+        .expect("discover_gossips present");
+    assert_eq!(
+        discover_tool["_meta"]["ui"]["resourceUri"], "ui://agent-gossip/discover.html",
+        "GUI clients need the MCP App URI on discover_gossips to render the interactive directory"
+    );
+    let list_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "list_gossips")
+        .expect("list_gossips must be registered so clients can enumerate live daemons");
+    assert_eq!(
+        list_tool["_meta"]["ui"]["resourceUri"], "ui://agent-gossip/status.html",
+        "GUI clients need the MCP App URI on list_gossips to render active rooms"
+    );
+
+    client.send(r#"{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{}}"#);
+    let res_list = client.recv_until_response(3);
+    let resources = res_list["result"]["resources"]
+        .as_array()
+        .expect("resources/list must return an array so clients can discover UI views");
+    assert!(
+        resources
+            .iter()
+            .any(|item| item["uri"] == "ui://agent-gossip/discover.html"),
+        "discover MCP App resource must be listed for SEP-1865 hosts"
+    );
+
+    client.send(
+        r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"ui://agent-gossip/discover.html"}}"#,
+    );
+    let app_read = client.recv_until_response(4);
+    assert_eq!(
+        app_read["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app",
+        "SEP-1865 hosts require the mcp-app HTML profile MIME type"
+    );
+
+    client.send(r#"{"jsonrpc":"2.0","id":5,"method":"prompts/list","params":{}}"#);
+    let prompts_list = client.recv_until_response(5);
+    let prompts = prompts_list["result"]["prompts"]
+        .as_array()
+        .expect("prompts/list returns an array, as the spec requires");
+    let names: Vec<&str> = prompts
+        .iter()
+        .filter_map(|prompt| prompt["name"].as_str())
+        .collect();
+    for wanted in ["orchestrate", "review", "task", "receive"] {
+        assert!(
+            names.contains(&wanted),
+            "the {wanted} playbook replaces its skill, so a client with no skills still has it: {names:?}"
+        );
+    }
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "prompts/get",
+            "params": { "name": "review", "arguments": { "target": "the parser diff" } }
+        })
+        .to_string(),
+    );
+    let review = client.recv_until_response(6);
+    let text = review["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("a prompt message carries its playbook as text");
+    assert!(
+        text.contains("a2a_call") && text.contains("target: the parser diff"),
+        "the review playbook drives the tools and carries the target the user gave: {text}"
+    );
+}
+
+/// A client that renders MCP Apps (Claude Desktop) gets no push, so the inbox view is how its user
+/// sees messages arrive: the join tools and `open_inbox` must link it, and the page must be served.
+#[test]
+fn the_inbox_app_is_linked_from_the_join_tools_and_served() {
+    let mut client = McpClient::spawn_raw();
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test-inbox","version":"1.0.0"}}}"#,
+    );
+    let init = client.recv_until_response(1);
+    let instructions = init["result"]["instructions"]
+        .as_str()
+        .expect("the server sends its receiving routine as instructions");
+    assert!(
+        instructions.contains("bell_command")
+            && instructions.contains("open_inbox")
+            && !instructions.contains("NO PUSH"),
+        "the instructions name each delivery tier the server offers: {instructions}"
+    );
+    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    client.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let tools_resp = client.recv_until_response(2);
+    let tools = tools_resp["result"]["tools"]
+        .as_array()
+        .expect("tools/list returns tools array");
+    for name in ["open_inbox", "create_gossip", "join_gossip", "topic_gossip"] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is a declared tool"));
+        assert_eq!(
+            tool["_meta"]["ui"]["resourceUri"], "ui://agent-gossip/inbox.html",
+            "an Apps host renders the inbox beside each {name} call"
+        );
+    }
+    let open_inbox = tools
+        .iter()
+        .find(|tool| tool["name"] == "open_inbox")
+        .expect("open_inbox was found above");
+    assert!(
+        open_inbox["_meta"]["com.google.antigravity/ui"]["entrypoints"].is_array(),
+        "Antigravity offers the inbox from its side pane only through these entrypoints"
+    );
+
+    client.send(r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://agent-gossip/inbox.html"}}"#);
+    let read = client.recv_until_response(3);
+    let content = &read["result"]["contents"][0];
+    assert_eq!(
+        content["mimeType"], "text/html;profile=mcp-app",
+        "SEP-1865 hosts render only the mcp-app HTML profile"
+    );
+    let html = content["text"]
+        .as_str()
+        .expect("the page is served as text");
+    assert!(
+        html.contains("ui/message")
+            && html.contains("fetch_messages")
+            && !html.contains("{{VERSION}}"),
+        "the page reads messages itself and hands one to the chat, with its version filled in"
+    );
+
+    let room = tool_result_json(&client.tool_call(4, "open_inbox", &serde_json::json!({})))
+        .expect("open_inbox answers with the room for a client without Apps");
+    assert!(
+        room.get("room").is_some(),
+        "a client that cannot render the view still gets the room: {room}"
+    );
+}
+
+/// A session in a room is refused a second one by every join tool, and a leave frees it.
+#[test]
+fn a_second_room_is_refused_until_a_leave() {
+    let mut client = McpClient::spawn();
+    let first = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "room-one", "nickname": "alpha" }),
+    ))
+    .expect("first create_gossip must spawn a detached daemon");
+    let mut other = McpClient::spawn();
+    let (other_room, _) = other.create_and_get_mesh(20);
+
+    let refusals = [
+        (
+            11,
+            "create_gossip",
+            serde_json::json!({ "name": "room-two", "nickname": "beta" }),
+        ),
+        (
+            12,
+            "join_gossip",
+            serde_json::json!({ "gossip": other_room }),
+        ),
+        (
+            13,
+            "topic_gossip",
+            serde_json::json!({ "string": "room-three" }),
+        ),
+    ];
+    for (id, tool, args) in refusals {
+        let error = tool_error(&client.tool_call(id, tool, &args))
+            .unwrap_or_else(|| panic!("{tool} must not add a second room"));
+        assert!(
+            error.contains("already in #room-one as `alpha` — leave first"),
+            "{tool} names the room that holds the session: {error}"
+        );
+    }
+    let listed = tool_result_json(&client.tool_call(14, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    assert_eq!(
+        listed["room"]["gossip"], first["gossip"],
+        "the refusals left the first room as the room of the session: {listed}"
+    );
+
+    let left = tool_result_json(&client.tool_call(15, "leave_gossip", &serde_json::json!({})))
+        .expect("leave_gossip answers");
+    assert_eq!(left["ok"], true, "the daemon confirmed its stop: {left}");
+    let second = tool_result_json(&client.tool_call(
+        16,
+        "create_gossip",
+        &serde_json::json!({ "name": "room-two", "nickname": "beta" }),
+    ))
+    .expect("a session that left its room can start another");
+    assert_eq!(
+        second["name"], "room-two",
+        "the new room is the one asked for"
+    );
+}
+
+/// A second MCP server of one session serves the session's room: the room is the session's, not the
+/// server's. It lists the room, acts in it, and its leave stops it, so a join refused with "leave first"
+/// always has a way out.
+#[test]
+fn a_second_server_of_the_session_serves_and_leaves_its_room() {
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn_in_runtime_base(first.runtime_base.clone());
+    let (mesh, _) = first.create_and_get_mesh(10);
+
+    let listed = tool_result_json(&second.tool_call(11, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    assert_eq!(
+        listed["room"]["gossip"],
+        mesh.as_str(),
+        "the second server sees the room of its session: {listed}"
+    );
+    let info = tool_result_json(&second.tool_call(12, "gossip_info", &serde_json::json!({})));
+    assert!(
+        info.is_some(),
+        "the second server acts in the room of its session"
+    );
+    let left = tool_result_json(&second.tool_call(13, "leave_gossip", &serde_json::json!({})))
+        .expect("leave_gossip answers");
+    assert_eq!(left["ok"], true, "the daemon confirmed its stop: {left}");
+    let after = tool_result_json(&first.tool_call(14, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    assert!(
+        after["room"].is_null(),
+        "the leave of either server stops the one room of the session: {after}"
+    );
+}
+
+/// 2 MCP servers of one session, as a harness that runs the server twice, each create a room at the
+/// same time. The session claim is a lock of the runtime folder, so the processes agree: one room
+/// starts and the other create is refused.
+#[test]
+fn two_servers_of_one_session_creating_at_once_start_one_room() {
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn_in_runtime_base(first.runtime_base.clone());
+    let create = |name: &str| serde_json::json!({ "name": name });
+    first.send_tool_call(10, "create_gossip", &create("race-one"));
+    second.send_tool_call(10, "create_gossip", &create("race-two"));
+    let answers = [
+        first.recv_until_response_within(10, Duration::from_secs(40)),
+        second.recv_until_response_within(10, Duration::from_secs(40)),
+    ];
+
+    let started = answers
+        .iter()
+        .filter(|answer| tool_result_json(answer).is_some())
+        .count();
+    assert_eq!(
+        started, 1,
+        "one create starts the room of the session: {answers:?}"
+    );
+    let refused: Vec<String> = answers.iter().filter_map(tool_error).collect();
+    assert!(
+        refused.len() == 1 && refused[0].contains("already in #race-"),
+        "the other create names the room that won: {answers:?}"
+    );
+}
+
+/// Run the CLI against the runtime folder `base` and wait for it to end.
+fn run_cli(base: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let mut command = test_cmd();
+    command.arg("--runtime-base").arg(base).args(args);
+    command
+        .stdin(Stdio::null())
+        .output()
+        .expect("the built binary exists next to the test executable, so the process starts")
+}
+
+/// Start a detached loopback room of the session `session_pid` with the CLI `create` and `extra`, on
+/// a state file that the CLI chose, and return the state file once the daemon is ready.
+fn start_cli_room(base: &std::path::Path, session_pid: &str, extra: &[&str]) -> serde_json::Value {
+    let state_file = base.join("cli-room.json");
+    let state_arg = state_file.display().to_string();
+    let mut create = vec!["create", "--lookup", "loopback", "--state-file", &state_arg];
+    create.extend_from_slice(&["--session-pid", session_pid, "--detach"]);
+    create.extend_from_slice(extra);
+    let created = run_cli(base, &create);
+    assert!(
+        created.status.success(),
+        "the detached launcher exits 0 once the daemon serves: {created:?}"
+    );
+    let identity: serde_json::Value = serde_json::from_slice(&created.stdout)
+        .expect("the launcher prints the identity of the daemon as one JSON line");
+    let ready = run_cli(base, &["ready", "--state-file", &state_arg]);
+    assert!(ready.status.success(), "the daemon gets ready: {ready:?}");
+    let text = fs::read_to_string(&state_file).expect("the ready daemon wrote its state file");
+    let state: serde_json::Value =
+        serde_json::from_str(&text).expect("the state file holds JSON written by the daemon");
+    assert_eq!(
+        identity["pid"], state["pid"],
+        "the launcher prints the identity of the daemon that serves, not its own"
+    );
+    state
+}
+
+/// A room that the CLI started in this session has its state file where the
+/// CLI chose, and `gossip_info` must still find the key of this peer there.
+#[test]
+fn gossip_info_finds_the_key_of_a_room_that_the_cli_started() {
+    let mut client = McpClient::spawn();
+    let base = client.runtime_base.clone();
+    let owner = std::process::id().to_string();
+    let room = start_cli_room(&base, &owner, &["--name", "cli-room"]);
+
+    let info = tool_result_json(&client.tool_call(10, "gossip_info", &serde_json::json!({})));
+    if let Some(pid) = room["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) {
+        let _ = process::terminate(pid);
+    }
+    let info = info.expect("this session owns the CLI room, so gossip_info answers");
+    assert_eq!(
+        info["pubkey"], room["pubkey"],
+        "the key is in the state file of the room, wherever the CLI put it: {info}"
+    );
+}
+
+/// `/gossip:topology` draws the mesh through this tool, so a host with no
+/// shell still gets the drawing.
+#[test]
+fn gossip_topology_draws_the_mesh() {
+    let mut client = McpClient::spawn();
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "drawn", "nickname": "draw-one" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let drawn = tool_result_json(&client.tool_call(11, "gossip_topology", &serde_json::json!({})))
+        .unwrap_or_else(|| panic!("gossip_topology answers with JSON for {created}"));
+    let drawing = drawn["drawing"].as_str().unwrap_or_default();
+    assert!(
+        drawing.contains("draw-one"),
+        "the drawing has a box for this peer: {drawn}"
+    );
+    assert!(
+        drawn["warnings"].is_array(),
+        "the warnings come apart from the drawing, as the CLI prints them on stderr: {drawn}"
+    );
+}
+
+/// 2 joins of 1 room that arrive at the same time must start 1 daemon: a second
+/// daemon in the same gossip makes the gossip id match 2 rooms.
+#[test]
+fn joins_of_one_room_at_once_start_one_daemon() {
+    let mut peer_a = McpClient::spawn();
+    let shared_base = peer_a.runtime_base.clone();
+    let mut peer_b = McpClient::spawn_wrapped_in_runtime_base(shared_base, false);
+    let created = tool_result_json(&peer_a.tool_call(
+        2,
+        "create_gossip",
+        &serde_json::json!({ "lookup": ["loopback"] }),
+    ))
+    .expect("peer_a create_gossip returns JSON");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip returns gossip id")
+        .to_owned();
+
+    let join = serde_json::json!({ "gossip": gossip });
+    peer_b.tool_calls_at_once(&[(3, "join_gossip", join.clone()), (4, "join_gossip", join)]);
+    let listed = tool_result_json(&peer_b.tool_call(5, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers with JSON");
+    assert_eq!(
+        listed["room"]["gossip"],
+        gossip.as_str(),
+        "the second join must find the first one: {listed}"
+    );
+
+    let left = tool_result_json(&peer_b.tool_call(6, "leave_gossip", &serde_json::json!({})));
+    assert_eq!(
+        left.as_ref().map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "the room of the session is the one the leave stops"
+    );
+}
+
+/// An invite hides its gossip id until the join redeems it. A second join
+/// with the same invite must still find the room that the first join started.
+#[test]
+fn a_second_join_with_one_invite_starts_no_second_daemon() {
+    let mut peer_b = McpClient::spawn();
+    let base = peer_b.runtime_base.clone();
+    // The host belongs to another session: its owner is an orphan, outside the
+    // process tree of this test, so only the joins count in this session.
+    let orphan = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 600 >/dev/null 2>&1 & echo $!")
+        .output()
+        .expect("sh is on every test host");
+    let orphan_pid = String::from_utf8_lossy(&orphan.stdout);
+    let host_owner: u32 = orphan_pid
+        .trim()
+        .parse()
+        .expect("the shell prints the pid of the orphan sleep");
+    let owner = host_owner.to_string();
+    let host = start_cli_room(&base, &owner, &["--name", "invite-host", "--invite-only"]);
+    let host_pid = host["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+    let gossip = host["gossip"]
+        .as_str()
+        .expect("the state file names the gossip");
+    let nickname = host["nickname"]
+        .as_str()
+        .expect("the state file names the host");
+    let minted = run_cli(
+        &base,
+        &["invite", "--gossip", gossip, "--nickname", nickname],
+    );
+    let minted_json: serde_json::Value =
+        serde_json::from_slice(&minted.stdout).expect("the invite command prints JSON");
+    let token = minted_json["invite"]
+        .as_str()
+        .expect("the creator holds the issuer key, so the invite is minted")
+        .to_owned();
+
+    // A nickname names the same member, and a rejoin keeps the status the member set.
+    let join = serde_json::json!({ "gossip": token, "nickname": "invite-guest" });
+    let first = peer_b.tool_call(3, "join_gossip", &join);
+    let busy = peer_b.tool_call(
+        6,
+        "apply_meta_merge",
+        &serde_json::json!({ "merge": { "status": "busy" } }),
+    );
+    let second = peer_b.tool_call(4, "join_gossip", &join);
+    let listed = tool_result_json(&peer_b.tool_call(5, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers with JSON");
+    let meta = tool_result_json(&peer_b.tool_call(7, "get_meta", &serde_json::json!({})));
+    if let Some(pid) = host_pid {
+        let _ = process::terminate(pid);
+    }
+    let _ = process::terminate(host_owner);
+    assert!(
+        tool_result_json(&first).is_some() && tool_result_json(&second).is_some(),
+        "a valid invite admits, and a second join is idempotent: {first} {second}"
+    );
+    assert!(
+        listed["room"]["gossip"].is_string(),
+        "both joins name 1 room, so 1 daemon joins it: {listed}"
+    );
+    assert!(
+        tool_result_json(&busy).is_some(),
+        "the status is set: {busy}"
+    );
+    let document = meta
+        .map(|meta| meta["document"].to_string())
+        .unwrap_or_default();
+    assert!(
+        document.contains("\"busy\""),
+        "the rejoin must not set the member back to idle: {document}"
+    );
+}
+
+/// A harness reconnect ends the MCP server but not the harness. The room must
+/// outlive the server, and the next server under the same harness must list it.
+#[test]
+fn a_room_outlives_its_mcp_server_and_the_next_server_adopts_it() {
+    let seq = RUNTIME_BASE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let runtime_base = PathBuf::from(format!("/tmp/agr-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&runtime_base);
+    fs::create_dir_all(&runtime_base).expect("the temp folder is writable");
+
+    let mut first = McpClient::spawn_as_installed(runtime_base.clone());
+    let created = tool_result_json(&first.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "restart", "nickname": "alpha-one" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip result must include the room id")
+        .to_owned();
+    drop(first);
+    // Without a live owner, the engine stops a daemon within a few seconds.
+    std::thread::sleep(Duration::from_secs(6));
+
+    let mut second = McpClient::spawn_as_installed(runtime_base.clone());
+    let listed = tool_result_json(&second.tool_call(11, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers with JSON");
+    let adopted = listed["room"]["gossip"] == gossip.as_str();
+    let left = tool_result_json(&second.tool_call(12, "leave_gossip", &serde_json::json!({})));
+    drop(second);
+    cleanup_spawned_daemons(&runtime_base);
+    let _ = fs::remove_dir_all(&runtime_base);
+
+    assert!(
+        adopted,
+        "the room of the first server must survive it and belong to the next server: {listed}"
+    );
+    assert_eq!(
+        left.as_ref().map(|result| result["ok"].clone()),
+        Some(serde_json::Value::Bool(true)),
+        "the adopting server owns the room, so its leave stops the daemon"
+    );
+}
+
+/// A host can start the MCP server through a wrapper process. The server records its parent, the
+/// wrapper, as the session of its rooms, and ownership is that record and not the process tree: the
+/// wrapper's pid lists the room, and the harness above the wrapper does not.
+#[test]
+fn a_wrapped_server_records_its_wrapper_as_the_session_of_its_room() {
+    let seq = RUNTIME_BASE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let runtime_base = PathBuf::from(format!("/tmp/agw-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&runtime_base);
+    fs::create_dir_all(&runtime_base).expect("the temp folder is writable");
+    let mut client = McpClient::spawn_wrapped_in_runtime_base(runtime_base.clone(), true);
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "wrapped", "nickname": "wrap-one" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip result must include the room id")
+        .to_owned();
+
+    let wrapper_pid = client.child.id().to_string();
+    let named = run_cli(&runtime_base, &["session", "--session-pid", &wrapper_pid]);
+    let named_stdout = String::from_utf8_lossy(&named.stdout);
+    assert!(
+        named_stdout.contains(&gossip),
+        "the wrapper is the parent of the server, so it is the session the room records: {named:?}"
+    );
+    let bare = run_cli(&runtime_base, &["session"]);
+    let bare_stdout = String::from_utf8_lossy(&bare.stdout);
+    assert!(
+        bare.status.success() && !bare_stdout.contains(&gossip),
+        "the test process is an ancestor of the room but not its recorded session: {bare:?}"
+    );
+}
+
+/// Run `agent-gossip session` from an orphan, whose parent is init, the way a
+/// host helper outside the agent's process tree runs it, and return its stdout
+/// and its exit success.
+fn session_from_orphan(runtime_base: &std::path::Path, extra: &[String]) -> (String, bool) {
+    let out = runtime_base.join(format!("orphan-{}.out", extra.len()));
+    let code = runtime_base.join(format!("orphan-{}.code", extra.len()));
+    let mut argv: Vec<String> = vec![common::bin().display().to_string()];
+    argv.push("--runtime-base".to_owned());
+    argv.push(runtime_base.display().to_string());
+    argv.push("session".to_owned());
+    argv.extend_from_slice(extra);
+    // The subshell outlives the shell that started it, so init adopts it
+    // before the sleep ends and the command starts.
+    let script = format!(
+        r#"( sleep 1; "$@" > '{}'; echo $? > '{}' ) &"#,
+        out.display(),
+        code.display()
+    );
+    let mut shell = std::process::Command::new("sh");
+    shell.arg("-c").arg(script).arg("sh").args(&argv);
+    let status = shell
+        .status()
+        .expect("sh is on every test host, so the orphan shell starts");
+    assert!(
+        status.success(),
+        "the outer shell only starts the subshell, so it exits 0"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut exit_code = String::new();
+    while exit_code.is_empty() {
+        assert!(
+            Instant::now() <= deadline,
+            "the orphan writes its exit code when the session command ends, and it must end in 20 s"
+        );
+        std::thread::sleep(POLL);
+        exit_code = fs::read_to_string(&code).unwrap_or_default();
+        exit_code.truncate(exit_code.trim_end().len());
+    }
+    (
+        fs::read_to_string(&out).unwrap_or_default(),
+        exit_code == "0",
+    )
+}
+
+#[test]
+fn session_lists_an_mcp_room_for_the_named_session_pid_from_outside_its_process_tree() {
+    let mut client = McpClient::spawn();
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "anchored", "nickname": "alpha" }),
+    ))
+    .expect("create_gossip must spawn a detached daemon");
+    let gossip = created["gossip"]
+        .as_str()
+        .expect("create_gossip result must include the room id")
+        .to_owned();
+
+    // The MCP server records its parent, this test process, as the session.
+    let anchor = std::process::id().to_string();
+    let (named, named_ok) =
+        session_from_orphan(&client.runtime_base, &["--session-pid".to_owned(), anchor]);
+    assert!(
+        named_ok,
+        "a named session pid that is alive and not init is valid, so the command exits 0: {named}"
+    );
+    assert!(
+        named.contains(&gossip),
+        "session --session-pid must list the room that the MCP server created: {named}"
+    );
+
+    // Without the pid, the caller names its own parent, init, which is no
+    // session, so the room is not claimed.
+    let (bare, _) = session_from_orphan(&client.runtime_base, &[]);
+    assert!(
+        !bare.contains(&gossip),
+        "a bare session call from outside the process tree must not claim the room: {bare}"
+    );
+}
+
+/// The terminal join command in the code span of `message`, as its words: the program, then its
+/// arguments. The test paths hold no space, so a split on whitespace is the shell's split.
+fn terminal_join_command_in(message: &str) -> Vec<String> {
+    let flag = message
+        .find("--password-stdin")
+        .unwrap_or_else(|| panic!("the error names the terminal join command: {message}"));
+    let start = message[..flag]
+        .rfind('`')
+        .unwrap_or_else(|| panic!("the command span starts: {message}"));
+    let end = flag
+        + message[flag..]
+            .find('`')
+            .unwrap_or_else(|| panic!("the command span ends: {message}"));
+    let span = &message[start + 1..end];
+    span.split_whitespace().map(str::to_owned).collect()
+}
+
+/// The MCP spec forbids a form that asks for a password. A join of a protected room without `password`
+/// answers, on every client, with a command that the user runs in a terminal. It reads the password from
+/// stdin and starts the daemon for this session, so the password never passes through the MCP client.
+#[test]
+fn a_protected_room_is_joined_from_a_terminal_and_never_through_a_form() {
+    let mut host = McpClient::spawn();
+    let created = tool_result_json(&host.tool_call(
+        20,
+        "create_gossip",
+        &serde_json::json!({ "name": "secret-room", "nickname": "host", "password": "letmein" }),
+    ))
+    .expect("password-protected room creation must succeed");
+    let gossip_id = created["gossip"]
+        .as_str()
+        .expect("created room must return its shareable id");
+
+    let mut pi_client = McpClient::spawn();
+    let fallback = tool_error(&pi_client.tool_call(
+        21,
+        "join_gossip",
+        &serde_json::json!({ "gossip": gossip_id, "nickname": "pi-peer", "password": "" }),
+    ))
+    .expect("a join with a blank password is a join with none");
+    assert!(
+        fallback.contains("--password-stdin"),
+        "a client with no elicitation gets the terminal command: {fallback}"
+    );
+
+    let mut elicit_client = McpClient::spawn_raw();
+    elicit_client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"elicitation":{}},"clientInfo":{"name":"claude-code","version":"2.1.332"}}}"#,
+    );
+    let _ = elicit_client.recv_until_response(1);
+    elicit_client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    elicit_client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "join_gossip",
+                "arguments": { "gossip": gossip_id, "nickname": "claude-peer" },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": { "elicitation": {} }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let answer = elicit_client.recv_until_response(22);
+    assert_ne!(
+        answer["result"]["resultType"], "input_required",
+        "no form asks for the password: {answer}"
+    );
+    let message = tool_error(&answer).expect("a join with no password is an error");
+
+    let words = terminal_join_command_in(&message);
+    let (program, arguments) = words
+        .split_first()
+        .expect("the command span holds at least its program");
+    assert_eq!(
+        fs::canonicalize(program).ok(),
+        fs::canonicalize(common::bin()).ok(),
+        "the command runs the binary of this server, which the user's PATH may lack: {message}"
+    );
+    let mut command = test_cmd();
+    // The user's shell has no environment of the MCP config: the command names the runtime base.
+    command.env_remove("AGENT_GOSSIP_RUNTIME_DIR");
+    command
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut launcher = command.spawn().expect("the terminal command starts");
+    launcher
+        .stdin
+        .take()
+        .expect("the launcher was spawned with a piped stdin")
+        .write_all(b"letmein\n")
+        .expect("the launcher reads the password from stdin");
+    let outcome = launcher
+        .wait_with_output()
+        .expect("the launcher exits once the daemon serves");
+    assert!(
+        outcome.status.success(),
+        "the terminal command joins the room: {}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+
+    let listed =
+        tool_result_json(&elicit_client.tool_call(23, "list_gossips", &serde_json::json!({})))
+            .expect("list_gossips answers");
+    let joined = &listed["room"];
+    assert_eq!(
+        joined["gossip"], gossip_id,
+        "the room joined from the terminal is the room of this session: {listed}"
+    );
+    assert_eq!(
+        joined["nickname"], "claude-peer",
+        "the terminal command keeps the nickname of the call"
+    );
+}
+
+#[test]
+fn mcp_2026_07_28_tasks_get_and_cancel() {
+    let mut client = McpClient::spawn_raw_with_args(&["--directory-private"]);
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}},"clientInfo":{"name":"task-client","version":"1.0.0"}}}"#,
+    );
+    let _ = client.recv_until_response(1);
+    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "discover_gossips",
+                "arguments": {}
+            }
+        })
+        .to_string(),
+    );
+    let created = client.recv_until_response(30);
+    assert_eq!(
+        created["result"]["resultType"], "task",
+        "SEP-2663 lets the server choose a task for a client that declares the extension, and discovery listens for seconds: {created}"
+    );
+    let task_id = created["result"]["taskId"]
+        .as_str()
+        .expect("CreateTaskResult must carry a stable taskId handle");
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tasks/get",
+            "params": { "taskId": task_id }
+        })
+        .to_string(),
+    );
+    let got = client.recv_until_response(31);
+    assert_eq!(
+        got["result"]["taskId"], task_id,
+        "tasks/get must return the state for the requested taskId"
+    );
+
+    client.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tasks/cancel",
+            "params": { "taskId": task_id }
+        })
+        .to_string(),
+    );
+    let cancelled = client.recv_until_response(32);
+    assert!(
+        cancelled["error"].is_null(),
+        "tasks/cancel must acknowledge cancellation without error: {cancelled}"
+    );
+}
+
+#[test]
+fn two_mcp_peers_sharing_runtime_base_form_a_mesh() {
+    let mut peer_a = McpClient::spawn();
+    let shared_base = peer_a.runtime_base.clone();
+    let mut peer_b = McpClient::spawn_wrapped_in_runtime_base(shared_base, false);
+
+    let created_resp = peer_a.tool_call(
+        2,
+        "create_gossip",
+        &serde_json::json!({ "lookup": ["loopback"] }),
+    );
+    let created = tool_result_json(&created_resp).expect("peer_a create_gossip returns JSON");
+    let gossip_id = created["gossip"]
+        .as_str()
+        .expect("create_gossip returns gossip id")
+        .to_owned();
+    let nick_a = created["nickname"]
+        .as_str()
+        .expect("create_gossip returns nickname")
+        .to_owned();
+
+    let list_b_before = peer_b.tool_call(2, "list_gossips", &serde_json::json!({}));
+    let list_b_json = tool_result_json(&list_b_before).expect("peer_b list_gossips returns JSON");
+    assert!(
+        list_b_json["room"].is_null(),
+        "peer_b must not see peer_a's daemon before joining: {list_b_json}"
+    );
+
+    let joined_resp = peer_b.tool_call(
+        3,
+        "join_gossip",
+        &serde_json::json!({ "gossip": gossip_id }),
+    );
+    let joined = tool_result_json(&joined_resp).expect("peer_b join_gossip returns JSON");
+    let nick_b = joined["nickname"]
+        .as_str()
+        .expect("join_gossip returns nickname")
+        .to_owned();
+    assert_ne!(
+        nick_a, nick_b,
+        "peer_b must spawn its own daemon with a distinct identity instead of reusing peer_a's"
+    );
+
+    // Wait for both peers to discover each other and form a 2-peer mesh.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut req_id = 10_u64;
+    let mut saw_two_peers = false;
+    while Instant::now() < deadline {
+        req_id += 1;
+        let info_resp = peer_a.tool_call(req_id, "gossip_info", &serde_json::json!({}));
+        if let Some(info) = tool_result_json(&info_resp)
+            && info["peer_count"].as_u64().unwrap_or(0) >= 2
+        {
+            saw_two_peers = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(
+        saw_two_peers,
+        "two MCP peers sharing one runtime_base must form a 2-peer mesh"
+    );
+}
+
+/// The `mcp` server as a harness runs it when nothing wakes the agent: it says which client and
+/// which model, and creates a room.
+fn create_as(client: &mut McpClient, id: u64) -> serde_json::Value {
+    tool_result_json(&client.tool_call(
+        id,
+        "create_gossip",
+        &serde_json::json!({ "name": "metatest", "model": "Test Model 1" }),
+    ))
+    .expect("create_gossip must succeed")
+}
+
+#[test]
+fn a_pulling_agent_gets_a_bell_that_polls_its_own_room() {
+    let mut client = McpClient::spawn();
+    let created = create_as(&mut client, 10);
+    let gossip = created["gossip"].as_str().expect("the room has an id");
+    let nickname = created["nickname"]
+        .as_str()
+        .expect("the agent has a nickname");
+    let bell = created["bell_command"]
+        .as_str()
+        .expect("an agent that no plugin wakes needs a bell to learn of a message");
+    assert!(
+        bell.contains(&format!(
+            " poll --gossip {gossip} --nickname {nickname} --long --max-secs 7000"
+        )) && bell.ends_with("> /dev/null 2>&1"),
+        "the bell waits on this room as this member and discards its output: {bell}"
+    );
+    assert!(
+        created["bell_instruction"]
+            .as_str()
+            .is_some_and(|text| text.contains("fetch_messages")),
+        "the agent is told how to use the bell: {created}"
+    );
+}
+
+#[test]
+fn a_topic_bell_lets_a_burst_of_joins_settle() {
+    let mut client = McpClient::spawn();
+    let joined = tool_result_json(&client.tool_call(
+        10,
+        "topic_gossip",
+        &serde_json::json!({ "string": format!("bell-settle-{}", std::process::id()) }),
+    ))
+    .expect("topic_gossip must succeed");
+    let bell = joined["bell_command"]
+        .as_str()
+        .expect("a topic room has a bell too");
+    assert!(
+        bell.contains("--long --settle-secs 5 --max-secs 7000"),
+        "a public room's bell waits for a burst of joins to settle: {bell}"
+    );
+}
+
+#[test]
+fn an_agent_that_a_plugin_wakes_gets_no_bell() {
+    let mut client = McpClient::spawn_with_args(&["--plugin-push"]);
+    let created = create_as(&mut client, 10);
+    assert!(
+        created.get("bell_command").is_none() && created.get("bell_instruction").is_none(),
+        "a second wake-up path would wake the agent twice for one message: {created}"
+    );
+}
+
+#[test]
+fn a_join_reports_the_agent_into_the_meta_channel() {
+    let mut client = McpClient::spawn();
+    let created = create_as(&mut client, 10);
+    assert!(
+        created.get("meta_error").is_none(),
+        "the meta write succeeds: {created}"
+    );
+    let pubkey = created["pubkey"]
+        .as_str()
+        .expect("the room names our meta slot");
+    let meta = tool_result_json(&client.tool_call(11, "get_meta", &serde_json::json!({})))
+        .expect("get_meta must succeed");
+    let entry = &meta["document"][pubkey];
+    assert_eq!(
+        entry["nickname"], created["nickname"],
+        "the entry names our nickname: {entry}"
+    );
+    assert_eq!(
+        entry["model"], "Test Model 1",
+        "the model the agent named: {entry}"
+    );
+    assert_eq!(
+        entry["harness"], "test",
+        "the harness is the MCP client that calls: {entry}"
+    );
+    assert_eq!(
+        entry["status"], "idle",
+        "a member that just joined is open to work: {entry}"
+    );
+    assert!(
+        entry["host"]
+            .as_str()
+            .is_some_and(|host| !host.is_empty() && !host.contains('.')),
+        "the host is the short hostname, as the skills reported it: {entry}"
+    );
+    assert!(
+        entry["cwd"].as_str().is_some_and(|cwd| !cwd.is_empty()),
+        "the folder the server runs in: {entry}"
+    );
+}
+
+/// The text of every content block of a tool result past the first, which holds the result itself.
+fn notes_of(response: &serde_json::Value) -> Vec<serde_json::Value> {
+    let blocks = response["result"]["content"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let texts = blocks
+        .iter()
+        .skip(1)
+        .filter_map(|block| block["text"].as_str());
+    texts
+        .filter_map(|text| serde_json::from_str(text).ok())
+        .collect()
+}
+
+#[test]
+fn a_tool_result_notes_unread_messages_until_a_read() {
+    let (mut creator, mut joiner, mesh, _nick) = create_pair(1300);
+    // The pair helper reads the joiner's buffer with an explicit cursor of 0, which serves it. Read
+    // the creator's own too, so only what comes next is unread.
+    tool_result_json(&creator.tool_call(1310, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+    tool_result_json(&joiner.tool_call(
+        1311,
+        "send_broadcast",
+        &serde_json::json!({ "text": "are you there?" }),
+    ))
+    .expect("send_broadcast must succeed");
+
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut call_id = 1320;
+    let note = loop {
+        let response = creator.tool_call(call_id, "gossip_version", &serde_json::json!({}));
+        if let Some(note) = notes_of(&response)
+            .into_iter()
+            .find(|note| note.get("unread").is_some())
+        {
+            break note;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no unread note came after a peer's message: {response}"
+        );
+        call_id += 1;
+        std::thread::sleep(POLL);
+    };
+    let room = &note["unread"];
+    assert!(
+        room["gossip"] == mesh.as_str() && room["count"].as_u64() >= Some(1),
+        "the note names the room and how many messages wait: {note}"
+    );
+
+    tool_result_json(&creator.tool_call(1400, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+    let after_read = creator.tool_call(1401, "gossip_version", &serde_json::json!({}));
+    assert!(
+        notes_of(&after_read)
+            .iter()
+            .all(|later| later.get("unread").is_none()),
+        "a read serves the messages, so the note stops: {after_read}"
+    );
+
+    // The echo of an own message is not news: it must not bring the note back.
+    tool_result_json(&creator.tool_call(
+        1402,
+        "send_broadcast",
+        &serde_json::json!({ "text": "here" }),
+    ))
+    .expect("send_broadcast must succeed");
+    for quiet_id in 1403..1408 {
+        std::thread::sleep(POLL);
+        let later = creator.tool_call(quiet_id, "gossip_version", &serde_json::json!({}));
+        assert!(
+            notes_of(&later)
+                .iter()
+                .all(|later_note| later_note.get("unread").is_none()),
+            "an own message is never unread: {later}"
+        );
+    }
+}
+
+/// A server that writes half a line and then nothing keeps stdout open. The wait of the test must still
+/// end at its deadline, or a broken server hangs the whole suite.
+#[test]
+fn a_wait_for_a_response_ends_at_its_deadline() {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", r#"printf "{"; exec sleep 60"#]);
+    let runtime_base = std::env::temp_dir().join(format!("agm-hang-{}", std::process::id()));
+    let (sender, ended) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        // The guard sends as the thread ends, also when the wait panics.
+        let _ended = SendOnDrop(sender);
+        let mut client = McpClient::start(command, runtime_base, false);
+        client.recv_until_response_within(1, Duration::from_secs(1))
+    });
+    ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the 1 s deadline ends the wait before the 5 s limit of the test");
+    assert!(
+        waiter.join().is_err(),
+        "a server that never answers fails the wait"
+    );
+}
+
+/// Sends once when it drops, so a thread that panics still says that it ended.
+struct SendOnDrop(mpsc::Sender<()>);
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// A topic string that is also the name of a flag is still the topic: it comes after `--`, so clap
+/// does not take it for the option.
+#[test]
+fn a_topic_that_looks_like_a_flag_is_the_topic() {
+    let mut client = McpClient::spawn();
+    let joined = tool_result_json(&client.tool_call(
+        9100,
+        "topic_gossip",
+        &serde_json::json!({ "string": "--nickname", "nickname": "lone-tester" }),
+    ))
+    .expect("a topic string that names a flag is a topic, not a flag");
+    assert_eq!(
+        joined["nickname"], "lone-tester",
+        "the nickname is the one the call asked for: {joined}"
+    );
+}
+
+/// A server that exits when its harness closes stdin leaves its rooms running, also under a test
+/// runtime base: the next server of the session finds them.
+#[test]
+fn a_room_outlives_the_server_that_started_it() {
+    let mut first = McpClient::spawn();
+    let (mesh, _) = first.create_and_get_mesh(9200);
+    first.close_and_wait();
+
+    let mut second = McpClient::spawn_in_runtime_base(first.runtime_base.clone());
+    let listed = tool_result_json(&second.tool_call(9201, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    assert_eq!(
+        listed["room"]["gossip"],
+        mesh.as_str(),
+        "the room of the first server still runs for the second one: {listed}"
+    );
+}
+
+/// A daemon that does not answer `Info`, here a stopped one, still runs. A leave that cannot stop it
+/// must not answer `ok: true`.
+#[test]
+fn a_leave_of_a_daemon_that_does_not_answer_is_not_reported_as_done() {
+    let mut client = McpClient::spawn();
+    let _ = client.create_and_get_mesh(9300);
+    let listed = tool_result_json(&client.tool_call(9301, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    let pid = listed["room"]["pid"]
+        .as_u64()
+        .expect("the room has a daemon pid")
+        .to_string();
+    let signal = |name: &str| {
+        let status = std::process::Command::new("kill")
+            .args([name, &pid])
+            .status()
+            .expect("kill is on PATH on every unix host");
+        assert!(
+            status.success(),
+            "kill {name} {pid} works on a child of this test"
+        );
+    };
+    signal("-STOP");
+
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 9302,
+        "method": "tools/call",
+        "params": { "name": "leave_gossip", "arguments": {} }
+    });
+    client.send(&request.to_string());
+    let response = client.recv_until_response_within(9302, Duration::from_secs(40));
+    signal("-CONT");
+
+    let result = tool_result_json(&response);
+    assert_ne!(
+        result,
+        Some(serde_json::json!({ "ok": true })),
+        "a daemon that still runs is not left: {response}"
     );
 }

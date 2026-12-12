@@ -76,8 +76,7 @@ every subcommand.
 The root `Cargo.toml` is a **virtual manifest** — it owns no package. This repo
 holds the **app only**: `crates/agent-gossip` (the CLI, MCP server, A2A data
 model and bindings), `agent-gossip-test-fixtures` (the shared test harness),
-`slot-template` (the skill renderer, a build-dependency), and the dev-only
-`tasks`.
+and the dev-only `tasks`.
 
 Three things in the root manifest are load-bearing *because* it is virtual, and
 dropping any of them changes the build silently:
@@ -95,16 +94,18 @@ dropping any of them changes the build silently:
 
 The gossip engine is **`habilis-network`**, developed at
 `github.com/agent-habilis/habilis-network` and consumed here as a **git
-dependency pinned by rev** (`[workspace.dependencies]` in the root
+dependency pinned by a release tag** (`[workspace.dependencies]` in the root
 `Cargo.toml`). Two other consumers share it — `agent-share` (Rust) and
 `mallorca` (through `habilis-network-ffi`'s C ABI) — so an engine change is
 never just an agent-gossip change.
 
 **The pin is the sharp edge.** Editing a local sibling checkout of
-`habilis-network` changes nothing here: the build resolves the pinned rev from
+`habilis-network` changes nothing here: the build resolves the pinned tag from
 the git cache, so your change compiles against nothing and the app silently
-keeps the old behaviour. Carrying an engine fix across means pushing it and bumping the `rev`
-in `Cargo.toml`, in step with `agent-share`, which pins the same rev.
+keeps the old behaviour. Carrying an engine fix across means releasing a new
+engine tag and bumping the `tag` in `Cargo.toml` and in
+`crates/agent-gossip-wasm-client/Cargo.toml`, in step with `agent-share`, which
+pins the same tag.
 
 There is **no `[patch.crates-io]` table**, and re-adding one is the mistake to
 avoid rather than the rule to follow. `50bdc88` dropped the direct `iroh`
@@ -146,8 +147,9 @@ what is public.
 once bags of public fields, and three of the config's were patched in after
 construction, which meant a window where the value was knowingly wrong.
 
-`docs/`, `skills/`, and `assets/` stay at the repo root, so the app reaches up
-for them: `build.rs` renders `../../skills`, and the embedded manual is an
+`docs/`, `plugins/`, and `assets/` stay at the repo root, so the app reaches up
+for them: `build.rs` stages the harness plugins from `../../plugins` for
+`plug` to embed, and the embedded manual is an
 `include_str!("../../../../docs/manual.txt")` from `src/cli/dispatch.rs` and `src/mcp/agent_gossip_server.rs`.
 
 ### The engine knows nothing about A2A
@@ -183,9 +185,9 @@ the engine and never reaches the wire.
 
 `runtime_base` takes the product as a parameter and the app passes `"agent-gossip"`
 (`src/lib.rs`), so `/tmp/agent-gossip-<uid>` is the app's choice, not a name
-baked into the engine. The path itself is still load-bearing:
-`skills/shared/daemon-session.md` hardcodes it, so changing what the app passes
-orphans every running daemon.
+baked into the engine. The path itself is still load-bearing: agent-statusline
+hardcodes it to find each daemon's state file, and a change orphans every running
+daemon from the commands of the new binary.
 
 ### Testing
 
@@ -230,15 +232,26 @@ Three layers:
 experiment). The few the suite must
 vary per-run are **hidden CLI flags** (`#[arg(hide = true)]`, e.g.
 `--alive-timeout-secs`, `--heal-interval-secs`, `--log-dir`). Only `RUST_LOG`,
-`NO_COLOR`, `HOME` (skill install base), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
+`NO_COLOR`, `HOME` (where `plug` finds each harness), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
 of `join` when it gets none; `cli/args/join_opts.rs`), and
 `AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the runtime base;
-`habilis_network::util::runtime_base`) are read from the environment.
+`habilis_network::util::runtime_base`) are read from the environment. The Claude
+Code plugin and the pi extension (the plugins that draw a header and task list) read two more, `AGENT_GOSSIP_HIDE_HEADER` (`1`
+or `true` hides the header above the prompt, for a statusline that already
+shows the room) and `AGENT_GOSSIP_HIDE_TASK_LIST` (the same for the task list
+under it; `plugins/claude-code/hooks/register.ts`,
+`plugins/pi/agent-gossip/core.ts`); the binary never reads them. The plugins of
+Claude Code, agy and pi run the binary at the absolute path that `plug` writes
+over their `{{AGENT_GOSSIP_BIN}}` placeholder (`src/cli/harness_plugin.rs`), so
+they do not depend on the `PATH` a harness was started with. A plugin run from the
+repo, with the placeholder left in, runs `agent-gossip` from `PATH`. The pi
+extension also reads `AGENT_GOSSIP_BIN`, before the written path, to run another
+build.
 
 ### Terminal output
 
 `plug`, `unplug`, `man`, and `doctor` print a report for a human; every other
-command is JSON-only, and a live skill parses each. Two invariants:
+command is JSON-only, and a plugin or script parses each. Two invariants:
 
 - **JSON is never colored.** Color lives only in `status` (`src/status.rs`) and `doctor`'s
   `render_human`, both written through `anstream` — it resolves color support
@@ -261,7 +274,7 @@ agent API — always raw, a separate path from the file sink.
 
 Every log line carries an explicit `target:`, one per subsystem:
 `habilis_network::{lookup,gossip,lifecycle,beacon,messages}`, plus `directory`,
-which the engine pins but no line emits at the pinned rev
+which the engine pins but no line emits at the pinned tag
 (`EnvFilter` prefix-matches). Override at runtime, e.g.
 `RUST_LOG=habilis_network::gossip=trace cargo run -- create`.
 
@@ -449,7 +462,7 @@ This file wins over the guide. If the two conflict, follow this file.
 - B5 adopted: `[workspace.lints.clippy]` enforces `redundant_clone`, `clone_on_ref_ptr`, `implicit_clone`, `map_clone`, `cloned_instead_of_copied`, `assigning_clones`, `unnecessary_to_owned`, `needless_pass_by_value` and `redundant_closure_for_method_calls`, so a clone that a borrow or a move replaces fails CI. The clones that remain have one of four reasons: a `'static` task or a spawned future owns the value (`tokio::spawn`, `Arc` and sender handles); a value goes into an owned struct, event, or wire message while the source stays (building `OutputEvent`, `TaskRecord`, `Message`); a getter returns `&T` and the callee needs `T` (`mesh()`, `nickname()`, the `habilis_network` `Authored` deref); a snapshot ends a lock or `watch` borrow (`snapshot_rx.borrow().clone()`).
 - Adopted B1: borrow, or own the value in one place. `Arc` stays only where a `'static` task and a second owner must share one value, in one place (2 sites):
   - The wasm `Inbox` (`gossip_driver.rs`): the engine event loop writes it and JS polls it on demand, and the driver the engine owns must be `'static`.
-  - The `ready_seen` flag (`a2a_app.rs`, `Startup`): the sink that the engine owns sets it when `Ready` is emitted, and `run_session` reads it to tell a failed start from a failed run.
+  - The `ready_seen` flag (`a2a_app.rs`, `Startup`): the sink that the engine owns sets it when `Ready` is emitted, and `run_session` reads it to tell a failed start from a failed run, and the session claim (`session_claim.rs`) waits on it to let its lock go.
   - The engine does not force an `Arc` on the app: `SetupParams::new` takes the sink by value, `LiveCount` owns the shared counter, and `EventLoopState::identity()` returns `&Identity`. The shard loop in `broadcast_params.rs` still clones the `Identity`, because it signs after it borrows the state mutably (E0502).
   - Accept loops borrow instead: `tunnel/` runs each connection as a `FuturesUnordered` future, and the directory tasks own their listings.
 
@@ -473,6 +486,27 @@ Before 1.0, break compatibility when it gives a better design, better performanc
 Do not keep a shim, an alias, or a fallback for an old version.
 Do not keep a test for an old format.
 Do not write about an old version in a doc or a comment. Describe only the current behavior.
+
+One exception, removed in 1.0.0: the move from the `gossip-*` skills of 0.20.0 and before to the
+plugins. Homebrew runs a formula in a sandbox with no access to `$HOME`, so `brew upgrade` cannot
+touch the old skills, and the new binary moves them the first time anything calls it. The exception
+covers exactly these, and they all go together in 1.0.0:
+
+- `crates/agent-gossip/src/cli/retired_skills.rs`, and the calls of `plug`, `plug --sync` and
+  `unplug` into it;
+- `migrate_skills` and `migrate_in` in `crates/agent-gossip/src/cli/plug.rs`, the migration entry;
+- `migrate_skills_before`, `UPGRADED` and `OLD_SKILL_ARGS` in `crates/agent-gossip/src/run_cli.rs`:
+  the hook around the clap parse, and the stderr line it prints when a call fails to parse and
+  holds `session-file` or `--owner-pid`, the two words of the old skills that this binary dropped;
+- their tests: the unit tests of those two files, `crates/agent-gossip/tests/self_migrate.rs`, the
+  retired-skill test of `crates/agent-gossip/tests/install_contract.rs`, and the fixtures in
+  `crates/agent-gossip/tests/fixtures/retired-skills/`;
+- the sentence of the changeset that says `brew upgrade` alone moves a skills install, and the
+  manual's sentences on the retired skills under `plug`, `plug --sync` and `unplug`;
+- the comments about the old skills, the old renderer and the old binary that these need.
+
+`runtime_lock::try_hold` and the shared per-agent `install` in `plug.rs` are not part of it: they
+stay.
 
 ## Agent Restrictions
 

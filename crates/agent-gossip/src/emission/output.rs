@@ -183,14 +183,12 @@ impl Output {
             mesh,
             name,
             nickname,
-            drift,
             a2a_port,
         } = params;
         self.dispatch(|| OutputEvent::Ready {
             mesh: mesh.clone(),
             name: name.clone(),
             nickname: nickname.clone(),
-            drift: drift.map(str::to_owned),
             a2a_port,
         });
     }
@@ -220,7 +218,7 @@ impl Output {
     }
 
     /// Surface a worker-pushed task frame (an `a2a_status` or `a2a_artifact`).
-    /// Distinct top-level `task` event (not the `message` family) so skills
+    /// Distinct top-level `task` event (not the `message` family) so clients
     /// branch on `event`. When `filter_self` is enabled, self-authored legs are
     /// suppressed.
     pub(crate) fn print_task(
@@ -651,7 +649,7 @@ mod nickname_held_tests {
         );
     }
 
-    /// The line keeps the key order that `skills/shared/events.md` and the manual show.
+    /// The line keeps the key order that the manual shows.
     #[test]
     fn the_nickname_held_line_has_the_documented_key_order() {
         let line = super::super::simple_event::event_json(&super::OutputEvent::NicknameHeld {

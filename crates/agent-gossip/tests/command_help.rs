@@ -74,8 +74,9 @@ fn the_manual_says_what_a_stop_leaves_and_how_long_it_takes() {
         ("7 days", "when the tracing log of a dead member goes"),
         ("0 or 1", "that a --session-pid of init is refused"),
         (
-            "more than one session",
-            "that a real pid above several sessions still selects them all",
+            "a daemon started
+                     without --session-pid belongs to no session",
+            "that ownership is the recorded owner and never the process tree",
         ),
         (
             "not backfilled",
@@ -90,8 +91,9 @@ fn the_manual_says_what_a_stop_leaves_and_how_long_it_takes() {
             "the limit of the nickname protection",
         ),
         (
-            "A session file is named for 1 process",
-            "that a session file is named for one process instance",
+            "the launcher prints
+                     the reason on stderr and exits non-zero",
+            "that a detached launcher reports a failed start instead of exiting 0",
         ),
         (
             "member proves which key a session holds",

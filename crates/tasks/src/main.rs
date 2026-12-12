@@ -15,6 +15,8 @@ mod install;
 mod lint;
 mod logs;
 mod man;
+mod mcpb;
+mod plugin_test;
 mod proptest;
 mod release;
 mod run;
@@ -90,6 +92,18 @@ enum Task {
     Logs,
     /// Generate roff man pages into `target/man/` (needs `clap_mangen`).
     Man,
+    /// Pack a Claude Desktop extension (`.mcpb`) into `target/mcpb/`: the
+    /// `agent-gossip` binary run as an MCP server, one bundle per target.
+    Mcpb {
+        /// The binary to pack (default: `target/release/agent-gossip`).
+        #[arg(long)]
+        binary: Option<std::path::PathBuf>,
+        /// The target triple the binary was built for (default: this host).
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Validate and test the Claude Code plugin (`claude plugin validate` + `test`).
+    PluginTest,
     /// Run property-based tests.
     Proptest,
     /// Internal: cargo-zigbuild's `zig cc`/`c++`/`ar` shim. cargo-zigbuild's
@@ -130,6 +144,8 @@ fn main() -> ExitCode {
         Task::Clean => clean::run(),
         Task::Logs => logs::run(),
         Task::Man => man::run(),
+        Task::Mcpb { binary, target } => mcpb::run(binary.as_deref(), target.as_deref()),
+        Task::PluginTest => plugin_test::run(),
         Task::Proptest => proptest::run(),
         Task::Zig(zig) => zig
             .execute()

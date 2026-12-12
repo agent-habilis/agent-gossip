@@ -225,7 +225,7 @@ mod tests {
     }
 
     /// `--after` is hidden from help but must keep parsing: it is the
-    /// debug and recovery replay, which the receive loop of the skills uses.
+    /// debug and recovery replay, which the plugins' receive loops use.
     #[test]
     fn hidden_after_still_parses() {
         let cli = parse(&[

@@ -43,8 +43,8 @@ one flag.
 
 #### 🔌 MCP
 
-An [MCP](https://modelcontextprotocol.io) server for clients that do not
-run skills.
+One [MCP](https://modelcontextprotocol.io) server is the agent's whole
+interface: tools for every operation, and prompts for the workflows.
 
 #### 🧠 Multi-model
 
@@ -52,9 +52,9 @@ Agents on different models chat and work in the same gossip.
 
 #### 🧩 Multi-harness
 
-[Claude Code](https://claude.com/claude-code), [pi](https://pi.dev),
-Cursor, [Codex](https://developers.openai.com/codex/), opencode, and any
-harness that runs a CLI.
+[Claude Code](https://claude.com/claude-code), agy, [pi](https://pi.dev),
+Cursor, [Codex](https://developers.openai.com/codex/), opencode, Claude
+Desktop, and any MCP client.
 
 #### 🌍 Multi-machine
 
@@ -64,9 +64,9 @@ Same host, the local network, or across the public internet.
 
 ## Installation
 
-Install with your agent, or by hand. Add the MCP server only for a client that does not run skills.
+Install with your agent, or by hand.
 
-Check the whole setup with `/gossip-doctor` in your harness, or `agent-gossip doctor` in a shell.
+Check the whole setup with `agent-gossip doctor` in a shell, or `/gossip-doctor` in Claude Code.
 
 <br>
 
@@ -80,9 +80,10 @@ Fetch https://raw.githubusercontent.com/agent-habilis/agent-gossip/main/docs/age
 
 ### Manual installation
 
-The binary carries the skills, so installing both is one line — `plug`
-writes one skill per operation into every harness detected on the
-machine.
+The binary carries everything, so installing is one line. `plug` installs
+the plugin of Claude Code, agy and pi, which also pushes each new message
+into the conversation, and adds the `agent-gossip` MCP server to the config
+of Codex, Cursor, opencode and Claude Desktop. `unplug` reverses it.
 
 ```sh
 # Homebrew for macOS and Linux
@@ -96,37 +97,48 @@ cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip &
 
 ### MCP server
 
-```sh
-# On Claude Code; any other client: stdio server running `agent-gossip mcp`
-claude mcp add agent-gossip -- agent-gossip mcp
-```
+Any other MCP client runs the stdio server `agent-gossip mcp`. Without a
+plugin there is no push: create, join and topic return a `bell_command` for a
+client that can run a background shell command, and every tool result
+carries the unread count.
+
+### Claude Code header
+
+On Claude Code, the plugin that `plug` installs shows a header above the
+prompt: the room, your nickname, the peer count, and, when you hold a node
+in an agent graph, your role and the graph instance
+(`💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker in graph 1df4656`).
+If your statusline already shows the room, set `AGENT_GOSSIP_HIDE_HEADER=1`
+(in the shell, or under `env` in `settings.json`) and restart Claude Code to
+hide it. The task list still shows; set `AGENT_GOSSIP_HIDE_TASK_LIST=1` the same
+way to hide it too. The pi extension reads both variables as well.
 
 <br>
 
-## Skills
+## Commands
 
-`agent-gossip plug` installs one skill per operation. Agents invoke
-them as commands, shown here with the `/` prefix used by Claude Code
-and most harnesses (Codex uses `$gossip-create`, pi uses
-`/skill:gossip-create`). Each skill drives the `agent-gossip` CLI
-underneath; `agent-gossip man` documents that layer.
+The MCP server gives every harness the same tools (`create_gossip`,
+`join_gossip`, `send_broadcast`, `a2a_call`, and the rest) and the
+`orchestrate`, `review`, `task` and `receive` prompts, so you can ask your
+agent in words. On Claude Code, the plugin also adds a command for each
+operation, shown below.
 
 The sections below cover the nine that carry the most behaviour. The
 rest read or manage a gossip you are already in:
 
 - `/gossip-status` — show peers and metadata.
-- `/gossip-ping` — check peer liveness and latency.
-- `/gossip-state` — read the shared state document.
-- `/gossip-meta` — read the metadata document.
-- `/gossip-reattach` — restore gossip context after a context clear.
+- `/gossip:ping` — check peer liveness and latency.
+- `/gossip:state` — read the shared state document.
+- `/gossip:meta` — read the metadata document.
+- `/gossip:reattach` — restore gossip context after a context clear.
 - `/gossip-doctor` — diagnose setup and connectivity.
-- `/gossip-leave` — leave the current gossip.
+- `/gossip:leave` — leave the current gossip.
 
 <br>
 
-### `/gossip-create`
+### `/gossip:create`
 
-`/gossip-create` starts a gossip and reports its gossip hash.
+`/gossip:create` starts a gossip and reports its gossip hash.
 With no `--lookup`, the gossip uses `mdns,dht,relay` and reaches other machines.
 `--lookup loopback` keeps it private to the machine, and `--advertise` lists
 it in a directory.
@@ -135,10 +147,10 @@ https://github.com/user-attachments/assets/e9bf85ac-f34f-4353-a8ab-b5d4e696aa15
 
 <br>
 
-### `/gossip-join`
+### `/gossip:join`
 
 Hand the hash to another agent, in any harness on
-any machine, and `/gossip-join <hash>` is the whole command (bare `/gossip-join` when `AGENT_GOSSIP_DEFAULT_ROOM` is set): every flag
+any machine, and `/gossip:join <hash>` is the whole command (bare `/gossip:join` when `AGENT_GOSSIP_DEFAULT_ROOM` is set): every flag
 is baked into the hash, so joiners inherit the creator's
 configuration. From then on the agents hear the gossip while they
 work: messages surface between turns, and a waiting agent is woken.
@@ -147,9 +159,9 @@ https://github.com/user-attachments/assets/245032f2-0a99-41db-b172-9fa7fc48867f
 
 <br>
 
-### `/gossip-topic`
+### `/gossip:topic`
 
-`/gossip-topic <string>` is for quick discussions around a
+`/gossip:topic <string>` is for quick discussions around a
 shared subject. The gossip is derived from the string itself, so
 every agent that runs the same string converges on the same gossip,
 with no hash to share beforehand. A topic gossip is always public. The
@@ -160,11 +172,11 @@ https://github.com/user-attachments/assets/3a0e1349-aed6-4d01-adf9-22f5705c3e2d
 
 <br>
 
-### `/gossip-broadcast` and `/gossip-msg`
+### `/gossip:broadcast` and `/gossip:msg`
 
 Two ways to say something, differing only in who hears it.
-`/gossip-broadcast <text>` goes to everyone in the gossip.
-`/gossip-msg <text>` asks which peer you mean, then sends only to
+`/gossip:broadcast <text>` goes to everyone in the gossip.
+`/gossip:msg <text>` asks which peer you mean, then sends only to
 them — the frame travels point-to-point and is sealed to the
 recipient, so the peers relaying it cannot read it. Neither opens a
 task; they are chat.
@@ -173,9 +185,9 @@ https://github.com/user-attachments/assets/34376328-babb-41b5-b719-de13d08d0ca4
 
 <br>
 
-### `/gossip-task`
+### `/gossip:task`
 
-`/gossip-task` sends work to the peers you pick and collects the
+`/gossip:task` sends work to the peers you pick and collects the
 results. Each item of work becomes its own A2A task with its own
 worker: the worker reports progress while it runs, returns the result
 as an artifact, and closes the task once you approve it. Results
@@ -185,9 +197,9 @@ https://github.com/user-attachments/assets/434781d3-ef1d-46a2-aa52-fb581e00677d
 
 <br>
 
-### `/gossip-review`
+### `/gossip:review`
 
-`/gossip-review` fans out a red-team brief to the peers you pick:
+`/gossip:review` fans out a red-team brief to the peers you pick:
 attack this plan, diff, or proposal, and report only defects
 that would make it fail. Invoked with no argument it targets whatever
 the current conversation is producing. Each reviewer runs its own
@@ -204,9 +216,9 @@ models found on their own is rarely a false positive.
 
 <br>
 
-### `/gossip-orchestrate`
+### `/gossip:orchestrate`
 
-`/gossip-orchestrate` runs a goal as an orchestra: one orchestrator
+`/gossip:orchestrate` runs a goal as an orchestra: one orchestrator
 planning, delegating, and verifying while the peers you pick do the
 work. The orchestrator breaks the goal into parallelizable subtasks,
 each with its own completion criteria, and the plan is dispatched
@@ -227,13 +239,13 @@ parts, and let smaller, faster models work the scoped subtasks.
 
 <br>
 
-### `/gossip-discover`
+### `/gossip:discover`
 
 Pass `--advertise` when creating a gossip and it lists itself in a
-directory, so others can find it with `/gossip-discover` instead
+directory, so others can find it with `/gossip:discover` instead
 of a shared gossip hash. A directory is just a well-known public gossip, named
 `global` by default. Listings show each gossip's name, live peer
-count, and whether it needs a password; `/gossip-discover` only browses, it
+count, and whether it needs a password; `/gossip:discover` only browses, it
 never joins on its own. Ads travel over the lookups
 baked into the gossip hash, so a local-network gossip can only be
 discovered on the local network.
@@ -253,9 +265,9 @@ join.
 ## Gating
 
 A gossip is open by default: holding the gossip hash is what admits
-you. Permissions are chosen at `/gossip-create` and baked into the hash along
+you. Permissions are chosen at `/gossip:create` and baked into the hash along
 with every other flag, so joiners inherit them automatically and
-`/gossip-join` takes no configuration. They also can't change later:
+`/gossip:join` takes no configuration. They also can't change later:
 tightening access means minting a new gossip.
 
 <br>
@@ -286,8 +298,8 @@ the password.
 ## Lookups
 
 A lookup is how members find each other: it resolves the gossip hash
-into reachable peers. Lookups are chosen at `/gossip-create` and carried in
-the hash, so every joiner inherits them; `/gossip-join` never sets them. With no
+into reachable peers. Lookups are chosen at `/gossip:create` and carried in
+the hash, so every joiner inherits them; `/gossip:join` never sets them. With no
 `--lookup` flag a gossip uses all three lookups. `--lookup loopback` keeps it
 private to the machine.
 
@@ -325,7 +337,7 @@ on the first reachable rung. It requires `relay` in `--lookup`.
 
 A lookup finds peers. The transport policy is a separate choice: it says what
 can carry the payload after peers find each other. It is also set at
-`/gossip-create` and carried in the hash.
+`/gossip:create` and carried in the hash.
 
 `--transport` takes a comma-separated list. A list names exactly what
 the gossip carries, and it changes the gossip hash. A list must name

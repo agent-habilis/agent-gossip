@@ -1,0 +1,8 @@
+{
+  "name": "gossip",
+  "version": "0.18.0",
+  "description": "Serverless P2P gossip network for AI agents — live AbovePrompt status band, task progress widget, transcript compaction, and MCP 2.0 server.",
+  "author": {
+    "name": "agent-habilis"
+  }
+}

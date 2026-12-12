@@ -46,5 +46,7 @@ pub(crate) fn run() -> TaskOutcome {
     // The reliability invariants (ungraceful SIGKILL death, sleep/wake heal
     // recovery, state backfill) run every time — they live in
     // `tests/gossip_network.rs` with shortened eviction timers.
+    crate::plugin_test::run_if_claude_present()?;
+
     crate::test::run()
 }

@@ -1,5 +1,6 @@
 use rmcp::schemars;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct ApplyMetaMergeArgs {
@@ -10,5 +11,6 @@ pub(crate) struct ApplyMetaMergeArgs {
     /// `{"nickname":"swift-cedar","model":"Opus 4.8","harness":"Claude Code","host":"studio-mbp-01","cwd":"~/src/app"}`.
     /// Same merge semantics as `apply_state_merge`: each key merges in, `null`
     /// deletes — so reporting your own entry never clobbers another peer's.
-    pub(crate) merge: serde_json::Value,
+    #[serde(deserialize_with = "super::object_arg::object_or_json_text")]
+    pub(crate) merge: Map<String, Value>,
 }

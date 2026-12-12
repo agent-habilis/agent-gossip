@@ -3,7 +3,7 @@ use std::sync::Arc;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MeshId, MeshName, Nickname, UnixSecs};
 
-use crate::a2a::{TaskId, TaskState};
+use crate::a2a::{TaskId, TaskState, tuning};
 
 /// One thing a daemon surfaced to its operator or agent. Each variant maps to
 /// one `{"event": ...}` line of the `--output json` stream.
@@ -24,8 +24,6 @@ pub enum OutputEvent {
         name: MeshName,
         /// The nickname of this node in the mesh.
         nickname: Nickname,
-        /// Warning text when the installed skills are stale; `None` when current.
-        drift: Option<String>,
         /// The bound `--a2a-serve` port; `None` when that binding is off.
         a2a_port: Option<u16>,
     },
@@ -123,8 +121,8 @@ pub enum OutputEvent {
         /// one — absent from a peer that does not set it.
         label: Option<String>,
         /// The A2A `Message` the leg carried, for its non-text parts (a file's
-        /// `Part.url`). `None` when the leg has no message to show.
-        message: Option<Box<crate::a2a::Message>>,
+        /// `Part.url`): `text` holds its text. `None` when the leg has no message to show.
+        payload: Option<Box<crate::a2a::NonTextParts>>,
         /// `true` when the local node sent the leg.
         is_self: bool,
     },
@@ -214,7 +212,8 @@ pub struct OverdueNotice {
     /// The initiator's name for the task, when the brief carried one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Whole seconds since the last check-in.
+    /// Whole seconds since the last leg of the worker's agent. The sender's follow-ups do not
+    /// shorten it, though they restart the clock of the alarm.
     pub age_secs: u64,
     /// Whether the worker said in its last check-in that it waits on its own user.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -222,6 +221,24 @@ pub struct OverdueNotice {
     /// `true` when the worker never accepted the task.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub not_picked_up: bool,
+    /// The number of this alarm since the worker's agent last sent a leg, from 1. The
+    /// initiator's own follow-ups do not reset it, so nudging a quiet worker stays bounded.
+    pub alarm: u32,
+}
+
+impl OverdueNotice {
+    /// Whether the alarm asks the initiator's agent to act: the one rule behind both the bell of
+    /// a pulling agent and the push of a plugin. A worker that waits on its user leaves nothing
+    /// to do.
+    pub(crate) fn asks_to_act(&self) -> bool {
+        !self.waiting_user && self.alarm <= tuning::OVERDUE_PUSHED_ALARMS
+    }
+
+    /// Whether this is the last alarm that asks to act, the one on which the agent tells the user
+    /// instead of nudging again.
+    pub(crate) fn last_nudge(&self) -> bool {
+        self.asks_to_act() && self.alarm == tuning::OVERDUE_PUSHED_ALARMS
+    }
 }
 
 /// The event of a question that was lost on the way.

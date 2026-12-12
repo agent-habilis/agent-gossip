@@ -4,8 +4,8 @@ pub use self::extensions::{
 };
 pub use self::model::{
     A2aRpcId, AgentCapabilities, AgentCard, AgentExtension, AgentInterface, AgentSkill, Artifact,
-    Message, MessageId, PROTOCOL_VERSION, Part, Role, TaskArtifactUpdate, TaskId, TaskState,
-    TaskStatus, TaskStatusUpdate, friendly_state,
+    Message, MessageId, NonTextParts, PROTOCOL_VERSION, Part, Role, TaskArtifactUpdate, TaskId,
+    TaskState, TaskStatus, TaskStatusUpdate, friendly_state,
 };
 
 pub(crate) mod a2a_app;
@@ -18,6 +18,7 @@ mod frame_payload_error;
 pub(crate) mod ipc_command;
 mod model;
 pub(crate) mod node;
+pub(crate) mod poll_read;
 pub(crate) mod reader_asks;
 pub(crate) mod receipt;
 pub(crate) mod repair_budget;
@@ -29,8 +30,10 @@ pub(crate) mod state_refusal_reply;
 pub mod status_update_params;
 pub use self::frame_payload_error::FramePayloadError;
 pub(crate) mod surfaced_event;
+pub(crate) mod task_list_file;
 pub(crate) mod task_record;
 pub(crate) mod tuning;
+pub(crate) mod waited_ping_round;
 pub(crate) mod wire;
 mod worker_leg;
 mod worker_leg_error;

@@ -315,7 +315,7 @@ fn a_graph_entry_inside_the_slice_of_a_live_member_is_not_absent() {
 
 /// The `.md` files under `dir`, found by walking the tree.
 fn markdown_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let entries = std::fs::read_dir(dir).expect("the skills directory is readable");
+    let entries = std::fs::read_dir(dir).expect("an agent text directory is readable");
     let mut files = Vec::new();
     for entry in entries {
         let path = entry.expect("a directory entry is readable").path();
@@ -391,74 +391,27 @@ fn the_nickname_index_finder_catches_every_spelling() {
     }
 }
 
-/// A meta slot is the hex of an author key, and two members can share a nickname. A skill that
-/// reads the entry of a member as `document.peers[<nickname>]` reads the wrong entry, or none.
+/// A meta slot is the hex of an author key, and two members can share a nickname. Agent-facing
+/// text (the MCP prompts and the plugin skills) that reads the entry of a member as
+/// `document.peers[<nickname>]` reads the wrong entry, or none.
 #[test]
-fn no_skill_joins_the_meta_document_by_nickname() {
-    let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-    for file in markdown_files(&skills) {
-        let text = std::fs::read_to_string(&file).expect("a skill file is UTF-8 text");
-        let found = nickname_indexes(&text);
-        assert!(
-            found.is_empty(),
-            "{} joins the meta document by nickname: {found:?}",
-            file.display()
-        );
-    }
-}
-
-/// The text of a skill file with each `<!-- include path="..." -->` line replaced by the file it
-/// names, relative to the including file.
-fn expanded(file: &std::path::Path) -> String {
-    let text = std::fs::read_to_string(file)
-        .unwrap_or_else(|error| panic!("{} is not readable text: {error}", file.display()));
-    let directory = file.parent().expect("a skill file has a directory");
-    let mut out = String::new();
-    for line in text.lines() {
-        let after_tag = line.trim().strip_prefix("<!-- include path=\"");
-        let included = after_tag.and_then(|rest| rest.split('"').next());
-        match included {
-            Some(path) => out.push_str(&expanded(&directory.join(path))),
-            None => out.push_str(line),
+fn no_agent_text_joins_the_meta_document_by_nickname() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut scanned = 0;
+    for dir in [
+        root.join("src/mcp/prompts"),
+        root.join("../../plugins/claude-code/skills"),
+    ] {
+        for file in markdown_files(&dir) {
+            scanned += 1;
+            let text = std::fs::read_to_string(&file).expect("an agent text file is UTF-8 text");
+            let found = nickname_indexes(&text);
+            assert!(
+                found.is_empty(),
+                "{} joins the meta document by nickname: {found:?}",
+                file.display()
+            );
         }
-        out.push('\n');
     }
-    out
-}
-
-/// A skill that reads `$PUBKEY` must hold it after a context clear. The ready gate sets it for the
-/// skills that start a session. Every other skill gets it from the Reattach procedure, so that
-/// procedure must restore it, and the skill must include that procedure.
-#[test]
-fn a_skill_that_uses_pubkey_can_recover_it_after_a_reattach() {
-    let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-    let reattach = expanded(&skills.join("shared/reattach.md"));
-    let mut users = 0;
-    for entry in std::fs::read_dir(&skills).expect("the skills directory is readable") {
-        let skill = entry
-            .expect("a directory entry is readable")
-            .path()
-            .join("SKILL.md");
-        if !skill.is_file() {
-            continue;
-        }
-        let text = expanded(&skill);
-        let own_text: String = text.split(reattach.as_str()).collect();
-        if !own_text.contains("$PUBKEY") {
-            continue;
-        }
-        users += 1;
-        let sets_from_ready = text.contains("`$PUBKEY` = `pubkey`");
-        let includes_reattach = text.contains(&reattach);
-        assert!(
-            sets_from_ready || includes_reattach,
-            "{} uses $PUBKEY and neither the ready gate nor the Reattach procedure sets it",
-            skill.display()
-        );
-    }
-    assert!(users > 0, "no skill uses $PUBKEY, so the check is vacuous");
-    assert!(
-        reattach.contains("`$PUBKEY`"),
-        "the Reattach procedure does not restore $PUBKEY"
-    );
+    assert!(scanned > 0, "no agent text found, so the check is vacuous");
 }

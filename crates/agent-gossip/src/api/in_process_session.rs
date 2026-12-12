@@ -1,21 +1,20 @@
 use habilis_network::embed::RosterSnapshot;
+#[cfg(any(feature = "adversarial", feature = "test-node"))]
+use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, MeshId, MeshName, MessageBody, Nickname};
-use habilis_network::runtime::{EventLoopConfig, Node, SignalHandling};
+use habilis_network::protocol::{MeshId, MeshName, MessageBody, Nickname};
+use habilis_network::runtime::{EventLoopConfig, Node};
 use tokio::sync::{broadcast, oneshot};
 
 use super::a2a_call_params::{A2aCallParams, TaskArtifactParams, TaskStatusParams};
 use super::advertiser::Advertiser;
-use super::create_error::{CreateError, JoinError};
-use super::join_config::{CreateConfig, JoinConfig, TopicConfig};
 use super::session_error::SessionError;
-use super::spawn_env::{SpawnEnv, create_setup, join_setup, topic_setup};
+use super::spawn_env::SpawnEnv;
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollBatch;
-use crate::emission::Output;
 
 /// The in-process session core shared by the public [`MeshSession`](crate::api::MeshSession) and the MCP
 /// server. Wraps the engine's [`Node`] with this app's request/reply vocabulary
@@ -80,48 +79,6 @@ impl InProcessSession {
             .await
             .map_err(|_| SessionError::Stopped)?;
         resp_rx.await.map_err(|_| SessionError::DroppedResponse)
-    }
-
-    fn spawn_poll(elc: EventLoopConfig, io: SurfacedIo, advertiser: Option<Advertiser>) -> Self {
-        Self::spawn(
-            elc,
-            io,
-            SpawnEnv {
-                advertiser,
-                handle_signals: SignalHandling::Handle,
-            },
-            None,
-        )
-    }
-
-    /// Create a new mesh as a poll-only, silent core (the MCP server).
-    ///
-    /// # Errors
-    /// [`CreateError::AdvertiseRequiresReachable`] / [`CreateError::Setup`].
-    pub(crate) async fn create_poll(config: CreateConfig) -> Result<Self, CreateError> {
-        let (elc, io, advertiser) =
-            create_setup(config, Output::silent(), crate::runtime_base()).await?;
-        Ok(Self::spawn_poll(elc, io, advertiser))
-    }
-
-    /// Join an existing mesh as a poll-only, silent core (the MCP server).
-    ///
-    /// # Errors
-    /// [`JoinError::Resolve`] / [`JoinError::Setup`].
-    pub(crate) async fn join_poll(config: JoinConfig) -> Result<Self, JoinError> {
-        let (elc, io) = join_setup(config, Output::silent(), crate::runtime_base()).await?;
-        Ok(Self::spawn_poll(elc, io, None))
-    }
-
-    /// Join a topic (string-derived public mesh) as a poll-only, silent core
-    /// (the MCP server).
-    ///
-    /// # Errors
-    /// [`JoinError::Resolve`] on an empty string; [`JoinError::Setup`] on
-    /// endpoint/gossip failure.
-    pub(crate) async fn topic_poll(config: TopicConfig) -> Result<Self, JoinError> {
-        let (elc, io) = topic_setup(config, Output::silent(), crate::runtime_base()).await?;
-        Ok(Self::spawn_poll(elc, io, None))
     }
 
     pub(crate) fn mesh_id(&self) -> &MeshId {
@@ -299,6 +256,7 @@ impl InProcessSession {
     }
 
     /// The author key of this member.
+    #[cfg(feature = "test-node")]
     pub(crate) async fn own_key(&self) -> Result<AuthorKey, SessionError> {
         self.call(|response| SessionRequest::OwnKey { response })
             .await

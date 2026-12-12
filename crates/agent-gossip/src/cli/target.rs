@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use super::daemon_ownership::DaemonOwnership;
+
 /// One live daemon on this machine, resolved from its record in the registry. `mesh`
 /// and `pid` are required to act on an entry; `name`/`nickname`/`topic` are
 /// carried for reporting only.
@@ -21,11 +23,12 @@ pub(crate) struct Target {
     /// The raw topic string (topic gossips only) — what the leave report
     /// echoes instead of the lossy derived `name`.
     pub(super) topic: Option<String>,
+    /// The peers the daemon counted at its last write of the state file.
+    pub(super) peer_count: Option<u64>,
     pub(super) pid: u32,
     /// The start time of the process, from the record that discovery read. A pid that a new process
     /// takes later has another start, so a signal needs both.
     pub(super) start: u64,
-    /// The agent process a detached daemon (`--owner-pid`) answers to. Such a
-    /// daemon is no descendant of it, so ancestry alone cannot match.
-    pub(super) owner_pid: Option<u32>,
+    /// The session that owns the daemon and the MCP server that holds it, as its state file records.
+    pub(super) ownership: DaemonOwnership,
 }

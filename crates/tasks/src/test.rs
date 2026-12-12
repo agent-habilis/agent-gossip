@@ -40,8 +40,7 @@ pub(crate) fn run() -> TaskOutcome {
     // binary would each take their own gate and not serialize at all.
     //
     // `--workspace --exclude tasks`, the same set as the CI test job: it covers the
-    // shared test harness (`agent-gossip-test-fixtures`) and `slot-template`, whose
-    // renderer decides the bytes of every embedded skill. The engine is a git
+    // shared test harness (`agent-gossip-test-fixtures`). The engine is a git
     // dependency now and its own repo runs its tests. `tasks` has no tests, and
     // under `--profile ci` it would only build `clap_mangen` with optimizations.
     // `--no-fail-fast` because cargo otherwise stops at the first failing binary

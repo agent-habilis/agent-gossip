@@ -1,11 +1,10 @@
-use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use habilis_network::protocol::UnixSecs;
 use habilis_network::runtime::state_file;
 
-use super::ready_state_file;
+use super::{private_folder, ready_state_file};
 
 /// How many seconds before the start of a `ready` an error may be dated and still be the error of
 /// the start that this `ready` waits for. The launcher and `ready` run side by side, so the daemon
@@ -26,27 +25,6 @@ fn serving(state_file: &Path) -> bool {
     )
 }
 
-/// Write `text` to `path` as one file that only the user reads, in one step: a reader sees the old
-/// file or the new one, never half of it. The scratch name holds the pid, and the file is made new, so
-/// 2 starts that fail at the same time never write into one scratch file.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".tmp-failed-{}", std::process::id()));
-    let scratch = PathBuf::from(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
-    // A scratch file of this pid that an earlier crash left would make `create_new` fail.
-    let _ = std::fs::remove_file(&scratch);
-    let mut file = options.open(&scratch)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| std::fs::rename(&scratch, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&scratch);
-    }
-    written
-}
-
 /// Put the error of a start that failed into `state_file`, as a snapshot that is not ready, for
 /// `ready`: the same file and the same freshness rule as a daemon that serves. Takes a non-blocking
 /// exclusive lock on `<state>.key.lock` before checking `serving` and renaming so a racing live
@@ -61,10 +39,7 @@ pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
     let Ok(parent_meta) = std::fs::metadata(parent) else {
         return;
     };
-    let foreign_owner = parent_meta.uid() != euid && parent_meta.uid() != 0;
-    let writable_without_sticky =
-        parent_meta.mode() & 0o022 != 0 && parent_meta.mode() & 0o1000 == 0;
-    if foreign_owner || writable_without_sticky {
+    if !private_folder::is_private(&parent_meta) {
         return;
     }
     let lock_path = state_file.with_extension("key.lock");
@@ -93,16 +68,14 @@ pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
         "last_updated": now_secs(),
         "error": format!("{error:#}"),
     });
-    let _ = write_private(state_file, &snapshot.to_string());
+    let _ = crate::private_file::write(state_file, &snapshot.to_string());
     drop(lock_file);
 }
 
-/// The error of a start that failed, if `state_file` holds one that this `ready` may act on: the
+/// The error of a start that failed, if the state file's `snapshot` holds one that this `ready` may act on: the
 /// snapshot is not ready, it is fresh, and it is not older than the start of the `ready` (`ready_began`,
 /// in seconds) by more than a moment.
-pub(super) fn read(state_file: &Path, ready_began: u64) -> Option<String> {
-    let contents = std::fs::read_to_string(state_file).ok()?;
-    let snapshot: serde_json::Value = serde_json::from_str(&contents).ok()?;
+pub(super) fn failure_of(snapshot: &serde_json::Value, ready_began: u64) -> Option<String> {
     if snapshot["ready"].as_bool()? {
         return None;
     }
@@ -128,6 +101,13 @@ mod tests {
         dir.join("session.json")
     }
 
+    /// The state file as `ready` reads it, `null` when there is none.
+    fn document(state_file: &std::path::Path) -> serde_json::Value {
+        std::fs::read_to_string(state_file).map_or(serde_json::Value::Null, |text| {
+            serde_json::from_str(&text).expect("a recorded snapshot is JSON")
+        })
+    }
+
     fn remove_scratch(state_file: &std::path::Path) {
         let _ = std::fs::remove_dir_all(
             state_file
@@ -140,14 +120,14 @@ mod tests {
     fn a_recorded_error_is_read_back_by_a_ready_that_began_after_it() {
         let state_file = scratch("round-trip");
         assert_eq!(
-            super::read(&state_file, 0),
+            super::failure_of(&document(&state_file), 0),
             None,
             "a session that never failed has no error"
         );
         super::record(&state_file, &anyhow::anyhow!("max connections is 4"));
         let now = super::now_secs();
         assert_eq!(
-            super::read(&state_file, now).as_deref(),
+            super::failure_of(&document(&state_file), now).as_deref(),
             Some("max connections is 4"),
             "the error that a failed start recorded is the one that is read"
         );
@@ -160,7 +140,7 @@ mod tests {
         super::record(&state_file, &anyhow::anyhow!("an earlier start"));
         let later = super::now_secs() + 10;
         assert_eq!(
-            super::read(&state_file, later),
+            super::failure_of(&document(&state_file), later),
             None,
             "the error of an earlier start of the session must not end the wait of a later one"
         );
@@ -183,7 +163,7 @@ mod tests {
             "the state of the daemon that serves is kept: {kept}"
         );
         assert_eq!(
-            super::read(&state_file, now),
+            super::failure_of(&document(&state_file), now),
             None,
             "a serving file is no failure"
         );
@@ -230,7 +210,7 @@ mod tests {
         super::record(&state_file, &anyhow::anyhow!("lock is free now"));
         let now = super::now_secs();
         assert_eq!(
-            super::read(&state_file, now).as_deref(),
+            super::failure_of(&document(&state_file), now).as_deref(),
             Some("lock is free now"),
             "once the key lock is free, a failed start records its error"
         );

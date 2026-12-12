@@ -4,7 +4,7 @@ use agent_gossip::Channel;
 
 use crate::{MSG_TIMEOUT, POLL, cli_channel_get, cli_channel_merge, meta_slot_of};
 
-/// Write the entry of `nickname` into its own slice of the `meta` channel, as the join skill does.
+/// Write the entry of `nickname` into its own slice of the `meta` channel, as the MCP join tool does.
 /// The daemon writes no entry by itself.
 ///
 /// # Panics
