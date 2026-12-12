@@ -38,6 +38,7 @@ fn session_file_name(pid: u32, start: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
     use std::process::Command;
 
@@ -94,16 +95,56 @@ mod tests {
     }
 
     #[test]
-    fn a_base_that_is_a_link_or_open_to_others_names_no_file() {
-        let bases = Bases::new("session-file");
-        for (what, base) in [("a link", &bases.linked), ("a 0777 folder", &bases.open)] {
-            let error = session_file_path(base, std::process::id())
-                .expect_err("a base that another user can change is not trusted");
-            assert!(
-                error.to_string().contains(&base.display().to_string()),
-                "{what}: the error names the base so the user can find it, got {error}"
-            );
-        }
+    fn a_base_that_is_a_link_names_no_file_and_makes_nothing_behind_it() {
+        let bases = Bases::new("session-file-link");
+        let error = session_file_path(&bases.linked, std::process::id())
+            .expect_err("a link is never a base");
+        assert!(
+            error
+                .to_string()
+                .contains(&bases.linked.display().to_string()),
+            "the error names the base so the user can find it, got {error}"
+        );
+        let behind = std::fs::read_dir(bases.linked.canonicalize().expect("the link resolves"))
+            .expect("the target is readable")
+            .count();
+        assert_eq!(
+            behind, 0,
+            "nothing is created in the folder the link leads to"
+        );
+    }
+
+    #[test]
+    fn a_file_as_the_base_names_no_file() {
+        let bases = Bases::new("session-file-file");
+        let file = bases.private.join("file");
+        std::fs::write(&file, b"").expect("the folder is writable");
+        let error = session_file_path(&file, std::process::id())
+            .expect_err("a file is not a folder to write in");
+        assert!(
+            error.to_string().contains(&file.display().to_string()),
+            "the error names the base, got {error}"
+        );
+    }
+
+    #[test]
+    fn an_own_open_base_is_tightened_and_names_a_file() {
+        let bases = Bases::new("session-file-open");
+        let path = session_file_path(&bases.open, std::process::id())
+            .expect("an own base is made private, as the daemon makes it, and then used");
+        assert!(
+            path.starts_with(bases.open.join("sessions")),
+            "the file goes in the sessions folder of the base: {path:?}"
+        );
+        let mode = std::fs::metadata(&bases.open)
+            .expect("the base exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o700,
+            "the next shell step writes here, so it is private"
+        );
     }
 
     #[test]
