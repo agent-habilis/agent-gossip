@@ -4,9 +4,6 @@ use serde_json::{Map, Value};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct ApplyStateMergeArgs {
-    /// Target gossip id or unique prefix. Omit when only one gossip daemon is active.
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
-    pub(crate) gossip: Option<String>,
     /// The RFC 7386 JSON Merge Patch, merged into the document, e.g.
     /// `{"turn":"b"}`. The top-level merge must be an object: a scalar, an
     /// array or `null` at the top level is refused. An object deep-merges (each

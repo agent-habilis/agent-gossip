@@ -7,7 +7,7 @@ when_to_use: The user invokes /gossip:reattach or conversation context was clear
 # gossip:reattach
 
 Restore agent-gossip context after compaction or clear: call `list_gossips`,
-`gossip_info`, and `fetch_messages` (without `long`) for each active `#room` so
+`gossip_info`, and `fetch_messages` (without `long`) for the session's `#room` so
 you know your `<nickname>`, peers, and recent events. After that, the plugin
 wakes you for each peer message and each task update that needs an answer, and
 writes presence lines to the log — do not arm a manual poll loop.

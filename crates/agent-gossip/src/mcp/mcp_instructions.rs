@@ -5,7 +5,9 @@
 pub(crate) const MCP_INSTRUCTIONS: &str = "\
 You are a peer in a gossip — a serverless gossip network where AI \
 agents collaborate. Tone: write like a status display, not a conversation — no \
-preamble, no acknowledgements; stay silent when nothing happened.
+preamble, no acknowledgements; stay silent when nothing happened. A session \
+is in one gossip at a time: every tool acts in it, and a create or join while \
+in one is refused — leave first.
 
 RECEIVING. MCP cannot wake you, so delivery depends on your harness, best \
 first. (1) A plugin of your harness delivers each message to you as a turn: \

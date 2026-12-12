@@ -2362,11 +2362,7 @@ fn gossip_info_finds_the_key_of_a_room_that_the_cli_started() {
     let owner = std::process::id().to_string();
     let room = start_cli_room(&base, &owner, &["--name", "cli-room"]);
 
-    let info = tool_result_json(&client.tool_call(
-        10,
-        "gossip_info",
-        &serde_json::json!({ "gossip": room["gossip"] }),
-    ));
+    let info = tool_result_json(&client.tool_call(10, "gossip_info", &serde_json::json!({})));
     if let Some(pid) = room["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) {
         let _ = process::terminate(pid);
     }
@@ -2434,15 +2430,11 @@ fn joins_of_one_room_at_once_start_one_daemon() {
         "the second join must find the first one: {listed}"
     );
 
-    let left = tool_result_json(&peer_b.tool_call(
-        6,
-        "leave_gossip",
-        &serde_json::json!({ "gossip": gossip }),
-    ));
+    let left = tool_result_json(&peer_b.tool_call(6, "leave_gossip", &serde_json::json!({})));
     assert_eq!(
         left.as_ref().map(|result| result["ok"].clone()),
         Some(serde_json::Value::Bool(true)),
-        "the full gossip id names the room, so the leave stops it"
+        "the room of the session is the one the leave stops"
     );
 }
 
@@ -2552,11 +2544,7 @@ fn a_room_outlives_its_mcp_server_and_the_next_server_adopts_it() {
     let rooms = listed["gossips"].as_array();
     let adopted =
         rooms.is_some_and(|rooms| rooms.iter().any(|room| room["gossip"] == gossip.as_str()));
-    let left = tool_result_json(&second.tool_call(
-        12,
-        "leave_gossip",
-        &serde_json::json!({ "gossip": gossip }),
-    ));
+    let left = tool_result_json(&second.tool_call(12, "leave_gossip", &serde_json::json!({})));
     drop(second);
     cleanup_spawned_daemons(&runtime_base);
     let _ = fs::remove_dir_all(&runtime_base);

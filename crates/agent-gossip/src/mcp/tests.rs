@@ -165,3 +165,24 @@ fn the_call_method_and_the_task_state_are_schema_enums() {
         "a typed merge keeps models from sending it as text"
     );
 }
+
+/// A session is in one gossip, so a tool never picks a room: only `join_gossip` names one, as the
+/// gossip to join.
+#[test]
+fn only_the_join_tool_takes_a_gossip_argument() {
+    let tools = AgentGossipServer::tool_router().list_all();
+    let mut takes_gossip: Vec<String> = tools
+        .into_iter()
+        .filter(|tool| {
+            let properties = tool.input_schema.get("properties");
+            properties.is_some_and(|properties| properties.get("gossip").is_some())
+        })
+        .map(|tool| tool.name.to_string())
+        .collect();
+    takes_gossip.sort_unstable();
+    assert_eq!(
+        takes_gossip,
+        ["join_gossip"],
+        "a gossip argument on any other tool would ask the agent to choose a room"
+    );
+}

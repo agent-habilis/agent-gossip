@@ -50,13 +50,6 @@ struct SessionDaemon {
     pubkey: Option<String>,
 }
 
-impl SessionDaemon {
-    fn label(&self) -> String {
-        let info = &self.info;
-        format!("{} ({} as {})", info.gossip, info.name, info.nickname)
-    }
-}
-
 /// What `spawn_daemon` starts and how the caller adds it to the command line of the launcher.
 pub(crate) struct DaemonLaunch<'args> {
     pub(crate) subcommand: &'static str,
@@ -90,13 +83,10 @@ impl DaemonBridge {
         self.membership.lock().await
     }
 
-    /// The live daemons this session owns, asked only in the rooms whose id starts with `wanted`
-    /// when it is given, so naming one room probes one socket, not every room's.
-    async fn session_daemons(&self, wanted: Option<&str>) -> Vec<SessionDaemon> {
-        let mut daemons = owned_daemons();
-        if let Some(wanted) = wanted {
-            daemons.retain(|daemon| daemon.gossip.starts_with(wanted));
-        }
+    /// The live daemons this session owns that answer `Info`. A session is in one room at a time, so
+    /// this holds at most one.
+    async fn session_daemons(&self) -> Vec<SessionDaemon> {
+        let daemons = owned_daemons();
         if daemons.is_empty() {
             return Vec::new();
         }
@@ -123,7 +113,7 @@ impl DaemonBridge {
     }
 
     pub(crate) async fn list_live(&self) -> Vec<GossipSummary> {
-        let live = self.session_daemons(None).await;
+        let live = self.session_daemons().await;
         live.into_iter()
             .map(|daemon| daemon.info)
             .map(|info| GossipSummary {
@@ -137,58 +127,19 @@ impl DaemonBridge {
             .collect()
     }
 
-    /// This session's live daemon in the room `gossip`, a full id, if it runs one.
-    pub(crate) async fn live_in(&self, gossip: &str) -> Result<Option<ResolvedDaemon>, McpError> {
-        let daemons = self.session_daemons(Some(gossip)).await;
-        let found = daemons
+    /// The room of this session, if it is in one.
+    pub(crate) async fn live(&self) -> Result<Option<ResolvedDaemon>, McpError> {
+        let daemons = self.session_daemons().await;
+        daemons
             .into_iter()
-            .find(|daemon| daemon.info.gossip == gossip);
-        found.map(resolved_from_info).transpose()
+            .next()
+            .map(resolved_from_info)
+            .transpose()
     }
 
-    pub(crate) async fn resolve(&self, gossip: Option<&str>) -> Result<ResolvedDaemon, McpError> {
-        let daemons = self.session_daemons(gossip).await;
-        let selected = match gossip {
-            Some(wanted) => {
-                let mut matches = matching(daemons, wanted, |daemon| &daemon.info.gossip);
-                match matches.len() {
-                    0 => {
-                        return Err(McpError::invalid_params(
-                            format!("no active gossip matching `{wanted}`"),
-                            None,
-                        ));
-                    }
-                    1 => matches
-                        .pop()
-                        .expect("matches has length 1 so pop returns Some"),
-                    _ => {
-                        let ids: Vec<String> = matches.iter().map(SessionDaemon::label).collect();
-                        return Err(ambiguous(wanted, &ids));
-                    }
-                }
-            }
-            None => match daemons.len() {
-                0 => return Err(not_in_mesh_error()),
-                1 => daemons
-                    .into_iter()
-                    .next()
-                    .expect("daemons has length 1 so next returns Some"),
-                count => {
-                    let ids: Vec<String> = daemons
-                        .iter()
-                        .map(|daemon| format!("{} ({})", daemon.info.gossip, daemon.info.name))
-                        .collect();
-                    return Err(McpError::invalid_params(
-                        format!(
-                            "{count} active gossips running — pass `gossip` to pick one: {}",
-                            ids.join(", ")
-                        ),
-                        None,
-                    ));
-                }
-            },
-        };
-        resolved_from_info(selected)
+    /// The room of this session, for a tool that acts in it.
+    pub(crate) async fn resolve(&self) -> Result<ResolvedDaemon, McpError> {
+        self.live().await?.ok_or_else(not_in_mesh_error)
     }
 
     /// Start a daemon for this session and answer its identity and its process.
@@ -314,49 +265,17 @@ impl DaemonBridge {
         ))
     }
 
-    /// Stop the daemons that `gossip` names, or the only daemon of this session. The targets come from the
-    /// registry records, not from a probe: a daemon that does not answer `Info` still runs. It holds the
-    /// membership lock, as a create or a join does, so a join at once cannot pick the daemon that this
-    /// leave stops.
-    pub(crate) async fn leave(&self, gossip: Option<&str>) -> Result<LeaveResult, McpError> {
+    /// Stop the room of this session. The targets come from the registry records, not from a probe: a
+    /// daemon that does not answer `Info` still runs. It holds the membership lock, as a create or a
+    /// join does, so a join at once cannot pick the daemon that this leave stops.
+    pub(crate) async fn leave(&self) -> Result<LeaveResult, McpError> {
         let _membership = self.lock_membership().await;
-        let daemons = match session::try_owned_daemons(server_viewer()?) {
+        let targets = match session::try_owned_daemons(server_viewer()?) {
             Ok(daemons) => daemons,
             Err(error) => {
                 return Ok(LeaveResult::unconfirmed(format!(
                     "read the registry of daemons: {error}"
                 )));
-            }
-        };
-        let targets: Vec<OwnedDaemon> = match gossip {
-            Some(wanted) => {
-                let matches = matching(daemons, wanted, |daemon| &daemon.gossip);
-                // A leave that stops nothing must not answer `ok`: the agent would report a room as
-                // left while its daemon still runs.
-                if matches.is_empty() {
-                    return Err(McpError::invalid_params(
-                        format!("no active gossip matching `{wanted}`"),
-                        None,
-                    ));
-                }
-                // A full gossip id names the gossip, so the leave stops each daemon of it. A prefix
-                // must name 1 gossip.
-                let one_gossip = matches.iter().all(|daemon| daemon.gossip == wanted);
-                if matches.len() > 1 && !one_gossip {
-                    let ids: Vec<String> = matches
-                        .iter()
-                        .map(|daemon| format!("{} (as {})", daemon.gossip, daemon.nickname))
-                        .collect();
-                    return Err(ambiguous(wanted, &ids));
-                }
-                matches
-            }
-            None if daemons.len() <= 1 => daemons,
-            None => {
-                return Err(McpError::invalid_params(
-                    "multiple active gossips running — pass `gossip` to choose which to leave",
-                    None,
-                ));
             }
         };
         // Every target is signalled, at once: one that does not confirm must not leave the others
@@ -535,32 +454,6 @@ fn viewer_for(server: ProcessRef, parent: Option<ProcessRef>) -> Result<Viewer, 
 
 fn owned_daemons() -> Vec<OwnedDaemon> {
     server_viewer().map_or_else(|_| Vec::new(), session::owned_daemons)
-}
-
-/// The daemons that `wanted` names: the ones whose gossip id is `wanted` if any is, else the ones whose
-/// id starts with it. An exact id never also matches a longer id that it prefixes.
-fn matching<T>(daemons: Vec<T>, wanted: &str, gossip_of: impl Fn(&T) -> &String) -> Vec<T> {
-    let (exact, others): (Vec<T>, Vec<T>) = daemons
-        .into_iter()
-        .partition(|daemon| gossip_of(daemon) == wanted);
-    if !exact.is_empty() {
-        return exact;
-    }
-    others
-        .into_iter()
-        .filter(|daemon| gossip_of(daemon).starts_with(wanted))
-        .collect()
-}
-
-fn ambiguous(wanted: &str, ids: &[String]) -> McpError {
-    McpError::invalid_params(
-        format!(
-            "ambiguous gossip `{wanted}` matches {} active daemons: {}",
-            ids.len(),
-            ids.join(", ")
-        ),
-        None,
-    )
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {

@@ -30,9 +30,9 @@ use super::unread_note::UnreadNote;
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, Delivery,
     DiscoverMeshesArgs, DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult,
-    GossipOptArgs, JoinMeshArgs, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs,
-    SendBroadcastArgs, SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult,
-    mcp_app, ok_json, parse_nickname, parse_peer, parse_task_id, parse_task_state, prompt_catalog,
+    JoinMeshArgs, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs, SendBroadcastArgs,
+    SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult, mcp_app, ok_json,
+    parse_nickname, parse_peer, parse_task_id, parse_task_state, prompt_catalog,
     worker_leg_message,
 };
 use crate::a2a::ipc_command::IpcCommand;
@@ -43,6 +43,7 @@ use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
+use crate::cli::session_claim;
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
@@ -80,7 +81,7 @@ impl AgentGossipServer {
         let entry = about.merge_for(&mesh.nickname);
         let daemon = match running {
             Some(daemon) => Ok(daemon),
-            None => self.bridge.resolve(Some(mesh.gossip.as_str())).await,
+            None => self.bridge.resolve().await,
         };
         let merged = match daemon {
             Ok(daemon) => self.meta_merge(&daemon, entry).await.map(|_| ()),
@@ -117,16 +118,20 @@ impl AgentGossipServer {
         ipc_state_merge_result(&raw)
     }
 
-    /// The daemon this session already runs in the room `gossip_id`, for a join that finds the
-    /// agent there: reused when no other nickname is asked for, refused when one is.
+    /// The room this session is in, for a join of the room `gossip_id`: reused when it is that room
+    /// and no other nickname is asked for. A session is in one room at a time, so any other room, or
+    /// another nickname, is refused.
     async fn reuse_live(
         &self,
         gossip_id: &str,
         nickname: Option<&Nickname>,
     ) -> Result<Option<ResolvedDaemon>, McpError> {
-        let Some(daemon) = self.bridge.live_in(gossip_id).await? else {
+        let Some(daemon) = self.bridge.live().await? else {
             return Ok(None);
         };
+        if daemon.mesh.as_str() != gossip_id {
+            return Err(already_in(&daemon));
+        }
         if nickname.is_some_and(|wanted| *wanted != daemon.nickname) {
             return Err(McpError::invalid_params(
                 format!(
@@ -182,7 +187,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Create a new gossip and become its first member. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and the bare gossip id `$GOSSIP` in a code span on line 3 (a harness skill can give its own join command instead) (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
+        description = "Create a new gossip and become its first member. A session is in one gossip at a time, so this is refused while you are in one: leave first. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and the bare gossip id `$GOSSIP` in a code span on line 3 (a harness skill can give its own join command instead) (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
     )]
     async fn create_gossip(
         &self,
@@ -255,6 +260,9 @@ impl AgentGossipServer {
         }
 
         let membership = self.bridge.lock_membership().await;
+        if let Some(daemon) = self.bridge.live().await? {
+            return Err(already_in(&daemon));
+        }
         let (result, _) = self
             .bridge
             .spawn_daemon(DaemonLaunch {
@@ -270,7 +278,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip. Joining a password-protected gossip without `password` answers with a command for the user to run in their own terminal, so the password does not pass through this chat: give the user that command, and once they ran it the room is in `list_gossips`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
+        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip; refused while you are in another one, since a session is in one gossip at a time: leave first. Joining a password-protected gossip without `password` answers with a command for the user to run in their own terminal, so the password does not pass through this chat: give the user that command, and once they ran it the room is in `list_gossips`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
     )]
     async fn join_gossip(
         &self,
@@ -312,7 +320,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined topic `$TOPIC` as `<$NICKNAME>``."
+        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip; refused while you are in another one: leave first. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined topic `$TOPIC` as `<$NICKNAME>``."
     )]
     async fn topic_gossip(
         &self,
@@ -355,13 +363,13 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Leave an active gossip (pass `gossip` if multiple are active). No-op if not in one. Answers `ok: false` with the error when the daemon did not confirm its stop in time. After leaving, reply with ONLY `💬 left `#$NAME`` (or `💬 left topic `$TOPIC`` for a topic gossip, or `💬 not in a gossip.` if not in one)."
+        description = "Leave the gossip of this session. No-op if not in one. Answers `ok: false` with the error when the daemon did not confirm its stop in time. After leaving, reply with ONLY `💬 left `#$NAME`` (or `💬 left topic `$TOPIC`` for a topic gossip, or `💬 not in a gossip.` if not in one)."
     )]
     async fn leave_gossip(
         &self,
-        Parameters(args): Parameters<GossipOptArgs>,
+        Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        ok_json(self.bridge.leave(args.gossip.as_deref()).await?)
+        ok_json(self.bridge.leave().await?)
     }
 
     #[tool(
@@ -375,13 +383,13 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Broadcast a message to an active gossip. Returns the new message's id and authoritative record."
+        description = "Broadcast a message to your gossip. Returns the new message's id and authoritative record."
     )]
     async fn send_broadcast(
         &self,
         Parameters(args): Parameters<SendBroadcastArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let body = MessageBody::try_new(&args.text)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
         let raw = self
@@ -398,13 +406,13 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Send a private chat message to one peer in an active gossip. Use `a2a_call` to delegate a task."
+        description = "Send a private chat message to one peer in your gossip. Use `a2a_call` to delegate a task."
     )]
     async fn send_msg(
         &self,
         Parameters(args): Parameters<SendMsgArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let body = MessageBody::try_new(&args.text)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
         let to = parse_peer(&args.to)?;
@@ -423,13 +431,13 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Return buffered events from an active gossip. The server auto-tracks a per-gossip `seq` cursor so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching."
+        description = "Return buffered events from your gossip. The server auto-tracks a `seq` cursor so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching."
     )]
     async fn fetch_messages(
         &self,
         Parameters(args): Parameters<FetchMessagesArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let tracked = DaemonCursor::of_process(daemon.process);
         let cursor = args.after.unwrap_or_else(|| tracked.read());
         let raw = self
@@ -497,14 +505,12 @@ impl AgentGossipServer {
         })
     }
 
-    #[tool(
-        description = "Return a gossip's id, nickname, peer count, and live peer roster. Omit `gossip` when only one gossip is active."
-    )]
+    #[tool(description = "Return your gossip's id, nickname, peer count, and live peer roster.")]
     async fn gossip_info(
         &self,
-        Parameters(args): Parameters<GossipOptArgs>,
+        Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let raw = self
             .bridge
             .send_ipc(
@@ -538,13 +544,10 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Measure round-trip time to each peer in an active gossip. Broadcasts a ping, collects pongs, and returns peers with RTT in milliseconds."
+        description = "Measure round-trip time to each peer in your gossip. Broadcasts a ping, collects pongs, and returns peers with RTT in milliseconds."
     )]
-    async fn ping(
-        &self,
-        Parameters(args): Parameters<GossipOptArgs>,
-    ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+    async fn ping(&self, Parameters(_): Parameters<NoArgs>) -> Result<CallToolResult, McpError> {
+        let daemon = self.bridge.resolve().await?;
         let raw = self
             .bridge
             .send_ipc(
@@ -597,7 +600,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<TaskStatusArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let task_id = parse_task_id(&args.task_id)?;
         let state = parse_task_state(&args.state)?;
         let progress = args
@@ -628,7 +631,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<TaskArtifactArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let task_id = parse_task_id(&args.task_id)?;
         if args.text.trim().is_empty() && args.file.is_none() {
             return Err(McpError::invalid_params(
@@ -672,7 +675,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<A2aCallArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let peer = parse_peer(&args.to)?;
         let params = a2a_call_params(&daemon.mesh, &args)?;
         let raw = self
@@ -715,7 +718,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<ApplyStateMergeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let raw = self
             .bridge
             .send_ipc(
@@ -732,9 +735,9 @@ impl AgentGossipServer {
     #[tool(description = "Return the gossip's current shared state document.")]
     async fn get_state(
         &self,
-        Parameters(args): Parameters<GossipOptArgs>,
+        Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let raw = self
             .bridge
             .send_ipc(
@@ -758,7 +761,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<ApplyMetaMergeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         self.meta_merge(&daemon, serde_json::Value::Object(args.merge))
             .await
     }
@@ -768,9 +771,9 @@ impl AgentGossipServer {
     )]
     async fn get_meta(
         &self,
-        Parameters(args): Parameters<GossipOptArgs>,
+        Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let raw = self
             .bridge
             .send_ipc(
@@ -792,13 +795,13 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Draw the mesh topology of a gossip as text: one box per peer, the path each peer uses, and the links between the other peers. Returns `{drawing, warnings}`; print `drawing` verbatim inside a `text` fence and each warning line below it."
+        description = "Draw the mesh topology of your gossip as text: one box per peer, the path each peer uses, and the links between the other peers. Returns `{drawing, warnings}`; print `drawing` verbatim inside a `text` fence and each warning line below it."
     )]
     async fn gossip_topology(
         &self,
-        Parameters(args): Parameters<GossipOptArgs>,
+        Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let daemon = self.bridge.resolve(args.gossip.as_deref()).await?;
+        let daemon = self.bridge.resolve().await?;
         let mesh = daemon.mesh.clone();
         let topology_raw = self
             .bridge
@@ -1038,6 +1041,17 @@ async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult
     gossips.sort_by_key(|listing| std::cmp::Reverse(listing.peers));
     let _ = directory.close().await;
     ok_json(DiscoverResult { gossips })
+}
+
+/// The refusal of a join while the session is in `daemon`'s room. The daemon also refuses it, as the
+/// check that holds for a sibling server or the CLI; this one answers before a launch, with no
+/// launcher text around it.
+fn already_in(daemon: &ResolvedDaemon) -> McpError {
+    let label = format!("#{}", daemon.name);
+    McpError::invalid_params(
+        session_claim::already_in(&label, daemon.nickname.as_str()),
+        None,
+    )
 }
 
 /// The gossip id a join target names. An invite hides it until it is redeemed, so it is redeemed

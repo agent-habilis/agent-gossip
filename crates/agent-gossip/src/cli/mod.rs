@@ -54,7 +54,7 @@ mod run_session;
 mod runtime_lock;
 pub(crate) mod send;
 pub(crate) mod session;
-mod session_claim;
+pub(crate) mod session_claim;
 mod signal;
 mod start_failure;
 mod state;

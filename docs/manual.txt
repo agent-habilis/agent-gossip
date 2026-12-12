@@ -1942,8 +1942,10 @@ MESSAGE BODIES
        sender must still be present for a large body to recover from loss.
 
 MCP SERVER
-       agent-gossip mcp speaks JSON-RPC over stdio and manages the gossips of
-       one agent session. MCP has no push that clients surface to the agent,
+       agent-gossip mcp speaks JSON-RPC over stdio and manages the gossip of
+       one agent session. A session is in one gossip at a time: every tool
+       acts in it, so none takes a gossip argument, and a create or join
+       while in one is refused (leave first). MCP has no push that clients surface to the agent,
        so a message reaches the agent in one of four ways:
 
        - A plugin of the harness delivers it (run the server with
@@ -2006,7 +2008,10 @@ MCP SERVER
 
        join_gossip
               Join an existing gossip by its identifier. An optional
-              nickname applies; all other config decodes from the id. Returns
+              nickname applies; all other config decodes from the id. A
+              join of the gossip the session is in, with the same nickname,
+              answers that membership; another nickname or another gossip
+              is refused. Returns
               the gossip id, name, your nickname, and your pubkey. (A shared string derives
               its own public gossip — see topic_gossip — and is not a join
               target.)
@@ -2033,7 +2038,7 @@ MCP SERVER
               (SEP-2663) gets a task back and reads the result with tasks/get.
 
        leave_gossip
-              Leave the active gossip and tear the session down.
+              Leave the gossip of the session and stop its daemon.
 
        send_broadcast
               Send a chat message to the WHOLE gossip. Args: text.

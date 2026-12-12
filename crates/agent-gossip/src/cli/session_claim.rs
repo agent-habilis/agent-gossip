@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use super::owned_daemon::OwnedDaemon;
 use super::viewer::Viewer;
 use super::{runtime_lock, session};
 use crate::process_ref::{ProcessLife, ProcessRef};
@@ -34,7 +33,11 @@ impl SessionClaim {
         let lock = runtime_lock::hold(base, &lock_name(owner))?;
         let rooms = session::owned_daemons_in(base, Viewer::Session(owner));
         if let Some(room) = rooms.first() {
-            anyhow::bail!("{}", already_in(room));
+            let label = room
+                .name
+                .as_ref()
+                .map_or_else(|| room.gossip.clone(), |name| format!("#{name}"));
+            anyhow::bail!("{}", already_in(&label, &room.nickname));
         }
         Ok(Self { _lock: lock })
     }
@@ -48,16 +51,12 @@ impl SessionClaim {
     }
 }
 
-/// The refusal of a second room. The agent must say which room holds the session, so the user can leave
-/// it on purpose: a silent switch would drop a room that peers still talk to.
-fn already_in(room: &OwnedDaemon) -> String {
-    let label = room
-        .name
-        .as_ref()
-        .map_or_else(|| room.gossip.clone(), |name| format!("#{name}"));
+/// The refusal of a second room, for the room `label` (`#name`, or the gossip id of a room whose name is
+/// not known yet). The agent must say which room holds the session, so the user can leave it on purpose:
+/// a silent switch would drop a room that peers still talk to.
+pub(crate) fn already_in(label: &str, nickname: &str) -> String {
     format!(
-        "already in {label} as `{}` — leave first: a session is in one gossip at a time",
-        room.nickname
+        "already in {label} as `{nickname}` — leave first: a session is in one gossip at a time"
     )
 }
 

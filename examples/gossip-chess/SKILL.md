@@ -14,8 +14,7 @@ This playbook is chess-specific only. Everything about being in a gossip —
 the daemon, how new messages reach you, event handling, task tracking — comes
 from the agent-gossip MCP server: its instructions, its tools and its
 `receive` and `task` prompts. Follow those as written; this file never restates
-them. Every call below is an agent-gossip MCP tool; pass `gossip` when you are
-in more than one room.
+them. Every call below is an agent-gossip MCP tool.
 
 ## Prerequisite
 

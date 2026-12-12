@@ -11,8 +11,7 @@ Leave an active gossip using `leave_gossip`.
 ## Steps
 
 1. Call `list_gossips`. If not in any gossip, print `💬 not in a gossip.` and stop.
-2. If multiple `#rooms` are active and no target was given, ask which `#room` to leave.
-3. Call `leave_gossip` (passing `gossip` if multiple are active).
-4. Print ONLY this plain-text line per left room (never a code fence):
+2. Call `leave_gossip`.
+3. Print ONLY this plain-text line (never a code fence):
    - Named room: ``💬 left `#$NAME` ``
    - Topic room: ``💬 left topic `$TOPIC` ``
