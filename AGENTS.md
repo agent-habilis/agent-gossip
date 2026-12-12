@@ -104,7 +104,7 @@ never just an agent-gossip change.
 `habilis-network` changes nothing here: the build resolves the pinned rev from
 the git cache, so your change compiles against nothing and the app silently
 keeps the old behaviour. Carrying an engine fix across means pushing it and bumping the `rev`
-in `Cargo.toml`, in step with `agent-share`, which pins the same rev.
+in `Cargo.toml` and in `crates/agent-gossip-wasm-client/Cargo.toml`: no other Rust crate pins it here.
 
 There is **no `[patch.crates-io]` table**, and re-adding one is the mistake to
 avoid rather than the rule to follow. `50bdc88` dropped the direct `iroh`
