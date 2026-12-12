@@ -22,18 +22,10 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      # The App is a bypass actor on the "Protect main" ruleset, so the
-      # version bump can go straight to main. GITHUB_TOKEN cannot bypass it.
-      - id: app-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
       # knope fails when it has nothing to release, so skip instead of
       # swallowing every error with `continue-on-error`. `publish` recovers a
       # run that pushed the bump but failed before the tag: the bump deleted
@@ -55,11 +47,28 @@ jobs:
         uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
         with:
           version: 0.23.0
-      # The push goes through the App credentials of the checkout. The tag
-      # comes from GITHUB_TOKEN on purpose: it does not fire `release.yml`'s
-      # `push: tags`, so the `build` job below is the only build.
+      # Writes the version bump and commits it. It has no token.
+      - if: steps.plan.outputs.workflow == 'release'
+        run: knope release --verbose
+      # The App is a bypass actor on the "Protect main" ruleset, so the
+      # version bump can go straight to main. GITHUB_TOKEN cannot bypass it.
+      - id: app-token
+        if: steps.plan.outputs.workflow == 'release'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      # The token is in the environment of this step only. The credential helper
+      # reads it from there, and no hook of the workspace runs.
+      - if: steps.plan.outputs.workflow == 'release'
+        run: git -c core.hooksPath=/dev/null -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:main
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      # The tag comes from GITHUB_TOKEN on purpose: it does not fire
+      # `release.yml`'s `push: tags`, so the `build` job below is the only build.
       - if: steps.plan.outputs.workflow
-        run: knope ${{ steps.plan.outputs.workflow }} --verbose
+        run: knope publish --verbose
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - id: version

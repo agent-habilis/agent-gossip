@@ -327,17 +327,19 @@ A release is declared by a change file and cut by merging a PR. `knope`
    `0.9.1`.
 2. Merge the feature PR. Nothing else needs a human. On each push to `main`
    with change files, `.github/workflows/auto-release.yml` runs
-   `knope release`: it commits the version bump (`Cargo.toml`/`Cargo.lock`,
-   `CHANGELOG.md`, change files deleted) as "chore: release <version>",
-   pushes it straight to `main`, and creates the GitHub Release and its
-   `v<version>` tag. The push uses the release GitHub App (secrets
-   `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`), which is a bypass actor on
-   the "Protect main" ruleset. CI does not gate the bump commit.
+   `knope release`, which commits the version bump (`Cargo.toml`/`Cargo.lock`,
+   `CHANGELOG.md`, change files deleted) as "chore: release <version>". A
+   separate step pushes it straight to `main`, and `knope publish` creates the
+   GitHub Release and its `v<version>` tag. The push uses the release GitHub
+   App (secrets `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`), which is a
+   bypass actor on the "Protect main" ruleset. Only the push step gets the App
+   token. CI does not gate the bump commit.
 3. `auto-release.yml` then calls `release.yml` through `workflow_call` — the
    tag comes from `GITHUB_TOKEN`, which does not fire `release.yml`'s
-   `push: tags`. `release.yml` builds the binaries and pushes the formula bump
-   to `agent-habilis/homebrew-tap`, again through the App. The formula lives
-   only in the tap; edit it there.
+   `push: tags`. `release.yml` builds the binaries with a read token, attaches
+   them to the release from a job that runs no repository code, and pushes the
+   formula bump to `agent-habilis/homebrew-tap`, again through the App. The
+   formula lives only in the tap; edit it there.
 
 If a second merge lands during a run, the push to `main` fails and the next
 push to `main` releases the change files that are still there. If the bump

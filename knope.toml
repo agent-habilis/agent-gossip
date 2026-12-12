@@ -21,13 +21,6 @@ type = "PrepareRelease"
 type = "Command"
 command = "git commit -m \"chore: release $version\""
 
-[[workflows.steps]]
-type = "Command"
-command = "git push origin HEAD:main"
-
-[[workflows.steps]]
-type = "Release"
-
 [[workflows]]
 name = "publish"
 
