@@ -487,6 +487,27 @@ Do not keep a shim, an alias, or a fallback for an old version.
 Do not keep a test for an old format.
 Do not write about an old version in a doc or a comment. Describe only the current behavior.
 
+One exception, removed in 1.0.0: the move from the `gossip-*` skills of 0.20.0 and before to the
+plugins. Homebrew runs a formula in a sandbox with no access to `$HOME`, so `brew upgrade` cannot
+touch the old skills, and the new binary moves them the first time anything calls it. The exception
+covers exactly these, and they all go together in 1.0.0:
+
+- `crates/agent-gossip/src/cli/retired_skills.rs`, and the calls of `plug`, `plug --sync` and
+  `unplug` into it;
+- `migrate_skills` and `migrate_in` in `crates/agent-gossip/src/cli/plug.rs`, the migration entry;
+- `migrate_skills_before`, `UPGRADED` and `OLD_SKILL_ARGS` in `crates/agent-gossip/src/run_cli.rs`:
+  the hook around the clap parse, and the stderr line it prints when a call fails to parse and
+  holds `session-file` or `--owner-pid`, the two words of the old skills that this binary dropped;
+- their tests: the unit tests of those two files, `crates/agent-gossip/tests/self_migrate.rs`, the
+  retired-skill test of `crates/agent-gossip/tests/install_contract.rs`, and the fixtures in
+  `crates/agent-gossip/tests/fixtures/retired-skills/`;
+- the sentence of the changeset that says `brew upgrade` alone moves a skills install, and the
+  manual's sentences on the retired skills under `plug`, `plug --sync` and `unplug`;
+- the comments about the old skills, the old renderer and the old binary that these need.
+
+`runtime_lock::try_hold` and the shared per-agent `install` in `plug.rs` are not part of it: they
+stay.
+
 ## Agent Restrictions
 
 - **NEVER** run `git commit` unless the user explicitly asks for it in the

@@ -1331,8 +1331,16 @@ COMMANDS
               ~/.pi/agent/skills, ~/.codex/skills, ~/.cursor/skills and
               ~/.config/opencode/skills) and the old ~/.claude/skills/
               agent-gossip plugin, which told the agent to drive the CLI;
-              other skills stay. plug ends by listing every supported agent
-              and whether it was installed.
+              other skills stay, and so does a gossip-* folder whose SKILL.md
+              plug did not write. Every other command (but unplug) does the
+              same, unasked, for each agent whose skill root holds such a
+              skill: it installs that agent's integration and deletes its
+              old skills once the install succeeded; stdout, stderr and the
+              exit code stay the command's. So brew upgrade alone moves an
+              old install. A call of an old skill, which fails to parse with
+              session-file or --owner-pid, also prints one line on stderr
+              that says to start a new session. plug ends by listing every
+              supported agent and whether it was installed.
 
               --sync
                      Refresh only the integrations already installed that
