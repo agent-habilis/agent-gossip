@@ -2,7 +2,11 @@
 default: patch
 ---
 
-# Refuse an unsafe runtime base in the IPC client and the daemon registry
+# Refuse an unsafe runtime base
 
-The engine now refuses a runtime base that is a link, a file, a folder of another user, or a folder that group
-or others can write, before a client connects or the registry lists daemons.
+The runtime base is refused when it is a link, a file, another user's folder, or a folder that group or others can write.
+
+- `session`, `leave`, `bell-check` and the `a2a` commands that look up a session then exit 1 with the reason, and no longer report an empty list or "no live session".
+- `session-file` names no file for a link, a file or another user's folder. It makes an absent base 0700 and tightens an own one.
+- The runtime dir row of `doctor` fails, so `doctor` exits 1.
+- The bell and the log sweep do nothing in a refused base.
