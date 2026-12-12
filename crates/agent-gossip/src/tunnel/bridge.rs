@@ -24,6 +24,8 @@ use super::{A2A_ALPN, A2A_TICKET_LABEL};
 /// propagates through the lookups.
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(90);
 const RETRY_DELAY: Duration = Duration::from_secs(3);
+/// The time a local client has to end a head that it began, and to send its first one.
+const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Consumer: redeem `ticket`, bind a local A2A endpoint, and bridge it to the
 /// exposer. `local_port` is the port to bind (ephemeral when `None`).
@@ -109,13 +111,17 @@ impl<'shared> Bridge<'shared> {
     }
 }
 
-async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> {
+/// Local connections that one bridge serves at one time. A next one waits in the backlog of the
+/// listener until a place is free.
+pub(super) const LOCAL_CONNECTION_CAP: usize = 64;
+
+pub(super) async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> {
     use futures_util::StreamExt as _;
 
     let mut flows = FuturesUnordered::new();
     loop {
         tokio::select! {
-            accepted = listener.accept() => {
+            accepted = listener.accept(), if flows.len() < LOCAL_CONNECTION_CAP => {
                 let (tcp, peer) = accepted.context("accepting a local A2A connection failed")?;
                 flows.push(async move {
                     if let Err(error) = forward_one(bridge, tcp).await {
@@ -134,7 +140,8 @@ async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> 
 pub(super) async fn forward_one(bridge: &Bridge<'_>, tcp: TcpStream) -> Result<()> {
     let (client_read, mut client_write) = tcp.into_split();
     let mut requests = LocalRequests::new(client_read, &bridge.gate);
-    let opening = requests.next().await;
+    let opening = tokio::time::timeout(HEAD_DEADLINE, requests.next()).await;
+    let opening = opening.unwrap_or(Err(SLOW_HEAD));
     let opening = match opening.and_then(|request| request.ok_or(Refusal("malformed request"))) {
         Ok(opening) => opening,
         Err(refusal) => {
@@ -163,6 +170,8 @@ pub(super) async fn forward_one(bridge: &Bridge<'_>, tcp: TcpStream) -> Result<(
     let _ = client_write.shutdown().await;
     Ok(())
 }
+
+const SLOW_HEAD: Refusal = Refusal("request head took too long");
 
 async fn refuse(client: &mut OwnedWriteHalf, refusal: &Refusal) {
     tracing::debug!(reason = refusal.0, "a2a bridge refused a local client");
@@ -208,6 +217,16 @@ impl<'gate> LocalRequests<'gate> {
 
     /// The next screened request, or `None` when the client is done between two requests.
     async fn next(&mut self) -> Result<Option<Request>, Refusal> {
+        // Between two requests, a client can be idle for as long as it wants.
+        if self.buffer.is_empty() && !self.fill().await {
+            return Ok(None);
+        }
+        let begun = tokio::time::timeout(HEAD_DEADLINE, self.head()).await;
+        begun.unwrap_or(Err(SLOW_HEAD))
+    }
+
+    /// The request whose head already began to arrive.
+    async fn head(&mut self) -> Result<Option<Request>, Refusal> {
         let end = loop {
             if let Some(at) = find_head_end(&self.buffer) {
                 break at;
@@ -216,7 +235,7 @@ impl<'gate> LocalRequests<'gate> {
                 return Err(Refusal("request head too large"));
             }
             if !self.fill().await {
-                return self.ended();
+                return Err(Refusal("malformed request"));
             }
         };
         let head = std::str::from_utf8(&self.buffer[..end])
@@ -225,15 +244,6 @@ impl<'gate> LocalRequests<'gate> {
         let body_length = body_length(&head)?;
         self.buffer.drain(..end + 4);
         Ok(Some(Request { head, body_length }))
-    }
-
-    /// The client sends no more: clean between two requests, not inside a head.
-    fn ended(&self) -> Result<Option<Request>, Refusal> {
-        if self.buffer.is_empty() {
-            Ok(None)
-        } else {
-            Err(Refusal("malformed request"))
-        }
     }
 
     /// Send `request` and each request after it. Returns why it stopped, when the gate refused

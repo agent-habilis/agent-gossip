@@ -81,8 +81,8 @@ impl LocalGate {
         let fields = lines.filter(|line| !line.is_empty());
         let headers: Result<Vec<(String, &str, &str)>, Refusal> = fields
             .map(|line| {
-                let unspaced = |(name, _): &(&str, &str)| !name.contains(char::is_whitespace);
-                let split = line.split_once(':').filter(unspaced);
+                let named = |(name, _): &(&str, &str)| is_token(name);
+                let split = line.split_once(':').filter(named);
                 split
                     .map(|(name, value)| (str::to_ascii_lowercase(name.trim()), value.trim(), line))
                     .ok_or(Refusal("malformed header"))
@@ -154,6 +154,12 @@ impl LocalGate {
             _ => false,
         }
     }
+}
+
+/// A header name by RFC 9110: an origin can read another name in another way.
+fn is_token(name: &str) -> bool {
+    let is_tchar = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+    !name.is_empty() && name.bytes().all(is_tchar)
 }
 
 fn decode_token(hex: &str) -> Option<[u8; SECRET_LEN]> {
@@ -331,6 +337,19 @@ mod tests {
             [gate.screen(&smuggled), gate.screen(&spaced)],
             [(); 2].map(|()| Err(Refusal("malformed header"))),
             "an origin can read a lone LF or a spaced name in another way"
+        );
+    }
+
+    #[test]
+    fn a_header_name_that_is_not_a_token_is_refused() {
+        let (gate, token) = gated();
+        let names = ["X(A", "X\u{0}A", "X\"A", "X\u{e9}"];
+        let screened =
+            names.map(|name| gate.screen(&head(&format!("{TOKEN_HEADER}: {token}\r\n{name}: b"))));
+        assert_eq!(
+            screened,
+            [(); 4].map(|()| Err(Refusal("malformed header"))),
+            "an origin can read such a name in another way"
         );
     }
 

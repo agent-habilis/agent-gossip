@@ -248,19 +248,21 @@ async fn fetch(
 }
 
 /// Receive into a new file next to `path`, then rename it onto `path`, so that a failed
-/// transfer leaves what was there.
+/// transfer leaves what was there. The new file gets the mode of the old one.
 async fn fetch_to_file(
     ticket: &BlobTicket,
     path: &std::path::Path,
     password: Option<habilis_network::protocol::Password>,
 ) -> Result<()> {
+    remove_dead_parts(path);
     let mut part = path.as_os_str().to_owned();
     part.push(format!(".{:016x}.part", rand::random::<u64>()));
     let part = std::path::PathBuf::from(part);
-    let mut file = tokio::fs::File::create_new(&part).await?;
-    let received = receive(ticket, &mut file, password).await;
-    drop(file);
-    let moved = match received {
+    let file = std::fs::File::create_new(&part)?;
+    // Held until the rename: a part with no lock has no writer.
+    file.lock()?;
+    let mut file = tokio::fs::File::from_std(file);
+    let moved = match receive(ticket, &mut file, path, password).await {
         Ok(()) => tokio::fs::rename(&part, path).await.map_err(Into::into),
         Err(error) => Err(error),
     };
@@ -270,13 +272,51 @@ async fn fetch_to_file(
     moved
 }
 
+/// Remove each `<path>.<16 hex digits>.part` that a killed fetch left. This is only a cleanup,
+/// so an error leaves the file.
+fn remove_dead_parts(path: &std::path::Path) {
+    let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
+        return;
+    };
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let Ok(entries) = std::fs::read_dir(parent.unwrap_or(std::path::Path::new("."))) else {
+        return;
+    };
+    let is_part = |entry: &std::fs::DirEntry| is_part_of(&entry.file_name(), name);
+    let regular = |entry: &std::fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_file());
+    for entry in entries.flatten().filter(is_part).filter(regular) {
+        let part = entry.path();
+        if std::fs::File::open(&part).is_ok_and(|file| file.try_lock().is_ok()) {
+            let _ = std::fs::remove_file(part);
+        }
+    }
+}
+
+/// Whether `file_name` is `<name>.<16 hex digits>.part`.
+fn is_part_of(file_name: &std::ffi::OsStr, name: &str) -> bool {
+    let tail = file_name.to_str().and_then(|text| text.strip_prefix(name));
+    let dotted = tail.and_then(|tail| tail.strip_prefix('.')?.strip_suffix(".part"));
+    dotted.is_some_and(|random| {
+        random.len() == 16 && random.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
 async fn receive(
     ticket: &BlobTicket,
     file: &mut tokio::fs::File,
+    replaced: &std::path::Path,
     password: Option<habilis_network::protocol::Password>,
 ) -> Result<()> {
     use tokio::io::AsyncWriteExt as _;
 
+    // Before the first byte, so that the content is never open to more readers than the old one.
+    if let Ok(old) = tokio::fs::metadata(replaced).await
+        && old.is_file()
+    {
+        file.set_permissions(old.permissions()).await?;
+    }
     blob::fetch(ticket, file, password).await?;
     file.flush().await?;
     Ok(())
@@ -285,9 +325,96 @@ async fn receive(
 #[cfg(test)]
 mod tests {
     use habilis_network::iroh::{EndpointAddr, SecretKey};
+    #[cfg(unix)]
+    use habilis_network::net::direct::PayloadPath;
     use habilis_network::ops::blob;
     use habilis_network::ops::blob::{BlobDigest, BlobTicket};
     use habilis_network::protocol::{LookupOpts, TicketSecret};
+
+    /// Serve `content` on loopback and fetch it onto `output`.
+    #[cfg(unix)]
+    async fn fetch_onto(output: &std::path::Path, content: &str) {
+        let spool = output.with_extension("spool");
+        let source = output.with_extension("source");
+        std::fs::write(&source, content).expect("the temp dir is writable");
+        let server = blob::BlobServer::start(
+            LookupOpts::loopback(),
+            spool.clone(),
+            None,
+            PayloadPath::DirectOnly,
+        )
+        .await
+        .expect("a loopback endpoint needs no network");
+        let ticket = server
+            .register(&source, blob::ContentId::new("x6"))
+            .await
+            .expect("the source file is readable")
+            .encode();
+        super::fetch(&ticket, None, Some(output.to_path_buf()), None)
+            .await
+            .expect("the server is up");
+        let _ = std::fs::remove_file(source);
+        let _ = std::fs::remove_dir_all(spool);
+    }
+
+    #[cfg(unix)]
+    fn empty_folder(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("the temp dir is writable");
+        folder
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_keeps_the_mode_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let folder = empty_folder("x6-mode");
+        let output = folder.join("secret.txt");
+        std::fs::write(&output, "old").expect("the temp dir is writable");
+        std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o600))
+            .expect("the test owns the file");
+
+        fetch_onto(&output, "new").await;
+
+        let mode = std::fs::metadata(&output)
+            .expect("the file is there")
+            .permissions()
+            .mode();
+        let content = std::fs::read_to_string(&output).expect("the file is there");
+        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(
+            (content.as_str(), mode & 0o777),
+            ("new", 0o600),
+            "a private file became readable for others"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_removes_a_part_file_with_no_writer() {
+        let folder = empty_folder("x6-part");
+        let output = folder.join("file.txt");
+        let dead = folder.join("file.txt.0123456789abcdef.part");
+        let live = folder.join("file.txt.fedcba9876543210.part");
+        let other = folder.join("file.txt.notes.part");
+        for part in [&dead, &live, &other] {
+            std::fs::write(part, "half").expect("the temp dir is writable");
+        }
+        let writer = std::fs::File::open(&live).expect("the file is there");
+        writer.lock().expect("no one else locks it");
+
+        fetch_onto(&output, "new").await;
+
+        let left = (dead.exists(), live.exists(), other.exists());
+        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(
+            left,
+            (false, true, true),
+            "(part of a dead fetch, part of a live fetch, file of the user)"
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn x6_a_failed_fetch_leaves_the_output_file_unchanged() {

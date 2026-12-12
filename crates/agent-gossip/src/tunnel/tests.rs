@@ -3,6 +3,9 @@
 //! is rewritten, bytes round-trip, a bad token is rejected, and the 1:1
 //! invariant holds.
 
+use std::net::SocketAddr;
+use std::time::Duration;
+
 use habilis_network::iroh::endpoint::ConnectionError;
 use habilis_network::iroh::{EndpointAddr, SecretKey};
 use habilis_network::net::{add_peer_addr, address_book, build_peer_endpoint};
@@ -12,7 +15,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::A2A_ALPN;
 use super::a2a_ticket::A2aTicket;
-use super::bridge::{Bridge, LocalSide, SharedConnection, forward_one};
+use super::bridge::{
+    Bridge, LOCAL_CONNECTION_CAP, LocalSide, SharedConnection, accept_loop, forward_one,
+};
 use super::expose_params::{bind, serve};
 use super::local_gate::{LocalGate, TOKEN_HEADER};
 
@@ -334,7 +339,7 @@ async fn two_requests_on_one_socket(bridge: &Bridge<'_>, first: &str, second: &s
         let mut stream = TcpStream::connect(address).await.expect("connect local");
         for request in requests {
             let _ = stream.write_all(request.as_bytes()).await;
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
         let _ = stream.shutdown().await;
         let mut got = Vec::new();
@@ -344,7 +349,7 @@ async fn two_requests_on_one_socket(bridge: &Bridge<'_>, first: &str, second: &s
         let (accepted, _) = listener.accept().await.expect("accept local client");
         let _ = forward_one(bridge, accepted).await;
     };
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    let _ = tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(client, server)
     })
     .await;
@@ -360,14 +365,14 @@ async fn x4_a_peer_with_no_token_does_not_hold_the_tunnel_slot() {
         .connect(ticket.address.clone(), A2A_ALPN)
         .await
         .expect("the squatter dials");
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
 
     let (honest, _shared) = consumer(&ticket).await;
     let connection = honest
         .connect(ticket.address.clone(), A2A_ALPN)
         .await
         .expect("the honest consumer dials");
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
         let (mut send, mut recv) = connection.open_bi().await.ok()?;
         send.write_all(ticket.secret.as_bytes()).await.ok()?;
         send.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -486,5 +491,85 @@ async fn a_second_consumer_is_refused_while_the_bridge_is_paired() {
 
     endpoint_a.close().await;
     endpoint_b.close().await;
+    exposer.close().await;
+}
+
+/// A local port that serves `bridge`'s accept loop, driven beside `client`.
+async fn with_local_port<Client>(bridge: &Bridge<'_>, client: impl FnOnce(SocketAddr) -> Client)
+where
+    Client: Future<Output = ()>,
+{
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port zero asks the OS for a free port");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener always has a local socket address");
+    tokio::select! {
+        ended = accept_loop(bridge, &listener) => ended.expect("the listener stays open"),
+        () = client(address) => {}
+    }
+}
+
+/// Send `bytes` to the local port and read for at most `wait`.
+async fn answer_to(address: SocketAddr, bytes: &[u8], wait: Duration) -> (TcpStream, Vec<u8>) {
+    let mut stream = TcpStream::connect(address)
+        .await
+        .expect("the kernel takes a connection into the backlog");
+    stream
+        .write_all(bytes)
+        .await
+        .expect("the local port is open");
+    let mut got = vec![0; 1024];
+    let read = tokio::time::timeout(wait, stream.read(&mut got)).await;
+    let length = read.map_or(0, |read| read.unwrap_or(0));
+    got.truncate(length);
+    (stream, got)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_local_client_that_never_ends_its_head_is_refused() {
+    let (exposer, ticket) = spawn_exposer("127.0.0.1:9".to_owned(), None).await;
+    let (consumer_endpoint, shared) = consumer(&ticket).await;
+    let (gate, _) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), true);
+    let bridge = bridge_for(&shared, &ticket, gate);
+    with_local_port(&bridge, |address| async move {
+        let half = b"GET / HTTP/1.1\r\n";
+        let (_stream, got) = answer_to(address, half, Duration::from_secs(30)).await;
+        assert!(
+            got.starts_with(b"HTTP/1.1 403"),
+            "the bridge holds a client that sends half a head"
+        );
+    })
+    .await;
+    consumer_endpoint.close().await;
+    exposer.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_local_port_serves_no_more_than_its_cap_at_one_time() {
+    let (exposer, ticket) = spawn_exposer("127.0.0.1:9".to_owned(), None).await;
+    let (consumer_endpoint, shared) = consumer(&ticket).await;
+    let (gate, _) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), true);
+    let bridge = bridge_for(&shared, &ticket, gate);
+    with_local_port(&bridge, |address| async move {
+        let mut idle = Vec::new();
+        for _ in 0..LOCAL_CONNECTION_CAP {
+            idle.push(
+                TcpStream::connect(address)
+                    .await
+                    .expect("the kernel takes a connection into the backlog"),
+            );
+        }
+        // A request with a wrong host is refused with no dial, so the answer comes at once.
+        let refused = b"GET / HTTP/1.1\r\nHost: other:1\r\n\r\n";
+        let (_stream, got) = answer_to(address, refused, Duration::from_secs(3)).await;
+        assert!(
+            got.is_empty(),
+            "the bridge took one more connection than its cap"
+        );
+    })
+    .await;
+    consumer_endpoint.close().await;
     exposer.close().await;
 }
