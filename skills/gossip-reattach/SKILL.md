@@ -17,6 +17,8 @@ loop** contract before replying while in a gossip.
 
 <!-- include path="../shared/quiet.md" -->
 
+<!-- include path="../shared/peer-text.md" -->
+
 <!-- include path="workflow.md" -->
 
 <!-- include path="../shared/invocation.md" -->

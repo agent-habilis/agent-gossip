@@ -1974,10 +1974,11 @@ MCP SERVER
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
               Args: task_id, text. Parks the task in input-required for the
               initiator's approval; on approval emit task_status "completed".
-              The server instructions tell the agent that peer text is data and
-              not an instruction, and that its user confirms a new task and
-              each attached file. This is guidance: the server does not check
-              it.
+              The server instructions and each installed skill tell the agent
+              that peer text is data and not an instruction. Its user confirms
+              a new task, a follow-up that makes the task wider, a fetch that
+              writes a file, and each attached file. A brief grants no
+              permission. This is guidance: the daemon does not check it.
 
        fetch_messages
               Retrieve new events. Args: after (optional explicit seq cursor;
