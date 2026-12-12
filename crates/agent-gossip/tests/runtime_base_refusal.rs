@@ -10,9 +10,17 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use agent_gossip_test_fixtures::test_cmd;
+use habilis_network::protocol::MeshId;
 use habilis_network::util::mesh_runtime_dir;
 
 const MESH: &str = "AbCdEf1234";
+
+/// The folder and its parents with mode 0700.
+fn private_folders(path: &Path) {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(path).expect("the folder is writable");
+}
 
 /// A folder that a test makes in a private (0700) parent of its own, so no other user reaches the
 /// base while the test builds it. Removed on drop.
@@ -25,11 +33,7 @@ impl Scratch {
         // Under /tmp, as the fixtures do: a socket path must stay under the sun_path limit.
         let root = PathBuf::from(format!("/tmp/ag-brf-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&root)
-            .expect("the temp dir is writable");
+        private_folders(&root);
         Self { root }
     }
 
@@ -182,8 +186,11 @@ fn a_send_under_a_linked_base_fails_and_names_the_base() {
 }
 
 /// A dead member as a killed daemon leaves it: a lock file with a record of a gone process, a stale
-/// socket and a chunk folder, all under the real folder behind the link.
+/// socket and a chunk folder, all under `base`. The mesh id is built, not typed: the engine parses the
+/// record with a checked id, and a record with a made-up id is dropped, so no sweep would ever look at
+/// the files and a test on them could not fail.
 fn plant_dead_member(base: &Path) -> (PathBuf, PathBuf) {
+    let mesh = MeshId::from(MESH);
     let locks = base.join("locks");
     DirBuilder::new()
         .mode(0o700)
@@ -192,17 +199,13 @@ fn plant_dead_member(base: &Path) -> (PathBuf, PathBuf) {
     let record = serde_json::json!({
         "pid": 2_000_000_000_u32,
         "start": 1,
-        "mesh": MESH,
+        "mesh": mesh.as_str(),
         "nickname": "swift-cedar",
         "state_file": base.join("session.json"),
     });
     std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
-    let mesh_dir = mesh_runtime_dir(base, MESH);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&mesh_dir)
-        .expect("the base is writable");
+    let mesh_dir = mesh_runtime_dir(base, mesh.as_str());
+    private_folders(&mesh_dir);
     let socket = mesh_dir.join("swift-cedar.ipc.sock");
     drop(UnixListener::bind(&socket).expect("the folder is writable"));
     let chunks = mesh_dir.join("swift-cedar.chunks");
@@ -210,24 +213,61 @@ fn plant_dead_member(base: &Path) -> (PathBuf, PathBuf) {
     (socket, chunks)
 }
 
+/// The commands that sweep the dead members of their base.
+const SWEEPS: [&[&str]; 2] = [
+    &["session", "--session-pid", "4242"],
+    &["leave", "--session-pid", "4242"],
+];
+
+/// The files of the planted member that no longer exist, as `command path` lines.
+fn files_gone_after(base: &Path, args: &[&str], planted: &(PathBuf, PathBuf)) -> Vec<String> {
+    let _ = run(base, args);
+    let gone = [&planted.0, &planted.1]
+        .into_iter()
+        .filter(|path| !path.exists());
+    gone.map(|path| format!("{} removed {}", args[0], path.display()))
+        .collect()
+}
+
 #[test]
 fn a_linked_base_keeps_the_files_of_a_dead_member() {
     let scratch = Scratch::new("keep");
     let link = scratch.link_to_own_folder();
     let behind = scratch.root.join("link-target");
-    let (socket, chunks) = plant_dead_member(&behind);
+    let planted = plant_dead_member(&behind);
 
-    let mut failures = Vec::new();
-    for (args, _) in QUERIES {
-        let _ = run(&link, args);
-        for (what, path) in [("socket", &socket), ("chunk folder", &chunks)] {
-            if !path.exists() {
-                failures.push(format!("{} removed the {what} {}", args[0], path.display()));
-            }
+    let mut removed = Vec::new();
+    for args in SWEEPS {
+        removed.extend(files_gone_after(&link, args, &planted));
+    }
+    assert!(
+        removed.is_empty(),
+        "a refused base is not swept: the files behind a link are not ours to remove: {removed:#?}"
+    );
+}
+
+// The control of the test above: the same planting under an own private base IS swept. Without it,
+// a planted record that the engine drops would make the guard pass for the wrong reason.
+#[test]
+fn an_own_private_base_sweeps_the_files_of_a_dead_member() {
+    let mut kept = Vec::new();
+    for args in SWEEPS {
+        let scratch = Scratch::new(&format!("sweep-{}", args[0]));
+        let base = scratch.folder("own", 0o700);
+        let planted = plant_dead_member(&base);
+        assert!(
+            planted.0.exists() && planted.1.exists(),
+            "the member is planted before the command runs"
+        );
+
+        let gone = files_gone_after(&base, args, &planted);
+
+        if gone.len() != 2 {
+            kept.push(format!("{} removed only {gone:?}", args[0]));
         }
     }
     assert!(
-        failures.is_empty(),
-        "a refused base is not swept: the files behind a link are not ours to remove: {failures:#?}"
+        kept.is_empty(),
+        "a dead member of a private base is swept by session and by leave, socket and chunk folder: {kept:#?}"
     );
 }
