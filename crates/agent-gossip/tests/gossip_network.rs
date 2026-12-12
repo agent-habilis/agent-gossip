@@ -4385,6 +4385,8 @@ fn leave_confirms_a_stop_only_after_the_daemon_removed_its_files() {
 /// file stays: no command removes a lock file, so that two starts of one member keep one lock.
 #[test]
 fn a_killed_daemon_is_not_listed_and_its_lock_file_stays() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let daemon = launch_detached_daemon("killed-member");
     wait_ready(&daemon.state_file);
@@ -4473,6 +4475,8 @@ fn assert_files_removed(member: &MemberFiles, when: &str) {
 /// process that is gone, so `leave` removes both.
 #[test]
 fn leave_removes_the_socket_and_chunks_of_a_killed_member() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let daemon = launch_detached_daemon("swept-member");
     wait_ready(&daemon.state_file);
@@ -4489,6 +4493,8 @@ fn leave_removes_the_socket_and_chunks_of_a_killed_member() {
 /// runs keeps both files through the `leave` of another member.
 #[test]
 fn a_live_member_keeps_its_files_while_leave_and_session_sweep_a_killed_one() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let live = launch_detached_daemon("kept-by-sweep");
     wait_ready(&live.state_file);
@@ -4510,6 +4516,8 @@ fn a_live_member_keeps_its_files_while_leave_and_session_sweep_a_killed_one() {
 /// that the member can run: nothing is removed until the lock is free.
 #[test]
 fn leave_removes_nothing_while_the_lock_of_the_member_is_held() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let daemon = launch_detached_daemon("held-lock-member");
     wait_ready(&daemon.state_file);
@@ -4531,6 +4539,8 @@ fn leave_removes_nothing_while_the_lock_of_the_member_is_held() {
 /// so the record is not of a running daemon.
 #[test]
 fn a_record_whose_pid_was_reused_is_a_dead_member() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let daemon = launch_detached_daemon("reused-pid-member");
     wait_ready(&daemon.state_file);
@@ -4556,6 +4566,8 @@ fn a_record_whose_pid_was_reused_is_a_dead_member() {
 /// the socket and the chunk folder that sit behind the link are not the files of this member.
 #[test]
 fn a_mesh_folder_that_is_a_link_is_not_swept_through() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let daemon = launch_detached_daemon("linked-mesh-member");
     wait_ready(&daemon.state_file);
@@ -5002,6 +5014,8 @@ fn a_state_file_that_the_user_chose_keeps_its_member_under_another_parent() {
 /// keeping its `.key` and `.run` files byte-for-byte so a restart keeps its member identity.
 #[test]
 fn session_and_leave_keep_the_member_key_of_a_crashed_daemon() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     // A folder of its own, because the sessions folder of the runtime base is shared by every agent on the
     // host, and the `bell-check` of an installed binary (run by the Stop hook of a session) can delete
@@ -5094,6 +5108,8 @@ fn clean_leave_removes_key_and_run_files() {
 /// without requiring `session` or `leave` in between (Item #9).
 #[test]
 fn startup_sweep_removes_sigkilled_state_file_without_session_or_leave() {
+    // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
+    let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let dir = std::env::temp_dir().join(format!("startup-sweep-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
