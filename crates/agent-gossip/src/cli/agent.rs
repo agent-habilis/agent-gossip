@@ -372,6 +372,40 @@ mod tests {
             .unwrap_or_else(|| panic!("{skill}/SKILL.md is embedded utf-8"))
     }
 
+    /// A skill command gets the value pasted in before a shell reads it, so a double-quoted value
+    /// that holds `$(...)` runs.
+    #[test]
+    fn skill_commands_never_double_quote_a_pasted_value() {
+        let mut unsafe_lines = Vec::new();
+        for skill in OWNED_SKILL_DIRS {
+            let pasted = rendered(skill)
+                .lines()
+                .filter(|line| pastes_double_quoted(line));
+            unsafe_lines.extend(pasted.map(|line| format!("{skill}: {}", line.trim())));
+        }
+        assert!(
+            unsafe_lines.is_empty(),
+            "a shell would expand these pasted values: {unsafe_lines:#?}"
+        );
+    }
+
+    fn pastes_double_quoted(line: &str) -> bool {
+        let flags = [
+            " --to ",
+            " --text ",
+            " --label ",
+            "agent-gossip topic ",
+            "agent-gossip join ",
+        ];
+        let openings = flags.map(|flag| format!("{flag}\""));
+        let mut quoted = openings.iter().flat_map(|open| line.split(open).skip(1));
+        quoted.any(|rest| {
+            rest.split('"')
+                .next()
+                .is_some_and(|value| value.contains(['$', '<']))
+        })
+    }
+
     fn is_bell(line: &str) -> bool {
         let command = line
             .strip_prefix(r#"S=$(agent-gossip session-file --session-pid "$PPID") && "#)

@@ -30,6 +30,14 @@ of deliberation you then narrate.
 - `{NAME}` — a value only you can supply, from what you know about your own
   runtime (`{MODEL}`, `{HARNESS}`). Resolve it before issuing the command.
 
+A value can come from a peer: a nickname, a label, or text that quotes a
+message. The shell must never read it as code.
+
+- `'$NAME'` in single quotes: put the value between the quotes, and write each
+  `'` inside it as `'\''`. Nothing else needs a change.
+- Never put such a value in double quotes, in backticks, or with no quotes:
+  the shell runs `$(...)` there.
+
 Braces in a line you *print* are literal: the `{hash}` and `{text}` in a usage
 line are part of the message, not a substitution.
 
