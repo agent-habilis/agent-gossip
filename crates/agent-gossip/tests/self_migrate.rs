@@ -5,10 +5,14 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::SystemTime;
 
 use agent_gossip_test_fixtures::bin;
+
+/// The line an old skill's failing call prints on stderr, word for word: the
+/// user reads it in the harness after an upgrade they made with brew alone.
+const UPGRADED: &str = "agent-gossip was upgraded: the gossip-* skills are replaced by the gossip plugin and MCP server. Start a new session (Claude Code: /reload-plugins), then use /gossip:join; if it is missing, run `agent-gossip plug`. Rooms from before the upgrade must be joined again.";
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/retired-skills");
 
@@ -72,6 +76,12 @@ impl Machine {
         command
     }
 
+    fn spawn(&self, args: &[&str]) -> Child {
+        let mut command = self.command(args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.spawn().expect("the test binary runs")
+    }
+
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().expect("the test binary runs")
     }
@@ -106,6 +116,14 @@ impl Drop for Machine {
             let _ = std::fs::remove_dir_all(root);
         }
     }
+}
+
+/// How many times the run printed the upgrade line on stderr.
+fn announced(output: &Output) -> usize {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| *line == UPGRADED)
+        .count()
 }
 
 fn is_retired_name(name: &std::ffi::OsStr) -> bool {
@@ -144,6 +162,11 @@ fn a_command_that_no_longer_parses_still_migrates() {
         Some(2),
         "a parse error exits as clap does: {output:?}"
     );
+    assert_eq!(
+        announced(&output),
+        1,
+        "the old skill's call explains itself: {output:?}"
+    );
     assert_eq!(machine.retired_left(), 0, "the retired skills are gone");
     assert!(
         machine.claude_code_plugin(),
@@ -167,6 +190,41 @@ fn a_command_that_no_longer_parses_still_migrates() {
     );
 }
 
+/// Every call of an old skill that no longer parses explains itself, also
+/// once the move is done, from another session, or again; any other parse
+/// error is clap's alone.
+#[test]
+fn every_failing_old_skill_call_prints_the_line_and_nothing_else_does() {
+    let machine = Machine::new("nothing-to-move");
+    let pid = std::process::id().to_string();
+    let first = machine.run(&["session-file", "--session-pid", &pid]);
+    let again = machine.run(&["session-file", "--session-pid", &pid]);
+    let rejoin = machine.run(&["join", "room", "--owner-pid", &pid]);
+    let nonsense = machine.run(&["nonsense"]);
+
+    assert_eq!(
+        announced(&first),
+        1,
+        "nothing was left to move, and the call still explains itself"
+    );
+    assert_eq!(announced(&again), 1, "a later call explains itself as well");
+    assert_eq!(
+        announced(&rejoin),
+        1,
+        "an old join with --owner-pid explains itself"
+    );
+    assert_eq!(
+        announced(&nonsense),
+        0,
+        "a parse error of no old skill is clap's alone: {nonsense:?}"
+    );
+    assert_eq!(
+        nonsense.status.code(),
+        Some(2),
+        "clap still exits as it does"
+    );
+}
+
 /// A command the old skills run, which still parses, keeps its own output and
 /// exit code: the same as on a machine with nothing to migrate.
 #[test]
@@ -175,11 +233,16 @@ fn a_parsed_command_migrates_and_keeps_its_own_result() {
     let planted = Machine::with_old_install("parsed-planted");
     let pid = std::process::id().to_string();
     for args in [
-        vec!["bell-check", "--session-pid", pid.as_str()],
         vec!["peers", "--gossip", "nowhere", "--nickname", "nobody"],
+        vec!["bell-check", "--session-pid", pid.as_str()],
     ] {
         let expected = clean.run(&args);
         let got = planted.run(&args);
+        assert_eq!(
+            String::from_utf8_lossy(&got.stderr),
+            String::from_utf8_lossy(&expected.stderr),
+            "`{args:?}` is no old skill's call, so the move adds nothing to its stderr"
+        );
         assert_eq!(
             got.stdout, expected.stdout,
             "`{args:?}` prints what it prints anyway"
@@ -211,6 +274,10 @@ fn a_run_after_the_migration_writes_nothing() {
     assert!(
         output.status.success(),
         "bell-check with no daemon succeeds: {output:?}"
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "a run that moved nothing says nothing: {output:?}"
     );
     assert_eq!(
         machine.snapshot(),
@@ -335,6 +402,7 @@ fn a_run_that_finds_the_lock_taken_skips_and_runs_its_command() {
     let pid = std::process::id().to_string();
 
     let skipped = machine.run(&["bell-check", "--session-pid", &pid]);
+    let old_call = machine.run(&["session-file", "--session-pid", &pid]);
     let kept = machine.retired_left();
     drop(lock);
 
@@ -343,6 +411,12 @@ fn a_run_that_finds_the_lock_taken_skips_and_runs_its_command() {
         "a busy lock does not stop the command: {skipped:?}"
     );
     assert_eq!(kept, 17, "the holder of the lock does the move");
+    assert_eq!(
+        announced(&old_call),
+        1,
+        "an old skill's call that lost the lock still explains itself: {old_call:?}"
+    );
+    assert_eq!(old_call.status.code(), Some(2), "it fails as clap fails it");
     assert!(
         !machine.claude_code_plugin(),
         "a run that skipped installs nothing"
@@ -354,14 +428,8 @@ fn two_runs_at_once_each_end_as_their_command_would() {
     let machine = Machine::with_old_install("concurrent");
     let pid = std::process::id().to_string();
     let args = ["bell-check", "--session-pid", pid.as_str()];
-    let first = machine
-        .command(&args)
-        .spawn()
-        .expect("the test binary runs");
-    let second = machine
-        .command(&args)
-        .spawn()
-        .expect("the test binary runs");
+    let first = machine.spawn(&args);
+    let second = machine.spawn(&args);
     let outputs = [first, second].map(|child| child.wait_with_output().expect("the child exits"));
 
     for output in &outputs {
@@ -374,6 +442,11 @@ fn two_runs_at_once_each_end_as_their_command_would() {
             "bell-check with no daemon prints nothing: {output:?}"
         );
     }
+    let told: usize = outputs.iter().map(announced).sum();
+    assert_eq!(
+        told, 0,
+        "bell-check parses, so neither run is an old skill's failing call"
+    );
     assert_eq!(
         machine.retired_left(),
         0,
@@ -401,6 +474,11 @@ fn plug_and_unplug_run_no_silent_migration() {
     assert!(
         unplugged.status.success(),
         "an explicit unplug finishes: {unplugged:?}"
+    );
+    assert_eq!(
+        announced(&plugged) + announced(&unplugged),
+        0,
+        "plug and unplug report in their own words"
     );
     assert!(
         !plugin_after_plug,
