@@ -20,6 +20,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 // the rare blocking call to the blocking pool.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    #[cfg(panic = "unwind")]
+    abort_on_panic();
     // Tracing buffers until create/join resolve mesh+nick, then
     // flushes to the per-member file; else stderr. The filter + sink
     // both live in the crate's `logging` module.
@@ -37,4 +39,16 @@ async fn main() -> Result<()> {
     let result = agent_gossip::run_cli().await;
     agent_gossip::flush_log_if_pending();
     Ok(result?)
+}
+
+/// Keep the crash semantics of a release build where the profile unwinds (`profile.ci`, dev): a
+/// panic in a detached tokio task must end the daemon, as `panic = "abort"` does in release, and
+/// not leave it serving with that task gone. The default hook still prints the panic first.
+#[cfg(panic = "unwind")]
+fn abort_on_panic() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        std::process::abort();
+    }));
 }
