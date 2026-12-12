@@ -282,16 +282,16 @@ pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, 
 /// A peer's routine check-in (a `working` status) is data, not news: it goes on
 /// the ring without a wake, like a receipt, and the sender's skill updates its
 /// badge on the next batch. It wakes only when its progress moves into another
-/// quarter, so the sender's row can show the move. An alarm that says the worker
-/// waits on its user is shown but does not wake either, since there is nothing
-/// to do.
+/// quarter, so the sender's row can show the move. An overdue alarm wakes only
+/// while it asks to act ([`OverdueNotice::asks_to_act`](crate::output_event::OverdueNotice::asks_to_act)),
+/// the same rule [`pushes`] follows.
 pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
     use emission::OutputEvent;
     if is_own_echo(event) {
         return false;
     }
     match event {
-        OutputEvent::TaskOverdue { notice } => !notice.waiting_user,
+        OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         // A beat is plumbing: it never wakes, whatever else the filter of the poll does.
         OutputEvent::Task { message, .. } if is_beat_frame(message) => false,
         OutputEvent::Task {
@@ -324,8 +324,8 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
 /// event as `wakes`. Stricter than [`wakes`], which rings the bell of an agent
 /// that pulls: here presence and peer liveness are notices for the user, not
 /// turns, and a task leg is pushed only when it asks the agent to act (a
-/// message, a question or review, or a task that ended without a result).
-/// The agent's own frames never are.
+/// message, a question or review, or a task that ended without a result), and an
+/// overdue alarm by the rule [`wakes`] follows. The agent's own frames never are.
 pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
     use emission::OutputEvent;
     match event {
@@ -333,6 +333,7 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         OutputEvent::Task {
             message, is_self, ..
         } => !is_self && !is_beat_frame(message) && task_asks_to_act(message),
+        OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::CheckinDue { .. }
@@ -341,7 +342,6 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         | OutputEvent::PingReport { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
-        | OutputEvent::TaskOverdue { .. }
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
@@ -1625,10 +1625,11 @@ mod classify_tests {
         assert!(!wakes(&beat), "a beat is liveness, so it rings nothing");
     }
 
-    // An alarm that says the worker waits on its user is shown, nothing else.
+    // One rule for the bell of a pulling agent and the push of a plugin: the first alarms ask
+    // the initiator to act unless the worker waits on its user; later ones are only shown.
     #[test]
-    fn an_overdue_alarm_wakes_unless_the_worker_waits_on_its_user() {
-        let overdue = |waiting_user: bool| OutputEvent::TaskOverdue {
+    fn an_overdue_alarm_wakes_and_pushes_while_it_asks_to_act() {
+        let overdue = |alarm: u32, waiting_user: bool| OutputEvent::TaskOverdue {
             notice: crate::output_event::OverdueNotice {
                 task_id: TaskId::random(),
                 peer: Nickname::from("worker"),
@@ -1636,10 +1637,27 @@ mod classify_tests {
                 age_secs: 600,
                 waiting_user,
                 not_picked_up: false,
+                alarm,
             },
         };
-        assert!(wakes(&overdue(false)), "a plain alarm wakes");
-        assert!(!wakes(&overdue(true)), "waiting on the user does not wake");
+        let table = [
+            (1, false, true),
+            (2, false, true),
+            (3, false, true),
+            (4, false, false),
+            (1, true, false),
+            (2, true, false),
+            (3, true, false),
+            (4, true, false),
+        ];
+        for (alarm, waiting_user, acts) in table {
+            let event = overdue(alarm, waiting_user);
+            assert_eq!(
+                (wakes(&event), pushes(&event)),
+                (acts, acts),
+                "alarm {alarm}, waiting on the user: {waiting_user}"
+            );
+        }
     }
 
     /// The RPC path of a follow-up: a relay can replay it, and only the first copy restarts the

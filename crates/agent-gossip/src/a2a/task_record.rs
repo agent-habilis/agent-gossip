@@ -96,6 +96,11 @@ pub(crate) struct TaskRecord {
     /// the shared clock our own beats would keep a task alive after the peer
     /// daemon died.
     pub last_peer_activity: Instant,
+    /// When the worker's agent last sent a leg that is news, not a beat: the leg that arrived on
+    /// the sender's record, the own leg on the worker's. Unlike `last_skill_activity`, the
+    /// sender's follow-ups leave it alone, so the worker's beat and the sender's alarm state how
+    /// long the worker has really been silent after a nudge restarted the alarm clock.
+    pub last_worker_leg: Instant,
     /// The check-in clock: the local-clock instant of the last leg an agent sent, on either side.
     /// Beats never touch it, and neither does a `GetTask` snapshot, so it measures how long both
     /// agents have left the task alone. It times the reminder and the alarm, and a forgotten task
@@ -131,6 +136,10 @@ pub(crate) struct TaskRecord {
     /// When this node last raised a reminder (worker) or an alarm (sender), so
     /// one task raises one per interval. Any check-in activity clears it.
     pub last_notice: Option<Instant>,
+    /// How many alarms this sender raised since the worker's agent last sent a leg. Unlike
+    /// `last_notice`, the sender's own follow-ups leave it alone, so the nudges they answer stay
+    /// counted. Bounded: one saturating `u32` per record.
+    pub overdue_alarms: u32,
     /// The last beat of the worker, for the alarm line.
     pub peer_beat: Option<PeerBeat>,
     /// The `mesh:seq` of the last leg that this node sent in the task. The initiator's opening is
@@ -181,6 +190,7 @@ impl TaskRecord {
             last_activity: now,
             last_sent: now,
             last_peer_activity: now,
+            last_worker_leg: now,
             last_skill_activity: now,
             last_skill_unix: UnixSecs::now(),
             last_progress: None,
@@ -192,6 +202,7 @@ impl TaskRecord {
             label: None,
             unanswered: None,
             last_notice: None,
+            overdue_alarms: 0,
             peer_beat: None,
             seq: 0,
             applied_seq: 0,
@@ -231,7 +242,7 @@ impl TaskRecord {
                 None
             },
             checkin_age_secs: from_worker
-                .then(|| now.duration_since(self.last_skill_activity).as_secs()),
+                .then(|| now.duration_since(self.last_worker_leg).as_secs()),
             seq: from_worker.then_some(self.applied_seq),
         }
     }
@@ -792,11 +803,21 @@ fn clock_runs(rec: &TaskRecord) -> bool {
     matches!(rec.state, TaskState::Submitted | TaskState::Working)
 }
 
-/// How long the worker's agent has gone without a check-in: the smaller of the
-/// age here (last leg received) and the age in the worker's last beat, so one
-/// lost silent check-in raises no false alarm.
+/// How long the worker's agent has gone without a check-in, as the alarm clock counts it: from
+/// the last leg of either agent, so a follow-up of the sender restarts it.
 fn checkin_age(rec: &TaskRecord, now: Instant) -> Duration {
-    let local = now.duration_since(rec.last_skill_activity);
+    with_beat_age(rec, now, now.duration_since(rec.last_skill_activity))
+}
+
+/// How long the worker's agent has really been silent, for the line of the alarm: a follow-up of
+/// the sender does not shorten it.
+fn worker_silence(rec: &TaskRecord, now: Instant) -> Duration {
+    with_beat_age(rec, now, now.duration_since(rec.last_worker_leg))
+}
+
+/// The smaller of the `local` age and the age in the worker's last beat, so one lost silent
+/// check-in raises no false alarm.
+fn with_beat_age(rec: &TaskRecord, now: Instant, local: Duration) -> Duration {
     let stated = rec.peer_beat.and_then(|beat| {
         beat.checkin_age_secs
             .map(|age| Duration::from_secs(age).saturating_add(now.duration_since(beat.at)))
@@ -875,6 +896,7 @@ pub(crate) fn due_checkins(
                 let age = checkin_age(rec, now);
                 if age >= interval.saturating_mul(2) {
                     rec.last_notice = Some(now);
+                    rec.overdue_alarms = rec.overdue_alarms.saturating_add(1);
                     let not_picked_up = rec.state == TaskState::Submitted;
                     let label = rec.label.clone();
                     let waiting_user = rec.waiting_user;
@@ -882,9 +904,10 @@ pub(crate) fn due_checkins(
                         task_id: task_id.clone(),
                         peer: rec.peer.clone(),
                         label,
-                        age_secs: age.as_secs(),
+                        age_secs: worker_silence(rec, now).as_secs(),
                         waiting_user,
                         not_picked_up,
+                        alarm: rec.overdue_alarms,
                     });
                 }
             }
@@ -1309,6 +1332,10 @@ pub(crate) fn apply(
         rec.last_notice = None;
         if leg.mine && rec.role == TaskRole::Receiver {
             rec.unanswered = None;
+        }
+        if leg.mine == (rec.role == TaskRole::Receiver) {
+            rec.last_worker_leg = now;
+            rec.overdue_alarms = 0;
         }
     }
     Reach::Live
@@ -1873,7 +1900,8 @@ mod tests {
     use habilis_network::protocol::{AuthorKey, Identity, Message, Nickname, UnixSecs};
 
     use super::{
-        IngestLegParams, LegInfo, LegKind, TaskRecord, TaskRole, TaskState, Unanswered, apply,
+        IngestLegParams, LegInfo, LegKind, Reach, TaskRecord, TaskRole, TaskState, Unanswered,
+        apply,
     };
     use crate::a2a::status_update_params::Progress;
     use crate::a2a::tuning::{TASK_STATUS_TEXT_MAX_CHARS, TASK_UNANSWERED_TEXT_MAX_CHARS};
@@ -2405,6 +2433,138 @@ mod tests {
                 .len(),
             1,
             "2·X of silence after it raises the next alarm"
+        );
+    }
+
+    /// The numbers of the alarms due at `at`.
+    fn alarms_at(tasks: &mut HashMap<TaskId, TaskRecord>, at: Instant) -> Vec<u32> {
+        super::due_checkins(tasks, CHECKIN, at)
+            .0
+            .iter()
+            .map(|notice| notice.alarm)
+            .collect()
+    }
+
+    /// The initiator's agent answers each alarm with a follow-up, as it is asked to. The worker
+    /// stays silent, so the follow-ups restart the clock but not the count: three alarms ask to
+    /// act, the third is the last nudge, and the later ones are only shown. A leg of the worker's
+    /// agent starts the count again.
+    #[test]
+    fn the_alarm_count_survives_the_initiators_follow_ups_and_resets_on_the_workers_leg() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        let mut at = start;
+        let mut raised = Vec::new();
+        for _ in 0..4 {
+            at = later(at, CHECKIN * 2);
+            let overdue = super::due_checkins(&mut tasks, CHECKIN, at).0;
+            for notice in overdue {
+                raised.push((
+                    notice.alarm,
+                    notice.asks_to_act(),
+                    notice.last_nudge(),
+                    notice.age_secs,
+                ));
+            }
+            at = later(at, Duration::from_secs(5));
+            assert_eq!(
+                apply(&mut tasks, &leg(LegKind::Text, true), at),
+                Reach::Live,
+                "the follow-up is taken in"
+            );
+        }
+        assert_eq!(
+            raised,
+            [
+                (1, true, false, 600),
+                (2, true, false, 1205),
+                (3, true, true, 1810),
+                (4, false, false, 2415)
+            ],
+            "one alarm per 2·X after each follow-up, the first three asking to act, each stating \
+             the whole silence of the worker and not the time since the follow-up"
+        );
+        assert_eq!(
+            alarms_at(&mut tasks, later(at, CHECKIN * 2)),
+            [5],
+            "a silent worker keeps being shown"
+        );
+        let checked_in = later(at, CHECKIN * 3);
+        apply(
+            &mut tasks,
+            &leg(LegKind::Status(TaskState::Working), false),
+            checked_in,
+        );
+        let overdue = super::due_checkins(&mut tasks, CHECKIN, later(checked_in, CHECKIN * 2)).0;
+        let restarted: Vec<(u32, u64)> = overdue
+            .iter()
+            .map(|notice| (notice.alarm, notice.age_secs))
+            .collect();
+        assert_eq!(
+            restarted,
+            [(1, 600)],
+            "the worker's check-in starts the count and the silence again"
+        );
+    }
+
+    /// A worker that never picked the task up can still be nudged: the initiator's follow-up on a
+    /// submitted task is taken in on both sides and leaves it submitted, and the worker is still
+    /// reminded. `tests/task_overdue.rs` proves that the reminder repeats the follow-up.
+    #[test]
+    fn a_follow_up_on_a_submitted_task_is_taken_in_on_both_sides() {
+        let start = Instant::now();
+        let mut ours = HashMap::new();
+        open_as_initiator(&mut ours, start);
+        assert_eq!(
+            alarms_at(&mut ours, later(start, CHECKIN * 2)),
+            [1],
+            "a brief nobody accepted is overdue at 2·X"
+        );
+        let nudged = later(start, CHECKIN * 2 + Duration::from_secs(5));
+        assert_eq!(
+            apply(&mut ours, &leg(LegKind::Text, true), nudged),
+            Reach::Live,
+            "the initiator may send into a task the worker has not accepted"
+        );
+        assert_eq!(
+            ours[&tid()].state,
+            TaskState::Submitted,
+            "it is still not picked up"
+        );
+        let overdue = super::due_checkins(&mut ours, CHECKIN, later(nudged, CHECKIN * 2)).0;
+        let raised: Vec<(u32, bool)> = overdue
+            .iter()
+            .map(|notice| (notice.alarm, notice.not_picked_up))
+            .collect();
+        assert_eq!(
+            raised,
+            [(2, true)],
+            "the follow-up is no leg of the worker, so the count goes on"
+        );
+
+        let mut theirs = task_we_serve(start);
+        assert_eq!(
+            apply(&mut theirs, &leg(LegKind::Text, false), nudged),
+            Reach::Live,
+            "the worker takes the follow-up in before it accepts"
+        );
+        assert_eq!(
+            theirs[&tid()].state,
+            TaskState::Submitted,
+            "a message accepts nothing"
+        );
+        let reminders = super::due_checkins(&mut theirs, CHECKIN, later(nudged, CHECKIN)).1;
+        assert_eq!(
+            reminders.len(),
+            1,
+            "the worker is still reminded, from the follow-up on"
+        );
+        assert_eq!(
+            theirs[&tid()]
+                .beat_extras(later(nudged, CHECKIN))
+                .checkin_age_secs,
+            Some(905),
+            "the worker's beat counts its agent's silence from the brief, through the follow-up"
         );
     }
 

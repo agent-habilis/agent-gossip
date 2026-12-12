@@ -1765,24 +1765,32 @@ JSON EVENTS
               The initiator's daemon saw that the worker sent no check-in for
               2·X (10 minutes by default) after its last activity, and then
               sees it again every X. It states a fact and cancels nothing.
-              Each part of the display after the age appears only when set:
-              "waiting on user" when the worker set --waiting-on-user, and
-              "not picked up" when the worker never accepted. The event is
-              visible: print its display line. It rings the bell, except when
-              the worker waits on its user: then it goes on the ring without a wake. It fires
+              The display names the alarm by its number. Each part after it
+              appears only when set: "waiting on user" when the worker set
+              --waiting-on-user, and "not picked up" when the worker never
+              accepted. The event is visible: print its display line. The
+              first 3 alarms ring the bell, except when the worker waits on
+              its user; the others go on the ring without a wake. It fires
               from the age of the last check-in alone, also before the first
               beat of the worker.
 
                  {"event":"task_overdue","task_id":"<uuid>","peer":"calm-otter",
                   "label":"review the diff","age_secs":660,
-                  "waiting_user":true,
-                  "display":"💬️ task overdue · `<calm-otter>` · review the diff · no check-in for 11 min · waiting on user"}
+                  "waiting_user":true,"alarm":2,
+                  "display":"💬️ task overdue · `<calm-otter>` · review the diff · no check-in for 11 min · alarm 2 · waiting on user"}
 
-              The key waiting_user is true only while the worker waits on
-              its user, and is absent otherwise. The key not_picked_up is
-              true only for a task that the worker never accepted, and is
-              absent otherwise. Under a minute the display line says the age
-              in seconds, such as "no check-in for 30 s".
+              The key alarm counts the alarms from 1 since the worker's
+              agent last sent a leg into the task; the initiator's own
+              follow-ups do not reset it. A follow-up restarts the 2·X
+              clock, but age_secs still counts from the last leg of the
+              worker, so a second alarm after a nudge says 20 minutes. The key last_nudge is true on the
+              last alarm that rings the bell (alarm 3, when the worker does
+              not wait on its user), and is absent otherwise. The key
+              waiting_user is true only while the worker waits on its user,
+              and is absent otherwise. The key not_picked_up is true only for
+              a task that the worker never accepted, and is absent otherwise.
+              Under a minute the display line says the age in seconds, such
+              as "no check-in for 30 s".
 
        checkin_due
               The worker's daemon saw that the task owes a check-in: X after

@@ -48,6 +48,10 @@ pub(super) enum SimpleEvent<'source> {
     TaskOverdue {
         #[serde(flatten)]
         notice: &'source OverdueNotice,
+        /// Whether the agent tells the user on this alarm instead of nudging the worker again. The
+        /// daemon says it so that a plugin never needs to know how many alarms ask to act.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        last_nudge: bool,
         /// Pre-formatted line (see [`task_overdue_event`]).
         display: String,
     },
@@ -327,6 +331,7 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
         age_secs,
         waiting_user,
         not_picked_up,
+        alarm,
     } = notice;
     let short_id: String = task_id.as_str().chars().take(8).collect();
     let name = label.clone().unwrap_or(short_id);
@@ -336,7 +341,7 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
         format!("{} min", age_secs / 60)
     };
     let mut parts = vec![format!(
-        "{DISPLAY_GLYPH} task overdue · `<{peer}>` · {name} · no check-in for {silence}"
+        "{DISPLAY_GLYPH} task overdue · `<{peer}>` · {name} · no check-in for {silence} · alarm {alarm}"
     )];
     if *waiting_user {
         parts.push(" · waiting on user".to_owned());
@@ -346,6 +351,7 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
     }
     SimpleEvent::TaskOverdue {
         notice,
+        last_nudge: notice.last_nudge(),
         display: parts.concat(),
     }
 }
