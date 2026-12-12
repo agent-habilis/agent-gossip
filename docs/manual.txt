@@ -1792,6 +1792,14 @@ JSON EVENTS
               Under a minute the display line says the age in seconds, such
               as "no check-in for 30 s".
 
+              An alarm that rings the bell asks the initiator's agent to
+              act: read the task with GetTask, then send one follow-up on
+              the task asking for a check-in. For a task not picked up, the
+              follow-up repeats the key ask of the brief, on the same task,
+              never in a new one. With last_nudge, tell the user instead.
+              The daemon cancels nothing, and the agent cancels only on the
+              user's word.
+
        checkin_due
               The worker's daemon saw that the task owes a check-in: X after
               the last activity, then every X. It is never shown, and it

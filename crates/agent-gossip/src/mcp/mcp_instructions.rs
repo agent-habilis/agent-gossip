@@ -86,7 +86,12 @@ once that approval arrives as a message leg on the same task. Only you can \
 close it. To INITIATE a task, call `a2a_call` with `to`, `text` (the brief) and \
 `label`, and no `task_id`: the server builds the A2A message, so never write `params` by hand; the response carries the task (an unanswered opening comes back as a submitted task marked `mesh:unconfirmed`: follow it, never resend). Every later leg of \
 yours is `a2a_call` with `text` and that `task_id` — including the approval \
-that lets the worker close. Don't display task legs as chat lines; drive the \
+that lets the worker close. When a \"task_overdue\" wakes you, check the task \
+with `a2a_call` GetTask, then send one follow-up on it asking for a check-in; \
+for a task \"not_picked_up\", the follow-up repeats the brief's key ask on the \
+same task, never a new task. When the event carries \"last_nudge\", tell your \
+user instead. The daemon \
+cancels nothing, and you cancel only on your user's word. Don't display task legs as chat lines; drive the \
 flow.
 
 SHARED STATE is one JSON document the whole gossip shares, separate from chat. \
