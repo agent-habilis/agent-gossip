@@ -8,8 +8,9 @@ use crate::runtime_base;
 const ACQUIRE_RETRY_FOR: Duration = Duration::from_millis(500);
 const ACQUIRE_RETRY_EVERY: Duration = Duration::from_millis(10);
 
-/// `None` for a base that cannot be trusted: no bell is armed or taken there. The refusal is reported by
-/// `session-file` and `send`, so a bell, which has only an `Option` to answer with, does not repeat it.
+/// `None` for a base that cannot be trusted: no bell is armed or taken there. A bell has only an `Option`
+/// to answer with, and the refusal is reported elsewhere: by `session-file` and `doctor`; by `leave`, `session`
+/// and `bell-check` through `discover`; and by `send` for `poll` and `a2a`.
 fn lock_path(base: &Path, mesh: &str, nickname: &str) -> Option<PathBuf> {
     base_check::trusted(base).ok()?;
     Some(habilis_network::util::mesh_runtime_dir(base, mesh).join(format!("{nickname}.bell")))

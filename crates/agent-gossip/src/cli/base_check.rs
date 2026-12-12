@@ -1,25 +1,24 @@
+use std::io;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use habilis_network::util::{RuntimeBaseCheck, check_runtime_base};
+
+/// The one text of a refusal. The engine's error names the base and the way out, so this adds neither.
+pub(super) fn refusal(error: &io::Error) -> anyhow::Error {
+    anyhow!("The runtime base cannot be trusted: {error}")
+}
 
 /// Fail when the runtime base cannot be trusted. A client writes nothing into a base that another user can
 /// change (a link, a file, a folder of another user, or one that group or others can write), because the
 /// other user chose what is behind it. An absent base is fine: nothing is there, and this never makes it.
 pub(super) fn trusted(base: &Path) -> Result<()> {
-    let remedy = "point the runtime dir elsewhere with AGENT_GOSSIP_RUNTIME_DIR";
     match check_runtime_base(base) {
         Ok(RuntimeBaseCheck::Private | RuntimeBaseCheck::Absent) => Ok(()),
-        Ok(RuntimeBaseCheck::Refused(error)) | Err(error) => {
-            bail!(
-                "the runtime base {} cannot be trusted: {error}; {remedy}",
-                base.display()
-            )
-        }
+        Ok(RuntimeBaseCheck::Refused(error)) | Err(error) => Err(refusal(&error)),
         // The enum is `non_exhaustive`: a result that a later engine adds is refused until it is handled.
         Ok(_) => bail!(
-            "the runtime base {} cannot be trusted: the check gave an unknown result; {remedy}",
-            base.display()
+            "The runtime base cannot be trusted: the check gave a result this version does not know"
         ),
     }
 }

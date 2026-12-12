@@ -10,7 +10,7 @@ use std::process::Command;
 use agent_gossip_test_fixtures::bin;
 
 /// A test folder in a private (0700) parent of its own, under /tmp as the fixtures do: a socket path must
-/// stay under the sun_path limit. Removed on drop.
+/// stay under the `sun_path` limit. Removed on drop.
 struct Scratch {
     root: PathBuf,
 }
@@ -41,26 +41,23 @@ impl Drop for Scratch {
 fn the_skill_launch_line_under_umask_002_leaves_a_base_the_next_call_accepts() {
     let scratch = Scratch::new("umask");
     let base = scratch.root.join("base");
-    let output = Command::new("sh")
+    let mut launch = Command::new("sh");
+    launch
         .arg("-c")
         .arg(
             r#"umask 002; S=$("$BIN" session-file --session-pid $PPID) && mkdir -p "${S%/*}" && "$BIN" session-file --session-pid $PPID"#,
         )
         .env("BIN", bin())
-        .env("AGENT_GOSSIP_RUNTIME_DIR", &base)
-        .output()
-        .expect("sh spawns");
+        .env("AGENT_GOSSIP_RUNTIME_DIR", &base);
+    let output = launch.output().expect("sh is on PATH on every unix host");
 
     assert!(
         output.status.success(),
         "the second session-file must accept the base that the first step left, stderr was {:?}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let mode = std::fs::metadata(&base)
-        .expect("the launch line made the base")
-        .permissions()
-        .mode()
-        & 0o777;
+    let meta = std::fs::metadata(&base).expect("the launch line made the base, or it failed above");
+    let mode = meta.permissions().mode() & 0o777;
     assert_eq!(
         mode, 0o700,
         "the base is private, not left at the umask default"

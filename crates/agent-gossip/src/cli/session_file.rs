@@ -27,8 +27,11 @@ fn session_file_path(base: &Path, pid: u32) -> Result<PathBuf> {
             "the system gave no start time for pid {pid}, so no session file is named: {error}"
         ),
     };
-    // After the pid checks, so a bad pid keeps its own message. The skill line writes in this folder.
-    base_check::trusted(base)?;
+    // After the pid checks, so a bad pid keeps its own message. The next shell step writes into the base, so
+    // it is prepared as the daemon prepares it (0700, an own base tightened); a link, a file or another
+    // user's folder is still refused.
+    habilis_network::util::ensure_runtime_base(base)
+        .map_err(|error| base_check::refusal(&error))?;
     Ok(base.join("sessions").join(session_file_name(pid, start)))
 }
 
@@ -77,7 +80,8 @@ mod tests {
 
     #[test]
     fn a_live_process_names_a_file_in_the_sessions_folder() {
-        let base = Path::new("/tmp/base");
+        let bases = Bases::new("session-file-live");
+        let base = bases.private.as_path();
         let pid = std::process::id();
 
         let first = session_file_path(base, pid)
@@ -86,7 +90,7 @@ mod tests {
             .expect("the test process runs, so its start time can be read");
 
         assert_eq!(first, second, "one process instance has one name");
-        assert!(first.starts_with("/tmp/base/sessions"), "{first:?}");
+        assert!(first.starts_with(base.join("sessions")), "{first:?}");
         assert_eq!(
             first.extension().and_then(|text| text.to_str()),
             Some("json"),
@@ -98,16 +102,21 @@ mod tests {
     fn a_base_that_is_a_link_names_no_file_and_makes_nothing_behind_it() {
         let bases = Bases::new("session-file-link");
         let error = session_file_path(&bases.linked, std::process::id())
-            .expect_err("a link is never a base");
+            .expect_err("a link can lead where another user pointed it, so it is refused");
         assert!(
             error
                 .to_string()
                 .contains(&bases.linked.display().to_string()),
             "the error names the base so the user can find it, got {error}"
         );
-        let behind = std::fs::read_dir(bases.linked.canonicalize().expect("the link resolves"))
-            .expect("the target is readable")
-            .count();
+        let behind = std::fs::read_dir(
+            bases
+                .linked
+                .canonicalize()
+                .expect("the fixture made the link to a folder it made"),
+        )
+        .expect("the fixture folder of this user can be listed")
+        .count();
         assert_eq!(
             behind, 0,
             "nothing is created in the folder the link leads to"
@@ -120,10 +129,10 @@ mod tests {
         let file = bases.private.join("file");
         std::fs::write(&file, b"").expect("the folder is writable");
         let error = session_file_path(&file, std::process::id())
-            .expect_err("a file is not a folder to write in");
+            .expect_err("the next shell step writes in the base, and a file has no folder");
         assert!(
             error.to_string().contains(&file.display().to_string()),
-            "the error names the base, got {error}"
+            "the error names the base so the user can find what to remove, got {error}"
         );
     }
 
@@ -137,7 +146,7 @@ mod tests {
             "the file goes in the sessions folder of the base: {path:?}"
         );
         let mode = std::fs::metadata(&bases.open)
-            .expect("the base exists")
+            .expect("the call above made the base, or it failed")
             .permissions()
             .mode()
             & 0o777;
