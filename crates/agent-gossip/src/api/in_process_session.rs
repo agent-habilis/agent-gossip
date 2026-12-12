@@ -13,6 +13,8 @@ use super::spawn_env::{SpawnEnv, create_setup, join_setup, topic_setup};
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
+#[cfg(feature = "adversarial")]
+use crate::a2a::session_request::InjectedFrame;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollBatch;
 use crate::emission::Output;
@@ -317,8 +319,27 @@ impl InProcessSession {
     /// Fails if the event loop has stopped.
     #[cfg(feature = "adversarial")]
     pub(crate) async fn inject_raw(&self, bytes: bytes::Bytes) -> Result<(), SessionError> {
-        self.call_loop(|response| SessionRequest::InjectRaw { bytes, response })
-            .await
+        self.call_loop(|response| SessionRequest::InjectRaw {
+            frame: InjectedFrame::Raw(bytes),
+            response,
+        })
+        .await
+    }
+
+    /// Sign `message` with the key of this node and put it on the wire.
+    ///
+    /// # Errors
+    /// Fails if the event loop has stopped or the frame does not go out.
+    #[cfg(feature = "adversarial")]
+    pub(crate) async fn inject_as_self(
+        &self,
+        message: habilis_network::protocol::Message,
+    ) -> Result<(), SessionError> {
+        self.call_loop(|response| SessionRequest::InjectRaw {
+            frame: InjectedFrame::AsSelf(Box::new(message)),
+            response,
+        })
+        .await
     }
 
     /// Simulate the gossip stream terminally ending. Adversarial-suite

@@ -2014,3 +2014,74 @@ async fn x8_a_flood_of_chat_does_not_evict_an_unread_task_brief() {
     friend.leave().await;
     attacker.leave().await;
 }
+
+/// As x1, but the impostor is a real member: its own key, its own nickname and its own seal key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn x1b_a_real_member_cannot_get_the_status_legs_under_another_nickname() {
+    let (mut victim, mut attacker) = meshed_pair("x1b").await;
+    let friend = InProcNode::join(&victim.mesh, "adv-x1b-friend").await;
+    common::warm_up(&friend, &mut [&mut victim]).await;
+    let victim_key = victim.key_seen_by(&attacker).await;
+    let attacker_key = attacker.key_seen_by(&victim).await;
+    let seal_key = seal_key_of_peer(&attacker, &victim).await;
+    let _ = seal_key_of_peer(&victim, &attacker).await;
+    let mut wire = attacker.session.messages();
+
+    let offer = CraftedMsg::sealed_task_offer(
+        attacker.session.mesh_id(),
+        test_key::SealedMsgParams::new(&friend.nickname, victim_key, "forged-brief", seal_key),
+    );
+    attacker
+        .session
+        .inject_as_self(offer)
+        .await
+        .expect("the attacker session stays connected to the mesh for the whole test");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let friend_nickname = friend.nickname.clone();
+    let forged = task_openings(&mut victim)
+        .into_iter()
+        .find(|(author, ..)| *author == friend_nickname);
+    println!("X1b surfaced={forged:?}");
+    println!("X1b attacker_key={attacker_key}");
+    let mut received = false;
+    if let Some((_, _, task_id)) = &forged {
+        let status = victim
+            .session
+            .task_status(TaskStatusParams::new(
+                TaskId::from_uuid_str(task_id).expect("a surfaced task id is a uuid"),
+                WorkerLeg::parse(
+                    TaskState::Working,
+                    Some("secret-status".to_owned()),
+                    Some(Progress::try_from(1u8).expect("1 is a percent")),
+                    false,
+                )
+                .expect("a working leg with progress"),
+            ))
+            .await;
+        let sent = status.as_ref().map(|frame| frame.id.clone());
+        println!("X1b status leg sent={sent:?}");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let arrived = std::iter::from_fn(|| wire.try_recv().ok())
+            .find(|frame| sent.as_ref().is_ok_and(|id| *id == frame.id));
+        if let Some(frame) = &arrived {
+            println!("X1b attacker got the leg, body: {}", frame.body.as_str());
+        }
+        received = arrived.is_some();
+        let surfaced_to_attacker = attacker
+            .events()
+            .iter()
+            .filter_map(event_json)
+            .any(|line| line.contains("secret-status"));
+        println!("X1b surfaced to the attacker session: {surfaced_to_attacker}");
+        received |= surfaced_to_attacker;
+    }
+    println!("X1b attacker received the status leg: {received}");
+    assert!(
+        !received,
+        "a member that claims another nickname receives the status legs of the victim"
+    );
+    victim.leave().await;
+    friend.leave().await;
+    attacker.leave().await;
+}

@@ -26,6 +26,8 @@ use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::rpc_error::{PeerRef, RpcError, is_send_message};
+#[cfg(feature = "adversarial")]
+use crate::a2a::session_request::InjectedFrame;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
@@ -2368,6 +2370,19 @@ async fn inject_raw_frame(bytes: bytes::Bytes, sender: &MeshSender) -> anyhow::R
         .map_err(|err| anyhow::anyhow!("injected frame did not broadcast: {err}"))
 }
 
+#[cfg(feature = "adversarial")]
+async fn inject_frame(
+    frame: InjectedFrame,
+    identity: &Identity,
+    sender: &MeshSender,
+) -> anyhow::Result<()> {
+    let bytes = match frame {
+        InjectedFrame::Raw(bytes) => bytes,
+        InjectedFrame::AsSelf(message) => message.sign(identity).serialize()?.into_bytes(),
+    };
+    inject_raw_frame(bytes, sender).await
+}
+
 /// Handle one typed in-process [`SessionRequest`] (in-process). `Send`
 /// broadcasts via the shared helper and echoes the canonical [`Message`]
 /// back on the oneshot; `Poll` returns the join-horizon-filtered buffer.
@@ -2468,9 +2483,8 @@ pub(crate) async fn handle_session_request(
         // Raw injection (adversarial only): broadcast the bytes verbatim, no
         // signing or chain stamping — a malicious/crafted message on the wire.
         #[cfg(feature = "adversarial")]
-        SessionRequest::InjectRaw { bytes, response } => {
-            // The bytes go on the wire as given; see `inject_raw_frame`.
-            let outcome = inject_raw_frame(bytes, scope.sender).await;
+        SessionRequest::InjectRaw { frame, response } => {
+            let outcome = inject_frame(frame, state.identity(), scope.sender).await;
             let _ = response.send(outcome);
             false
         }
