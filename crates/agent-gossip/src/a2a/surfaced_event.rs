@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
 use habilis_network::protocol::messages::Authored;
@@ -7,6 +7,7 @@ use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::oneshot::Sender;
 use tokio::time::Instant as TokioInstant;
 
+use crate::a2a::held_task_messages::HeldTaskMessages;
 use crate::a2a::{tuning, wire};
 use crate::emission::OutputEvent;
 
@@ -48,9 +49,8 @@ pub(crate) struct SurfacedEvents {
     evictions: VecDeque<Eviction>,
     next_seq: u64,
     events: VecDeque<SurfacedEvent>,
-    /// The inbound task messages that left `events`, oldest first, all below its front. At most
-    /// `HELD_TASK_MESSAGES_CAP` of them: when full, the sender that holds the most loses its oldest.
-    held: VecDeque<SurfacedEvent>,
+    /// The inbound task messages that left `events`, all below its front.
+    held: HeldTaskMessages,
     /// The size of each event in `events`, in the same order: sized once at the push, so a drop
     /// does not serialize a State document again.
     sizes: VecDeque<usize>,
@@ -79,7 +79,7 @@ impl SurfacedEvents {
             // buffer without a spurious eviction signal.
             next_seq: 1,
             events: VecDeque::with_capacity(capacity.min(64)),
-            held: VecDeque::new(),
+            held: HeldTaskMessages::new(byte_cap),
             sizes: VecDeque::with_capacity(capacity.min(64)),
             latest_waking_seq: 0,
         }
@@ -127,26 +127,7 @@ impl SurfacedEvents {
             self.evictions.pop_front();
         }
         if task_sender(&oldest.event).is_some() {
-            self.hold(oldest);
-        }
-    }
-
-    fn hold(&mut self, event: SurfacedEvent) {
-        self.held.push_back(event);
-        if self.held.len() <= tuning::HELD_TASK_MESSAGES_CAP {
-            return;
-        }
-        let mut counts: HashMap<AuthorKey, usize> = HashMap::new();
-        for sender in self.held.iter().filter_map(|item| task_sender(&item.event)) {
-            *counts.entry(sender).or_default() += 1;
-        }
-        let most = counts.values().copied().max().unwrap_or_default();
-        let holds_most = |item: &SurfacedEvent| {
-            task_sender(&item.event).is_some_and(|sender| counts.get(&sender) == Some(&most))
-        };
-        let victim = self.held.iter().position(holds_most);
-        if let Some(index) = victim {
-            self.held.remove(index);
+            self.held.push(bytes, oldest);
         }
     }
 
@@ -251,6 +232,10 @@ fn document_bytes(document: &serde_json::Value) -> usize {
     serde_json::to_string(document).map_or(0, |text| text.len())
 }
 
+fn a2a_bytes(message: &crate::a2a::Message) -> usize {
+    serde_json::to_string(message).map_or(0, |text| text.len())
+}
+
 /// What the ring had dropped in total when it dropped the event `seq`, that event included.
 struct Eviction {
     seq: u64,
@@ -259,7 +244,7 @@ struct Eviction {
 }
 
 /// The key of the peer that sent `event`, when it is a task message from another node.
-fn task_sender(event: &OutputEvent) -> Option<AuthorKey> {
+pub(super) fn task_sender(event: &OutputEvent) -> Option<AuthorKey> {
     if let OutputEvent::TaskMessage {
         author_key,
         is_self: false,
@@ -289,7 +274,10 @@ fn event_bytes(event: &OutputEvent) -> usize {
                 .map_or(0, |document| document_bytes(document));
             event.body.as_str().len() + document_bytes
         }
-        OutputEvent::TaskMessage { text, .. } => text.len(),
+        OutputEvent::TaskMessage { text, message, .. } => {
+            let message_bytes = message.as_ref().map_or(0, |message| a2a_bytes(message));
+            text.len() + message_bytes
+        }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
         OutputEvent::NicknameHeld { nickname } => nickname.len(),
         OutputEvent::Ready { .. }
@@ -963,6 +951,78 @@ mod tests {
             briefs_of(&buffer, "friend"),
             1,
             "the sender that holds the most loses its own"
+        );
+    }
+
+    fn big_brief(sender: &str, text_bytes: usize, data_bytes: usize) -> OutputEvent {
+        let mut event = brief_from(sender);
+        if let OutputEvent::TaskMessage { text, message, .. } = &mut event {
+            *text = "x".repeat(text_bytes);
+            let mut payload = status_update_params::compose_msg(&MeshId::from("test"), "");
+            payload.metadata = Some(serde_json::json!({ "data": "x".repeat(data_bytes) }));
+            *message = Some(Box::new(payload));
+        }
+        event
+    }
+
+    /// The bytes of text and A2A message that the held task messages keep alive.
+    fn held_payload_bytes(buffer: &SurfacedEvents) -> usize {
+        let (events, _) = buffer.since(None);
+        let payload = |item: &SurfacedEvent| {
+            let OutputEvent::TaskMessage { text, message, .. } = &item.event else {
+                return 0;
+            };
+            let message = message
+                .as_ref()
+                .map(|message| serde_json::to_string(message).expect("a message serializes"));
+            text.len() + message.map_or(0, |message| message.len())
+        };
+        events.iter().map(payload).sum()
+    }
+
+    #[test]
+    fn the_held_briefs_and_the_ring_each_keep_at_most_the_byte_cap() {
+        const CAP: usize = 64 * 1024;
+        for (text_bytes, data_bytes) in [(4 * 1024, 0), (0, 4 * 1024)] {
+            let mut buffer = SurfacedEvents::with_byte_cap(1, CAP);
+            for _ in 0..160 {
+                buffer.push(big_brief("flooder", text_bytes, data_bytes));
+            }
+
+            let kept = held_payload_bytes(&buffer);
+            assert!(
+                kept <= 2 * CAP,
+                "text {text_bytes}, data {data_bytes}: {kept} bytes kept of 10 times the cap"
+            );
+        }
+    }
+
+    #[test]
+    fn many_senders_with_one_brief_do_not_push_out_an_older_brief() {
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(brief_from("friend"));
+        for index in 0..=tuning::HELD_TASK_MESSAGES_CAP {
+            buffer.push(brief_from(&format!("sybil-{index}")));
+        }
+        buffer.push(sized_event(1));
+
+        assert_eq!(briefs_of(&buffer, "friend"), 1, "the older brief stays");
+    }
+
+    #[test]
+    fn a_sender_that_holds_the_most_keeps_its_older_brief() {
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(brief_from("friend"));
+        buffer.push(brief_from("friend"));
+        for index in 0..tuning::HELD_TASK_MESSAGES_CAP {
+            buffer.push(brief_from(&format!("sybil-{index}")));
+        }
+        buffer.push(sized_event(1));
+
+        assert_eq!(
+            briefs_of(&buffer, "friend"),
+            1,
+            "it loses its newest brief, not both"
         );
     }
 

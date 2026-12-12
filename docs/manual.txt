@@ -680,8 +680,8 @@ COMMANDS
 
               An inbound task message that leaves the ring is kept: a later
               poll returns it before the events of the ring. The daemon keeps
-              256 of them at most. Past that, the sender that holds the most
-              loses its oldest one.
+              256 of them and 64 MiB of them at most. Past a limit, the sender
+              that holds the most loses its newest one.
 
               --long
                      The receive bell: block until the daemon holds a WAKING

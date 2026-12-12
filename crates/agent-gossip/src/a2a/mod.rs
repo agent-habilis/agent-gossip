@@ -15,6 +15,7 @@ pub(crate) mod card;
 pub(crate) mod decided;
 mod extensions;
 mod frame_payload_error;
+mod held_task_messages;
 pub(crate) mod ipc_command;
 mod model;
 pub(crate) mod node;
