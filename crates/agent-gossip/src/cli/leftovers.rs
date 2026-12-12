@@ -49,6 +49,7 @@ pub(super) fn sweep_logs(base: &Path) {
 /// a start that comes in that moment is refused as it is in the stop wait of `leave`. The renamed folder
 /// is deleted after the lock is let go, because the delete takes as long as the folder is large.
 pub(super) fn sweep_dead_members(base: &Path) {
+    super::session_claim::sweep_ended(base);
     let Ok(locks) = registry(base) else {
         return;
     };

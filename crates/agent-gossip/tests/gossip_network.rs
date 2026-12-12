@@ -5203,11 +5203,11 @@ fn startup_sweep_removes_sigkilled_state_file_without_session_or_leave() {
     leave_by_owner(&second_owner);
 }
 
-/// Each detached start with no `--state-file` keeps its state at the default path of its own room, so
-/// 2 rooms of one session never share one file, and the session finds both through the owner each
-/// file records.
+/// A session is in one gossip at a time. 2 detached starts of one session at once race for it: the
+/// daemons claim the session through a lock of the runtime folder, so one serves and the other is
+/// refused with the room that won, and the session lists one room.
 #[test]
-fn two_detached_starts_of_one_session_get_their_own_state_files() {
+fn two_detached_starts_of_one_session_at_once_put_it_in_one_room() {
     let _serial = serial_guard();
     let owner = KillOnDrop::new(
         Command::new("sleep")
@@ -5216,47 +5216,51 @@ fn two_detached_starts_of_one_session_get_their_own_state_files() {
             .expect("a long sleep stands in for the owner process and exists on every unix host"),
     );
     let owner_pid = owner.id().to_string();
-    let identities: Vec<serde_json::Value> = ["two-files-one", "two-files-two"]
+    let launchers: Vec<Child> = ["race-one", "race-two"]
         .into_iter()
         .map(|name| {
             let mut command = common::test_cmd();
             command.args(["create", "--name", name, "--lookup", "loopback"]);
             command.args(["--session-pid", &owner_pid, "--detach"]);
-            run_launcher(&mut command).2
+            command.stdin(Stdio::null());
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            command
+                .spawn()
+                .expect("the test binary is built before the suite runs, so its path always spawns")
         })
         .collect();
-    assert_ne!(
-        identities[0]["pid"], identities[1]["pid"],
-        "each launch prints the identity of its own daemon: {identities:?}"
-    );
+    let outputs: Vec<std::process::Output> = launchers
+        .into_iter()
+        .map(|launcher| {
+            launcher
+                .wait_with_output()
+                .expect("the launcher child can be waited on")
+        })
+        .collect();
 
-    let files: Vec<PathBuf> = identities.iter().map(identity_state_file).collect();
-    assert_ne!(
-        files[0], files[1],
-        "2 rooms of one session in one file would overwrite each other"
-    );
-    for file in &files {
-        let state: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(file).expect("the daemon served, so its state file exists"),
-        )
-        .expect("the state file holds JSON written by the daemon");
-        assert_eq!(
-            state["owner"]["pid"],
-            owner.id(),
-            "the session is data in each file, not a name shared by both: {state}"
-        );
-    }
+    let served = outputs.iter().filter(|out| out.status.success()).count();
+    let failed = outputs.iter().filter(|out| !out.status.success());
+    let refused: Vec<String> = failed
+        .map(|out| String::from_utf8_lossy(&out.stderr).into_owned())
+        .collect();
     let report = session_report(&owner_pid);
+    let left = leave_by_owner(&owner_pid);
+    assert_eq!(served, 1, "one start serves the session: {outputs:?}");
+    assert!(
+        refused.len() == 1
+            && refused[0].contains("already in #race-")
+            && refused[0].contains("leave first"),
+        "the other start names the room that holds the session: {outputs:?}"
+    );
     assert_eq!(
         report["sessions"].as_array().map(Vec::len),
-        Some(2),
-        "the session lists both rooms through the owner their files record: {report}"
+        Some(1),
+        "the refused start left no second daemon behind: {report}"
     );
-    let left = leave_by_owner(&owner_pid);
     assert_eq!(
         left["left"].as_array().map(Vec::len),
-        Some(2),
-        "leave by the session stops both rooms: {left}"
+        Some(1),
+        "leave by the session stops its one room: {left}"
     );
 }
 

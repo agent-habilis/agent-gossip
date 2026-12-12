@@ -10,6 +10,7 @@ use habilis_network::util::logging;
 
 use super::args::SharedServerOpts;
 use super::daemon_ownership::DaemonOwnership;
+use super::session_claim::SessionClaim;
 use super::{detach, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
@@ -82,9 +83,15 @@ pub(super) async fn run_session(
     }
     let ownership = ownership(&shared)?;
     detach::detach_if_asked(&shared, stdin_secret).await?;
+    // The daemon claims its session, not the `--detach` launcher: a launcher that is killed while it
+    // waits would let the claim go while its daemon still starts.
+    let claim = ownership.owner.map(SessionClaim::take).transpose()?;
     leftovers::sweep_dead_members(&crate::runtime_base());
     let state_file = shared.state_file.clone();
     let ready_seen = Arc::new(AtomicBool::new(false));
+    if let Some(claim) = claim {
+        tokio::spawn(claim.release_when_ready(Arc::clone(&ready_seen)));
+    }
     let result = serve(resolved, shared, ownership, &ready_seen).await;
     // Only an error before `Ready` is a failed start. The engine takes the lock of the member inside
     // the event loop, before `Ready`, so the line is not the end of the setup. An error after `Ready`

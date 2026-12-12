@@ -585,13 +585,12 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
     })
 }
 
+/// The words of a launcher error that the agent's own arguments caused, so it can fix the call.
+const CALLER_MISTAKES: [&str; 5] = ["password", "already in", "invalid", "advertise", "invite"];
+
 fn classify_spawn_error(detail: &str) -> McpError {
     let lower = detail.to_ascii_lowercase();
-    if lower.contains("password")
-        || lower.contains("invalid")
-        || lower.contains("advertise")
-        || lower.contains("invite")
-    {
+    if CALLER_MISTAKES.iter().any(|word| lower.contains(word)) {
         McpError::invalid_params(detail.to_owned(), None)
     } else {
         McpError::internal_error(detail.to_owned(), None)

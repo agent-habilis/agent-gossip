@@ -314,6 +314,10 @@ COMMANDS
                      and `bell-check` list a daemon only when its owner is
                      the calling session (see leave): a daemon started
                      without --session-pid belongs to no session.
+                     A session is in one gossip at a time: a start
+                     whose session already has a room fails with
+                     `already in #NAME as `NICK` — leave first`, and
+                     two starts of one session at once start one room.
 
               --detach
                      Needs --session-pid. Start the daemon in its own

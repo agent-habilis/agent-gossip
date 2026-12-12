@@ -5,6 +5,8 @@ use crate::process_ref::ProcessRef;
 /// opens the state file again.
 pub(crate) struct OwnedDaemon {
     pub(crate) gossip: String,
+    /// The room name from the state file, absent while the daemon is not ready.
+    pub(crate) name: Option<String>,
     pub(crate) nickname: String,
     pub(crate) pubkey: Option<String>,
     pub(crate) process: ProcessRef,

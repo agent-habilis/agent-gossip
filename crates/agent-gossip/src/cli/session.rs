@@ -129,11 +129,17 @@ pub(crate) fn try_owned_daemons(viewer: Viewer) -> io::Result<Vec<OwnedDaemon>> 
     Ok(owned_among(try_discover(&runtime_base())?, viewer))
 }
 
+/// The live daemons of the runtime base `base` that `viewer` owns.
+pub(super) fn owned_daemons_in(base: &Path, viewer: Viewer) -> Vec<OwnedDaemon> {
+    owned_among(discover(base), viewer)
+}
+
 fn owned_among(live: Vec<Target>, viewer: Viewer) -> Vec<OwnedDaemon> {
     live.into_iter()
         .filter(|target| owned_by(target, viewer))
         .map(|target| OwnedDaemon {
             gossip: target.mesh,
+            name: target.name,
             nickname: target.nickname,
             pubkey: target.pubkey,
             process: ProcessRef {

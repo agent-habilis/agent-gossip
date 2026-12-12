@@ -79,11 +79,7 @@ impl McpClient {
             .env("AGENT_GOSSIP_RUNTIME_DIR", &runtime_base)
             .arg("mcp");
         let mut client = Self::start(command, runtime_base, false);
-        client.send(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
-        );
-        let _ = client.recv_until_response(1);
-        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        client.handshake();
         client
     }
 
@@ -142,25 +138,40 @@ impl McpClient {
 
     fn spawn_in_runtime_base(runtime_base: PathBuf) -> Self {
         let mut client = Self::spawn_raw_in_runtime_base(runtime_base, false, &[]);
-        client.send(
+        client.handshake();
+        client
+    }
+
+    /// Spawn the server under a `sh` wrapper, which the server records as its session, so it is
+    /// another agent session than every server this test process starts directly: a session is in
+    /// one gossip at a time, and 2 members of one room need 2 sessions.
+    fn spawn_wrapped_in_runtime_base(runtime_base: PathBuf, owns_runtime_base: bool) -> Self {
+        let mut wrapper = std::process::Command::new("sh");
+        // The trailing command keeps the shell alive as the parent of the server.
+        wrapper.arg("-c").arg("\"$@\"; exit $?").arg("sh");
+        wrapper
+            .arg(common::bin())
+            .arg("--runtime-base")
+            .arg(&runtime_base)
+            .arg("mcp");
+        let mut client = Self::start(wrapper, runtime_base, owns_runtime_base);
+        client.handshake();
+        client
+    }
+
+    fn handshake(&mut self) {
+        self.send(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
         );
-        let _ = client.recv_until_response(1);
-        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        client
+        let _ = self.recv_until_response(1);
+        self.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     }
 
     /// Spawn the MCP server with extra `mcp`-subcommand flags (e.g. the hidden
     /// `--directory-private` so the directory path runs on the loopback ladder).
     fn spawn_with_args(extra: &[&str]) -> Self {
         let mut client = Self::spawn_raw_with_args(extra);
-        // Complete the MCP handshake once so tests only worry about
-        // tool-call shapes.
-        client.send(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
-        );
-        let _ = client.recv_until_response(1);
-        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        client.handshake();
         client
     }
 
@@ -221,10 +232,15 @@ impl McpClient {
     }
 
     /// Simple tool call: send and return the matching response,
-    /// skipping any notifications that arrive in the meantime. A
-    /// `create_gossip` that names no lookup and no advertise stays on loopback,
-    /// because the default lookup reaches the public network.
+    /// skipping any notifications that arrive in the meantime.
     fn tool_call(&mut self, id: u64, name: &str, args: &serde_json::Value) -> serde_json::Value {
+        self.send_tool_call(id, name, args);
+        self.recv_until_response(id)
+    }
+
+    /// Send a tool call without a wait for its response. A `create_gossip` that names no lookup and
+    /// no advertise stays on loopback, because the default lookup reaches the public network.
+    fn send_tool_call(&mut self, id: u64, name: &str, args: &serde_json::Value) {
         let mut args = args.clone();
         let names_no_lookup = args.get("lookup").is_none() && args.get("advertise").is_none();
         if name == "create_gossip" && names_no_lookup {
@@ -237,7 +253,6 @@ impl McpClient {
             "params": { "name": name, "arguments": args }
         });
         self.send(&request.to_string());
-        self.recv_until_response(id)
     }
 
     /// Shorthand for the `create_gossip` + extract-id ritual that
@@ -818,7 +833,7 @@ fn create_mesh_twice_errors_cleanly() {
     let first = client.tool_call(
         20,
         "create_gossip",
-        &serde_json::json!({ "name": "twice1" }),
+        &serde_json::json!({ "name": "twice1", "nickname": "first-one" }),
     );
     let first_json = tool_result_json(&first).expect("first create_gossip should succeed");
     assert!(
@@ -841,16 +856,14 @@ fn create_mesh_twice_errors_cleanly() {
         "create_gossip",
         &serde_json::json!({ "name": "twice2" }),
     );
-    let second_json = tool_result_json(&second)
-        .expect("multi-room daemon-backed MCP must allow creating a second gossip");
-    assert_eq!(
-        second_json["name"].as_str(),
-        Some("twice2"),
-        "second create_gossip must echo its own name"
+    let error = tool_error(&second).expect("a session is in one gossip at a time");
+    assert!(
+        error.contains("already in #twice1 as `first-one` — leave first"),
+        "the refusal names the room to leave, so nothing switches silently: {error}"
     );
-    assert_ne!(
-        first_json["gossip"], second_json["gossip"],
-        "two created gossips must receive distinct ids"
+    assert_eq!(
+        second["error"]["code"], -32602,
+        "the agent asked for a second room, which is its own mistake: {second}"
     );
 }
 
@@ -2210,8 +2223,9 @@ fn the_inbox_app_is_linked_from_the_join_tools_and_served() {
     );
 }
 
+/// A session in a room is refused a second one by every join tool, and a leave frees it.
 #[test]
-fn mcp_2026_07_28_list_gossips_and_multi_room() {
+fn a_second_room_is_refused_until_a_leave() {
     let mut client = McpClient::spawn();
     let first = tool_result_json(&client.tool_call(
         10,
@@ -2219,56 +2233,86 @@ fn mcp_2026_07_28_list_gossips_and_multi_room() {
         &serde_json::json!({ "name": "room-one", "nickname": "alpha" }),
     ))
     .expect("first create_gossip must spawn a detached daemon");
+    let mut other = McpClient::spawn();
+    let (other_room, _) = other.create_and_get_mesh(20);
+
+    let refusals = [
+        (
+            11,
+            "create_gossip",
+            serde_json::json!({ "name": "room-two", "nickname": "beta" }),
+        ),
+        (
+            12,
+            "join_gossip",
+            serde_json::json!({ "gossip": other_room }),
+        ),
+        (
+            13,
+            "topic_gossip",
+            serde_json::json!({ "string": "room-three" }),
+        ),
+    ];
+    for (id, tool, args) in refusals {
+        let error = tool_error(&client.tool_call(id, tool, &args))
+            .unwrap_or_else(|| panic!("{tool} must not add a second room"));
+        assert!(
+            error.contains("already in #room-one as `alpha` — leave first"),
+            "{tool} names the room that holds the session: {error}"
+        );
+    }
+    let listed = tool_result_json(&client.tool_call(14, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    let rooms: Vec<&serde_json::Value> =
+        listed["gossips"].as_array().into_iter().flatten().collect();
+    assert_eq!(rooms.len(), 1, "the refusals started no daemon: {listed}");
+    assert_eq!(
+        rooms[0]["gossip"], first["gossip"],
+        "the first room stays: {listed}"
+    );
+
+    let left = tool_result_json(&client.tool_call(15, "leave_gossip", &serde_json::json!({})))
+        .expect("leave_gossip answers");
+    assert_eq!(left["ok"], true, "the daemon confirmed its stop: {left}");
     let second = tool_result_json(&client.tool_call(
-        11,
+        16,
         "create_gossip",
         &serde_json::json!({ "name": "room-two", "nickname": "beta" }),
     ))
-    .expect("second create_gossip must spawn a second independent daemon");
-
-    let listed = tool_result_json(&client.tool_call(12, "list_gossips", &serde_json::json!({})))
-        .expect("list_gossips must enumerate live daemons");
-    let gossips = listed["gossips"]
-        .as_array()
-        .expect("list_gossips payload must carry a gossips array");
+    .expect("a session that left its room can start another");
     assert_eq!(
-        gossips.len(),
-        2,
-        "both daemons must be visible via list_gossips"
+        second["name"], "room-two",
+        "the new room is the one asked for"
     );
+}
 
-    let ambiguous = client.tool_call(13, "gossip_info", &serde_json::json!({}));
+/// 2 MCP servers of one session, as a harness that runs the server twice, each create a room at the
+/// same time. The session claim is a lock of the runtime folder, so the processes agree: one room
+/// starts and the other create is refused.
+#[test]
+fn two_servers_of_one_session_creating_at_once_start_one_room() {
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn_in_runtime_base(first.runtime_base.clone());
+    let create = |name: &str| serde_json::json!({ "name": name });
+    first.send_tool_call(10, "create_gossip", &create("race-one"));
+    second.send_tool_call(10, "create_gossip", &create("race-two"));
+    let answers = [
+        first.recv_until_response_within(10, Duration::from_secs(40)),
+        second.recv_until_response_within(10, Duration::from_secs(40)),
+    ];
+
+    let started = answers
+        .iter()
+        .filter(|answer| tool_result_json(answer).is_some())
+        .count();
+    assert_eq!(
+        started, 1,
+        "one create starts the room of the session: {answers:?}"
+    );
+    let refused: Vec<String> = answers.iter().filter_map(tool_error).collect();
     assert!(
-        ambiguous["error"].is_object(),
-        "omitting gossip with 2 active rooms must return an actionable error"
-    );
-
-    let first_id = first["gossip"]
-        .as_str()
-        .expect("create_gossip result must include the new room id");
-    let second_id = second["gossip"]
-        .as_str()
-        .expect("second create_gossip result must include its room id");
-    let info_one = tool_result_json(&client.tool_call(
-        14,
-        "gossip_info",
-        &serde_json::json!({ "gossip": first_id }),
-    ))
-    .expect("explicit gossip handle must select the first room");
-    assert_eq!(
-        info_one["name"], "room-one",
-        "gossip_info must route to room-one when its handle is passed"
-    );
-
-    let info_two = tool_result_json(&client.tool_call(
-        15,
-        "gossip_info",
-        &serde_json::json!({ "gossip": second_id }),
-    ))
-    .expect("explicit gossip handle must select the second room");
-    assert_eq!(
-        info_two["name"], "room-two",
-        "gossip_info must route to room-two when its handle is passed"
+        refused.len() == 1 && refused[0].contains("already in #race-"),
+        "the other create names the room that won: {answers:?}"
     );
 }
 
@@ -2363,7 +2407,7 @@ fn gossip_topology_draws_the_mesh() {
 fn joins_of_one_room_at_once_start_one_daemon() {
     let mut peer_a = McpClient::spawn();
     let shared_base = peer_a.runtime_base.clone();
-    let mut peer_b = McpClient::spawn_in_runtime_base(shared_base);
+    let mut peer_b = McpClient::spawn_wrapped_in_runtime_base(shared_base, false);
     let created = tool_result_json(&peer_a.tool_call(
         2,
         "create_gossip",
@@ -2537,20 +2581,7 @@ fn a_wrapped_server_records_its_wrapper_as_the_session_of_its_room() {
     let runtime_base = PathBuf::from(format!("/tmp/agw-{}-{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&runtime_base);
     fs::create_dir_all(&runtime_base).expect("the temp folder is writable");
-    let mut wrapper = std::process::Command::new("sh");
-    // The trailing command keeps the shell alive as the parent of the server.
-    wrapper.arg("-c").arg("\"$@\"; exit $?").arg("sh");
-    wrapper
-        .arg(common::bin())
-        .arg("--runtime-base")
-        .arg(&runtime_base)
-        .arg("mcp");
-    let mut client = McpClient::start(wrapper, runtime_base.clone(), true);
-    client.send(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
-    );
-    let _ = client.recv_until_response(1);
-    client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    let mut client = McpClient::spawn_wrapped_in_runtime_base(runtime_base.clone(), true);
     let created = tool_result_json(&client.tool_call(
         10,
         "create_gossip",
@@ -2847,7 +2878,7 @@ fn mcp_2026_07_28_tasks_get_and_cancel() {
 fn two_mcp_peers_sharing_runtime_base_form_a_mesh() {
     let mut peer_a = McpClient::spawn();
     let shared_base = peer_a.runtime_base.clone();
-    let mut peer_b = McpClient::spawn_in_runtime_base(shared_base);
+    let mut peer_b = McpClient::spawn_wrapped_in_runtime_base(shared_base, false);
 
     let created_resp = peer_a.tool_call(
         2,
