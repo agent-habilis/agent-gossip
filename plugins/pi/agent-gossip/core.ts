@@ -8,12 +8,11 @@ import {
   formatRoomRef,
   layoutTaskRows,
   formatTaskSummaryHeader,
-  getTaskIcon,
   isHiddenByEnv,
-  isWorkingTask,
   selectVisibleTasks,
   shouldHideCompletedTasks,
   splitShimmerSegments,
+  waveBand,
 } from './gossip-core';
 
 /** The binary: `AGENT_GOSSIP_BIN` first, then the one `plug` wrote in, then the one on PATH. */
@@ -49,9 +48,18 @@ export function shortToolName(name: string): string {
 export interface Paint {
   accent: (text: string) => string;
   dim: (text: string) => string;
+  success: (text: string) => string;
+  warning: (text: string) => string;
+  error: (text: string) => string;
 }
 
-const PLAIN: Paint = { accent: (text) => text, dim: (text) => text };
+const PLAIN: Paint = {
+  accent: (text) => text,
+  dim: (text) => text,
+  success: (text) => text,
+  warning: (text) => text,
+  error: (text) => text,
+};
 
 /**
  * The lines above pi's editor: the room header, then the task list. `undefined` when there is
@@ -65,7 +73,7 @@ export function widgetLines(
   now: number,
   columns = 80,
   paint: Paint = PLAIN,
-  shimmerStep = 0,
+  tick = 0,
 ): string[] | undefined {
   const lines: string[] = [];
   const primary = rooms[0];
@@ -86,14 +94,17 @@ export function widgetLines(
     if (underHeader) lines.push('');
     lines.push(paint.dim(formatTaskSummaryHeader(tasks, { underHeader })));
     const { visible, overflowFooter } = selectVisibleTasks(tasks);
-    for (const row of layoutTaskRows(visible, columns)) {
-      // The wave runs over the bar (or the word `working`) alone, so the peer and label read still.
-      const shimmer = splitShimmerSegments(row.stateShimmer, shimmerStep)
-        .map((segment) => (segment.dim ? paint.dim(segment.text) : segment.text))
+    for (const row of layoutTaskRows(visible, columns, tick)) {
+      // The wave runs over the bar or the state's word alone, so the peer and label read still.
+      const band = paint[waveBand(row.task)];
+      const shimmer = splitShimmerSegments(row.stateShimmer, row.tick)
+        .map((segment) => (segment.lit ? band(segment.text) : segment.text))
         .join('');
       if (row.task.status !== 'open') {
-        // One dim run: an accented nick inside it would reset the color and leave the rest bright.
-        lines.push(paint.dim(`${row.icon}${row.nick}${shimmer}${row.stateRest}${row.label}`));
+        // Dim runs with no accent inside: an accented nick would reset the color and leave the rest bright. A closed
+        // row stays gray but for its state, which reads at a glance: done green, dropped red.
+        const state = (row.task.status === 'done' ? paint.success : paint.error)(row.stateRest);
+        lines.push(`${paint.dim(`${row.icon}${row.nick}`)}${state}${paint.dim(row.label)}`);
         continue;
       }
       lines.push(

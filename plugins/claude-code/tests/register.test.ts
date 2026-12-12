@@ -5,6 +5,9 @@ import {
   applyTaskEvents,
   cellWidth,
   getTaskIcon,
+  taskState,
+  waveBand,
+  hasAnimatedTasks,
   emptyTaskBoard,
   hideClosedTaskList,
   pruneTasks,
@@ -582,11 +585,11 @@ test('tracks open and done tasks from task events and formats rows like native t
   expect(visible[0]?.taskId).toBe('t-7');
   expect(isWorkingTask(visible[0]!)).toBe(true);
   expect(isWorkingTask(tasks.get('t-1')!)).toBe(false);
-  expect(splitShimmerSegments('working · calc', 0)).toEqual([{ text: 'working · calc', dim: false }]);
+  expect(splitShimmerSegments('working · calc', 0)).toEqual([{ text: 'working · calc', lit: false }]);
   expect(splitShimmerSegments('working · calc', 6)).toEqual([
-    { text: 'wo', dim: false },
-    { text: 'rkin', dim: true },
-    { text: 'g · calc', dim: false },
+    { text: 'wor', lit: false },
+    { text: 'kin', lit: true },
+    { text: 'g · calc', lit: false },
   ]);
   expect(overflowFooter).toBe('… +2 tasks (2 done)');
 
@@ -902,13 +905,13 @@ test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2
   for (const line of lines) expect(cellWidth(line), 'a CJK label is cut to the columns').toBeLessThanOrEqual(30);
 });
 
-test('the wave crosses the whole bar: every dot under the band draws dim, its glyph kept', () => {
+test('the wave crosses the whole bar: every dot under the band is lit, its glyph kept', () => {
   const frame = (step: number) =>
     splitShimmerSegments('●●●●●●●○○○', step)
-      .map((segment) => (segment.dim ? `[${segment.text}]` : segment.text))
+      .map((segment) => (segment.lit ? `[${segment.text}]` : segment.text))
       .join('');
   const frames = Array.from({ length: 14 }, (_, step) => frame(step));
-  expect(frames).toContain('●●●●[●●●○]○○');
+  expect(frames).toContain('●●●●●[●●○]○○');
   expect(frames).toContain('●●●●●●●[○○○]');
   expect(frame(0)).toBe('●●●●●●●○○○');
   expect(splitShimmerSegments('working', 3).every((segment) => segment.text !== '')).toBe(true);
@@ -1831,7 +1834,7 @@ test('a new session starts with no task of the last one, even when its first loo
   expect(drawn).not.toContain('stale');
 });
 
-test('every waiting state draws ⏳, whoever it waits on', () => {
+test('every waiting state draws ⏳, whoever it waits on, and an overdue one ⌛️', () => {
   const icon = (badge: string, status: TrackedTask['status'] = 'open') =>
     getTaskIcon({ badge, status } as TrackedTask);
   expect(icon('waiting')).toBe('⏳');
@@ -1841,8 +1844,38 @@ test('every waiting state draws ⏳, whoever it waits on', () => {
   expect(icon('asked')).toBe('⏳');
   expect(icon('result')).toBe('⏳');
   expect(icon('question')).toBe('⏳');
-  expect(icon('overdue')).toBe('⚠️');
+  expect(icon('overdue')).toBe('⌛️');
   expect(icon('done', 'done')).toBe('✅');
   expect(icon('dropped', 'dropped')).toBe('❌');
   expect(cellWidth(icon('overdue'))).toBe(2);
+});
+
+test('the wave runs over every open state\'s name, and only open rows keep the tick running', () => {
+  const task = (badge: string, status: TrackedTask['status'] = 'open') => ({ badge, status }) as TrackedTask;
+  expect(taskState(task('asked'))).toEqual({ shimmer: 'asked', rest: '' });
+  expect(taskState(task('waiting-user'))).toEqual({ shimmer: 'waiting-user', rest: '' });
+  expect(taskState(task('overdue'))).toEqual({ shimmer: 'overdue', rest: '' });
+  expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
+  expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
+  const board = (...tasks: TrackedTask[]) => ({ tasks: new Map(tasks.map((one, index) => [String(index), one])) }) as TaskBoard;
+  expect(hasAnimatedTasks(board(task('asked')))).toBe(true);
+  expect(hasAnimatedTasks(board(task('working')))).toBe(true);
+  expect(hasAnimatedTasks(board(task('overdue')))).toBe(true);
+  expect(hasAnimatedTasks(board(task('done', 'done'), task('dropped', 'dropped')))).toBe(false);
+});
+
+test('each row runs the tick at its own fixed offset, so rows do not wave in step', () => {
+  const task = (taskId: string) => ({ taskId, counterparty: 'p', label: 'x', badge: 'working', status: 'open', progress: 50 }) as TrackedTask;
+  const ticks = (tick: number) => layoutTaskRows([task('a1'), task('b2'), task('c3')], 80, tick).map((row) => row.tick);
+  const [first, second, third] = ticks(0);
+  expect(new Set([first, second, third]).size).toBe(3);
+  expect(ticks(5)).toEqual(ticks(0).map((offset) => offset + 5));
+});
+
+test('a bar dims its band, a state lights it green, and an overdue state lights it yellow', () => {
+  const task = (badge: string, progress?: number) => ({ badge, status: 'open', progress }) as TrackedTask;
+  expect(waveBand(task('working', 40))).toBe('dim');
+  expect(waveBand(task('working'))).toBe('success');
+  expect(waveBand(task('asked'))).toBe('success');
+  expect(waveBand(task('overdue'))).toBe('warning');
 });

@@ -3,8 +3,9 @@ export const MAX_WATCHERS = 64;
 export const MAX_TRACKED_TASKS = 64;
 export const MAX_VISIBLE_TASKS = 5;
 export const COMPLETED_TASKS_HIDE_MS = 2 * 60 * 1000;
-export const TASK_SHIMMER_INTERVAL_MS = 130;
-const TASK_SHIMMER_BAND_WIDTH = 4;
+// One tick drives every wave of the task list, over a bar or a state's word.
+export const TASK_TICK_MS = 130;
+const TASK_SHIMMER_BAND_WIDTH = 3;
 const TASK_SHIMMER_PAUSE_STEPS = 12;
 
 // `agent-gossip plug` writes its own path here when it installs a plugin, so a plugin never depends
@@ -499,36 +500,47 @@ export function isWorkingTask(task: TrackedTask): boolean {
   return task.status === 'open' && task.badge === 'working';
 }
 
-export function hasWorkingTasks(board: TaskBoard): boolean {
-  for (const task of board.tasks.values()) if (isWorkingTask(task)) return true;
+// Every open row waves: over a working row's bar, or the word of any other state.
+export function hasAnimatedTasks(board: TaskBoard): boolean {
+  for (const task of board.tasks.values()) if (task.status === 'open') return true;
   return false;
 }
 
 /**
- * The text of a working task, cut where a dim band of a few characters passes over it, to animate a
- * task in progress. `step` moves the band one character on.
+ * The state of an open task, cut where a lit band of a few characters passes over it, to show the task is
+ * live. `step` moves the band one character on.
  */
-export function splitShimmerSegments(text: string, step: number): Array<{ text: string; dim: boolean }> {
+export function splitShimmerSegments(text: string, step: number): Array<{ text: string; lit: boolean }> {
   if (!text) return [];
   const chars = Array.from(text);
   const cycle = chars.length + TASK_SHIMMER_BAND_WIDTH + TASK_SHIMMER_PAUSE_STEPS;
   const pos = (((step % cycle) + cycle) % cycle) - TASK_SHIMMER_BAND_WIDTH;
   const start = Math.max(0, pos);
   const end = Math.min(chars.length, pos + TASK_SHIMMER_BAND_WIDTH);
-  if (start >= end) return [{ text, dim: false }];
-  const segments: Array<{ text: string; dim: boolean }> = [];
-  if (start > 0) segments.push({ text: chars.slice(0, start).join(''), dim: false });
-  segments.push({ text: chars.slice(start, end).join(''), dim: true });
-  if (end < chars.length) segments.push({ text: chars.slice(end).join(''), dim: false });
+  if (start >= end) return [{ text, lit: false }];
+  const segments: Array<{ text: string; lit: boolean }> = [];
+  if (start > 0) segments.push({ text: chars.slice(0, start).join(''), lit: false });
+  segments.push({ text: chars.slice(start, end).join(''), lit: true });
+  if (end < chars.length) segments.push({ text: chars.slice(end).join(''), lit: false });
   return segments;
 }
 
-// Every open state but these two waits on someone, so it draws ⏳ whoever that is.
+/**
+ * How a row's band draws: it dims the dots of a bar, and lights a state's word green, or yellow when the
+ * task is overdue, a wait and a warning.
+ */
+export function waveBand(task: TrackedTask): 'dim' | 'success' | 'warning' {
+  if (task.badge === 'working' && typeof task.progress === 'number') return 'dim';
+  return task.badge === 'overdue' ? 'warning' : 'success';
+}
+
+// Every open state but these two waits on someone, so it draws ⏳ whoever that is; a wait past its deadline
+// has run out, ⌛️.
 export function getTaskIcon(task: TrackedTask): string {
   if (task.status === 'done') return '✅';
   if (task.status === 'dropped') return '❌';
   if (task.badge === 'working') return '🔄';
-  if (task.badge === 'overdue') return '⚠️';
+  if (task.badge === 'overdue') return '⌛️';
   return '⏳';
 }
 
@@ -538,13 +550,13 @@ const PROGRESS_DOTS = 10;
 const COLUMN_GAP = '  ';
 
 /**
- * A task's state cell, in two parts: `shimmer`, the part that waves while the task works (the whole bar, or
- * the word `working` before a first percent), and `rest`, which stays still.
+ * A task's state cell, in two parts: `shimmer`, the part that waves while the task is live (the whole bar, the
+ * word `working` before a first percent, or the name of any other open state), and `rest`, which stays still.
  */
 export function taskState(task: TrackedTask): { shimmer: string; rest: string } {
   if (task.status === 'done') return { shimmer: '', rest: 'done' };
   if (task.status === 'dropped') return { shimmer: '', rest: 'dropped' };
-  if (task.badge !== 'working') return { shimmer: '', rest: task.badge };
+  if (task.badge !== 'working') return { shimmer: task.badge, rest: '' };
   if (typeof task.progress !== 'number') return { shimmer: 'working', rest: '' };
   const percent = Math.min(100, Math.max(0, task.progress));
   const filled = Math.round((percent / 100) * PROGRESS_DOTS);
@@ -558,8 +570,10 @@ export interface TaskRowCells {
   icon: string;
   /** `<nick>`, padded to the widest nickname of the list, and the gap after it. */
   nick: string;
-  /** The part of the state that waves while the task works. */
+  /** The part of the state that waves while the task is open. */
   stateShimmer: string;
+  /** The global tick shifted by this task's own offset, to draw the row's wave with. */
+  tick: number;
   /** The rest of the state, padded to the widest state of the list, and the gap after it. */
   stateRest: string;
   /** The label, cut with … to the width that is left. */
@@ -567,23 +581,34 @@ export interface TaskRowCells {
 }
 
 
+// A fixed offset a task takes from its id, so rows on one tick do not wave in step.
+function taskTickOffset(taskId: string): number {
+  let hash = 0;
+  for (const char of taskId) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 1_000_003;
+  return hash;
+}
+
 /**
  * The rows of the task list as a table: each column is as wide as its widest row, so the states and the
  * labels line up, and the label takes the width that is left, at least 8 cells.
  */
-export function layoutTaskRows(tasks: readonly TrackedTask[], columns: number): TaskRowCells[] {
+export function layoutTaskRows(tasks: readonly TrackedTask[], columns: number, tick = 0): TaskRowCells[] {
   const cells = tasks.map((task) => ({ task, nick: formatNickRef(task.counterparty), state: taskState(task) }));
   const nickWidth = Math.max(0, ...cells.map((cell) => cellWidth(cell.nick)));
   const stateWidth = Math.max(0, ...cells.map((cell) => cellWidth(cell.state.shimmer + cell.state.rest)));
   const labelWidth = Math.max(8, columns - 3 - nickWidth - COLUMN_GAP.length - stateWidth - COLUMN_GAP.length);
-  return cells.map(({ task, nick, state }) => ({
-    task,
-    icon: `${getTaskIcon(task)} `,
-    nick: padCells(nick, nickWidth) + COLUMN_GAP,
-    stateShimmer: state.shimmer,
-    stateRest: padCells(state.rest, stateWidth - cellWidth(state.shimmer)) + COLUMN_GAP,
-    label: truncate(task.label, labelWidth),
-  }));
+  return cells.map(({ task, nick, state }) => {
+    const rowTick = tick + taskTickOffset(task.taskId);
+    return {
+      task,
+      icon: `${getTaskIcon(task)} `,
+      nick: padCells(nick, nickWidth) + COLUMN_GAP,
+      stateShimmer: state.shimmer,
+      tick: rowTick,
+      stateRest: padCells(state.rest, stateWidth - cellWidth(state.shimmer)) + COLUMN_GAP,
+      label: truncate(task.label, labelWidth),
+    };
+  });
 }
 
 export function formatTaskRow(task: TrackedTask): string {

@@ -3,7 +3,7 @@ import type { EngineInterface, On } from 'claude-code';
 import {
   MAX_TRACKED_CURSORS,
   MAX_WATCHERS,
-  TASK_SHIMMER_INTERVAL_MS,
+  TASK_TICK_MS,
   type GraphRole,
   type RoomEntry,
   type SurfacedEvent,
@@ -22,12 +22,11 @@ import {
   formatTaskSummaryHeader,
   formatToolSummary,
   layoutTaskRows,
-  getTaskIcon,
   graphRoleOf,
-  hasWorkingTasks,
+  hasAnimatedTasks,
+  waveBand,
   hideClosedTaskList,
   isHiddenByEnv,
-  isWorkingTask,
   maxSeqOf,
   parseEventArray,
   parseMetaDocument,
@@ -72,8 +71,8 @@ interface RuntimeState extends TaskBoard {
   rooms: RoomEntry[];
   lastFingerprint: string;
   stopPolling: (() => void) | null;
-  stopShimmer: (() => void) | null;
-  shimmerStep: number;
+  stopTick: (() => void) | null;
+  tick: number;
   sessionAlive: boolean;
   lastSeqByGossip: Map<string, number>;
   /** The token of the watcher that owns each daemon key: a watcher whose token was replaced or removed stops. */
@@ -99,8 +98,8 @@ const runtime: RuntimeState = {
   rooms: [],
   lastFingerprint: '',
   stopPolling: null,
-  stopShimmer: null,
-  shimmerStep: 0,
+  stopTick: null,
+  tick: 0,
   sessionAlive: false,
   lastSeqByGossip: new Map(),
   activeWatchers: new Map(),
@@ -177,26 +176,26 @@ function toStopFn(handle: unknown): (() => void) | null {
   return null;
 }
 
-function syncTaskShimmer($: EngineInterface): void {
-  const shouldShimmer = runtime.sessionAlive && hasWorkingTasks(runtime);
-  if (shouldShimmer && !runtime.stopShimmer) {
-    const stop = $.clock.every(TASK_SHIMMER_INTERVAL_MS, () => {
-      if (!runtime.sessionAlive || !hasWorkingTasks(runtime)) {
-        if (runtime.stopShimmer) {
-          runtime.stopShimmer();
-          runtime.stopShimmer = null;
+function syncTaskTick($: EngineInterface): void {
+  const shouldTick = runtime.sessionAlive && !runtime.hideTaskList && hasAnimatedTasks(runtime);
+  if (shouldTick && !runtime.stopTick) {
+    const stop = $.clock.every(TASK_TICK_MS, () => {
+      if (!runtime.sessionAlive || runtime.hideTaskList || !hasAnimatedTasks(runtime)) {
+        if (runtime.stopTick) {
+          runtime.stopTick();
+          runtime.stopTick = null;
         }
-        runtime.shimmerStep = 0;
+        runtime.tick = 0;
         return;
       }
-      runtime.shimmerStep += 1;
+      runtime.tick += 1;
       void $.ui.invalidate('ui.render');
     });
-    runtime.stopShimmer = toStopFn(stop);
-  } else if (!shouldShimmer && runtime.stopShimmer) {
-    runtime.stopShimmer();
-    runtime.stopShimmer = null;
-    runtime.shimmerStep = 0;
+    runtime.stopTick = toStopFn(stop);
+  } else if (!shouldTick && runtime.stopTick) {
+    runtime.stopTick();
+    runtime.stopTick = null;
+    runtime.tick = 0;
   }
 }
 
@@ -245,7 +244,7 @@ async function watchRoom(
       setRoomCursor(key, maxSeq);
       seenThrough = maxSeq;
       if (taskChanged) {
-        syncTaskShimmer($);
+        syncTaskTick($);
         await $.ui.invalidate('ui.render');
         if (!owns()) return;
       }
@@ -292,7 +291,7 @@ async function watchRoom(
       const maxSeq = maxSeqOf(parsed, cursor);
       const fresh = parsed.filter((ev) => typeof ev.seq !== 'number' || ev.seq > seenThrough);
       if (applyTaskEvents(runtime, fresh, gossip, nickname)) {
-        syncTaskShimmer($);
+        syncTaskTick($);
         await $.ui.invalidate('ui.render');
         if (!owns()) break;
       }
@@ -368,7 +367,7 @@ function syncRoomWatchers($: EngineInterface): void {
     }
   }
   pruneTasks(runtime, new Set(runtime.rooms.map((room) => room.gossip)));
-  syncTaskShimmer($);
+  syncTaskTick($);
   if (!runtime.sessionAlive) return;
   for (const room of runtime.rooms) {
     if (!room.gossip || !room.nickname) continue;
@@ -587,11 +586,11 @@ export function register(on: On): void {
       runtime.stopPolling();
       runtime.stopPolling = null;
     }
-    if (runtime.stopShimmer) {
-      runtime.stopShimmer();
-      runtime.stopShimmer = null;
+    if (runtime.stopTick) {
+      runtime.stopTick();
+      runtime.stopTick = null;
     }
-    runtime.shimmerStep = 0;
+    runtime.tick = 0;
     runtime.phase = { kind: 'open' };
     return next(event);
   });
@@ -664,11 +663,16 @@ export function register(on: On): void {
       const columns =
         (event.props as { bodyColumns?: number }).bodyColumns ?? event.viewport?.columns ?? 80;
       const { visible, overflowFooter } = selectVisibleTasks(allTasks);
-      for (const row of layoutTaskRows(visible, columns)) {
+      for (const row of layoutTaskRows(visible, columns, runtime.tick)) {
         const isClosed = row.task.status !== 'open';
-        // The wave runs over the bar (or the word `working`) alone, so the peer and label read still.
-        const shimmerNodes = splitShimmerSegments(row.stateShimmer, runtime.shimmerStep).map((seg) =>
-          Text({ dimColor: seg.dim, children: [seg.text] }),
+        // A closed row stays gray but for its state, which reads at a glance: done green, dropped red.
+        const closedColor = row.task.status === 'done' ? 'success' : row.task.status === 'dropped' ? 'error' : undefined;
+        // The wave runs over the bar or the state's word alone, so the peer and label read still.
+        const band = waveBand(row.task);
+        const shimmerNodes = splitShimmerSegments(row.stateShimmer, row.tick).map((seg) =>
+          band === 'dim'
+            ? Text({ dimColor: seg.lit, children: [seg.text] })
+            : Text({ color: seg.lit ? band : undefined, children: [seg.text] }),
         );
         rows.push(
           Text({
@@ -678,7 +682,8 @@ export function register(on: On): void {
               Text({ dimColor: isClosed, children: [row.icon] }),
               Text({ color: INLINE_CODE_COLOR, dimColor: isClosed, children: [row.nick] }),
               ...shimmerNodes,
-              Text({ dimColor: isClosed, children: [`${row.stateRest}${row.label}`] }),
+              Text({ color: closedColor, children: [row.stateRest] }),
+              Text({ dimColor: isClosed, children: [row.label] }),
             ],
           }),
         );

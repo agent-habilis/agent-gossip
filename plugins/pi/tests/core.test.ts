@@ -225,10 +225,19 @@ describe('widgetLines', () => {
     applyTaskEvents(board, [{ event: 'task', task_id: 'o', kind: 'message', author: 'p', label: 'open' }], 'g1', 'me');
     applyTaskEvents(board, [{ event: 'task', task_id: 'd', kind: 'message', author: 'q', label: 'done' }], 'g1', 'me');
     applyTaskEvents(board, [{ event: 'task', task_id: 'd', state: 'completed', author: 'q' }], 'g1', 'me');
-    const paint = { accent: (text: string) => `<a>${text}</a>`, dim: (text: string) => `<d>${text}</d>` };
+    applyTaskEvents(board, [{ event: 'task', task_id: 'x', kind: 'message', author: 'r', label: 'gone' }], 'g1', 'me');
+    applyTaskEvents(board, [{ event: 'task', task_id: 'x', state: 'canceled', author: 'r' }], 'g1', 'me');
+    const paint = {
+      accent: (text: string) => `<a>${text}</a>`,
+      dim: (text: string) => `<d>${text}</d>`,
+      success: (text: string) => `<s>${text}</s>`,
+      warning: (text: string) => `<w>${text}</w>`,
+      error: (text: string) => `<e>${text}</e>`,
+    };
     const rows = (widgetLines([], null, board, shown, 0, 80, paint) ?? []).slice(1);
     const closed = rows.find((line) => line.includes('✅'));
-    expect(closed).toBe('<d>✅ <q>  done     done</d>');
+    expect(closed).toBe('<d>✅ <q>  </d><s>done     </s><d>done</d>');
+    expect(rows.find((line) => line.includes('❌'))).toBe('<d>❌ <r>  </d><e>dropped  </e><d>gone</d>');
     expect(rows.find((line) => line.includes('🔄')), 'an open row keeps its accent').toContain('<a><p></a>');
   });
   test('both hidden clears the widget', () => {
@@ -237,20 +246,46 @@ describe('widgetLines', () => {
 });
 
 describe('shimmer', () => {
-  test('a dim band of four characters walks over a working task', () => {
+  test('a lit band of three characters walks over a working task', () => {
     expect(splitShimmerSegments('abcdefgh', 6)).toEqual([
-      { text: 'ab', dim: false },
-      { text: 'cdef', dim: true },
-      { text: 'gh', dim: false },
+      { text: 'abc', lit: false },
+      { text: 'def', lit: true },
+      { text: 'gh', lit: false },
     ]);
-    expect(splitShimmerSegments('abcdefgh', 0)).toEqual([{ text: 'abcdefgh', dim: false }]);
+    expect(splitShimmerSegments('abcdefgh', 0)).toEqual([{ text: 'abcdefgh', lit: false }]);
   });
-  test('only a working task shimmers in the widget', () => {
+  // A row's wave starts at its own offset, so each test reads the rows over a whole cycle of ticks.
+  const paint = {
+    accent: (text: string) => text,
+    dim: (text: string) => text,
+    success: (text: string) => `<s>${text}</s>`,
+    warning: (text: string) => `<w>${text}</w>`,
+    error: (text: string) => `<e>${text}</e>`,
+  };
+  const rowsOverACycle = (board: ReturnType<typeof emptyBoard>) =>
+    Array.from({ length: 30 }, (_, tick) => (widgetLines([room], null, board, shown, 0, 80, paint, tick) ?? []).at(-1) ?? '');
+  test('an open task waves a band of the success color', () => {
     const board = emptyBoard();
     applyTaskEvents(board, [{ event: 'task', task_id: 'w', kind: 'message', author: 'p', label: 'fix' }], 'g1', 'me');
-    const paint = { accent: (text: string) => text, dim: (text: string) => `[${text}]` };
-    const lines = widgetLines([room], null, board, shown, 0, 80, paint, 6) ?? [];
-    expect(lines.at(-1)).toContain('[');
+    const rows = rowsOverACycle(board);
+    expect(rows.some((row) => row.includes('<s>'))).toBe(true);
+    expect(rows.some((row) => row.includes('<w>'))).toBe(false);
+  });
+  test('a working task with progress dims the band over its bar', () => {
+    const board = emptyBoard();
+    applyTaskEvents(board, [{ event: 'task', task_id: 'b', kind: 'message', author: 'p', label: 'fix' }], 'g1', 'me');
+    applyTaskEvents(board, [{ event: 'task', task_id: 'b', state: 'working', author: 'p', progress: 50 }], 'g1', 'me');
+    const dimmed = { ...paint, dim: (text: string) => `<d>${text}</d>` };
+    const rows = Array.from({ length: 30 }, (_, tick) => (widgetLines([room], null, board, shown, 0, 80, dimmed, tick) ?? []).at(-1) ?? '');
+    expect(rows.some((row) => row.includes('<d>●'))).toBe(true);
+    expect(rows.some((row) => row.includes('<s>'))).toBe(false);
+  });
+  test('an overdue task, a wait and a warning, waves a band of the warning color', () => {
+    const board = emptyBoard();
+    applyTaskEvents(board, [{ event: 'task_overdue', task_id: 'o', peer: 'p', label: 'fix' }], 'g1', 'me');
+    const rows = rowsOverACycle(board);
+    expect(rows.some((row) => row.startsWith('⌛️ <p>  ') && row.includes('<w>'))).toBe(true);
+    expect(rows.some((row) => row.includes('<s>'))).toBe(false);
   });
 });
 

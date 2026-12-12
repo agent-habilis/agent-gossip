@@ -26,7 +26,7 @@ import {
 import {
   MAX_TRACKED_CURSORS,
   MAX_WATCHERS,
-  TASK_SHIMMER_INTERVAL_MS,
+  TASK_TICK_MS,
   type GraphRole,
   type RoomEntry,
   type TaskBoard,
@@ -36,7 +36,7 @@ import {
   formatPushPrompt,
   formatStatusSection,
   graphRoleOf,
-  hasWorkingTasks,
+  hasAnimatedTasks,
   maxSeqOf,
   parseEventArray,
   parseMetaDocument,
@@ -81,8 +81,8 @@ interface Session {
   hidden: Hidden;
   refreshing: Promise<void> | null;
   timer: ReturnType<typeof setInterval> | null;
-  shimmer: ReturnType<typeof setInterval> | null;
-  shimmerStep: number;
+  ticker: ReturnType<typeof setInterval> | null;
+  tick: number;
   // The lines the widget shows now: a redraw with the same lines leaves pi's widget alone.
   drawn: string | null;
 }
@@ -187,7 +187,7 @@ export default function agentGossip(pi: ExtensionAPI) {
 
   function draw(current: Session): void {
     if (!current.ctx.hasUI) return;
-    syncShimmer(current);
+    syncTick(current);
     const theme = current.ctx.ui.theme;
     // Room and nickname refs are blue, as in the Claude Code band: the theme's link color.
     const lines = widgetLines(
@@ -198,8 +198,14 @@ export default function agentGossip(pi: ExtensionAPI) {
       Date.now(),
       // OneLine draws each row after a 1-cell margin.
       Math.max(1, (process.stdout.columns || 80) - 1),
-      { accent: (text) => theme.fg('mdLink', text), dim: (text) => theme.fg('dim', text) },
-      current.shimmerStep,
+      {
+        accent: (text) => theme.fg('mdLink', text),
+        dim: (text) => theme.fg('dim', text),
+        success: (text) => theme.fg('success', text),
+        warning: (text) => theme.fg('warning', text),
+        error: (text) => theme.fg('error', text),
+      },
+      current.tick,
     );
     const drawn = lines ? lines.join('\n') : null;
     if (drawn === current.drawn) return;
@@ -216,18 +222,18 @@ export default function agentGossip(pi: ExtensionAPI) {
     });
   }
 
-  // A working task's row shimmers, as in the Claude Code band; the timer runs only while one does.
-  function syncShimmer(current: Session): void {
-    const wanted = !current.hidden.taskList && hasWorkingTasks(current.board) && !current.abort.signal.aborted;
-    if (wanted && !current.shimmer) {
-      current.shimmer = setInterval(() => {
-        current.shimmerStep += 1;
+  // One tick drives every wave, as in the Claude Code band; it runs only while a row waves.
+  function syncTick(current: Session): void {
+    const wanted = !current.hidden.taskList && hasAnimatedTasks(current.board) && !current.abort.signal.aborted;
+    if (wanted && !current.ticker) {
+      current.ticker = setInterval(() => {
+        current.tick += 1;
         draw(current);
-      }, TASK_SHIMMER_INTERVAL_MS);
-    } else if (!wanted && current.shimmer) {
-      clearInterval(current.shimmer);
-      current.shimmer = null;
-      current.shimmerStep = 0;
+      }, TASK_TICK_MS);
+    } else if (!wanted && current.ticker) {
+      clearInterval(current.ticker);
+      current.ticker = null;
+      current.tick = 0;
     }
   }
 
@@ -356,7 +362,7 @@ export default function agentGossip(pi: ExtensionAPI) {
     if (!session) return;
     session.abort.abort();
     if (session.timer) clearInterval(session.timer);
-    if (session.shimmer) clearInterval(session.shimmer);
+    if (session.ticker) clearInterval(session.ticker);
     for (const controller of session.watchers.values()) controller.abort();
     session.watchers.clear();
     if (session.ctx.hasUI) session.ctx.ui.setWidget(WIDGET_ID, undefined);
@@ -517,8 +523,8 @@ export default function agentGossip(pi: ExtensionAPI) {
       hidden: hiddenParts(process.env),
       refreshing: null,
       timer: null,
-      shimmer: null,
-      shimmerStep: 0,
+      ticker: null,
+      tick: 0,
       drawn: null,
     };
     session = current;
