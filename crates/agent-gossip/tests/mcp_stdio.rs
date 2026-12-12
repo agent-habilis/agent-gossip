@@ -2215,11 +2215,11 @@ fn the_inbox_app_is_linked_from_the_join_tools_and_served() {
         "the page reads messages itself and hands one to the chat, with its version filled in"
     );
 
-    let rooms = tool_result_json(&client.tool_call(4, "open_inbox", &serde_json::json!({})))
-        .expect("open_inbox answers with the room list for a client without Apps");
+    let room = tool_result_json(&client.tool_call(4, "open_inbox", &serde_json::json!({})))
+        .expect("open_inbox answers with the room for a client without Apps");
     assert!(
-        rooms["gossips"].is_array(),
-        "a client that cannot render the view still gets the rooms: {rooms}"
+        room.get("room").is_some(),
+        "a client that cannot render the view still gets the room: {room}"
     );
 }
 
@@ -2263,12 +2263,9 @@ fn a_second_room_is_refused_until_a_leave() {
     }
     let listed = tool_result_json(&client.tool_call(14, "list_gossips", &serde_json::json!({})))
         .expect("list_gossips answers");
-    let rooms: Vec<&serde_json::Value> =
-        listed["gossips"].as_array().into_iter().flatten().collect();
-    assert_eq!(rooms.len(), 1, "the refusals started no daemon: {listed}");
     assert_eq!(
-        rooms[0]["gossip"], first["gossip"],
-        "the first room stays: {listed}"
+        listed["room"]["gossip"], first["gossip"],
+        "the refusals left the first room as the room of the session: {listed}"
     );
 
     let left = tool_result_json(&client.tool_call(15, "leave_gossip", &serde_json::json!({})))
@@ -2419,14 +2416,9 @@ fn joins_of_one_room_at_once_start_one_daemon() {
     peer_b.tool_calls_at_once(&[(3, "join_gossip", join.clone()), (4, "join_gossip", join)]);
     let listed = tool_result_json(&peer_b.tool_call(5, "list_gossips", &serde_json::json!({})))
         .expect("list_gossips answers with JSON");
-    let rooms: usize = listed["gossips"].as_array().map_or(0, |rooms| {
-        rooms
-            .iter()
-            .filter(|room| room["gossip"] == gossip.as_str())
-            .count()
-    });
     assert_eq!(
-        rooms, 1,
+        listed["room"]["gossip"],
+        gossip.as_str(),
         "the second join must find the first one: {listed}"
     );
 
@@ -2496,9 +2488,8 @@ fn a_second_join_with_one_invite_starts_no_second_daemon() {
         tool_result_json(&first).is_some() && tool_result_json(&second).is_some(),
         "a valid invite admits, and a second join is idempotent: {first} {second}"
     );
-    let joined = listed["gossips"].as_array().map_or(0, Vec::len);
-    assert_eq!(
-        joined, 1,
+    assert!(
+        listed["room"]["gossip"].is_string(),
         "both joins name 1 room, so 1 daemon joins it: {listed}"
     );
     assert!(
@@ -2541,9 +2532,7 @@ fn a_room_outlives_its_mcp_server_and_the_next_server_adopts_it() {
     let mut second = McpClient::spawn_as_installed(runtime_base.clone());
     let listed = tool_result_json(&second.tool_call(11, "list_gossips", &serde_json::json!({})))
         .expect("list_gossips answers with JSON");
-    let rooms = listed["gossips"].as_array();
-    let adopted =
-        rooms.is_some_and(|rooms| rooms.iter().any(|room| room["gossip"] == gossip.as_str()));
+    let adopted = listed["room"]["gossip"] == gossip.as_str();
     let left = tool_result_json(&second.tool_call(12, "leave_gossip", &serde_json::json!({})));
     drop(second);
     cleanup_spawned_daemons(&runtime_base);
@@ -2786,15 +2775,11 @@ fn a_protected_room_is_joined_from_a_terminal_and_never_through_a_form() {
     let listed =
         tool_result_json(&elicit_client.tool_call(23, "list_gossips", &serde_json::json!({})))
             .expect("list_gossips answers");
-    let rooms: &Vec<serde_json::Value> = listed["gossips"]
-        .as_array()
-        .expect("list_gossips returns a list");
-    let joined: &serde_json::Value = rooms
-        .iter()
-        .find(|room| room["gossip"] == gossip_id)
-        .unwrap_or_else(|| {
-            panic!("the room joined from the terminal is a room of this session: {listed}")
-        });
+    let joined = &listed["room"];
+    assert_eq!(
+        joined["gossip"], gossip_id,
+        "the room joined from the terminal is the room of this session: {listed}"
+    );
     assert_eq!(
         joined["nickname"], "claude-peer",
         "the terminal command keeps the nickname of the call"
@@ -2885,12 +2870,8 @@ fn two_mcp_peers_sharing_runtime_base_form_a_mesh() {
 
     let list_b_before = peer_b.tool_call(2, "list_gossips", &serde_json::json!({}));
     let list_b_json = tool_result_json(&list_b_before).expect("peer_b list_gossips returns JSON");
-    assert_eq!(
-        list_b_json["gossips"]
-            .as_array()
-            .expect("gossips is array")
-            .len(),
-        0,
+    assert!(
+        list_b_json["room"].is_null(),
         "peer_b must not see peer_a's daemon before joining: {list_b_json}"
     );
 
@@ -3082,11 +3063,9 @@ fn a_tool_result_notes_unread_messages_until_a_read() {
         call_id += 1;
         std::thread::sleep(POLL);
     };
-    let rooms = note["unread"].as_array().expect("the note lists rooms");
+    let room = &note["unread"];
     assert!(
-        rooms
-            .iter()
-            .any(|room| room["gossip"] == mesh.as_str() && room["count"].as_u64() >= Some(1)),
+        room["gossip"] == mesh.as_str() && room["count"].as_u64() >= Some(1),
         "the note names the room and how many messages wait: {note}"
     );
 
@@ -3179,11 +3158,9 @@ fn a_room_outlives_the_server_that_started_it() {
     let mut second = McpClient::spawn_in_runtime_base(first.runtime_base.clone());
     let listed = tool_result_json(&second.tool_call(9201, "list_gossips", &serde_json::json!({})))
         .expect("list_gossips answers");
-    let gossips = listed["gossips"]
-        .as_array()
-        .expect("list_gossips returns a list");
-    assert!(
-        gossips.iter().any(|room| room["gossip"] == mesh.as_str()),
+    assert_eq!(
+        listed["room"]["gossip"],
+        mesh.as_str(),
         "the room of the first server still runs for the second one: {listed}"
     );
 }
@@ -3196,7 +3173,7 @@ fn a_leave_of_a_daemon_that_does_not_answer_is_not_reported_as_done() {
     let _ = client.create_and_get_mesh(9300);
     let listed = tool_result_json(&client.tool_call(9301, "list_gossips", &serde_json::json!({})))
         .expect("list_gossips answers");
-    let pid = listed["gossips"][0]["pid"]
+    let pid = listed["room"]["pid"]
         .as_u64()
         .expect("the room has a daemon pid")
         .to_string();

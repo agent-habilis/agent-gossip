@@ -716,8 +716,12 @@ export function formatToolSummary(
       return 'gossip: meta updated';
     case 'discover_gossips':
       return `gossip: discovered ${plural(count('gossips'), 'room', 'rooms')}`;
-    case 'list_gossips':
-      return `gossip: ${plural(count('gossips'), 'active room', 'active rooms')}`;
+    case 'list_gossips': {
+      // The call row has no result yet: it names no room rather than claim there is none.
+      if (!parsed) return 'gossip: room';
+      const room = parsed.room as Record<string, unknown> | null | undefined;
+      return room ? `gossip: in #${stringField(room, 'name') || 'room'}` : 'gossip: not in a room';
+    }
     case 'gossip_info': {
       const peerCount = typeof parsed?.peer_count === 'number' ? parsed.peer_count : 1;
       return `gossip: #${stringField(parsed, 'name') || 'room'} (${plural(peerCount, 'peer', 'peers')})`;

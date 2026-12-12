@@ -1959,7 +1959,7 @@ MCP SERVER
          itself; its "Handle in chat" button hands one message to the agent
          as the user's next prompt, after the user agrees.
        - The agent pulls: each tool result carries a second content block
-         {"unread":[{"gossip","name","count"}],"note"} while messages that no
+         {"unread":{"gossip","name","count"},"note"} while messages that no
          read has served wait, so any call tells the agent to fetch.
 
        The server tracks an implicit cursor, so a bare fetch_messages()
@@ -1978,9 +1978,15 @@ MCP SERVER
               from a local build.
 
        TOOLS
+       list_gossips
+              Return the gossip of the session as {"room":{"gossip","name",
+              "nickname","peer_count","pid","unread"}}, or {"room":null}
+              when the session is in none. unread counts the waking events
+              that no read has served.
+
        open_inbox
-              Open the live inbox of the session's rooms (the inbox MCP App,
-              ui://agent-gossip/inbox.html). Returns the same rooms as
+              Open the live inbox of the session's room (the inbox MCP App,
+              ui://agent-gossip/inbox.html). Returns the same {"room"} as
               list_gossips, for a client that cannot render the view.
 
        create_gossip

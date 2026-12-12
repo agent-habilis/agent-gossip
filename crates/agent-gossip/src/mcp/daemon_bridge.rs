@@ -83,12 +83,11 @@ impl DaemonBridge {
         self.membership.lock().await
     }
 
-    /// The live daemons this session owns that answer `Info`. A session is in one room at a time, so
-    /// this holds at most one.
-    async fn session_daemons(&self) -> Vec<SessionDaemon> {
+    /// The live daemon of this session that answers `Info`. A session is in one room at a time.
+    async fn session_daemon(&self) -> Option<SessionDaemon> {
         let daemons = owned_daemons();
         if daemons.is_empty() {
-            return Vec::new();
+            return None;
         }
         let gossips: Vec<&str> = daemons
             .iter()
@@ -99,40 +98,33 @@ impl DaemonBridge {
             .into_iter()
             .map(|daemon| (daemon.process.pid, (daemon.process, daemon.pubkey)))
             .collect();
-        in_rooms
-            .into_iter()
-            .filter_map(|info| {
-                let (process, pubkey) = owned.remove(&info.pid)?;
-                Some(SessionDaemon {
-                    info,
-                    process,
-                    pubkey,
-                })
+        in_rooms.into_iter().find_map(|info| {
+            let (process, pubkey) = owned.remove(&info.pid)?;
+            Some(SessionDaemon {
+                info,
+                process,
+                pubkey,
             })
-            .collect()
+        })
     }
 
-    pub(crate) async fn list_live(&self) -> Vec<GossipSummary> {
-        let live = self.session_daemons().await;
-        live.into_iter()
-            .map(|daemon| daemon.info)
-            .map(|info| GossipSummary {
-                gossip: info.gossip,
-                name: info.name,
-                nickname: info.nickname,
-                peer_count: info.peer_count,
-                pid: info.pid,
-                unread: info.unread,
-            })
-            .collect()
+    /// The room of this session as `list_gossips` shows it, if it is in one.
+    pub(crate) async fn room(&self) -> Option<GossipSummary> {
+        let info = self.session_daemon().await?.info;
+        Some(GossipSummary {
+            gossip: info.gossip,
+            name: info.name,
+            nickname: info.nickname,
+            peer_count: info.peer_count,
+            pid: info.pid,
+            unread: info.unread,
+        })
     }
 
     /// The room of this session, if it is in one.
     pub(crate) async fn live(&self) -> Result<Option<ResolvedDaemon>, McpError> {
-        let daemons = self.session_daemons().await;
-        daemons
-            .into_iter()
-            .next()
+        self.session_daemon()
+            .await
             .map(resolved_from_info)
             .transpose()
     }
@@ -436,7 +428,7 @@ fn server_viewer() -> Result<Viewer, McpError> {
 }
 
 /// The session is the harness that runs this server: its `parent`. A parent that is init, or unknown,
-/// names no harness, so the server is its own session and its rooms end with it.
+/// names no harness, so the server is its own session and its room ends with it.
 fn viewer_for(server: ProcessRef, parent: Option<ProcessRef>) -> Result<Viewer, McpError> {
     let session = match parent {
         Some(parent) => parent,

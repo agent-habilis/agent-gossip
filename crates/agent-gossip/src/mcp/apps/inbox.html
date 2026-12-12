@@ -10,9 +10,7 @@
     color: var(--color-text-primary, inherit);
   }
   header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
-  .tab { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--color-border-primary, rgba(128,128,128,.5)); background: transparent; color: inherit; cursor: pointer; }
-  .tab[aria-pressed="true"] { background: var(--color-background-secondary, rgba(128,128,128,.18)); font-weight: 600; }
-  .badge { margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--color-background-info, #3b82f6); color: var(--color-text-inverse, #fff); font-size: 11px; }
+  .title { font-weight: 600; }
   .status { margin-left: auto; opacity: .7; font-size: 12px; }
   .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--color-border-secondary, rgba(128,128,128,.25)); }
   .line { white-space: pre-wrap; word-break: break-word; }
@@ -22,32 +20,30 @@
   .empty { opacity: .7; padding: 16px 0; text-align: center; }
   .hint { opacity: .7; font-size: 12px; margin-top: 8px; }
 </style></head><body>
-<header id="tabs"></header>
-<div id="list" class="empty">Waiting for your rooms...</div>
+<header id="room"></header>
+<div id="list" class="empty">Waiting for your room...</div>
 <div id="hint" class="hint" hidden>This host cannot take messages from an app: ask the agent to call <code>fetch_messages</code> to handle these.</div>
 <script>
-  // Bounds: a long-lived inbox keeps at most MAX_ROOMS rooms and MAX_ROWS rows per room.
-  const MAX_ROOMS = 16;
+  // Bound: a long-lived inbox keeps at most MAX_ROWS rows of the room.
   const MAX_ROWS = 200;
   const POLL_MS = 4000;
-  const ROOMS_MS = 15000;
+  const ROOM_MS = 15000;
   // A host may drop a reply. A poll or a room refresh that waits longer than this has failed, so the
   // next tick asks again.
   const REQUEST_MS = 15000;
   // A hand-off to the chat can wait on the person, who may have to confirm it in the host.
   const MESSAGE_MS = 120000;
-  // Bound: one poll per room, one room refresh, initialize and the hand-offs a person clicks within
+  // Bound: one poll, one room refresh, initialize and the hand-offs a person clicks within
   // MESSAGE_MS. A request past the cap fails at once, and the next tick asks again.
   const MAX_PENDING = 64;
-  const tabsEl = document.getElementById('tabs');
+  const roomEl = document.getElementById('room');
   const listEl = document.getElementById('list');
   const hintEl = document.getElementById('hint');
-  // gossip -> { name, nickname, peers, pid, cursor, rows: [], unseen, inFlight }
-  const rooms = new Map();
+  // The session's one room, { gossip, name, nickname, peers, pid, cursor, rows: [], inFlight }, or null.
+  let room = null;
   const pending = new Map(); // request id -> { onReply, timer }
-  let selected = null;
   let canMessage = false;
-  let roomsInFlight = false;
+  let roomInFlight = false;
   let nextId = 1;
   // Rows drop off the front at the cap, so a button names its row by key, not by position.
   let nextRowKey = 1;
@@ -110,13 +106,11 @@
     return event.type === 'broadcast' || event.type === 'msg' || event.event === 'task';
   }
 
-  function upsertRoom(summary) {
-    if (!summary || typeof summary.gossip !== 'string') return;
-    let room = rooms.get(summary.gossip);
-    if (!room) {
-      if (rooms.size >= MAX_ROOMS) return;
-      room = { name: '', nickname: '', peers: 0, pid: null, cursor: 0, rows: [], unseen: 0, inFlight: false };
-      rooms.set(summary.gossip, room);
+  // A room with another gossip id is another room: a leave and a join replaced it, so it starts empty.
+  function showRoom(summary) {
+    if (!summary || typeof summary.gossip !== 'string') { room = null; return; }
+    if (!room || room.gossip !== summary.gossip) {
+      room = { gossip: summary.gossip, name: '', nickname: '', peers: 0, pid: null, cursor: 0, rows: [], inFlight: false };
     }
     // A new daemon of the room numbers its events from 1 again, so the old cursor would hide them.
     // A join result names no pid: it leaves the cursor as it is.
@@ -127,56 +121,49 @@
     room.name = summary.name || room.name;
     room.nickname = summary.nickname || room.nickname;
     if (typeof summary.peer_count === 'number') room.peers = summary.peer_count;
-    if (!selected) selected = summary.gossip;
   }
-  function refreshRooms() {
-    if (roomsInFlight) return;
-    roomsInFlight = true;
+  function refreshRoom() {
+    if (roomInFlight) return;
+    roomInFlight = true;
     request('tools/call', { name: 'list_gossips', arguments: {} }, (message) => {
-      roomsInFlight = false;
+      roomInFlight = false;
       const payload = decodePayload(message.result);
-      if (!payload || !Array.isArray(payload.gossips)) return;
-      const live = new Set(payload.gossips.map(summary => summary.gossip));
-      for (const gossip of [...rooms.keys()]) if (!live.has(gossip)) rooms.delete(gossip);
-      if (selected && !rooms.has(selected) && !live.has(selected)) selected = null;
-      payload.gossips.forEach(upsertRoom);
+      if (!payload || !('room' in payload)) return;
+      showRoom(payload.room);
       render();
     });
   }
-  function pollRoom(gossip) {
-    const room = rooms.get(gossip);
-    if (!room || room.inFlight) return;
-    room.inFlight = true;
-    const pid = room.pid;
+  function pollRoom() {
+    const polled = room;
+    if (!polled || polled.inFlight) return;
+    polled.inFlight = true;
+    const pid = polled.pid;
     // A peek from this inbox's own cursor marks nothing read: the agent's cursor, its bell and the
     // unread note stay where they were.
-    request('tools/call', { name: 'fetch_messages', arguments: { gossip, after: room.cursor, peek: true } }, (message) => {
-      room.inFlight = false;
-      // The reply of the old daemon would move the cursor that its restart reset. A poll sent before
-      // the room had a pid (a join result names none) is no old daemon's.
-      if (pid !== null && room.pid !== pid) return;
+    request('tools/call', { name: 'fetch_messages', arguments: { after: polled.cursor, peek: true } }, (message) => {
+      polled.inFlight = false;
+      // The reply of an old daemon, or of a room the session left, would move a cursor that is not its
+      // own. A poll sent before the room had a pid (a join result names none) is no old daemon's.
+      if (room !== polled || (pid !== null && polled.pid !== pid)) return;
       const payload = decodePayload(message.result);
       if (!payload || !Array.isArray(payload.messages)) return;
       const fresh = payload.messages.filter(shown);
-      for (const event of fresh) room.rows.push({ key: nextRowKey++, event, state: actionable(event) ? 'open' : 'none' });
-      if (room.rows.length > MAX_ROWS) room.rows.splice(0, room.rows.length - MAX_ROWS);
-      if (typeof payload.current_seq === 'number') room.cursor = payload.current_seq;
-      if (gossip !== selected) room.unseen += fresh.length;
+      for (const event of fresh) polled.rows.push({ key: nextRowKey++, event, state: actionable(event) ? 'open' : 'none' });
+      if (polled.rows.length > MAX_ROWS) polled.rows.splice(0, polled.rows.length - MAX_ROWS);
+      if (typeof payload.current_seq === 'number') polled.cursor = payload.current_seq;
       if (fresh.length) render();
     });
   }
-  function pollAll() { for (const gossip of rooms.keys()) pollRoom(gossip); }
 
-  function handleInChat(gossip, key) {
-    const room = rooms.get(gossip);
+  function handleInChat(key) {
     const row = room && room.rows.find(candidate => candidate.key === key);
     if (!row || row.state !== 'open') return;
     row.state = 'sending';
     render();
-    const where = room.name ? `#${room.name}` : gossip.slice(0, 12);
+    const where = room.name ? `#${room.name}` : room.gossip.slice(0, 12);
     // A task leg needs its id: the agent answers it with task_status, task_artifact or a2a_call.
     const task = typeof row.event.task_id === 'string' ? ` (task_id ${row.event.task_id})` : '';
-    const text = `Handle this message from gossip ${where} (gossip id ${gossip})${task}, as the agent-gossip receive routine says:\n${row.event.display}`;
+    const text = `Handle this message from gossip ${where}${task}, as the agent-gossip receive routine says:\n${row.event.display}`;
     request('ui/message', { role: 'user', content: [{ type: 'text', text }] }, (message) => {
       row.state = message.error || (message.result && message.result.isError) ? 'open' : 'sent';
       render();
@@ -184,20 +171,11 @@
   }
 
   function render() {
-    const room = selected && rooms.get(selected);
-    // The room on screen has nothing unseen, also when it was picked for the person.
-    if (room) room.unseen = 0;
     hintEl.hidden = true;
-    tabsEl.innerHTML = [...rooms.entries()].map(([gossip, room]) => `
-      <button class="tab" data-room="${esc(gossip)}" aria-pressed="${gossip === selected}">
-        #${esc(room.name || gossip.slice(0, 8))}${room.unseen ? `<span class="badge">${esc(room.unseen)}</span>` : ''}
-      </button>`).join('') + (selected && rooms.has(selected)
-        ? `<span class="status">as &lt;${esc(rooms.get(selected).nickname)}&gt; · ${esc(rooms.get(selected).peers)} peers</span>`
-        : '');
-    tabsEl.querySelectorAll('button[data-room]').forEach(button => {
-      button.onclick = () => { selected = button.dataset.room; render(); };
-    });
-    if (!room) { listEl.className = 'empty'; listEl.textContent = rooms.size ? 'Pick a room.' : 'Not in a gossip. Ask the agent to join one.'; return; }
+    roomEl.innerHTML = room
+      ? `<span class="title">#${esc(room.name || room.gossip.slice(0, 8))}</span><span class="status">as &lt;${esc(room.nickname)}&gt; · ${esc(room.peers)} peers</span>`
+      : '';
+    if (!room) { listEl.className = 'empty'; listEl.textContent = 'Not in a gossip. Ask the agent to join one.'; return; }
     if (!room.rows.length) { listEl.className = 'empty'; listEl.textContent = 'No messages yet.'; return; }
     listEl.className = '';
     listEl.innerHTML = room.rows.map((row) => {
@@ -206,7 +184,7 @@
       return `<div class="row"><div class="line${row.event.self ? ' self' : ''}">${esc(row.event.display)}</div>${button}</div>`;
     }).reverse().join('');
     listEl.querySelectorAll('button[data-key]').forEach(button => {
-      button.onclick = () => handleInChat(selected, Number(button.dataset.key));
+      button.onclick = () => handleInChat(Number(button.dataset.key));
     });
     hintEl.hidden = canMessage || !room.rows.some(row => row.state !== 'none');
   }
@@ -223,12 +201,12 @@
     }
     if (message.method === 'ui/notifications/host-context-changed') { applyHostContext(message.params); return; }
     if (message.method === 'ui/notifications/tool-result') {
-      // The tool this inbox came with: a join result names one room, `open_inbox` lists them all.
+      // The tool this inbox came with: `open_inbox` answers with the room, a join result is the room.
       const payload = decodePayload(message.params);
-      if (payload && Array.isArray(payload.gossips)) payload.gossips.forEach(upsertRoom);
-      else if (payload && typeof payload.gossip === 'string') { upsertRoom(payload); selected = payload.gossip; }
+      if (payload && 'room' in payload) showRoom(payload.room);
+      else if (payload && typeof payload.gossip === 'string') showRoom(payload);
       render();
-      pollAll();
+      pollRoom();
     }
   });
 
@@ -237,8 +215,8 @@
     canMessage = Boolean(result.hostCapabilities && result.hostCapabilities.message);
     applyHostContext(result.hostContext);
     notify('ui/notifications/initialized', {});
-    refreshRooms();
-    setInterval(pollAll, POLL_MS);
-    setInterval(refreshRooms, ROOMS_MS);
+    refreshRoom();
+    setInterval(pollRoom, POLL_MS);
+    setInterval(refreshRoom, ROOM_MS);
   });
 </script></body></html>

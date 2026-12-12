@@ -11,7 +11,8 @@ pub(crate) struct GossipSummary {
     pub(crate) unread: usize,
 }
 
+/// The room of the session, or `null` when it is in none: a session is in one room at a time.
 #[derive(Debug, Serialize)]
 pub(crate) struct ListGossipsResult {
-    pub(crate) gossips: Vec<GossipSummary>,
+    pub(crate) room: Option<GossipSummary>,
 }

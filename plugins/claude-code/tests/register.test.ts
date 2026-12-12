@@ -156,9 +156,11 @@ test('identifies and formats agent-gossip MCP tool rows compactly', () => {
   expect(
     formatToolSummary('list_gossips',
       {},
-      JSON.stringify({ gossips: [{ gossip: 'a' }] }),
+      JSON.stringify({ room: { gossip: 'a', name: 'swift-cedar' } }),
     ),
-  ).toBe('gossip: 1 active room');
+  ).toBe('gossip: in #swift-cedar');
+
+  expect(formatToolSummary('list_gossips', {}, JSON.stringify({ room: null }))).toBe('gossip: not in a room');
 });
 
 test('formats AbovePrompt status band only when rooms are active', () => {

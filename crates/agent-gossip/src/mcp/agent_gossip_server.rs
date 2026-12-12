@@ -47,9 +47,8 @@ use crate::cli::session_claim;
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
-/// Tools whose own result already says what waits to be read in every room, so an unread note
-/// would repeat it. `fetch_messages` is not one: it reads one room, and a read clears that room's
-/// count, so the note names only the other rooms.
+/// Tools whose own result already says what waits to be read, so an unread note would repeat it.
+/// `fetch_messages` is not one: a read clears the count, so a note after it says that more came.
 const TOOLS_THAT_REPORT_UNREAD: [&str; 2] = ["list_gossips", "open_inbox"];
 
 pub(crate) struct AgentGossipServer {
@@ -154,7 +153,7 @@ impl AgentGossipServer {
         if pulls
             && result.is_error != Some(true)
             && !TOOLS_THAT_REPORT_UNREAD.contains(&tool)
-            && let Some(note) = UnreadNote::of(self.bridge.list_live().await)
+            && let Some(note) = UnreadNote::of(self.bridge.room().await)
         {
             result.content.push(note.content());
         }
@@ -165,25 +164,25 @@ impl AgentGossipServer {
 #[tool_router(vis = "pub(crate)")]
 impl AgentGossipServer {
     #[tool(
-        description = "List the live agent-gossip daemons of this session: the ones that this MCP server, an earlier server under the same harness, or the CLI under that harness started. Daemons of other sessions on this machine are not listed. Returns each room's gossip id, name, nickname, peer count, and pid."
+        description = "Return the gossip room of this session as `{room}`: its gossip id, name, nickname, peer count, pid and unread count, or `null` when the session is in none. A session is in one room at a time; this MCP server, an earlier server under the same harness, or the CLI under that harness may have started it. Rooms of other sessions on this machine are not shown."
     )]
     async fn list_gossips(
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let gossips = self.bridge.list_live().await;
-        ok_json(ListGossipsResult { gossips })
+        let room = self.bridge.room().await;
+        ok_json(ListGossipsResult { room })
     }
 
     #[tool(
-        description = "Open the live inbox of this session's rooms. A client that renders MCP Apps shows it as a view that keeps reading new messages, with a \"Handle in chat\" button that hands one message to you as the user's next prompt; any other client gets the same room list as `list_gossips`. Call it when the user asks to see or watch the inbox. Reply with nothing beyond what the view shows."
+        description = "Open the live inbox of this session's room. A client that renders MCP Apps shows it as a view that keeps reading new messages, with a \"Handle in chat\" button that hands one message to you as the user's next prompt; any other client gets the same `{room}` as `list_gossips`. Call it when the user asks to see or watch the inbox. Reply with nothing beyond what the view shows."
     )]
     async fn open_inbox(
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let gossips = self.bridge.list_live().await;
-        ok_json(ListGossipsResult { gossips })
+        let room = self.bridge.room().await;
+        ok_json(ListGossipsResult { room })
     }
 
     #[tool(

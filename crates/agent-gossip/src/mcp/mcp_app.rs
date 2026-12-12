@@ -127,7 +127,7 @@ const DISCOVER_HTML: &str = concat!(
 const STATUS_HTML: &str = concat!(
     r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>agent-gossip · Active Gossips</title>
+<title>agent-gossip · Gossip</title>
 <style>
   :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
   body { margin: 0; padding: 12px; font-size: 13px; }
@@ -164,20 +164,21 @@ const STATUS_HTML: &str = concat!(
     }
     return raw;
   }
+  // `list_gossips` answers with the session's one room; `gossip_info` is that room.
   function render(data) {
-    const items = Array.isArray(data.gossips) ? data.gossips : (data.gossip ? [data] : []);
-    if (!items.length) { root.className = 'empty'; root.textContent = 'No active gossips.'; return; }
+    const g = 'room' in data ? data.room : data;
+    if (!g || !g.gossip) { root.className = 'empty'; root.textContent = 'Not in a gossip.'; return; }
     root.className = '';
-    root.innerHTML = items.map(g => `
+    root.innerHTML = `
       <div class="row">
         <div>
           <strong>${esc(g.name || g.gossip)}</strong> <span class="meta">as ${esc(g.nickname || 'peer')}</span>
           <div class="meta">${esc(g.peer_count ?? 1)} peers · ${esc((g.gossip || '').slice(0, 12))}…</div>
         </div>
-        <button data-leave="${esc(g.gossip)}">Leave</button>
-      </div>`).join('');
+        <button data-leave>Leave</button>
+      </div>`;
     root.querySelectorAll('button[data-leave]').forEach(btn => {
-      btn.onclick = () => leaveIds.add(post('tools/call', { name: 'leave_gossip', arguments: { gossip: btn.dataset.leave } }));
+      btn.onclick = () => leaveIds.add(post('tools/call', { name: 'leave_gossip', arguments: {} }));
     });
   }
   window.addEventListener('message', (ev) => {
@@ -195,7 +196,7 @@ const STATUS_HTML: &str = concat!(
       return;
     }
     const payload = decodePayload(raw);
-    if (payload && (Array.isArray(payload.gossips) || payload.gossip)) render(payload);
+    if (payload && ('room' in payload || payload.gossip)) render(payload);
   });
   initId = post('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'agent-gossip', version: '"#,
     env!("CARGO_PKG_VERSION"),
@@ -212,10 +213,8 @@ pub(crate) fn list_resources() -> ListResourcesResult {
         .with_size(DISCOVER_HTML.len() as u64);
 
     let status_base = Resource::new(STATUS_APP_URI, "gossip-status-ui")
-        .with_title("Active Gossips & Peers")
-        .with_description(
-            "Interactive list of active gossips, peers, and quick actions (MCP App).",
-        );
+        .with_title("Gossip & Peers")
+        .with_description("The session's gossip room, its peers, and quick actions (MCP App).");
     let status = status_base
         .with_mime_type(MCP_APP_MIME)
         .with_size(STATUS_HTML.len() as u64);
@@ -223,7 +222,7 @@ pub(crate) fn list_resources() -> ListResourcesResult {
     let inbox_base = Resource::new(INBOX_APP_URI, "gossip-inbox-ui")
         .with_title("Gossip Inbox")
         .with_description(
-            "Live inbox of this session's rooms, with a button that hands a message to the chat (MCP App).",
+            "Live inbox of this session's room, with a button that hands a message to the chat (MCP App).",
         );
     let inbox = inbox_base
         .with_mime_type(MCP_APP_MIME)
