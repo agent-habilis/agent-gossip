@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -62,10 +63,31 @@ pub(crate) fn remove(home: &Path) -> Vec<Result<PathBuf>> {
         .collect()
 }
 
-/// Every retired skill folder is ours by its path; the old plugin folder only
-/// by its manifest.
+/// The old plugin folder is ours by its manifest, a skill folder by its
+/// `SKILL.md`: a user's own folder under one of these names stays.
 fn is_ours(home: &Path, dir: &Path) -> bool {
-    *dir != home.join(RETIRED_CLAUDE_CODE_PLUGIN) || is_old_plug_plugin(dir)
+    if *dir == home.join(RETIRED_CLAUDE_CODE_PLUGIN) {
+        is_old_plug_plugin(dir)
+    } else {
+        is_rendered_skill(dir)
+    }
+}
+
+/// Whether the `SKILL.md` in `dir` is one the old skill renderer wrote. Every
+/// one it wrote names its own folder in the renderer's `when_to_use` wording
+/// and runs the CLI on a line of its own; a skill a user wrote under the same
+/// name has no reason to carry both.
+fn is_rendered_skill(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("SKILL.md")) else {
+        return false;
+    };
+    let trigger = format!("when_to_use: The user invokes the {name} command");
+    let names_itself = text.lines().any(|line| line.starts_with(&trigger));
+    let runs_the_cli = text.lines().any(|line| line.starts_with("agent-gossip "));
+    names_itself && runs_the_cli
 }
 
 /// Whether the folder at the old plugin path is the plugin an older `plug`
@@ -95,6 +117,99 @@ fn retired_dirs(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use include_dir::{Dir, include_dir};
+
+    /// The head of each `SKILL.md` the old renderer wrote, up to its first CLI
+    /// call, as `plug` 0.20.0 installed it.
+    static RENDERED: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/tests/fixtures/retired-skills");
+
+    fn plant_rendered(dir: &Path) {
+        let name = dir
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("a planted skill folder has a UTF-8 name");
+        let skill = RENDERED
+            .get_file(format!("{name}/SKILL.md"))
+            .expect("every retired skill has a rendered fixture");
+        std::fs::create_dir_all(dir).expect("the test temp directory is writable");
+        std::fs::write(dir.join("SKILL.md"), skill.contents())
+            .expect("the test temp directory is writable");
+    }
+
+    fn fixture_name<'dir>(dir: &'dir Dir<'_>) -> Option<&'dir str> {
+        dir.path().to_str()
+    }
+
+    #[test]
+    fn every_rendered_skill_is_ours() {
+        let mut fixtures: Vec<&str> = RENDERED.dirs().filter_map(fixture_name).collect();
+        fixtures.sort_unstable();
+        assert_eq!(
+            fixtures,
+            super::RETIRED_SKILL_DIRS,
+            "one rendered fixture per retired name"
+        );
+        let home =
+            std::env::temp_dir().join(format!("agent-gossip-rendered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let not_ours: Vec<&str> = super::RETIRED_SKILL_DIRS
+            .iter()
+            .copied()
+            .filter(|name| {
+                let dir = home.join(name);
+                plant_rendered(&dir);
+                !super::is_rendered_skill(&dir)
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(not_ours.is_empty(), "rendered but not ours: {not_ours:?}");
+    }
+
+    #[test]
+    fn a_user_skill_under_a_retired_name_stays() {
+        let home =
+            std::env::temp_dir().join(format!("agent-gossip-retired-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let skills = home.join(".claude/skills");
+        let own = [
+            (
+                "gossip-join",
+                "---\nname: gossip-join\n---\n\n```bash\nagent-gossip join --gossip mine\n```\n",
+            ),
+            (
+                "gossip-msg",
+                "---\nname: gossip-msg\nwhen_to_use: The user invokes the gossip-msg command.\n---\n\nSay hello.\n",
+            ),
+            (
+                "gossip-ping",
+                "---\nwhen_to_use: The user invokes the gossip-join command.\n---\nagent-gossip ping\n",
+            ),
+        ];
+        for (name, text) in own {
+            let dir = skills.join(name);
+            std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
+            std::fs::write(dir.join("SKILL.md"), text)
+                .expect("the test temp directory is writable");
+        }
+        std::fs::create_dir_all(skills.join("gossip-task"))
+            .expect("the test temp directory is writable");
+
+        let removed = super::remove(&home);
+        let kept: Vec<bool> = ["gossip-join", "gossip-msg", "gossip-ping", "gossip-task"]
+            .map(|name| skills.join(name).is_dir())
+            .to_vec();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            removed.is_empty(),
+            "no folder of ours was there: {removed:?}"
+        );
+        assert_eq!(
+            kept, [true; 4],
+            "a skill the renderer did not write is the user's"
+        );
+    }
 
     #[test]
     fn only_the_retired_skills_are_deleted_and_a_second_run_finds_none() {
@@ -105,6 +220,10 @@ mod tests {
             ".pi/agent/skills/gossip-join",
             ".pi/agent/skills/gossip-topology",
             ".claude/skills/gossip-msg",
+        ] {
+            plant_rendered(&home.join(dir));
+        }
+        for dir in [
             ".claude/skills/agent-gossip/hooks",
             ".pi/agent/skills/my-own-skill",
             ".claude/skills/gossip",
@@ -151,9 +270,7 @@ mod tests {
             std::env::temp_dir().join(format!("agent-gossip-retired-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let target = home.join("dotfiles/gossip-msg");
-        std::fs::create_dir_all(&target).expect("the test temp directory is writable");
-        std::fs::write(target.join("SKILL.md"), "mine")
-            .expect("the test temp directory is writable");
+        plant_rendered(&target);
         std::fs::create_dir_all(home.join(".claude/skills"))
             .expect("the test temp directory is writable");
         let link = home.join(".claude/skills/gossip-msg");

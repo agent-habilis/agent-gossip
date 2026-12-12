@@ -368,3 +368,38 @@ fn plug_and_unplug_leave_a_foreign_gossip_skill_alone() {
         "a skill that plug did not install survives plug, plug --sync and unplug"
     );
 }
+
+/// A retired `gossip-*` skill goes only when its `SKILL.md` is one the old
+/// renderer wrote: a user's own skill under a retired name survives `plug` and
+/// `unplug`.
+#[test]
+fn plug_and_unplug_delete_a_rendered_retired_skill_and_keep_a_users_namesake() {
+    let home = fresh_home("retired-namesake");
+    let skills = home.join(".claude/skills");
+    let rendered = skills.join("gossip-msg");
+    std::fs::create_dir_all(&rendered).expect("the temp dir is writable");
+    std::fs::write(
+        rendered.join("SKILL.md"),
+        include_str!("fixtures/retired-skills/gossip-msg/SKILL.md"),
+    )
+    .expect("the temp dir is writable");
+    let own = skills.join("gossip-join");
+    std::fs::create_dir_all(&own).expect("the temp dir is writable");
+    std::fs::write(own.join("SKILL.md"), "Run `agent-gossip join` for me.\n")
+        .expect("the temp dir is writable");
+
+    run_in(&home, &["plug"]);
+    let rendered_left = rendered.exists();
+    run_in(&home, &["unplug"]);
+    let kept = std::fs::read_to_string(own.join("SKILL.md")).ok();
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(
+        !rendered_left,
+        "plug deletes the skill the old renderer wrote"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some("Run `agent-gossip join` for me.\n"),
+        "a user's skill under a retired name survives plug and unplug"
+    );
+}
