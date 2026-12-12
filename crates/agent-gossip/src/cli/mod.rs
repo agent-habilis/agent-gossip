@@ -39,7 +39,7 @@ mod parse_ttl;
 pub(crate) mod password_flag;
 mod peers;
 mod ping;
-mod plug;
+pub(crate) mod plug;
 pub(crate) mod plug_bin;
 mod plug_lock;
 mod poll;

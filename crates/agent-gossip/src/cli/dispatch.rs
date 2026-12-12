@@ -27,9 +27,6 @@ use crate::a2a::tuning::Tuning as A2aTuning;
 /// Propagates any error from the selected subcommand — mesh setup
 /// failure, join timeout, IPC errors, invalid mesh-mode flags, etc.
 pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
-    if let Some(base) = cli.runtime_base {
-        crate::runtime_base::set_override(base);
-    }
     // Install the log-path config from the global flags before any
     // subcommand resolves its log file (the buffered sink flushes at
     // `logging::attach`, after this). Replaces the old AHS_LOG_DIR /

@@ -22,13 +22,9 @@ pub(crate) fn plug(agents: &[Agent]) -> Result<()> {
         .into_iter()
         .filter(|agent| agent.detected(&home))
     {
-        let integration = agent.integration(&home);
-        // Another plugin's folder stays; the roster reports the conflict.
-        if integration.conflict().is_some() {
-            continue;
-        }
-        // One broken config must not stop the others; the roster reports it.
-        if let Err(error) = integration.install(&bin) {
+        // One broken config must not stop the others; the roster reports it,
+        // and a conflict too.
+        if let Install::Failed(error) = install(agent, &home, &bin) {
             warn(&format!("{}: {error:#}", agent.label()));
         }
     }
@@ -65,6 +61,70 @@ pub(crate) fn sync(agents: &[Agent]) -> Result<()> {
     remove_retired(&home);
     println!("{}", serde_json::json!({ "changed": changed }));
     Ok(())
+}
+
+/// Move an install of the retired skills to the plugins and MCP entries, for
+/// the first command an upgraded binary runs: Homebrew keeps `brew upgrade`
+/// out of `$HOME`, so nothing else can, and the old skills call the binary.
+/// It prints nothing, since the command it runs before owns stdout and stderr.
+///
+/// It acts only on the agents whose skill root holds a retired skill of ours,
+/// so it never writes a config that an older `plug` did not touch. Each agent
+/// is installed first and loses its retired skills only once that succeeded.
+/// No `$HOME`, another `plug` holding the lock or a failed install leaves the
+/// skills in place, and the next command tries again. Once the skills are gone
+/// the check is a `stat` per retired path.
+///
+/// Two cases keep a retired skill for good, and every command checks it again:
+/// a folder that cannot be deleted, where the agent's install is already up
+/// to date and is not written again, and another plugin's folder in the place
+/// of ours, which `plug` reports as a conflict for the user to settle.
+pub(crate) fn migrate_skills() {
+    let Ok(home) = home_dir() else {
+        return;
+    };
+    if retired_skills::agents(&home).is_empty() {
+        return;
+    }
+    // The lock's holder is a `plug` or a migration, which removes the skills itself.
+    let Ok(Some(_lock)) = plug_lock::try_hold() else {
+        return;
+    };
+    let Ok(bin) = PlugBin::resolve() else {
+        return;
+    };
+    migrate_in(&home, &bin);
+}
+
+fn migrate_in(home: &Path, bin: &PlugBin) {
+    for agent in retired_skills::agents(home) {
+        // Commands run every few seconds while a session is open, and an install
+        // swaps the plugin folder under the harness: an agent already up to date
+        // is not written again, so a skill that cannot be deleted costs a check.
+        let up_to_date = matches!(agent.integration(home).presence(bin), Ok(Presence::Matches));
+        if up_to_date || matches!(install(agent, home, bin), Install::Done) {
+            retired_skills::remove_of(home, agent);
+        }
+    }
+}
+
+/// What installing one agent's integration came to.
+enum Install {
+    Done,
+    /// Another plugin's folder holds the place of ours, so it stays.
+    Conflict,
+    Failed(anyhow::Error),
+}
+
+fn install(agent: Agent, home: &Path, bin: &PlugBin) -> Install {
+    let integration = agent.integration(home);
+    if integration.conflict().is_some() {
+        return Install::Conflict;
+    }
+    match integration.install(bin) {
+        Ok(()) => Install::Done,
+        Err(error) => Install::Failed(error),
+    }
 }
 
 /// Remove the integrations from the selected agents, or every agent that has
@@ -164,5 +224,82 @@ fn print_roster(home: &Path, bin: &PlugBin) {
                 &format!("{label} (conflict at {})", home_path(&dest)),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+
+    use crate::cli::plug_bin::PlugBin;
+
+    fn bin() -> PlugBin {
+        PlugBin::new(Path::new("/opt/homebrew/bin/agent-gossip")).expect("the path is absolute")
+    }
+
+    /// A home with Claude Code, Codex and Cursor, and the retired skills under
+    /// Claude Code's root only.
+    fn planted_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("agent-gossip-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for agent in [".codex", ".cursor"] {
+            std::fs::create_dir_all(home.join(agent)).expect("the test temp directory is writable");
+        }
+        for name in ["gossip-join", "gossip-msg"] {
+            let dir = home.join(".claude/skills").join(name);
+            std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
+            let skill = format!(
+                "---\nname: {name}\nwhen_to_use: The user invokes the {name} command.\n---\n\n```bash\nagent-gossip peers\n```\n"
+            );
+            std::fs::write(dir.join("SKILL.md"), skill)
+                .expect("the test temp directory is writable");
+        }
+        home
+    }
+
+    #[test]
+    fn a_migration_installs_only_the_agents_that_held_retired_skills() {
+        let home = planted_home("migrate-scope");
+        super::migrate_in(&home, &bin());
+        let plugin = home
+            .join(".claude/skills/gossip/.claude-plugin/plugin.json")
+            .is_file();
+        let companion = home.join(".claude/skills/gossip-ui").is_dir();
+        let skills_left = home.join(".claude/skills/gossip-join").exists();
+        let codex = home.join(".codex/config.toml").exists();
+        let cursor = home.join(".cursor/mcp.json").exists();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            plugin && companion,
+            "Claude Code gets its plugin and companion"
+        );
+        assert!(!skills_left, "the retired skills go once the plugin is in");
+        assert!(
+            !codex && !cursor,
+            "an agent with no retired skill gets no config"
+        );
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_retired_skills_for_the_next_run() {
+        let home = planted_home("migrate-retry");
+        // The plugin is staged here before it is renamed into place; a read-only
+        // folder in the way, with a file in it, fails the install.
+        let staging = home.join(".claude/skills/.gossip.agent-gossip.new");
+        std::fs::create_dir_all(&staging).expect("the test temp directory is writable");
+        std::fs::write(staging.join("stuck"), "").expect("the test temp directory is writable");
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(&staging, read_only).expect("the test owns the folder");
+
+        super::migrate_in(&home, &bin());
+        let kept = home.join(".claude/skills/gossip-join").is_dir();
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&staging, writable).expect("the test owns the folder");
+        super::migrate_in(&home, &bin());
+        let gone = !home.join(".claude/skills/gossip-join").exists();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(kept, "the skills stay until the plugin replaces them");
+        assert!(gone, "the next run completes the move");
     }
 }

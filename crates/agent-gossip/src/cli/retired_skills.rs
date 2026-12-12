@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use super::agent::Agent;
+
 /// The markdown skills an older `plug` wrote, which told an agent to drive the
 /// CLI. Left in place they compete with the MCP tools, and the agent follows
 /// whichever it reads first, so `plug`, `plug --sync` and `unplug` delete them.
@@ -27,12 +29,12 @@ const RETIRED_SKILL_DIRS: &[&str] = &[
 ];
 
 /// Where an older `plug` wrote those skills, one root per agent.
-const SKILL_ROOTS: &[&str] = &[
-    ".claude/skills",
-    ".pi/agent/skills",
-    ".codex/skills",
-    ".cursor/skills",
-    ".config/opencode/skills",
+const SKILL_ROOTS: &[(&str, Agent)] = &[
+    (".claude/skills", Agent::ClaudeCode),
+    (".pi/agent/skills", Agent::Pi),
+    (".codex/skills", Agent::Codex),
+    (".cursor/skills", Agent::Cursor),
+    (".config/opencode/skills", Agent::OpenCode),
 ];
 
 /// The Claude Code plugin folder of an older `plug`, before it was renamed to
@@ -40,12 +42,36 @@ const SKILL_ROOTS: &[&str] = &[
 const RETIRED_CLAUDE_CODE_PLUGIN: &str = ".claude/skills/agent-gossip";
 
 /// Deletes every retired skill folder under `home`, one result per folder it
-/// found: the folder deleted, or why it could not be. Only the named folders
-/// go, so a user's own skills beside them stay, and one failure does not keep
-/// the others.
+/// found: the folder deleted, or why it could not be. Only folders of ours go,
+/// so a user's own skills beside them stay, and one failure does not keep the
+/// others.
 pub(crate) fn remove(home: &Path) -> Vec<Result<PathBuf>> {
-    retired_dirs(home)
-        .filter(|dir| dir.is_dir())
+    remove_dirs(home, retired_dirs(home).map(|(_, dir)| dir))
+}
+
+/// Like [`remove`], for the retired folders of one agent only.
+pub(crate) fn remove_of(home: &Path, agent: Agent) -> Vec<Result<PathBuf>> {
+    let dirs = retired_dirs(home)
+        .filter(|(owner, _)| *owner == agent)
+        .map(|(_, dir)| dir);
+    remove_dirs(home, dirs)
+}
+
+/// The agents that hold a retired folder of ours, each once, in the order of
+/// [`Agent::ALL`]. Only a folder that exists is read, so a machine with none
+/// costs one `stat` per retired path.
+pub(crate) fn agents(home: &Path) -> Vec<Agent> {
+    let holds = |agent: Agent| {
+        retired_dirs(home).any(|(owner, dir)| owner == agent && dir.is_dir() && is_ours(home, &dir))
+    };
+    Agent::ALL
+        .into_iter()
+        .filter(|agent| holds(*agent))
+        .collect()
+}
+
+fn remove_dirs(home: &Path, dirs: impl Iterator<Item = PathBuf>) -> Vec<Result<PathBuf>> {
+    dirs.filter(|dir| dir.is_dir())
         .filter(|dir| is_ours(home, dir))
         .map(|dir| {
             // A linked skill (a dotfiles repo) loses its link; its target is the user's.
@@ -103,15 +129,19 @@ fn is_old_plug_plugin(dir: &Path) -> bool {
     name.is_some_and(|name| name == "agent-gossip" || name == "gossip")
 }
 
-fn retired_dirs(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+/// Each retired folder under `home`, with the agent whose root holds it.
+fn retired_dirs(home: &Path) -> impl Iterator<Item = (Agent, PathBuf)> + '_ {
     SKILL_ROOTS
         .iter()
-        .flat_map(move |root| {
+        .flat_map(move |(root, agent)| {
             RETIRED_SKILL_DIRS
                 .iter()
-                .map(move |name| home.join(root).join(name))
+                .map(move |name| (*agent, home.join(root).join(name)))
         })
-        .chain(std::iter::once(home.join(RETIRED_CLAUDE_CODE_PLUGIN)))
+        .chain(std::iter::once((
+            Agent::ClaudeCode,
+            home.join(RETIRED_CLAUDE_CODE_PLUGIN),
+        )))
 }
 
 #[cfg(test)]
@@ -120,6 +150,8 @@ mod tests {
     use std::path::Path;
 
     use include_dir::{Dir, include_dir};
+
+    use crate::cli::agent::Agent;
 
     /// The head of each `SKILL.md` the old renderer wrote, up to its first CLI
     /// call, as `plug` 0.20.0 installed it.
@@ -165,6 +197,39 @@ mod tests {
             .collect();
         let _ = std::fs::remove_dir_all(&home);
         assert!(not_ours.is_empty(), "rendered but not ours: {not_ours:?}");
+    }
+
+    #[test]
+    fn each_agent_owns_the_retired_skills_under_its_own_root() {
+        let home = std::env::temp_dir().join(format!(
+            "agent-gossip-retired-agents-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        plant_rendered(&home.join(".claude/skills/gossip-join"));
+        plant_rendered(&home.join(".codex/skills/gossip-msg"));
+        std::fs::create_dir_all(home.join(".cursor/skills/gossip-ping"))
+            .expect("the test temp directory is writable");
+
+        let holding = super::agents(&home);
+        let removed: anyhow::Result<Vec<_>> =
+            super::remove_of(&home, Agent::Codex).into_iter().collect();
+        let claude_kept = home.join(".claude/skills/gossip-join").is_dir();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(
+            holding,
+            [Agent::ClaudeCode, Agent::Codex],
+            "a cursor folder the renderer did not write names no agent"
+        );
+        assert_eq!(
+            removed.expect("the codex skill is deletable"),
+            [home.join(".codex/skills/gossip-msg")],
+            "only the named agent's skills go"
+        );
+        assert!(
+            claude_kept,
+            "another agent's skills wait for its own install"
+        );
     }
 
     #[test]
