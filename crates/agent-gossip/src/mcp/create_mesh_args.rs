@@ -29,7 +29,7 @@ pub(crate) struct CreateMeshArgs {
     #[serde(default)]
     pub(crate) relay_urls: Vec<String>,
     /// Which paths may carry mesh payload: any of "udp", "webrtc", "multihop",
-    /// "gossip", "relay". The list is literal and needs "udp" or "webrtc";
+    /// "relay". The list is literal and needs "udp" or "webrtc";
     /// "relay" needs "relay" in `lookup`. Omit it for the default, `["udp",
     /// "webrtc","multihop"]` plus "relay" when "relay" is in `lookup`.
     #[serde(default)]

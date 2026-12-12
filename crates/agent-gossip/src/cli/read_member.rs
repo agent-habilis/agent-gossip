@@ -1,6 +1,5 @@
 /// The `member` field of a state file's `document`: the stable member key in hex, or `null` where
-/// there is no document or it has none. A file from an older daemon has no field, and it proves
-/// nothing.
+/// there is no document or it has none. A file with no field proves nothing.
 pub(super) fn member_of(document: Option<&serde_json::Value>) -> serde_json::Value {
     let member = document
         .and_then(|document| document.get("member"))

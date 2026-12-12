@@ -222,11 +222,10 @@ async fn worker_leave_cancels_live_task_and_fails_followup_fast() {
 /// The state the **worker** serves from its own registry for `task_id`. The
 /// worker is the A2A *server*, so this — not the initiator's mirror — is the
 /// authoritative record, and it is the one a worker's own status leg has to
-/// reach. Pre-fix it never did: the worker sealed its own status frame to the
-/// addressee and then fed that unreadable frame back to its own state machine,
-/// so `GetTask` answered `working` for an approved task and the idle sweep reaped
-/// finished work. Asserting only the initiator's mirror (as the lifecycle test
-/// once did) cannot see any of that.
+/// reach. A worker that fed its own sealed status frame back to its own state
+/// machine would answer `working` to `GetTask` for an approved task, and the idle
+/// sweep would reap finished work. Asserting only the initiator's mirror cannot
+/// see any of that.
 async fn served_state(initiator: &InProcNode, worker: &str, task_id: &TaskId) -> String {
     let served = initiator
         .a2a_call(
@@ -581,11 +580,10 @@ async fn a_follow_up_goes_to_the_key_that_holds_the_task_when_another_key_shares
 /// The registry a peer can mint into is bounded, and the refusal reaches the
 /// caller as a JSON-RPC error rather than a silent drop.
 ///
-/// Pre-fix a `SendMessage` with no `taskId` minted a record and pushed a
-/// surfaced event with no count check, quota or rate limit anywhere on the
-/// path — so a peer could fill the worker's registry (and evict its agent's
-/// real history out of the surfaced ring) at whatever rate it managed. This
-/// asserts the property rather than the constant: some bound exists, normal
+/// A `SendMessage` with no `taskId` mints a record and pushes a surfaced event,
+/// so with no bound a peer could fill the worker's registry (and evict its
+/// agent's real history out of the surfaced ring) at whatever rate it managed.
+/// This asserts the property rather than the constant: some bound exists, normal
 /// use is well clear of it, and crossing it is reported.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_peer_cannot_open_tasks_past_its_quota() {

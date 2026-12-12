@@ -865,8 +865,8 @@ fn test_hard_kill_triggers_peer_timeout() {
 ///
 /// Shortens the eviction window via `--alive-timeout-secs 3` /
 /// `--sweep-interval-secs 1` (flags of each spawned daemon) so the ghost
-/// would be swept (and, pre-fix, emit a bogus `peer_timeout`) well
-/// within the test window.
+/// would be swept (and could emit a bogus `peer_timeout`) well within the
+/// test window.
 #[test]
 fn test_pre_join_ghost_peer_never_surfaces() {
     let short_evict = [
@@ -1162,27 +1162,20 @@ async fn test_task_idle_timeout_after_owner_dies() {
     );
 }
 
-/// The converse, and the test that would have caught the sealed-self-echo bug
-/// from the *agent's* side: a task driven to `completed` through the full
-/// report-back flow must never be reaped afterwards. No `task_timeout`, no
-/// `canceled`, on either party.
+/// The converse, from the *agent's* side: a task driven to `completed` through
+/// the full report-back flow must never be reaped afterwards. No
+/// `task_timeout`, no `canceled`, on either party.
 ///
-/// This is the shape the bug actually took in the wild. The worker sealed its own
-/// status frames to the addressee and then fed those unreadable frames back into
-/// its own state machine, so its `working` and `completed` never advanced its own
-/// record. Non-terminal, it stayed sweepable, and minutes after the initiator had
-/// approved the result the worker reaped its own finished task — surfacing a
-/// `task_timeout` to its skill and broadcasting a `canceled` to the peer.
+/// A worker that fed its own sealed status frames back into its own state
+/// machine would never advance its own record: non-terminal, it would stay
+/// sweepable, and minutes after the initiator approved the result the worker
+/// would reap its own finished task — surfacing a `task_timeout` to its skill
+/// and broadcasting a `canceled` to the peer. This test watches the producer,
+/// not only the *initiator's* mirror, which advances because it decrypts the
+/// inbound leg.
 ///
-/// The suite could not see it: every existing lifecycle assertion watched the
-/// *initiator's* mirror, which advances correctly because it decrypts the inbound
-/// leg. Only the producer was broken, and only the producer went unwatched.
-///
-/// The deadline is deliberately not hardcoded. Pre-fix it depended on where the
-/// ball sat: a task parked in `input-required` puts it on the initiator, so the
-/// worker sends no keepalive and the sweep fires one `--task-timeout-secs` after
-/// the last leg that reached `apply`; a task the worker still owned was
-/// keepalived for up to a 2 s cap first. The window below clears both.
+/// The deadline is deliberately not hardcoded: where the ball sits decides
+/// when a sweep would fire. The window below clears every case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_completed_task_is_never_reaped() {
     let timers = &FAST_TASK_TIMERS;
@@ -1209,8 +1202,8 @@ async fn test_completed_task_is_never_reaped() {
     // The worker, as the task's server, authors the terminal state.
     common::CliWorker::new(&mesh, "tk-done").state(&tid, "completed", None);
 
-    // Now wait out a window that comfortably exceeds every pre-fix deadline —
-    // the old 2 s keepalive cap + timeout (3s) + a sweep tick (1s), with headroom.
+    // Now wait out a window that comfortably exceeds every sweep deadline —
+    // 2 s + timeout (3s) + a sweep tick (1s), with headroom.
     tokio::time::sleep(Duration::from_secs(12)).await;
 
     let reaped = |node: &Node| {
@@ -1241,9 +1234,8 @@ async fn test_completed_task_is_never_reaped() {
 /// The three human-shaped waits from the field, held silent side by side for
 /// three idle timeouts while both daemons live: the worker's user deciding
 /// whether to accept, the worker running one long command, and the
-/// initiator's user reviewing the result. Pre-fix every one was cancelled once
-/// the silent side's skill had been quiet past the keepalive cap, which is
-/// what lost tasks at ~4 min in production.
+/// initiator's user reviewing the result. None of them may be cancelled
+/// because the silent side's skill has been quiet for a while.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_silent_tasks_survive_while_daemons_live() {
     let timers: &[(&str, &str)] = &[
@@ -1375,12 +1367,12 @@ async fn test_every_checkin_reaches_the_initiator_poll() {
 /// End to end through the real receive path: after a task closes, a later leg
 /// for it never surfaces at the initiator, first while the initiator still
 /// holds the closed record and again after its sweep reaped it. Anti-entropy
-/// replays reach the same path; pre-fix both legs surfaced as fresh events.
+/// replays reach the same path.
 ///
 /// The barrier is a msg, a different frame from the status legs, so the
 /// transport does not order them: a late leg delayed past it would pass
-/// vacuously. The red run shows the legs arrive first in practice, and a leg on
-/// the same task, the stronger barrier, is exactly what the fix hides.
+/// vacuously. In practice the legs arrive first, and a leg on the same task,
+/// the stronger barrier, is exactly what the initiator hides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_late_leg_on_a_closed_task_is_not_surfaced() {
     // The initiator reaps a closed record 3 s after close; the worker keeps its

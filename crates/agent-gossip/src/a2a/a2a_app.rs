@@ -57,8 +57,7 @@ pub(crate) struct Startup {
 /// every other engine surfacing straight through.
 ///
 /// The engine emits mesh identity and nothing else — it has no notion of what
-/// we serve on localhost. It used to carry the port purely to hand it back,
-/// which is why the `http_port` → `a2a_port` rename happened on the way out.
+/// we serve on localhost, so the app attaches the `a2a_port` here.
 struct StartupSink {
     output: Output,
     startup: Startup,

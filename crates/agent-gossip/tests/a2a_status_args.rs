@@ -59,10 +59,10 @@ fn progress_with_a_state_other_than_working_fails_on_the_cli_side() {
     }
 }
 
-/// The free-text `--waiting-on` tag is gone: waiting on a peer goes in
-/// `--text`, and only the user has a flag.
+/// `--waiting-on` is not a flag: waiting on a peer goes in `--text`, and only
+/// the user has a flag. It must not match `--waiting-on-user` as a prefix.
 #[test]
-fn the_old_waiting_on_tag_is_an_unknown_argument() {
+fn the_waiting_on_tag_is_an_unknown_argument() {
     let out = status(
         "working",
         &[
@@ -75,32 +75,26 @@ fn the_old_waiting_on_tag_is_an_unknown_argument() {
         ],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a tag that was removed must not be accepted again"
-    );
+    assert!(!out.status.success(), "--waiting-on must not be accepted");
     assert!(
         stderr.contains("unexpected argument"),
-        "the parser must name the removed flag, got: {stderr}"
+        "the parser must name the unknown flag, got: {stderr}"
     );
 }
 
-/// The `--waiting` flag of the first design is gone too: the flag that is left
-/// is `--waiting-on-user`, and `--waiting` must not match it as a prefix.
+/// `--waiting` is not a flag either: the flag is `--waiting-on-user`, and
+/// `--waiting` must not match it as a prefix.
 #[test]
-fn the_removed_waiting_flag_is_an_unknown_argument() {
+fn the_waiting_flag_is_an_unknown_argument() {
     let out = status(
         "working",
         &["--text", "on it", "--progress", "50", "--waiting", "peer"],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a flag that was removed must not be accepted again"
-    );
+    assert!(!out.status.success(), "--waiting must not be accepted");
     assert!(
         stderr.contains("unexpected argument"),
-        "the parser must name the removed flag, got: {stderr}"
+        "the parser must name the unknown flag, got: {stderr}"
     );
 }
 

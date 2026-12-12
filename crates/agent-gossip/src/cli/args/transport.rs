@@ -17,10 +17,6 @@ pub(crate) enum Transport {
     /// `webrtc` next to it.
     #[value(name = "multihop")]
     Multihop,
-    /// Reach a peer with no other path through the frames of the gossip
-    /// itself. Needs `udp` or `webrtc` next to it.
-    #[value(name = "gossip")]
-    Gossip,
     /// Let payload also fall back to the relay when no direct path exists.
     #[value(name = "relay")]
     Relay,
@@ -32,7 +28,6 @@ impl From<Transport> for habilis_network::protocol::Transport {
             Transport::Udp => Self::Udp,
             Transport::WebRtc => Self::WebRtc,
             Transport::Multihop => Self::Multihop,
-            Transport::Gossip => Self::Gossip,
             Transport::Relay => Self::Relay,
         }
     }
@@ -66,7 +61,7 @@ mod tests {
             TransportPolicy::default()
                 .multihop(false)
                 .relay_transport(false),
-            "udp and webrtc alone enable no multihop, gossip or relay"
+            "udp and webrtc alone enable no multihop or relay"
         );
     }
 
@@ -76,15 +71,13 @@ mod tests {
             Transport::Udp,
             Transport::WebRtc,
             Transport::Multihop,
-            Transport::Gossip,
             Transport::Relay,
         ])
         .expect("this transport combination is valid");
         assert!(
             policy.allows(habilis_network::protocol::Transport::Multihop)
-                && policy.allows(habilis_network::protocol::Transport::Gossip)
                 && policy.allows(habilis_network::protocol::Transport::Relay),
-            "udp and webrtc together enable multihop, gossip and relay transport"
+            "udp and webrtc together enable multihop and relay transport"
         );
     }
 

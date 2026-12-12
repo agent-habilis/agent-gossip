@@ -96,13 +96,13 @@ fn spawn_create_piped(name: &str) -> (Daemon, String, String) {
     (daemon, mesh, nick)
 }
 
-/// A `ready` event means the IPC socket accepts. It used to be emitted in setup,
-/// *before* the listener bound, so a client acting on it raced the socket; the
-/// event now fires beside the state-file flag, at the bind.
+/// A `ready` event means the IPC socket accepts: the event fires beside the
+/// state-file flag, at the bind, not before the listener binds, so a client that
+/// acts on it does not race the socket.
 ///
 /// The socket check is the load-bearing one, and it only bites when `ready` is
 /// read straight off a pipe: via a polled log file the daemon finishes binding
-/// in the gap and the old ordering passes too.
+/// in the gap, and an early `ready` passes too.
 #[test]
 fn ready_event_implies_the_ipc_socket_accepts() {
     let (_daemon, mesh, nick) = spawn_create_piped("readygate");

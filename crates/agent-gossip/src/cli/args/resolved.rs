@@ -68,10 +68,9 @@ mod tests {
         );
     }
 
-    fn policy(multihop: bool, gossip: bool, relay_transport: bool) -> TransportPolicy {
+    fn policy(multihop: bool, relay_transport: bool) -> TransportPolicy {
         TransportPolicy::default()
             .multihop(multihop)
-            .gossip(gossip)
             .relay_transport(relay_transport)
     }
 
@@ -85,7 +84,7 @@ mod tests {
         );
         assert_eq!(
             resolved.transport,
-            policy(true, false, false),
+            policy(true, false),
             "the default transport is the plain policy"
         );
     }
@@ -95,7 +94,7 @@ mod tests {
         let resolved = resolve(&[Lookup::Relay], None, &[]).expect("relay lookup resolves");
         assert_eq!(
             resolved.transport,
-            policy(true, false, true),
+            policy(true, true),
             "the webrtc policy is enabled"
         );
     }
@@ -106,7 +105,7 @@ mod tests {
             .expect("the public mix has no custom relay ladder, so no lookup conflicts");
         assert_eq!(
             resolved.transport,
-            policy(true, false, true),
+            policy(true, true),
             "the webrtc policy stays enabled"
         );
     }
@@ -117,7 +116,7 @@ mod tests {
             .expect("the lan mix has no custom relay ladder, so no lookup conflicts");
         assert_eq!(
             resolved.transport,
-            policy(true, false, false),
+            policy(true, false),
             "the udp-only policy is kept"
         );
     }
@@ -135,27 +134,22 @@ mod tests {
 
     #[test]
     fn explicit_transport_list_is_literal() {
-        let resolved = resolve_flags(&["--lookup", "relay", "--transport", "udp,webrtc,gossip"])
+        let resolved = resolve_flags(&["--lookup", "relay", "--transport", "udp,webrtc"])
             .expect("an explicit list resolves");
         assert_eq!(
             resolved.transport,
-            policy(false, true, false),
+            policy(false, false),
             "the plain policy is kept with no transport flag"
         );
     }
 
     #[test]
     fn explicit_transport_with_relay_names_the_relay() {
-        let resolved = resolve_flags(&[
-            "--lookup",
-            "relay",
-            "--transport",
-            "udp,webrtc,gossip,relay",
-        ])
-        .expect("an explicit list with relay resolves");
+        let resolved = resolve_flags(&["--lookup", "relay", "--transport", "udp,webrtc,relay"])
+            .expect("an explicit list with relay resolves");
         assert_eq!(
             resolved.transport,
-            policy(false, true, true),
+            policy(false, true),
             "the webrtc policy is kept when given"
         );
     }
@@ -175,7 +169,7 @@ mod tests {
         );
         assert_eq!(
             resolved.transport,
-            policy(true, false, true),
+            policy(true, true),
             "the public preset keeps the webrtc policy"
         );
     }
@@ -204,7 +198,7 @@ mod tests {
         );
         assert_eq!(
             resolved.transport,
-            policy(true, false, false),
+            policy(true, false),
             "with no relay lookup the relay carries no payload"
         );
     }
@@ -223,9 +217,7 @@ mod tests {
             .expect("multihop with direct paths resolves");
         assert_eq!(
             resolved.transport,
-            TransportPolicy::default()
-                .gossip(false)
-                .relay_transport(false),
+            TransportPolicy::default().relay_transport(false),
             "multihop with direct paths gives the multihop policy"
         );
     }

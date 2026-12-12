@@ -597,9 +597,9 @@ mod tests {
 
     #[test]
     fn declared_methods_does_not_derive_ports_for_an_invite_only_mesh() {
-        // Regression: an invite-only mesh withholds its derivation secret from
-        // the bare hash, so deriving the loopback ladder used to panic in
-        // `effective_seed`. `doctor` must report the reason instead of crashing.
+        // An invite-only mesh withholds its derivation secret from the bare
+        // hash, so the loopback ladder cannot be derived from it. `doctor` must
+        // report the reason instead of a panic in `effective_seed`.
         let mut mesh = Mesh::try_new(
             Seed::new([1u8; 32]),
             MeshName::try_new("t").expect("the test literal is a valid mesh name"),

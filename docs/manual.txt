@@ -155,11 +155,6 @@ DESCRIPTION
               every joiner inherits it automatically; join takes no --name,
               --lookup, --relay-url, or --transport. Share the hash to invite others.
 
-              Older binaries minted branded ids — an "ahs" text prefix, and
-              later a 💬 glyph with a "://" separator. Both are rejected now;
-              a gossip must be re-created to get a current id, and there is no
-              in-place upgrade.
-
        IDENTITY
               A nickname is a display label, not an identity, and is not
               unique. A pubkey is an Ed25519 public key that is minted for
@@ -225,7 +220,7 @@ COMMANDS
 
               --transport LIST
                      Comma-separated paths that may carry the payload (see
-                     "TRANSPORT"): udp, webrtc, multihop, gossip, relay.
+                     "TRANSPORT"): udp, webrtc, multihop, relay.
                      Baked into the id and inherited by every joiner. The
                      list is literal and must name udp or webrtc. Without
                      it, a gossip carries udp,webrtc,multihop, plus relay when
@@ -1428,15 +1423,13 @@ TRANSPORT
 
        --transport LIST
                        create only. A comma-separated list of the paths that
-                       may carry the payload: udp, webrtc, multihop, gossip,
-                       relay. The list is literal: it names exactly what the
-                       gossip carries, and it changes the gossip id. It must
-                       name udp or webrtc, the direct paths.
-                       gossip carries the payload of a peer with no direct
-                       path in the frames of the gossip itself. multihop
-                       reaches a peer with no direct path through other
-                       members, and is on by default. gossip is off by
-                       default. Both need udp or webrtc in the list.
+                       may carry the payload: udp, webrtc, multihop, relay.
+                       The list is literal: it names exactly what the gossip
+                       carries, and it changes the gossip id. It must name
+                       udp or webrtc, the direct paths.
+                       multihop reaches a peer with no direct path through
+                       other members, and is on by default. It needs udp or
+                       webrtc in the list.
                        relay lets the payload also fall back to the relay
                        when a direct path fails. It requires relay in
                        --lookup. Without relay, the relay serves lookup only
@@ -2011,8 +2004,8 @@ MCP SERVER
               (string; advertise requires a lookup that reaches other
               machines), plus lookup (array of "mdns" | "dht" | "relay"),
               relay_urls (array of URL strings; requires "relay" in lookup),
-              and transport (array of "udp" | "webrtc" | "multihop" | "gossip" |
-              "relay"; a literal list, omitted for the default). An empty
+              and transport (array of "udp" | "webrtc" | "multihop" | "relay";
+              a literal list, omitted for the default). An empty
               lookup makes a gossip with all three lookups; name "loopback" alone for
               a loopback-only gossip. An unknown param is
               rejected. The name, lookup and transport choices are baked into the
