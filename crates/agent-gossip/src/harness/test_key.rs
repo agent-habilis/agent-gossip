@@ -432,6 +432,68 @@ impl CraftedMsg {
         Self { message: frame }
     }
 
+    /// A well-formed broadcast whose payload text is `text`. It goes round the check that the send
+    /// API makes on a raw body, as a hostile client does.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the author is a valid nickname.
+    pub fn broadcast_text(mesh: &MeshId, author: &str, text: &str) -> Self {
+        let author = Nickname::try_new(author).expect("test author is a valid nickname");
+        let mut frame = Message::new_app(
+            mesh,
+            &author,
+            AppFrameParams::new(
+                wire::app_tag(wire::BROADCAST),
+                None,
+                None,
+                MessageBody::try_new("").expect("empty body is valid"),
+            ),
+        );
+        let mut payload = status_update_params::compose_broadcast(mesh, text);
+        payload.message_id = crate::a2a::MessageId::from_uuid_str(frame.id.as_str())
+            .expect("the frame id is minted from a uuid, so the payload can reuse it");
+        frame.body =
+            status_update_params::payload_body(&payload).expect("crafted payload serializes");
+        Self { message: frame }
+    }
+
+    /// A sealed `a2a_req` with a `SendMessage` that opens a task on the addressee. The task id is
+    /// the frame id.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the author is a valid nickname.
+    pub fn sealed_task_offer(mesh: &MeshId, params: SealedMsgParams<'_>) -> Self {
+        let SealedMsgParams {
+            author,
+            to,
+            text,
+            seal_key,
+        } = params;
+        let author = Nickname::try_new(author).expect("test author is a valid nickname");
+        let mut frame = Message::new_app(
+            mesh,
+            &author,
+            AppFrameParams::new(
+                wire::app_tag(wire::REQ),
+                Some(to),
+                Some(wire::corr_id(crate::a2a::A2aRpcId::random().as_str())),
+                MessageBody::try_new("").expect("empty body is valid"),
+            ),
+        );
+        let task_id = crate::a2a::TaskId::from_uuid_str(frame.id.as_str())
+            .expect("the frame id is minted from a uuid, so the task can reuse it");
+        let mut payload =
+            status_update_params::send_message_payload(mesh, Some(&task_id), text, None);
+        payload.metadata = Some(serde_json::json!({ "mesh:seq": 1 }));
+        let request =
+            serde_json::json!({ "method": "SendMessage", "params": { "message": payload } });
+        frame.body = habilis_network::protocol::seal_to_body(&seal_key, &request.to_string())
+            .expect("sealing to a published key succeeds");
+        Self { message: frame }
+    }
+
     /// A sealed `a2a_receipt` that says `to` sent frame `ref_id` and that it
     /// was read: what a bystander forges with a frame id it saw in a header.
     ///

@@ -253,3 +253,45 @@ async fn fetch(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use habilis_network::iroh::{EndpointAddr, SecretKey};
+    use habilis_network::ops::blob;
+    use habilis_network::ops::blob::{BlobDigest, BlobTicket};
+    use habilis_network::protocol::{LookupOpts, TicketSecret};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn x6_a_failed_fetch_leaves_the_output_file_unchanged() {
+        let address = EndpointAddr::new(SecretKey::from_bytes(&[3; 32]).public())
+            .with_ip_addr("127.0.0.1:9".parse().expect("the test literal parses"));
+        let dead = BlobTicket::new(
+            address,
+            TicketSecret::from([9u8; blob::SECRET_LEN]),
+            BlobDigest::from([7u8; blob::HASH_LEN]),
+            4,
+            LookupOpts::loopback(),
+            false.into(),
+        )
+        .password(false)
+        .encode();
+        let path = std::env::temp_dir().join(format!("x6-{}.txt", std::process::id()));
+        std::fs::write(&path, "keep me").expect("the temp dir is writable");
+
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            super::fetch(&dead, None, Some(path.clone()), None),
+        )
+        .await;
+
+        let after = std::fs::read_to_string(&path);
+        println!("X6 fetch outcome={outcome:?}");
+        println!("X6 file after={after:?}");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            after.ok().as_deref(),
+            Some("keep me"),
+            "a fetch of a dead ticket destroyed the file that was there"
+        );
+    }
+}
