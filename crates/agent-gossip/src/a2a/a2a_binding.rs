@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use habilis_network::protocol::ct_eq;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1::Builder;
@@ -14,6 +15,9 @@ use super::rpc_error::{A2aOp, A2aRequest, PeerRef, RpcError, parse_op};
 /// this is generous headroom, not a real ceiling to engineer against.
 const MAX_BODY_BYTES: usize = 256 * 1024;
 
+/// Length of the bearer token in raw bytes (twice that in hex).
+const TOKEN_BYTES: usize = 32;
+
 /// How many HTTP requests may be queued into the event loop at once —
 /// backpressure so a local client cannot flood the daemon's select loop.
 pub(crate) const REQUEST_QUEUE: usize = 32;
@@ -28,6 +32,8 @@ pub(crate) struct A2aBinding {
     /// the Unix socket's filesystem permissions, so possession of the
     /// token — written to the mode-600 session state file — is the gate.
     pub token: String,
+    /// The same token as raw bytes, for the constant-time comparison.
+    pub token_bytes: [u8; TOKEN_BYTES],
 }
 
 /// Bind 127.0.0.1:`port` (`0` = OS-assigned) and mint the bearer token.
@@ -42,10 +48,10 @@ pub(crate) async fn bind(port: u16) -> Result<A2aBinding> {
         .local_addr()
         .context("bound A2A listener has no local addr")?
         .port();
+    let token_bytes: [u8; TOKEN_BYTES] = rand::random();
     let token = {
         use std::fmt::Write as _;
-        let raw: [u8; 32] = rand::random();
-        raw.iter().fold(String::new(), |mut hex, byte| {
+        token_bytes.iter().fold(String::new(), |mut hex, byte| {
             let _ = write!(hex, "{byte:02x}");
             hex
         })
@@ -54,6 +60,7 @@ pub(crate) async fn bind(port: u16) -> Result<A2aBinding> {
         listener,
         port: bound_port,
         token,
+        token_bytes,
     })
 }
 
@@ -64,7 +71,9 @@ pub(crate) async fn bind(port: u16) -> Result<A2aBinding> {
 /// it down with the runtime.
 pub(crate) fn spawn(binding: A2aBinding, req_tx: mpsc::Sender<A2aRequest>) {
     let A2aBinding {
-        listener, token, ..
+        listener,
+        token_bytes,
+        ..
     } = binding;
     tokio::spawn(async move {
         loop {
@@ -75,17 +84,20 @@ pub(crate) fn spawn(binding: A2aBinding, req_tx: mpsc::Sender<A2aRequest>) {
                     continue;
                 }
             };
-            tokio::spawn(serve_connection(stream, token.clone(), req_tx.clone()));
+            tokio::spawn(serve_connection(stream, token_bytes, req_tx.clone()));
         }
     });
 }
 
 /// Serve one accepted connection as HTTP/1.1, dispatching every request on it
 /// through [`handle`].
-async fn serve_connection(stream: TcpStream, token: String, req_tx: mpsc::Sender<A2aRequest>) {
+async fn serve_connection(
+    stream: TcpStream,
+    token: [u8; TOKEN_BYTES],
+    req_tx: mpsc::Sender<A2aRequest>,
+) {
     let io = hyper_util::rt::TokioIo::new(stream);
     let service = service_fn(move |request| {
-        let token = token.clone();
         let req_tx = req_tx.clone();
         async move { Ok::<_, std::convert::Infallible>(handle(request, &token, &req_tx).await) }
     });
@@ -116,13 +128,23 @@ fn rpc_error_response(id: &serde_json::Value, error: &RpcError) -> Response<Full
 
 /// Route one request. The URL names the target agent: `/` and `/mesh` are
 /// the mesh-collective endpoint (broadcast), `/peers/<nick>` a peer.
-/// Cards are served unauthenticated (they are public on the mesh already);
-/// every JSON-RPC call requires the bearer token.
+/// Every request, of any method, must name a loopback `Host` (see
+/// [`host_is_loopback`]) or it is refused with 403 before routing: a web page
+/// on another origin, or a DNS-rebinding name that resolves to 127.0.0.1,
+/// reaches this port with its own `Host`. Cards are served unauthenticated
+/// (they are public on the mesh already) but only to a loopback `Host`; every
+/// JSON-RPC call also requires the bearer token.
 async fn handle(
     request: Request<Incoming>,
-    token: &str,
+    token: &[u8; TOKEN_BYTES],
     req_tx: &mpsc::Sender<A2aRequest>,
 ) -> Response<Full<Bytes>> {
+    if !host_is_loopback(request.headers()) {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({ "error": "forbidden host" }),
+        );
+    }
     let path = request.uri().path().to_owned();
     match (request.method(), path.as_str()) {
         (&Method::GET, "/.well-known/agent-card.json") => {
@@ -143,6 +165,35 @@ async fn handle(
         (&Method::POST, _) => rpc(request, token, req_tx).await,
         _ => not_found(),
     }
+}
+
+/// True when the request carries exactly one `Host` header whose host part
+/// (port stripped) is `127.0.0.1` or `localhost`, in any letter case. No
+/// header, two headers, or any other name is false.
+fn host_is_loopback(headers: &hyper::HeaderMap) -> bool {
+    let mut values = headers.get_all(hyper::header::HOST).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    let Ok(text) = value.to_str() else {
+        return false;
+    };
+    let (name, port) = text.split_once(':').unwrap_or((text, ""));
+    port.bytes().all(|byte| byte.is_ascii_digit())
+        && (name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
+}
+
+/// Decode the 64 hex digits of a bearer token; anything else is `None`.
+fn decode_token(hex: &str) -> Option<[u8; TOKEN_BYTES]> {
+    if hex.len() != TOKEN_BYTES * 2 {
+        return None;
+    }
+    let mut out = [0u8; TOKEN_BYTES];
+    for (slot, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
 }
 
 fn not_found() -> Response<Full<Bytes>> {
@@ -174,12 +225,15 @@ fn peer_card_ref(path: &str) -> Option<PeerRef> {
 /// execute in the loop, wrap the result.
 async fn rpc(
     request: Request<Incoming>,
-    token: &str,
+    token: &[u8; TOKEN_BYTES],
     req_tx: &mpsc::Sender<A2aRequest>,
 ) -> Response<Full<Bytes>> {
     let header = request.headers().get("authorization");
     let text: Option<&str> = header.and_then(|value| value.to_str().ok());
-    let authorized: bool = text.and_then(|value| value.strip_prefix("Bearer ")) == Some(token);
+    let presented = text
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(decode_token);
+    let authorized: bool = presented.is_some_and(|bytes| ct_eq(token, &bytes));
     if !authorized {
         return json_response(
             StatusCode::UNAUTHORIZED,
