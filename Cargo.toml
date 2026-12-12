@@ -254,6 +254,7 @@ opt-level = 3
 # dependencies but rebuilds the workspace crates in each test shard, and at 3 that
 # rebuild was 1508 s of CPU (about 5.8 min on a 4-core runner) against 414 s at 1.
 # The handshake math (curve, AEAD, hash) lives in dependencies, so it stays at 3.
+# A change here changes `cache-key` in .github/workflows/ci.yml too: see the note there.
 [profile.ci]
 inherits = "release"
 opt-level = 1
