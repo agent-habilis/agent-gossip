@@ -64,4 +64,3 @@ mod target;
 mod tests;
 mod topic;
 mod topology_cmd;
-pub(crate) mod viewer;

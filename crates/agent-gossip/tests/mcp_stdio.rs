@@ -2283,6 +2283,38 @@ fn a_second_room_is_refused_until_a_leave() {
     );
 }
 
+/// A second MCP server of one session serves the session's room: the room is the session's, not the
+/// server's. It lists the room, acts in it, and its leave stops it, so a join refused with "leave first"
+/// always has a way out.
+#[test]
+fn a_second_server_of_the_session_serves_and_leaves_its_room() {
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn_in_runtime_base(first.runtime_base.clone());
+    let (mesh, _) = first.create_and_get_mesh(10);
+
+    let listed = tool_result_json(&second.tool_call(11, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    assert_eq!(
+        listed["room"]["gossip"],
+        mesh.as_str(),
+        "the second server sees the room of its session: {listed}"
+    );
+    let info = tool_result_json(&second.tool_call(12, "gossip_info", &serde_json::json!({})));
+    assert!(
+        info.is_some(),
+        "the second server acts in the room of its session"
+    );
+    let left = tool_result_json(&second.tool_call(13, "leave_gossip", &serde_json::json!({})))
+        .expect("leave_gossip answers");
+    assert_eq!(left["ok"], true, "the daemon confirmed its stop: {left}");
+    let after = tool_result_json(&first.tool_call(14, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    assert!(
+        after["room"].is_null(),
+        "the leave of either server stops the one room of the session: {after}"
+    );
+}
+
 /// 2 MCP servers of one session, as a harness that runs the server twice, each create a room at the
 /// same time. The session claim is a lock of the runtime folder, so the processes agree: one room
 /// starts and the other create is refused.

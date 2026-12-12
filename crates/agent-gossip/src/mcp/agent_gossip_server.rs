@@ -20,7 +20,7 @@ use rmcp::{RoleServer, ServerHandler, tool, tool_router};
 use super::agent_meta::AgentMeta;
 use super::bell_command::{self, TOPIC_SETTLE_SECS};
 use super::daemon_bridge::{
-    DaemonBridge, DaemonLaunch, DaemonTuning, ResolvedDaemon, terminal_join_error,
+    DaemonBridge, DaemonLaunch, DaemonTuning, ResolvedDaemon, session_refusal, terminal_join_error,
 };
 use super::daemon_cursor::DaemonCursor;
 use super::joined_gossip::JoinedGossip;
@@ -43,7 +43,6 @@ use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
-use crate::cli::session_claim;
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
@@ -126,10 +125,10 @@ impl AgentGossipServer {
         nickname: Option<&Nickname>,
     ) -> Result<Option<ResolvedDaemon>, McpError> {
         let Some(daemon) = self.bridge.live().await? else {
-            return Ok(None);
+            return refuse_if_in_a_room().map(|()| None);
         };
         if daemon.mesh.as_str() != gossip_id {
-            return Err(already_in(&daemon));
+            return refuse_if_in_a_room().map(|()| None);
         }
         if nickname.is_some_and(|wanted| *wanted != daemon.nickname) {
             return Err(McpError::invalid_params(
@@ -259,9 +258,7 @@ impl AgentGossipServer {
         }
 
         let membership = self.bridge.lock_membership().await;
-        if let Some(daemon) = self.bridge.live().await? {
-            return Err(already_in(&daemon));
-        }
+        refuse_if_in_a_room()?;
         let (result, _) = self
             .bridge
             .spawn_daemon(DaemonLaunch {
@@ -1042,15 +1039,13 @@ async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult
     ok_json(DiscoverResult { gossips })
 }
 
-/// The refusal of a join while the session is in `daemon`'s room. The daemon also refuses it, as the
-/// check that holds for a sibling server or the CLI; this one answers before a launch, with no
-/// launcher text around it.
-fn already_in(daemon: &ResolvedDaemon) -> McpError {
-    let label = format!("#{}", daemon.name);
-    McpError::invalid_params(
-        session_claim::already_in(&label, daemon.nickname.as_str()),
-        None,
-    )
+/// Refuse a create or a join while the session is in a room, with the daemon's own check: one model
+/// of the session's room for the tools and the daemon.
+fn refuse_if_in_a_room() -> Result<(), McpError> {
+    match session_refusal()? {
+        Some(refusal) => Err(McpError::invalid_params(refusal, None)),
+        None => Ok(()),
+    }
 }
 
 /// The gossip id a join target names. An invite hides it until it is redeemed, so it is redeemed

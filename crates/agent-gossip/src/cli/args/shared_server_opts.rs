@@ -67,11 +67,6 @@ pub(crate) struct SharedServerOpts {
     #[arg(long, requires = "session_pid", default_value_t = false)]
     pub detach: bool,
 
-    /// Internal: the MCP server that starts and serves this daemon, so 2
-    /// servers of one session keep their rooms apart.
-    #[arg(long, hide = true, value_name = "PID", requires = "session_pid")]
-    pub holder_pid: Option<u32>,
-
     /// Internal: this process is the daemon that the `--detach` launcher with
     /// this pid started.
     #[arg(long, hide = true, value_name = "PID", conflicts_with = "detach")]

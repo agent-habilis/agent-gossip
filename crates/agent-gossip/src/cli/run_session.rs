@@ -44,28 +44,22 @@ fn validate_state_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The owner and holder this daemon records in its state file, each read once with its start time.
-/// It runs before the launcher detaches and before the mesh is set up, so a bad pid fails the start
-/// with one line and leaves no endpoint, lock or key behind.
+/// The owner this daemon records in its state file, read once with its start time. It runs before the
+/// launcher detaches and before the mesh is set up, so a bad pid fails the start with one line and
+/// leaves no endpoint, lock or key behind.
 fn ownership(shared: &SharedServerOpts) -> Result<DaemonOwnership> {
-    let live = |flag: &str, pid: u32| {
+    let live = |pid: u32| {
         // Init outlives every session, so a daemon owned by it would never stop.
         if pid <= 1 {
             bail!(
-                "--{flag} {pid} is init or invalid: give the pid of a live process greater than 1"
+                "--session-pid {pid} is init or invalid: give the pid of a live process greater than 1"
             );
         }
-        ProcessRef::live(pid).ok_or_else(|| anyhow::anyhow!("--{flag} {pid} names no live process"))
+        ProcessRef::live(pid)
+            .ok_or_else(|| anyhow::anyhow!("--session-pid {pid} names no live process"))
     };
     Ok(DaemonOwnership {
-        owner: shared
-            .session_pid
-            .map(|pid| live("session-pid", pid))
-            .transpose()?,
-        holder: shared
-            .holder_pid
-            .map(|pid| live("holder-pid", pid))
-            .transpose()?,
+        owner: shared.session_pid.map(live).transpose()?,
     })
 }
 

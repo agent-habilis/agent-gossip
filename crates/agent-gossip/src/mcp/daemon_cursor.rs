@@ -23,6 +23,10 @@ const LOCK_GIVE_UP: Duration = Duration::from_secs(5);
 /// server, so a cursor kept in the memory of the server would start the next server at seq 0 and
 /// replay the whole history. The file is named by the pid and the start time of the daemon: a new
 /// daemon of the same gossip numbers its events from 1 again, and gets a new cursor that starts at 0.
+///
+/// Every MCP server of the session shares it. The servers serve one agent, so a message read through
+/// either has reached it; a cursor per server would replay the whole history to each new server,
+/// whether a second one or the next after a restart.
 pub(crate) struct DaemonCursor {
     path: PathBuf,
 }
@@ -59,8 +63,8 @@ impl DaemonCursor {
 }
 
 /// The cursor writes of every MCP server, 1 at a time. 2 `fetch_messages` calls at once would otherwise
-/// both pass the compare and the older seq could land last, moving the cursor back. A daemon that the CLI
-/// started serves every server of its session, so 2 server processes can write 1 cursor, and a file lock
+/// both pass the compare and the older seq could land last, moving the cursor back. A daemon serves every
+/// server of its session, so 2 server processes can write 1 cursor, and a file lock
 /// keeps them apart. The mutex keeps apart the threads of 1 server: `File::lock` promises nothing about 2
 /// handles of 1 process. Both locks are taken without blocking the thread: the server runs on 1 thread,
 /// and a blocked lock would stall every other tool call.

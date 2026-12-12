@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -15,8 +14,7 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::OwnedDaemon;
-use crate::cli::viewer::Viewer;
-use crate::cli::{password_flag, send, session};
+use crate::cli::{password_flag, send, session, session_claim};
 use crate::process_ref::ProcessRef;
 
 #[derive(Debug, Clone)]
@@ -85,26 +83,15 @@ impl DaemonBridge {
 
     /// The live daemon of this session that answers `Info`. A session is in one room at a time.
     async fn session_daemon(&self) -> Option<SessionDaemon> {
-        let daemons = owned_daemons();
-        if daemons.is_empty() {
-            return None;
-        }
-        let gossips: Vec<&str> = daemons
-            .iter()
-            .map(|daemon| daemon.gossip.as_str())
-            .collect();
-        let in_rooms = info_response::live_daemons_in(&gossips).await;
-        let mut owned: HashMap<u32, (ProcessRef, Option<String>)> = daemons
+        let daemon = owned_daemons().into_iter().next()?;
+        let in_room = info_response::live_daemons_in(&[daemon.gossip.as_str()]).await;
+        let info = in_room
             .into_iter()
-            .map(|daemon| (daemon.process.pid, (daemon.process, daemon.pubkey)))
-            .collect();
-        in_rooms.into_iter().find_map(|info| {
-            let (process, pubkey) = owned.remove(&info.pid)?;
-            Some(SessionDaemon {
-                info,
-                process,
-                pubkey,
-            })
+            .find(|info| info.pid == daemon.process.pid)?;
+        Some(SessionDaemon {
+            info,
+            process: daemon.process,
+            pubkey: daemon.pubkey,
         })
     }
 
@@ -148,13 +135,7 @@ impl DaemonBridge {
         let exe = std::env::current_exe().map_err(|error| {
             McpError::internal_error(format!("locate agent-gossip binary: {error}"), None)
         })?;
-        let viewer = server_viewer()?;
-        let Viewer::Server { session, server } = viewer else {
-            return Err(McpError::internal_error(
-                "this MCP server has no server identity".to_owned(),
-                None,
-            ));
-        };
+        let session = server_session()?;
 
         let mut command = Command::new(exe);
         if let Some(base) = crate::runtime_base::override_path() {
@@ -165,10 +146,9 @@ impl DaemonBridge {
         if stdin_secret.is_some() {
             command.arg("--password-stdin");
         }
-        // The session owns the daemon, so the room outlives a restart of this server, and the server
-        // holds it, so a live sibling server under the same session leaves it alone.
+        // The session owns the daemon, so the room outlives a restart of this server and serves every
+        // server of the session.
         command.arg("--session-pid").arg(session.pid.to_string());
-        command.arg("--holder-pid").arg(server.pid.to_string());
         command.arg("--detach");
         command
             .arg("--ping-window-secs")
@@ -262,7 +242,7 @@ impl DaemonBridge {
     /// join does, so a join at once cannot pick the daemon that this leave stops.
     pub(crate) async fn leave(&self) -> Result<LeaveResult, McpError> {
         let _membership = self.lock_membership().await;
-        let targets = match session::try_owned_daemons(server_viewer()?) {
+        let targets = match session::try_owned_daemons(server_session()?) {
             Ok(daemons) => daemons,
             Err(error) => {
                 return Ok(LeaveResult::unconfirmed(format!(
@@ -367,13 +347,12 @@ pub(crate) fn terminal_join_error(
     gossip: &str,
     nickname: Option<&str>,
 ) -> Result<McpError, McpError> {
-    let Viewer::Server { session, .. } = server_viewer()? else {
-        return Err(McpError::internal_error(
-            "this MCP server has no server identity".to_owned(),
-            None,
-        ));
-    };
-    let command = terminal_join_command(shell_word::this_invocation(), gossip, nickname, session);
+    let command = terminal_join_command(
+        shell_word::this_invocation(),
+        gossip,
+        nickname,
+        server_session()?,
+    );
     Ok(McpError::invalid_params(
         format!(
             "this gossip is password-protected. The password must not pass through this chat: ask the user to run `{command}` in their own terminal, type the password (it does not show), and press Enter. The room is then in `list_gossips`."
@@ -416,36 +395,39 @@ struct LaunchedIdentity {
     pid: u32,
 }
 
-/// This server as the viewer of its session's daemons.
-fn server_viewer() -> Result<Viewer, McpError> {
+/// The refusal of a create or a join, if this server's session is already in a room: the check the
+/// daemon makes under its claim, made before a launch so the error carries no launcher text.
+pub(crate) fn session_refusal() -> Result<Option<String>, McpError> {
+    Ok(session_claim::refusal(server_session()?))
+}
+
+/// The agent session of this server, whose room the server serves.
+fn server_session() -> Result<ProcessRef, McpError> {
     let server = ProcessRef::live(std::process::id()).ok_or_else(|| {
         McpError::internal_error("read the start time of this MCP server".to_owned(), None)
     })?;
     let parent = process::parent_of(server.pid)
         .filter(|pid| *pid > 1)
         .and_then(ProcessRef::live);
-    viewer_for(server, parent)
+    session_for(server, parent)
 }
 
 /// The session is the harness that runs this server: its `parent`. A parent that is init, or unknown,
 /// names no harness, so the server is its own session and its room ends with it.
-fn viewer_for(server: ProcessRef, parent: Option<ProcessRef>) -> Result<Viewer, McpError> {
-    let session = match parent {
-        Some(parent) => parent,
+fn session_for(server: ProcessRef, parent: Option<ProcessRef>) -> Result<ProcessRef, McpError> {
+    match parent {
+        Some(parent) => Ok(parent),
         // A daemon refuses pid 1 as its session, so no room could start.
-        None if server.pid <= 1 => {
-            return Err(McpError::internal_error(
-                "this MCP server runs as init (pid 1), so it names no agent session that a room can belong to: run it under an agent harness".to_owned(),
-                None,
-            ));
-        }
-        None => server,
-    };
-    Ok(Viewer::Server { session, server })
+        None if server.pid <= 1 => Err(McpError::internal_error(
+            "this MCP server runs as init (pid 1), so it names no agent session that a room can belong to: run it under an agent harness".to_owned(),
+            None,
+        )),
+        None => Ok(server),
+    }
 }
 
 fn owned_daemons() -> Vec<OwnedDaemon> {
-    server_viewer().map_or_else(|_| Vec::new(), session::owned_daemons)
+    server_session().map_or_else(|_| Vec::new(), session::owned_daemons)
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {
@@ -589,7 +571,7 @@ mod tests {
     #[test]
     fn a_server_that_runs_as_init_names_no_session() {
         let init = ProcessRef { pid: 1, start: 7 };
-        let error = super::viewer_for(init, None).expect_err("pid 1 is no agent session");
+        let error = super::session_for(init, None).expect_err("pid 1 is no agent session");
         assert!(
             error.message.contains("runs as init"),
             "the error says why no room can start: {}",

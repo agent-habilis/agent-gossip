@@ -15,7 +15,6 @@ use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
 use super::daemon_ownership::DaemonOwnership;
 use super::owned_daemon::OwnedDaemon;
 use super::target::Target;
-use super::viewer::Viewer;
 use super::{bell, leftovers, read_member, state_document};
 use crate::process_ref::ProcessRef;
 use crate::runtime_base;
@@ -99,8 +98,8 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     }
 }
 
-fn owned_by(target: &Target, viewer: Viewer) -> bool {
-    viewer.owns(target.ownership)
+fn owned_by(target: &Target, session: ProcessRef) -> bool {
+    target.ownership.owner == Some(session)
 }
 
 /// The state file of the live daemon whose process is `pid`, from its record in the registry. The
@@ -118,25 +117,25 @@ fn state_file_of_pid_in(base: &Path, pid: u32) -> Option<PathBuf> {
     })
 }
 
-/// The live daemons that `viewer` owns, found through the registry and the owner each state file records.
-pub(crate) fn owned_daemons(viewer: Viewer) -> Vec<OwnedDaemon> {
-    owned_among(discover(&runtime_base()), viewer)
+/// The live daemons of `session`, found through the registry and the owner each state file records.
+pub(crate) fn owned_daemons(session: ProcessRef) -> Vec<OwnedDaemon> {
+    owned_among(discover(&runtime_base()), session)
 }
 
-/// The live daemons that `viewer` owns, or the error that kept a record from being read: a list that
+/// The live daemons of `session`, or the error that kept a record from being read: a list that
 /// skipped a record can miss a daemon that runs, so a stop must not trust it.
-pub(crate) fn try_owned_daemons(viewer: Viewer) -> io::Result<Vec<OwnedDaemon>> {
-    Ok(owned_among(try_discover(&runtime_base())?, viewer))
+pub(crate) fn try_owned_daemons(session: ProcessRef) -> io::Result<Vec<OwnedDaemon>> {
+    Ok(owned_among(try_discover(&runtime_base())?, session))
 }
 
-/// The live daemons of the runtime base `base` that `viewer` owns.
-pub(super) fn owned_daemons_in(base: &Path, viewer: Viewer) -> Vec<OwnedDaemon> {
-    owned_among(discover(base), viewer)
+/// The live daemons of the runtime base `base` that `session` owns.
+pub(super) fn owned_daemons_in(base: &Path, session: ProcessRef) -> Vec<OwnedDaemon> {
+    owned_among(discover(base), session)
 }
 
-fn owned_among(live: Vec<Target>, viewer: Viewer) -> Vec<OwnedDaemon> {
+fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {
     live.into_iter()
-        .filter(|target| owned_by(target, viewer))
+        .filter(|target| owned_by(target, session))
         .map(|target| OwnedDaemon {
             gossip: target.mesh,
             name: target.name,
@@ -249,7 +248,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         )
     } else {
         let anchor = session_anchor(session_pid, parent)?;
-        split_owned(live, |target| owned_by(target, Viewer::Session(anchor)))
+        split_owned(live, |target| owned_by(target, anchor))
     };
 
     let stopped = stop(matched).await;
@@ -411,7 +410,7 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
 }
 
 fn owned_sessions(live: Vec<Target>, anchor: ProcessRef) -> (Vec<Target>, usize) {
-    split_owned(live, |target| owned_by(target, Viewer::Session(anchor)))
+    split_owned(live, |target| owned_by(target, anchor))
 }
 
 /// The sessions that are serving but have no bell armed. A session still
@@ -496,7 +495,6 @@ mod tests {
         split_owned, state_file_of_pid_in, stop_daemon_in, unarmed,
     };
     use crate::cli::daemon_ownership::DaemonOwnership;
-    use crate::cli::viewer::Viewer;
     use crate::process_ref::ProcessRef;
 
     /// A mesh id that the engine accepts, for the records that these tests write.
@@ -690,7 +688,7 @@ mod tests {
 
         let listed = discover(&base);
         std::fs::remove_file(&state).expect("the temp dir is writable");
-        let owned = super::owned_among(listed, Viewer::Session(ProcessRef { pid: 5, start: 6 }));
+        let owned = super::owned_among(listed, ProcessRef { pid: 5, start: 6 });
         let _ = std::fs::remove_dir_all(&base);
 
         assert_eq!(owned.len(), 1, "the session owns its daemon");
@@ -913,12 +911,12 @@ mod tests {
             .expect("the test process runs, so its start time is readable");
         let mut daemon = target("aaaa", "one-two", u32::MAX);
         assert!(
-            !owned_by(&daemon, Viewer::Session(own)),
+            !owned_by(&daemon, own),
             "a daemon that records no owner belongs to no session"
         );
         daemon.ownership.owner = Some(own);
         assert!(
-            owned_by(&daemon, Viewer::Session(own)),
+            owned_by(&daemon, own),
             "the session the daemon recorded owns it"
         );
     }
