@@ -240,17 +240,45 @@ async fn fetch(
             blob::fetch(&ticket, &mut stdout, password).await?;
         }
         Some(path) => {
-            let mut file = tokio::fs::File::create(&path).await?;
-            if let Err(error) = blob::fetch(&ticket, &mut file, password).await {
-                // fetch verifies the hash as it streams; a partial file
-                // from a failed transfer is meaningless, so drop it.
-                drop(file);
-                let _ = tokio::fs::remove_file(&path).await;
-                return Err(error.into());
-            }
+            fetch_to_file(&ticket, &path, password).await?;
             println!("{}", path.display());
         }
     }
+    Ok(())
+}
+
+/// Receive into a new file next to `path`, then rename it onto `path`, so that a failed
+/// transfer leaves what was there.
+async fn fetch_to_file(
+    ticket: &BlobTicket,
+    path: &std::path::Path,
+    password: Option<habilis_network::protocol::Password>,
+) -> Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{:016x}.part", rand::random::<u64>()));
+    let part = std::path::PathBuf::from(part);
+    let mut file = tokio::fs::File::create_new(&part).await?;
+    let received = receive(ticket, &mut file, password).await;
+    drop(file);
+    let moved = match received {
+        Ok(()) => tokio::fs::rename(&part, path).await.map_err(Into::into),
+        Err(error) => Err(error),
+    };
+    if moved.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
+    }
+    moved
+}
+
+async fn receive(
+    ticket: &BlobTicket,
+    file: &mut tokio::fs::File,
+    password: Option<habilis_network::protocol::Password>,
+) -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+
+    blob::fetch(ticket, file, password).await?;
+    file.flush().await?;
     Ok(())
 }
 

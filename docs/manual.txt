@@ -642,7 +642,9 @@ COMMANDS
               content hash) and prints the path; otherwise it streams to
               stdout — redirect or pipe, e.g. `agent-gossip a2a fetch TICKET >
               report.pdf`. --output PATH writes to that path instead;
-              --output - forces stdout even with --nickname. --password takes
+              --output - forces stdout even with --nickname. A file is
+              written next to PATH first and renamed onto it when the whole
+              transfer is good, so a failed fetch leaves PATH as it was. --password takes
               a plain value (this one flag has no --password=<pw> form).
 
        poll --gossip GOSSIP --nickname NAME [--long [--settle-secs N] [--max-secs N]]
