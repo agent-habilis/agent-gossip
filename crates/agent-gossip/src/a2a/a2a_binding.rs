@@ -133,8 +133,10 @@ fn rpc_error_response(id: &serde_json::Value, error: &RpcError) -> Response<Full
 /// [`host_is_loopback`]) or it is refused with 403 before routing: a
 /// DNS-rebinding name that resolves to 127.0.0.1 reaches this port carrying
 /// its own foreign `Host`. (A cross-origin fetch to `127.0.0.1:<port>` sends
-/// `Host: 127.0.0.1:<port>` and passes this check; the bearer token is what
-/// stops it from calling JSON-RPC.) Cards are served unauthenticated
+/// `Host: 127.0.0.1:<port>` and passes this check. A page can fetch a card,
+/// which needs no token, but cannot read it: no response carries an
+/// `Access-Control-Allow-Origin` header. The bearer token is what stops it
+/// from calling JSON-RPC.) Cards are served unauthenticated
 /// (they are public on the mesh already) but only to a loopback `Host`; every
 /// JSON-RPC call also requires the bearer token.
 async fn handle(
