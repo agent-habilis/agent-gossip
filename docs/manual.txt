@@ -1427,7 +1427,10 @@ A2A
               Authorization: Bearer <token>. A request whose Host header
               is not 127.0.0.1 or localhost (any port or none, any case),
               or that has no Host or two, gets 403: this defeats DNS
-              rebinding, and the cards need a loopback Host as well.
+              rebinding, and the cards need a loopback Host as well. A
+              reverse proxy in front of the endpoint must send a loopback
+              Host, and a client that sends no Host header (an HTTP/1.0
+              client, for example) is refused.
               <peer> is a nickname or the
               64-digit hex of an author key. A nickname names the one live
               member that uses it, or else the one quiet member. If two or
