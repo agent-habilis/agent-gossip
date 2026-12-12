@@ -490,7 +490,9 @@ COMMANDS
                     worker error that arrives after the deadline, such as a
                     full quota, is not seen, and the task is cancelled at the
                     task timeout) or a follow-up into a task
-                    (--task-id: an answer / approval / change; a follow-up
+                    (--task-id: an answer / approval / change; --approve
+                    marks the approval of a result in review, see below;
+                    a follow-up
                     to a task that is already closed is not surfaced to the
                     worker, and a follow-up that reuses a messageId gets the
                     task snapshot as its answer but is not shown to the
@@ -579,8 +581,9 @@ COMMANDS
                   [--waiting-on user|initiator]
               As the WORKER on a task you're serving, emit a TaskStatusUpdate
               (the A2A streaming plane): STATE is working (accept/resume),
-              input-required (a question, or "please review" after an
-              artifact), completed (close it after the initiator approves),
+              input-required (a question), completed (close a task that
+              has no result to review; an approval closes a result for
+              you),
               failed, or canceled. --text becomes the status message. Pushed
               fire-and-forget to the other party.
 
@@ -628,8 +631,12 @@ COMMANDS
        a2a artifact --gossip GOSSIP --nickname NAME --task-id UUID
                     [--text TEXT] [--file PATH] [--file-name NAME] [--file-mime MIME]
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
-              Parks the task in input-required for the initiator's approval;
-              on approval emit `a2a status --state completed`. --file attaches
+              Parks the task in input-required for the initiator's review:
+              send no input-required status after it. The initiator's
+              approval (a2a call --approve) closes the task for you: your
+              daemon sends the completed status on it, and your agent is
+              not woken. A follow-up without --approve asks for changes:
+              rework, and send a new artifact. --file attaches
               a file as the result, transferred peer-to-peer over the blob
               channel and referenced as a Part.url ticket the receiver fetches
               with `a2a fetch` — for binaries too large to inline (--text is
@@ -804,12 +811,21 @@ COMMANDS
                   result.task.id; if it carries metadata mesh:unconfirmed true,
                   the opening is sent but unconfirmed: track the id, do not
                   send it again). Follow-ups
-                  (answers, approval, change requests) are `a2a call --method
-                  SendMessage --task-id <id> --text ...`.
+                  (answers, change requests) are `a2a call --method
+                  SendMessage --task-id <id> --text ...`. The approval of a
+                  result in review adds --approve: the worker's daemon then
+                  completes the task, with no turn of the worker's agent and
+                  no wake of yours for that end. Its text is only a note for
+                  the record (default "approved"): it cannot ask for anything.
+                  --approve on a task whose result does not wait on your
+                  review is refused with -32602. An approval that is lost
+                  leaves the task working, so the overdue alarm raises it.
                 • The WORKER drives its own status with `a2a status` (working /
                   input-required / completed / failed) and returns the result
-                  with `a2a artifact`. The worker authors `completed` after the
-                  initiator's approval.
+                  with `a2a artifact`. The worker's daemon authors `completed`
+                  on the initiator's approval. A mesh:approve from a peer that
+                  is not the task's initiator, or on a task that is not in
+                  review, is an ordinary follow-up.
 
               Two delegation flows differ only in how the agent uses the task
               (no wire marker): a report-back TASK returns a result the
@@ -1521,8 +1537,8 @@ A2A
               sealed to that peer. Neither is a task: a task is created by a
               directed SendMessage (request/response) — the initiator's daemon mints the task id
               and the response returns the Task — then the worker pushes status/artifact
-              updates and authors the completed status after the initiator's
-              approval (native A2A server-completes).
+              updates, and its daemon authors the completed status on the
+              initiator's approval (native A2A server-completes).
 
        local JSON-RPC binding (off by default; --a2a-serve [PORT])
               A JSON-RPC 2.0 endpoint on 127.0.0.1 (PORT omitted or 0 =
@@ -2114,7 +2130,7 @@ MCP SERVER
               method (SendMessage for task creation or a follow-up, GetTask,
               ListTasks, CancelTask — the task reads are scoped to tasks you
               share with that peer; default SendMessage), text, task_id, label,
-              params, timeout_secs. For SendMessage, text is the brief or
+              approve, params, timeout_secs. For SendMessage, text is the brief or
               follow-up, task_id the open task it follows (omit it to open a
               new task: your daemon mints the id and the response returns the
               Task) and label a one-line name; the server builds the A2A
@@ -2122,7 +2138,10 @@ MCP SERVER
               task_id names the task. params is the raw JSON-RPC params object
               and overrides them; a JSON string holding an object is read as
               that object, and an empty object, "" or "null" counts as left
-              out. A SendMessage with a blank text is refused. A <nick>
+              out. A SendMessage with a blank text is refused, except an
+              approval: approve true on a follow-up of a result in review
+              closes the task on the worker's daemon (text defaults to
+              "approved", and cannot ask for anything). A <nick>
               wrapper around to is dropped.
 
        task_status
@@ -2140,7 +2159,8 @@ MCP SERVER
        task_artifact
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
               Args: task_id, text. Parks the task in input-required for the
-              initiator's approval; on approval emit task_status "completed".
+              initiator's review; the initiator's approval closes the task
+              for you, with no turn.
               Returns {"ok":true,"id":...}.
 
        fetch_messages

@@ -33,8 +33,16 @@ pub(crate) struct CallArgs {
     #[arg(long)]
     pub label: Option<String>,
 
+    /// Approve the result in review of `--task-id`: the worker's daemon
+    /// completes the task, with no turn of the worker's agent. `--text` is
+    /// then only a note for the record (default "approved"): an approval
+    /// cannot ask for anything, so to ask for changes send a follow-up
+    /// without it.
+    #[arg(long)]
+    pub approve: bool,
+
     /// The raw JSON-RPC params object. Overrides `--text` / `--task-id` /
-    /// `--label`.
+    /// `--label` / `--approve`.
     #[arg(long)]
     pub params: Option<String>,
 

@@ -37,6 +37,12 @@ pub(crate) struct A2aCallArgs {
     /// A one-line name for a new task, shown to both parties.
     #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
     pub(crate) label: Option<String>,
+    /// Set to true on a follow-up (`task_id`) that approves the worker's result in review: the
+    /// worker's daemon completes the task, with no turn of the worker's agent. The `text` is then
+    /// only a note for the record (default "approved"): an approval cannot ask for anything, so to
+    /// ask for changes send a follow-up without it.
+    #[serde(default)]
+    pub(crate) approve: bool,
     /// The raw JSON-RPC params object, only for what `text` / `task_id` / `label` cannot say.
     /// Overrides them. For "`SendMessage`": `{"message": {"messageId": "<uuid>", "role":
     /// "user", "parts": [{"kind": "text", "text": "..."}]}}`; for "`GetTask`": `{"id":

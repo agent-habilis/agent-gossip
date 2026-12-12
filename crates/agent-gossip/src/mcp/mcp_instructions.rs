@@ -85,13 +85,14 @@ reminders and no alarms until the initiator's next leg, which ends the park, so 
 if there is still nothing to do. A question that needs an answer is \"input-required\", not a park. \
 A parked task still ends after 24 hours with no leg. When a check-in of your worker parks a task, \
 you owe it no answer; object with a follow-up only if you expected work. \
-`task_status` \"failed\" with a note to decline, `task_artifact` to return \
-the result — which parks the task in input-required for the initiator's approval — and `task_status` \"completed\" \
-once that approval arrives as a message leg on the same task. Only you can \
-close it. To INITIATE a task, call `a2a_call` with `to`, `text` (the brief) and \
+`task_status` \"failed\" with a note to decline, and `task_artifact` to return \
+the result, which parks the task in input-required for the initiator's review: send no input-required \
+status after it. The initiator's approval closes the task for you: your daemon completes it, and you get \
+no turn. A follow-up without approval asks for changes: rework, and send a new artifact. \
+`task_status` \"completed\" closes a task that has no result to review. To INITIATE a task, call `a2a_call` with `to`, `text` (the brief) and \
 `label`, and no `task_id`: the server builds the A2A message, so never write `params` by hand; the response carries the task (an unanswered opening comes back as a submitted task marked `mesh:unconfirmed`: follow it, never resend). Every later leg of \
-yours is `a2a_call` with `text` and that `task_id` — including the approval \
-that lets the worker close. When a \"task_overdue\" wakes you, check the task \
+yours is `a2a_call` with `text` and that `task_id`. To approve a result, pass `approve` true: it closes \
+the task, and its text cannot ask for anything, so to ask for changes send a follow-up without it. When a \"task_overdue\" wakes you, check the task \
 with `a2a_call` GetTask, then send one follow-up on it asking for a check-in; \
 for a task \"not_picked_up\", the follow-up repeats the brief's key ask on the \
 same task, never a new task. When the event carries \"last_nudge\", tell your \

@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use agent_gossip::a2a::status_update_params::{self, Progress};
-use agent_gossip::output_event::{OutputEvent, TaskGoneReason};
+use agent_gossip::output_event::{LegNews, OutputEvent, TaskGoneReason};
 use agent_gossip::{TaskId, TaskState};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, task_id_of, three_peers};
@@ -426,6 +426,124 @@ async fn a_cancel_that_names_another_peer_is_refused_and_ends_nothing() {
     alice.leave().await;
     bob.leave().await;
     gamma.leave().await;
+}
+
+/// The approval of a follow-up, as `a2a_call` with `approve` builds it.
+fn approval(mesh: &str, task_id: &TaskId) -> serde_json::Value {
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        &agent_gossip::MeshId::from(mesh),
+        Some(task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = serde_json::json!({ "mesh:approve": true });
+    serde_json::json!({ "message": message })
+}
+
+/// An approval closes the task with no turn for either agent: the worker's daemon completes the
+/// result it holds in review without surfacing the approval to its agent, and the initiator's
+/// daemon takes the `completed` as the end it asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_closes_the_task_with_no_turn_for_either_agent() {
+    let mut alice = InProcNode::create("t-approve").await;
+    let mut bob = InProcNode::join(&alice.mesh, "t-approve-bob").await;
+    common::warm_up(&alice, &mut [&mut bob]).await;
+    let task_id = task_id_of(&alice.create_task("t-approve-bob", "build it").await);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+    bob.task_artifact(&task_id, "built").await;
+    assert!(
+        alice
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "the result waits on alice's review"
+    );
+    let briefs_seen = peer_messages(bob.events());
+
+    let approved = alice
+        .a2a_call(
+            "t-approve-bob",
+            "SendMessage",
+            approval(&alice.mesh, &task_id),
+        )
+        .await;
+    assert_eq!(
+        approved["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "the approving call reads the task closed, so its agent asks no more: {approved}"
+    );
+    assert_eq!(
+        served_state(&alice, "t-approve-bob", &task_id).await,
+        "TASK_STATE_COMPLETED",
+        "the worker's daemon completed the task"
+    );
+    let woken = |events: &[OutputEvent]| {
+        events.iter().any(|event| {
+            let gap = matches!(event, OutputEvent::TaskGap { .. });
+            let unasked_end = matches!(
+                event,
+                OutputEvent::Task { message, is_self: false, news, .. }
+                    if *news != LegNews::Expected
+                        && status_update_params::frame_task_state(message) == Some(TaskState::Completed)
+            );
+            gap || unasked_end
+        })
+    };
+    assert!(
+        !alice.wait_for(Duration::from_secs(2), woken).await,
+        "the end is the one alice asked for, so nothing about it wakes her"
+    );
+    assert_eq!(
+        peer_messages(bob.events()),
+        briefs_seen,
+        "the approval asks bob's agent for nothing, so it does not surface"
+    );
+
+    alice.leave().await;
+    bob.leave().await;
+}
+
+/// An approval is only for a result that waits on review: on a task that works, the initiator's
+/// daemon refuses it, and nothing is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_without_a_result_in_review_is_refused() {
+    let alice = InProcNode::create("t-approve-early").await;
+    let mut bob = InProcNode::join(&alice.mesh, "t-approve-early-bob").await;
+    common::warm_up(&alice, &mut [&mut bob]).await;
+    let task_id = task_id_of(&alice.create_task("t-approve-early-bob", "build it").await);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+    let refused = alice
+        .a2a_call(
+            "t-approve-early-bob",
+            "SendMessage",
+            approval(&alice.mesh, &task_id),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["code"], -32602,
+        "an approval needs a result in review: {refused}"
+    );
+    assert_eq!(
+        served_state(&alice, "t-approve-early-bob", &task_id).await,
+        "TASK_STATE_SUBMITTED",
+        "the task goes on"
+    );
+
+    alice.leave().await;
+    bob.leave().await;
+}
+
+/// How many messages of its peer the node surfaced: a brief or a follow-up, which ask its agent to
+/// act.
+fn peer_messages(events: &[OutputEvent]) -> usize {
+    let is_message =
+        |event: &&OutputEvent| matches!(event, OutputEvent::TaskMessage { is_self: false, .. });
+    events.iter().filter(is_message).count()
 }
 
 /// How many canceled legs of its peer the node surfaced.

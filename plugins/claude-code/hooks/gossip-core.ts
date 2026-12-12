@@ -334,9 +334,12 @@ export function formatEventLine(ev: SurfacedEvent): string {
 }
 
 // A short cue after a task line that asks something of the agent, naming the tool that answers it: a
-// weak model otherwise replies with send_msg, or closes a task before its initiator approves.
-export const WORKER_TASK_CUE = '[worker: task_status / task_artifact; close only after approval]';
-export const INITIATOR_TASK_CUE = '[reply or approve: a2a_call with task_id]';
+// weak model otherwise replies with send_msg. An approval closes the task on the worker's daemon, so the
+// worker never closes a result itself, and the initiator approves with the flag, not with words: words
+// with no flag are a request for changes.
+export const WORKER_TASK_CUE = '[worker: task_status / task_artifact; an approval closes the task for you]';
+export const INITIATOR_TASK_CUE = '[reply: a2a_call with task_id]';
+export const RESULT_CUE = '[review: a2a_call with task_id and approve: true closes it; to ask for changes, a follow-up without it]';
 // The cues of an overdue alarm. A follow-up from the initiator's agent is what usually unsticks a
 // quiet worker; on the last nudge the user decides, and a task that was never picked up gets its ask
 // again on the same task, since a new one would leave the first open.
@@ -361,7 +364,7 @@ function taskLine(ev: SurfacedEvent, where: string): string {
   const tail = `from ${from} in ${where} (task_id=${ev.task_id ?? ''}): ${ev.body ?? ev.text ?? ''}`;
   if (ev.kind === 'message') return `💬 task ${tail} ${WORKER_TASK_CUE}`;
   if (ev.state === 'input-required' && ev.kind === 'artifact-update') {
-    return `💬 task result ${tail} ${INITIATOR_TASK_CUE}`;
+    return `💬 task result ${tail} ${RESULT_CUE}`;
   }
   if (ev.state === 'input-required' && ev.kind === 'status-update') {
     return `💬 task question ${tail} ${INITIATOR_TASK_CUE}`;

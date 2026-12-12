@@ -254,7 +254,7 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         "mesh:peer": rec.peer.as_str(),
         "mesh:role": role(rec.role),
         "mesh:ball": role(rec.ball()),
-        "mesh:review": rec.review,
+        "mesh:review": rec.review == task_record::Review::Awaiting,
         META_SEQ: rec.applied_seq,
     });
     if !rec.waiting.is_nobody() {

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agent_gossip::a2a::Waiting;
 use agent_gossip::a2a::status_update_params::{self, Progress};
-use agent_gossip::{CheckinNews, OutputEvent, TaskId, TaskState};
+use agent_gossip::{LegNews, OutputEvent, TaskId, TaskState};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, task_id_of};
 
@@ -138,7 +138,7 @@ async fn a_park_is_news_once_and_the_initiators_next_leg_ends_it() {
 /// How many check-ins of the peer the node surfaced as news of a park.
 fn parks(events: &[OutputEvent]) -> usize {
     let is_park = |event: &&OutputEvent| {
-        matches!(event, OutputEvent::Task { message, is_self: false, checkin: CheckinNews::Parked, .. }
+        matches!(event, OutputEvent::Task { message, is_self: false, news: LegNews::Parked, .. }
             if status_update_params::frame_task_state(message) == Some(TaskState::Working))
     };
     events.iter().filter(is_park).count()

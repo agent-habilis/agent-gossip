@@ -881,7 +881,7 @@ mod tests {
     };
     use crate::a2a::poll_read::PollRead;
     use crate::a2a::{TaskState, status_update_params, tuning, wire};
-    use crate::emission::{CheckinNews, OutputEvent};
+    use crate::emission::{LegNews, OutputEvent};
 
     fn nick(name: &str) -> Nickname {
         Nickname::try_new(name).expect("valid test nickname")
@@ -1225,7 +1225,7 @@ mod tests {
             message: Box::new(message.sign(&Identity::generate()).authored()),
             is_self: true,
             to_name: None,
-            checkin: CheckinNews::Quiet,
+            news: LegNews::Quiet,
         }
     }
 
@@ -1439,7 +1439,7 @@ mod tests {
                 message: Box::new(directed_frame(tag, "worker", "me")),
                 is_self: false,
                 to_name: None,
-                checkin: CheckinNews::Quiet,
+                news: LegNews::Quiet,
             });
         }
         assert_eq!(

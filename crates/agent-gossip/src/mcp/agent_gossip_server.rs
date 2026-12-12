@@ -978,6 +978,7 @@ fn a2a_call_params(mesh: &MeshId, args: &A2aCallArgs) -> Result<serde_json::Valu
         text: args.text.as_deref(),
         task_id: task_id.as_ref(),
         label: args.label.as_deref(),
+        approve: args.approve,
     };
     let request = A2aCallRequest::parse(&args.method, &sugar)
         .map_err(|error| McpError::invalid_params(format!("{error:#}"), None))?;

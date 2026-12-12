@@ -93,9 +93,9 @@ pub enum OutputEvent {
         /// The addressee's name, read from the roster when the line printed. `None` when the
         /// addressee is not live.
         to_name: Option<Nickname>,
-        /// What a check-in of the peer is news of, for the sender: a quiet check-in is data for
-        /// its row, not a turn.
-        checkin: CheckinNews,
+        /// What the leg of the peer is news of beyond its state: a quiet check-in is data for the
+        /// row, not a turn, and an end that this node asked for is no news.
+        news: LegNews,
     },
     /// A task leg that arrived over the request/response binding, so no frame backs it.
     TaskMessage {
@@ -227,11 +227,11 @@ pub struct OverdueNotice {
     pub alarm: u32,
 }
 
-/// What a check-in of the worker is news of, for the initiator. Most check-ins are data for its
-/// row; two moves are worth a turn.
+/// What a leg of the peer is news of, beyond its state. Most check-ins are data for the row, and two
+/// moves are worth a turn; an end that this node asked for is worth none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum CheckinNews {
+pub enum LegNews {
     /// Data for the row: no wake.
     Quiet,
     /// The progress moved into another quarter: it rings a pulling agent's bell, so the row shows
@@ -240,6 +240,9 @@ pub enum CheckinNews {
     /// The worker parked the task until the initiator's next leg, which stops the initiator's
     /// alarm: it is pushed once, so the initiator's agent can object to a park it did not expect.
     Parked,
+    /// The end that this node asked for: the worker completed the task on its approval. The row
+    /// shows it; the agent already knows, so it neither wakes nor is pushed.
+    Expected,
 }
 
 impl OverdueNotice {

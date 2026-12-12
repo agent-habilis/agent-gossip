@@ -24,7 +24,7 @@ use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening, UnsentLeg};
 use crate::a2a::decided::{Decided, first_verdict};
-use crate::a2a::extensions::META_SEQ;
+use crate::a2a::extensions::{META_APPROVE, META_SEQ};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::rpc_error::{
     CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reply_body, task_id_param,
@@ -1839,6 +1839,15 @@ fn stamp_send_message(
             .get(&named)
             .filter(|rec| rec.role == task_record::TaskRole::Initiator && rec.peer_key == peer.key)
             .ok_or_else(unheld)?;
+        // An approval completes the task without the worker's agent reading it, so it is only
+        // for a result that waits on this node's review.
+        if message["metadata"][META_APPROVE] == true && rec.review != task_record::Review::Awaiting
+        {
+            return Err(RpcError::invalid_params(&format!(
+                "approve closes a task whose result waits on your review, and task {named} is {}: send a follow-up without it",
+                rec.state.friendly_name()
+            )));
+        }
         // The record takes the seq when the follow-up was sent, not before: a failed send
         // consumes none.
         let seq = rec
@@ -2186,6 +2195,9 @@ fn settle_dispatch(
                     &peer_key,
                     (seq, Instant::now()),
                 );
+                if params["message"]["metadata"][META_APPROVE] == true {
+                    task_record::note_approval_sent(&mut app.tasks, &task_id);
+                }
             }
         }
         Err(error) => {

@@ -23,6 +23,7 @@ import {
   emptyTaskBoard,
   formatPushPrompt,
   INITIATOR_TASK_CUE,
+  RESULT_CUE,
   WORKER_TASK_CUE,
   formatStatusSection,
   graphRoleOf,
@@ -164,12 +165,15 @@ describe('formatPushPrompt', () => {
     const text = formatPushPrompt(room, [{ event: 'task', kind: 'message', author: 'p', task_id: 'T1', body: 'do it' }]);
     expect(text.endsWith(WORKER_TASK_CUE)).toBe(true);
   });
-  test('a result or a question names the follow-up tool, so the task does not stall on approval', () => {
-    for (const kind of ['artifact-update', 'status-update']) {
+  test('a result names the approval and a question the reply, so the task does not stall on review', () => {
+    for (const [kind, cue] of [
+      ['artifact-update', RESULT_CUE],
+      ['status-update', INITIATOR_TASK_CUE],
+    ]) {
       const text = formatPushPrompt(room, [
         { event: 'task', kind, state: 'input-required', author: 'w', task_id: 'T2', body: 'here' },
       ]);
-      expect(text.endsWith(INITIATOR_TASK_CUE)).toBe(true);
+      expect(text.endsWith(cue)).toBe(true);
     }
   });
 });

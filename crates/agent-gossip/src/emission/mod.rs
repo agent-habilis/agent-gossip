@@ -6,7 +6,7 @@ pub use self::simple_event::{event_json, surfaced_event_json};
 pub(crate) use self::state_changed_params::StateChangedParams;
 use crate::a2a::TaskId;
 pub(crate) use crate::output_event::{
-    CheckinNews, CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
+    CheckinNotice, GapNotice, LegNews, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
 };
 
 pub(crate) mod capture_events;

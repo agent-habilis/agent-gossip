@@ -105,6 +105,7 @@ async fn call(args: CallArgs) -> Result<()> {
         text,
         task_id,
         label,
+        approve,
         params,
         timeout_secs,
         file,
@@ -123,6 +124,7 @@ async fn call(args: CallArgs) -> Result<()> {
                 text: text.as_deref(),
                 task_id: task_id.as_ref(),
                 label: label.as_deref(),
+                approve,
             },
         )?
         .params(),

@@ -24,6 +24,10 @@ pub const META_LABEL: &str = "mesh:label";
 /// initiator's next leg). The next status leg restates or clears it, and a leg that leaves it out
 /// says the worker waits on nobody.
 pub(super) const META_WAITING: &str = "mesh:waiting";
+/// Set to `true` on the initiator's follow-up that approves a result in review: the worker's daemon
+/// completes the task on it, with no turn of the worker's agent. On any other task it is an
+/// ordinary follow-up.
+pub(super) const META_APPROVE: &str = "mesh:approve";
 /// Set to `true` on the `Task` that answers an opening whose reply did not come before the
 /// deadline: the task exists on this node, and nothing says that the worker got it yet.
 pub(super) const META_UNCONFIRMED: &str = "mesh:unconfirmed";

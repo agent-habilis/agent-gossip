@@ -1,6 +1,6 @@
 use habilis_network::protocol::{MeshId, Message as Frame, MessageBody};
 
-use super::extensions::{META_CHECKIN_AGE, META_SEQ, META_WAITING};
+use super::extensions::{META_APPROVE, META_CHECKIN_AGE, META_SEQ, META_WAITING};
 use super::frame_payload_error::FramePayloadError;
 use super::{
     EXT_MESH_BROADCAST, META_BEAT, META_LABEL, META_PROGRESS, Message, Part, Role,
@@ -55,6 +55,25 @@ pub fn send_message_payload(
     // on the wire (`metadata` is skip_serializing_if).
     message.metadata = label.map(|label| serde_json::json!({ META_LABEL: label }));
     message
+}
+
+/// Mark a follow-up as the approval of the result in review (`mesh:approve`).
+pub(crate) fn mark_approval(message: &mut Message) {
+    let metadata = message
+        .metadata
+        .get_or_insert_with(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.insert(META_APPROVE.to_owned(), serde_json::Value::Bool(true));
+    }
+}
+
+/// Whether a follow-up asks to approve the result in review (`mesh:approve`).
+#[must_use]
+pub(crate) fn is_approval(message: &Message) -> bool {
+    message
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.get(META_APPROVE) == Some(&serde_json::Value::Bool(true)))
 }
 
 /// Serialize any A2A payload (Message / status / artifact update) into a

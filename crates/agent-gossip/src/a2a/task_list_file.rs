@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::a2a::TaskId;
 use crate::a2a::status_update_params::Progress;
-use crate::a2a::task_record::{TaskRecord, TaskRole};
+use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
 
 /// The most tasks the file lists, newest first. A status line has room for a few rows, and the
 /// task table holds terminal records for two minutes after they close (the plugins' window for a
@@ -133,7 +133,7 @@ impl TaskListFile {
             },
             label: record.label.as_deref(),
             state: record.state.friendly_name(),
-            review: record.review,
+            review: record.review == Review::Awaiting,
             progress: record.shown_progress.map(Progress::percent),
             updated: record.last_skill_unix.as_secs(),
         }

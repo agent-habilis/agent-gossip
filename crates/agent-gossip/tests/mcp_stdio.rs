@@ -1819,6 +1819,113 @@ fn a_park_over_mcp_is_unread_once_and_a_restated_park_is_not() {
     }
 }
 
+/// An approval over MCP closes the task with nothing unread on either side: the worker's daemon
+/// completes the result in review without noting the approval to its agent, and the initiator's
+/// daemon takes the end as the one it asked for.
+#[test]
+fn an_approval_over_mcp_closes_the_task_and_leaves_nothing_unread() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(3600);
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut attempt_id = 3610;
+    let task_id = loop {
+        let raw = joiner.tool_call(
+            attempt_id,
+            "a2a_call",
+            &serde_json::json!({
+                "to": creator_nick,
+                "text": "build it",
+                "label": "approve me",
+                "timeout_secs": 10,
+            }),
+        );
+        let confirmed = tool_result_json(&raw).and_then(|response| {
+            let task = &response["result"]["task"];
+            (task["metadata"]["mesh:unconfirmed"] != true)
+                .then(|| task["id"].as_str().map(str::to_owned))
+                .flatten()
+        });
+        if let Some(task_id) = confirmed {
+            break task_id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the brief never reached the worker: {raw}"
+        );
+        attempt_id += 1;
+    };
+    tool_result_json(&creator.tool_call(
+        3650,
+        "task_artifact",
+        &serde_json::json!({ "task_id": task_id, "text": "built" }),
+    ))
+    .expect("the worker returns its result");
+    let in_review_by = Instant::now() + MSG_TIMEOUT;
+    let mut probe = 3660;
+    loop {
+        let task = tool_result_json(&joiner.tool_call(
+            probe,
+            "a2a_call",
+            &serde_json::json!({ "to": creator_nick, "method": "GetTask", "task_id": task_id }),
+        ))
+        .expect("GetTask answers");
+        if task["result"]["metadata"]["mesh:review"] == true {
+            break;
+        }
+        assert!(
+            Instant::now() < in_review_by,
+            "the result never waited on review: {task}"
+        );
+        probe += 1;
+        std::thread::sleep(POLL);
+    }
+    tool_result_json(&joiner.tool_call(3700, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+    tool_result_json(&creator.tool_call(3701, "fetch_messages", &serde_json::json!({})))
+        .expect("fetch_messages must succeed");
+
+    let approved = tool_result_json(&joiner.tool_call(
+        3702,
+        "a2a_call",
+        &serde_json::json!({ "to": creator_nick, "task_id": task_id, "approve": true }),
+    ))
+    .expect("the approval of a result in review is sent");
+    assert_eq!(
+        approved["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "the approving call reads the task closed: {approved}"
+    );
+    let closed_by = Instant::now() + MSG_TIMEOUT;
+    let mut closing_probe = 3710;
+    loop {
+        let mine = tool_result_json(&joiner.tool_call(
+            closing_probe,
+            "a2a_call",
+            &serde_json::json!({ "to": creator_nick, "method": "GetTask", "task_id": task_id }),
+        ))
+        .expect("GetTask answers");
+        if mine["result"]["status"]["state"] == "TASK_STATE_COMPLETED" {
+            break;
+        }
+        assert!(
+            Instant::now() < closed_by,
+            "the worker's daemon never completed the approved task: {mine}"
+        );
+        closing_probe += 1;
+        std::thread::sleep(POLL);
+    }
+    for quiet_id in 3800..3806 {
+        std::thread::sleep(POLL);
+        for (side, client) in [("worker", &mut creator), ("initiator", &mut joiner)] {
+            let later = client.tool_call(quiet_id, "gossip_version", &serde_json::json!({}));
+            assert!(
+                notes_of(&later)
+                    .iter()
+                    .all(|note| note.get("unread").is_none()),
+                "an approved end leaves the {side} nothing unread: {later}"
+            );
+        }
+    }
+}
+
 /// A directed `message/send` (task creation) to a nickname that is not a
 /// current peer is rejected with an `unknown peer` error.
 #[test]
