@@ -40,6 +40,7 @@ mod tests {
     use std::process::Command;
 
     use super::{session_file_name, session_file_path};
+    use crate::cli::base_check::fixtures::Bases;
 
     #[test]
     fn a_pid_with_another_start_time_gets_another_name() {
@@ -87,6 +88,30 @@ mod tests {
             first.extension().and_then(|text| text.to_str()),
             Some("json"),
             "a state file is a JSON file"
+        );
+    }
+
+    #[test]
+    fn a_base_that_is_a_link_or_open_to_others_names_no_file() {
+        let bases = Bases::new("session-file");
+        for (what, base) in [("a link", &bases.linked), ("a 0777 folder", &bases.open)] {
+            let error = session_file_path(base, std::process::id())
+                .expect_err("a base that another user can change is not trusted");
+            assert!(
+                error.to_string().contains(&base.display().to_string()),
+                "{what}: the error names the base so the user can find it, got {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_base_still_names_a_file() {
+        let bases = Bases::new("session-file-private");
+        let path = session_file_path(&bases.private, std::process::id())
+            .expect("a private base of this user is trusted");
+        assert!(
+            path.starts_with(bases.private.join("sessions")),
+            "the file goes in the sessions folder of the base: {path:?}"
         );
     }
 }
