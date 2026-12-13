@@ -182,8 +182,11 @@ jobs:
           perl -pi -e "s/^  version \"[^\"]*\"/  version \"$ver\"/" Formula/agent-gossip.rb
           for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             sum=$(cut -d' ' -f1 "/tmp/agent-gossip-v$ver-$target.sha256")
+            # A build wrote this file, and a build runs the code of each dependency. So the
+            # text goes to perl as data, never as a part of its program.
+            [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "no SHA-256 for $target"; exit 1; }
             # Replace the sha256 line immediately following this target's url line.
-            perl -0pi -e "s{(${target}\.tar\.gz\"\s*\n\s*sha256 \")[0-9a-f]{64}}{\${1}${sum}}g" Formula/agent-gossip.rb
+            TARGET="$target" SUM="$sum" perl -0pi -e 's{(\Q$ENV{TARGET}\E\.tar\.gz"\s*\n\s*sha256 ")[0-9a-f]{64}}{$1$ENV{SUM}}g' Formula/agent-gossip.rb
           done
       - name: Push the formula to the org tap
         working-directory: tap
