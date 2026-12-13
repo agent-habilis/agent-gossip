@@ -947,7 +947,7 @@ async fn cancel_call(
         output: &output,
     };
     let outcome = match task_id_param(&params) {
-        Ok(task_id) => match other_peers_task(&app.tasks, &task_id, &peer) {
+        Ok(task_id) => match other_peers_task(app, &task_id, &peer) {
             Some(error) => Err(error),
             None => cancel_task(cancel, &task_id, app, state).await,
         },
@@ -957,17 +957,24 @@ async fn cancel_call(
 }
 
 /// The refusal of a cancel addressed to a peer that is not the party of the task: a mistyped name
-/// must not end a task of someone else without a word. A task that this node does not hold is left
-/// to the cancel, which answers it as not found.
+/// must not end a task of someone else without a word, and must not read as a task that cannot be
+/// canceled. A reaped task still names its party. A task that this node does not hold is left to
+/// the cancel, which answers it as not found.
 fn other_peers_task(
-    tasks: &HashMap<crate::a2a::TaskId, TaskRecord>,
+    app: &A2aApp,
     task_id: &crate::a2a::TaskId,
     peer: &PeerRef,
 ) -> Option<RpcError> {
-    let rec = tasks.get(task_id)?;
+    let (party, party_key) = match app.tasks.get(task_id) {
+        Some(rec) => (&rec.peer, rec.peer_key),
+        None => app
+            .closed_tasks
+            .get(task_id)
+            .map(|closed| (&closed.peer, closed.peer_key))?,
+    };
     let named = match peer {
-        PeerRef::Nickname(nickname) => rec.peer == *nickname,
-        PeerRef::Key(key) => rec.peer_key == *key,
+        PeerRef::Nickname(nickname) => party == nickname,
+        PeerRef::Key(key) => party_key == *key,
     };
     (!named).then(|| {
         let called = match peer {
@@ -975,8 +982,7 @@ fn other_peers_task(
             PeerRef::Key(key) => key.to_string(),
         };
         RpcError::invalid_params(&format!(
-            "task {task_id} is with <{}>, not with <{called}>",
-            rec.peer
+            "task {task_id} is with <{party}>, not with <{called}>"
         ))
     })
 }
@@ -3797,6 +3803,58 @@ mod stamp_tests {
         assert!(
             over["message"]["taskId"].is_null(),
             "the refused message is not stamped"
+        );
+    }
+}
+
+#[cfg(test)]
+mod other_peers_task_tests {
+    use habilis_network::protocol::{AuthorKey, Nickname};
+
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::rpc_error::PeerRef;
+    use crate::a2a::task_record::ClosedTask;
+    use crate::a2a::{TaskId, TaskState};
+
+    /// A reaped task still names its party, so a cancel sent to the wrong peer says whose task it
+    /// is, as it does for a task that is still held, and the right name reaches the cancel.
+    #[test]
+    fn a_cancel_to_the_wrong_peer_of_a_reaped_task_names_its_party() {
+        let mut app = A2aApp::new();
+        let reaped = TaskId::random();
+        app.closed_tasks.insert(
+            reaped.clone(),
+            ClosedTask {
+                peer_key: AuthorKey::from([0xb0; 32]),
+                peer: Nickname::from("bob"),
+                state: TaskState::Completed,
+                seq: 3,
+                owes_end: false,
+                cancel_unconfirmed: false,
+            },
+        );
+
+        let refusal = super::other_peers_task(&app, &reaped, &PeerRef::Nickname("carol".into()))
+            .expect("carol is not the party of the task");
+        assert_eq!(refusal.code, -32602, "a wrong peer is a bad argument");
+        assert!(
+            refusal.message.contains("<bob>"),
+            "the refusal names the party: {}",
+            refusal.message
+        );
+        assert!(
+            super::other_peers_task(&app, &reaped, &PeerRef::Nickname("bob".into())).is_none(),
+            "the party's own name goes on to the cancel, which says the task is over"
+        );
+        assert!(
+            super::other_peers_task(&app, &reaped, &PeerRef::Key(AuthorKey::from([0xc0; 32])))
+                .is_some(),
+            "another key is refused as well"
+        );
+        assert!(
+            super::other_peers_task(&app, &reaped, &PeerRef::Key(AuthorKey::from([0xb0; 32])))
+                .is_none(),
+            "and the party's key goes on"
         );
     }
 }
