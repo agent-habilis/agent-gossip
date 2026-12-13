@@ -177,7 +177,9 @@ DESCRIPTION
 
               A nickname is protected only while its holder is present. When
               the holder is gone, another member can take the nickname, and
-              the first key that proves a name holds it. The fingerprint of
+              the first key that proves a name holds it. So any key can prove
+              a departed name, or a name that looks like another one ("Alice"
+              and "AIice"). The fingerprint of
               the member key is the identity, not the nickname. Any
               process of the same OS user can read the key files until the
               next reboot of the host, and a process that copies them can act
@@ -533,7 +535,7 @@ COMMANDS
               working is refused, and a working leg that arrives without
               a non-blank text or a valid mesh:progress is dropped by the
               receiver. A text of nothing but control characters counts as
-              no text. Accept with --text "accepted: <plan>"
+              no text. Accept with --text 'accepted: <plan>'
               --progress 0. --progress is refused with any other state.
               A completed that arrives before the first working closes the
               task, and the accept after it is dropped. The worker sends
@@ -641,7 +643,9 @@ COMMANDS
               written next to PATH first and renamed onto it when the whole
               transfer is good, so a failed fetch leaves PATH as it was. The
               new file gets the read and write bits of the file that it
-              replaces, and never an execute bit. A fetch
+              replaces, and never an execute bit. A file with no execute bit
+              can still be a configuration that runs code, so give a PATH
+              under a temporary folder for a file of a peer. A fetch
               removes the PATH.<hex>.part that a killed fetch left. --password takes
               a plain value (this one flag has no --password=<pw> form).
 
@@ -751,7 +755,7 @@ COMMANDS
               `a2a` subcommands above:
 
                 • The INITIATOR creates it with `a2a call --to <worker>
-                  --method SendMessage --text "<brief>"`; your daemon mints the
+                  --method SendMessage --text '<brief>'`; your daemon mints the
                   task id and the response returns the Task (capture
                   result.task.id; if it carries metadata mesh:unconfirmed true,
                   the opening is sent but unconfirmed: track the id, do not
@@ -1276,7 +1280,10 @@ COMMANDS
                      folder below a root with a name that starts with a dot
                      is refused. The runtime folder of agent-gossip is
                      always refused. Some MCP clients start a server in "/":
-                     name the folders for them.
+                     name the folders for them. A root of "/" or of the home
+                     folder admits every path with no name that starts with a
+                     dot. The roots do not bind --file on the command line: an
+                     agent with a shell can read the file in any case.
 
        man
               Print this manual to stdout and exit.

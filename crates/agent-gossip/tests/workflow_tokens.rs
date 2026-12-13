@@ -37,11 +37,34 @@ fn title(job: &str) -> &str {
     job.lines().next().unwrap_or_default()
 }
 
+/// It reads each line that is not a comment, so `cargo` in a step name counts too. It does not
+/// see a script of the repository that runs cargo.
+fn compiles(job: &str) -> bool {
+    let code = job
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'));
+    let mut words = code.flat_map(str::split_whitespace);
+    words.any(|word| word == "cargo" || word.contains("upload-rust-binary-action"))
+}
+
+#[test]
+fn a_job_compiles_when_cargo_is_in_a_block_or_after_another_command() {
+    let jobs = [
+        "  build:\n      - run: |\n          set -e\n          cargo build\n",
+        "  build:\n      - run: rustup show && cargo build\n",
+    ];
+
+    let missed: Vec<&str> = jobs.into_iter().filter(|job| !compiles(job)).collect();
+
+    assert!(
+        missed.is_empty(),
+        "the check does not see these: {missed:?}"
+    );
+}
+
 /// A build runs the build scripts and the macros of every dependency.
 #[test]
 fn no_job_compiles_with_a_write_token() {
-    let compiles =
-        |job: &str| job.contains("upload-rust-binary-action") || job.contains("run: cargo ");
     let mut exposed = Vec::new();
     for (path, text) in workflows() {
         let writers = jobs(&text)
