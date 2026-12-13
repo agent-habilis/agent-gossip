@@ -293,7 +293,9 @@ COMMANDS
                      "received"; state is submitted, working,
                      input-required, completed, failed, canceled or
                      rejected; review is true when an input-required task
-                     waits on the sender's review of an artifact; progress
+                     waits on the sender's review of an artifact; waiting
+                     is "user" or "initiator" (parked) when a working task
+                     waits on one, and absent otherwise; progress
                      (0-100) and label may be null; updated is the unix
                      time of the last leg an agent sent. It lists open
                      tasks and those closed in the last 2 minutes, newest

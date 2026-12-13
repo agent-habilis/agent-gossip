@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::a2a::TaskId;
 use crate::a2a::status_update_params::Progress;
 use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
+use crate::a2a::{TaskId, Waiting};
 
 /// The most tasks the file lists, newest first. A status line has room for a few rows, and the
 /// task table holds terminal records for two minutes after they close (the plugins' window for a
@@ -37,6 +37,9 @@ struct Row<'record> {
     /// Whether an `input-required` task waits on the sender's review of an artifact rather than
     /// on an answer to a question. The plugins show the two differently.
     review: bool,
+    /// Whom a working task waits on: `"user"` or `"initiator"` (parked). Absent when nobody.
+    #[serde(skip_serializing_if = "Waiting::is_nobody")]
+    waiting: Waiting,
     progress: Option<u8>,
     updated: i64,
 }
@@ -134,6 +137,7 @@ impl TaskListFile {
             label: record.label.as_deref(),
             state: record.state.friendly_name(),
             review: record.review == Review::Awaiting,
+            waiting: record.waiting,
             progress: record.shown_progress.map(Progress::percent),
             updated: record.last_skill_unix.as_secs(),
         }
@@ -150,7 +154,7 @@ mod tests {
 
     use super::{TASK_LIST_CAP, TaskListFile};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState};
+    use crate::a2a::{TaskId, TaskState, Waiting};
 
     fn record(role: TaskRole, state: TaskState, label: &str, at: Instant) -> TaskRecord {
         let peer = (
@@ -200,9 +204,33 @@ mod tests {
         assert_eq!(row["progress"], 50, "the shown progress is a percentage");
         assert_eq!(row["review"], false, "no artifact waits for review");
         assert!(
+            row.get("waiting").is_none(),
+            "a task that waits on nobody leaves the key out"
+        );
+        assert!(
             row["updated"].as_u64().is_some(),
             "updated is in unix seconds"
         );
+    }
+
+    #[test]
+    fn a_row_names_whom_a_working_task_waits_on() {
+        for (waiting, word) in [(Waiting::Initiator, "initiator"), (Waiting::User, "user")] {
+            let mut tasks = HashMap::new();
+            let mut parked = record(
+                TaskRole::Initiator,
+                TaskState::Working,
+                "port it",
+                Instant::now(),
+            );
+            parked.waiting = waiting;
+            tasks.insert(TaskId::random(), parked);
+            let list = list_of(&tasks);
+            assert_eq!(
+                list["tasks"][0]["waiting"], word,
+                "a status line tells a parked task, and one on its user, from one at work"
+            );
+        }
     }
 
     #[test]

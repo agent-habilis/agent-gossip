@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// One value, so that a task cannot wait on its user and on its initiator at once. A check-in
 /// states it again or clears it, and an end clears it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum Waiting {
