@@ -464,15 +464,17 @@ COMMANDS
                     A peer holds 1024 tasks that callers offered to it, and
                     1024 tasks that it opened itself, at most. A caller is
                     counted by its member key, so its sessions have 1 share
-                    together. When the places for offers are full, an offer can
-                    take the place of an offer that the peer did not accept.
-                    This happens only if the caller that holds the most of
-                    these offers holds at least 2 more than the new caller. The
-                    newest of them gets the state rejected. In other cases the
-                    call of the new caller fails (-32004). An accepted task
-                    never loses its place. So K member keys can fill the
-                    places: each caller then keeps the offers that it had, and
-                    a new caller is refused until an offer ends.
+                    together. When the places for offers are full, a new
+                    caller gets a place only from a caller that holds at least
+                    2 more open offers than it. The newest offer of the one
+                    that holds the most gets the state rejected, so this never
+                    leaves a caller with less than 1 open offer. An accepted
+                    task is never removed. When no caller holds 2 more, the
+                    call of the new caller fails with "maximum of 1024 tasks"
+                    (-32004). An open offer has no time limit while its sender
+                    stays connected: it ends 120 s after the sender stops. So
+                    about 1024 proven keys can keep the places of one node
+                    full, and new callers are then refused.
                     A finished task holds no place: when the places of a role are
                     full, a new task takes the place of the oldest finished one.
                 GetTask
@@ -690,6 +692,8 @@ COMMANDS
               256, the sender that holds the most loses its newest one, so
               many senders can remove a message that the daemon holds. A
               sender keeps 1 message while fewer than 256 senders hold one.
+              A sender of this queue is its session key, because no member
+              key is known before the proof.
 
               --long
                      The receive bell: block until the daemon holds a WAKING
@@ -1673,7 +1677,9 @@ JSON EVENTS
               The text of a peer in a line, in a state or meta read and in a
               reply to a2a call holds no invisible code point: each code
               point of the Unicode property Default_Ignorable_Code_Point,
-              the bidi controls and U+FFFC are removed.
+              the bidi controls and U+FFFC are removed. Emphasis marks and a
+              bare URL of a peer stay in a task label and in the error text of
+              a peer.
 
               fingerprint is the first 16 digits of the member key of a peer
               author. The member key stays the same when the peer restarts;
