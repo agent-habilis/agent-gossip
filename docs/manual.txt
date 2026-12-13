@@ -460,13 +460,17 @@ COMMANDS
                     A new task goes only to a peer that proved its nickname.
                     The call to any other one fails (-32602).
                     A peer holds 1024 tasks that callers offered to it, and
-                    1024 tasks that it opened itself, at most. When the places
-                    for offers are full, an offer can take the place of an offer that the peer did
-                    not accept. The peer takes it from the caller that holds
-                    the most of these offers, and that caller gets the state
-                    rejected. An accepted task never loses its place.
-                    With offers from K member keys, each key gets about 1024/K
-                    of these places.
+                    1024 tasks that it opened itself, at most. A caller is
+                    counted by its member key, so its sessions have 1 share
+                    together. When the places for offers are full, an offer can
+                    take the place of an offer that the peer did not accept.
+                    This happens only if the caller that holds the most of
+                    these offers holds at least 2 more than the new caller. The
+                    newest of them gets the state rejected. In other cases the
+                    call of the new caller fails (-32004). An accepted task
+                    never loses its place. So K member keys can fill the
+                    places: each caller then keeps the offers that it had, and
+                    a new caller is refused until an offer ends.
                     A finished task holds no place: when the places of a role are
                     full, a new task takes the place of the oldest finished one.
                 GetTask

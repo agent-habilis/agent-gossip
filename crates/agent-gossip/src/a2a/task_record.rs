@@ -75,6 +75,9 @@ pub(crate) struct TaskRecord {
     pub peer_key: AuthorKey,
     /// The other party's name when the record opened, to show.
     pub peer: Nickname,
+    /// The key that the record counts against in the quota and the share: the proven member key
+    /// of the sender of an offer, so that its sessions count as 1, else `peer_key`.
+    pub share_key: AuthorKey,
     pub role: TaskRole,
     /// The A2A lifecycle state, as derived from the legs seen so far.
     /// `Submitted` is the not-yet-accepted opening; terminal states freeze
@@ -174,6 +177,7 @@ impl TaskRecord {
         Self {
             peer_key,
             peer,
+            share_key: peer_key,
             role,
             state,
             opened: now,
@@ -1035,12 +1039,12 @@ pub(crate) enum Signer {
 /// opening of this node, and the registry holds at most one cap for each role.
 pub(crate) fn admit_new_task(
     tasks: &HashMap<TaskId, TaskRecord>,
-    peer_key: &AuthorKey,
+    share_key: &AuthorKey,
     role: TaskRole,
 ) -> Admission {
     let same_role = || tasks.values().filter(|rec| rec.role == role);
     let live_with_peer = same_role()
-        .filter(|rec| rec.peer_key == *peer_key && !rec.state.is_terminal())
+        .filter(|rec| rec.share_key == *share_key && !rec.state.is_terminal())
         .count();
     if live_with_peer >= tuning::TASKS_PER_PEER_CAP {
         return Admission::PeerAtCap;
@@ -1094,8 +1098,9 @@ pub(crate) fn make_room(
 }
 
 /// The offer that gives its place to an offer of `requester` in a full registry: the newest one
-/// that this node did not accept, of the sender that holds the most such offers. `None` when no
-/// sender holds more of them than `requester`, so that equal senders do not push each other out.
+/// that this node did not accept, of the sender that holds the most such offers. `None` unless that
+/// sender holds at least 2 more of them than `requester`: only then does the eviction make the
+/// shares more equal.
 pub(crate) fn offer_to_evict(
     tasks: &HashMap<TaskId, TaskRecord>,
     requester: &AuthorKey,
@@ -1107,12 +1112,13 @@ pub(crate) fn offer_to_evict(
     };
     let mut held: HashMap<AuthorKey, usize> = HashMap::new();
     for (_, rec) in unaccepted() {
-        *held.entry(rec.peer_key).or_default() += 1;
+        *held.entry(rec.share_key).or_default() += 1;
     }
     let of = |key: &AuthorKey| held.get(key).copied().unwrap_or(0);
-    let newest_of_the_largest = unaccepted().max_by_key(|(_, rec)| (of(&rec.peer_key), rec.opened));
+    let newest_of_the_largest =
+        unaccepted().max_by_key(|(_, rec)| (of(&rec.share_key), rec.opened));
     newest_of_the_largest
-        .filter(|(_, rec)| of(&rec.peer_key) > of(requester))
+        .filter(|(_, rec)| of(&rec.share_key) >= of(requester) + 2)
         .map(|(task_id, _)| task_id.clone())
 }
 

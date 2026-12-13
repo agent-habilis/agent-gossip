@@ -1087,14 +1087,14 @@ fn apply_remote_leg(
     } = *request;
     // A new key can sign under any free nickname, so work is taken only from a key that proved
     // it is the member of that name.
-    if signer == Signer::Unproven {
+    let Signer::Proven(member) = signer else {
         return Err(RpcError {
             code: -32004,
             message: "this peer takes a task only from a member that proved its nickname; try \
                       again when the roster holds your proof"
                 .to_owned(),
         });
-    }
+    };
     let (Some(task_id), Some(seq)) = (payload.task_id.clone(), message_seq(payload)) else {
         return Err(RpcError::invalid_params(
             "SendMessage needs a taskId and a mesh:seq from 1",
@@ -1141,7 +1141,7 @@ fn apply_remote_leg(
                     "the opening is older than the task timeout (or the clocks differ)",
                 ));
             }
-            admit_offer(app, requester_key)?;
+            admit_offer(app, &member)?;
             LegKind::Offer
         }
     };
@@ -1165,6 +1165,7 @@ fn apply_remote_leg(
         && let Some(rec) = app.tasks.get_mut(&task_id)
     {
         rec.label.clone_from(&label);
+        rec.share_key = member;
     }
     let news = applied.news;
     Ok(RemoteLeg {
@@ -1819,9 +1820,94 @@ mod classify_tests {
             key: &key(peer),
             name: &Nickname::from(peer),
             sent_at,
-            signer: Signer::Proven(key("initiator")),
+            signer: Signer::Proven(key(peer)),
         };
         apply_remote_leg(message, &request, app, now)
+    }
+
+    /// Apply a new offer of the session `peer`, which proved the member key of `member`.
+    fn offer_of(app: &mut A2aApp, (peer, member): (&str, &str)) -> Result<TaskId, i64> {
+        let task_id = TaskId::random();
+        let request = RemoteRequest {
+            key: &key(peer),
+            name: &Nickname::from(peer),
+            sent_at: UnixSecs::now(),
+            signer: Signer::Proven(key(member)),
+        };
+        let message = stamped(Some(&task_id), Some(1));
+        apply_remote_leg(&message, &request, app, Instant::now())
+            .map(|_| task_id)
+            .map_err(|error| error.code)
+    }
+
+    /// `count` senders that each hold `each` offers.
+    fn senders_with_offers(app: &mut A2aApp, count: usize, each: usize) {
+        for index in 0..count * each {
+            let sender = format!("flood-{}", index / each);
+            offer_of(app, (&sender, &sender)).expect("the registry has room");
+        }
+    }
+
+    fn open_offers_of(app: &A2aApp, peer: &str) -> usize {
+        let held = app.tasks.values().filter(|rec| rec.peer_key == key(peer));
+        held.count()
+    }
+
+    #[test]
+    fn a_full_registry_of_equal_shares_keeps_the_offer_of_each_sender() {
+        let mut app = A2aApp::new();
+        senders_with_offers(&mut app, tuning::TASKS_CAP - 1, 1);
+        offer_of(&mut app, ("honest", "honest")).expect("the last place");
+
+        let fresh = offer_of(&mut app, ("fresh", "fresh"));
+
+        assert_eq!(
+            (fresh.map(|_| ()), open_offers_of(&app, "honest")),
+            (Err(-32004), 1),
+            "an eviction that only moves a place between equal shares is not fair"
+        );
+    }
+
+    #[test]
+    fn a_sender_above_the_fair_share_keeps_one_offer_at_least() {
+        let mut app = A2aApp::new();
+        senders_with_offers(&mut app, tuning::TASKS_CAP / 2 - 1, 2);
+        offer_of(&mut app, ("honest", "honest")).expect("a place");
+        offer_of(&mut app, ("honest", "honest")).expect("the last place");
+
+        offer_of(&mut app, ("fresh", "fresh")).expect("a sender with no offer gets a share");
+
+        assert_eq!(open_offers_of(&app, "honest"), 1, "one share of 513");
+    }
+
+    #[test]
+    fn one_member_with_two_sessions_gets_one_quota() {
+        let mut app = A2aApp::new();
+        for _ in 0..tuning::TASKS_PER_PEER_CAP {
+            offer_of(&mut app, ("first", "member")).expect("under the quota");
+        }
+
+        let second = offer_of(&mut app, ("second", "member"));
+
+        assert_eq!(
+            second.map(|_| ()),
+            Err(-32004),
+            "a new session of the same member got a second quota"
+        );
+    }
+
+    #[test]
+    fn a_member_with_many_sessions_holds_one_share_in_a_full_registry() {
+        let mut app = A2aApp::new();
+        let others = tuning::TASKS_CAP / tuning::TASKS_PER_PEER_CAP;
+        for index in 0..tuning::TASKS_CAP {
+            let member = format!("member-{}", index / tuning::TASKS_PER_PEER_CAP);
+            let session = format!("session-{index}");
+            offer_of(&mut app, (&session, &member)).expect("the registry has room");
+        }
+        assert_eq!(others, 16, "each member holds its quota over many sessions");
+
+        offer_of(&mut app, ("honest", "honest")).expect("a member with no offer gets a place");
     }
 
     /// Apply `message` from `peer` to `app` as a fresh, in-time RPC.
