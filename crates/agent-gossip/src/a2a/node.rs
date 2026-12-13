@@ -57,7 +57,15 @@ impl NodeApp for A2aApp {
             handle_a2a_rpc(message, state, self, context).await;
             return false;
         }
-        let routed = route_content(message, surfaceable, self, context);
+        // Only a task leg shows the member, and the lookup copies the whole roster.
+        let task_leg = tag == Some(wire::STATUS) || tag == Some(wire::ARTIFACT);
+        let inbound = Inbound {
+            message,
+            member: task_leg
+                .then(|| proven_member(state, &message.key()))
+                .flatten(),
+        };
+        let routed = route_content(inbound, surfaceable, self, context);
         answer_beats(self, state, context).await;
         if routed.fresh_for_us {
             let receipt = Receipt {
@@ -417,6 +425,13 @@ fn classify(message: &Authored) -> AppClass {
         .plus_if(AppClass::VALID, valid)
 }
 
+/// A frame and the member key that its sender proved.
+#[derive(Clone, Copy)]
+struct Inbound<'caller> {
+    message: &'caller Authored,
+    member: Option<AuthorKey>,
+}
+
 /// Route a content frame — chat, or one of the three task shapes — to its
 /// lifecycle handler. `loggable` is false for a directed frame addressed
 /// elsewhere or a liveness beat. `fresh_for_us` is true for a directed msg or
@@ -424,11 +439,12 @@ fn classify(message: &Authored) -> AppClass {
 /// only frames that earn a delivery receipt. A frame from before the horizon is
 /// never surfaced, so a receipt for it would claim a delivery nobody sees.
 fn route_content(
-    message: &Authored,
+    inbound: Inbound<'_>,
     surfaceable: bool,
     app: &mut A2aApp,
     context: &HandlerCtx<'_>,
 ) -> Routed {
+    let message = inbound.message;
     let MessageKind::App { tag, to, .. } = &message.kind else {
         return Routed::default();
     };
@@ -474,7 +490,7 @@ fn route_content(
             }
         }
         (wire::STATUS | wire::ARTIFACT, Some(_)) => {
-            handle_task_leg(message, surfaceable, app, context)
+            handle_task_leg(inbound, surfaceable, app, context)
         }
         (wire::RECEIPT, Some(_)) => {
             surface_receipt(message, app);
@@ -566,11 +582,12 @@ async fn answer_beats(app: &mut A2aApp, state: &mut EventLoopState, context: &Ha
 /// lifecycle layer. The caller checks the addressee — a third-party relay
 /// tracks nothing.
 fn handle_task_leg(
-    message: &Authored,
+    inbound: Inbound<'_>,
     surfaceable: bool,
     app: &mut A2aApp,
     context: &HandlerCtx<'_>,
 ) -> Routed {
+    let message = inbound.message;
     #[cfg(feature = "adversarial")]
     if app.legs_to_drop > 0 && !is_beat_frame(message) {
         app.legs_to_drop -= 1;
@@ -646,7 +663,10 @@ fn handle_task_leg(
             surface = false;
         }
     }
-    let shown = surface.then_some(emission::TaskOrigin::Peer { quarter_moved });
+    let shown = surface.then_some(emission::TaskOrigin::Peer {
+        quarter_moved,
+        member: inbound.member,
+    });
     let loggable = handle_task(&app.output, message, shown, context);
     // A beat is liveness plumbing and never logged, so it earns no receipt.
     Routed {
@@ -1023,16 +1043,14 @@ struct RemoteLeg {
     brief: bool,
 }
 
+/// The member key that `key` proved for its nickname.
+fn proven_member(state: &EventLoopState, key: &AuthorKey) -> Option<AuthorKey> {
+    let mut peers = state.roster_snapshot().peers.into_iter();
+    peers.find(|entry| entry.key == *key)?.member
+}
+
 pub(crate) fn signer_standing(state: &EventLoopState, key: &AuthorKey) -> Signer {
-    let peers = state.roster_snapshot().peers;
-    let proven = peers
-        .iter()
-        .any(|entry| entry.key == *key && entry.member.is_some());
-    if proven {
-        Signer::Proven
-    } else {
-        Signer::Unproven
-    }
+    proven_member(state, key).map_or(Signer::Unproven, Signer::Proven)
 }
 
 /// The `mesh:seq` the initiator stamped on a message: 1 on the opening, then one more on each
@@ -1165,6 +1183,7 @@ struct RemoteMessage<'caller> {
     label: Option<&'caller str>,
     /// Whether the message opens the task.
     brief: bool,
+    member: Option<AuthorKey>,
 }
 
 /// Surface an incoming task message to our skill (a `task` event, kind:message), and keep it for
@@ -1176,6 +1195,7 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         task_id,
         label,
         brief,
+        member,
     } = *remote;
     let rec_state = app.tasks.get(task_id).map(|rec| rec.state);
     let text = status_update_params::display_text(payload);
@@ -1189,6 +1209,7 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         mesh,
         author,
         author_key: *requester_key,
+        member,
         peer,
         task_id: task_id.as_str().to_owned(),
         state: rec_state,
@@ -1227,6 +1248,10 @@ fn ingest_remote_message(
             task_id: &task_id,
             label: label.as_deref(),
             brief,
+            member: match request.signer {
+                Signer::Proven(member) => Some(member),
+                Signer::Unproven => None,
+            },
         };
         surface_remote_message(app, &remote, context);
     }
@@ -1345,6 +1370,7 @@ mod classify_tests {
 
     fn task_event(message: Authored, is_self: bool) -> OutputEvent {
         OutputEvent::Task {
+            member: None,
             mesh: mesh(),
             message: Box::new(message),
             is_self,
@@ -1355,6 +1381,7 @@ mod classify_tests {
 
     fn task_message(is_self: bool) -> OutputEvent {
         OutputEvent::TaskMessage {
+            member: None,
             id: String::from("m"),
             ts: UnixSecs::ZERO,
             mesh: String::from("sw"),
@@ -1569,6 +1596,7 @@ mod classify_tests {
     #[test]
     fn a_check_in_wakes_the_bell_only_when_its_quarter_moved() {
         let check_in = |quarter_moved| OutputEvent::Task {
+            member: None,
             mesh: mesh(),
             message: Box::new(working_with(Some("built it"), None)),
             is_self: false,
@@ -1578,6 +1606,7 @@ mod classify_tests {
         assert!(wakes(&check_in(true)), "a quarter move wakes");
         assert!(!wakes(&check_in(false)), "the same quarter does not");
         let own = OutputEvent::Task {
+            member: None,
             mesh: mesh(),
             message: Box::new(working_with(Some("built it"), None)),
             is_self: true,
@@ -1591,6 +1620,7 @@ mod classify_tests {
     #[test]
     fn a_beat_never_wakes_the_bell() {
         let beat = OutputEvent::Task {
+            member: None,
             mesh: mesh(),
             message: Box::new(working_with(
                 None,
@@ -1745,7 +1775,7 @@ mod classify_tests {
             Err(-32004),
             "an opening needs a proof"
         );
-        send(1, Signer::Proven).expect("the follow-up case needs an open task");
+        send(1, Signer::Proven(key("initiator"))).expect("the follow-up case needs an open task");
         assert_eq!(
             send(2, Signer::Unproven),
             Err(-32004),
@@ -1771,7 +1801,7 @@ mod classify_tests {
             key: &key(peer),
             name: &Nickname::from(peer),
             sent_at,
-            signer: Signer::Proven,
+            signer: Signer::Proven(key("initiator")),
         };
         apply_remote_leg(message, &request, app, now)
     }

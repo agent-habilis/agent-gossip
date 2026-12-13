@@ -893,6 +893,7 @@ mod tests {
     fn brief_from(sender: &str) -> OutputEvent {
         let [leg, me] = ["leg", "me"].map(str::to_owned);
         OutputEvent::TaskMessage {
+            member: None,
             id: leg,
             ts: UnixSecs::from_secs(1),
             mesh: "mesh".to_owned(),
@@ -1290,6 +1291,7 @@ mod tests {
             Some(key_of("initiator")),
         );
         OutputEvent::Task {
+            member: None,
             mesh: MeshId::from("test"),
             message: Box::new(message.sign(&Identity::generate()).authored()),
             is_self: true,
@@ -1414,6 +1416,7 @@ mod tests {
         let mut state = SurfacedState::new();
         for tag in [wire::STATUS, wire::ARTIFACT] {
             state.push(OutputEvent::Task {
+                member: None,
                 mesh: MeshId::from("test"),
                 message: Box::new(directed_frame(tag, "worker", "me")),
                 is_self: false,

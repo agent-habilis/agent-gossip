@@ -22,6 +22,7 @@ fn a_task_message_payload_keeps_its_non_text_parts_and_drops_the_text_parts() {
         ..crate::a2a::Part::default()
     });
     let json = simple_event::event_json(&super::OutputEvent::TaskMessage {
+        member: None,
         id: "frame-id".to_owned(),
         ts: habilis_network::protocol::UnixSecs::ZERO,
         mesh: "mesh".to_owned(),
@@ -54,6 +55,7 @@ fn a_task_message_payload_keeps_its_non_text_parts_and_drops_the_text_parts() {
 fn a_task_message_line_names_the_key_of_its_sender_when_two_senders_share_a_name() {
     let line_from = |key: u8| {
         let leg = super::OutputEvent::TaskMessage {
+            member: None,
             id: "frame-id".to_owned(),
             ts: habilis_network::protocol::UnixSecs::ZERO,
             mesh: "mesh".to_owned(),
@@ -363,6 +365,7 @@ fn task_event_json_shape() {
     // Routed through `event_json` so the captured-event form is
     // byte-identical to the stdout `--output json` line.
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
         mesh: sid(),
         message: Box::new(message),
         is_self: false,
@@ -414,6 +417,7 @@ fn task_self_echo_flag() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
         mesh: sid(),
         message: Box::new(message),
         is_self: true,
@@ -449,6 +453,7 @@ fn task_event_carries_the_waiting_flag_only_when_the_leg_has_one() {
             },
         );
         let json = simple_event::event_json(&OutputEvent::Task {
+            member: None,
             mesh: sid(),
             message: Box::new(message),
             is_self: false,
@@ -488,6 +493,7 @@ fn task_event_carries_the_progress_of_a_check_in() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
         mesh: sid(),
         message: Box::new(message),
         is_self: false,
@@ -521,6 +527,7 @@ fn task_event_has_no_waiting_key_on_a_leg_that_is_not_working() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
         mesh: sid(),
         message: Box::new(message),
         is_self: false,
@@ -553,6 +560,7 @@ fn task_progress_event_json_shape() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
         mesh: sid(),
         message: Box::new(message),
         is_self: false,
@@ -1046,7 +1054,9 @@ mod snapshots {
         super::super::simple_event::format_task_json(
             &sid(),
             &frame,
-            false,
+            super::super::simple_event::TaskSender::Peer(Some(
+                habilis_network::protocol::AuthorKey::from([0; 32]),
+            )),
             Some(&nick("calm-otter")),
         )
     }
@@ -1088,8 +1098,10 @@ mod snapshots {
         insta::assert_snapshot!(super::super::simple_event::format_task_json(
             &sid(),
             &frame,
-            false,
-            Some(&nick("calm-otter"))
+            super::super::simple_event::TaskSender::Peer(Some(
+                habilis_network::protocol::AuthorKey::from([0; 32]),
+            )),
+            Some(&nick("calm-otter")),
         ));
     }
 
@@ -1353,6 +1365,7 @@ mod prop {
 #[test]
 fn a_task_message_line_keeps_the_time_of_its_leg() {
     let leg = super::OutputEvent::TaskMessage {
+        member: None,
         id: "frame-id".to_owned(),
         ts: habilis_network::protocol::UnixSecs::from_secs(1_700_000_000),
         mesh: "mesh".to_owned(),

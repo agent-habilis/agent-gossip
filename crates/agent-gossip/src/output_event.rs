@@ -104,6 +104,9 @@ pub enum OutputEvent {
         /// `true` when the progress of this check-in is in another quarter than the last one
         /// the record held, which wakes the sender so its row can show the move.
         quarter_moved: bool,
+        /// The member key that the sender proved, the source of the fingerprint. `None` on a leg
+        /// of the local node and on a leg of a sender with no member proof.
+        member: Option<AuthorKey>,
     },
     /// A task leg that arrived over the request/response binding, so no frame backs it.
     TaskMessage {
@@ -117,6 +120,9 @@ pub enum OutputEvent {
         author: String,
         /// The key of the sender of the leg: a nickname is a label that two keys can share.
         author_key: AuthorKey,
+        /// The member key that the sender proved, the source of the fingerprint. `None` on a leg
+        /// of the local node and on a leg of a sender with no member proof.
+        member: Option<AuthorKey>,
         /// The nickname of the peer the leg goes to (`to` in the JSON line).
         peer: String,
         /// The id of the task the leg belongs to.

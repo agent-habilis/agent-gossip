@@ -54,8 +54,12 @@ pub(crate) enum TaskOrigin {
     /// The echo of a leg that this node sent.
     Own,
     /// A leg of the peer. `quarter_moved` says that its progress is in another quarter than the
-    /// last one that the record held, which wakes the sender.
-    Peer { quarter_moved: bool },
+    /// last one that the record held, which wakes the sender. `member` is the member key that
+    /// the peer proved.
+    Peer {
+        quarter_moved: bool,
+        member: Option<AuthorKey>,
+    },
 }
 
 /// The sender end of the tap that feeds the surfaced ring: a bounded channel, so a loop that does not
@@ -231,11 +235,13 @@ impl Output {
         origin: TaskOrigin,
     ) {
         let InMesh { mesh, message } = framed;
-        let is_self = origin == TaskOrigin::Own;
-        let quarter_moved = origin
-            == TaskOrigin::Peer {
-                quarter_moved: true,
-            };
+        let (is_self, quarter_moved, member) = match origin {
+            TaskOrigin::Own => (true, false, None),
+            TaskOrigin::Peer {
+                quarter_moved,
+                member,
+            } => (false, quarter_moved, member),
+        };
         // Only worker-pushed status/artifact frames surface as a `task` event.
         let MessageKind::App {
             tag, to: Some(_), ..
@@ -255,6 +261,7 @@ impl Output {
             is_self,
             to_name: addressee_name.cloned(),
             quarter_moved,
+            member,
         });
     }
 

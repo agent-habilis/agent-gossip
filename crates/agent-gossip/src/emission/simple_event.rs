@@ -160,8 +160,8 @@ struct PresenceLine<'source> {
 /// (`"message"` / `"status-update"` / `"artifact-update"`), `state` the task's
 /// A2A state; `payload` is the construct whole for A2A-aware consumers, except
 /// that a `message` leg drops the text parts `body` already holds.
-fn fingerprint_of(pubkey: &str) -> String {
-    pubkey.chars().take(16).collect()
+fn fingerprint_of(member: AuthorKey) -> String {
+    member.to_string().chars().take(16).collect()
 }
 
 #[derive(Serialize)]
@@ -171,9 +171,10 @@ struct TaskLine<'source> {
     pub gossip: &'source str,
     pub author: &'source str,
     pub pubkey: String,
-    /// The first 16 hex digits of `pubkey`, short enough to compare by eye: a nickname is a label
-    /// that a later key can take.
-    pub fingerprint: String,
+    /// The first 16 hex digits of the member key, short enough to compare by eye: a nickname is a
+    /// label that another member can take, and `pubkey` changes with each run of a peer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
     pub ts: i64,
     pub to: &'source str,
     /// The addressee's key. Absent on a leg that arrived over the request/response binding,
@@ -291,6 +292,7 @@ fn to_label(key: &AuthorKey, name: Option<&Nickname>) -> String {
 #[derive(Clone, Copy)]
 struct TaskDisplayParams<'caller> {
     author: &'caller str,
+    fingerprint: Option<&'caller str>,
     to: &'caller str,
     kind: &'caller str,
     state: Option<crate::a2a::TaskState>,
@@ -306,6 +308,7 @@ struct TaskDisplayParams<'caller> {
 fn task_display(params: TaskDisplayParams<'_>) -> String {
     let TaskDisplayParams {
         author,
+        fingerprint,
         to,
         kind,
         state,
@@ -313,7 +316,11 @@ fn task_display(params: TaskDisplayParams<'_>) -> String {
     } = params;
     let label = state.map_or_else(|| kind.to_owned(), |state| format!("{kind} {state}"));
     let (author, to, body) = (peer_text(author), peer_text(to), peer_text(body));
-    format!("{DISPLAY_GLYPH} task {label} `<{author}>` → `<{to}>`: {body}")
+    let sender = match fingerprint {
+        Some(digits) => format!("`<{author}>` [id {digits}]"),
+        None => format!("`<{author}>`"),
+    };
+    format!("{DISPLAY_GLYPH} task {label} {sender} → `<{to}>`: {body}")
 }
 
 /// `display` line for a `task_progress` event:
@@ -578,6 +585,13 @@ pub(super) fn format_msg_json(
     )
 }
 
+/// Who sent the frame of a task line. Only a peer has a member key to show.
+#[derive(Clone, Copy)]
+pub(super) enum TaskSender {
+    Own,
+    Peer(Option<AuthorKey>),
+}
+
 /// Format a worker-pushed task frame (an `a2a_status` or `a2a_artifact`) as
 /// its JSON line. A beat renders as a `task_progress` event; every other leg
 /// as a `task` event carrying the native A2A `kind` + `state`, the text
@@ -585,9 +599,13 @@ pub(super) fn format_msg_json(
 pub(super) fn format_task_json(
     mesh: &MeshId,
     message: &Authored,
-    is_self: bool,
+    sender: TaskSender,
     addressee_name: Option<&Nickname>,
 ) -> String {
+    let (is_self, member) = match sender {
+        TaskSender::Own => (true, None),
+        TaskSender::Peer(member) => (false, member),
+    };
     let MessageKind::App { tag, to, .. } = &message.kind else {
         unreachable!("format_task_json only handles status/artifact frames")
     };
@@ -649,19 +667,21 @@ pub(super) fn format_task_json(
         .map(status_update_params::Progress::percent);
     let display = task_display(TaskDisplayParams {
         author,
+        fingerprint: None,
         to: &to_text,
         kind,
         state,
         body: &body,
     });
     let payload: Option<serde_json::Value> = serde_json::from_str(message.body.as_str()).ok();
+    let fingerprint = member.map(fingerprint_of);
     stamp_visibility(
         serde_json::to_string(&TaskLine {
             event: "task",
             id: message.id.as_str(),
             gossip: mesh.as_str(),
             author,
-            fingerprint: fingerprint_of(&pubkey),
+            fingerprint,
             pubkey,
             ts: message.timestamp.as_secs(),
             to: &to_text,
@@ -794,14 +814,23 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
             message,
             is_self,
             to_name,
+            member,
             ..
-        } => format_task_json(mesh, message, *is_self, to_name.as_ref()),
+        } => {
+            let sender = if *is_self {
+                TaskSender::Own
+            } else {
+                TaskSender::Peer(*member)
+            };
+            format_task_json(mesh, message, sender, to_name.as_ref())
+        }
         OutputEvent::TaskMessage {
             id,
             ts,
             mesh,
             author,
             author_key,
+            member,
             peer,
             task_id,
             state,
@@ -810,8 +839,14 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
             message,
             is_self,
         } => {
+            let fingerprint = member.map(fingerprint_of);
+            // The user decides on an offer by this line.
+            let offered_by = fingerprint
+                .as_deref()
+                .filter(|_| *state == Some(crate::a2a::TaskState::Submitted));
             let display = task_display(TaskDisplayParams {
                 author,
+                fingerprint: offered_by,
                 to: peer,
                 kind: "message",
                 state: *state,
@@ -825,7 +860,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 id,
                 gossip: mesh,
                 author,
-                fingerprint: fingerprint_of(&pubkey),
+                fingerprint,
                 pubkey,
                 to_pubkey: None,
                 ts,

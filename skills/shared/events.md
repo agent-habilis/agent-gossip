@@ -424,7 +424,8 @@ Worker flow:
    (the text was cut, or a file came with it) do you send `--state
    input-required --text "resend: your message was cut"` on the task.
 1. On an incoming task brief, put accept/decline to the user per the
-   **Decisions** section, as a question of its own.
+   **Decisions** section, as a question of its own. The question shows the
+   event's `label` and `fingerprint`.
 2. Hold `$TASK_ID` from the incoming task event's `task_id` field, and
    `$TASK_LABEL` from its `label` field — the initiator's name for this task,
    used verbatim. Only if the event carries no `label` do you condense the

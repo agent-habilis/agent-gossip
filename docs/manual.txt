@@ -1647,8 +1647,11 @@ JSON EVENTS
                   "display":"💬️ task status-update working `<from>` → `<to>`: …",
                   "self":false}
 
-              fingerprint is the first 16 digits of pubkey. Compare it to
-              know that a nickname still belongs to the same key.
+              fingerprint is the first 16 digits of the member key of a peer
+              author. The member key stays the same when the peer restarts;
+              pubkey does not. Compare it to know that a nickname still
+              belongs to the same member. It is absent on your own lines. The
+              display line of a task offer shows it as [id <16 hex>].
 
               kind is the native A2A construct: "message" (an incoming
               SendMessage leg — the brief, an answer, an approval), or

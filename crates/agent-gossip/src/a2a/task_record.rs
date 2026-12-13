@@ -1016,7 +1016,8 @@ pub(crate) enum Admission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Signer {
     /// The engine verified the member key of its session.
-    Proven,
+    /// The member key that it proved.
+    Proven(AuthorKey),
     Unproven,
 }
 
@@ -4331,6 +4332,7 @@ mod tests {
             ),
         );
         let line = crate::emission::event_json(&crate::emission::OutputEvent::Task {
+            member: None,
             mesh: MeshId::from("test"),
             message: Box::new(plaintext.sign(&Identity::generate()).authored()),
             is_self: true,

@@ -2220,3 +2220,35 @@ async fn m1_a_brief_does_not_go_to_a_key_that_did_not_prove_its_nickname() {
         "the brief was sent to the unproven key: {response}"
     );
 }
+
+/// A nickname can pass to another key, so the user who accepts a task compares the fingerprint of
+/// the member key. It stays the same when the peer restarts, and the key of one run does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m2_a_task_offer_shows_the_fingerprint_of_the_member_key() {
+    let (mut worker, initiator) = meshed_pair("m2").await;
+    let roster = initiator.session.peers().await;
+    let own_member = roster
+        .expect("the session stays up for the whole test")
+        .own_member;
+    let member = own_member.expect("every node derives it from its identity");
+    let expected: String = member.to_string().chars().take(16).collect();
+
+    let response = initiator.create_task(&worker.nickname, "the brief").await;
+    assert!(
+        response["error"].is_null(),
+        "the offer is taken: {response}"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let lines = event_lines(&mut worker).into_iter();
+    let mut parsed = lines.filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok());
+    let offer = parsed
+        .find(|line| line["event"] == "task")
+        .expect("2 s are enough for a frame on loopback");
+    assert_eq!(offer["fingerprint"], json!(expected), "{offer}");
+    let display = offer["display"].as_str().unwrap_or_default();
+    assert!(
+        display.contains(&expected),
+        "the user compares what this line shows: {display}"
+    );
+}
