@@ -329,11 +329,12 @@ A release is declared by a change file and cut by merging a PR. `knope`
    with change files, `.github/workflows/auto-release.yml` runs
    `knope release`, which commits the version bump (`Cargo.toml`/`Cargo.lock`,
    `CHANGELOG.md`, change files deleted) as "chore: release <version>". A
-   separate step pushes it straight to `main`, and `knope publish` creates the
-   GitHub Release and its `v<version>` tag. The push uses the release GitHub
+   separate job pushes it straight to `main`, and then `knope publish` creates
+   the GitHub Release and its `v<version>` tag. The push uses the release GitHub
    App (secrets `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`), which is a
-   bypass actor on the "Protect main" ruleset. Only the push step gets the App
-   token. CI does not gate the bump commit.
+   bypass actor on the "Protect main" ruleset. The job with the App token runs
+   no `knope`, and each job that runs `knope` checks its SHA-256 first
+   (`KNOPE_SHA256` in `auto-release.yml`). CI does not gate the bump commit.
 3. `auto-release.yml` then calls `release.yml` through `workflow_call` — the
    tag comes from `GITHUB_TOKEN`, which does not fire `release.yml`'s
    `push: tags`. `release.yml` builds the binaries with a read token, attaches

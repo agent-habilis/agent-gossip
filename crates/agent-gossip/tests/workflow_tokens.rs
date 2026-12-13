@@ -89,3 +89,47 @@ fn the_release_job_gives_its_app_token_to_the_push_only() {
         "the token exists while knope runs"
     );
 }
+
+fn release_jobs() -> Vec<String> {
+    let mut listed = workflows().into_iter();
+    let release = listed.find(|(path, _)| path.ends_with("auto-release.yml"));
+    let (_, text) = release.expect("the release workflow exists");
+    jobs(&text)
+}
+
+/// knope can put a program of its own on the `PATH` of its job, and a later step of that job would
+/// give it the token that can push past the rules of `main`.
+#[test]
+fn the_job_with_the_app_token_runs_no_knope() {
+    let minting: Vec<String> = release_jobs()
+        .into_iter()
+        .filter(|job| job.contains("create-github-app-token"))
+        .collect();
+    assert_eq!(minting.len(), 1, "one job mints the token");
+    assert!(
+        !minting[0].contains("knope-dev/action") && !minting[0].contains("run: knope"),
+        "knope runs in the job of the token: {}",
+        minting[0]
+    );
+}
+
+/// The action downloads the binary and checks nothing, so the workflow holds its SHA-256.
+#[test]
+fn each_knope_binary_is_checked_before_it_runs() {
+    let installing: Vec<String> = release_jobs()
+        .into_iter()
+        .filter(|job| job.contains("knope-dev/action"))
+        .collect();
+    assert!(!installing.is_empty(), "a job installs knope");
+    for job in installing {
+        let (_, after) = job
+            .split_once("knope-dev/action")
+            .expect("the job installs knope");
+        let (before_use, _) = after.split_once("run: knope ").expect("the job runs knope");
+        assert!(
+            before_use.contains("sha256sum --check"),
+            "{} runs a binary that nothing checked",
+            title(&job)
+        );
+    }
+}
