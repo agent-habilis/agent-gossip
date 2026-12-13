@@ -11,9 +11,13 @@ use crate::a2a::tuning;
 /// [`tuning::HELD_TASK_MESSAGE_TTL`].
 ///
 /// A new message is refused when it does not fit the byte cap, or the
-/// [`tuning::HELD_SENDER_BYTES_CAP`] of its sender, so no flood takes a message that is already
-/// held. The first message of the queue, and of each sender, fits whatever its size. When the
-/// count is full, the sender that holds the most messages loses its newest one.
+/// [`tuning::HELD_SENDER_BYTES_CAP`] of its sender. The first message of the queue, and of each
+/// sender, fits whatever its size. So 4 senders with 16 MiB each fill 64 MiB, and a later message
+/// is refused until one expires.
+///
+/// Past the count cap, the sender that holds the most messages loses its newest one, so a flood
+/// can remove a message that is held. A sender keeps 1 while the senders that hold a message are
+/// fewer than the count cap.
 pub(crate) struct HeldTaskMessages {
     byte_cap: usize,
     bytes: usize,
