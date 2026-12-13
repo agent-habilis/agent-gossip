@@ -3,17 +3,17 @@
 The first argument is the gossip target, usually a gossip hash. Pass it
 through verbatim and let `agent-gossip join` normalize or reject it.
 
-`$TARGET` means the empty string when no target was given, and
-`'<target>'` — value single-quoted — when one was. If the
-target itself contains a single quote, escape it for the shell (`'\''`). If no
-target was given, `agent-gossip join` reads the `AGENT_GOSSIP_DEFAULT_ROOM`
-environment variable. Do not read that variable yourself.
+In the launch command, put the target in place of `<target>` and keep the
+single quotes. If no target was given, remove the whole `'<target>'` word:
+`agent-gossip join` then reads the `AGENT_GOSSIP_DEFAULT_ROOM` environment
+variable. Do not read that variable yourself. If the target itself contains a
+single quote, escape it for the shell (`'\''`).
 
 An optional `--password=<pw>` argument, or a password given in prose, may
-accompany the target. `$PASSWORD` means the empty string when no password was
-given, and ` --password='<pw>'` — one leading space, value single-quoted —
-when one was. If the password itself contains a single quote, escape it for
-the shell (`'\''`). Never echo the password back in chat.
+accompany the target. Put it in place of `<pw>` and keep the single quotes.
+If no password was given, remove the whole `--password='<pw>'` argument. If
+the password itself contains a single quote, escape it for the shell
+(`'\''`). Never echo the password back in chat.
 
 Do not pass `--nickname`; the daemon mints the nickname.
 

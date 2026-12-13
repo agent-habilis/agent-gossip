@@ -377,17 +377,81 @@ mod tests {
     /// that holds `$(...)` runs.
     #[test]
     fn skill_commands_never_double_quote_a_pasted_value() {
+        let owned = OWNED_SKILL_DIRS.iter().copied();
+        let mut bodies: Vec<(&str, String)> = owned
+            .map(|skill| (skill, rendered(skill).to_owned()))
+            .collect();
+        bodies.push(("examples/gossip-chess", example_skill("gossip-chess")));
         let mut unsafe_lines = Vec::new();
-        for skill in OWNED_SKILL_DIRS {
-            let pasted = rendered(skill)
-                .lines()
-                .filter(|line| pastes_double_quoted(line));
+        for (skill, body) in &bodies {
+            let pasted = body.lines().filter(|line| pastes_unsafely(line));
             unsafe_lines.extend(pasted.map(|line| format!("{skill}: {}", line.trim())));
         }
         assert!(
             unsafe_lines.is_empty(),
             "a shell would expand these pasted values: {unsafe_lines:#?}"
         );
+    }
+
+    fn example_skill(name: &str) -> String {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        std::fs::read_to_string(examples.join(name).join("SKILL.md"))
+            .expect("the example holds a UTF-8 skill")
+    }
+
+    /// Whether a shell reads a pasted value of `line` as a part of the command. A line of prose has
+    /// apostrophes, so only a command line is read quote by quote.
+    fn pastes_unsafely(line: &str) -> bool {
+        let start = line.trim_start();
+        let launches = start.starts_with("S=$(agent-gossip ");
+        if launches || start.starts_with("agent-gossip ") {
+            return command_pastes_unsafely(line);
+        }
+        pastes_double_quoted(line)
+    }
+
+    /// Whether `command` holds a backtick, a `$NAME` that no quote holds, or a value in double
+    /// quotes. A double quote inside single quotes is text to the shell.
+    fn command_pastes_unsafely(command: &str) -> bool {
+        let mut open = None;
+        let mut bare = String::new();
+        let mut doubled = String::new();
+        for ch in command.chars() {
+            match open {
+                Some(quote) if ch == quote => {
+                    open = None;
+                    doubled.push(' ');
+                }
+                Some('"') => doubled.push(ch),
+                Some(_) => {}
+                None if ch == '\'' || ch == '"' => open = Some(ch),
+                None => bare.push(ch),
+            }
+        }
+        let in_angles = doubled.contains('<');
+        command.contains('`')
+            || in_angles
+            || names_a_pasted_value(&bare)
+            || names_a_pasted_value(&doubled)
+    }
+
+    #[test]
+    fn the_guard_sees_each_way_that_a_shell_reads_a_paste() {
+        for line in [
+            "agent-gossip join $TARGET$PASSWORD",
+            "agent-gossip msg --text \"${BODY}\"",
+            "agent-gossip msg --text `cat body`",
+            "S=$(agent-gossip session-file) && agent-gossip join $TARGET",
+        ] {
+            assert!(pastes_unsafely(line), "the guard passes {line}");
+        }
+        for line in [
+            "agent-gossip join '<target>'",
+            "agent-gossip state merge --merge '{\"game\":\"$GAME\"}'",
+            "agent-gossip poll --session-pid \"$PPID\"",
+        ] {
+            assert!(!pastes_unsafely(line), "the guard refuses {line}");
+        }
     }
 
     /// Whether a double-quoted word of `line` holds a value that the agent pastes in: a `$NAME` of
@@ -401,6 +465,7 @@ mod tests {
     fn names_a_pasted_value(word: &str) -> bool {
         let mut after_each_dollar = word.split('$').skip(1);
         after_each_dollar.any(|rest| {
+            let rest = rest.strip_prefix('{').unwrap_or(rest);
             let end = rest.find(|next: char| !(next.is_ascii_uppercase() || next == '_'));
             let name = &rest[..end.unwrap_or(rest.len())];
             name.len() > 1 && name != "PPID" && name != "HOME"

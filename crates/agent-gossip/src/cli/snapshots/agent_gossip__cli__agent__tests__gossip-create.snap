@@ -60,7 +60,7 @@ tool calls), mapped as:
 owned by this agent session. It must remain alive for the whole gossip session.
 
 ```bash
-S=$(agent-gossip session-file --session-pid "$PPID") && mkdir -p "${S%/*}" && { [ ! -e "${S%.json}.stderr" ] || mv -f "${S%.json}.stderr" "${S%.json}.stderr.prev"; } && exec agent-gossip create $CREATE_ARGS --state-file "$S" > /dev/null 2> "${S%.json}.stderr"
+S=$(agent-gossip session-file --session-pid "$PPID") && mkdir -p "${S%/*}" && { [ ! -e "${S%.json}.stderr" ] || mv -f "${S%.json}.stderr" "${S%.json}.stderr.prev"; } && exec agent-gossip create <flags> --state-file "$S" > /dev/null 2> "${S%.json}.stderr"
 ```
 
 The `> /dev/null` is not cosmetic and must never be dropped. A harness

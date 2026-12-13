@@ -22,7 +22,7 @@ be running.
 
 <!-- include path="../shared/invocation.md" -->
 
-<!-- include path="../shared/daemon-session.md" launch="agent-gossip create $CREATE_ARGS" noun="block" bell_settle="" -->
+<!-- include path="../shared/daemon-session.md" launch="agent-gossip create <flags>" noun="block" bell_settle="" -->
 
 <!-- include path="../shared/meta.md" -->
 

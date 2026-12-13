@@ -10,12 +10,12 @@ If a name is present, convert it to `--name NAME` before calling
 `agent-gossip create` and let the CLI validate it. If no name is present, omit
 `--name` and let the daemon mint one. Never pass an empty `--name`.
 
-`$CREATE_ARGS` means the normalized CLI flags after that conversion. It never
+`<flags>` in the launch command means the normalized CLI flags after that conversion. It never
 contains a positional name.
 
 If the user asks for a public or cross-machine gossip — the word `public`,
 `--public`, or prose with the same meaning — put every lookup in
-`$CREATE_ARGS`: `--lookup mdns,dht,relay`. Do not add `--transport`: the
+`<flags>`: `--lookup mdns,dht,relay`. Do not add `--transport`: the
 relay carries payload by default when `relay` is in the lookup list. The
 `--public` flag does not exist on the CLI: never pass it. A bare `public` in
 the arguments is this keyword, not the gossip name. If the user also gives
@@ -28,14 +28,14 @@ or `webrtc`, and `relay` in it needs `relay` in the lookup list.
 If the user gives no `--lookup`, pass none. The default lookup of `create` is
 `mdns,dht,relay`, and the relay carries payload when it is a lookup. If the
 user asks for a gossip on this machine only — the word `local` or `private`,
-or prose with the same meaning — put `--lookup loopback` in `$CREATE_ARGS`.
+or prose with the same meaning — put `--lookup loopback` in `<flags>`.
 `loopback` stands alone: never combine it with another lookup. A bare `local`
 or `private` in the arguments is this keyword, not the gossip name.
 
-Single-quote each value in `$CREATE_ARGS` (`--name '<name>'`); escape a
+Single-quote each value in `<flags>` (`--name '<name>'`); escape a
 single quote in a value as `'\''`.
 
-A password must be inline and single-quoted in `$CREATE_ARGS` —
+A password must be inline and single-quoted in `<flags>` —
 `--password='<pw>'` — the CLI rejects a bare `--password`. Never echo the
 password back in chat.
 
