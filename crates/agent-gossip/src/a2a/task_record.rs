@@ -1050,6 +1050,48 @@ pub(crate) fn admit_new_task(
     Admission::Ok
 }
 
+/// Move a record from the registry to the closed tasks, which keep what a late leg needs.
+fn retire(tasks: &mut HashMap<TaskId, TaskRecord>, closed: &mut ClosedTasks, task_id: &TaskId) {
+    let Some(rec) = tasks.remove(task_id) else {
+        return;
+    };
+    let owes = owes_end(&rec);
+    closed.insert(
+        task_id.clone(),
+        ClosedTask {
+            peer_key: rec.peer_key,
+            peer: rec.peer,
+            state: rec.state,
+            seq: rec.applied_seq,
+            owes_end: owes,
+            cancel_unconfirmed: rec.cancel_delivery == CancelDelivery::Unconfirmed,
+        },
+    );
+}
+
+/// Retire finished records of `role`, the oldest first, until one place is free. A finished task
+/// needs no place: a sender that cancels its own offers would else fill the registry. Returns the
+/// ids of the records that left.
+pub(crate) fn make_room(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    closed: &mut ClosedTasks,
+    role: TaskRole,
+) -> Vec<TaskId> {
+    let mut retired = Vec::new();
+    while tasks.values().filter(|rec| rec.role == role).count() >= tuning::TASKS_CAP {
+        let finished = tasks
+            .iter()
+            .filter(|(_, rec)| rec.role == role && rec.state.is_terminal());
+        let oldest = finished.min_by_key(|(_, rec)| rec.last_activity);
+        let Some(task_id) = oldest.map(|(task_id, _)| task_id.clone()) else {
+            break;
+        };
+        retire(tasks, closed, &task_id);
+        retired.push(task_id);
+    }
+    retired
+}
+
 /// The offer that gives its place to an offer of `requester` in a full registry: the newest one
 /// that this node did not accept, of the sender that holds the most such offers. `None` when no
 /// sender holds more of them than `requester`, so that equal senders do not push each other out.
@@ -1771,20 +1813,7 @@ fn sweep_registry(
         .map(|(task_id, _)| task_id.clone())
         .collect();
     for task_id in &reaped {
-        if let Some(rec) = tasks.remove(task_id) {
-            let owes = owes_end(&rec);
-            closed.insert(
-                task_id.clone(),
-                ClosedTask {
-                    peer_key: rec.peer_key,
-                    peer: rec.peer,
-                    state: rec.state,
-                    seq: rec.applied_seq,
-                    owes_end: owes,
-                    cancel_unconfirmed: rec.cancel_delivery == CancelDelivery::Unconfirmed,
-                },
-            );
-        }
+        retire(tasks, closed, task_id);
     }
     (expired, reaped)
 }

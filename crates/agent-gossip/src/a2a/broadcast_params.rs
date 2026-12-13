@@ -1800,6 +1800,7 @@ fn stamp_send_message(
     };
     let (task_id, seq, opened) = if message["taskId"].is_null() {
         let role = task_record::TaskRole::Initiator;
+        app.make_room(role);
         if let Some(error) = node::task_admission_error(app, &peer.key, role) {
             return Err(error);
         }

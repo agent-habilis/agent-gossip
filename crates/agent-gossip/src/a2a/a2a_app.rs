@@ -595,6 +595,14 @@ impl A2aApp {
             .any(|waiter| waiter.corr == *corr && waiter.peer_key == *peer_key)
     }
 
+    /// Free a place for one more task of `role`. The blobs of a record that left go with it.
+    pub(crate) fn make_room(&mut self, role: task_record::TaskRole) {
+        let retired = task_record::make_room(&mut self.tasks, &mut self.closed_tasks, role);
+        for task_id in retired {
+            self.orphan_blob(ContentId::new(task_id.as_str()));
+        }
+    }
+
     /// End an offer that this node did not accept, to give its place to another one. The record
     /// goes to the closed tasks, and the sender gets `rejected`.
     pub(crate) fn reject_offer(&mut self, task_id: &TaskId) {

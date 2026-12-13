@@ -1015,6 +1015,7 @@ pub(crate) fn task_admission_error(
 /// accept, so that a flood of members does not lock an honest one out.
 fn admit_offer(app: &mut A2aApp, requester: &AuthorKey) -> Result<(), RpcError> {
     use crate::a2a::task_record::{Admission, TaskRole};
+    app.make_room(TaskRole::Receiver);
     let admission = task_record::admit_new_task(&app.tasks, requester, TaskRole::Receiver);
     if admission == Admission::RegistryFull
         && let Some(evicted) = task_record::offer_to_evict(&app.tasks, requester)
@@ -1705,6 +1706,23 @@ mod classify_tests {
             vec![(newest, key("flood-15"))],
             "the daemon owes the end to the sender of the offer"
         );
+    }
+
+    /// A sender can cancel its own offers, so finished records that held places would let one
+    /// member fill the registry with no live task at all.
+    #[test]
+    fn a_registry_full_of_canceled_offers_admits_a_new_offer() {
+        let mut app = A2aApp::new();
+        flood_the_registry(&mut app);
+        for rec in app.tasks.values_mut() {
+            rec.close(TaskState::Canceled, Instant::now());
+        }
+
+        let honest = TaskId::random();
+        serve(&mut app, &stamped(Some(&honest), Some(1)), "honest")
+            .expect("a finished task needs no place");
+
+        assert_eq!(app.tasks.len(), tuning::TASKS_CAP, "the bound holds");
     }
 
     #[test]

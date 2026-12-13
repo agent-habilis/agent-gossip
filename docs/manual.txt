@@ -465,6 +465,8 @@ COMMANDS
                     not accept. The peer takes it from the caller that holds
                     the most of these offers, and that caller gets the state
                     rejected. An accepted task never loses its place.
+                    A finished task holds no place: when the places of a role are
+                    full, a new task takes the place of the oldest finished one.
                 GetTask
                     read one task you're a party to (--task-id). A task
                     between the peer and someone else answers the same
