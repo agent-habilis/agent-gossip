@@ -315,11 +315,26 @@ async fn receive(
     if let Ok(old) = tokio::fs::metadata(replaced).await
         && old.is_file()
     {
-        file.set_permissions(old.permissions()).await?;
+        file.set_permissions(without_execute(&old.permissions()))
+            .await?;
     }
     blob::fetch(ticket, file, password).await?;
     file.flush().await?;
     Ok(())
+}
+
+/// The read and write bits of `old`. The content is what a peer sent, so it gets no execute bit,
+/// also when the file that it replaces was a program.
+#[cfg(unix)]
+fn without_execute(old: &std::fs::Permissions) -> std::fs::Permissions {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::Permissions::from_mode(old.mode() & 0o666)
+}
+
+#[cfg(not(unix))]
+fn without_execute(old: &std::fs::Permissions) -> std::fs::Permissions {
+    old.clone()
 }
 
 #[cfg(test)]
@@ -388,6 +403,32 @@ mod tests {
             (content.as_str(), mode & 0o777),
             ("new", 0o600),
             "a private file became readable for others"
+        );
+    }
+
+    /// The content is what a peer sent, so a fetch must not make it a program.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_keeps_no_execute_bit_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let folder = empty_folder("x6-execute");
+        let output = folder.join("tool.sh");
+        std::fs::write(&output, "old").expect("the temp dir is writable");
+        std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o755))
+            .expect("the test owns the file");
+
+        fetch_onto(&output, "new").await;
+
+        let mode = std::fs::metadata(&output)
+            .expect("the file is there")
+            .permissions()
+            .mode();
+        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(
+            mode & 0o7777,
+            0o644,
+            "the content of a peer can run: {mode:o}"
         );
     }
 

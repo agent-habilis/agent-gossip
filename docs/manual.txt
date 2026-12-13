@@ -631,7 +631,8 @@ COMMANDS
               --output - forces stdout even with --nickname. A file is
               written next to PATH first and renamed onto it when the whole
               transfer is good, so a failed fetch leaves PATH as it was. The
-              new file gets the mode of the file that it replaces. A fetch
+              new file gets the read and write bits of the file that it
+              replaces, and never an execute bit. A fetch
               removes the PATH.<hex>.part that a killed fetch left. --password takes
               a plain value (this one flag has no --password=<pw> form).
 
