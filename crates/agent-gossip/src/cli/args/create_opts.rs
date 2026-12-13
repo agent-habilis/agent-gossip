@@ -19,12 +19,11 @@ pub(crate) struct CreateOpts {
     pub lookups: LookupArgs,
 
     /// Human-readable gossip name. Optional — a random word-word name is
-    /// minted if omitted. 1..=32 UTF-8 characters (any script/emoji),
-    /// excluding control characters, whitespace, and any of < > # (reserved
-    /// for the `<nick>`/#gossip display conventions). Unlike a nickname, a gossip
-    /// name may contain `/` (it is never a filename), so it can be a URL. Bound
-    /// cryptographically into the gossip identity so joiners who decode the ID
-    /// see the same name and a forged ID with a fake name fails to find peers.
+    /// minted if omitted. 1..=32 of the ASCII letters, digits and `- _ . / :`,
+    /// with a letter or a digit first. Unlike a nickname, a gossip name may
+    /// contain `/` (it is never a filename). Bound cryptographically into the
+    /// gossip identity so joiners who decode the ID see the same name and a
+    /// forged ID with a fake name fails to find peers.
     #[arg(long)]
     pub name: Option<MeshName>,
 

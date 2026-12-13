@@ -1054,7 +1054,7 @@ mod tests {
         );
         DeliveredLeg {
             echo: echo
-                .sign(&habilis_network::protocol::Identity::generate())
+                .sign(&habilis_network::protocol::Identity::generate(), None)
                 .authored(),
             task_id: TaskId::from(task),
         }
@@ -1325,7 +1325,7 @@ mod tests {
             },
             MessageBody::from("x"),
         )
-        .sign(&habilis_network::protocol::Identity::generate());
+        .sign(&habilis_network::protocol::Identity::generate(), None);
         let size = frame.wire_len();
         let budget = 64 * size;
         let mut app = super::A2aApp::new();

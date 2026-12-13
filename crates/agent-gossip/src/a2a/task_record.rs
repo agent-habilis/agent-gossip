@@ -32,6 +32,7 @@ use super::extensions::META_SEQ;
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::frame_signer::FrameSigner;
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
@@ -1630,7 +1631,7 @@ async fn deliver_status(
         corr: None,
     };
     let message =
-        Message::new_frame(context.mesh, context.author, kind, body).sign(state.identity());
+        FrameSigner::of(state).sign(Message::new_frame(context.mesh, context.author, kind, body));
     let Ok(bytes) = message.serialize() else {
         return failed;
     };
@@ -1907,7 +1908,7 @@ async fn broadcast_status(
         corr: None,
     };
     let message =
-        Message::new_frame(context.mesh, context.author, kind, body).sign(state.identity());
+        FrameSigner::of(state).sign(Message::new_frame(context.mesh, context.author, kind, body));
     let Ok(bytes) = message.serialize() else {
         return false;
     };
@@ -1963,7 +1964,7 @@ mod tests {
 
     /// `frame` as the receiver of the peer called `name` sees it: signed by that peer.
     fn authored_by(name: &str, frame: &Message) -> Authored {
-        frame.clone().sign(identity_of(name)).authored()
+        frame.clone().sign(identity_of(name), None).authored()
     }
 
     /// Every live task is beaten once quiet past the cadence — on either side,
@@ -4363,7 +4364,7 @@ mod tests {
         let line = crate::emission::event_json(&crate::emission::OutputEvent::Task {
             member: None,
             mesh: MeshId::from("test"),
-            message: Box::new(plaintext.sign(&Identity::generate()).authored()),
+            message: Box::new(plaintext.sign(&Identity::generate(), None).authored()),
             is_self: true,
             to_name: None,
             quarter_moved: false,

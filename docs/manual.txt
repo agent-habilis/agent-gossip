@@ -195,11 +195,9 @@ COMMANDS
               --name NAME
                      Human-readable gossip name. Optional; a random word-word
                      name is minted if omitted. 1..=32 of the ASCII letters,
-                     digits and URL punctuation, with / and \, and without
-                     < > # (reserved for the <nick> and #gossip conventions).
+                     digits and - _ . / : with a letter or a digit first.
                      Unlike a nickname, a gossip name may contain / (it is
-                     never a filename), so it can be a URL. Bound into the
-                     identifier.
+                     never a filename). Bound into the identifier.
 
               --lookup LOOKUPS
                      Comma-separated list of networking lookups: mdns, dht,
@@ -344,10 +342,10 @@ COMMANDS
               the string is hashed into the gossip seed; the gossip name is the
               string itself, with a leading URL scheme (https:// etc.) dropped
               — plus, for an http(s) URL, its ?query and #fragment — and every
-              invalid-character run (whitespace and < > # etc.) collapsed to a
-              single "-", so "https://github.com/x?tab=1#y" shows as
-              "#github.com/x". Capped at 32 chars (an over-long name ends in
-              "…"), or "topic" if nothing valid survives. This affects the name
+              run of characters outside the gossip name set (see --name)
+              collapsed to a single "-", so "https://github.com/x?tab=1#y"
+              shows as "#github.com/x". Capped at 32 chars (an over-long name
+              ends in "..."), or "topic" if nothing valid survives. This affects the name
               only, never the seed. Networking is always the public preset
               (mDNS + DHT + relay), and the transport is udp,webrtc,multihop,relay:
               payload falls back to the relay when a direct path fails.

@@ -127,7 +127,7 @@ impl BenchMessage {
                 MessageBody::try_new(body).expect("valid body"),
             ),
         );
-        Self(message.sign(&Identity::generate()))
+        Self(message.sign(&Identity::generate(), None))
     }
 
     /// The wire bytes of this message.

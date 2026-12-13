@@ -179,7 +179,9 @@ fn json_signed_message_exposes_full_pubkey() {
     // A real (signed) message carries the author's full Ed25519 public key
     // (hex) in the JSON event — the identity behind the display nickname.
     let identity = habilis_network::protocol::Identity::generate();
-    let message = chat_frame_raw("alice", "hi").sign(&identity).authored();
+    let message = chat_frame_raw("alice", "hi")
+        .sign(&identity, None)
+        .authored();
     let parsed = parse(&format_msg_json(&sid(), &message, false, None));
     let pubkey = parsed["pubkey"].as_str().expect("signed event has pubkey");
     assert_eq!(
@@ -279,7 +281,7 @@ fn json_presence_joined() {
 fn a_synthetic_joined_prints_the_key_of_the_peer() {
     let (out, mut events) = capture_events();
     let minted_here = Message::new_joined(&sid(), &nick("twin"))
-        .sign(&habilis_network::protocol::Identity::generate())
+        .sign(&habilis_network::protocol::Identity::generate(), None)
         .authored();
     let peer = test_key("peer");
 

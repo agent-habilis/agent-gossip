@@ -13,8 +13,8 @@ use habilis_network::ops::{
 };
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
 use habilis_network::protocol::{
-    AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageBody, MessageId,
-    MessageKind, Nickname, Shard, ShardGroup, reassembly,
+    AppFrameParams, AuthorKey, Channel, MeshId, Message, MessageBody, MessageId, MessageKind,
+    Nickname, Shard, ShardGroup, reassembly,
 };
 use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL};
 use habilis_network::util::logging;
@@ -25,6 +25,7 @@ use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening, UnsentLeg};
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::META_SEQ;
+use crate::a2a::frame_signer::FrameSigner;
 use crate::a2a::rpc_error::{PeerRef, RpcError, is_send_message};
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::InjectedFrame;
@@ -136,7 +137,7 @@ struct ChatFrameParams<'caller> {
 /// id: the payload's A2A `messageId` for a single-frame body (`None` keeps the
 /// minted id — shards of a split body keep their own ids; the *group* carries
 /// the A2A id there).
-fn build_msg(frame: ChatFrameParams<'_>, shard: Option<Shard>, signer: &Identity) -> Verified {
+fn build_msg(frame: ChatFrameParams<'_>, shard: Option<Shard>, signer: &FrameSigner) -> Verified {
     let ChatFrameParams {
         mesh,
         author,
@@ -151,7 +152,7 @@ fn build_msg(frame: ChatFrameParams<'_>, shard: Option<Shard>, signer: &Identity
     if let Some(id) = id {
         message = message.id(id);
     }
-    message.shard(shard).sign(signer)
+    signer.sign(message.shard(shard))
 }
 
 /// The verdict as the error of a caller that goes on with `?`: its text says `not delivered` or
@@ -393,7 +394,7 @@ impl BroadcastBody {
 struct BroadcastFrames<'caller> {
     mesh: &'caller MeshId,
     author: &'caller Nickname,
-    signer: Identity,
+    signer: FrameSigner,
 }
 
 impl<'caller> BroadcastFrames<'caller> {
@@ -401,8 +402,7 @@ impl<'caller> BroadcastFrames<'caller> {
         Self {
             mesh,
             author,
-            // A clone, not a borrow: the shard loop signs after it borrows the state mutably.
-            signer: state.identity().clone(),
+            signer: FrameSigner::of(state),
         }
     }
 
@@ -482,14 +482,13 @@ struct DirectedShardFrames<'caller> {
     mesh: &'caller MeshId,
     author: &'caller Nickname,
     kind: &'caller MessageKind,
-    signer: &'caller Identity,
+    signer: &'caller FrameSigner,
 }
 
 impl DirectedShardFrames<'_> {
     fn shard(&self, body: MessageBody, shard: Shard) -> Verified {
-        Message::new_frame(self.mesh, self.author, self.kind.clone(), body)
-            .shard(Some(shard))
-            .sign(self.signer)
+        let message = Message::new_frame(self.mesh, self.author, self.kind.clone(), body);
+        self.signer.sign(message.shard(Some(shard)))
     }
 
     /// The body budget of a shard, sized from an empty-body frame in the
@@ -796,14 +795,14 @@ async fn broadcast_directed_frame(
         // An own task leg holds its plaintext body in the queue while its send waits.
         app.admit_own_leg(own_leg_bytes(echo_body.as_str()))?;
     }
-    let signer = state.identity().clone();
+    let signer = FrameSigner::of(state);
     // Fast path: the whole leg in one frame. The id is pinned before signing —
     // the signature covers it.
     let mut single = Message::new_frame(mesh, author, kind.clone(), payload_body.clone());
     if let Some(pinned_id) = pinned_id {
         single = single.id(pinned_id);
     }
-    let single = single.sign(&signer);
+    let single = signer.sign(single);
     // The logical id: a sharded leg's group carries it, so its receipt names it too.
     if let MessageKind::App { to: Some(to), .. } = &kind {
         app.note_sent_ref(single.id.as_str(), to);
@@ -1732,7 +1731,7 @@ pub(crate) async fn send_shard_repair_requests(
             }
         };
         let corr = wire::corr_id(crate::a2a::A2aRpcId::random().as_str());
-        let frame = Message::new_app(
+        let request = Message::new_app(
             mesh,
             author,
             AppFrameParams::new(
@@ -1741,8 +1740,8 @@ pub(crate) async fn send_shard_repair_requests(
                 Some(corr),
                 sealed,
             ),
-        )
-        .sign(state.identity());
+        );
+        let frame = FrameSigner::of(state).sign(request);
         logging::log_out(&frame);
         match frame.serialize() {
             // In the background: this runs from `on_tick`, inline on the event
@@ -2169,9 +2168,9 @@ pub(crate) async fn send_directed_rpc(
         body,
         failure_log,
     } = params;
-    let signer = state.identity().clone();
+    let signer = FrameSigner::of(state);
     check_relay_only(state, &kind).await?;
-    let single = Message::new_frame(mesh, author, kind.clone(), body.clone()).sign(&signer);
+    let single = signer.sign(Message::new_frame(mesh, author, kind.clone(), body.clone()));
     if single.wire_len() <= MAX_MESSAGE_SIZE {
         logging::log_out(&single);
         let bytes = single.serialize()?;
@@ -2446,12 +2445,12 @@ async fn inject_raw_frame(bytes: bytes::Bytes, sender: &MeshSender) -> anyhow::R
 #[cfg(feature = "adversarial")]
 async fn inject_frame(
     frame: InjectedFrame,
-    identity: &Identity,
+    signer: &FrameSigner,
     sender: &MeshSender,
 ) -> anyhow::Result<()> {
     let bytes = match frame {
         InjectedFrame::Raw(bytes) => bytes,
-        InjectedFrame::AsSelf(message) => message.sign(identity).serialize()?.into_bytes(),
+        InjectedFrame::AsSelf(message) => signer.sign(*message).serialize()?.into_bytes(),
     };
     inject_raw_frame(bytes, sender).await
 }
@@ -2557,7 +2556,7 @@ pub(crate) async fn handle_session_request(
         // signing or chain stamping — a malicious/crafted message on the wire.
         #[cfg(feature = "adversarial")]
         SessionRequest::InjectRaw { frame, response } => {
-            let outcome = inject_frame(frame, state.identity(), scope.sender).await;
+            let outcome = inject_frame(frame, &FrameSigner::of(state), scope.sender).await;
             let _ = response.send(outcome);
             false
         }
@@ -2686,7 +2685,7 @@ mod echo_when_sent_tests {
 
     fn echo() -> Authored {
         echo_raw()
-            .sign(&habilis_network::protocol::Identity::generate())
+            .sign(&habilis_network::protocol::Identity::generate(), None)
             .authored()
     }
 
@@ -2776,7 +2775,7 @@ mod sharded_leg_tests {
     use crate::a2a::{tuning, wire};
 
     fn shard(text: &str) -> Verified {
-        shard_raw(text).sign(&habilis_network::protocol::Identity::generate())
+        shard_raw(text).sign(&habilis_network::protocol::Identity::generate(), None)
     }
 
     fn shard_raw(text: &str) -> Message {

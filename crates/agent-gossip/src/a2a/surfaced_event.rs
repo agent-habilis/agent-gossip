@@ -882,7 +882,7 @@ mod tests {
             channel: Channel::Meta,
             event: Box::new(
                 Message::fixture(MessageKind::Meta, &"x".repeat(bytes))
-                    .sign(&Identity::generate())
+                    .sign(&Identity::generate(), None)
                     .authored(),
             ),
             document: None,
@@ -1057,7 +1057,7 @@ mod tests {
                 channel: Channel::State,
                 event: Box::new(
                     Message::fixture(MessageKind::State, "{}")
-                        .sign(&Identity::generate())
+                        .sign(&Identity::generate(), None)
                         .authored(),
                 ),
                 document: Some(Arc::new(document)),
@@ -1091,7 +1091,7 @@ mod tests {
                 channel: Channel::State,
                 event: Box::new(
                     Message::fixture(MessageKind::State, "{}")
-                        .sign(&Identity::generate())
+                        .sign(&Identity::generate(), None)
                         .authored(),
                 ),
                 document: Some(Arc::new(document)),
@@ -1276,7 +1276,7 @@ mod tests {
             channel: Channel::Meta,
             event: Box::new(
                 Message::fixture(MessageKind::Meta, "{}")
-                    .sign(&Identity::generate())
+                    .sign(&Identity::generate(), None)
                     .authored(),
             ),
             document: Some(Arc::new(serde_json::json!({}))),
@@ -1293,7 +1293,7 @@ mod tests {
         OutputEvent::Task {
             member: None,
             mesh: MeshId::from("test"),
-            message: Box::new(message.sign(&Identity::generate()).authored()),
+            message: Box::new(message.sign(&Identity::generate(), None).authored()),
             is_self: true,
             to_name: None,
             quarter_moved: false,
@@ -1302,14 +1302,14 @@ mod tests {
 
     fn directed_frame(tag: &str, author: &str, to: &str) -> Authored {
         directed_frame_raw(tag, author, to)
-            .sign(identity_of(author))
+            .sign(identity_of(author), None)
             .authored()
     }
 
     /// A directed frame whose author is called `author`, signed by the peer called `signer`.
     fn directed_frame_named(tag: &str, author: &str, signer: &str, to: &str) -> Authored {
         directed_frame_raw(tag, author, to)
-            .sign(identity_of(signer))
+            .sign(identity_of(signer), None)
             .authored()
     }
 
@@ -2038,7 +2038,7 @@ mod tests {
             mesh: MeshId::from("test"),
             message: Box::new(
                 Message::new_joined(&MeshId::from("test"), &nick(name))
-                    .sign(&Identity::generate())
+                    .sign(&Identity::generate(), None)
                     .authored(),
             ),
             peer: AuthorKey::from([7; 32]),

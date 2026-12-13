@@ -281,7 +281,7 @@ impl NodeDriver for GossipDriver {
             AppFrameParams::new(tag, None, None, body),
         )
         .id(id)
-        .sign(context.identity);
+        .sign(context.identity, state.frame_mac_key());
 
         let Ok(bytes) = frame.serialize() else {
             return false;

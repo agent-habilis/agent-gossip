@@ -466,7 +466,7 @@ mod tests {
             channel,
             event: Box::new(
                 Message::fixture(kind, &card_patch())
-                    .sign(&Identity::generate())
+                    .sign(&Identity::generate(), None)
                     .authored(),
             ),
             document: card_document(),

@@ -631,7 +631,7 @@ impl CraftedMsg {
     /// Sign with `key`, binding the current fields. Call last — unless the
     /// test intends to tamper afterward.
     pub fn sign(mut self, key: &TestKey) -> Self {
-        self.message = self.message.sign(&key.0).into_message();
+        self.message = self.message.sign(&key.0, None).into_message();
         self
     }
 

@@ -1298,7 +1298,7 @@ mod classify_tests {
     /// The author's view of a test frame: signed by a throwaway key, then opened as a view.
     fn view(message: Message) -> Authored {
         message
-            .sign(&habilis_network::protocol::Identity::generate())
+            .sign(&habilis_network::protocol::Identity::generate(), None)
             .authored()
     }
 
@@ -1997,7 +1997,7 @@ mod classify_tests {
     }
 
     fn chat_from(identity: &habilis_network::protocol::Identity) -> Authored {
-        msg_frame_raw(None).sign(identity).authored()
+        msg_frame_raw(None).sign(identity, None).authored()
     }
 
     // A relay can deliver a chat line again once the engine has forgotten its key.
@@ -2022,7 +2022,7 @@ mod classify_tests {
         surfaced.insert(chat.dedup_key());
         let forgery = (*chat)
             .clone()
-            .sign(&habilis_network::protocol::Identity::generate())
+            .sign(&habilis_network::protocol::Identity::generate(), None)
             .authored();
         assert!(
             !is_replayed_chat(&surfaced, &forgery),
