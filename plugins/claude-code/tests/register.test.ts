@@ -1919,7 +1919,7 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   trackTaskEvent(tasks, parked, 'room-1', 'alice');
   expect(tasks.get('t-1')?.badge).toBe('parked');
 
-  const followUp = { event: 'task', seq: 2, task_id: 't-1', author: 'alice', kind: 'message', self: true } as never;
+  const followUp = { event: 'task', seq: 2, task_id: 't-1', author: 'alice', kind: 'message', state: 'working', self: true } as never;
   trackTaskEvent(tasks, followUp, 'room-1', 'alice');
   const row = tasks.get('t-1') as TrackedTask;
   expect(row.badge, 'an own follow-up ends the park, so the row waits again').toBe('waiting');

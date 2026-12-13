@@ -443,17 +443,18 @@ export function trackTaskEvent(
   } else if (ENDED_TASK_STATES.has(ev.state ?? '')) {
     badge = 'dropped';
     status = 'dropped';
+  } else if (ev.kind === 'message') {
+    // A message carries the state the task has after it, so it goes before the open state arms. A
+    // message from either side keeps a wait on the worker's user, as the daemon does. Otherwise an own
+    // message hands the ball to the worker: it ends a park, a question, a result or an overdue.
+    badge = existing?.badge === 'waiting-user' ? 'waiting-user' : isSelf ? 'waiting' : 'working';
+    status = 'open';
   } else if (ev.state === 'input-required') {
     if (ev.kind === 'artifact-update') badge = isSelf ? 'sent' : 'result';
     else if (ev.kind === 'status-update') badge = isSelf ? 'asked' : 'question';
     status = 'open';
   } else if (ev.state === 'working') {
     badge = ev.waiting === 'user' ? 'waiting-user' : ev.waiting === 'initiator' ? 'parked' : 'working';
-    status = 'open';
-  } else if (ev.kind === 'message') {
-    // An own follow-up ends a park on the daemon, so the row waits again instead of reading parked.
-    const kept = existing && existing.badge !== 'parked' ? existing.badge : 'waiting';
-    badge = isSelf ? kept : 'working';
     status = 'open';
   }
   const progress =

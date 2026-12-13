@@ -208,8 +208,34 @@ describe('task board', () => {
     const park = { event: 'task', task_id: 't', kind: 'status-update', state: 'working', waiting: 'initiator', author: 'p', progress: 0 };
     trackTaskEvent(tasks, park, 'g1', 'me');
     expect(tasks.get('t')).toMatchObject({ badge: 'parked', status: 'open' });
-    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'message', author: 'me', self: true }, 'g1', 'me');
+    // A follow-up event carries the state the task has after it: working.
+    const followUp = { event: 'task', task_id: 't', kind: 'message', state: 'working', author: 'me', self: true };
+    trackTaskEvent(tasks, followUp, 'g1', 'me');
     expect(tasks.get('t')).toMatchObject({ badge: 'waiting', status: 'open' });
+  });
+  test('an own follow-up on a result waits, and one on a wait for the user keeps that wait', () => {
+    const tasks = new Map();
+    const followUp = { event: 'task', task_id: 't', kind: 'message', state: 'working', author: 'me', self: true };
+    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'artifact-update', state: 'input-required', author: 'p' }, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'result' });
+    trackTaskEvent(tasks, followUp, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'waiting' });
+    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'status-update', state: 'working', waiting: 'user', author: 'p' }, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
+    trackTaskEvent(tasks, followUp, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
+  });
+  test("a peer's follow-up keeps the worker's wait on its user, and otherwise sets the worker working", () => {
+    const tasks = new Map();
+    const inbound = { event: 'task', task_id: 't', kind: 'message', state: 'working', author: 'p' };
+    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'status-update', state: 'working', waiting: 'user', author: 'me', self: true }, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
+    trackTaskEvent(tasks, inbound, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
+    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'artifact-update', state: 'input-required', author: 'me', self: true }, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'sent' });
+    trackTaskEvent(tasks, inbound, 'g1', 'me');
+    expect(tasks.get('t')).toMatchObject({ badge: 'working' });
   });
   test('leaving a room drops its tasks', () => {
     const board = emptyBoard();
