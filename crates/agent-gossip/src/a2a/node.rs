@@ -1381,7 +1381,7 @@ mod classify_tests {
         UnixSecs,
     };
     use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
-    use tokio::sync::mpsc::unbounded_channel;
+    use tokio::sync::mpsc;
 
     use super::{
         RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, pushes, seals,
@@ -1924,7 +1924,7 @@ mod classify_tests {
     /// repeats it.
     #[test]
     fn an_approval_whose_completion_failed_reaches_the_agent() {
-        let (live_tx, mut live) = unbounded_channel();
+        let (live_tx, mut live) = mpsc::unbounded_channel();
         let mut app = A2aApp::new_with_io(SurfacedIo::new(Output::capture(live_tx)));
         let task_id = TaskId::random();
         serve_at(&mut app, &stamped(Some(&task_id), Some(1)), Instant::now())
