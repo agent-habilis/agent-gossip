@@ -33,6 +33,7 @@ use crate::api::{
     TaskStatusParams, TopicConfig,
 };
 use crate::cli::args::{lookup, resolved};
+use crate::emission::{peer_text, visible_text};
 use crate::topic;
 
 pub(crate) struct AgentGossipServer {
@@ -47,6 +48,12 @@ impl AgentGossipServer {
             file_roots,
         }
     }
+}
+
+/// The text of the JSON-RPC error of a peer, as the error of the tool call.
+pub(super) fn call_error_text(error: &serde_json::Value) -> String {
+    let message = error["message"].as_str().unwrap_or("a2a call failed");
+    peer_text(&visible_text(message))
 }
 
 #[tool_router(vis = "pub(crate)")]
@@ -458,10 +465,7 @@ impl AgentGossipServer {
         // failure there.
         if !response["error"].is_null() {
             return Err(McpError::internal_error(
-                response["error"]["message"]
-                    .as_str()
-                    .unwrap_or("a2a call failed")
-                    .to_string(),
+                call_error_text(&response["error"]),
                 None,
             ));
         }

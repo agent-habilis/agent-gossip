@@ -362,7 +362,8 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
         not_picked_up,
     } = notice;
     let short_id: String = task_id.as_str().chars().take(8).collect();
-    let name = peer_text(label.as_ref().unwrap_or(&short_id));
+    // A record holds only a label that is safe to show, so a second pass would escape it again.
+    let name = label.as_deref().unwrap_or(&short_id);
     let peer = peer_text(peer.as_str());
     let silence = if *age_secs < 60 {
         format!("{age_secs} s")

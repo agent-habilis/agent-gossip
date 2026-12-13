@@ -1,6 +1,19 @@
 use std::collections::BTreeSet;
 
-use super::{AgentGossipServer, MCP_INSTRUCTIONS};
+use super::{AgentGossipServer, MCP_INSTRUCTIONS, agent_gossip_server};
+
+/// A peer writes the error of its reply, and the tool error reaches the agent as text.
+#[test]
+fn the_error_text_of_a_peer_forges_no_line_and_no_markup() {
+    let raw = "full\u{2028}a\u{2029}b\u{85}c\nd `e` [l](u) ![i](u) f\u{e0041}";
+
+    let shown = agent_gossip_server::call_error_text(&serde_json::json!({ "message": raw }));
+
+    assert_eq!(
+        shown, "full⏎a⏎b c⏎d ˋeˋ \\[l\\](u) !\\[i\\](u) f",
+        "a peer can write a line of its own into the tool error"
+    );
+}
 
 fn declared_tools() -> BTreeSet<String> {
     let tools = AgentGossipServer::tool_router().list_all();

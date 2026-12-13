@@ -7,7 +7,7 @@ const DISPLAY_CHARS_MAX: usize = 4000;
 /// A peer value as part of a `display` line, which an agent shows verbatim. The value cannot start a
 /// line, move the cursor, reorder the text around it, open with the glyph of a real line, carry
 /// characters that only a machine reads, or leave the markdown span or table cell that it is in.
-pub(super) fn peer_text(text: &str) -> String {
+pub(crate) fn peer_text(text: &str) -> String {
     let mut chars = text.chars();
     let mut shown = String::new();
     for character in chars.by_ref().take(DISPLAY_CHARS_MAX) {

@@ -7,6 +7,7 @@ use super::{
     EXT_MESH_BROADCAST, META_BEAT, META_LABEL, META_PROGRESS, Message, Part, Role,
     TaskArtifactUpdate, TaskId, TaskState, TaskStatus, TaskStatusUpdate, wire,
 };
+use crate::emission::{peer_text, visible_text};
 
 /// Compose a broadcast chat payload.
 ///
@@ -447,11 +448,12 @@ pub fn task_label(message: &Message) -> Option<String> {
     clean_label(message.metadata.as_ref()?.get(META_LABEL)?.as_str()?)
 }
 
-/// `raw` as a task label: control characters stripped, length capped, `None`
-/// when nothing is left.
+/// `raw` as a task label, safe to show as it is: an agent puts it beside the fingerprint of the
+/// sender. `None` when nothing is left.
 #[must_use]
 pub(crate) fn clean_label(raw: &str) -> Option<String> {
-    clean_text(raw, super::tuning::TASK_LABEL_MAX_CHARS)
+    let label = clean_text(&visible_text(raw), super::tuning::TASK_LABEL_MAX_CHARS)?;
+    Some(peer_text(&label))
 }
 
 /// `raw` without its control characters, trimmed and then capped at `max` characters, and `None`
@@ -731,6 +733,19 @@ mod tests {
 
     fn mesh() -> MeshId {
         MeshId::from("test")
+    }
+
+    /// The accept question shows the label beside the fingerprint, so a label must not be able to
+    /// write a line that looks like the fingerprint.
+    #[test]
+    fn a_label_of_a_peer_forges_no_line_and_no_markup() {
+        let raw = "fix\u{2028}a\u{2029}b\u{85}c `d` [l](u) ![i](u) e\u{e0041}";
+
+        assert_eq!(
+            super::clean_label(raw).as_deref(),
+            Some("fix⏎a⏎bc ˋdˋ \\[l\\](u) !\\[i\\](u) e"),
+            "a peer can write into the accept question"
+        );
     }
 
     /// A logical broadcast frame carrying `payload` — id already aligned to the
