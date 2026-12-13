@@ -1010,6 +1010,38 @@ mod tests {
         assert_eq!(briefs_of(&buffer, "friend"), 1, "the older brief stays");
     }
 
+    /// 7 keys of 9 MiB each are each lighter than a brief of 10 MiB, so a rule that takes from
+    /// the heaviest sender would remove the older brief.
+    #[test]
+    fn keys_that_are_each_lighter_do_not_remove_a_held_brief() {
+        const MIB: usize = 1024 * 1024;
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(big_brief("friend", 10 * MIB, 0));
+        for index in 0..7 {
+            buffer.push(big_brief(&format!("sybil-{index}"), 9 * MIB, 0));
+        }
+        buffer.push(sized_event(1));
+
+        assert_eq!(briefs_of(&buffer, "friend"), 1, "the older brief stays");
+    }
+
+    /// A key that fills the queue holds it only while it sends: an old brief leaves, and its
+    /// bytes are free for another one.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_brief_leaves_after_its_time_and_frees_its_bytes() {
+        const KIB: usize = 1024;
+        let mut buffer = SurfacedEvents::with_byte_cap(1, 8 * KIB);
+        buffer.push(big_brief("early", 6 * KIB, 0));
+        buffer.push(sized_event(1));
+
+        tokio::time::advance(tuning::HELD_TASK_MESSAGE_TTL + Duration::from_secs(1)).await;
+        assert_eq!(briefs_of(&buffer, "early"), 0, "the old brief is gone");
+
+        buffer.push(big_brief("late", 6 * KIB, 0));
+        buffer.push(sized_event(1));
+        assert_eq!(briefs_of(&buffer, "late"), 1, "its bytes are free");
+    }
+
     #[test]
     fn a_sender_that_holds_the_most_keeps_its_older_brief() {
         let mut buffer = SurfacedEvents::new(1);
