@@ -1879,6 +1879,16 @@ async fn prepare_call(
         file,
     } = call;
     let has_file = file.is_some();
+    // The reply to a brief is taken as the work of the nickname, and a nickname with no proof
+    // can be taken by any member.
+    if is_send_message(method)
+        && params["message"]["taskId"].is_null()
+        && node::signer_standing(state, &peer_key) == task_record::Signer::Unproven
+    {
+        return Err(RpcError::invalid_params(
+            "the peer has not proven its nickname, so a task does not go to it",
+        ));
+    }
     let opening = if is_send_message(method) {
         let name = match peer {
             PeerRef::Nickname(nickname) => Some(nickname.clone()),

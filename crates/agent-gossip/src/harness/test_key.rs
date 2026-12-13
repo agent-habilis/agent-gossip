@@ -246,6 +246,13 @@ impl CraftedMsg {
         self
     }
 
+    /// Retag this frame as a `PeerInfo`, keeping the body. It is how a key gets a seal key at
+    /// its peers with no member proof. Call before `sign`.
+    pub fn into_peer_info(mut self) -> Self {
+        self.message.kind = MessageKind::PeerInfo;
+        self
+    }
+
     /// Retag this chat frame as a `a2a_msg` (chat addressed to one peer),
     /// keeping the body. Pair with [`address_to`](CraftedMsg::address_to) to
     /// build either a well-formed msg or the broadcast-shaped forgery.

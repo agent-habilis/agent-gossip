@@ -457,6 +457,8 @@ COMMANDS
                     A peer takes an opening or a follow-up only from a caller
                     that proved its nickname with a member key, and refuses
                     any other one (-32004). Reads need no proof.
+                    A new task goes only to a peer that proved its nickname.
+                    The call to any other one fails (-32602).
                     A peer holds 1024 tasks that callers offered to it, and
                     1024 tasks that it opened itself, at most. When the places
                     for offers are full, an offer can take the place of an offer that the peer did

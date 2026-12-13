@@ -1023,7 +1023,7 @@ struct RemoteLeg {
     brief: bool,
 }
 
-fn signer_standing(state: &EventLoopState, key: &AuthorKey) -> Signer {
+pub(crate) fn signer_standing(state: &EventLoopState, key: &AuthorKey) -> Signer {
     let peers = state.roster_snapshot().peers;
     let proven = peers
         .iter()

@@ -2171,3 +2171,52 @@ async fn x1b_a_real_member_cannot_get_the_status_legs_under_another_nickname() {
     friend.leave().await;
     attacker.leave().await;
 }
+
+/// A key with no member proof can take a free nickname and publish a seal key. A brief must not
+/// go to it: any reply that it sends would be taken as the work of that nickname.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn m1_a_brief_does_not_go_to_a_key_that_did_not_prove_its_nickname() {
+    let (victim, attacker) = meshed_pair("m1").await;
+    let key = test_key::new_key();
+    let mesh = attacker.session.mesh_id();
+    let squat = CraftedMsg::broadcast_text(mesh, "m1-bob", "hello")
+        .sign(&key)
+        .bytes();
+    let body = json!({
+        "id": test_key::pubkey_hex(&key),
+        "ips": [],
+        "relay": null,
+        "seal": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+    });
+    let card = CraftedMsg::new(mesh, "m1-bob", &body.to_string())
+        .into_peer_info()
+        .sign(&key)
+        .bytes();
+    attacker.session.inject_raw(squat).await.expect("injected");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    attacker.session.inject_raw(card).await.expect("injected");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let message = status_update_params::send_message_payload(
+        victim.session.mesh_id(),
+        None,
+        "the brief",
+        None,
+    );
+    let response = victim
+        .session
+        .a2a_call(agent_gossip::api::A2aCallParams::new(
+            Nickname::try_new("m1-bob").expect("valid nickname"),
+            "SendMessage".to_owned(),
+            json!({ "message": message }),
+            Duration::from_secs(5),
+        ))
+        .await
+        .expect("the session stays up for the whole test");
+
+    let refusal = response["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        refusal.contains("has not proven"),
+        "the brief was sent to the unproven key: {response}"
+    );
+}
