@@ -481,7 +481,9 @@ async fn an_approval_closes_the_task_with_no_turn_for_either_agent() {
     );
     let woken = |events: &[OutputEvent]| {
         events.iter().any(|event| {
-            let gap = matches!(event, OutputEvent::TaskGap { .. });
+            // The answer can overtake the end leg: its notice is then marked approved, and only
+            // ends the row.
+            let gap = matches!(event, OutputEvent::TaskGap { notice } if !notice.approved);
             let unasked_end = matches!(
                 event,
                 OutputEvent::Task { message, is_self: false, news, .. }
@@ -494,6 +496,28 @@ async fn an_approval_closes_the_task_with_no_turn_for_either_agent() {
     assert!(
         !alice.wait_for(Duration::from_secs(2), woken).await,
         "the end is the one alice asked for, so nothing about it wakes her"
+    );
+    let quiet_ends = alice
+        .events()
+        .iter()
+        .filter(|event| {
+            let leg = matches!(
+                event,
+                OutputEvent::Task { message, is_self: false, news, .. }
+                    if *news == LegNews::Expected
+                        && status_update_params::frame_task_state(message) == Some(TaskState::Completed)
+            );
+            let notice = matches!(
+                event,
+                OutputEvent::TaskGap { notice }
+                    if notice.approved && notice.state == TaskState::Completed
+            );
+            leg || notice
+        })
+        .count();
+    assert_eq!(
+        quiet_ends, 1,
+        "alice's row ends once, by the end leg or by the answer that overtook it"
     );
     assert_eq!(
         peer_messages(bob.events()),
