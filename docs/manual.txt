@@ -681,9 +681,11 @@ COMMANDS
               each one for 5 minutes, 256 of them and 64 MiB of them at most,
               and 16 MiB of 1 sender. The first one of a sender is always
               within the 16 MiB, whatever its size. The daemon refuses a new one that
-              does not fit a byte limit, so senders that fill the 64 MiB first
-              can refuse a later brief until their entries are 5 minutes old.
-              Past 256, the sender that holds the most loses its newest one.
+              does not fit a byte limit, so 4 senders with 16 MiB each fill the
+              64 MiB and can refuse a later brief for up to 5 minutes. Past
+              256, the sender that holds the most loses its newest one, so
+              many senders can remove a message that the daemon holds. A
+              sender keeps 1 message while fewer than 256 senders hold one.
 
               --long
                      The receive bell: block until the daemon holds a WAKING
