@@ -176,7 +176,9 @@ DESCRIPTION
               Do not trust a nickname, and do not trust a pubkey of one run.
 
               A nickname is protected only while its holder is present. When
-              the holder is gone, another member can take the nickname. Any
+              the holder is gone, another member can take the nickname, and
+              the first key that proves a name holds it. The fingerprint of
+              the member key is the identity, not the nickname. Any
               process of the same OS user can read the key files until the
               next reboot of the host, and a process that copies them can act
               as this member.
@@ -463,6 +465,8 @@ COMMANDS
                     not accept. The peer takes it from the caller that holds
                     the most of these offers, and that caller gets the state
                     rejected. An accepted task never loses its place.
+                    With offers from K member keys, each key gets about 1024/K
+                    of these places.
                     A finished task holds no place: when the places of a role are
                     full, a new task takes the place of the oldest finished one.
                 GetTask
@@ -569,7 +573,8 @@ COMMANDS
               second is refused until the first disconnects. A peer takes the
               1 place only after it sends the token, and has 10 seconds to
               send it. 16 peers can wait at one time. A next one takes the
-              place of the oldest that waited 2 seconds, or is refused.
+              place of the oldest that waited 2 seconds, or is refused. So
+              16 new connections can refuse an honest one.
 
               Lookups are the same flags as create: --lookup restricts to the
               named mechanisms; naming none is the all-on public preset
