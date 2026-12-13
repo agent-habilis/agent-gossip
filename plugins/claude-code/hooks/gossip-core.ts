@@ -728,9 +728,15 @@ export function formatToolSummary(
     case 'send_msg':
       return to ? `gossip: msg${toPart}` : 'gossip: msg sent';
     case 'a2a_call':
+      if (input?.approve === true && stringField(input, 'task_id')) return `gossip: approved${toPart}`;
       return `gossip: ${stringField(input, 'method') || 'a2a call'}${toPart}`;
-    case 'task_status':
-      return `gossip: task ${stringField(input, 'state') || 'updated'}${quoted(stringField(input, 'note'), 48)}`;
+    case 'task_status': {
+      // The server takes `waiting_on` only on a working check-in.
+      const waitingOn = stringField(input, 'state') === 'working' ? stringField(input, 'waiting_on') : '';
+      const state =
+        waitingOn === 'initiator' ? 'parked' : waitingOn === 'user' ? 'waiting on user' : stringField(input, 'state') || 'updated';
+      return `gossip: task ${state}${quoted(stringField(input, 'note'), 48)}`;
+    }
     case 'task_artifact':
       return `gossip: artifact sent${quoted(stringField(input, 'text'), 48)}`;
     case 'create_gossip':

@@ -470,6 +470,9 @@ test(`the inputs kept for result rows stay at 64 when fed 10 times as many calls
 test('the summaries cover the task, call and merge tools', () => {
   expect(formatToolSummary('a2a_call', { to: 'tester', method: 'message/send' }, null)).toBe('gossip: message/send → <tester>');
   expect(formatToolSummary('task_status', { state: 'completed', note: 'done' }, null)).toBe('gossip: task completed ("done")');
+  expect(formatToolSummary('a2a_call', { to: 'tester', task_id: 't', approve: true }, null)).toBe('gossip: approved → <tester>');
+  expect(formatToolSummary('task_status', { state: 'working', waiting_on: 'initiator', note: 'idle' }, null)).toBe('gossip: task parked ("idle")');
+  expect(formatToolSummary('task_status', { state: 'working', waiting_on: 'user' }, null)).toBe('gossip: task waiting on user');
   expect(formatToolSummary('task_artifact', { text: 'File count: 0' }, null)).toBe('gossip: artifact sent ("File count: 0")');
   expect(formatToolSummary('apply_state_merge', {}, null)).toBe('gossip: state updated');
   expect(formatToolSummary('apply_meta_merge', {}, null)).toBe('gossip: meta updated');
