@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::a2a_app::A2aResponder::Ipc;
 use crate::a2a::broadcast_params::{
-    BroadcastParams, FileRef, MsgParams, TaskArtifactEmitParams, TaskStatusParams,
+    BroadcastParams, FileRef, MsgParams, StatusEcho, TaskArtifactEmitParams, TaskStatusParams,
     emit_task_artifact, emit_task_status, live_holders, send_broadcast, send_msg, when_sent,
 };
 use crate::a2a::decided::Decided;
@@ -294,6 +294,7 @@ impl IpcRequest<'_> {
                 author,
                 task_id: &task_id,
                 leg,
+                echo: StatusEcho::WhenSent,
                 app,
             },
             state,

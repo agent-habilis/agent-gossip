@@ -1724,7 +1724,11 @@ JSON EVENTS
               The echo of your own directed msg or task leg appears only
               after the daemon sent it to the recipient. A send that fails
               prints an error and no echo, and the daemon does not send it
-              again later. An echo does not prove delivery: a frame on an
+              again later. One exception: an end that this node decides, a
+              cancel or the completion of an approval, echoes at once,
+              since the record ends whether or not the peer is reached,
+              and the daemon sends the leg again when the peer next beats
+              on the task. An echo does not prove delivery: a frame on an
               open connection can still be lost. Only a "delivered" receipt
               proves that the recipient daemon got it. Before the daemon
               joins the gossip, it queues a send and echoes it at once.

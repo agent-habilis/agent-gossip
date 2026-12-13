@@ -730,7 +730,20 @@ struct DirectedFrameParams<'caller> {
 #[derive(Clone, Copy)]
 enum EchoAs {
     Task,
+    /// A task leg that ends the task by this node's decision: its echo prints at once.
+    DecidedEnd,
     Chat,
+}
+
+/// When the own echo of a status leg prints.
+#[derive(Clone, Copy)]
+pub(crate) enum StatusEcho {
+    /// Once the peer has the leg: a leg that never arrived must not read as sent.
+    WhenSent,
+    /// At once: the leg carries an end that this node decided, a cancel or the completion of an
+    /// approval. Its record ends whether or not the peer is reached, and the owed end mends a lost
+    /// leg, so the task list must end the row now; a later end leg is a replay.
+    Decided,
 }
 
 /// Send one already-composed **directed** frame — a worker's
@@ -1033,7 +1046,9 @@ fn print_echo(
     addressee: Option<&Nickname>,
 ) {
     match echo_as {
-        EchoAs::Task => out.print_task(echo, addressee, emission::TaskOrigin::Own),
+        EchoAs::Task | EchoAs::DecidedEnd => {
+            out.print_task(echo, addressee, emission::TaskOrigin::Own);
+        }
         EchoAs::Chat => out.print_message(echo, true, addressee),
     }
 }
@@ -1047,6 +1062,7 @@ pub(crate) struct TaskStatusParams<'caller> {
     pub(crate) author: &'caller Nickname,
     pub(crate) task_id: &'caller crate::a2a::TaskId,
     pub(crate) leg: WorkerLeg,
+    pub(crate) echo: StatusEcho,
     pub(crate) app: &'caller mut A2aApp,
 }
 
@@ -1071,6 +1087,7 @@ pub(crate) async fn emit_task_status(
         author,
         task_id,
         leg,
+        echo,
         app,
     } = params;
     let Some(to) = app.tasks.get(task_id).map(|rec| rec.peer_key) else {
@@ -1101,7 +1118,10 @@ pub(crate) async fn emit_task_status(
             payload_body: sealed,
             echo_body: plain,
             content: true,
-            echo_as: EchoAs::Task,
+            echo_as: match echo {
+                StatusEcho::WhenSent => EchoAs::Task,
+                StatusEcho::Decided => EchoAs::DecidedEnd,
+            },
             id: None,
             app: &mut *app,
         },
@@ -1626,16 +1646,16 @@ struct OwnEcho {
 }
 
 /// Print `echo` once the sends in `pending` all succeed, and give the verdict on
-/// to the caller. A failed send prints nothing: the sender must not read a
+/// to the caller. A failed send of any other leg prints nothing: the sender must not read a
 /// message that never arrived as sent. With nothing pending the verdict is known
-/// now, and the echo prints at once.
+/// now, and the echo prints at once, as does a decided end ([`StatusEcho::Decided`]).
 fn echo_when_sent(out: &emission::Output, echo: OwnEcho, pending: Vec<Decided>) -> Vec<Decided> {
     let OwnEcho {
         message,
         echo_as,
         addressee,
     } = echo;
-    if pending.is_empty() {
+    if pending.is_empty() || matches!(echo_as, EchoAs::DecidedEnd) {
         print_echo(out, &message, echo_as, addressee.as_ref());
         return pending;
     }
@@ -2386,6 +2406,7 @@ async fn session_task_status(
             author: scope.author,
             task_id: &task_id,
             leg,
+            echo: StatusEcho::WhenSent,
             app,
         },
         state,
@@ -2823,6 +2844,47 @@ mod echo_when_sent_tests {
             "the caller still sees the failure"
         );
         assert_eq!(echoes(&mut events), 0, "no echo follows a failure");
+    }
+
+    /// A cancel or the completion of an approval ends the record whether or not the peer is
+    /// reached, so its echo prints before the verdict, once, and a failed send does not take it back.
+    #[tokio::test]
+    async fn a_decided_end_prints_its_echo_before_the_verdict() {
+        let (out, mut events) = emission::capture_events::capture_events();
+        let (verdict_tx, verdict_rx): (_, PendingSend) = oneshot::channel();
+
+        let status = Message::new_frame(
+            &MeshId::from("test"),
+            &Nickname::from("alice"),
+            MessageKind::app_to(wire::STATUS, AuthorKey::from([0xb0; 32]), None),
+            MessageBody::try_new("{}").expect("valid body"),
+        )
+        .sign(&habilis_network::protocol::Identity::generate())
+        .authored();
+        let own_echo = OwnEcho {
+            message: status,
+            echo_as: EchoAs::DecidedEnd,
+            addressee: None,
+        };
+        let decided = Decided::decide(vec![verdict_rx], |_| {});
+        let pending = echo_when_sent(&out, own_echo, vec![decided]);
+        verdict_tx
+            .send(SendVerdict::NotDelivered("unicast dial failed".to_owned()))
+            .expect("receiver is held");
+        let verdict = first_verdict(pending).await;
+
+        assert_eq!(
+            verdict,
+            SendVerdict::NotDelivered("unicast dial failed".to_owned()),
+            "the caller still sees the failure, which the owed end mends"
+        );
+        let task_echoes = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| matches!(event, OutputEvent::Task { is_self: true, .. }))
+            .count();
+        assert_eq!(
+            task_echoes, 1,
+            "the task list ends the row once, at the call"
+        );
     }
 }
 

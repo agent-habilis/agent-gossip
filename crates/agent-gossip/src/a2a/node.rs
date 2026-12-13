@@ -1346,6 +1346,7 @@ async fn complete_on_approval(
             author: context.author,
             task_id,
             leg,
+            echo: broadcast_params::StatusEcho::Decided,
             app,
         },
         state,

@@ -12,7 +12,7 @@ use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::broadcast_params::{
-    BroadcastParams, FailureLog, emit_task_status, log_pending, send_broadcast,
+    BroadcastParams, FailureLog, StatusEcho, emit_task_status, log_pending, send_broadcast,
 };
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::emission;
@@ -321,6 +321,7 @@ pub(crate) async fn cancel_task(
             author,
             task_id,
             leg: super::WorkerLeg::canceled("canceled"),
+            echo: StatusEcho::Decided,
             app,
         },
         state,
