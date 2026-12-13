@@ -1258,6 +1258,15 @@ test('a task_gap moves the task to the state the worker reported, and names the 
   expect(tasks.get('t-3')?.counterparty).toBe('dave');
 });
 
+test('an approved task_gap ends the row and takes no turn', () => {
+  const tasks = new Map<string, TrackedTask>();
+  const gap = { seq: 1, event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'completed', approved: true, is_visible: false, wakes: false };
+  const { notices, waking } = splitPolledEvents([gap] as never, 'alice');
+  expect([notices.length, waking.length], 'the agent sent the approval, so the end is no news').toEqual([0, 0]);
+  trackTaskEvent(tasks, gap as never, 'room-1', 'alice');
+  expect(tasks.get('t-1')).toMatchObject({ status: 'done', badge: 'done' });
+});
+
 test('a task_progress beat keeps the badge and updates the progress', () => {
   const tasks = new Map<string, TrackedTask>();
   trackTaskEvent(

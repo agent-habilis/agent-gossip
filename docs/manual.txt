@@ -1870,12 +1870,14 @@ JSON EVENTS
                   "display":"💬️ check-in due · `<word-word>`"}
 
        task_gap
-              A leg of the worker was lost on the way, and the task now
-              waits on the sender, or is over. It is never shown, whatever
-              its state: it rings the bell, a poll serves it, and
-              is_visible is false. task_id and peer name the task and the
-              worker. label is the name that the initiator gave the task,
-              absent when it gave none. state is what the worker reported:
+              A reply of the worker showed the task past the legs that the
+              sender took in: a leg was lost on the way, or is still on it,
+              and the task now waits on the sender, or is over. Every reply
+              that shows an end raises it. It is never shown, whatever its
+              state: a poll serves it, is_visible is false, and it rings
+              the bell unless approved is true. task_id and peer name the
+              task and the worker. label is the name that the initiator
+              gave the task, absent when it gave none. state is what the worker reported:
               input-required, completed, failed, canceled or rejected, and
               it tells the reader what to do. text is what the worker said
               last, with its newlines kept and cut at 2000 characters, and
@@ -1883,6 +1885,11 @@ JSON EVENTS
               absent otherwise. review is true when the task waits on a
               result to review, and then there is no text, because the last
               words would be an older check-in; it is absent otherwise.
+              approved is true when the end is the one that this sender's
+              approval asked for and the answer to the approval overtook
+              the end leg; it is absent otherwise. An approved task_gap
+              rings no bell and is not pushed: it only ends the row of a
+              task list.
 
                  {"event":"task_gap","task_id":"<uuid>","peer":"word-word",
                   "state":"input-required","text":"which port?",

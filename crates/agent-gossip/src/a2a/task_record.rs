@@ -1141,7 +1141,9 @@ pub(crate) struct ReconcileParams<'caller> {
 ///
 /// Returns the event for a sender that must answer when the snapshot moved the task into
 /// `input-required`, since the question that put it there is the one leg that cannot be repaired
-/// without the agent reading it again.
+/// without the agent reading it again, and for an end, so that the task list of the sender ends the
+/// row: the end leg that comes after the snapshot is a replay, kept off the surface. An end that an
+/// approval asked for is marked `approved`, and wakes no one.
 pub(crate) fn reconcile_initiator(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     params: ReconcileParams<'_>,
@@ -1171,7 +1173,7 @@ pub(crate) fn reconcile_initiator(
     rec.peer_seq = seq;
     // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
     // agent already knows. Read before the end clears the review.
-    let expected_end = snapshot.state == TaskState::Completed && rec.review == Review::Approved;
+    let approved_end = snapshot.state == TaskState::Completed && rec.review == Review::Approved;
     if snapshot.state.is_terminal() {
         rec.close(snapshot.state, now);
     } else {
@@ -1192,14 +1194,19 @@ pub(crate) fn reconcile_initiator(
         rec.shown_seq = seq;
     }
     let parked = snapshot.state == TaskState::InputRequired;
-    let lost_end = snapshot.state.is_terminal() && !expected_end;
-    (parked || lost_end).then(|| gap_notice(task_id, rec, &snapshot))
+    (parked || snapshot.state.is_terminal())
+        .then(|| gap_notice(task_id, rec, &snapshot, approved_end))
 }
 
 /// The notice for a snapshot that moved the task where a lost leg would have: into a question, or
 /// to its end. A snapshot in review carries no text: what the worker said last is then an older
 /// check-in, and the result that parked the task is the leg that was lost.
-fn gap_notice(task_id: &TaskId, rec: &TaskRecord, snapshot: &Snapshot) -> GapNotice {
+fn gap_notice(
+    task_id: &TaskId,
+    rec: &TaskRecord,
+    snapshot: &Snapshot,
+    approved: bool,
+) -> GapNotice {
     let capped = snapshot
         .text
         .as_ref()
@@ -1213,6 +1220,7 @@ fn gap_notice(task_id: &TaskId, rec: &TaskRecord, snapshot: &Snapshot) -> GapNot
         text,
         truncated: capped.is_some_and(|capped| capped.truncated),
         review: rec.review == Review::Awaiting,
+        approved,
     }
 }
 
@@ -2620,10 +2628,10 @@ mod tests {
     }
 
     /// The answer to an approval shows the task completed: that is the end the approval asked for,
-    /// not a lost one, so it raises no gap notice. The same end without an approval is a lost leg,
-    /// and its agent must hear it.
+    /// not a lost one, so its notice is marked approved, to end the row with no wake. The same end
+    /// without an approval is a lost leg, and its agent must hear it.
     #[test]
-    fn an_approved_end_in_the_answer_is_no_gap_and_an_unapproved_one_is() {
+    fn an_approved_end_in_the_answer_is_a_quiet_gap_and_an_unapproved_one_wakes() {
         let start = Instant::now();
         let reconcile = |review: Review| {
             let mut tasks = working_task_we_opened(start);
@@ -2639,17 +2647,51 @@ mod tests {
                     now: start,
                 },
             );
-            (gap.is_some(), tasks[&tid()].state)
+            (gap.map(|notice| notice.approved), tasks[&tid()].state)
         };
         assert_eq!(
             reconcile(Review::Approved),
-            (false, TaskState::Completed),
-            "the approving call reads the end it asked for"
+            (Some(true), TaskState::Completed),
+            "the approving call reads the end it asked for: a notice that ends the row, marked approved"
         );
         assert_eq!(
             reconcile(Review::Clear),
-            (true, TaskState::Completed),
+            (Some(false), TaskState::Completed),
             "an end nobody asked for is news that a leg was lost"
+        );
+    }
+
+    /// The answer to an approval overtook the end leg. The notice it raised is the one terminal
+    /// event: the end leg that comes after, with the same seq, is a replay that the node keeps off
+    /// the surface, so the row ends exactly once.
+    #[test]
+    fn the_end_leg_after_an_approved_answer_is_a_replay() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        if let Some(rec) = tasks.get_mut(&tid()) {
+            rec.review = Review::Approved;
+        }
+        let notice = super::reconcile_initiator(
+            &mut tasks,
+            super::ReconcileParams {
+                task_id: &tid(),
+                peer_key: &peer_key("calm-otter"),
+                snapshot: snapshot_at(TaskState::Completed, 9),
+                now: start,
+            },
+        );
+        assert_eq!(
+            notice.map(|notice| (notice.state, notice.approved)),
+            Some((TaskState::Completed, true)),
+            "the answer ends the row, quietly"
+        );
+        let end = status_frame(
+            TaskState::Completed,
+            Some(serde_json::json!({ "mesh:seq": 9 })),
+        );
+        assert!(
+            !receive(&mut tasks, &end).news,
+            "the overtaken end leg is a replay, so the row does not end twice"
         );
     }
 

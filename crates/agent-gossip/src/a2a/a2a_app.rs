@@ -834,7 +834,8 @@ impl A2aApp {
                 now: Instant::now(),
             },
         );
-        // A question or an end that was lost on the way: the agent of the sender must hear it.
+        // A question or an end that the record had not taken in. A lost one wakes the agent of the
+        // sender; an approved end only ends the row, since the end leg after it is a replay.
         if let Some(gap) = gap {
             self.output.task_gap(&gap);
         }
@@ -1083,8 +1084,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
-    use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState, tuning, wire};
+    use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, node, tuning, wire};
     use crate::emission::{Output, OutputEvent};
 
     fn leg(body: &str) -> DeliveredLeg {
@@ -1886,6 +1887,61 @@ mod tests {
             gaps,
             vec![Some("which port?".to_owned())],
             "the sender is told once, with the question"
+        );
+    }
+
+    /// The answer to an approval can overtake the end leg. It ends the row with one quiet notice,
+    /// and a second answer that shows the same end (a repair of the same seq) adds nothing.
+    #[test]
+    fn an_approved_answer_that_overtakes_the_end_raises_one_quiet_notice() {
+        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let task_id = dispatch_opening(&mut app, "corr-approve");
+        if let Some(rec) = app.tasks.get_mut(&task_id) {
+            rec.review = Review::Approved;
+        }
+        let reply = task_reply_at(&task_id, "TASK_STATE_COMPLETED", 7);
+        fulfill(&mut app, "corr-approve", &bob_key(), &reply);
+        app.a2a_waiters.push(waiter("corr-repair"));
+        fulfill(&mut app, "corr-repair", &bob_key(), &reply);
+
+        assert_eq!(
+            app.tasks[&task_id].state,
+            TaskState::Completed,
+            "the answer closed the record"
+        );
+        app.drain_surfaced_ring();
+        let notices: Vec<(TaskState, bool, bool)> = app
+            .surfaced
+            .poll_since(None)
+            .events
+            .iter()
+            .filter_map(|item| match &item.event {
+                OutputEvent::TaskGap { notice } => {
+                    Some((notice.state, notice.approved, node::wakes(&item.event)))
+                }
+                OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Ready { .. }
+                | OutputEvent::Message { .. }
+                | OutputEvent::Presence { .. }
+                | OutputEvent::PeerTimeout { .. }
+                | OutputEvent::PeerReturn { .. }
+                | OutputEvent::Info { .. }
+                | OutputEvent::EventsLost { .. }
+                | OutputEvent::Error { .. }
+                | OutputEvent::PingReport { .. }
+                | OutputEvent::Task { .. }
+                | OutputEvent::TaskMessage { .. }
+                | OutputEvent::TaskTimeout { .. }
+                | OutputEvent::TaskOverdue { .. }
+                | OutputEvent::CheckinDue { .. }
+                | OutputEvent::Receipt { .. }
+                | OutputEvent::StateChanged { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            vec![(TaskState::Completed, true, false)],
+            "one notice ends the row, and it wakes no one"
         );
     }
 

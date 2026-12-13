@@ -365,8 +365,9 @@ pub(super) fn checkin_due_event(notice: &CheckinNotice) -> SimpleEvent<'_> {
     }
 }
 
-/// The `task_gap` event: a leg of the worker was lost on the way. It is never shown, whatever its
-/// state, so its `display` only keeps the line readable in a raw poll. The agent reads `state`.
+/// The `task_gap` event: a reply showed a leg of the worker that the sender had not taken in. It is
+/// never shown, whatever its state, so its `display` only keeps the line readable in a raw poll. The
+/// agent reads `state`.
 pub(super) fn task_gap_event(notice: &GapNotice) -> SimpleEvent<'_> {
     SimpleEvent::TaskGap {
         notice,

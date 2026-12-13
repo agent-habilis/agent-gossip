@@ -749,6 +749,7 @@ fn task_gap_event_json_shape() {
             text: Some("which port?".to_owned()),
             truncated: false,
             review: false,
+            approved: false,
         },
     };
     let json = simple_event::event_json(&event).expect("task_gap event produces a JSON line");
@@ -769,6 +770,10 @@ fn task_gap_event_json_shape() {
         "the sender's agent is woken to read it"
     );
     assert!(node::is_pollable(&event), "poll must serve it");
+    assert!(
+        parsed.get("approved").is_none() && parsed.get("review").is_none(),
+        "a flag that is false leaves its key out"
+    );
 
     let bare = OutputEvent::TaskGap {
         notice: crate::output_event::GapNotice {
@@ -779,6 +784,7 @@ fn task_gap_event_json_shape() {
             text: None,
             truncated: false,
             review: true,
+            approved: false,
         },
     };
     let bare_json = simple_event::event_json(&bare).expect("task_gap event produces a JSON line");
@@ -803,6 +809,7 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
             text: Some("all done".to_owned()),
             truncated: false,
             review: false,
+            approved: false,
         },
     };
     let json = simple_event::event_json(&event).expect("task_gap event produces a JSON line");
@@ -811,6 +818,31 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
     assert_eq!(parsed["label"], "port it", "and the task by its label");
     assert!(!simple_event::is_visible(&event), "no end is shown");
     assert!(node::wakes(&event), "the agent is woken to read it");
+
+    let approved = OutputEvent::TaskGap {
+        notice: crate::output_event::GapNotice {
+            task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
+            peer: habilis_network::protocol::Nickname::from("calm-otter"),
+            label: Some("port it".to_owned()),
+            state: TaskState::Completed,
+            text: None,
+            truncated: false,
+            review: false,
+            approved: true,
+        },
+    };
+    let approved_json =
+        simple_event::event_json(&approved).expect("task_gap event produces a JSON line");
+    assert_eq!(
+        parse(&approved_json)["approved"],
+        true,
+        "the line tells a task list that this end was asked for"
+    );
+    assert!(!simple_event::is_visible(&approved), "no end is shown");
+    assert!(
+        !node::wakes(&approved),
+        "the agent sent the approval, so its end takes no turn"
+    );
 }
 
 /// The worker's reminder rings the bell and is never shown.

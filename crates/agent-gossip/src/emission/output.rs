@@ -289,7 +289,8 @@ impl Output {
         });
     }
 
-    /// A question of the worker was lost on the way. It rings the bell and is never shown.
+    /// A reply showed a question or an end that the record had not taken in. It is never shown, and
+    /// it rings the bell unless the end is the one an approval asked for.
     pub(crate) fn task_gap(&self, notice: &GapNotice) {
         self.dispatch(|| OutputEvent::TaskGap {
             notice: notice.clone(),

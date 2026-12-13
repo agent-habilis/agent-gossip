@@ -300,11 +300,11 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         OutputEvent::Task { message, news, .. } if is_working_checkin(message) => {
             *news != emission::LegNews::Quiet
         }
+        OutputEvent::TaskGap { notice } => !notice.approved,
         OutputEvent::Task { .. }
         | OutputEvent::TaskMessage { .. }
         | OutputEvent::TaskTimeout { .. }
-        | OutputEvent::CheckinDue { .. }
-        | OutputEvent::TaskGap { .. } => true,
+        | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Message { .. }
         | OutputEvent::Presence { .. }
         | OutputEvent::PingReport { .. }
@@ -344,10 +344,10 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
                 && (task_asks_to_act(message) || *news == emission::LegNews::Parked)
         }
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
+        OutputEvent::TaskGap { notice } => !notice.approved,
         OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskTimeout { .. }
-        | OutputEvent::CheckinDue { .. }
-        | OutputEvent::TaskGap { .. } => true,
+        | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Presence { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::PeerTimeout { .. }
@@ -1392,7 +1392,7 @@ mod classify_tests {
     use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, tuning, wire};
     use crate::emission::{Output, OutputEvent};
-    use crate::output_event::LegNews;
+    use crate::output_event::{GapNotice, LegNews};
 
     fn mesh() -> MeshId {
         MeshId::from("test")
@@ -1577,6 +1577,36 @@ mod classify_tests {
             "the member that is refused its nickname must find the event in its poll ring"
         );
         assert!(wakes(&held), "the event rings the bell");
+    }
+
+    /// The answer to an approval can overtake the end leg. Its notice then only ends the row: the
+    /// agent sent the approval, so the end is no news, while a lost end that nobody asked for is.
+    #[test]
+    fn an_approved_end_notice_is_pollable_and_wakes_no_one() {
+        let notice = |approved: bool| OutputEvent::TaskGap {
+            notice: GapNotice {
+                task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
+                peer: Nickname::from("calm-otter"),
+                label: None,
+                state: TaskState::Completed,
+                text: None,
+                truncated: false,
+                review: false,
+                approved,
+            },
+        };
+        assert!(
+            super::is_pollable(&notice(true)),
+            "the task list reads the end from the poll ring"
+        );
+        assert!(
+            !wakes(&notice(true)) && !pushes(&notice(true)),
+            "an end the agent asked for takes no turn"
+        );
+        assert!(
+            wakes(&notice(false)) && pushes(&notice(false)),
+            "a lost end nobody asked for does"
+        );
     }
 
     fn receipt_frame_raw(to: Option<AuthorKey>, body: &str) -> Message {

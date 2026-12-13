@@ -144,9 +144,9 @@ pub enum OutputEvent {
         /// What the reminder says.
         notice: CheckinNotice,
     },
-    /// The worker told this sender, by a beat, of a leg that never arrived, and the task that the
-    /// worker then reported is waiting on the sender's answer. Rings its bell only; it is never
-    /// shown.
+    /// A reply of the worker showed a leg that this sender had not taken in, and the task that the
+    /// worker reported waits on the sender's answer, or is over. Never shown; rings the bell unless
+    /// the end is the one an approval asked for.
     TaskGap {
         /// What the event says.
         notice: GapNotice,
@@ -271,9 +271,10 @@ fn friendly_state<S: serde::Serializer>(state: &TaskState, out: S) -> Result<S::
     out.serialize_str(state.friendly_name())
 }
 
-/// The beat of the worker showed a leg that never arrived, and the task that the worker then
-/// reported waits for the answer of the sender, or is over. The fields are the keys of the
-/// `task_gap` line.
+/// A reply of the worker showed a leg that the sender had not taken in.
+///
+/// The task that the worker reported waits for the answer of the sender, or is over. The fields are
+/// the keys of the `task_gap` line.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[non_exhaustive]
 pub struct GapNotice {
@@ -297,6 +298,10 @@ pub struct GapNotice {
     /// `true` when the task waits on a result to review, which the lost leg carried.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub review: bool,
+    /// `true` when the end is the one that this sender's approval asked for, and the answer to the
+    /// approval overtook the end leg: the agent already knows, so the notice only ends the row.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approved: bool,
 }
 
 /// The reminder a worker raises when it owes a check-in. The fields are the keys of the
