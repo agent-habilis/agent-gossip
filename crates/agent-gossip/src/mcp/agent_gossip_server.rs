@@ -22,8 +22,8 @@ use super::{
     JoinMeshArgs, LeaveResult, MCP_INSTRUCTIONS, MeshInfoResult, MeshRef, NoArgs, PingResult,
     SendBroadcastArgs, SendMsgArgs, SendResult, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs,
     VersionResult, already_in_mesh_error, join_error_to_mcp, not_in_mesh_error, ok_json,
-    parse_nickname, parse_task_id, parse_task_state, rejoin_existing, state_merge_error,
-    to_mcp_error, worker_leg_message,
+    ok_peer_json, parse_nickname, parse_task_id, parse_task_state, rejoin_existing,
+    state_merge_error, to_mcp_error, worker_leg_message,
 };
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::status_update_params::Progress;
@@ -495,7 +495,7 @@ impl AgentGossipServer {
         let guard = self.session.lock().await;
         let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
         let document = session.core.state_get().await.map_err(to_mcp_error)?;
-        ok_json(serde_json::json!({ "document": document }))
+        Ok(ok_peer_json(&serde_json::json!({ "document": document })))
     }
 
     #[tool(
@@ -531,7 +531,9 @@ impl AgentGossipServer {
             absent,
             members,
         } = session.core.meta_get().await.map_err(to_mcp_error)?;
-        ok_json(serde_json::json!({ "document": document, "absent": absent, "members": members }))
+        Ok(ok_peer_json(
+            &serde_json::json!({ "document": document, "absent": absent, "members": members }),
+        ))
     }
 }
 

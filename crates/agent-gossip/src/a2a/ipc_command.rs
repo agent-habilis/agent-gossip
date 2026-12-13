@@ -24,7 +24,7 @@ use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
 use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
 use crate::emission;
-use crate::emission::MeshSink;
+use crate::emission::{MeshSink, visible_text};
 
 /// Command sent from CLI to the running server over IPC. App-side because its
 /// arms carry a2a-typed payloads (task id/state, gossip A2A calls); the engine's
@@ -747,7 +747,7 @@ fn endpoint_entries(
 fn state_get_response(state: &EventLoopState) -> String {
     let document = state.view(Channel::State);
     let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
-    format!(r#"{{"ok":true,"document":{doc_json}}}"#)
+    visible_text(&format!(r#"{{"ok":true,"document":{doc_json}}}"#))
 }
 
 /// The `meta` document plus the author keys whose entry no longer names a
@@ -771,9 +771,9 @@ fn meta_get_response(state: &EventLoopState) -> String {
     let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
     let absent_json = serde_json::to_string(&absent).unwrap_or_else(|_| "[]".to_owned());
     let members_json = serde_json::to_string(&members).unwrap_or_else(|_| "{}".to_owned());
-    format!(
+    visible_text(&format!(
         r#"{{"ok":true,"document":{doc_json},"absent":{absent_json},"members":{members_json}}}"#
-    )
+    ))
 }
 
 /// The meta document and the slots of its `absent` entries, for the CLI and the MCP surface

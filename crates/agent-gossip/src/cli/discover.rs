@@ -13,6 +13,7 @@ use habilis_network::util::logging;
 use super::args::DiscoverOpts;
 use super::signal::{interrupted, sigterm_stream};
 use crate::api::{Directory, DirectoryEvent};
+use crate::emission::visible_text;
 
 /// Browse a directory, streaming `gossip_found`/`gossip_lost` JSON lines until
 /// interrupted (SIGINT or SIGTERM) or, with `--window-secs`, until the window
@@ -91,5 +92,5 @@ fn discover_event_json(event: &DirectoryEvent) -> String {
             "count": count,
         }),
     };
-    value.to_string()
+    visible_text(&value.to_string())
 }

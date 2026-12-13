@@ -1649,6 +1649,11 @@ JSON EVENTS
                   "display":"💬️ task status-update working `<from>` → `<to>`: …",
                   "self":false}
 
+              The text of a peer in a line, in a state or meta read and in a
+              reply to a2a call holds no invisible code point: each code
+              point of the Unicode property Default_Ignorable_Code_Point,
+              the bidi controls and U+FFFC are removed.
+
               fingerprint is the first 16 digits of the member key of a peer
               author. The member key stays the same when the peer restarts;
               pubkey does not. Compare it to know that a nickname still

@@ -872,6 +872,10 @@ impl A2aResponder {
     /// Deliver the peer's JSON-RPC response (`body` is the full
     /// `{"result"|"error"}` object string).
     pub(crate) fn send_response(self, body: &str) {
+        // The parse turns each `\u` escape into its code point, where the filter sees it.
+        let parsed = serde_json::from_str::<serde_json::Value>(body);
+        let body = parsed.map_or_else(|_| body.to_owned(), |value| value.to_string());
+        let body: &str = &crate::emission::visible_text(&body);
         match self {
             A2aResponder::Ipc(tx) => {
                 let _ = tx.send(body.to_string());
@@ -1501,6 +1505,20 @@ mod tests {
             garbage.code, -32603,
             "a garbage request is an internal error"
         );
+    }
+
+    /// An escape hides a code point from a filter that reads the raw text of a reply.
+    #[test]
+    fn a_reply_of_a_peer_holds_no_invisible_code_point() {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let body = "{\"error\":{\"code\":-32000,\"message\":\"a\\udb40\\udc41b\u{34f}c\"}}";
+
+        A2aResponder::Typed(reply_tx).send_response(body);
+
+        let reply = reply_rx
+            .blocking_recv()
+            .expect("the sender replies before it is dropped");
+        assert_eq!(reply["error"]["message"], "abc", "{reply}");
     }
 
     /// The `Rpc` responder delivers a fulfilled peer response and a deadline

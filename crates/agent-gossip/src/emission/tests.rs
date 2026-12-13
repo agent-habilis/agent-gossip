@@ -1386,3 +1386,35 @@ fn a_task_message_line_keeps_the_time_of_its_leg() {
         "the line must carry the time of the leg, not the time of the render"
     );
 }
+
+/// The agent reads every code point of a line, and the user sees only the visible ones.
+#[test]
+fn a_task_line_holds_no_invisible_code_point_of_a_peer() {
+    let hidden = "a\u{e0041}b\u{34f}c\u{17b4}d\u{202e}e\u{fffc}";
+    let leg = super::OutputEvent::TaskMessage {
+        id: "frame-id".to_owned(),
+        ts: habilis_network::protocol::UnixSecs::ZERO,
+        mesh: "mesh".to_owned(),
+        author: "twin".to_owned(),
+        author_key: habilis_network::protocol::AuthorKey::from([7; 32]),
+        member: None,
+        peer: "calm-otter".to_owned(),
+        task_id: "task-id".to_owned(),
+        state: None,
+        text: hidden.to_owned(),
+        label: Some(hidden.to_owned()),
+        message: None,
+        is_self: false,
+    };
+
+    let line = simple_event::event_json(&leg).expect("a task leg has a JSON line");
+
+    let parsed = parse(&line);
+    assert_eq!(parsed["body"], "abcde", "{line}");
+    assert_eq!(parsed["label"], "abcde", "{line}");
+    let display = parsed["display"].as_str().unwrap_or_default();
+    assert!(
+        display.starts_with("💬\u{fe0f}"),
+        "the glyph of this node keeps its selector: {display}"
+    );
+}

@@ -106,7 +106,7 @@ pub(crate) use self::mesh_info_result::MeshInfoResult;
 pub(crate) use self::mesh_ref::MeshRef;
 pub(crate) use self::no_args::NoArgs;
 pub(crate) use self::not_in_mesh_error::not_in_mesh_error;
-pub(crate) use self::ok_json::ok_json;
+pub(crate) use self::ok_json::{ok_json, ok_peer_json};
 pub(crate) use self::parse_nickname::parse_nickname;
 pub(crate) use self::parse_task_id::parse_task_id;
 pub(crate) use self::parse_task_state::parse_task_state;

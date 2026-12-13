@@ -5,6 +5,7 @@ use habilis_network::protocol::{
 use serde::Serialize;
 
 use super::peer_text::peer_text;
+use super::visible_text::visible_text;
 use super::{
     CheckinNotice, GapNotice, InMesh, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
 };
@@ -14,7 +15,7 @@ use crate::a2a::{status_update_params, wire};
 /// application-layer output convention, not an identifier prefix — mesh ids and
 /// tickets are bare `Base58Check`. Carries the `\u{FE0F}` selector so terminals
 /// render the colorful emoji rather than the monochrome text form.
-const DISPLAY_GLYPH: &str = "💬\u{FE0F}";
+pub(super) const DISPLAY_GLYPH: &str = "💬\u{FE0F}";
 
 /// One-shot events (everything except the `"event":"message"` family).
 /// `#[serde(tag = "event")]` inlines the discriminator as the first field.
@@ -795,8 +796,9 @@ pub fn surfaced_event_json(seq: u64, event: &OutputEvent) -> Option<String> {
 /// that produce no JSON line in JSON mode.
 #[must_use]
 pub fn event_json(event: &OutputEvent) -> Option<String> {
-    formatted_json(event)
-        .or_else(|| serialized_json(event).map(|line| stamp_visibility(line, is_visible(event))))
+    let line = formatted_json(event)
+        .or_else(|| serialized_json(event).map(|line| stamp_visibility(line, is_visible(event))));
+    line.map(|line| visible_text(&line))
 }
 
 /// The events whose line a formatter builds. `None` for the serialized ones, and for a formatted

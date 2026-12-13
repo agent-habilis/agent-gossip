@@ -6,6 +6,7 @@ pub(crate) use self::ready_params::ReadyParams;
 pub(crate) use self::receipt_params::ReceiptParams;
 pub use self::simple_event::{event_json, surfaced_event_json};
 pub(crate) use self::state_changed_params::StateChangedParams;
+pub(crate) use self::visible_text::visible_text;
 use crate::a2a::TaskId;
 pub(crate) use crate::output_event::{
     CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
@@ -24,3 +25,4 @@ pub(crate) mod simple_event;
 mod state_changed_params;
 #[cfg(test)]
 mod tests;
+mod visible_text;

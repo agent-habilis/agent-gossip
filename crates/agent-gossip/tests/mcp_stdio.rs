@@ -1949,3 +1949,25 @@ fn file_root_names_the_folders_that_task_artifact_reads() {
         "a file under a named root goes out: {named}"
     );
 }
+
+/// A peer can hide text from the user in code points that no terminal shows, and the agent reads
+/// them all the same.
+#[test]
+fn get_state_and_get_meta_hold_no_invisible_code_point() {
+    let mut client = McpClient::spawn().handshake();
+    client.create_and_get_mesh(1);
+    let merge = serde_json::json!({ "merge": { "status": "a\u{e0041}b\u{34f}c" } });
+    for (id, apply, read) in [
+        (2, "apply_state_merge", "get_state"),
+        (4, "apply_meta_merge", "get_meta"),
+    ] {
+        tool_result_json(&client.tool_call(id, apply, &merge)).expect("the merge is in the limits");
+        let response = client.tool_call(id + 1, read, &serde_json::json!({}));
+        let text = tool_result_text(&response).expect("a read of the channel has a text");
+        assert!(text.contains("abc"), "the visible text stays: {text}");
+        assert!(
+            !text.contains(['\u{e0041}', '\u{34f}']),
+            "hidden code points reach the agent: {text}"
+        );
+    }
+}
