@@ -874,13 +874,14 @@ COMMANDS
                 • Each subtask brief begins "ORCHESTRATED SUBTASK · from
                   <nick> · goal: …" and carries the subtask plus its
                   completion criteria. The worker stays inside the
-                  subtask's boundaries, returns ONE artifact, and closes
-                  only after the orchestrator's approval.
+                  subtask's boundaries and returns ONE artifact; the
+                  orchestrator's approval (--approve) closes the task.
                 • The orchestrator verifies every artifact against the
                   subtask's completion criteria before approving. A miss
-                  is a change request on the same task (--task-id), never
-                  a new task; a task that drops after its result was
-                  verified still counts as done.
+                  is a change request on the same task (--task-id,
+                  without --approve), never a new task; a task that
+                  drops after its result was verified still counts as
+                  done.
                 • Scheduling maximizes parallelism: surplus subtasks
                   queue, a worker that frees up is dispatched the next
                   ready subtask at once, and a subtask depending on

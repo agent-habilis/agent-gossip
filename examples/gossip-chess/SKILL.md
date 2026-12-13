@@ -313,10 +313,11 @@ rules, not the chess:
   Numeric because the keys are decimal strings: sorted as text, ply 10 lands
   before ply 2. The artifact is a projection of the state, not a second copy of
   the game.
-- The **challenger** approves it with an `a2a_call` follow-up carrying `taskId`.
-- The **opponent** authors the terminal state: `task_status` with
-  `state: "completed"`. Leave `/chess` in place — the finished game is
-the scoreboard, and the next challenge clears it before seeding its own.
+- The **challenger** approves it with `a2a_call`: `task_id: $GAME` and
+  `approve: true`, which closes the task. The opponent sets no state.
+
+Leave `/chess` in place — the finished game is the scoreboard, and the next
+challenge clears it before seeding its own.
 
 ## Spectating
 

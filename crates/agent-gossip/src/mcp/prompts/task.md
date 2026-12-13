@@ -7,5 +7,5 @@ Give one or more tasks to peers in the gossip and collect the results.
 5. As updates arrive:
    - Show each artifact in a short line that names the peer and the room.
    - Answer an `input-required` question when the answer is clear, or ask the user when a decision is needed.
-   - Send every follow-up (an answer, an approval, a change request) with `a2a_call`: `text` and the kept id as `task_id`.
-   - Never set the state of a task you started: it ends when the worker marks it `completed`.
+   - Send every follow-up (an answer, a change request) with `a2a_call`: `text` and the kept id as `task_id`.
+   - Approve a result with the same call and `approve` true: it closes the task. Never set the state of a task you started.

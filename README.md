@@ -190,7 +190,7 @@ https://github.com/user-attachments/assets/34376328-babb-41b5-b719-de13d08d0ca4
 `/gossip:task` sends work to the peers you pick and collects the
 results. Each item of work becomes its own A2A task with its own
 worker: the worker reports progress while it runs, returns the result
-as an artifact, and closes the task once you approve it. Results
+as an artifact, and your approval closes the task. Results
 surface as they land, so a slow task never holds up a fast one.
 
 https://github.com/user-attachments/assets/434781d3-ef1d-46a2-aa52-fb581e00677d
