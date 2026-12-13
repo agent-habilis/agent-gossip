@@ -1973,67 +1973,19 @@ async fn x1d_a_task_from_a_signer_with_no_proof_is_refused() {
     );
 }
 
+/// Each flooder is a real member: the victim drops an offer of a key with no member proof.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x7_a_task_flood_does_not_lock_out_an_honest_opener() {
-    const KEYS: usize = 16;
-    const PER_KEY: usize = 64;
-    let (mut victim, attacker) = meshed_pair("x7").await;
-    let friend = InProcNode::join(&victim.mesh, "adv-x7-friend").await;
-    common::warm_up(&friend, &mut [&mut victim]).await;
-    let victim_key = victim.key_seen_by(&attacker).await;
-    let seal_key = seal_key_of_peer(&attacker, &victim).await;
-
-    for index in 0..KEYS {
-        let key = test_key::new_key();
-        let nickname = format!("x7-flood-{index}");
-        for _ in 0..PER_KEY {
-            inject_offer(
-                &attacker,
-                &key,
-                test_key::SealedMsgParams::new(&nickname, victim_key, "flood", seal_key),
-            )
-            .await;
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-    let mut surfaced_count = 0;
-    loop {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let now = task_openings(&mut victim).len();
-        if now == surfaced_count {
-            break;
-        }
-        surfaced_count = now;
-    }
-    println!(
-        "X7 task events the victim surfaced: {surfaced_count} of {}",
-        KEYS * PER_KEY
-    );
-
-    let response = friend.create_task(&victim.nickname, "honest work").await;
-    println!("X7 honest opener response: {response}");
-    assert!(
-        response["error"].is_null(),
-        "an honest opener is refused after the flood: {response}"
-    );
-    victim.leave().await;
-    friend.leave().await;
-    attacker.leave().await;
-}
-
-/// As x7, but each flooder is a real member: it has its own session and its own member proof.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn x7b_a_task_flood_by_proven_peers_does_not_lock_out_an_honest_opener() {
     const FLOODERS: usize = 16;
     const PER_PEER: usize = 64;
-    let mut victim = InProcNode::create("adv-x7b-victim").await;
-    let friend = InProcNode::join(&victim.mesh, "adv-x7b-friend").await;
+    let mut victim = InProcNode::create("adv-x7-victim").await;
+    let friend = InProcNode::join(&victim.mesh, "adv-x7-friend").await;
     common::warm_up(&friend, &mut [&mut victim]).await;
 
     let mut flooders = Vec::new();
     let mut accepted = 0;
     for index in 0..FLOODERS {
-        let flooder = InProcNode::join(&victim.mesh, &format!("adv-x7b-flood-{index}")).await;
+        let flooder = InProcNode::join(&victim.mesh, &format!("adv-x7-flood-{index}")).await;
         common::warm_up(&flooder, &mut [&mut victim]).await;
         for _ in 0..PER_PEER {
             let response = flooder.create_task(&victim.nickname, "flood").await;
@@ -2042,12 +1994,17 @@ async fn x7b_a_task_flood_by_proven_peers_does_not_lock_out_an_honest_opener() {
         flooders.push(flooder);
     }
     println!(
-        "X7b proven flooders opened {accepted} of {} tasks",
+        "X7 flooders opened {accepted} of {} tasks",
         FLOODERS * PER_PEER
+    );
+    assert_eq!(
+        accepted,
+        FLOODERS * PER_PEER,
+        "a flood that the victim drops fills no registry, so it proves nothing"
     );
 
     let response = friend.create_task(&victim.nickname, "honest work").await;
-    println!("X7b honest opener response: {response}");
+    println!("X7 honest opener response: {response}");
     assert!(
         response["error"].is_null(),
         "an honest opener is refused after the flood: {response}"
