@@ -1011,9 +1011,9 @@ mod tests {
     }
 
     /// 7 keys of 9 MiB each are each lighter than a brief of 10 MiB, so a rule that takes from
-    /// the heaviest sender would remove the older brief.
+    /// the heaviest sender would remove the older brief. The 7th does not fit the byte cap.
     #[test]
-    fn keys_that_are_each_lighter_do_not_remove_a_held_brief() {
+    fn a_brief_over_the_byte_cap_is_refused_and_no_held_brief_leaves_for_it() {
         const MIB: usize = 1024 * 1024;
         let mut buffer = SurfacedEvents::new(1);
         buffer.push(big_brief("friend", 10 * MIB, 0));
@@ -1023,6 +1023,25 @@ mod tests {
         buffer.push(sized_event(1));
 
         assert_eq!(briefs_of(&buffer, "friend"), 1, "the older brief stays");
+        assert_eq!(briefs_of(&buffer, "sybil-6"), 0, "no room is left for it");
+    }
+
+    #[test]
+    fn one_sender_holds_at_most_its_byte_cap_so_another_sender_still_fits() {
+        const MIB: usize = 1024 * 1024;
+        let mut buffer = SurfacedEvents::new(1);
+        for _ in 0..7 {
+            buffer.push(big_brief("flooder", 9 * MIB, 0));
+        }
+        buffer.push(big_brief("friend", 10 * MIB, 0));
+        buffer.push(sized_event(1));
+
+        assert_eq!(
+            briefs_of(&buffer, "flooder"),
+            1,
+            "1 of 9 MiB is within 16 MiB"
+        );
+        assert_eq!(briefs_of(&buffer, "friend"), 1, "the flooder left room");
     }
 
     /// A key that fills the queue holds it only while it sends: an old brief leaves, and its
