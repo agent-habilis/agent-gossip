@@ -38,7 +38,6 @@ impl GossipPeer {
         let config = MeshConfig::new(
             LookupOpts::public_preset(),
             None,
-            None,
             TransportPolicy::default().relay_transport(true),
         );
         let resolved = CreateParams::new(

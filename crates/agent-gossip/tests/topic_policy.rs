@@ -23,7 +23,6 @@ async fn mdns_only_topic_lane_uses_the_app_policy_without_relay() {
         MeshConfig::new(
             LookupOpts::new(RelayChoice::Disabled).mdns(true),
             None,
-            None,
             TransportPolicy::default().relay_transport(false),
         ),
     )

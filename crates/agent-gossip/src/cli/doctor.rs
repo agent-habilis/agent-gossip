@@ -353,13 +353,11 @@ async fn mesh_report(mesh_id: &MeshId, no_probe: bool) -> Report {
         mesh_identity_section(&mesh),
         declared_methods_section(&mesh),
     ];
-    // The rendezvous identity and port ladder of a passworded *or* invite-only
-    // mesh derive from a secret the bare hash withholds (the stretched key /
-    // the invite root), which doctor doesn't hold — probing those derivations
-    // would analyze a mesh that doesn't exist (and panic in `effective_seed`).
+    // The rendezvous identity and port ladder of a passworded mesh derive from the stretched key,
+    // which doctor doesn't hold — probing them would analyze a mesh that doesn't exist (and panic
+    // in `effective_seed`).
     if !no_probe
         && !mesh.requires_password()
-        && !mesh.requires_invite()
         && let Ok(unlocked) = mesh.clone().unlock(None)
     {
         sections.push(live_reachability_section(&unlocked).await);
@@ -428,16 +426,9 @@ fn declared_methods_section(mesh: &LockedMesh) -> Section {
     ));
 
     if mesh.is_loopback() {
-        // The ladder derives from the effective seed, which a passworded or
-        // invite-only mesh withholds from the bare hash — deriving it here
-        // would panic in `effective_seed`, so report why instead.
-        if mesh.requires_invite() {
-            checks.push(Check::new(
-                "loopback ports",
-                Verdict::Ok,
-                "invite-derived — need an invite to compute",
-            ));
-        } else if mesh.requires_password() {
+        // The ladder derives from the effective seed, which a passworded mesh withholds from the
+        // bare hash — deriving it here would panic in `effective_seed`, so report why instead.
+        if mesh.requires_password() {
             checks.push(Check::new(
                 "loopback ports",
                 Verdict::Ok,
@@ -577,41 +568,4 @@ fn yes_no(value: bool) -> &'static str {
 
 fn plural(count: usize, singular: &'static str, plural: &'static str) -> &'static str {
     if count == 1 { singular } else { plural }
-}
-
-#[cfg(test)]
-mod tests {
-    use habilis_network::protocol::{LockedMesh, Mesh, MeshConfig, MeshName, Seed};
-
-    #[test]
-    fn declared_methods_does_not_derive_ports_for_an_invite_only_mesh() {
-        // An invite-only mesh withholds its derivation secret from the bare
-        // hash, so the loopback ladder cannot be derived from it. `doctor` must
-        // report the reason instead of a panic in `effective_seed`.
-        let mut mesh = Mesh::try_new(
-            Seed::new([1u8; 32]),
-            MeshName::try_new("t").expect("the test literal is a valid mesh name"),
-            MeshConfig::loopback(),
-        )
-        .expect("a mesh without a secret");
-        mesh.set_invite();
-        let locked: LockedMesh = mesh
-            .to_string()
-            .parse()
-            .expect("the id of an invite-only mesh parses");
-        let section = super::declared_methods_section(&locked);
-        let ports = section
-            .checks
-            .iter()
-            .find(|check| check.name == "loopback ports")
-            .expect("loopback ports check present");
-        assert!(
-            ports
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("invite")),
-            "got: {:?}",
-            ports.detail
-        );
-    }
 }

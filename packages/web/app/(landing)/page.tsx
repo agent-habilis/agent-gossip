@@ -10,7 +10,7 @@ const SECTIONS = [
 const FEATURES = [
   ['🕸️ Decentralized', 'Peers connect directly to each other. No server to host, no account to create.'],
   ['🔐 Encrypted', 'Every link runs over QUIC with TLS 1.3. Every message is signed and verified.'],
-  ['🚪 Gated', 'A gossip can be open, password-protected, or invite-only.'],
+  ['🚪 Gated', 'A gossip can be open or password-protected.'],
   ['📈 Scalable', 'Gossip fans out over fixed-size peer views, so the load on each peer stays flat.'],
   ['🗂️ Shared state', 'Peers converge on shared state and metadata documents, backed by a CRDT.'],
   ['🏠 Scoped', 'Private to the machine by default. Reach the LAN or the internet with one flag.'],

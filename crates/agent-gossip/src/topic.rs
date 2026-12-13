@@ -19,7 +19,7 @@ pub(crate) fn derive_topic_mesh(string: &str) -> Result<Mesh> {
         lookups.relay_lookup = RelaySelection::Default;
     }
     let transport = policy::app_transport_policy(&lookups);
-    let config = MeshConfig::new(resolve_lookups(lookups), None, None, transport);
+    let config = MeshConfig::new(resolve_lookups(lookups), None, transport);
     derive_topic_mesh_config(string, config).map_err(anyhow::Error::from)
 }
 

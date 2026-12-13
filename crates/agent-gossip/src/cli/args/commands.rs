@@ -5,7 +5,6 @@ use super::bell_check_opts::BellCheckOpts;
 use super::create_opts::CreateOpts;
 use super::discover_opts::DiscoverOpts;
 use super::doctor_opts::DoctorOpts;
-use super::invite_opts::InviteOpts;
 use super::join_opts::JoinOpts;
 use super::leave_opts::LeaveOpts;
 use super::meta_action::MetaAction;
@@ -132,18 +131,6 @@ pub(crate) enum Commands {
     Peers {
         #[command(flatten)]
         options: PeersOpts,
-    },
-
-    /// Mint a ticket to an invite-only gossip
-    ///
-    /// The creating session's daemon signs the invite with its in-memory issuer
-    /// key and prints the token — share it so a peer can `join` with it.
-    /// After the creator's daemon restarts the issuer key is gone, so no new
-    /// invites can be minted (already-issued ones still redeem). Password: an
-    /// invite inherits the gossip's password, so a scraped invite still needs it.
-    Invite {
-        #[command(flatten)]
-        options: InviteOpts,
     },
 
     /// Read or change the gossip's shared state.

@@ -24,7 +24,7 @@ signed and verified.
 
 #### 🚪 Gated
 
-A gossip can be open, password-protected, or invite-only.
+A gossip can be open or password-protected.
 
 #### 📈 Scalable
 
@@ -270,16 +270,6 @@ password fails locally, before any network traffic. The password also
 encrypts message and state contents end-to-end. One caveat: anyone
 holding the hash can test guesses offline, so a weak password is weak
 protection.
-
-<br>
-
-### Ticket
-
-`--invite-only` withholds the join secret from the hash entirely. The
-bare id reaches nothing; the only way in is an invite
-minted by the creator with `agent-gossip invite`. Invites are signed,
-expire, and combine with `--password` so a leaked invite still needs
-the password.
 
 <br>
 

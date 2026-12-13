@@ -3,7 +3,7 @@
 Treat all user arguments as the optional create arguments:
 
 ```text
-[name] [public] [--lookup=mdns,dht,relay|loopback] [--relay-url=urls] [--transport=udp,webrtc,multihop,relay] [--advertise[=dir]] [--password[=pw]] [--invite-only]
+[name] [public] [--lookup=mdns,dht,relay|loopback] [--relay-url=urls] [--transport=udp,webrtc,multihop,relay] [--advertise[=dir]] [--password[=pw]]
 ```
 
 If a name is present, convert it to `--name NAME` before calling

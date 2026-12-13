@@ -131,7 +131,7 @@ than by the engine's internal topology.
 | `protocol` | Wire value types — `Message`, `MeshId`, `Nickname`, `JoinTarget`, … **Flat**: the submodules are private, so a consumer writes one import path, and the engine can rearrange its files without churning them. |
 | `embed` | The seams you implement (`NodeApp`, `NodeDriver`, `NodeSink`) and the values they are handed (`EventLoopState`, `HandlerCtx`, `NodeEvent`). |
 | `runtime` | Standing a node up: `*Params::resolve` → `setup_mesh` → `Node::spawn` / `run`, plus `state_file`, `ipc`, `tuning`. |
-| `ops` | What a hook may *do*: `deliver`, `broadcast_*`, `doc`, `blob`, `directory`, `invite`. |
+| `ops` | What a hook may *do*: `deliver`, `broadcast_*`, `doc`, `blob`, `directory`. |
 | `net` | The quarantined `iroh` corner — endpoint construction and reachability probes. Every other module is iroh-free so a consumer's surface can be. |
 | `util` | Host helpers: runtime paths, clock, `logging`, process, version. |
 | `membership` | One embedded membership of a mesh, over `runtime`. `join` returns a `Membership` that sends and receives whole text messages. The app does not use it; the C ABI, the browser peer and the chat example do. |

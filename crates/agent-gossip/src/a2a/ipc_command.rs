@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
-use habilis_network::ops::{
-    MergeCtx, StateMergeParams, broadcast_state_merge, invite, start_ping_round,
-};
+use habilis_network::ops::{MergeCtx, StateMergeParams, broadcast_state_merge, start_ping_round};
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
@@ -143,11 +141,6 @@ pub(crate) enum IpcCommand {
     /// addresses the daemon by socket path, not by id.
     #[serde(rename = "info")]
     Info,
-    /// Mint an invite for the mesh this socket serves — creator-only
-    /// (the daemon holds the issuer key in `state.mint_mesh()`). `ttl` is the
-    /// invite lifetime in seconds (`0` ⇒ no expiry).
-    #[serde(rename = "invite")]
-    Invite { mesh: MeshId, ttl: u64 },
 }
 
 impl Addressed for IpcCommand {
@@ -168,7 +161,6 @@ impl Addressed for IpcCommand {
             | IpcCommand::MetaMerge { mesh, .. }
             | IpcCommand::MetaGet { mesh }
             | IpcCommand::Topology { mesh }
-            | IpcCommand::Invite { mesh, .. }
             | IpcCommand::A2aCall { mesh, .. } => Some(mesh),
             IpcCommand::Info => None,
         }
@@ -519,11 +511,6 @@ impl IpcRequest<'_> {
             .send(info_response(mesh, self.name, author, self.state));
         false
     }
-
-    fn invite(self, ttl: u64) -> bool {
-        let _ = self.resp_tx.send(invite_response(self.state, ttl));
-        false
-    }
 }
 
 fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<Decided>) {
@@ -638,24 +625,6 @@ pub(crate) async fn handle_ipc_command(
                 .await
         }
         IpcCommand::Info => request.info(),
-        IpcCommand::Invite { mesh: _, ttl } => request.invite(ttl),
-    }
-}
-
-/// Mint an invite for the mesh this daemon serves — creator-only. The
-/// issuer key lives in `state.mint_mesh()` (populated only on the creator of an
-/// invite-only mesh); every other session refuses.
-fn invite_response(state: &EventLoopState, ttl: u64) -> String {
-    let Some(mesh) = &state.mint_mesh() else {
-        return serde_json::json!({
-            "ok": false,
-            "error": "invites can only be minted by the creator of an invite-only gossip",
-        })
-        .to_string();
-    };
-    match invite::mint(mesh, Some(Duration::from_secs(ttl)), state.mesh_password()) {
-        Ok(token) => serde_json::json!({ "ok": true, "invite": token }).to_string(),
-        Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }).to_string(),
     }
 }
 

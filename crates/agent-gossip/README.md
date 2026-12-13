@@ -90,7 +90,7 @@ Public: `a2a`, `api`, `output_event`, `status`. Everything else is
 re-learns its gossip id and nickname). `poll` reads messages, `ping` measures
 RTT, `peers` lists the roster, `topology` and `ready` report mesh shape and
 readiness. `state` and `meta` read and merge the shared CRDT documents.
-`invite` mints tickets; `discover` browses advertised gossips. `a2a` is
+`discover` browses advertised gossips. `a2a` is
 the A2A surface — `call` (a `SendMessage` with `--to` is a directed
 request/response, without `--to` it broadcasts), `status` and `artifact`
 (worker-emitted task updates), `fetch` (blob artifacts), and

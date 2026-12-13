@@ -62,14 +62,6 @@ pub(crate) struct CreateOpts {
     /// an error: there is no terminal prompt).
     #[arg(long, num_args(0..=1), require_equals = true, default_missing_value = "\0", value_parser = password_flag_parser())]
     pub password: Option<PasswordFlag>,
-
-    /// Make the gossip invite-only: the bare id can no longer join —
-    /// only a creator-minted invite can. The id carries the issuer public
-    /// key (the mint authority), never the join secret; mint invites with
-    /// `agent-gossip invite`. Combine with `--password` to also password-protect
-    /// every minted invite.
-    #[arg(long)]
-    pub invite_only: bool,
 }
 
 impl CreateOpts {

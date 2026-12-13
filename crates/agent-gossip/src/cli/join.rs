@@ -17,10 +17,8 @@ pub(super) async fn join(
     shared: SharedServerOpts,
 ) -> Result<()> {
     let mut password = super::password_flag::resolve_password(password_flag)?;
-    // A protected id/invite with the flag absent is a hard error naming the
-    // requirement (there is no interactive prompt). Both join-target variants
-    // can be password-protected (a mesh id or an invite), so classify
-    // either before erroring.
+    // A protected id with the flag absent is a hard error naming the requirement (there is no
+    // interactive prompt).
     if password.is_none() {
         let requires: Option<&str> = match &target {
             JoinTarget::Mesh(id) => {
@@ -28,7 +26,6 @@ pub(super) async fn join(
                 mesh.is_ok_and(|mesh| mesh.requires_password())
                     .then_some("gossip")
             }
-            JoinTarget::Invite(invite) => invite.requires_password().then_some("invite"),
             _ => None,
         };
         if let Some(what) = requires {
