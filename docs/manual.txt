@@ -820,7 +820,8 @@ COMMANDS
                   no wake of yours for that end. Its text is only a note for
                   the record (default "approved"): it cannot ask for anything.
                   --approve on a task whose result does not wait on your
-                  review is refused with -32602. An approval that is lost
+                  review is refused with -32602, and --approve beside --params
+                  is refused. An approval that is lost
                   leaves the task working, so the overdue alarm raises it.
                 • The WORKER drives its own status with `a2a status` (working /
                   input-required / completed / failed) and returns the result
@@ -2155,8 +2156,8 @@ MCP SERVER
               out. A SendMessage with a blank text is refused, except an
               approval: approve true on a follow-up of a result in review
               closes the task on the worker's daemon (text defaults to
-              "approved", and cannot ask for anything). A <nick>
-              wrapper around to is dropped.
+              "approved", and cannot ask for anything); approve is refused
+              beside params. A <nick> wrapper around to is dropped.
 
        task_status
               As the WORKER on a task you're serving, emit a TaskStatusUpdate.

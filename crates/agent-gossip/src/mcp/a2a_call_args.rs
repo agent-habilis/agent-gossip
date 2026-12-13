@@ -40,7 +40,7 @@ pub(crate) struct A2aCallArgs {
     /// Set to true on a follow-up (`task_id`) that approves the worker's result in review: the
     /// worker's daemon completes the task, with no turn of the worker's agent. The `text` is then
     /// only a note for the record (default "approved"): an approval cannot ask for anything, so to
-    /// ask for changes send a follow-up without it.
+    /// ask for changes send a follow-up without it. Refused beside `params`.
     #[serde(default)]
     pub(crate) approve: bool,
     /// The raw JSON-RPC params object, only for what `text` / `task_id` / `label` cannot say.

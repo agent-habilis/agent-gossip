@@ -959,9 +959,17 @@ impl ServerHandler for AgentGossipServer {
 }
 
 /// The JSON-RPC params of an `a2a_call`: the raw `params` when given, else the ones the
-/// `text` / `task_id` / `label` sugar builds, as `agent-gossip a2a call` builds them.
+/// `text` / `task_id` / `label` sugar builds, as `agent-gossip a2a call` builds them. `approve`
+/// is sugar too, so it is refused beside raw `params`, which would send it as a request for
+/// changes.
 fn a2a_call_params(mesh: &MeshId, args: &A2aCallArgs) -> Result<serde_json::Value, McpError> {
     if let Some(params) = &args.params {
+        if args.approve {
+            return Err(McpError::invalid_params(
+                "`approve` works with `text` and `task_id`, not with raw `params`: leave `params` out",
+                None,
+            ));
+        }
         return Ok(serde_json::Value::Object(params.clone()));
     }
     let task_id = args
@@ -1184,6 +1192,21 @@ mod a2a_call_params_tests {
             "a model that only gave a task id most likely meant to read it: {}",
             hinted.message
         );
+    }
+
+    #[test]
+    fn approve_beside_raw_params_is_refused() {
+        let error = a2a_call_params(
+            &MeshId::from("test"),
+            &args(json!({
+                "to": "worker",
+                "task_id": "8881d618-5743-4c4b-ba68-7eb51c91f4ed",
+                "approve": true,
+                "params": { "message": { "role": "ROLE_USER" } },
+            })),
+        )
+        .expect_err("the raw params would carry no approval");
+        assert!(error.message.contains("`approve`"), "{}", error.message);
     }
 
     #[test]
