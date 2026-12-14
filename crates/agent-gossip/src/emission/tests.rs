@@ -8,7 +8,7 @@ use habilis_network::protocol::{Message, MessageKind, PresenceSubtype};
 use super::simple_event::{format_msg_json, format_presence_json};
 use crate::a2a::{node, status_update_params, wire};
 use crate::emission::capture_events::capture_events;
-use crate::emission::simple_event;
+use crate::emission::{InMesh, simple_event};
 
 fn parse(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("invalid JSON: {error}\n{text}"))
@@ -22,6 +22,7 @@ fn a_task_message_payload_keeps_its_non_text_parts_and_drops_the_text_parts() {
         ..crate::a2a::Part::default()
     });
     let json = simple_event::event_json(&super::OutputEvent::TaskMessage {
+        member: None,
         id: "frame-id".to_owned(),
         ts: habilis_network::protocol::UnixSecs::ZERO,
         mesh: "mesh".to_owned(),
@@ -54,6 +55,7 @@ fn a_task_message_payload_keeps_its_non_text_parts_and_drops_the_text_parts() {
 fn a_task_message_line_names_the_key_of_its_sender_when_two_senders_share_a_name() {
     let line_from = |key: u8| {
         let leg = super::OutputEvent::TaskMessage {
+            member: None,
             id: "frame-id".to_owned(),
             ts: habilis_network::protocol::UnixSecs::ZERO,
             mesh: "mesh".to_owned(),
@@ -135,7 +137,7 @@ fn chat_frame(author: &str, text: &str) -> Authored {
 #[test]
 fn json_message_has_all_fields() {
     let message = chat_frame("alice", "hello");
-    let json = format_msg_json(&message, false, None);
+    let json = format_msg_json(&sid(), &message, false, None);
     let parsed = parse(&json);
     assert_eq!(parsed["event"], "message", "the event field is message");
     assert_eq!(parsed["type"], "broadcast", "the type field is broadcast");
@@ -177,8 +179,10 @@ fn json_signed_message_exposes_full_pubkey() {
     // A real (signed) message carries the author's full Ed25519 public key
     // (hex) in the JSON event — the identity behind the display nickname.
     let identity = habilis_network::protocol::Identity::generate();
-    let message = chat_frame_raw("alice", "hi").sign(&identity).authored();
-    let parsed = parse(&format_msg_json(&message, false, None));
+    let message = chat_frame_raw("alice", "hi")
+        .sign(&identity, None)
+        .authored();
+    let parsed = parse(&format_msg_json(&sid(), &message, false, None));
     let pubkey = parsed["pubkey"].as_str().expect("signed event has pubkey");
     assert_eq!(
         pubkey,
@@ -219,14 +223,14 @@ fn ready_event_drift_is_present_only_when_stale() {
 #[test]
 fn json_self_flag_true() {
     let message = chat_frame("alice", "hi");
-    let parsed = parse(&format_msg_json(&message, true, None));
+    let parsed = parse(&format_msg_json(&sid(), &message, true, None));
     assert_eq!(parsed["self"], true, "the self field is true");
 }
 
 #[test]
 fn json_body_escapes_quotes() {
     let message = chat_frame("alice", r#"say "hello""#);
-    let json = format_msg_json(&message, false, None);
+    let json = format_msg_json(&sid(), &message, false, None);
     let parsed = parse(&json);
     assert_eq!(
         parsed["body"], r#"say "hello""#,
@@ -237,7 +241,7 @@ fn json_body_escapes_quotes() {
 #[test]
 fn json_body_escapes_backslashes() {
     let message = chat_frame("alice", r"path\to\file");
-    let json = format_msg_json(&message, false, None);
+    let json = format_msg_json(&sid(), &message, false, None);
     let parsed = parse(&json);
     assert_eq!(
         parsed["body"], r"path\to\file",
@@ -251,6 +255,7 @@ fn json_body_escapes_backslashes() {
 fn json_presence_joined() {
     let message = view(Message::new_joined(&sid(), &nick("alice")));
     let parsed = parse(&format_presence_json(
+        &sid(),
         &message,
         PresenceSubtype::Joined,
         &test_key("x"),
@@ -276,11 +281,15 @@ fn json_presence_joined() {
 fn a_synthetic_joined_prints_the_key_of_the_peer() {
     let (out, mut events) = capture_events();
     let minted_here = Message::new_joined(&sid(), &nick("twin"))
-        .sign(&habilis_network::protocol::Identity::generate())
+        .sign(&habilis_network::protocol::Identity::generate(), None)
         .authored();
     let peer = test_key("peer");
 
-    out.print_presence(&minted_here, &peer);
+    let framed = InMesh {
+        mesh: &sid(),
+        message: &minted_here,
+    };
+    out.print_presence(framed, &peer);
 
     let event = events.try_recv().expect("the presence reaches the sink");
     let line = simple_event::event_json(&event).expect("a presence has a JSON line");
@@ -295,6 +304,7 @@ fn a_synthetic_joined_prints_the_key_of_the_peer() {
 fn json_presence_left() {
     let message = view(Message::new_left(&sid(), &nick("bob")));
     let parsed = parse(&format_presence_json(
+        &sid(),
         &message,
         PresenceSubtype::Left,
         &test_key("x"),
@@ -357,6 +367,8 @@ fn task_event_json_shape() {
     // Routed through `event_json` so the captured-event form is
     // byte-identical to the stdout `--output json` line.
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
+        mesh: sid(),
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("calm-otter")),
@@ -407,6 +419,8 @@ fn task_self_echo_flag() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
+        mesh: sid(),
         message: Box::new(message),
         is_self: true,
         to_name: Some(nick("calm-otter")),
@@ -441,6 +455,8 @@ fn task_event_carries_the_waiting_flag_only_when_the_leg_has_one() {
             },
         );
         let json = simple_event::event_json(&OutputEvent::Task {
+            member: None,
+            mesh: sid(),
             message: Box::new(message),
             is_self: false,
             to_name: Some(nick("drift-oak")),
@@ -479,6 +495,8 @@ fn task_event_carries_the_progress_of_a_check_in() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
+        mesh: sid(),
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("drift-oak")),
@@ -511,6 +529,8 @@ fn task_event_has_no_waiting_key_on_a_leg_that_is_not_working() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
+        mesh: sid(),
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("drift-oak")),
@@ -542,6 +562,8 @@ fn task_progress_event_json_shape() {
         },
     );
     let json = simple_event::event_json(&OutputEvent::Task {
+        member: None,
+        mesh: sid(),
         message: Box::new(message),
         is_self: false,
         to_name: Some(nick("drift-oak")),
@@ -963,13 +985,15 @@ fn receipt_event_is_invisible_and_stamped_so() {
 #[test]
 fn json_output_is_single_line() {
     let msgs: Vec<String> = vec![
-        format_msg_json(&chat_frame("alice", "hello world"), false, None),
+        format_msg_json(&sid(), &chat_frame("alice", "hello world"), false, None),
         format_presence_json(
+            &sid(),
             &view(Message::new_joined(&sid(), &nick("charlie"))),
             PresenceSubtype::Joined,
             &test_key("charlie"),
         ),
         format_presence_json(
+            &sid(),
             &view(Message::new_left(&sid(), &nick("dave"))),
             PresenceSubtype::Left,
             &test_key("dave"),
@@ -988,8 +1012,9 @@ mod snapshots {
     use habilis_network::protocol::messages::Authored;
     use habilis_network::protocol::{Message, MessageKind, PresenceSubtype};
 
-    use super::{format_msg_json, format_presence_json, nick, test_key, view};
+    use super::{format_msg_json, format_presence_json, nick, sid, test_key, view};
     use crate::a2a::{status_update_params, wire};
+    use crate::emission::InMesh;
 
     /// Deterministic task frames for the wire-pinned snapshots: ids fixed,
     /// timestamps from the fixture.
@@ -1028,7 +1053,14 @@ mod snapshots {
             MessageKind::app_to(wire::STATUS, test_key("calm-otter"), None),
             body.as_str(),
         );
-        super::super::simple_event::format_task_json(&frame, false, Some(&nick("calm-otter")))
+        super::super::simple_event::format_task_json(
+            &sid(),
+            &frame,
+            super::super::simple_event::TaskSender::Peer(Some(
+                habilis_network::protocol::AuthorKey::from([0; 32]),
+            )),
+            Some(&nick("calm-otter")),
+        )
     }
 
     #[test]
@@ -1066,9 +1098,12 @@ mod snapshots {
             body.as_str(),
         );
         insta::assert_snapshot!(super::super::simple_event::format_task_json(
+            &sid(),
             &frame,
-            false,
-            Some(&nick("calm-otter"))
+            super::super::simple_event::TaskSender::Peer(Some(
+                habilis_network::protocol::AuthorKey::from([0; 32]),
+            )),
+            Some(&nick("calm-otter")),
         ));
     }
 
@@ -1110,6 +1145,7 @@ mod snapshots {
     #[test]
     fn snap_broadcast_message() {
         insta::assert_snapshot!(format_msg_json(
+            &sid(),
             &snap_chat_frame("What is Rust?"),
             false,
             None
@@ -1121,6 +1157,7 @@ mod snapshots {
     #[test]
     fn snap_msg_message() {
         insta::assert_snapshot!(format_msg_json(
+            &sid(),
             &snap_msg_frame("Rust is a systems language."),
             false,
             Some(&nick("addressed-nick"))
@@ -1137,6 +1174,7 @@ mod snapshots {
         ));
         let key_of_the_frame = habilis_network::protocol::AuthorKey::from([0; 32]);
         insta::assert_snapshot!(format_presence_json(
+            &sid(),
             &message,
             PresenceSubtype::Joined,
             &key_of_the_frame
@@ -1153,6 +1191,7 @@ mod snapshots {
         ));
         let key_of_the_frame = habilis_network::protocol::AuthorKey::from([0; 32]);
         insta::assert_snapshot!(format_presence_json(
+            &sid(),
             &message,
             PresenceSubtype::Left,
             &key_of_the_frame
@@ -1164,8 +1203,11 @@ mod snapshots {
     /// `self`. Field order is wire-pinned.
     fn snap_state(slice: &str, document: &serde_json::Value, is_self: bool) -> String {
         super::super::simple_event::format_state_json(
+            InMesh {
+                mesh: &sid(),
+                message: &view(Message::fixture(MessageKind::State, &slice_body(slice))),
+            },
             habilis_network::protocol::Channel::State,
-            &view(Message::fixture(MessageKind::State, &slice_body(slice))),
             Some(document),
             is_self,
         )
@@ -1214,8 +1256,11 @@ mod snapshots {
         ));
         let document = four_card_meta_document();
         let line = super::super::simple_event::format_state_json(
+            InMesh {
+                mesh: &sid(),
+                message: &message,
+            },
             habilis_network::protocol::Channel::Meta,
-            &message,
             Some(&document),
             false,
         );
@@ -1243,8 +1288,11 @@ mod snapshots {
         ));
         let document = serde_json::json!({"turn": "b"});
         let line = super::super::simple_event::format_state_json(
+            InMesh {
+                mesh: &sid(),
+                message: &message,
+            },
             habilis_network::protocol::Channel::State,
-            &message,
             Some(&document),
             false,
         );
@@ -1302,7 +1350,7 @@ mod prop {
         ) {
             let expected = body_text.clone();
             let message = super::chat_frame(author.as_str(), &body_text);
-            let json = super::format_msg_json(&message, is_self, None);
+            let json = super::format_msg_json(&super::sid(), &message, is_self, None);
             let parsed: serde_json::Value = serde_json::from_str(&json).expect("the JSON text comes from the test itself");
             prop_assert_eq!(parsed["body"].as_str().expect("the JSON field is a string in this test"), expected.as_str());
             prop_assert_eq!(
@@ -1319,6 +1367,7 @@ mod prop {
 #[test]
 fn a_task_message_line_keeps_the_time_of_its_leg() {
     let leg = super::OutputEvent::TaskMessage {
+        member: None,
         id: "frame-id".to_owned(),
         ts: habilis_network::protocol::UnixSecs::from_secs(1_700_000_000),
         mesh: "mesh".to_owned(),
@@ -1337,5 +1386,37 @@ fn a_task_message_line_keeps_the_time_of_its_leg() {
         parse(&line)["ts"],
         1_700_000_000_i64,
         "the line must carry the time of the leg, not the time of the render"
+    );
+}
+
+/// The agent reads every code point of a line, and the user sees only the visible ones.
+#[test]
+fn a_task_line_holds_no_invisible_code_point_of_a_peer() {
+    let hidden = "a\u{e0041}b\u{34f}c\u{17b4}d\u{202e}e\u{fffc}";
+    let leg = super::OutputEvent::TaskMessage {
+        id: "frame-id".to_owned(),
+        ts: habilis_network::protocol::UnixSecs::ZERO,
+        mesh: "mesh".to_owned(),
+        author: "twin".to_owned(),
+        author_key: habilis_network::protocol::AuthorKey::from([7; 32]),
+        member: None,
+        peer: "calm-otter".to_owned(),
+        task_id: "task-id".to_owned(),
+        state: None,
+        text: hidden.to_owned(),
+        label: Some(hidden.to_owned()),
+        message: None,
+        is_self: false,
+    };
+
+    let line = simple_event::event_json(&leg).expect("a task leg has a JSON line");
+
+    let parsed = parse(&line);
+    assert_eq!(parsed["body"], "abcde", "{line}");
+    assert_eq!(parsed["label"], "abcde", "{line}");
+    let display = parsed["display"].as_str().unwrap_or_default();
+    assert!(
+        display.starts_with("💬\u{fe0f}"),
+        "the glyph of this node keeps its selector: {display}"
     );
 }

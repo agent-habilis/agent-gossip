@@ -5,7 +5,7 @@
 Run:
 
 ```bash
-agent-gossip topology --draw --gossip "$GOSSIP" --nickname "$NICKNAME"
+agent-gossip topology --draw --gossip '$GOSSIP' --nickname '$NICKNAME'
 ```
 
 Show stdout in a `text` fence, without changes: it is a box drawing, and it

@@ -32,6 +32,7 @@ use super::extensions::META_SEQ;
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::frame_signer::FrameSigner;
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
@@ -74,11 +75,16 @@ pub(crate) struct TaskRecord {
     pub peer_key: AuthorKey,
     /// The other party's name when the record opened, to show.
     pub peer: Nickname,
+    /// The key that the record counts against in the quota and the share: the proven member key
+    /// of the sender of an offer, so that its sessions count as 1, else `peer_key`.
+    pub share_key: AuthorKey,
     pub role: TaskRole,
     /// The A2A lifecycle state, as derived from the legs seen so far.
     /// `Submitted` is the not-yet-accepted opening; terminal states freeze
     /// the record.
     pub state: TaskState,
+    /// When the record opened.
+    opened: Instant,
     /// Local UX hint: the task is parked in `input-required` because an
     /// artifact arrived (awaiting the initiator's approval), rather than
     /// because the worker asked a question. Derived from the artifact leg — no
@@ -171,8 +177,10 @@ impl TaskRecord {
         Self {
             peer_key,
             peer,
+            share_key: peer_key,
             role,
             state,
+            opened: now,
             review: false,
             last_activity: now,
             last_sent: now,
@@ -1009,7 +1017,16 @@ pub(crate) enum Admission {
     RegistryFull,
 }
 
-/// May `peer` open one more task with us?
+/// What a node knows of the peer that asks it for work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signer {
+    /// The engine verified the member key of its session.
+    /// The member key that it proved.
+    Proven(AuthorKey),
+    Unproven,
+}
+
+/// May one more task open with `peer`, offered by it (`Receiver`) or by this node (`Initiator`)?
 ///
 /// A task offer is the only registry entry a remote peer mints directly, so
 /// this is where `tasks` is kept bounded — the discipline every other
@@ -1018,22 +1035,91 @@ pub(crate) enum Admission {
 /// single flooder fill the registry and lock every honest peer out, which
 /// turns a leak into a denial of service. The global cap is the memory
 /// backstop behind it, since nothing stops an attacker minting fresh
-/// identities.
+/// identities. Each role has its own count, so that offers never stop an
+/// opening of this node, and the registry holds at most one cap for each role.
 pub(crate) fn admit_new_task(
     tasks: &HashMap<TaskId, TaskRecord>,
-    peer_key: &AuthorKey,
+    share_key: &AuthorKey,
+    role: TaskRole,
 ) -> Admission {
-    if tasks.len() >= tuning::TASKS_CAP {
-        return Admission::RegistryFull;
-    }
-    let live_with_peer = tasks
-        .values()
-        .filter(|rec| rec.peer_key == *peer_key && !rec.state.is_terminal())
+    let same_role = || tasks.values().filter(|rec| rec.role == role);
+    let live_with_peer = same_role()
+        .filter(|rec| rec.share_key == *share_key && !rec.state.is_terminal())
         .count();
     if live_with_peer >= tuning::TASKS_PER_PEER_CAP {
         return Admission::PeerAtCap;
     }
+    if same_role().count() >= tuning::TASKS_CAP {
+        return Admission::RegistryFull;
+    }
     Admission::Ok
+}
+
+/// Move a record from the registry to the closed tasks, which keep what a late leg needs.
+fn retire(tasks: &mut HashMap<TaskId, TaskRecord>, closed: &mut ClosedTasks, task_id: &TaskId) {
+    let Some(rec) = tasks.remove(task_id) else {
+        return;
+    };
+    let owes = owes_end(&rec);
+    closed.insert(
+        task_id.clone(),
+        ClosedTask {
+            peer_key: rec.peer_key,
+            peer: rec.peer,
+            state: rec.state,
+            seq: rec.applied_seq,
+            owes_end: owes,
+            cancel_unconfirmed: rec.cancel_delivery == CancelDelivery::Unconfirmed,
+        },
+    );
+}
+
+/// Retire finished records of `role`, the oldest first, until one place is free. A finished task
+/// needs no place: a sender that cancels its own offers would else fill the registry. Returns the
+/// ids of the records that left.
+pub(crate) fn make_room(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    closed: &mut ClosedTasks,
+    role: TaskRole,
+) -> Vec<TaskId> {
+    let mut retired = Vec::new();
+    while tasks.values().filter(|rec| rec.role == role).count() >= tuning::TASKS_CAP {
+        let finished = tasks
+            .iter()
+            .filter(|(_, rec)| rec.role == role && rec.state.is_terminal());
+        let oldest = finished.min_by_key(|(_, rec)| rec.last_activity);
+        let Some(task_id) = oldest.map(|(task_id, _)| task_id.clone()) else {
+            break;
+        };
+        retire(tasks, closed, &task_id);
+        retired.push(task_id);
+    }
+    retired
+}
+
+/// The offer that gives its place to an offer of `requester` in a full registry: the newest one
+/// that this node did not accept, of the sender that holds the most such offers. `None` unless that
+/// sender holds at least 2 more of them than `requester`: only then does the eviction make the
+/// shares more equal.
+pub(crate) fn offer_to_evict(
+    tasks: &HashMap<TaskId, TaskRecord>,
+    requester: &AuthorKey,
+) -> Option<TaskId> {
+    let unaccepted = || {
+        tasks
+            .iter()
+            .filter(|(_, rec)| rec.role == TaskRole::Receiver && rec.state == TaskState::Submitted)
+    };
+    let mut held: HashMap<AuthorKey, usize> = HashMap::new();
+    for (_, rec) in unaccepted() {
+        *held.entry(rec.share_key).or_default() += 1;
+    }
+    let of = |key: &AuthorKey| held.get(key).copied().unwrap_or(0);
+    let newest_of_the_largest =
+        unaccepted().max_by_key(|(_, rec)| (of(&rec.share_key), rec.opened));
+    newest_of_the_largest
+        .filter(|(_, rec)| of(&rec.share_key) >= of(requester) + 2)
+        .map(|(task_id, _)| task_id.clone())
 }
 
 /// What the worker's `Task` says about its task: the part of it that a record takes in.
@@ -1551,7 +1637,7 @@ async fn deliver_status(
         corr: None,
     };
     let message =
-        Message::new_frame(context.mesh, context.author, kind, body).sign(state.identity());
+        FrameSigner::of(state).sign(Message::new_frame(context.mesh, context.author, kind, body));
     let Ok(bytes) = message.serialize() else {
         return failed;
     };
@@ -1734,20 +1820,7 @@ fn sweep_registry(
         .map(|(task_id, _)| task_id.clone())
         .collect();
     for task_id in &reaped {
-        if let Some(rec) = tasks.remove(task_id) {
-            let owes = owes_end(&rec);
-            closed.insert(
-                task_id.clone(),
-                ClosedTask {
-                    peer_key: rec.peer_key,
-                    peer: rec.peer,
-                    state: rec.state,
-                    seq: rec.applied_seq,
-                    owes_end: owes,
-                    cancel_unconfirmed: rec.cancel_delivery == CancelDelivery::Unconfirmed,
-                },
-            );
-        }
+        retire(tasks, closed, task_id);
     }
     (expired, reaped)
 }
@@ -1841,7 +1914,7 @@ async fn broadcast_status(
         corr: None,
     };
     let message =
-        Message::new_frame(context.mesh, context.author, kind, body).sign(state.identity());
+        FrameSigner::of(state).sign(Message::new_frame(context.mesh, context.author, kind, body));
     let Ok(bytes) = message.serialize() else {
         return false;
     };
@@ -1897,7 +1970,7 @@ mod tests {
 
     /// `frame` as the receiver of the peer called `name` sees it: signed by that peer.
     fn authored_by(name: &str, frame: &Message) -> Authored {
-        frame.clone().sign(identity_of(name)).authored()
+        frame.clone().sign(identity_of(name), None).authored()
     }
 
     /// Every live task is beaten once quiet past the cadence — on either side,
@@ -3949,7 +4022,7 @@ mod tests {
     /// peer is still admitted while the flooder is refused.
     #[test]
     fn a_peer_cannot_mint_tasks_without_bound() {
-        use super::{Admission, admit_new_task};
+        use super::{Admission, TaskRole, admit_new_task};
         let flooder = peer_key("wire-thistle");
         let honest = peer_key("calm-otter");
         let mut tasks = HashMap::new();
@@ -3978,12 +4051,12 @@ mod tests {
         }
 
         assert_eq!(
-            admit_new_task(&tasks, &flooder),
+            admit_new_task(&tasks, &flooder, TaskRole::Receiver),
             Admission::PeerAtCap,
             "the flooder is refused at the peer cap"
         );
         assert_eq!(
-            admit_new_task(&tasks, &honest),
+            admit_new_task(&tasks, &honest, TaskRole::Receiver),
             Admission::Ok,
             "one peer's flood must not lock another peer out"
         );
@@ -3996,7 +4069,7 @@ mod tests {
             .expect("the test inserted this task earlier")
             .state = TaskState::Completed;
         assert_eq!(
-            admit_new_task(&tasks, &flooder),
+            admit_new_task(&tasks, &flooder, TaskRole::Receiver),
             Admission::Ok,
             "a new task is admitted under the cap"
         );
@@ -4295,7 +4368,9 @@ mod tests {
             ),
         );
         let line = crate::emission::event_json(&crate::emission::OutputEvent::Task {
-            message: Box::new(plaintext.sign(&Identity::generate()).authored()),
+            member: None,
+            mesh: MeshId::from("test"),
+            message: Box::new(plaintext.sign(&Identity::generate(), None).authored()),
             is_self: true,
             to_name: None,
             quarter_moved: false,
@@ -5886,7 +5961,7 @@ mod tests {
     /// The quota counts keys, not names: a key that shares the name of a flooder is another peer.
     #[test]
     fn the_task_quota_counts_keys_and_not_names() {
-        use super::{Admission, admit_new_task};
+        use super::{Admission, TaskRole, admit_new_task};
         let flooder = peer_key("wire-thistle");
         let twin = peer_key("wire-thistle-twin");
         let mut tasks = HashMap::new();
@@ -5906,12 +5981,12 @@ mod tests {
             );
         }
         assert_eq!(
-            admit_new_task(&tasks, &flooder),
+            admit_new_task(&tasks, &flooder, TaskRole::Receiver),
             Admission::PeerAtCap,
             "the live tasks of one key fill its quota"
         );
         assert_eq!(
-            admit_new_task(&tasks, &twin),
+            admit_new_task(&tasks, &twin, TaskRole::Receiver),
             Admission::Ok,
             "a key with the same name has its own quota"
         );

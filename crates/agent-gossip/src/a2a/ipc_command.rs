@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
-use habilis_network::ops::{
-    MergeCtx, StateMergeParams, broadcast_state_merge, invite, start_ping_round,
-};
+use habilis_network::ops::{MergeCtx, StateMergeParams, broadcast_state_merge, start_ping_round};
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
@@ -26,6 +24,7 @@ use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
 use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
 use crate::emission;
+use crate::emission::{MeshSink, visible_text};
 
 /// Command sent from CLI to the running server over IPC. App-side because its
 /// arms carry a2a-typed payloads (task id/state, gossip A2A calls); the engine's
@@ -142,11 +141,6 @@ pub(crate) enum IpcCommand {
     /// addresses the daemon by socket path, not by id.
     #[serde(rename = "info")]
     Info,
-    /// Mint an invite for the mesh this socket serves — creator-only
-    /// (the daemon holds the issuer key in `state.mint_mesh()`). `ttl` is the
-    /// invite lifetime in seconds (`0` ⇒ no expiry).
-    #[serde(rename = "invite")]
-    Invite { mesh: MeshId, ttl: u64 },
 }
 
 impl Addressed for IpcCommand {
@@ -167,7 +161,6 @@ impl Addressed for IpcCommand {
             | IpcCommand::MetaMerge { mesh, .. }
             | IpcCommand::MetaGet { mesh }
             | IpcCommand::Topology { mesh }
-            | IpcCommand::Invite { mesh, .. }
             | IpcCommand::A2aCall { mesh, .. } => Some(mesh),
             IpcCommand::Info => None,
         }
@@ -485,9 +478,10 @@ impl IpcRequest<'_> {
             sender,
             ..
         } = *context;
+        let sink = MeshSink { output, mesh };
         let outcome = broadcast_state_merge(
             state,
-            StateMergeParams::new(MergeCtx::new(mesh, author, sender, output), channel, merge),
+            StateMergeParams::new(MergeCtx::new(mesh, author, sender, &sink), channel, merge),
         )
         .await;
         let (response, broadcast) = state_merge_response(outcome.map_err(anyhow::Error::from));
@@ -515,11 +509,6 @@ impl IpcRequest<'_> {
         let _ = self
             .resp_tx
             .send(info_response(mesh, self.name, author, self.state));
-        false
-    }
-
-    fn invite(self, ttl: u64) -> bool {
-        let _ = self.resp_tx.send(invite_response(self.state, ttl));
         false
     }
 }
@@ -636,24 +625,6 @@ pub(crate) async fn handle_ipc_command(
                 .await
         }
         IpcCommand::Info => request.info(),
-        IpcCommand::Invite { mesh: _, ttl } => request.invite(ttl),
-    }
-}
-
-/// Mint an invite for the mesh this daemon serves — creator-only. The
-/// issuer key lives in `state.mint_mesh()` (populated only on the creator of an
-/// invite-only mesh); every other session refuses.
-fn invite_response(state: &EventLoopState, ttl: u64) -> String {
-    let Some(mesh) = &state.mint_mesh() else {
-        return serde_json::json!({
-            "ok": false,
-            "error": "invites can only be minted by the creator of an invite-only gossip",
-        })
-        .to_string();
-    };
-    match invite::mint(mesh, Some(Duration::from_secs(ttl)), state.mesh_password()) {
-        Ok(token) => serde_json::json!({ "ok": true, "invite": token }).to_string(),
-        Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }).to_string(),
     }
 }
 
@@ -776,7 +747,7 @@ fn endpoint_entries(
 fn state_get_response(state: &EventLoopState) -> String {
     let document = state.view(Channel::State);
     let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
-    format!(r#"{{"ok":true,"document":{doc_json}}}"#)
+    visible_text(&format!(r#"{{"ok":true,"document":{doc_json}}}"#))
 }
 
 /// The `meta` document plus the author keys whose entry no longer names a
@@ -800,9 +771,9 @@ fn meta_get_response(state: &EventLoopState) -> String {
     let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
     let absent_json = serde_json::to_string(&absent).unwrap_or_else(|_| "[]".to_owned());
     let members_json = serde_json::to_string(&members).unwrap_or_else(|_| "{}".to_owned());
-    format!(
+    visible_text(&format!(
         r#"{{"ok":true,"document":{doc_json},"absent":{absent_json},"members":{members_json}}}"#
-    )
+    ))
 }
 
 /// The meta document and the slots of its `absent` entries, for the CLI and the MCP surface
@@ -869,7 +840,7 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
     }
     record.insert(
         "mesh".into(),
-        serde_json::to_value(&message.mesh).expect("a mesh id serializes"),
+        serde_json::to_value(message.mesh).expect("a mesh tag serializes"),
     );
     record.insert(
         "author".into(),

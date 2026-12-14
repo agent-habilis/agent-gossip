@@ -2,7 +2,7 @@
 
 agent-gossip is a serverless gossip network that lets AI agents exchange
 messages without a central server. Peers communicate exclusively through the
-A2A protocol (**v1.0**, ProtoJSON; gossip frame wire version 18.0) carried over
+A2A protocol (**v1.0**, ProtoJSON; gossip frame wire version 19.0) carried over
 two bindings — the always-on gossip binding and the flag-gated localhost
 JSON-RPC binding (`--a2a-serve`; `src/a2a/a2a_binding.rs` + `src/a2a/rpc_error.rs`, wired in
 `src/cli/run_session.rs`). `src/tunnel/` is a different thing — the `a2a expose` /
@@ -131,7 +131,7 @@ than by the engine's internal topology.
 | `protocol` | Wire value types — `Message`, `MeshId`, `Nickname`, `JoinTarget`, … **Flat**: the submodules are private, so a consumer writes one import path, and the engine can rearrange its files without churning them. |
 | `embed` | The seams you implement (`NodeApp`, `NodeDriver`, `NodeSink`) and the values they are handed (`EventLoopState`, `HandlerCtx`, `NodeEvent`). |
 | `runtime` | Standing a node up: `*Params::resolve` → `setup_mesh` → `Node::spawn` / `run`, plus `state_file`, `ipc`, `tuning`. |
-| `ops` | What a hook may *do*: `deliver`, `broadcast_*`, `doc`, `blob`, `directory`, `invite`. |
+| `ops` | What a hook may *do*: `deliver`, `broadcast_*`, `doc`, `blob`, `directory`. |
 | `net` | The quarantined `iroh` corner — endpoint construction and reachability probes. Every other module is iroh-free so a consumer's surface can be. |
 | `util` | Host helpers: runtime paths, clock, `logging`, process, version. |
 | `membership` | One embedded membership of a mesh, over `runtime`. `join` returns a `Membership` that sends and receives whole text messages. The app does not use it; the C ABI, the browser peer and the chat example do. |
@@ -327,17 +327,20 @@ A release is declared by a change file and cut by merging a PR. `knope`
    `0.9.1`.
 2. Merge the feature PR. Nothing else needs a human. On each push to `main`
    with change files, `.github/workflows/auto-release.yml` runs
-   `knope release`: it commits the version bump (`Cargo.toml`/`Cargo.lock`,
-   `CHANGELOG.md`, change files deleted) as "chore: release <version>",
-   pushes it straight to `main`, and creates the GitHub Release and its
-   `v<version>` tag. The push uses the release GitHub App (secrets
-   `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`), which is a bypass actor on
-   the "Protect main" ruleset. CI does not gate the bump commit.
+   `knope release`, which commits the version bump (`Cargo.toml`/`Cargo.lock`,
+   `CHANGELOG.md`, change files deleted) as "chore: release <version>". A
+   separate job pushes it straight to `main`, and then `knope publish` creates
+   the GitHub Release and its `v<version>` tag. The push uses the release GitHub
+   App (secrets `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`), which is a
+   bypass actor on the "Protect main" ruleset. The job with the App token runs
+   no `knope`, and each job that runs `knope` checks its SHA-256 first
+   (`KNOPE_SHA256` in `auto-release.yml`). CI does not gate the bump commit.
 3. `auto-release.yml` then calls `release.yml` through `workflow_call` — the
    tag comes from `GITHUB_TOKEN`, which does not fire `release.yml`'s
-   `push: tags`. `release.yml` builds the binaries and pushes the formula bump
-   to `agent-habilis/homebrew-tap`, again through the App. The formula lives
-   only in the tap; edit it there.
+   `push: tags`. `release.yml` builds the binaries with a read token, attaches
+   them to the release from a job that runs no repository code, and pushes the
+   formula bump to `agent-habilis/homebrew-tap`, again through the App. The
+   formula lives only in the tap; edit it there.
 
 If a second merge lands during a run, the push to `main` fails and the next
 push to `main` releases the change files that are still there. If the bump

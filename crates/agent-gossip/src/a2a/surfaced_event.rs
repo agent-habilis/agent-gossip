@@ -7,6 +7,7 @@ use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::oneshot::Sender;
 use tokio::time::Instant as TokioInstant;
 
+use crate::a2a::held_task_messages::HeldTaskMessages;
 use crate::a2a::{tuning, wire};
 use crate::emission::OutputEvent;
 
@@ -48,6 +49,8 @@ pub(crate) struct SurfacedEvents {
     evictions: VecDeque<Eviction>,
     next_seq: u64,
     events: VecDeque<SurfacedEvent>,
+    /// The inbound task messages that left `events`, all below its front.
+    held: HeldTaskMessages,
     /// The size of each event in `events`, in the same order: sized once at the push, so a drop
     /// does not serialize a State document again.
     sizes: VecDeque<usize>,
@@ -76,6 +79,7 @@ impl SurfacedEvents {
             // buffer without a spurious eviction signal.
             next_seq: 1,
             events: VecDeque::with_capacity(capacity.min(64)),
+            held: HeldTaskMessages::new(byte_cap),
             sizes: VecDeque::with_capacity(capacity.min(64)),
             latest_waking_seq: 0,
         }
@@ -121,6 +125,9 @@ impl SurfacedEvents {
         });
         if self.evictions.len() > self.capacity {
             self.evictions.pop_front();
+        }
+        if task_sender(&oldest.event).is_some() {
+            self.held.push(bytes, oldest);
         }
     }
 
@@ -193,20 +200,17 @@ impl SurfacedEvents {
     /// (caller is simply up to date).
     pub(crate) fn since(&self, after: Option<u64>) -> (Vec<SurfacedEvent>, Option<u64>) {
         let Some(after) = after else {
-            return (self.events.iter().cloned().collect(), None);
+            let all = self.held.iter().chain(&self.events);
+            return (all.cloned().collect(), None);
         };
         let missed_before = self
             .events
             .front()
             .filter(|oldest| after != 0 && after < oldest.seq.saturating_sub(1))
             .map(|oldest| oldest.seq);
-        let slice = self
-            .events
-            .iter()
-            .filter(|item| item.seq > after)
-            .cloned()
-            .collect();
-        (slice, missed_before)
+        let all = self.held.iter().chain(&self.events);
+        let newer = all.filter(|item| item.seq > after);
+        (newer.cloned().collect(), missed_before)
     }
 
     #[cfg(test)]
@@ -228,11 +232,29 @@ fn document_bytes(document: &serde_json::Value) -> usize {
     serde_json::to_string(document).map_or(0, |text| text.len())
 }
 
+fn a2a_bytes(message: &crate::a2a::Message) -> usize {
+    serde_json::to_string(message).map_or(0, |text| text.len())
+}
+
 /// What the ring had dropped in total when it dropped the event `seq`, that event included.
 struct Eviction {
     seq: u64,
     lost_to_bytes: u64,
     lost_bytes: u64,
+}
+
+/// The key of the peer that sent `event`, when it is a task message from another node.
+pub(super) fn task_sender(event: &OutputEvent) -> Option<AuthorKey> {
+    if let OutputEvent::TaskMessage {
+        author_key,
+        is_self: false,
+        ..
+    } = event
+    {
+        Some(*author_key)
+    } else {
+        None
+    }
 }
 
 /// The bytes of body that a surfaced event holds, and of the document of a State change. Only
@@ -252,7 +274,10 @@ fn event_bytes(event: &OutputEvent) -> usize {
                 .map_or(0, |document| document_bytes(document));
             event.body.as_str().len() + document_bytes
         }
-        OutputEvent::TaskMessage { text, .. } => text.len(),
+        OutputEvent::TaskMessage { text, message, .. } => {
+            let message_bytes = message.as_ref().map_or(0, |message| a2a_bytes(message));
+            text.len() + message_bytes
+        }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
         OutputEvent::NicknameHeld { nickname } => nickname.len(),
         OutputEvent::Ready { .. }
@@ -585,12 +610,15 @@ impl SurfacedState {
         // a no-op; it only trims if a future ring grows past the window.
         if events.len() > tuning::POLL_RESPONSE_MAX_MSGS {
             let drop_count = events.len() - tuning::POLL_RESPONSE_MAX_MSGS;
-            events.drain(0..drop_count);
+            // The held task messages lead the batch, below the front of the ring. They stay.
+            let floor = self.surfaced_events.oldest_seq().unwrap_or_default();
+            let held = events.partition_point(|item| item.seq < floor);
+            events.drain(held..held + drop_count);
             tracing::debug!(dropped = drop_count, "poll: response capped to the window");
             // Trimming drops events the caller had not seen — the same loss as
             // an aged-out cursor, and it must be reported the same way. The
             // surviving front is the new floor.
-            missed_before = events.first().map(|item| item.seq).or(missed_before);
+            missed_before = events.get(held).map(|item| item.seq).or(missed_before);
         }
         tracing::debug!(returned = events.len(), missed_before, "poll served");
         let (lost_to_bytes, lost_bytes) = after
@@ -816,13 +844,14 @@ mod tests {
     use habilis_network::protocol::messages::Authored;
     use habilis_network::protocol::{
         AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageKind, Nickname,
+        UnixSecs,
     };
     use tokio::sync::oneshot;
     use tokio::time::Instant as TokioInstant;
 
     use super::{
-        PollBaseline, PollOrRegisterParams, PollResponder, SurfacedEvents, SurfacedState,
-        render_poll_array,
+        PollBaseline, PollOrRegisterParams, PollResponder, SurfacedEvent, SurfacedEvents,
+        SurfacedState, render_poll_array, task_sender,
     };
     use crate::a2a::{TaskState, status_update_params, tuning, wire};
     use crate::emission::OutputEvent;
@@ -849,15 +878,204 @@ mod tests {
 
     fn sized_event(bytes: usize) -> OutputEvent {
         OutputEvent::StateChanged {
+            mesh: MeshId::from("test"),
             channel: Channel::Meta,
             event: Box::new(
                 Message::fixture(MessageKind::Meta, &"x".repeat(bytes))
-                    .sign(&Identity::generate())
+                    .sign(&Identity::generate(), None)
                     .authored(),
             ),
             document: None,
             is_self: false,
         }
+    }
+
+    fn brief_from(sender: &str) -> OutputEvent {
+        let [leg, me] = ["leg", "me"].map(str::to_owned);
+        OutputEvent::TaskMessage {
+            member: None,
+            id: leg,
+            ts: UnixSecs::from_secs(1),
+            mesh: "mesh".to_owned(),
+            author: sender.to_owned(),
+            author_key: key_of(sender),
+            peer: me,
+            task_id: sender.to_owned(),
+            state: None,
+            message: None,
+            label: None,
+            text: "brief".to_owned(),
+            is_self: false,
+        }
+    }
+
+    fn briefs_of(buffer: &SurfacedEvents, sender: &str) -> usize {
+        let (events, _) = buffer.since(None);
+        let wanted = Some(key_of(sender));
+        let matches = |item: &&SurfacedEvent| task_sender(&item.event) == wanted;
+        events.iter().filter(matches).count()
+    }
+
+    #[test]
+    fn a_brief_that_chat_pushes_out_stays_readable() {
+        let mut buffer = SurfacedEvents::new(4);
+        let brief = buffer.push(brief_from("friend"));
+        for _ in 0..40 {
+            buffer.push(sized_event(1));
+        }
+
+        let (events, _) = buffer.since(None);
+        assert_eq!(
+            (
+                briefs_of(&buffer, "friend"),
+                events.first().map(|item| item.seq)
+            ),
+            (1, Some(brief)),
+            "the brief leads the batch, before the ring"
+        );
+    }
+
+    #[test]
+    fn the_held_briefs_are_bounded_and_one_sender_cannot_take_them_all() {
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(brief_from("friend"));
+        for _ in 0..10 * tuning::HELD_TASK_MESSAGES_CAP {
+            buffer.push(brief_from("flooder"));
+        }
+
+        assert_eq!(
+            buffer.held.len(),
+            tuning::HELD_TASK_MESSAGES_CAP,
+            "10 times the cap went in"
+        );
+        assert_eq!(
+            briefs_of(&buffer, "friend"),
+            1,
+            "the sender that holds the most loses its own"
+        );
+    }
+
+    fn big_brief(sender: &str, text_bytes: usize, data_bytes: usize) -> OutputEvent {
+        let mut event = brief_from(sender);
+        if let OutputEvent::TaskMessage { text, message, .. } = &mut event {
+            *text = "x".repeat(text_bytes);
+            let mut payload = status_update_params::compose_msg(&MeshId::from("test"), "");
+            payload.metadata = Some(serde_json::json!({ "data": "x".repeat(data_bytes) }));
+            *message = Some(Box::new(payload));
+        }
+        event
+    }
+
+    /// The bytes of text and A2A message that the held task messages keep alive.
+    fn held_payload_bytes(buffer: &SurfacedEvents) -> usize {
+        let (events, _) = buffer.since(None);
+        let payload = |item: &SurfacedEvent| {
+            let OutputEvent::TaskMessage { text, message, .. } = &item.event else {
+                return 0;
+            };
+            let message = message
+                .as_ref()
+                .map(|message| serde_json::to_string(message).expect("a message serializes"));
+            text.len() + message.map_or(0, |message| message.len())
+        };
+        events.iter().map(payload).sum()
+    }
+
+    #[test]
+    fn the_held_briefs_and_the_ring_each_keep_at_most_the_byte_cap() {
+        const CAP: usize = 64 * 1024;
+        for (text_bytes, data_bytes) in [(4 * 1024, 0), (0, 4 * 1024)] {
+            let mut buffer = SurfacedEvents::with_byte_cap(1, CAP);
+            for _ in 0..160 {
+                buffer.push(big_brief("flooder", text_bytes, data_bytes));
+            }
+
+            let kept = held_payload_bytes(&buffer);
+            assert!(
+                kept <= 2 * CAP,
+                "text {text_bytes}, data {data_bytes}: {kept} bytes kept of 10 times the cap"
+            );
+        }
+    }
+
+    #[test]
+    fn many_senders_with_one_brief_do_not_push_out_an_older_brief() {
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(brief_from("friend"));
+        for index in 0..=tuning::HELD_TASK_MESSAGES_CAP {
+            buffer.push(brief_from(&format!("sybil-{index}")));
+        }
+        buffer.push(sized_event(1));
+
+        assert_eq!(briefs_of(&buffer, "friend"), 1, "the older brief stays");
+    }
+
+    /// 7 keys of 9 MiB each are each lighter than a brief of 10 MiB, so a rule that takes from
+    /// the heaviest sender would remove the older brief. The 7th does not fit the byte cap.
+    #[test]
+    fn a_brief_over_the_byte_cap_is_refused_and_no_held_brief_leaves_for_it() {
+        const MIB: usize = 1024 * 1024;
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(big_brief("friend", 10 * MIB, 0));
+        for index in 0..7 {
+            buffer.push(big_brief(&format!("sybil-{index}"), 9 * MIB, 0));
+        }
+        buffer.push(sized_event(1));
+
+        assert_eq!(briefs_of(&buffer, "friend"), 1, "the older brief stays");
+        assert_eq!(briefs_of(&buffer, "sybil-6"), 0, "no room is left for it");
+    }
+
+    #[test]
+    fn one_sender_holds_at_most_its_byte_cap_so_another_sender_still_fits() {
+        const MIB: usize = 1024 * 1024;
+        let mut buffer = SurfacedEvents::new(1);
+        for _ in 0..7 {
+            buffer.push(big_brief("flooder", 9 * MIB, 0));
+        }
+        buffer.push(big_brief("friend", 10 * MIB, 0));
+        buffer.push(sized_event(1));
+
+        assert_eq!(
+            briefs_of(&buffer, "flooder"),
+            1,
+            "1 of 9 MiB is within 16 MiB"
+        );
+        assert_eq!(briefs_of(&buffer, "friend"), 1, "the flooder left room");
+    }
+
+    /// A key that fills the queue holds it only while it sends: an old brief leaves, and its
+    /// bytes are free for another one.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_brief_leaves_after_its_time_and_frees_its_bytes() {
+        const KIB: usize = 1024;
+        let mut buffer = SurfacedEvents::with_byte_cap(1, 8 * KIB);
+        buffer.push(big_brief("early", 6 * KIB, 0));
+        buffer.push(sized_event(1));
+
+        tokio::time::advance(tuning::HELD_TASK_MESSAGE_TTL + Duration::from_secs(1)).await;
+        assert_eq!(briefs_of(&buffer, "early"), 0, "the old brief is gone");
+
+        buffer.push(big_brief("late", 6 * KIB, 0));
+        buffer.push(sized_event(1));
+        assert_eq!(briefs_of(&buffer, "late"), 1, "its bytes are free");
+    }
+
+    #[test]
+    fn a_sender_that_holds_the_most_keeps_its_older_brief() {
+        let mut buffer = SurfacedEvents::new(1);
+        buffer.push(brief_from("friend"));
+        buffer.push(brief_from("friend"));
+        for index in 0..tuning::HELD_TASK_MESSAGES_CAP {
+            buffer.push(brief_from(&format!("sybil-{index}")));
+        }
+        buffer.push(sized_event(1));
+
+        assert_eq!(
+            briefs_of(&buffer, "friend"),
+            1,
+            "it loses its newest brief, not both"
+        );
     }
 
     #[test]
@@ -886,10 +1104,11 @@ mod tests {
         for _ in 0..40 {
             let document = serde_json::json!({ "notes": "x".repeat(MIB) });
             buffer.push(OutputEvent::StateChanged {
+                mesh: MeshId::from("test"),
                 channel: Channel::State,
                 event: Box::new(
                     Message::fixture(MessageKind::State, "{}")
-                        .sign(&Identity::generate())
+                        .sign(&Identity::generate(), None)
                         .authored(),
                 ),
                 document: Some(Arc::new(document)),
@@ -919,10 +1138,11 @@ mod tests {
         for _ in 0..40 {
             let document = serde_json::json!({ "notes": "x".repeat(MIB) });
             buffer.push(OutputEvent::StateChanged {
+                mesh: MeshId::from("test"),
                 channel: Channel::State,
                 event: Box::new(
                     Message::fixture(MessageKind::State, "{}")
-                        .sign(&Identity::generate())
+                        .sign(&Identity::generate(), None)
                         .authored(),
                 ),
                 document: Some(Arc::new(document)),
@@ -1103,10 +1323,11 @@ mod tests {
     /// A meta/state document echo — pollable but non-waking.
     fn meta_changed() -> OutputEvent {
         OutputEvent::StateChanged {
+            mesh: MeshId::from("test"),
             channel: Channel::Meta,
             event: Box::new(
                 Message::fixture(MessageKind::Meta, "{}")
-                    .sign(&Identity::generate())
+                    .sign(&Identity::generate(), None)
                     .authored(),
             ),
             document: Some(Arc::new(serde_json::json!({}))),
@@ -1121,7 +1342,9 @@ mod tests {
             Some(key_of("initiator")),
         );
         OutputEvent::Task {
-            message: Box::new(message.sign(&Identity::generate()).authored()),
+            member: None,
+            mesh: MeshId::from("test"),
+            message: Box::new(message.sign(&Identity::generate(), None).authored()),
             is_self: true,
             to_name: None,
             quarter_moved: false,
@@ -1130,14 +1353,14 @@ mod tests {
 
     fn directed_frame(tag: &str, author: &str, to: &str) -> Authored {
         directed_frame_raw(tag, author, to)
-            .sign(identity_of(author))
+            .sign(identity_of(author), None)
             .authored()
     }
 
     /// A directed frame whose author is called `author`, signed by the peer called `signer`.
     fn directed_frame_named(tag: &str, author: &str, signer: &str, to: &str) -> Authored {
         directed_frame_raw(tag, author, to)
-            .sign(identity_of(signer))
+            .sign(identity_of(signer), None)
             .authored()
     }
 
@@ -1151,6 +1374,7 @@ mod tests {
 
     fn directed_msg_event(author: &str, to: &str, is_self: bool) -> OutputEvent {
         OutputEvent::Message {
+            mesh: MeshId::from("test"),
             message: Box::new(directed_frame(wire::MSG, author, to)),
             is_self,
             to_name: None,
@@ -1203,6 +1427,7 @@ mod tests {
         let second = directed_frame_named(wire::MSG, "bob", "bob-twin", "me");
         for message in [first, second] {
             state.push(OutputEvent::Message {
+                mesh: MeshId::from("test"),
                 message: Box::new(message),
                 is_self: false,
                 to_name: None,
@@ -1224,6 +1449,7 @@ mod tests {
         state.push(directed_msg_event("alice", "me", true));
         state.push(directed_msg_event("alice", "someone-else", false));
         state.push(OutputEvent::Message {
+            mesh: MeshId::from("test"),
             message: Box::new(directed_frame(wire::BROADCAST, "alice", "me")),
             is_self: false,
             to_name: None,
@@ -1241,6 +1467,8 @@ mod tests {
         let mut state = SurfacedState::new();
         for tag in [wire::STATUS, wire::ARTIFACT] {
             state.push(OutputEvent::Task {
+                member: None,
+                mesh: MeshId::from("test"),
                 message: Box::new(directed_frame(tag, "worker", "me")),
                 is_self: false,
                 to_name: None,
@@ -1858,9 +2086,10 @@ mod tests {
     }
     fn joined_event(name: &str) -> OutputEvent {
         OutputEvent::Presence {
+            mesh: MeshId::from("test"),
             message: Box::new(
                 Message::new_joined(&MeshId::from("test"), &nick(name))
-                    .sign(&Identity::generate())
+                    .sign(&Identity::generate(), None)
                     .authored(),
             ),
             peer: AuthorKey::from([7; 32]),
@@ -1873,10 +2102,16 @@ mod tests {
     fn the_same_frame_is_served_once() {
         let mut state = SurfacedState::new();
         let event = joined_event("swift-cedar");
-        let OutputEvent::Presence { message, peer } = &event else {
+        let OutputEvent::Presence {
+            mesh,
+            message,
+            peer,
+        } = &event
+        else {
             unreachable!()
         };
         let copy = OutputEvent::Presence {
+            mesh: mesh.clone(),
             message: message.clone(),
             peer: *peer,
         };

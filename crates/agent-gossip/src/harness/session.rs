@@ -6,6 +6,7 @@
 //! `MeshSession`, so the suite calls them exactly as before with no import.
 
 use crate::api::MeshSession;
+use crate::harness::test_key::CraftedMsg;
 
 impl MeshSession {
     /// Broadcast pre-built wire bytes **verbatim** into the mesh — no
@@ -18,6 +19,18 @@ impl MeshSession {
     /// Fails if the event loop has stopped.
     pub async fn inject_raw(&self, bytes: bytes::Bytes) -> Result<(), crate::api::SessionError> {
         self.core.inject_raw(bytes).await
+    }
+
+    /// Sign the crafted frame with the key of this node, as a member that lies about its
+    /// nickname does. Adversarial-suite only.
+    ///
+    /// # Errors
+    /// Fails if the event loop has stopped or the frame does not go out.
+    pub async fn inject_as_self(
+        &self,
+        crafted: CraftedMsg,
+    ) -> Result<(), crate::api::SessionError> {
+        self.core.inject_as_self(crafted.into_message()).await
     }
 
     /// Simulate the gossip stream terminally ending (the daemon must

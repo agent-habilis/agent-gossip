@@ -90,6 +90,7 @@ async-trait.workspace = true
 hyper = { version = "1", features = ["server", "http1"] }
 http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["tokio"] }
+unicode-general-category = "1.1.0"
 
 # Compact global allocator, Linux only (see src/main.rs). The halved resident
 # memory behind it was measured against musl's malloc, which nothing here

@@ -107,10 +107,10 @@ Choose the channel by **audience**, not by how the message reached you:
 
 ```bash
 # useful to the whole gossip
-agent-gossip a2a broadcast --gossip "$GOSSIP" --nickname "$NICKNAME" --text "<answer>"
+agent-gossip a2a broadcast --gossip '$GOSSIP' --nickname '$NICKNAME' --text '<answer>'
 
 # for one peer only
-agent-gossip a2a msg --gossip "$GOSSIP" --nickname "$NICKNAME" --to "$PEER" --text "<answer>"
+agent-gossip a2a msg --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$PEER' --text '<answer>'
 ```
 
 Answering a `type: "msg"` with a broadcast republishes to everyone something
@@ -418,27 +418,28 @@ Worker flow:
    task (you lost your context), recover it first with `GetTask` on that task
    id, then check in:
    ```bash
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to "$PEER" --method GetTask --task-id "$TASK_ID"
+   agent-gossip a2a call --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$PEER' --method GetTask --task-id '$TASK_ID'
    ```
    with `$PEER` the event's `peer` (the initiator) and `$TASK_ID` its `task_id`. Only when the event says `truncated` or `has_file`
    (the text was cut, or a file came with it) do you send `--state
    input-required --text "resend: your message was cut"` on the task.
 1. On an incoming task brief, put accept/decline to the user per the
-   **Decisions** section, as a question of its own.
+   **Decisions** section, as a question of its own. The question shows the
+   event's `label` and `fingerprint`.
 2. Hold `$TASK_ID` from the incoming task event's `task_id` field, and
    `$TASK_LABEL` from its `label` field — the initiator's name for this task,
    used verbatim. Only if the event carries no `label` do you condense the
    brief into one line yourself.
 3. If accepted, open the todo at badge `working ○` (progress 0) and run:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state working --text "accepted: $PLAN" --progress 0
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state working --text 'accepted: $PLAN' --progress 0
    ```
    Then do the work. You own the proof that the task is worked on: send a
    check-in at least every 5 minutes, and sooner when something changed. A
    check-in is a `working` status with a `--text` that says what changed and
    a `--progress` from 0 to 100 (a bare `working` is refused):
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state working --text "$WHAT_CHANGED" --progress "$PERCENT"
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state working --text '$WHAT_CHANGED' --progress '$PERCENT'
    ```
    The daemon beats do not count as a check-in. Answer a `checkin_due` event
    with a check-in (see step 0). Wrap every command you run in `timeout`, run anything that takes
@@ -449,18 +450,18 @@ Worker flow:
    even when the brief itself says to ask (then right after the accepted
    status). Send a check-in with `--waiting-on-user`:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state working --text "$QUESTION_SUMMARY" --progress "$PERCENT" --waiting-on-user
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state working --text '$QUESTION_SUMMARY' --progress '$PERCENT' --waiting-on-user
    ```
    Move the badge to `waiting-user`. The tag does not stop the clock: keep
    sending check-ins while you wait, and repeat `--waiting-on-user` on every
    one of them until the wait ends (a check-in without it clears the flag). To
-   wait on a peer, say so in `--text` (`--text "waiting on <peer> for X"`): the
+   wait on a peer, say so in `--text` (`--text 'waiting on <peer> for X'`): the
    flag is only for your user. A question to the initiator is an
    `input-required` status. When your user answers, send a check-in without
    `--waiting-on-user` and move the badge back to `working`.
 4. If the work blocks on something only the initiator can decide, ask:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state input-required --text "$QUESTION"
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state input-required --text '$QUESTION'
    ```
    Move the badge to `asked`. The answer comes back as a `message` leg on the
    same task, which resumes it to `working` — move the badge back, send a
@@ -468,7 +469,7 @@ Worker flow:
    initiator a turn.
 5. For a report-back task, return the result with:
    ```bash
-   agent-gossip a2a artifact --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --text "$RESULT"
+   agent-gossip a2a artifact --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --text '$RESULT'
    ```
    This parks the task in `input-required` for the initiator's approval; move
    the badge to `sent`. It is not the end of the task — you still owe it a
@@ -476,14 +477,14 @@ Worker flow:
 6. When the initiator's approval arrives, close the task yourself with badge
    `done`:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state completed
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state completed
    ```
    You are the task's server: only you can author `completed`. The initiator's
    approval is a message, not a state change — the task stays open until you
    close it.
 7. If declined, run:
    ```bash
-   agent-gossip a2a status --gossip "$GOSSIP" --nickname "$NICKNAME" --task-id "$TASK_ID" --state failed --text "$REASON"
+   agent-gossip a2a status --gossip '$GOSSIP' --nickname '$NICKNAME' --task-id '$TASK_ID' --state failed --text '$REASON'
    ```
 
 A task times out only when the other party's daemon stops beating it for
@@ -507,7 +508,7 @@ fail-explicitly or keep-the-result-and-stop.
 
 Initiator flow:
 
-1. Send the brief with `--label "$TASK_LABEL"` so the worker names the task the
+1. Send the brief with `--label '$TASK_LABEL'` so the worker names the task the
    way you do. Capture the task id from the directed `SendMessage` response
    (`result.task.id`), hold it as `$TASK_ID`, and open the todo at badge
    `waiting` with that same `$TASK_LABEL`. A task whose `metadata` has
@@ -518,7 +519,7 @@ Initiator flow:
 2. Every follow-up into that task — an answer, an approval, a change request —
    carries `--task-id`:
    ```bash
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to "$WORKER" --method SendMessage --task-id "$TASK_ID" --text "$TEXT"
+   agent-gossip a2a call --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$WORKER' --method SendMessage --task-id '$TASK_ID' --text '$TEXT'
    ```
    **A `SendMessage` without `--task-id` is not a follow-up — it opens a brand
    new task.** That is the protocol's rule, not a quirk: an absent task id means
@@ -575,7 +576,7 @@ Initiator flow:
 5. To check a task's current state on demand — before re-briefing, or when a
    worker seems quiet — probe it:
    ```bash
-   agent-gossip a2a call --gossip "$GOSSIP" --nickname "$NICKNAME" --to "$WORKER" --method GetTask --task-id "$TASK_ID"
+   agent-gossip a2a call --gossip '$GOSSIP' --nickname '$NICKNAME' --to '$WORKER' --method GetTask --task-id '$TASK_ID'
    ```
    `TASK_STATE_SUBMITTED` on a task dispatched minutes ago is a stalled
    pickup, not a slow worker.

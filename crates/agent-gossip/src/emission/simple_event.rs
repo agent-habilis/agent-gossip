@@ -1,15 +1,21 @@
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
+use habilis_network::protocol::{
+    AuthorKey, Channel, MeshId, MessageKind, Nickname, PresenceSubtype,
+};
 use serde::Serialize;
 
-use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
+use super::peer_text::peer_text;
+use super::visible_text::visible_text;
+use super::{
+    CheckinNotice, GapNotice, InMesh, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
+};
 use crate::a2a::{status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
 /// tickets are bare `Base58Check`. Carries the `\u{FE0F}` selector so terminals
 /// render the colorful emoji rather than the monochrome text form.
-const DISPLAY_GLYPH: &str = "💬\u{FE0F}";
+pub(super) const DISPLAY_GLYPH: &str = "💬\u{FE0F}";
 
 /// One-shot events (everything except the `"event":"message"` family).
 /// `#[serde(tag = "event")]` inlines the discriminator as the first field.
@@ -155,6 +161,10 @@ struct PresenceLine<'source> {
 /// (`"message"` / `"status-update"` / `"artifact-update"`), `state` the task's
 /// A2A state; `payload` is the construct whole for A2A-aware consumers, except
 /// that a `message` leg drops the text parts `body` already holds.
+fn fingerprint_of(member: AuthorKey) -> String {
+    member.to_string().chars().take(16).collect()
+}
+
 #[derive(Serialize)]
 struct TaskLine<'source> {
     pub event: &'static str,
@@ -162,6 +172,10 @@ struct TaskLine<'source> {
     pub gossip: &'source str,
     pub author: &'source str,
     pub pubkey: String,
+    /// The first 16 hex digits of the member key, short enough to compare by eye: a nickname is a
+    /// label that another member can take, and `pubkey` changes with each run of a peer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
     pub ts: i64,
     pub to: &'source str,
     /// The addressee's key. Absent on a leg that arrived over the request/response binding,
@@ -235,13 +249,17 @@ struct StateLine<'source> {
     is_self: bool,
 }
 
-fn message_header<'a>(message: &'a Authored, ty: &'static str) -> MessageHeader<'a> {
+fn message_header<'a>(
+    mesh: &'a MeshId,
+    message: &'a Authored,
+    ty: &'static str,
+) -> MessageHeader<'a> {
     let pubkey = message.key().to_string();
     MessageHeader {
         event: "message",
         id: message.id.as_str(),
         ty,
-        gossip: message.mesh.as_str(),
+        gossip: mesh.as_str(),
         author: message.author.as_str(),
         pubkey,
         ts: message.timestamp.as_secs(),
@@ -252,13 +270,14 @@ fn message_header<'a>(message: &'a Authored, ty: &'static str) -> MessageHeader<
 /// the single source of truth the `/mesh` skill echoes verbatim, so the
 /// model never composes or re-types a body. Nicks are wrapped in literal
 /// backticks: the skill renders into markdown, where a bare `<nick>` is
-/// stripped as an HTML tag, and the code span prevents that. The body is
-/// embedded **raw** (never trimmed, escaped, or re-spaced).
+/// stripped as an HTML tag, and the code span prevents that. The nicks and the body
+/// are peer values, so each one goes through [`peer_text`].
 ///
 /// `to` is the msg addressee, and the `→` it renders is the only
 /// thing distinguishing a private line from a gossip-wide one on screen.
 fn msg_display(author: &str, body: &str, to: Option<&str>) -> String {
-    match to {
+    let (author, body) = (peer_text(author), peer_text(body));
+    match to.map(peer_text) {
         Some(target) => format!("{DISPLAY_GLYPH} `<{author}>` → `<{target}>`: {body}"),
         None => format!("{DISPLAY_GLYPH} `<{author}>`: {body}"),
     }
@@ -274,6 +293,7 @@ fn to_label(key: &AuthorKey, name: Option<&Nickname>) -> String {
 #[derive(Clone, Copy)]
 struct TaskDisplayParams<'caller> {
     author: &'caller str,
+    fingerprint: Option<&'caller str>,
     to: &'caller str,
     kind: &'caller str,
     state: Option<crate::a2a::TaskState>,
@@ -289,19 +309,26 @@ struct TaskDisplayParams<'caller> {
 fn task_display(params: TaskDisplayParams<'_>) -> String {
     let TaskDisplayParams {
         author,
+        fingerprint,
         to,
         kind,
         state,
         body,
     } = params;
     let label = state.map_or_else(|| kind.to_owned(), |state| format!("{kind} {state}"));
-    format!("{DISPLAY_GLYPH} task {label} `<{author}>` → `<{to}>`: {body}")
+    let (author, to, body) = (peer_text(author), peer_text(to), peer_text(body));
+    let sender = match fingerprint {
+        Some(digits) => format!("`<{author}>` [id {digits}]"),
+        None => format!("`<{author}>`"),
+    };
+    format!("{DISPLAY_GLYPH} task {label} {sender} → `<{to}>`: {body}")
 }
 
 /// `display` line for a `task_progress` event:
 /// `` 💬️ task progress `<author>` → `<to>`: 35% `` (or
 /// `working` when indeterminate).
 fn task_progress_display(author: &str, to: &str, progress: Option<u8>) -> String {
+    let (author, to) = (peer_text(author), peer_text(to));
     match progress {
         Some(percent) => {
             format!("{DISPLAY_GLYPH} task progress `<{author}>` → `<{to}>`: {percent}%")
@@ -313,11 +340,13 @@ fn task_progress_display(author: &str, to: &str, progress: Option<u8>) -> String
 /// `display` line for a presence event: `` 💬️ `<author>` has joined `` /
 /// `… has left`. See [`msg_display`] for the backtick rationale.
 fn presence_display(author: &str, subtype: PresenceSubtype) -> String {
+    let author = peer_text(author);
     format!("{DISPLAY_GLYPH} `<{author}>` has {subtype}")
 }
 
 /// `display` line for a `peer_timeout` event.
 fn peer_timeout_display(nickname: &str) -> String {
+    let nickname = peer_text(nickname);
     format!("{DISPLAY_GLYPH} `<{nickname}>` went quiet")
 }
 
@@ -333,7 +362,9 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
         not_picked_up,
     } = notice;
     let short_id: String = task_id.as_str().chars().take(8).collect();
-    let name = label.clone().unwrap_or(short_id);
+    // A record holds only a label that is safe to show, so a second pass would escape it again.
+    let name = label.as_deref().unwrap_or(&short_id);
+    let peer = peer_text(peer.as_str());
     let silence = if *age_secs < 60 {
         format!("{age_secs} s")
     } else {
@@ -359,7 +390,10 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
 pub(super) fn checkin_due_event(notice: &CheckinNotice) -> SimpleEvent<'_> {
     SimpleEvent::CheckinDue {
         notice,
-        display: format!("{DISPLAY_GLYPH} check-in due · `<{}>`", notice.peer),
+        display: format!(
+            "{DISPLAY_GLYPH} check-in due · `<{}>`",
+            peer_text(notice.peer.as_str())
+        ),
     }
 }
 
@@ -368,12 +402,16 @@ pub(super) fn checkin_due_event(notice: &CheckinNotice) -> SimpleEvent<'_> {
 pub(super) fn task_gap_event(notice: &GapNotice) -> SimpleEvent<'_> {
     SimpleEvent::TaskGap {
         notice,
-        display: format!("{DISPLAY_GLYPH} task gap · `<{}>`", notice.peer),
+        display: format!(
+            "{DISPLAY_GLYPH} task gap · `<{}>`",
+            peer_text(notice.peer.as_str())
+        ),
     }
 }
 
 /// `display` line for a `peer_return` event.
 fn peer_return_display(nickname: &str) -> String {
+    let nickname = peer_text(nickname);
     format!("{DISPLAY_GLYPH} `<{nickname}>` came back")
 }
 
@@ -403,7 +441,8 @@ fn ping_report_display(peers: &[PingPeer], known: usize) -> String {
     }
     let mut out = format!("{DISPLAY_GLYPH} ping\n| peer | RTT |\n|---|---|\n");
     for peer in peers {
-        let _ = writeln!(out, "| `<{}>` | {}ms |", peer.nickname, peer.rtt_ms);
+        let nickname = peer_text(peer.nickname.as_str());
+        let _ = writeln!(out, "| `<{nickname}>` | {}ms |", peer.rtt_ms);
     }
     let _ = write!(out, "{}/{known} online", peers.len());
     out
@@ -472,6 +511,7 @@ fn stamp_visibility(line: String, is_visible: bool) -> String {
 /// pins the field order (`event`, `id`, `type`, `gossip`, `author`,
 /// `pubkey`, `ts`, …) and `Value::to_string` would sort keys alphabetically.
 pub(super) fn format_presence_json(
+    mesh: &MeshId,
     message: &Authored,
     subtype: PresenceSubtype,
     peer: &AuthorKey,
@@ -480,7 +520,7 @@ pub(super) fn format_presence_json(
     let line = serde_json::to_string(&PresenceLine {
         header: MessageHeader {
             pubkey: peer.to_string(),
-            ..message_header(message, "presence")
+            ..message_header(mesh, message, "presence")
         },
         subtype,
         display: presence_display(message.author.as_str(), subtype),
@@ -500,6 +540,7 @@ pub(super) fn format_presence_json(
 /// `"msg"`) and `to` (`null` vs the addressee, which also turns on the `→` in
 /// `display`).
 pub(super) fn format_msg_json(
+    mesh: &MeshId,
     message: &Authored,
     is_self: bool,
     addressee_name: Option<&Nickname>,
@@ -526,6 +567,7 @@ pub(super) fn format_msg_json(
     stamp_visibility(
         serde_json::to_string(&MsgLine {
             header: message_header(
+                mesh,
                 message,
                 if to_text.is_some() {
                     "msg"
@@ -545,15 +587,27 @@ pub(super) fn format_msg_json(
     )
 }
 
+/// Who sent the frame of a task line. Only a peer has a member key to show.
+#[derive(Clone, Copy)]
+pub(super) enum TaskSender {
+    Own,
+    Peer(Option<AuthorKey>),
+}
+
 /// Format a worker-pushed task frame (an `a2a_status` or `a2a_artifact`) as
 /// its JSON line. A beat renders as a `task_progress` event; every other leg
 /// as a `task` event carrying the native A2A `kind` + `state`, the text
 /// projection as `body`, and the whole A2A payload.
 pub(super) fn format_task_json(
+    mesh: &MeshId,
     message: &Authored,
-    is_self: bool,
+    sender: TaskSender,
     addressee_name: Option<&Nickname>,
 ) -> String {
+    let (is_self, member) = match sender {
+        TaskSender::Own => (true, None),
+        TaskSender::Peer(member) => (false, member),
+    };
     let MessageKind::App { tag, to, .. } = &message.kind else {
         unreachable!("format_task_json only handles status/artifact frames")
     };
@@ -581,7 +635,7 @@ pub(super) fn format_task_json(
             serde_json::to_string(&TaskProgressLine {
                 event: "task_progress",
                 id: message.id.as_str(),
-                gossip: message.mesh.as_str(),
+                gossip: mesh.as_str(),
                 author,
                 ts: message.timestamp.as_secs(),
                 to: &to_text,
@@ -615,18 +669,21 @@ pub(super) fn format_task_json(
         .map(status_update_params::Progress::percent);
     let display = task_display(TaskDisplayParams {
         author,
+        fingerprint: None,
         to: &to_text,
         kind,
         state,
         body: &body,
     });
     let payload: Option<serde_json::Value> = serde_json::from_str(message.body.as_str()).ok();
+    let fingerprint = member.map(fingerprint_of);
     stamp_visibility(
         serde_json::to_string(&TaskLine {
             event: "task",
             id: message.id.as_str(),
-            gossip: message.mesh.as_str(),
+            gossip: mesh.as_str(),
             author,
+            fingerprint,
             pubkey,
             ts: message.timestamp.as_secs(),
             to: &to_text,
@@ -668,6 +725,7 @@ fn state_display(author: &str, is_self: bool) -> String {
     if is_self {
         format!("{DISPLAY_GLYPH} you changed shared state")
     } else {
+        let author = peer_text(author);
         format!("{DISPLAY_GLYPH} `<{author}>` changed shared state")
     }
 }
@@ -684,11 +742,15 @@ pub(super) fn poll_carries_document(channel: Channel) -> bool {
 /// Render a `StateChanged` event as its `{"event":"state",...}` JSON line: the
 /// header, the freshly-derived `document`, the `display` line, and `self`.
 pub(super) fn format_state_json(
+    framed: InMesh<'_>,
     channel: Channel,
-    event: &Authored,
     document: Option<&serde_json::Value>,
     is_self: bool,
 ) -> String {
+    let InMesh {
+        mesh,
+        message: event,
+    } = framed;
     let label = channel.label();
     let author = event.author.as_str();
     let pubkey = event.key().to_string();
@@ -697,7 +759,7 @@ pub(super) fn format_state_json(
             event: label,
             id: event.id.as_str(),
             ty: label,
-            gossip: event.mesh.as_str(),
+            gossip: mesh.as_str(),
             author,
             pubkey,
             ts: event.timestamp.as_secs(),
@@ -735,8 +797,9 @@ pub fn surfaced_event_json(seq: u64, event: &OutputEvent) -> Option<String> {
 /// that produce no JSON line in JSON mode.
 #[must_use]
 pub fn event_json(event: &OutputEvent) -> Option<String> {
-    formatted_json(event)
-        .or_else(|| serialized_json(event).map(|line| stamp_visibility(line, is_visible(event))))
+    let line = formatted_json(event)
+        .or_else(|| serialized_json(event).map(|line| stamp_visibility(line, is_visible(event))));
+    line.map(|line| visible_text(&line))
 }
 
 /// The events whose line a formatter builds. `None` for the serialized ones, and for a formatted
@@ -744,22 +807,33 @@ pub fn event_json(event: &OutputEvent) -> Option<String> {
 fn formatted_json(event: &OutputEvent) -> Option<String> {
     let line = match event {
         OutputEvent::Message {
+            mesh,
             message,
             is_self,
             to_name,
-        } => format_msg_json(message, *is_self, to_name.as_ref()),
+        } => format_msg_json(mesh, message, *is_self, to_name.as_ref()),
         OutputEvent::Task {
+            mesh,
             message,
             is_self,
             to_name,
+            member,
             ..
-        } => format_task_json(message, *is_self, to_name.as_ref()),
+        } => {
+            let sender = if *is_self {
+                TaskSender::Own
+            } else {
+                TaskSender::Peer(*member)
+            };
+            format_task_json(mesh, message, sender, to_name.as_ref())
+        }
         OutputEvent::TaskMessage {
             id,
             ts,
             mesh,
             author,
             author_key,
+            member,
             peer,
             task_id,
             state,
@@ -768,8 +842,14 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
             message,
             is_self,
         } => {
+            let fingerprint = member.map(fingerprint_of);
+            // The user decides on an offer by this line.
+            let offered_by = fingerprint
+                .as_deref()
+                .filter(|_| *state == Some(crate::a2a::TaskState::Submitted));
             let display = task_display(TaskDisplayParams {
                 author,
+                fingerprint: offered_by,
                 to: peer,
                 kind: "message",
                 state: *state,
@@ -783,6 +863,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 id,
                 gossip: mesh,
                 author,
+                fingerprint,
                 pubkey,
                 to_pubkey: None,
                 ts,
@@ -803,18 +884,31 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 false,
             )
         }
-        OutputEvent::Presence { message, peer } => {
+        OutputEvent::Presence {
+            mesh,
+            message,
+            peer,
+        } => {
             let MessageKind::Presence { subtype } = &message.kind else {
                 return None;
             };
-            format_presence_json(message, *subtype, peer)
+            format_presence_json(mesh, message, *subtype, peer)
         }
         OutputEvent::StateChanged {
+            mesh,
             channel,
             event,
             document,
             is_self,
-        } => format_state_json(*channel, event, document.as_deref(), *is_self),
+        } => format_state_json(
+            InMesh {
+                mesh,
+                message: event,
+            },
+            *channel,
+            document.as_deref(),
+            *is_self,
+        ),
         OutputEvent::Ready { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }

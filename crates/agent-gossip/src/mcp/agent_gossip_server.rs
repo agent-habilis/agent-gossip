@@ -18,12 +18,12 @@ use tokio::sync::Mutex;
 use super::session::Session;
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, DiscoverMeshesArgs,
-    DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, JoinMeshArgs,
-    LeaveResult, MCP_INSTRUCTIONS, MeshInfoResult, MeshRef, NoArgs, PingResult, SendBroadcastArgs,
-    SendMsgArgs, SendResult, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult,
-    already_in_mesh_error, join_error_to_mcp, not_in_mesh_error, ok_json, parse_nickname,
-    parse_task_id, parse_task_state, rejoin_existing, state_merge_error, to_mcp_error,
-    worker_leg_message,
+    DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, FileRoots,
+    JoinMeshArgs, LeaveResult, MCP_INSTRUCTIONS, MeshInfoResult, MeshRef, NoArgs, PingResult,
+    SendBroadcastArgs, SendMsgArgs, SendResult, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs,
+    VersionResult, already_in_mesh_error, join_error_to_mcp, not_in_mesh_error, ok_json,
+    ok_peer_json, parse_nickname, parse_task_id, parse_task_state, rejoin_existing,
+    state_merge_error, to_mcp_error, worker_leg_message,
 };
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::status_update_params::Progress;
@@ -33,18 +33,27 @@ use crate::api::{
     TaskStatusParams, TopicConfig,
 };
 use crate::cli::args::{lookup, resolved};
+use crate::emission::{peer_text, visible_text};
 use crate::topic;
 
 pub(crate) struct AgentGossipServer {
     pub(crate) session: Mutex<Option<Session>>,
+    file_roots: FileRoots,
 }
 
 impl AgentGossipServer {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(file_roots: FileRoots) -> Self {
         Self {
             session: Mutex::new(None),
+            file_roots,
         }
     }
+}
+
+/// The text of the JSON-RPC error of a peer, as the error of the tool call.
+pub(super) fn call_error_text(error: &serde_json::Value) -> String {
+    let message = error["message"].as_str().unwrap_or("a2a call failed");
+    peer_text(&visible_text(message))
 }
 
 #[tool_router(vis = "pub(crate)")]
@@ -405,11 +414,15 @@ impl AgentGossipServer {
                 None,
             ));
         }
-        let file = args.file.map(std::path::PathBuf::from);
+        let named = args.file.map(std::path::PathBuf::from);
         let file_name: Option<String> = args.file_name.or_else(|| {
-            let path_name = file.as_ref().and_then(|path| path.file_name());
+            let path_name = named.as_ref().and_then(|path| path.file_name());
             path_name.and_then(|name| name.to_str()).map(str::to_owned)
         });
+        let file = named
+            .map(|path| self.file_roots.admit(&path))
+            .transpose()
+            .map_err(|error| McpError::invalid_params(error, None))?;
         let message = session
             .core
             .task_artifact(TaskArtifactParams {
@@ -452,10 +465,7 @@ impl AgentGossipServer {
         // failure there.
         if !response["error"].is_null() {
             return Err(McpError::internal_error(
-                response["error"]["message"]
-                    .as_str()
-                    .unwrap_or("a2a call failed")
-                    .to_string(),
+                call_error_text(&response["error"]),
                 None,
             ));
         }
@@ -489,7 +499,7 @@ impl AgentGossipServer {
         let guard = self.session.lock().await;
         let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
         let document = session.core.state_get().await.map_err(to_mcp_error)?;
-        ok_json(serde_json::json!({ "document": document }))
+        Ok(ok_peer_json(&serde_json::json!({ "document": document })))
     }
 
     #[tool(
@@ -525,7 +535,9 @@ impl AgentGossipServer {
             absent,
             members,
         } = session.core.meta_get().await.map_err(to_mcp_error)?;
-        ok_json(serde_json::json!({ "document": document, "absent": absent, "members": members }))
+        Ok(ok_peer_json(
+            &serde_json::json!({ "document": document, "absent": absent, "members": members }),
+        ))
     }
 }
 

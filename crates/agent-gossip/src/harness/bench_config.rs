@@ -53,7 +53,7 @@ impl BenchConfig {
 
 fn config(lookups: LookupOpts) -> MeshConfig {
     let transport = policy::app_policy(lookups.relay_lookup != RelayChoice::Disabled);
-    MeshConfig::new(lookups, None, None, transport)
+    MeshConfig::new(lookups, None, transport)
 }
 
 // ── crypto / identity ───────────────────────────────────────────────
@@ -127,7 +127,7 @@ impl BenchMessage {
                 MessageBody::try_new(body).expect("valid body"),
             ),
         );
-        Self(message.sign(&Identity::generate()))
+        Self(message.sign(&Identity::generate(), None))
     }
 
     /// The wire bytes of this message.

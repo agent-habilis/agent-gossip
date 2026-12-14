@@ -461,6 +461,8 @@ impl InProcNode {
         self.session.peers().await.is_ok_and(|roster| {
             roster.peers.iter().any(|entry| {
                 entry.nickname.as_str() == target
+                    // A task opens only to a peer that proved its nickname.
+                    && entry.member.is_some()
                     && !entry.quiet
                     && matches!(entry.transport, Lane::Unicast | Lane::Multihop)
             })

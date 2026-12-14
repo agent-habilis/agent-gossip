@@ -6,7 +6,7 @@
 //!
 //! Wire: bare `Base58Check`(`version ‖ kind ‖ payload`) with a `SHA256d`
 //! checksum. The `kind` byte marks this as an *a2a bridge* ticket so a
-//! wrong-kind token (blob / invite) fails cleanly on decode.
+//! wrong-kind token (a blob ticket) fails cleanly on decode.
 
 use anyhow::{Context, Result, bail};
 use habilis_network::iroh::EndpointAddr;
@@ -21,7 +21,7 @@ use super::SECRET_LEN;
 const VERSION: u8 = 1;
 
 /// Ticket-kind discriminant, framed after [`VERSION`]. Distinct from blob (`1`)
-/// and invite (`3`) tickets so a wrong-kind token is rejected on decode.
+/// tickets so a wrong-kind token is rejected on decode.
 const KIND: u8 = 2;
 
 /// The most bytes a ticket decodes to: one wire frame. A bigger ticket is refused before its

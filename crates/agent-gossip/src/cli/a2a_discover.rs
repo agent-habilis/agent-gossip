@@ -3,6 +3,7 @@ use habilis_network::protocol::{DEFAULT_DIRECTORY, LookupSet, MeshName};
 use habilis_network::util::logging;
 
 use super::signal::{interrupted, sigterm_stream};
+use crate::emission::visible_text;
 use crate::tunnel::{TicketDirectory, TicketDirectoryEvent};
 
 /// Run `agent-gossip a2a discover`: browse `directory` for advertised bridges,
@@ -54,5 +55,5 @@ fn ticket_event_json(event: &TicketDirectoryEvent) -> String {
             "count": count,
         }),
     };
-    value.to_string()
+    visible_text(&value.to_string())
 }

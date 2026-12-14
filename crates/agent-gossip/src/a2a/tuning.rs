@@ -162,6 +162,17 @@ pub(crate) const TASKS_PER_PEER_CAP: usize = 64;
 /// bounded.
 pub(crate) const TASKS_CAP: usize = 1024;
 
+/// Inbound task messages that the event ring keeps after it drops them, so that a flood of chat
+/// does not take a brief from a reader that did not poll yet.
+pub(crate) const HELD_TASK_MESSAGES_CAP: usize = 256;
+
+/// Bytes that the held task messages of 1 sender may take. The first one of a sender always fits.
+pub(crate) const HELD_SENDER_BYTES_CAP: usize = 16 * 1024 * 1024;
+
+/// How long a held task message waits for a reader. It bounds the time that a sender who fills the
+/// byte cap can hold it without sending more.
+pub(crate) const HELD_TASK_MESSAGE_TTL: Duration = Duration::from_mins(5);
+
 /// Max characters kept from a peer's `mesh:label`. The label is peer-controlled
 /// text a skill splices into a one-line todo subject, so an unbounded one is a
 /// display flood rather than a memory one — the brief it rides is already

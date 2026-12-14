@@ -16,6 +16,7 @@ use crate::a2a::broadcast_params::{
 };
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::emission;
+use crate::emission::MeshSink;
 
 /// A JSON-RPC error (code + message), mapped to the A2A error space.
 #[derive(Debug)]
@@ -398,9 +399,10 @@ pub(crate) async fn handle_op(
         }
         A2aOp::ChannelGet { channel } => Ok(state.view(channel)),
         A2aOp::ChannelMerge { channel, merge } => {
+            let sink = MeshSink { output, mesh };
             broadcast_state_merge(
                 state,
-                StateMergeParams::new(MergeCtx::new(mesh, author, sender, output), channel, merge),
+                StateMergeParams::new(MergeCtx::new(mesh, author, sender, &sink), channel, merge),
             )
             .await
             .map_err(|error| {

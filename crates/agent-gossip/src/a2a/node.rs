@@ -19,12 +19,14 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
+use crate::a2a::task_record::Signer;
 use crate::a2a::{
     broadcast_params, ipc_command, rpc_error, served, status_update_params, task_record, tuning,
     wire,
 };
 use crate::cli::bell;
 use crate::emission;
+use crate::emission::InMesh;
 
 #[async_trait::async_trait]
 impl NodeApp for A2aApp {
@@ -55,7 +57,15 @@ impl NodeApp for A2aApp {
             handle_a2a_rpc(message, state, self, context).await;
             return false;
         }
-        let routed = route_content(message, surfaceable, self, context);
+        // Only a task leg shows the member, and the lookup copies the whole roster.
+        let task_leg = tag == Some(wire::STATUS) || tag == Some(wire::ARTIFACT);
+        let inbound = Inbound {
+            message,
+            member: task_leg
+                .then(|| proven_member(state, &message.key()))
+                .flatten(),
+        };
+        let routed = route_content(inbound, surfaceable, self, context);
         answer_beats(self, state, context).await;
         if routed.fresh_for_us {
             let receipt = Receipt {
@@ -415,6 +425,13 @@ fn classify(message: &Authored) -> AppClass {
         .plus_if(AppClass::VALID, valid)
 }
 
+/// A frame and the member key that its sender proved.
+#[derive(Clone, Copy)]
+struct Inbound<'caller> {
+    message: &'caller Authored,
+    member: Option<AuthorKey>,
+}
+
 /// Route a content frame — chat, or one of the three task shapes — to its
 /// lifecycle handler. `loggable` is false for a directed frame addressed
 /// elsewhere or a liveness beat. `fresh_for_us` is true for a directed msg or
@@ -422,11 +439,12 @@ fn classify(message: &Authored) -> AppClass {
 /// only frames that earn a delivery receipt. A frame from before the horizon is
 /// never surfaced, so a receipt for it would claim a delivery nobody sees.
 fn route_content(
-    message: &Authored,
+    inbound: Inbound<'_>,
     surfaceable: bool,
     app: &mut A2aApp,
     context: &HandlerCtx<'_>,
 ) -> Routed {
+    let message = inbound.message;
     let MessageKind::App { tag, to, .. } = &message.kind else {
         return Routed::default();
     };
@@ -439,7 +457,14 @@ fn route_content(
         (wire::BROADCAST, None) => Routed {
             loggable: surface_chat(message, surfaceable, app, |out, surface| {
                 if surface {
-                    out.print_message(message, false, None);
+                    out.print_message(
+                        InMesh {
+                            mesh: context.mesh,
+                            message,
+                        },
+                        false,
+                        None,
+                    );
                 }
                 true
             }),
@@ -457,7 +482,7 @@ fn route_content(
         (wire::MSG, Some(_)) => {
             let fresh_for_us = surfaceable && !is_replayed_chat(&app.surfaced_chat, message);
             let loggable = surface_chat(message, surfaceable, app, |out, surface| {
-                handle_msg(out, message, surface, context.author)
+                handle_msg(out, message, surface, context)
             });
             Routed {
                 loggable,
@@ -465,7 +490,7 @@ fn route_content(
             }
         }
         (wire::STATUS | wire::ARTIFACT, Some(_)) => {
-            handle_task_leg(message, surfaceable, app, context)
+            handle_task_leg(inbound, surfaceable, app, context)
         }
         (wire::RECEIPT, Some(_)) => {
             surface_receipt(message, app);
@@ -557,11 +582,12 @@ async fn answer_beats(app: &mut A2aApp, state: &mut EventLoopState, context: &Ha
 /// lifecycle layer. The caller checks the addressee — a third-party relay
 /// tracks nothing.
 fn handle_task_leg(
-    message: &Authored,
+    inbound: Inbound<'_>,
     surfaceable: bool,
     app: &mut A2aApp,
     context: &HandlerCtx<'_>,
 ) -> Routed {
+    let message = inbound.message;
     #[cfg(feature = "adversarial")]
     if app.legs_to_drop > 0 && !is_beat_frame(message) {
         app.legs_to_drop -= 1;
@@ -637,8 +663,11 @@ fn handle_task_leg(
             surface = false;
         }
     }
-    let shown = surface.then_some(emission::TaskOrigin::Peer { quarter_moved });
-    let loggable = handle_task(&app.output, message, shown, context.author);
+    let shown = surface.then_some(emission::TaskOrigin::Peer {
+        quarter_moved,
+        member: inbound.member,
+    });
+    let loggable = handle_task(&app.output, message, shown, context);
     // A beat is liveness plumbing and never logged, so it earns no receipt.
     Routed {
         loggable,
@@ -694,10 +723,17 @@ fn handle_msg(
     out: &emission::Output,
     message: &Authored,
     surfaceable: bool,
-    self_name: &Nickname,
+    context: &HandlerCtx<'_>,
 ) -> bool {
     if surfaceable {
-        out.print_message(message, false, Some(self_name));
+        out.print_message(
+            InMesh {
+                mesh: context.mesh,
+                message,
+            },
+            false,
+            Some(context.author),
+        );
     }
     true
 }
@@ -710,10 +746,17 @@ fn handle_task(
     out: &emission::Output,
     message: &Authored,
     shown: Option<emission::TaskOrigin>,
-    self_name: &Nickname,
+    context: &HandlerCtx<'_>,
 ) -> bool {
     if let Some(origin) = shown {
-        out.print_task(message, Some(self_name), origin);
+        out.print_task(
+            InMesh {
+                mesh: context.mesh,
+                message,
+            },
+            Some(context.author),
+            origin,
+        );
     }
     // Content legs log; a liveness beat (a status marked `mesh:beat`) is
     // plumbing — surfaced as a `task_progress` widget event but never retained.
@@ -751,6 +794,18 @@ async fn handle_a2a_rpc(
         return;
     }
     if tag == wire::REQ {
+        // The engine refuses a session that claims a nickname which another member proved: the
+        // roster does not take that claim, but the frame still reaches the app.
+        let claimed = state.known_nickname_of(&message.key());
+        if claimed.as_ref() != Some(&message.author) {
+            tracing::warn!(
+                target: "agent_gossip::a2a",
+                requester_key = %message.key(),
+                nickname = %message.author,
+                "request dropped: the roster does not hold its signer under this nickname"
+            );
+            return;
+        }
         handle_a2a_req(A2aReqParams { message, corr }, state, app, context).await;
     } else if tag == wire::RESP && app.has_a2a_waiter(corr, &message.key()) {
         // Only act on a response to a call WE actually issued (a matching
@@ -797,6 +852,7 @@ async fn handle_a2a_req(
                             key: &requester_key,
                             name: &requester,
                             sent_at: message.timestamp,
+                            signer: signer_standing(state, &requester_key),
                         };
                         ingest_remote_message(&payload, &remote, app, context)
                     }
@@ -929,7 +985,11 @@ async fn resend_cached_shards(
 }
 
 /// Refusal for an offer the registry has no room for, or `None` to admit.
-pub(crate) fn task_admission_error(app: &A2aApp, requester: &AuthorKey) -> Option<RpcError> {
+pub(crate) fn task_admission_error(
+    app: &A2aApp,
+    requester: &AuthorKey,
+    role: task_record::TaskRole,
+) -> Option<RpcError> {
     use crate::a2a::task_record::Admission;
     use crate::a2a::tuning::{TASKS_CAP, TASKS_PER_PEER_CAP};
     // A2A has no "too many tasks" error, so this is an application code in the
@@ -940,7 +1000,7 @@ pub(crate) fn task_admission_error(app: &A2aApp, requester: &AuthorKey) -> Optio
             message,
         })
     };
-    match task_record::admit_new_task(&app.tasks, requester) {
+    match task_record::admit_new_task(&app.tasks, requester, role) {
         Admission::Ok => None,
         Admission::RegistryFull => refuse(format!(
             "this peer is holding its maximum of {TASKS_CAP} tasks"
@@ -951,12 +1011,27 @@ pub(crate) fn task_admission_error(app: &A2aApp, requester: &AuthorKey) -> Optio
     }
 }
 
+/// Admit an offer. A sender takes a place in a full registry from an offer that this node did not
+/// accept, so that a flood of members does not lock an honest one out.
+fn admit_offer(app: &mut A2aApp, requester: &AuthorKey) -> Result<(), RpcError> {
+    use crate::a2a::task_record::{Admission, TaskRole};
+    app.make_room(TaskRole::Receiver);
+    let admission = task_record::admit_new_task(&app.tasks, requester, TaskRole::Receiver);
+    if admission == Admission::RegistryFull
+        && let Some(evicted) = task_record::offer_to_evict(&app.tasks, requester)
+    {
+        app.reject_offer(&evicted);
+    }
+    task_admission_error(app, requester, TaskRole::Receiver).map_or(Ok(()), Err)
+}
+
 /// Who sent a `message/send` over RPC, and when the frame that carried it was sent.
 #[derive(Clone, Copy)]
 struct RemoteRequest<'caller> {
     key: &'caller AuthorKey,
     name: &'caller Nickname,
     sent_at: UnixSecs,
+    signer: Signer,
 }
 
 /// The task, whether the leg is new and the label of the brief, as [`apply_remote_leg`] applied it.
@@ -967,6 +1042,16 @@ struct RemoteLeg {
     label: Option<String>,
     /// Whether the message opens the task.
     brief: bool,
+}
+
+/// The member key that `key` proved for its nickname.
+fn proven_member(state: &EventLoopState, key: &AuthorKey) -> Option<AuthorKey> {
+    let mut peers = state.roster_snapshot().peers.into_iter();
+    peers.find(|entry| entry.key == *key)?.member
+}
+
+pub(crate) fn signer_standing(state: &EventLoopState, key: &AuthorKey) -> Signer {
+    proven_member(state, key).map_or(Signer::Unproven, Signer::Proven)
 }
 
 /// The `mesh:seq` the initiator stamped on a message: 1 on the opening, then one more on each
@@ -998,7 +1083,18 @@ fn apply_remote_leg(
         key: requester_key,
         name: requester,
         sent_at,
+        signer,
     } = *request;
+    // A new key can sign under any free nickname, so work is taken only from a key that proved
+    // it is the member of that name.
+    let Signer::Proven(member) = signer else {
+        return Err(RpcError {
+            code: -32004,
+            message: "this peer takes a task only from a member that proved its nickname; try \
+                      again when the roster holds your proof"
+                .to_owned(),
+        });
+    };
     let (Some(task_id), Some(seq)) = (payload.task_id.clone(), message_seq(payload)) else {
         return Err(RpcError::invalid_params(
             "SendMessage needs a taskId and a mesh:seq from 1",
@@ -1045,9 +1141,7 @@ fn apply_remote_leg(
                     "the opening is older than the task timeout (or the clocks differ)",
                 ));
             }
-            if let Some(error) = task_admission_error(app, requester_key) {
-                return Err(error);
-            }
+            admit_offer(app, &member)?;
             LegKind::Offer
         }
     };
@@ -1071,6 +1165,7 @@ fn apply_remote_leg(
         && let Some(rec) = app.tasks.get_mut(&task_id)
     {
         rec.label.clone_from(&label);
+        rec.share_key = member;
     }
     let news = applied.news;
     Ok(RemoteLeg {
@@ -1090,6 +1185,7 @@ struct RemoteMessage<'caller> {
     label: Option<&'caller str>,
     /// Whether the message opens the task.
     brief: bool,
+    member: Option<AuthorKey>,
 }
 
 /// Surface an incoming task message to our skill (a `task` event, kind:message), and keep it for
@@ -1101,6 +1197,7 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         task_id,
         label,
         brief,
+        member,
     } = *remote;
     let rec_state = app.tasks.get(task_id).map(|rec| rec.state);
     let text = status_update_params::display_text(payload);
@@ -1114,6 +1211,7 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         mesh,
         author,
         author_key: *requester_key,
+        member,
         peer,
         task_id: task_id.as_str().to_owned(),
         state: rec_state,
@@ -1152,6 +1250,10 @@ fn ingest_remote_message(
             task_id: &task_id,
             label: label.as_deref(),
             brief,
+            member: match request.signer {
+                Signer::Proven(member) => Some(member),
+                Signer::Unproven => None,
+            },
         };
         surface_remote_message(app, &remote, context);
     }
@@ -1177,7 +1279,7 @@ mod classify_tests {
     };
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::rpc_error::RpcError;
-    use crate::a2a::task_record::{TaskRecord, TaskRole};
+    use crate::a2a::task_record::{Signer, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, status_update_params, tuning, wire};
     use crate::emission::OutputEvent;
 
@@ -1197,7 +1299,7 @@ mod classify_tests {
     /// The author's view of a test frame: signed by a throwaway key, then opened as a view.
     fn view(message: Message) -> Authored {
         message
-            .sign(&habilis_network::protocol::Identity::generate())
+            .sign(&habilis_network::protocol::Identity::generate(), None)
             .authored()
     }
 
@@ -1270,6 +1372,8 @@ mod classify_tests {
 
     fn task_event(message: Authored, is_self: bool) -> OutputEvent {
         OutputEvent::Task {
+            member: None,
+            mesh: mesh(),
             message: Box::new(message),
             is_self,
             to_name: None,
@@ -1279,6 +1383,7 @@ mod classify_tests {
 
     fn task_message(is_self: bool) -> OutputEvent {
         OutputEvent::TaskMessage {
+            member: None,
             id: String::from("m"),
             ts: UnixSecs::ZERO,
             mesh: String::from("sw"),
@@ -1493,6 +1598,8 @@ mod classify_tests {
     #[test]
     fn a_check_in_wakes_the_bell_only_when_its_quarter_moved() {
         let check_in = |quarter_moved| OutputEvent::Task {
+            member: None,
+            mesh: mesh(),
             message: Box::new(working_with(Some("built it"), None)),
             is_self: false,
             to_name: None,
@@ -1501,6 +1608,8 @@ mod classify_tests {
         assert!(wakes(&check_in(true)), "a quarter move wakes");
         assert!(!wakes(&check_in(false)), "the same quarter does not");
         let own = OutputEvent::Task {
+            member: None,
+            mesh: mesh(),
             message: Box::new(working_with(Some("built it"), None)),
             is_self: true,
             to_name: None,
@@ -1513,6 +1622,8 @@ mod classify_tests {
     #[test]
     fn a_beat_never_wakes_the_bell() {
         let beat = OutputEvent::Task {
+            member: None,
+            mesh: mesh(),
             message: Box::new(working_with(
                 None,
                 Some(status_update_params::beat_metadata(None)),
@@ -1564,6 +1675,133 @@ mod classify_tests {
         );
     }
 
+    /// 16 senders that each fill their quota, which fills the registry. Returns the last task.
+    fn flood_the_registry(app: &mut A2aApp) -> TaskId {
+        let mut last = TaskId::random();
+        for index in 0..tuning::TASKS_CAP {
+            let sender = format!("flood-{}", index / tuning::TASKS_PER_PEER_CAP);
+            last = TaskId::random();
+            serve(app, &stamped(Some(&last), Some(1)), &sender).expect("the registry has room");
+        }
+        last
+    }
+
+    #[test]
+    fn an_offer_in_a_full_registry_takes_the_place_of_the_newest_unaccepted_one() {
+        let mut app = A2aApp::new();
+        let newest = flood_the_registry(&mut app);
+
+        let honest = TaskId::random();
+        serve(&mut app, &stamped(Some(&honest), Some(1)), "honest")
+            .expect("a peer with no offer gets a place");
+
+        assert_eq!(app.tasks.len(), tuning::TASKS_CAP, "the bound holds");
+        assert!(!app.tasks.contains_key(&newest), "the newest offer left");
+        assert_eq!(
+            app.closed_tasks.get(&newest).map(|gone| gone.state),
+            Some(TaskState::Rejected),
+            "the sender must get an end for its task"
+        );
+        assert_eq!(
+            app.take_owed_ends(),
+            vec![(newest, key("flood-15"))],
+            "the daemon owes the end to the sender of the offer"
+        );
+    }
+
+    /// A sender can cancel its own offers, so finished records that held places would let one
+    /// member fill the registry with no live task at all.
+    #[test]
+    fn a_registry_full_of_canceled_offers_admits_a_new_offer() {
+        let mut app = A2aApp::new();
+        flood_the_registry(&mut app);
+        for rec in app.tasks.values_mut() {
+            rec.close(TaskState::Canceled, Instant::now());
+        }
+
+        let honest = TaskId::random();
+        serve(&mut app, &stamped(Some(&honest), Some(1)), "honest")
+            .expect("a finished task needs no place");
+
+        assert_eq!(app.tasks.len(), tuning::TASKS_CAP, "the bound holds");
+    }
+
+    #[test]
+    fn an_offer_never_takes_the_place_of_an_accepted_task() {
+        let mut app = A2aApp::new();
+        flood_the_registry(&mut app);
+        for rec in app.tasks.values_mut() {
+            rec.state = TaskState::Working;
+        }
+
+        let refused = serve(
+            &mut app,
+            &stamped(Some(&TaskId::random()), Some(1)),
+            "honest",
+        );
+        assert_eq!(
+            refused.map(|leg| leg.news).map_err(|error| error.code),
+            Err(-32004),
+            "accepted work must not be thrown away"
+        );
+        assert!(app.take_owed_ends().is_empty(), "nothing was rejected");
+    }
+
+    #[test]
+    fn a_task_that_this_node_opened_takes_no_place_from_offers() {
+        let mut app = A2aApp::new();
+        for _ in 0..tuning::TASKS_CAP {
+            let opened = TaskRecord::open(
+                (key("worker"), Nickname::from("worker")),
+                TaskRole::Initiator,
+                TaskState::Submitted,
+                Instant::now(),
+            );
+            app.tasks.insert(TaskId::random(), opened);
+        }
+
+        serve(
+            &mut app,
+            &stamped(Some(&TaskId::random()), Some(1)),
+            "honest",
+        )
+        .expect("own tasks and offers have separate bounds");
+    }
+
+    #[test]
+    fn a_signer_with_no_proof_opens_no_task_and_drives_none() {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        let mut send = |seq, signer| {
+            let request = RemoteRequest {
+                key: &key("initiator"),
+                name: &Nickname::from("initiator"),
+                sent_at: UnixSecs::now(),
+                signer,
+            };
+            apply_remote_leg(
+                &stamped(Some(&task_id), Some(seq)),
+                &request,
+                &mut app,
+                Instant::now(),
+            )
+            .map(|leg| leg.news)
+            .map_err(|error| error.code)
+        };
+
+        assert_eq!(
+            send(1, Signer::Unproven),
+            Err(-32004),
+            "an opening needs a proof"
+        );
+        send(1, Signer::Proven(key("initiator"))).expect("the follow-up case needs an open task");
+        assert_eq!(
+            send(2, Signer::Unproven),
+            Err(-32004),
+            "a follow-up needs a proof"
+        );
+    }
+
     /// A `SendMessage` as the initiator's daemon stamps it: the task id it minted and the seq.
     fn stamped(task_id: Option<&TaskId>, seq: Option<u64>) -> crate::a2a::Message {
         let mut message = crate::a2a::Message::text(crate::a2a::Role::User, "build it");
@@ -1582,8 +1820,94 @@ mod classify_tests {
             key: &key(peer),
             name: &Nickname::from(peer),
             sent_at,
+            signer: Signer::Proven(key(peer)),
         };
         apply_remote_leg(message, &request, app, now)
+    }
+
+    /// Apply a new offer of the session `peer`, which proved the member key of `member`.
+    fn offer_of(app: &mut A2aApp, (peer, member): (&str, &str)) -> Result<TaskId, i64> {
+        let task_id = TaskId::random();
+        let request = RemoteRequest {
+            key: &key(peer),
+            name: &Nickname::from(peer),
+            sent_at: UnixSecs::now(),
+            signer: Signer::Proven(key(member)),
+        };
+        let message = stamped(Some(&task_id), Some(1));
+        apply_remote_leg(&message, &request, app, Instant::now())
+            .map(|_| task_id)
+            .map_err(|error| error.code)
+    }
+
+    /// `count` senders that each hold `each` offers.
+    fn senders_with_offers(app: &mut A2aApp, count: usize, each: usize) {
+        for index in 0..count * each {
+            let sender = format!("flood-{}", index / each);
+            offer_of(app, (&sender, &sender)).expect("the registry has room");
+        }
+    }
+
+    fn open_offers_of(app: &A2aApp, peer: &str) -> usize {
+        let held = app.tasks.values().filter(|rec| rec.peer_key == key(peer));
+        held.count()
+    }
+
+    #[test]
+    fn a_full_registry_of_equal_shares_keeps_the_offer_of_each_sender() {
+        let mut app = A2aApp::new();
+        senders_with_offers(&mut app, tuning::TASKS_CAP - 1, 1);
+        offer_of(&mut app, ("honest", "honest")).expect("the last place");
+
+        let fresh = offer_of(&mut app, ("fresh", "fresh"));
+
+        assert_eq!(
+            (fresh.map(|_| ()), open_offers_of(&app, "honest")),
+            (Err(-32004), 1),
+            "an eviction that only moves a place between equal shares is not fair"
+        );
+    }
+
+    #[test]
+    fn a_sender_above_the_fair_share_keeps_one_offer_at_least() {
+        let mut app = A2aApp::new();
+        senders_with_offers(&mut app, tuning::TASKS_CAP / 2 - 1, 2);
+        offer_of(&mut app, ("honest", "honest")).expect("a place");
+        offer_of(&mut app, ("honest", "honest")).expect("the last place");
+
+        offer_of(&mut app, ("fresh", "fresh")).expect("a sender with no offer gets a share");
+
+        assert_eq!(open_offers_of(&app, "honest"), 1, "one share of 513");
+    }
+
+    #[test]
+    fn one_member_with_two_sessions_gets_one_quota() {
+        let mut app = A2aApp::new();
+        for _ in 0..tuning::TASKS_PER_PEER_CAP {
+            offer_of(&mut app, ("first", "member")).expect("under the quota");
+        }
+
+        let second = offer_of(&mut app, ("second", "member"));
+
+        assert_eq!(
+            second.map(|_| ()),
+            Err(-32004),
+            "a new session of the same member got a second quota"
+        );
+    }
+
+    #[test]
+    fn a_member_with_many_sessions_holds_one_share_in_a_full_registry() {
+        let mut app = A2aApp::new();
+        let others = tuning::TASKS_CAP / tuning::TASKS_PER_PEER_CAP;
+        for index in 0..tuning::TASKS_CAP {
+            let member = format!("member-{}", index / tuning::TASKS_PER_PEER_CAP);
+            let session = format!("session-{index}");
+            offer_of(&mut app, (&session, &member)).expect("the registry has room");
+        }
+        assert_eq!(others, 16, "each member holds its quota over many sessions");
+
+        offer_of(&mut app, ("honest", "honest")).expect("a member with no offer gets a place");
     }
 
     /// Apply `message` from `peer` to `app` as a fresh, in-time RPC.
@@ -1759,7 +2083,7 @@ mod classify_tests {
     }
 
     fn chat_from(identity: &habilis_network::protocol::Identity) -> Authored {
-        msg_frame_raw(None).sign(identity).authored()
+        msg_frame_raw(None).sign(identity, None).authored()
     }
 
     // A relay can deliver a chat line again once the engine has forgotten its key.
@@ -1784,7 +2108,7 @@ mod classify_tests {
         surfaced.insert(chat.dedup_key());
         let forgery = (*chat)
             .clone()
-            .sign(&habilis_network::protocol::Identity::generate())
+            .sign(&habilis_network::protocol::Identity::generate(), None)
             .authored();
         assert!(
             !is_replayed_chat(&surfaced, &forgery),

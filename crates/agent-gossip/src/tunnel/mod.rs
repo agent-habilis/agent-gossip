@@ -14,6 +14,7 @@ mod expose_params;
 mod local_gate;
 mod secret_len;
 mod ticket_directory;
+mod unpaired;
 mod wait_online;
 
 #[cfg(test)]

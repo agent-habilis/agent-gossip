@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # Never cancel: a run stopped between the push to main and the tag leaves a
 # bumped version with no tag and no change files left to start a new run.
@@ -14,23 +14,24 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+# The SHA-256 of the `knope` binary in `knope-x86_64-unknown-linux-musl.tgz` of release 0.23.0.
+# Change it in step with each `version:` below.
+env:
+  KNOPE_SHA256: 89fb83180c22cd5ac0af9e6d325f7606124f4139bb937197c3022d97cb896026
+
 jobs:
-  release:
+  # Makes the bump commit and hands it on as a bundle. It holds no token that can write.
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
+      workflow: ${{ steps.plan.outputs.workflow }}
     steps:
-      # The App is a bypass actor on the "Protect main" ruleset, so the
-      # version bump can go straight to main. GITHUB_TOKEN cannot bypass it.
-      - id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
       # knope fails when it has nothing to release, so skip instead of
       # swallowing every error with `continue-on-error`. `publish` recovers a
       # run that pushed the bump but failed before the tag: the bump deleted
@@ -44,29 +45,94 @@ jobs:
           elif [ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
             echo "workflow=publish" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.plan.outputs.workflow
+      - if: steps.plan.outputs.workflow == 'release'
+        uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
+        with:
+          version: 0.23.0
+      - if: steps.plan.outputs.workflow == 'release'
+        run: echo "$KNOPE_SHA256  $(command -v knope)" | sha256sum --check
+      - if: steps.plan.outputs.workflow == 'release'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-      - if: steps.plan.outputs.workflow
-        uses: knope-dev/action@v2.1.2
+      # Writes the version bump and commits it.
+      - if: steps.plan.outputs.workflow == 'release'
+        run: knope release --verbose
+      - if: steps.plan.outputs.workflow == 'release'
+        run: git bundle create "$RUNNER_TEMP/bump.bundle" "$GITHUB_SHA..HEAD"
+      - if: steps.plan.outputs.workflow == 'release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bump
+          path: ${{ runner.temp }}/bump.bundle
+          if-no-files-found: error
+
+  # The only job with the token of the release App. It runs no program that the repository or
+  # knope brought, so nothing of theirs can read the token or stand in for `git` or `gh`.
+  push:
+    needs: prepare
+    if: needs.prepare.outputs.workflow == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bump
+          path: ${{ runner.temp }}/bump
+      - run: git fetch "$RUNNER_TEMP/bump/bump.bundle" HEAD
+      # The App is a bypass actor on the "Protect main" ruleset, so the
+      # version bump can go straight to main. GITHUB_TOKEN cannot bypass it.
+      - id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      # The token is in the environment of this step only. The credential helper
+      # reads it from there, and no hook of the workspace runs.
+      - run: git -c core.hooksPath=/dev/null -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin FETCH_HEAD:main
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+
+  publish:
+    needs: [prepare, push]
+    if: ${{ !cancelled() && !failure() && needs.prepare.outputs.workflow }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
         with:
           version: 0.23.0
-      # The push goes through the App credentials of the checkout. The tag
-      # comes from GITHUB_TOKEN on purpose: it does not fire `release.yml`'s
-      # `push: tags`, so the `build` job below is the only build.
-      - if: steps.plan.outputs.workflow
-        run: knope ${{ steps.plan.outputs.workflow }} --verbose
+      - run: echo "$KNOPE_SHA256  $(command -v knope)" | sha256sum --check
+      # The tag comes from GITHUB_TOKEN on purpose: it does not fire
+      # `release.yml`'s `push: tags`, so the `build` job below is the only build.
+      - run: knope publish --verbose
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - id: version
-        if: steps.plan.outputs.workflow
         run: echo "tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/agent-gossip/Cargo.toml)" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: release
-    if: needs.release.outputs.tag != ''
+    needs: publish
+    if: ${{ !cancelled() && !failure() && needs.publish.outputs.tag != '' }}
+    permissions:
+      contents: write
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ needs.release.outputs.tag }}
-    secrets: inherit
+      tag: ${{ needs.publish.outputs.tag }}
+    secrets:
+      RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

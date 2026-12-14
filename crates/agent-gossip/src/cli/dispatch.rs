@@ -8,7 +8,6 @@ use super::a2a::a2a;
 use super::args::{self, Cli, Commands};
 use super::create::create;
 use super::install_tuning::install_tuning;
-use super::invite::invite;
 use super::join::join;
 use super::meta::meta;
 use super::peers::peers;
@@ -85,7 +84,6 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Ping { options } => ping(options).await,
         Commands::A2a { action } => Box::pin(a2a(action)).await,
         Commands::Peers { options } => peers(options).await,
-        Commands::Invite { options } => invite(options).await,
         Commands::State { action } => state(action).await,
         Commands::Meta { action } => meta(action).await,
         Commands::Topology { options } => topology_cmd(options).await,
@@ -95,6 +93,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             Box::pin(super::discover::discover(options)).await
         }
         Commands::Mcp {
+            file_roots,
             directory_private,
             ping_window_secs,
             longpoll_max_ms,
@@ -110,7 +109,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
                 longpoll_max_ms,
                 ..A2aTuning::DEFAULTS
             });
-            Box::pin(crate::mcp::run()).await
+            Box::pin(crate::mcp::run(&file_roots)).await
         }
         // The manual is embedded at compile time (`include_str!`), so the
         // binary documents itself with no repo checkout.

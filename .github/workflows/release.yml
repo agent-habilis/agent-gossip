@@ -9,9 +9,15 @@ on:
       tag:
         required: true
         type: string
+    secrets:
+      RELEASE_APP_ID:
+        required: true
+      RELEASE_APP_PRIVATE_KEY:
+        required: true
 
+# Only a job that writes to the release asks for a write token.
 permissions:
-  contents: write
+  contents: read
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
@@ -20,9 +26,10 @@ jobs:
   verify-version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       - name: Verify tag matches Cargo.toml version
         run: |
           tag="${TAG#v}"
@@ -32,36 +39,30 @@ jobs:
             exit 1
           fi
 
-  create-release:
-    needs: verify-version
-    runs-on: ubuntu-latest
-    steps:
-      - name: Create the GitHub Release (idempotent)
-        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   # The roff man pages are target-independent, so build them once here
   # (`cargo task man` generates them in-process via `clap_mangen`) and hand
-  # them to every `upload` job as an artifact, rather than recompiling the
+  # them to every `build` job as an artifact, rather than recompiling the
   # crate on each matrix runner. Keeps it off the per-target build path too,
   # so a host toolchain hiccup can't block a binary that cross-compiles fine.
   man-pages:
     needs: verify-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       - name: Generate roff man pages
         run: cargo task man
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: man-pages
           path: target/man/
 
-  upload:
-    needs: [create-release, man-pages]
+  # A build runs the code of every dependency, so it gets no write token. It
+  # hands each archive to `attach` as a workflow artifact.
+  build:
+    needs: [verify-version, man-pages]
     strategy:
       fail-fast: false
       matrix:
@@ -86,18 +87,20 @@ jobs:
             os: macos-26
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       # Pull the once-built man pages into ./man so the archive can bundle
       # them; Homebrew installs them from there (see Formula/agent-gossip.rb in
       # agent-habilis/homebrew-tap).
       - name: Download man pages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: man-pages
           path: man
-      - uses: taiki-e/upload-rust-binary-action@v1
+      - id: archive
+        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1
         with:
           bin: agent-gossip
           # The root manifest is a virtual workspace, so the action cannot
@@ -106,16 +109,47 @@ jobs:
           target: ${{ matrix.target }}
           ref: refs/tags/${{ env.TAG }}
           archive: $bin-$tag-$target
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # Build the archive and stop. The action takes no token then.
+          dry-run: true
+          dry-run-intended: true
           # Bundle the generated man pages alongside the binary so
           # `brew install` can drop them into the man path.
           include: man
           # Emit an `<archive>.sha256` sidecar per target so update-formula
           # can read the checksums without re-downloading the tarballs.
           checksum: sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            ${{ steps.archive.outputs.tar }}
+            ${{ steps.archive.outputs.sha256 }}
+          if-no-files-found: error
+
+  # The only job that writes to the release. It runs no code of the repository.
+  attach:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: dist
+      - name: Create the GitHub Release (idempotent) and attach the archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Each file is named here, so a build cannot add an asset.
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            file="dist/release-$target/agent-gossip-$TAG-$target"
+            gh release upload "$TAG" "$file.tar.gz" "$file.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          done
 
   update-formula:
-    needs: upload
+    needs: attach
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -123,12 +157,13 @@ jobs:
       # The formula lives only in the org tap. GITHUB_TOKEN is scoped to this
       # repo, so the push there goes through the release App.
       - id: app-token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           repositories: homebrew-tap
-      - uses: actions/checkout@v5
+          permission-contents: write
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: agent-habilis/homebrew-tap
           token: ${{ steps.app-token.outputs.token }}
@@ -147,8 +182,11 @@ jobs:
           perl -pi -e "s/^  version \"[^\"]*\"/  version \"$ver\"/" Formula/agent-gossip.rb
           for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             sum=$(cut -d' ' -f1 "/tmp/agent-gossip-v$ver-$target.sha256")
+            # A build wrote this file, and a build runs the code of each dependency. So the
+            # text goes to perl as data, never as a part of its program.
+            [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "no SHA-256 for $target"; exit 1; }
             # Replace the sha256 line immediately following this target's url line.
-            perl -0pi -e "s{(${target}\.tar\.gz\"\s*\n\s*sha256 \")[0-9a-f]{64}}{\${1}${sum}}g" Formula/agent-gossip.rb
+            TARGET="$target" SUM="$sum" perl -0pi -e 's{(\Q$ENV{TARGET}\E\.tar\.gz"\s*\n\s*sha256 ")[0-9a-f]{64}}{$1$ENV{SUM}}g' Formula/agent-gossip.rb
           done
       - name: Push the formula to the org tap
         working-directory: tap

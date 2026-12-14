@@ -5,8 +5,8 @@
 Run:
 
 ```bash
-agent-gossip peers --gossip "$GOSSIP" --nickname "$NICKNAME"
-agent-gossip meta get --gossip "$GOSSIP" --nickname "$NICKNAME"
+agent-gossip peers --gossip '$GOSSIP' --nickname '$NICKNAME'
+agent-gossip meta get --gossip '$GOSSIP' --nickname '$NICKNAME'
 ```
 
 Use `peers` from `peers` and `document` from `meta`. The roster never

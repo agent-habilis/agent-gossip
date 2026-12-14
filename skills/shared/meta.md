@@ -16,7 +16,7 @@ entry. A merge writes only your own slice, at its top level (RFC 7386), so it
 cannot change the entry of another peer. To change your entry later:
 
 ```bash
-agent-gossip meta merge --gossip "$GOSSIP" --nickname "$NICKNAME" --merge '{"status":"busy"}'
+agent-gossip meta merge --gossip '$GOSSIP' --nickname '$NICKNAME' --merge '{"status":"busy"}'
 ```
 
 Availability values:

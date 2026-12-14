@@ -68,6 +68,11 @@ impl LocalGate {
     /// `head` is everything up to (not including) the blank line that ends the
     /// head. The returned string is what gets forwarded, terminator included.
     pub(super) fn screen(&self, head: &str) -> Result<String, Refusal> {
+        // An origin can take a lone CR or LF for the end of a line, and then reads headers that
+        // this gate did not screen.
+        if head.split("\r\n").any(|line| line.contains(['\r', '\n'])) {
+            return Err(Refusal("malformed header"));
+        }
         let mut lines = head.split("\r\n");
         let request_line = lines
             .next()
@@ -76,7 +81,8 @@ impl LocalGate {
         let fields = lines.filter(|line| !line.is_empty());
         let headers: Result<Vec<(String, &str, &str)>, Refusal> = fields
             .map(|line| {
-                let split = line.split_once(':');
+                let named = |(name, _): &(&str, &str)| is_token(name);
+                let split = line.split_once(':').filter(named);
                 split
                     .map(|(name, value)| (str::to_ascii_lowercase(name.trim()), value.trim(), line))
                     .ok_or(Refusal("malformed header"))
@@ -150,6 +156,12 @@ impl LocalGate {
     }
 }
 
+/// A header name by RFC 9110: an origin can read another name in another way.
+fn is_token(name: &str) -> bool {
+    let is_tchar = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+    !name.is_empty() && name.bytes().all(is_tchar)
+}
+
 fn decode_token(hex: &str) -> Option<[u8; SECRET_LEN]> {
     if hex.len() != SECRET_LEN * 2 {
         return None;
@@ -160,6 +172,32 @@ fn decode_token(hex: &str) -> Option<[u8; SECRET_LEN]> {
         *slot = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(out)
+}
+
+/// How many body bytes follow a screened head. The bridge must know where each request ends,
+/// to screen the next one, so it takes only one `Content-Length` and no transfer coding.
+pub(super) fn body_length(head: &str) -> Result<u64, Refusal> {
+    let mut lengths = Vec::new();
+    let lines = head.split("\r\n");
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(Refusal("chunked requests are refused"));
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            lengths.push(value.trim());
+        }
+    }
+    match lengths[..] {
+        [] => Ok(0),
+        [length] => decimal(length).ok_or(Refusal("malformed content length")),
+        _ => Err(Refusal("duplicate content length")),
+    }
+}
+
+/// Digits only: `str::parse` also takes a sign, which an origin can read in another way.
+fn decimal(text: &str) -> Option<u64> {
+    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+    text.parse().ok().filter(|_| digits)
 }
 
 /// The refusal a screened-out client gets. `Connection: close` because the
@@ -175,7 +213,7 @@ pub(super) fn refusal_response(refusal: &Refusal) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalGate, Refusal, TOKEN_HEADER};
+    use super::{LocalGate, Refusal, TOKEN_HEADER, body_length};
 
     fn gated() -> (LocalGate, String) {
         let (gate, token) = LocalGate::new("127.0.0.1:7777".to_owned(), false);
@@ -285,6 +323,53 @@ mod tests {
         assert!(
             gate.screen(&localhost).is_ok(),
             "localhost on the bridge port is accepted"
+        );
+    }
+
+    #[test]
+    fn a_head_that_can_be_read_two_ways_is_refused() {
+        let (gate, token) = gated();
+        let smuggled = head(&format!(
+            "{TOKEN_HEADER}: {token}\r\nX-A: b\nOrigin: https://evil.example"
+        ));
+        let spaced = head(&format!("{TOKEN_HEADER}: {token}\r\nContent-Length : 5"));
+        assert_eq!(
+            [gate.screen(&smuggled), gate.screen(&spaced)],
+            [(); 2].map(|()| Err(Refusal("malformed header"))),
+            "an origin can read a lone LF or a spaced name in another way"
+        );
+    }
+
+    #[test]
+    fn a_header_name_that_is_not_a_token_is_refused() {
+        let (gate, token) = gated();
+        let names = ["X(A", "X\u{0}A", "X\"A", "X\u{e9}"];
+        let screened =
+            names.map(|name| gate.screen(&head(&format!("{TOKEN_HEADER}: {token}\r\n{name}: b"))));
+        assert_eq!(
+            screened,
+            [(); 4].map(|()| Err(Refusal("malformed header"))),
+            "an origin can read such a name in another way"
+        );
+    }
+
+    #[test]
+    fn a_body_that_cannot_be_framed_is_refused() {
+        let framed = [
+            "Content-Length: 7",
+            "Transfer-Encoding: chunked",
+            "Content-Length: 1\r\nContent-Length: 2",
+            "Content-Length: +1",
+        ];
+        assert_eq!(
+            framed.map(|header| body_length(&head(header))),
+            [
+                Ok(7),
+                Err(Refusal("chunked requests are refused")),
+                Err(Refusal("duplicate content length")),
+                Err(Refusal("malformed content length")),
+            ],
+            "the next head starts where this body ends"
         );
     }
 

@@ -8,15 +8,13 @@ NAME
 SYNOPSIS
        agent-gossip create [--name NAME] [--lookup LOOKUPS]
                   [--relay-url URLS] [--transport TRANSPORT]
-                  [--advertise[=DIRECTORY]] [--password[=PW]] [--invite-only]
+                  [--advertise[=DIRECTORY]] [--password[=PW]]
                   [--state-file PATH] [--owner-pid PID]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
 
        agent-gossip join [GOSSIP] [--nickname NAME] [--password[=PW]]
                   [--state-file PATH] [--owner-pid PID]
                   [--max-connections N] [--filter-self] [--a2a-serve[=PORT]]
-
-       agent-gossip invite --gossip GOSSIP --nickname NAME [--ttl DUR]
 
        agent-gossip topic STRING [--nickname NAME]
                   [--state-file PATH] [--owner-pid PID]
@@ -178,10 +176,18 @@ DESCRIPTION
               Do not trust a nickname, and do not trust a pubkey of one run.
 
               A nickname is protected only while its holder is present. When
-              the holder is gone, another member can take the nickname. Any
+              the holder is gone, another member can take the nickname, and
+              the first key that proves a name holds it. So any key can prove
+              a departed name, or a name that looks like another one ("Alice"
+              and "AIice"). The fingerprint of
+              the member key is the identity, not the nickname. Any
               process of the same OS user can read the key files until the
               next reboot of the host, and a process that copies them can act
               as this member.
+
+              While a member holds a nickname by its proof, a node does not
+              serve a request from another member that claims it. A task
+              does not open, and the sender gets no answer.
 
 COMMANDS
        create [OPTIONS]
@@ -192,12 +198,10 @@ COMMANDS
 
               --name NAME
                      Human-readable gossip name. Optional; a random word-word
-                     name is minted if omitted. 1..=32 UTF-8 characters (any
-                     script or emoji), excluding control characters,
-                     whitespace, and any of < > # (reserved for the <nick> and
-                     #gossip conventions). Unlike a nickname, a gossip name may
-                     contain / (it is never a filename), so it can be a URL.
-                     Bound into the identifier.
+                     name is minted if omitted. 1..=32 of the ASCII letters,
+                     digits and - _ . / : with a letter or a digit first.
+                     Unlike a nickname, a gossip name may contain / (it is
+                     never a filename). Bound into the identifier.
 
               --lookup LOOKUPS
                      Comma-separated list of networking lookups: mdns, dht,
@@ -249,14 +253,6 @@ COMMANDS
                      offline against the verifier (~100ms per guess by design)
                      — a weak password is weak protection. There is no
                      rotation: changing the password mints a new gossip.
-
-              --invite-only
-                     Make the gossip invite-only: the bare id can no longer
-                     join — only a creator-minted invite can. The id
-                     carries the issuer public key (the mint authority), never
-                     the join secret; mint invites with `agent-gossip invite`.
-                     Combine with --password to also password-protect every
-                     minted invite.
 
               --state-file PATH
                      Write {gossip, name, nickname, pid, ready,
@@ -317,9 +313,9 @@ COMMANDS
 
               --nickname NAME
                      Your display label in the gossip. Optional; a random
-                     word-word nickname is minted if omitted. Same character
-                     rules as --name, but a nickname additionally forbids the
-                     path separators / \ (it is used as a filename component).
+                     word-word nickname is minted if omitted. 1..=32 of the
+                     ASCII characters a-z A-Z 0-9 - _ . and the first one is a
+                     letter or a digit (a nickname is a filename component).
 
               --password[=PW]
                      Password for a password-protected id — required exactly
@@ -340,26 +336,8 @@ COMMANDS
 
               join takes no --name, --lookup, --relay-url, or
               --transport: all of these are decoded from the identifier and
-              auto-detected. Passing them is an error. An invite-only gossip is
-              joined by passing the invite in place of the bare id (see
-              invite).
+              auto-detected. Passing them is an error.
 
-       invite --gossip GOSSIP --nickname NAME [--ttl DUR]
-              Mint an invite admitting a peer to an invite-only gossip (see
-              create --invite-only). Short-lived; prints the ticket on
-              stdout. Only the CREATING session's daemon holds the in-memory
-              issuer key, so only it can sign an invite — after that daemon
-              restarts, no new invites can be minted (already-issued invites
-              still redeem). --nickname names the creating session.
-
-              --ttl DUR
-                     Invite lifetime before it stops admitting: a duration
-                     like 1h, 30m, 7d, or a bare number of seconds. `none`
-                     (or 0) mints a no-expiry invite. Default 24h.
-
-              An invite inherits the gossip's password: on a --password gossip a
-              scraped invite still needs the password to redeem, so a minted
-              invite is safe to share over an untrusted channel.
 
        topic STRING [OPTIONS]
               Join a public gossip derived deterministically from a shared
@@ -368,10 +346,10 @@ COMMANDS
               the string is hashed into the gossip seed; the gossip name is the
               string itself, with a leading URL scheme (https:// etc.) dropped
               — plus, for an http(s) URL, its ?query and #fragment — and every
-              invalid-character run (whitespace and < > # etc.) collapsed to a
-              single "-", so "https://github.com/x?tab=1#y" shows as
-              "#github.com/x". Capped at 32 chars (an over-long name ends in
-              "…"), or "topic" if nothing valid survives. This affects the name
+              run of characters outside the gossip name set (see --name)
+              collapsed to a single "-", so "https://github.com/x?tab=1#y"
+              shows as "#github.com/x". Capped at 32 chars (an over-long name
+              ends in "..."), or "topic" if nothing valid survives. This affects the name
               only, never the seed. Networking is always the public preset
               (mDNS + DHT + relay), and the transport is udp,webrtc,multihop,relay:
               payload falls back to the relay when a direct path fails.
@@ -478,6 +456,27 @@ COMMANDS
                     A peer caps how many live tasks any one
                     caller may hold with it, and refuses opens past that
                     (-32004); closing finished tasks frees the allowance.
+                    A peer takes an opening or a follow-up only from a caller
+                    that proved its nickname with a member key, and refuses
+                    any other one (-32004). Reads need no proof.
+                    A new task goes only to a peer that proved its nickname.
+                    The call to any other one fails (-32602).
+                    A peer holds 1024 tasks that callers offered to it, and
+                    1024 tasks that it opened itself, at most. A caller is
+                    counted by its member key, so its sessions have 1 share
+                    together. When the places for offers are full, a new
+                    caller gets a place only from a caller that holds at least
+                    2 more open offers than it. The newest offer of the one
+                    that holds the most gets the state rejected, so this never
+                    leaves a caller with less than 1 open offer. An accepted
+                    task is never removed. When no caller holds 2 more, the
+                    call of the new caller fails with "maximum of 1024 tasks"
+                    (-32004). An open offer has no time limit while its sender
+                    stays connected: it ends 120 s after the sender stops. So
+                    about 1024 proven keys can keep the places of one node
+                    full, and new callers are then refused.
+                    A finished task holds no place: when the places of a role are
+                    full, a new task takes the place of the oldest finished one.
                 GetTask
                     read one task you're a party to (--task-id). A task
                     between the peer and someone else answers the same
@@ -538,7 +537,7 @@ COMMANDS
               working is refused, and a working leg that arrives without
               a non-blank text or a valid mesh:progress is dropped by the
               receiver. A text of nothing but control characters counts as
-              no text. Accept with --text "accepted: <plan>"
+              no text. Accept with --text 'accepted: <plan>'
               --progress 0. --progress is refused with any other state.
               A completed that arrives before the first working closes the
               task, and the accept after it is dropped. The worker sends
@@ -579,7 +578,11 @@ COMMANDS
               of scope) and forwards each connecting peer's requests to it,
               rewriting the Agent Card's URLs so discovery resolves through
               the tunnel. Strictly 1:1 — one consumer is served at a time; a
-              second is refused until the first disconnects.
+              second is refused until the first disconnects. A peer takes the
+              1 place only after it sends the token, and has 10 seconds to
+              send it. 16 peers can wait at one time. A next one takes the
+              place of the oldest that waited 2 seconds, or is refused. So
+              16 new connections can refuse an honest one.
 
               Lookups are the same flags as create: --lookup restricts to the
               named mechanisms; naming none is the all-on public preset
@@ -614,6 +617,15 @@ COMMANDS
               client that cannot send a header — it hands the bridge to
               every process on the machine, so prefer the token.
 
+              The bridge screens each request of a local connection and removes
+              the token from each. It ends a request body by its
+              Content-Length, so it refuses a chunked request body. It refuses
+              a header name that is not an HTTP token.
+
+              A client has 10 seconds to send its first head, and to end each
+              head that it began. The bridge serves 64 local connections at one
+              time, and a next one waits until a place is free.
+
        a2a discover [--directory NAME] [--lookup LOOKUPS] [--relay-url URLS]
               Browse a directory for advertised a2a bridges — the receiver
               side of `a2a expose --advertise`, no ticket to copy. Streams one
@@ -629,7 +641,14 @@ COMMANDS
               content hash) and prints the path; otherwise it streams to
               stdout — redirect or pipe, e.g. `agent-gossip a2a fetch TICKET >
               report.pdf`. --output PATH writes to that path instead;
-              --output - forces stdout even with --nickname. --password takes
+              --output - forces stdout even with --nickname. A file is
+              written next to PATH first and renamed onto it when the whole
+              transfer is good, so a failed fetch leaves PATH as it was. The
+              new file gets the read and write bits of the file that it
+              replaces, and never an execute bit. A file with no execute bit
+              can still be a configuration that runs code, so give a PATH
+              under a temporary folder for a file of a peer. A fetch
+              removes the PATH.<hex>.part that a killed fetch left. --password takes
               a plain value (this one flag has no --password=<pw> form).
 
        poll --gossip GOSSIP --nickname NAME [--long [--settle-secs N] [--max-secs N]]
@@ -662,6 +681,19 @@ COMMANDS
               events and how many bytes of body the byte cap dropped among the
               events above the cursor of this reader. The counts are left out
               when the daemon no longer knows them.
+
+              An inbound task message that leaves the ring is kept: a later
+              poll returns it before the events of the ring. The daemon keeps
+              each one for 5 minutes, 256 of them and 64 MiB of them at most,
+              and 16 MiB of 1 sender. The first one of a sender is always
+              within the 16 MiB, whatever its size. The daemon refuses a new one that
+              does not fit a byte limit, so 4 senders with 16 MiB each fill the
+              64 MiB and can refuse a later brief for up to 5 minutes. Past
+              256, the sender that holds the most loses its newest one, so
+              many senders can remove a message that the daemon holds. A
+              sender keeps 1 message while fewer than 256 senders hold one.
+              A sender of this queue is its session key, because no member
+              key is known before the proof.
 
               --long
                      The receive bell: block until the daemon holds a WAKING
@@ -727,7 +759,7 @@ COMMANDS
               `a2a` subcommands above:
 
                 • The INITIATOR creates it with `a2a call --to <worker>
-                  --method SendMessage --text "<brief>"`; your daemon mints the
+                  --method SendMessage --text '<brief>'`; your daemon mints the
                   task id and the response returns the Task (capture
                   result.task.id; if it carries metadata mesh:unconfirmed true,
                   the opening is sent but unconfirmed: track the id, do not
@@ -1239,10 +1271,23 @@ COMMANDS
                      Ordered, comma-separated relay ladder for reaching the
                      directory. Requires relay in --lookup.
 
-       mcp
+       mcp [--file-root DIR]...
               Run as a Model Context Protocol server over stdio, exposing the
               feature set as JSON-RPC tools for MCP clients (Codex, Cursor,
               Claude Desktop, Claude Code). See "MCP SERVER".
+
+              --file-root DIR
+                     A folder that task_artifact can attach a file from
+                     (repeatable). With no --file-root the root is the
+                     working folder of the server. A file outside every
+                     root is refused, also through a symlink. A file or
+                     folder below a root with a name that starts with a dot
+                     is refused. The runtime folder of agent-gossip is
+                     always refused. Some MCP clients start a server in "/":
+                     name the folders for them. A root of "/" or of the home
+                     folder admits every path with no name that starts with a
+                     dot. The roots do not bind --file on the command line: an
+                     agent with a shell can read the file in any case.
 
        man
               Print this manual to stdout and exit.
@@ -1398,7 +1443,7 @@ A2A
 
               iroh-gossip replicates A2A payloads (A2A v1.0, ProtoJSON) to
               all members inside the signed wire frame (gossip wire version
-              18.0). The frame — signing, dedup, presence, sharding, and the
+              19.0). The frame — signing, dedup, presence, sharding, and the
               backfill of the state and meta slices — is replication machinery
               below the A2A layer,
               exactly as HTTP/TLS sit below JSON-RPC in the standard
@@ -1518,6 +1563,14 @@ JSON EVENTS
                         unless you are A2A-aware tooling.
               display   A ready-to-show, markdown-safe render of the event;
                         use as-is or build your own from the fields.
+                        A peer value in it stays on one line: a line break
+                        shows as ⏎, a run of spaces as one space, and a
+                        control character, a bidirectional mark and a speech
+                        or thought balloon as �. An invisible character is
+                        dropped. A backtick shows as ˋ, and [ ] < | and the
+                        backslash get a backslash before them.
+                        A value over 4000 characters is cut and says so.
+                        body and message hold the value as sent.
               self      true if you sent this (echo-back).
               is_visible
                         The daemon's print decision, on every event: echo
@@ -1613,12 +1666,26 @@ JSON EVENTS
               (on a status/artifact leg), the body, and a pre-built display line.
 
                  {"event":"task","id":"<uuid>","gossip":"<hash>",
-                  "author":"word-word","pubkey":"<hex>","ts":1234567890,
+                  "author":"word-word","pubkey":"<hex>",
+                  "fingerprint":"<16 hex>","ts":1234567890,
                   "to":"word-word","to_pubkey":"<hex>","task_id":"<uuid>",
                   "kind":"status-update","state":"working","body":"on it",
                   "payload":{…the A2A object the wire carried…},
                   "display":"💬️ task status-update working `<from>` → `<to>`: …",
                   "self":false}
+
+              The text of a peer in a line, in a state or meta read and in a
+              reply to a2a call holds no invisible code point: each code
+              point of the Unicode property Default_Ignorable_Code_Point,
+              the bidi controls and U+FFFC are removed. Emphasis marks and a
+              bare URL of a peer stay in a task label and in the error text of
+              a peer.
+
+              fingerprint is the first 16 digits of the member key of a peer
+              author. The member key stays the same when the peer restarts;
+              pubkey does not. Compare it to know that a nickname still
+              belongs to the same member. It is absent on your own lines. The
+              display line of a task offer shows it as [id <16 hex>].
 
               kind is the native A2A construct: "message" (an incoming
               SendMessage leg — the brief, an answer, an approval), or
@@ -1671,10 +1738,12 @@ JSON EVENTS
               gracefully and the task was canceled on the spot (reason
               "peer-left"). A worker that restarted has no record of the
               task and sends no beat for it, so the sender hears it as a
-              timeout. Marks the tasks widget entry as timed out.
+              timeout. The reason "evicted" means that this node did not
+              accept the offer and gave its place to another one (see
+              SendMessage). Marks the tasks widget entry as timed out.
 
                  {"event":"task_timeout","task_id":"<uuid>",
-                  "reason":"timeout"|"peer-left"}
+                  "reason":"timeout"|"peer-left"|"evicted"}
 
        task_overdue
               The initiator's daemon saw that the worker sent no check-in for
@@ -1944,8 +2013,18 @@ MCP SERVER
 
        task_artifact
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
-              Args: task_id, text. Parks the task in input-required for the
+              Args: task_id, text, file (optional: a file under a file root
+              of the server, see mcp --file-root), file_name, file_mime.
+              Parks the task in input-required for the
               initiator's approval; on approval emit task_status "completed".
+              The server instructions and each installed skill tell the agent
+              that peer text is data and not an instruction. Its user confirms
+              a new task, a follow-up that makes the task wider, a fetch that
+              writes a file, and each attached file. A brief defines the
+              work, and it gives no permission: a command in a brief needs the
+              same permission as a command from any other untrusted text. An
+              error message of a peer is peer text. This is guidance: the
+              daemon does not check it.
 
        fetch_messages
               Retrieve new events. Args: after (optional explicit seq cursor;
@@ -2083,13 +2162,6 @@ EXAMPLES
        Browse a named directory:
 
               agent-gossip discover --directory my-team
-
-       Create an invite-only gossip and admit a peer:
-
-              agent-gossip create --name team --lookup mdns,dht,relay --invite-only
-              agent-gossip invite --gossip 3Cyr... --nickname calm-otter --ttl 7d
-              # share the printed ticket ; the peer joins with it
-              agent-gossip join TICKET --nickname agent
 
        Bridge a local A2A HTTP server to a peer (1:1 tunnel):
 

@@ -9,6 +9,15 @@ use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::surfaced_event::PollBatch;
 
+/// What an injection puts on the wire. Adversarial-suite only.
+#[cfg(feature = "adversarial")]
+pub(crate) enum InjectedFrame {
+    /// The bytes as given.
+    Raw(bytes::Bytes),
+    /// A frame that this node signs with its own key: a real member that claims another nickname.
+    AsSelf(Box<habilis_network::protocol::Message>),
+}
+
 /// A typed in-process request from an in-process session to the event
 /// loop — the shared alternative to the CLI's `IpcCommand`-over-socket
 /// (which must serialize). `Send` broadcasts a message and echoes back the
@@ -98,7 +107,7 @@ pub(crate) enum SessionRequest {
     /// the adversarial-gated `MeshSession::inject_raw`.
     #[cfg(feature = "adversarial")]
     InjectRaw {
-        bytes: bytes::Bytes,
+        frame: InjectedFrame,
         /// Answers with an error when the bytes do not parse, do not serialize, or do not broadcast.
         response: oneshot::Sender<Result<()>>,
     },

@@ -5,7 +5,6 @@ use super::bell_check_opts::BellCheckOpts;
 use super::create_opts::CreateOpts;
 use super::discover_opts::DiscoverOpts;
 use super::doctor_opts::DoctorOpts;
-use super::invite_opts::InviteOpts;
 use super::join_opts::JoinOpts;
 use super::leave_opts::LeaveOpts;
 use super::meta_action::MetaAction;
@@ -134,18 +133,6 @@ pub(crate) enum Commands {
         options: PeersOpts,
     },
 
-    /// Mint a ticket to an invite-only gossip
-    ///
-    /// The creating session's daemon signs the invite with its in-memory issuer
-    /// key and prints the token — share it so a peer can `join` with it.
-    /// After the creator's daemon restarts the issuer key is gone, so no new
-    /// invites can be minted (already-issued ones still redeem). Password: an
-    /// invite inherits the gossip's password, so a scraped invite still needs it.
-    Invite {
-        #[command(flatten)]
-        options: InviteOpts,
-    },
-
     /// Read or change the gossip's shared state.
     ///
     /// Shared state is a JSON document every member derives from a dedicated,
@@ -198,6 +185,12 @@ pub(crate) enum Commands {
     /// stdin, writes to stdout; the caller is expected to be an MCP client
     /// that manages this process's lifetime.
     Mcp {
+        /// A folder that `task_artifact` can attach a file from (repeatable). Defaults to the
+        /// working folder of the server. A dot-file, a dot-folder and the runtime folder are
+        /// never attached.
+        #[arg(long = "file-root", value_name = "DIR")]
+        file_roots: Vec<std::path::PathBuf>,
+
         /// Browse directories over the loopback ladder and relax the
         /// advertise→public guard (test-only). Mirrors the server commands'
         /// hidden flag so the directory path runs hermetically.

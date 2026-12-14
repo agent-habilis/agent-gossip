@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use habilis_network::ops::SendVerdict;
@@ -58,6 +58,9 @@ pub(crate) struct Startup {
 struct StartupSink {
     output: Output,
     startup: Startup,
+    /// The id that `Ready` carried. The event loop emits `Ready` before any other event, except
+    /// when its IPC socket did not bind; then no `gossip` line can name the mesh.
+    mesh: OnceLock<MeshId>,
 }
 
 impl habilis_network::embed::NodeSink for StartupSink {
@@ -70,6 +73,7 @@ impl habilis_network::embed::NodeSink for StartupSink {
         } = &event
         {
             self.startup.ready_seen.store(true, Ordering::Release);
+            let _ = self.mesh.set(mesh.clone());
             self.output.ready(crate::emission::ReadyParams {
                 mesh,
                 name,
@@ -79,7 +83,7 @@ impl habilis_network::embed::NodeSink for StartupSink {
             });
             return;
         }
-        self.output.emit(event);
+        self.output.node_event(self.mesh.get(), event);
     }
 }
 
@@ -110,6 +114,7 @@ impl SurfacedIo {
         StartupSink {
             output: self.output.clone(),
             startup: self.startup.clone(),
+            mesh: OnceLock::new(),
         }
     }
 }
@@ -590,6 +595,38 @@ impl A2aApp {
             .any(|waiter| waiter.corr == *corr && waiter.peer_key == *peer_key)
     }
 
+    /// Free a place for one more task of `role`. The blobs of a record that left go with it.
+    pub(crate) fn make_room(&mut self, role: task_record::TaskRole) {
+        let retired = task_record::make_room(&mut self.tasks, &mut self.closed_tasks, role);
+        for task_id in retired {
+            self.orphan_blob(ContentId::new(task_id.as_str()));
+        }
+    }
+
+    /// End an offer that this node did not accept, to give its place to another one. The record
+    /// goes to the closed tasks, and the sender gets `rejected`.
+    pub(crate) fn reject_offer(&mut self, task_id: &TaskId) {
+        let Some(mut rec) = self.tasks.remove(task_id) else {
+            return;
+        };
+        rec.close(crate::a2a::TaskState::Rejected, Instant::now());
+        let seq = rec.seq.saturating_add(1);
+        self.closed_tasks.insert(
+            task_id.clone(),
+            task_record::ClosedTask {
+                peer_key: rec.peer_key,
+                peer: rec.peer,
+                state: rec.state,
+                seq,
+                owes_end: true,
+                cancel_unconfirmed: false,
+            },
+        );
+        self.owe_end(task_id, &rec.peer_key);
+        self.output
+            .task_timeout(task_id, crate::emission::TaskGoneReason::Evicted);
+    }
+
     /// Owe `peer_key` the end of `task_id`. A task that is already owed is not listed twice.
     pub(crate) fn owe_end(&mut self, task_id: &TaskId, peer_key: &AuthorKey) {
         if !self.owed_ends.iter().any(|(owed, _)| owed == task_id) {
@@ -835,6 +872,10 @@ impl A2aResponder {
     /// Deliver the peer's JSON-RPC response (`body` is the full
     /// `{"result"|"error"}` object string).
     pub(crate) fn send_response(self, body: &str) {
+        // The parse turns each `\u` escape into its code point, where the filter sees it.
+        let parsed = serde_json::from_str::<serde_json::Value>(body);
+        let body = parsed.map_or_else(|_| body.to_owned(), |value| value.to_string());
+        let body: &str = &crate::emission::visible_text(&body);
         match self {
             A2aResponder::Ipc(tx) => {
                 let _ = tx.send(body.to_string());
@@ -1013,7 +1054,7 @@ mod tests {
         );
         DeliveredLeg {
             echo: echo
-                .sign(&habilis_network::protocol::Identity::generate())
+                .sign(&habilis_network::protocol::Identity::generate(), None)
                 .authored(),
             task_id: TaskId::from(task),
         }
@@ -1284,7 +1325,7 @@ mod tests {
             },
             MessageBody::from("x"),
         )
-        .sign(&habilis_network::protocol::Identity::generate());
+        .sign(&habilis_network::protocol::Identity::generate(), None);
         let size = frame.wire_len();
         let budget = 64 * size;
         let mut app = super::A2aApp::new();
@@ -1464,6 +1505,20 @@ mod tests {
             garbage.code, -32603,
             "a garbage request is an internal error"
         );
+    }
+
+    /// An escape hides a code point from a filter that reads the raw text of a reply.
+    #[test]
+    fn a_reply_of_a_peer_holds_no_invisible_code_point() {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let body = "{\"error\":{\"code\":-32000,\"message\":\"a\\udb40\\udc41b\u{34f}c\"}}";
+
+        A2aResponder::Typed(reply_tx).send_response(body);
+
+        let reply = reply_rx
+            .blocking_recv()
+            .expect("the sender replies before it is dropped");
+        assert_eq!(reply["error"]["message"], "abc", "{reply}");
     }
 
     /// The `Rpc` responder delivers a fulfilled peer response and a deadline

@@ -6,7 +6,9 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Stdio};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
@@ -40,6 +42,10 @@ impl McpClient {
     fn spawn_raw_with_args(extra: &[&str]) -> Self {
         let mut command = test_cmd();
         command.arg("mcp").args(extra);
+        Self::spawn_command(command)
+    }
+
+    fn spawn_command(mut command: Command) -> Self {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child: Child = command
             .stderr(Stdio::piped())
@@ -64,15 +70,18 @@ impl McpClient {
     /// Spawn the MCP server with extra `mcp`-subcommand flags (e.g. the hidden
     /// `--directory-private` so the directory path runs on the loopback ladder).
     fn spawn_with_args(extra: &[&str]) -> Self {
-        let mut client = Self::spawn_raw_with_args(extra);
+        Self::spawn_raw_with_args(extra).handshake()
+    }
+
+    fn handshake(mut self) -> Self {
         // Complete the MCP handshake once so tests only worry about
         // tool-call shapes.
-        client.send(
+        self.send(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
         );
-        let _ = client.recv_until_response(1);
-        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        client
+        let _ = self.recv_until_response(1);
+        self.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        self
     }
 
     fn send(&mut self, line: &str) {
@@ -233,7 +242,13 @@ fn create_pair(base_id: u64) -> (McpClient, McpClient, String, String) {
 /// Like [`create_pair`] but spawns the creator with extra `mcp` flags (e.g. a
 /// short `--ping-window-secs` so a `ping` round finalizes fast).
 fn create_pair_with(base_id: u64, creator_args: &[&str]) -> (McpClient, McpClient, String, String) {
-    let mut creator = McpClient::spawn_with_args(creator_args);
+    create_pair_from(base_id, McpClient::spawn_with_args(creator_args))
+}
+
+fn create_pair_from(
+    base_id: u64,
+    mut creator: McpClient,
+) -> (McpClient, McpClient, String, String) {
     let mut joiner = McpClient::spawn();
     let (mesh, creator_nick) = creator.create_and_get_mesh(base_id);
     tool_result_json(&joiner.tool_call(
@@ -1789,4 +1804,170 @@ fn state_and_meta_round_trip_over_mcp() {
         "a meta key leaked into the state view: {}",
         state_doc["document"]
     );
+}
+
+// ─── attached files ──────────────────────────────────────────────
+
+/// A folder under `/tmp` with a short path, because a runtime base inside it holds sockets.
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new(tag: &str) -> Self {
+        let dir = Path::new("/tmp").join(format!("ag-{tag}-{}", std::process::id()));
+        fs::create_dir_all(dir.join("root")).expect("/tmp is writable");
+        Self(dir)
+    }
+
+    fn file(&self, relative: &str) -> PathBuf {
+        let path = self.0.join(relative);
+        let parent = path.parent().expect("a file in the sandbox has a folder");
+        fs::create_dir_all(parent).expect("/tmp is writable");
+        fs::write(&path, relative).expect("/tmp is writable");
+        path
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A server that runs in `root` of the sandbox and keeps its runtime files inside that folder.
+fn worker_in(sandbox: &Sandbox, extra: &[&str]) -> McpClient {
+    let mut command = test_cmd();
+    command.arg("mcp").args(extra);
+    command.current_dir(sandbox.0.join("root"));
+    command.env("AGENT_GOSSIP_RUNTIME_DIR", sandbox.0.join("root/rt"));
+    McpClient::spawn_command(command).handshake()
+}
+
+/// Open a task on `worker_nick` and return its id.
+fn open_task(initiator: &mut McpClient, worker_nick: &str, mesh: &str, base_id: u64) -> String {
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut call_id = base_id;
+    loop {
+        let raw = initiator.tool_call(
+            call_id,
+            "a2a_call",
+            &serde_json::json!({
+                "to": worker_nick,
+                "method": "SendMessage",
+                "params": { "message": {
+                    "messageId": format!("550e8400-e29b-41d4-a716-{call_id:012}"),
+                    "role": "ROLE_USER",
+                    "parts": [{ "text": "## Task\nsend the report" }],
+                    "contextId": mesh,
+                }},
+                "timeout_secs": 10,
+            }),
+        );
+        let task = tool_result_json(&raw).map(|response| response["result"]["task"].clone());
+        if let Some(task) = task
+            && task["metadata"]["mesh:unconfirmed"] != true
+            && let Some(id) = task["id"].as_str()
+        {
+            return id.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no task opened; last answer: {raw}"
+        );
+        call_id += 1;
+    }
+}
+
+/// The refusal of `task_artifact` for `file`; empty when the artifact went out.
+fn attach(worker: &mut McpClient, id: u64, task_id: &str, file: &Path) -> String {
+    let response = worker.tool_call(
+        id,
+        "task_artifact",
+        &serde_json::json!({ "task_id": task_id, "file": file }),
+    );
+    tool_error(&response).unwrap_or_default()
+}
+
+/// A peer writes the brief that an agent works from, so a path in it must not reach a file of
+/// the host.
+#[test]
+fn task_artifact_refuses_a_file_outside_its_roots() {
+    let sandbox = Sandbox::new("roots");
+    let key = sandbox.file("home/.ssh/id_ed25519");
+    let outside = sandbox.file("outside/secret.txt");
+    let link = sandbox.0.join("root/link.txt");
+    symlink(&outside, &link).expect("/tmp takes a symlink");
+    let (mut worker, mut initiator, mesh, worker_nick) =
+        create_pair_from(1600, worker_in(&sandbox, &[]));
+    let task_id = open_task(&mut initiator, &worker_nick, &mesh, 1610);
+    let refused = [
+        key,
+        link,
+        sandbox.file("root/.env"),
+        sandbox.file("root/.git/config"),
+        sandbox.file("root/rt/state.json"),
+    ];
+
+    let answers = (1650..).zip(refused).map(|(id, file)| {
+        let error = attach(&mut worker, id, &task_id, &file);
+        (file, error)
+    });
+    let accepted: Vec<(PathBuf, String)> = answers
+        .filter(|(_, error)| !error.contains("--file-root"))
+        .collect();
+    assert!(
+        accepted.is_empty(),
+        "not refused by the file limit: {accepted:?}"
+    );
+
+    let report = sandbox.file("root/report.txt");
+    let error = attach(&mut worker, 1660, &task_id, &report);
+    assert!(
+        error.is_empty(),
+        "a file under the working folder goes out: {error}"
+    );
+}
+
+#[test]
+fn file_root_names_the_folders_that_task_artifact_reads() {
+    let sandbox = Sandbox::new("flag");
+    let shared = sandbox.file("shared/report.txt");
+    let folder = sandbox.0.join("shared");
+    let flag = folder.to_str().expect("the sandbox path is ASCII");
+    let (mut worker, mut initiator, mesh, worker_nick) =
+        create_pair_from(1700, worker_in(&sandbox, &["--file-root", flag]));
+    let task_id = open_task(&mut initiator, &worker_nick, &mesh, 1710);
+
+    let own = sandbox.file("root/report.txt");
+    let error = attach(&mut worker, 1750, &task_id, &own);
+    assert!(
+        error.contains("--file-root"),
+        "a named root replaces the working folder: {error:?}"
+    );
+    let named = attach(&mut worker, 1751, &task_id, &shared);
+    assert!(
+        named.is_empty(),
+        "a file under a named root goes out: {named}"
+    );
+}
+
+/// A peer can hide text from the user in code points that no terminal shows, and the agent reads
+/// them all the same.
+#[test]
+fn get_state_and_get_meta_hold_no_invisible_code_point() {
+    let mut client = McpClient::spawn().handshake();
+    client.create_and_get_mesh(1);
+    let merge = serde_json::json!({ "merge": { "status": "a\u{e0041}b\u{34f}c" } });
+    for (id, apply, read) in [
+        (2, "apply_state_merge", "get_state"),
+        (4, "apply_meta_merge", "get_meta"),
+    ] {
+        tool_result_json(&client.tool_call(id, apply, &merge)).expect("the merge is in the limits");
+        let response = client.tool_call(id + 1, read, &serde_json::json!({}));
+        let text = tool_result_text(&response).expect("a read of the channel has a text");
+        assert!(text.contains("abc"), "the visible text stays: {text}");
+        assert!(
+            !text.contains(['\u{e0041}', '\u{34f}']),
+            "hidden code points reach the agent: {text}"
+        );
+    }
 }

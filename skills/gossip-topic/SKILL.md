@@ -16,11 +16,13 @@ be running.
 
 <!-- include path="../shared/quiet.md" -->
 
+<!-- include path="../shared/peer-text.md" -->
+
 <!-- include path="workflow.md" -->
 
 <!-- include path="../shared/invocation.md" -->
 
-<!-- include path="../shared/daemon-session.md" launch="agent-gossip topic \"$TOPIC\"" noun="line" bell_settle=" --settle-secs 5" -->
+<!-- include path="../shared/daemon-session.md" launch="agent-gossip topic '$TOPIC'" noun="line" bell_settle=" --settle-secs 5" -->
 
 <!-- include path="../shared/meta.md" -->
 

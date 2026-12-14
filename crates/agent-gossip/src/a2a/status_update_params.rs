@@ -1,3 +1,4 @@
+use habilis_network::protocol::meshes::MeshTag;
 use habilis_network::protocol::{MeshId, Message as Frame, MessageBody};
 
 use super::extensions::{META_CHECKIN_AGE, META_SEQ, META_WAITING_USER};
@@ -6,6 +7,7 @@ use super::{
     EXT_MESH_BROADCAST, META_BEAT, META_LABEL, META_PROGRESS, Message, Part, Role,
     TaskArtifactUpdate, TaskId, TaskState, TaskStatus, TaskStatusUpdate, wire,
 };
+use crate::emission::{peer_text, visible_text};
 
 /// Compose a broadcast chat payload.
 ///
@@ -74,6 +76,13 @@ pub(crate) fn payload_body<T: serde::Serialize>(
     MessageBody::try_new(&json).map_err(|error| FramePayloadError::Body(error.to_string()))
 }
 
+/// Whether `context_id` is the id of the mesh that the frame's one-way tag stands for.
+fn names_mesh(context_id: &str, tag: MeshTag) -> bool {
+    context_id
+        .parse()
+        .is_ok_and(|mesh: MeshId| mesh.wire_tag() == tag)
+}
+
 /// The checks both chat tags share, on a **logical** frame (a single wire
 /// message, or the reassembled view of a sharded body — never a raw shard).
 /// The frame is transport, the payload is the A2A layer, and a mismatch is a
@@ -95,7 +104,11 @@ fn chat_common(frame: &Frame) -> Result<Message, FramePayloadError> {
             "a2a messageId does not match the frame id",
         ));
     }
-    if payload.context_id.as_deref() != Some(frame.mesh.as_str()) {
+    if !payload
+        .context_id
+        .as_deref()
+        .is_some_and(|context| names_mesh(context, frame.mesh))
+    {
         return Err(FramePayloadError::Shape(
             "a2a contextId does not name the frame's gossip",
         ));
@@ -371,7 +384,7 @@ pub fn status_payload(frame: &Frame) -> Result<TaskStatusUpdate, FramePayloadErr
             what: "invalid a2a status payload",
             source,
         })?;
-    if payload.context_id != frame.mesh.as_str() {
+    if !names_mesh(&payload.context_id, frame.mesh) {
         return Err(FramePayloadError::Shape(
             "a2a status contextId does not name the frame's gossip",
         ));
@@ -392,7 +405,7 @@ pub fn artifact_payload(frame: &Frame) -> Result<TaskArtifactUpdate, FramePayloa
             what: "invalid a2a artifact payload",
             source,
         })?;
-    if payload.context_id != frame.mesh.as_str() {
+    if !names_mesh(&payload.context_id, frame.mesh) {
         return Err(FramePayloadError::Shape(
             "a2a artifact contextId does not name the frame's gossip",
         ));
@@ -435,11 +448,12 @@ pub fn task_label(message: &Message) -> Option<String> {
     clean_label(message.metadata.as_ref()?.get(META_LABEL)?.as_str()?)
 }
 
-/// `raw` as a task label: control characters stripped, length capped, `None`
-/// when nothing is left.
+/// `raw` as a task label, safe to show as it is: an agent puts it beside the fingerprint of the
+/// sender. `None` when nothing is left.
 #[must_use]
 pub(crate) fn clean_label(raw: &str) -> Option<String> {
-    clean_text(raw, super::tuning::TASK_LABEL_MAX_CHARS)
+    let label = clean_text(&visible_text(raw), super::tuning::TASK_LABEL_MAX_CHARS)?;
+    Some(peer_text(&label))
 }
 
 /// `raw` without its control characters, trimmed and then capped at `max` characters, and `None`
@@ -719,6 +733,19 @@ mod tests {
 
     fn mesh() -> MeshId {
         MeshId::from("test")
+    }
+
+    /// The accept question shows the label beside the fingerprint, so a label must not be able to
+    /// write a line that looks like the fingerprint.
+    #[test]
+    fn a_label_of_a_peer_forges_no_line_and_no_markup() {
+        let raw = "fix\u{2028}a\u{2029}b\u{85}c `d` [l](u) ![i](u) e\u{e0041}";
+
+        assert_eq!(
+            super::clean_label(raw).as_deref(),
+            Some("fix⏎a⏎bc ˋdˋ \\[l\\](u) !\\[i\\](u) e"),
+            "a peer can write into the accept question"
+        );
     }
 
     /// A logical broadcast frame carrying `payload` — id already aligned to the

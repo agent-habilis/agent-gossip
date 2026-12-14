@@ -85,6 +85,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "unicode-general-category",
  "unicode-width",
  "uuid",
  "vergen-gitcl",
@@ -1683,8 +1684,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1725,13 +1726,15 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-chunks"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "anyhow",
  "blake3",
  "js-sys",
  "num-traits",
+ "rand 0.9.4",
+ "rustix",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -1739,8 +1742,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-doc"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "bs58",
  "chacha20poly1305",
@@ -1754,8 +1757,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1774,16 +1777,16 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-iroh-transport-util"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "iroh",
 ]
 
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1809,8 +1812,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-logging"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "anyhow",
  "habilis-network-protocol",
@@ -1822,11 +1825,12 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-protocol"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "anyhow",
  "argon2",
+ "blake3",
  "bs58",
  "bytes",
  "chacha20poly1305",
@@ -1847,10 +1851,11 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-util"
-version = "0.7.0"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=7a823b3ce2cefd940e150f3d398d0666ee4c6064#7a823b3ce2cefd940e150f3d398d0666ee4c6064"
+version = "0.7.1"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=529cdc84ab91f31c144883413715e4818041be2b#529cdc84ab91f31c144883413715e4818041be2b"
 dependencies = [
  "libc",
+ "rand 0.9.4",
  "rustix",
  "tokio",
  "tracing",
@@ -5064,6 +5069,12 @@ name = "unarray"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
 
 [[package]]
 name = "unicode-ident"

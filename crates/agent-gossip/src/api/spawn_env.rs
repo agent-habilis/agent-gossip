@@ -29,7 +29,6 @@ pub(crate) async fn create_setup(
         // naming any restricts to those.
         resolve_lookups(config.lookups),
         None,
-        None,
         config.transport,
     );
     // The advertiser reaches the directory over this mesh's own lookups.
@@ -49,8 +48,6 @@ pub(crate) async fn create_setup(
         advertise_directory,
         ..
     } = CreateParams::new(config.name, config.nickname, mesh_config, advertise)
-        // Invite-only is a CLI-driven feature; the library api does not expose
-        // it yet (a documented follow-up).
         .password(
             config
                 .password

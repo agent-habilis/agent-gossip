@@ -19,10 +19,8 @@ pub(super) async fn create(options: CreateOpts) -> Result<()> {
         &options.transport,
     )?;
     // The verifier is baked in at setup: its salt is the seed, which is
-    // minted there. The flag's presence is all `resolve` needs. Likewise the
-    // issuer pubkey: `set_invite` mints the keypair at setup and bakes the
-    // pubkey; the `--invite-only` flag rides `CreateParams`.
-    let config = MeshConfig::new(mesh_parts.lookups, None, None, mesh_parts.transport);
+    // minted there. The flag's presence is all `resolve` needs.
+    let config = MeshConfig::new(mesh_parts.lookups, None, mesh_parts.transport);
     // `resolve` validates `--advertise` against the config (never a silent
     // no-op) before any setup work.
     let resolved = CreateParams::new(
@@ -32,7 +30,6 @@ pub(super) async fn create(options: CreateOpts) -> Result<()> {
         advertise,
     )
     .password(password)
-    .invite_only(options.invite_only)
     .resolve()?;
     // Boxed: the session future carries the full `EventLoopConfig` and sits
     // just over clippy's `large_futures` budget (same reason the event loop
