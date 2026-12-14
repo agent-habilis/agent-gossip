@@ -226,6 +226,11 @@ mod tests {
             "while another daemon holds the key lock, a failed start must not touch the state file"
         );
 
+        // A child that a parallel test spawns can hold a copy of the descriptor until it execs, and the
+        // close does not free the lock for that copy; only an explicit unlock frees it for every copy.
+        holder
+            .unlock()
+            .expect("the lock is held by this test, so it can be released");
         drop(holder);
         super::record(&state_file, &anyhow::anyhow!("lock is free now"));
         let now = super::now_secs();
