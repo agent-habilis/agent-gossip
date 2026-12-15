@@ -156,7 +156,7 @@ pub(crate) struct A2aApp {
     /// `send_owed_ends` never awaits `Delivered::Pending` inline on the event loop.
     pending_cancel_acks: Vec<(TaskId, Receiver<SendVerdict>)>,
     /// Sent `CancelTask` frame ids mapped to their task id so a worker's `ReceiptState::Delivered`
-    /// settles `CancelDelivery::Unconfirmed` without needing a redundant sync resend on healthy
+    /// settles `OwnEnd::Unconfirmed` without needing a redundant sync resend on healthy
     /// cancels.
     cancel_receipt_refs: HashMap<(String, AuthorKey), TaskId>,
     /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
@@ -658,7 +658,7 @@ impl A2aApp {
             let live_unconfirmed = self
                 .tasks
                 .get(tracked_id)
-                .is_some_and(|rec| rec.cancel_delivery == task_record::CancelDelivery::Unconfirmed);
+                .is_some_and(|rec| rec.own_end == task_record::OwnEnd::Unconfirmed);
             let closed_unconfirmed = self
                 .closed_tasks
                 .get(tracked_id)
@@ -670,7 +670,7 @@ impl A2aApp {
         }
     }
 
-    /// Settle `CancelDelivery::Unconfirmed` when the counterparty acknowledges delivery of the
+    /// Settle `OwnEnd::Unconfirmed` when the counterparty acknowledges delivery of the
     /// `CancelTask` status frame with a `ReceiptState::Delivered` receipt.
     pub(crate) fn confirm_cancel_receipt(&mut self, ref_id: &str, peer_key: AuthorKey) {
         let Some(task_id) = self
@@ -680,7 +680,7 @@ impl A2aApp {
             return;
         };
         if let Some(rec) = self.tasks.get_mut(&task_id) {
-            rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
+            rec.own_end.confirm_delivery();
         }
         self.closed_tasks.confirm_delivered(&task_id);
     }
@@ -700,7 +700,7 @@ impl A2aApp {
             });
         for task_id in confirmed {
             if let Some(rec) = self.tasks.get_mut(&task_id) {
-                rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
+                rec.own_end.confirm_delivery();
             }
             self.closed_tasks.confirm_delivered(&task_id);
             self.cancel_receipt_refs

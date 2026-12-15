@@ -18,7 +18,7 @@ use super::join_config::{CreateConfig, JoinConfig, TopicConfig};
 use super::session_error::SessionError;
 use super::spawn_env::{SpawnEnv, create_setup, join_setup, topic_setup};
 use crate::a2a::a2a_app::SurfacedIo;
-use crate::a2a::surfaced_event::PollBatch;
+use crate::a2a::surfaced_event::{PollBatch, PollFrom};
 use crate::emission::{Output, OutputEvent, PingPeer, capture_events};
 
 /// A live mesh membership (the public api): the shared
@@ -313,7 +313,7 @@ impl MeshSession {
         // true long-polls up to the server cap when the buffer is empty; false reads at once.
         long: bool,
     ) -> Result<PollBatch, SessionError> {
-        self.core.fetch(after, long).await
+        self.core.fetch(PollFrom::explicit(after), long).await
     }
 
     /// Worker-emit a `TaskStatusUpdate` on a task we're serving (the A2A

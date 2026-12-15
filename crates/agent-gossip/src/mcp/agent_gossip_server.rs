@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -15,7 +16,7 @@ use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::{RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use tokio::sync::Mutex;
 
-use super::session::Session;
+use super::session::{Fetched, Session};
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, DiscoverMeshesArgs,
     DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, JoinMeshArgs,
@@ -36,7 +37,10 @@ use crate::cli::args::{lookup, resolved};
 use crate::topic;
 
 pub(crate) struct AgentGossipServer {
-    pub(crate) session: Mutex<Option<Session>>,
+    /// The tool calls of a client run at the same time, and one can wait a long time for its
+    /// answer (a long fetch, an `a2a_call`). Each call takes a handle of the session and releases
+    /// this lock before it waits, so only a create, a join and a leave hold it.
+    session: Mutex<Option<Arc<Session>>>,
 }
 
 impl AgentGossipServer {
@@ -44,6 +48,11 @@ impl AgentGossipServer {
         Self {
             session: Mutex::new(None),
         }
+    }
+
+    async fn active_session(&self) -> Result<Arc<Session>, McpError> {
+        let guard = self.session.lock().await;
+        guard.as_ref().map(Arc::clone).ok_or_else(not_in_mesh_error)
     }
 }
 
@@ -106,7 +115,7 @@ impl AgentGossipServer {
             CreateError::Setup(error) => McpError::internal_error(error.to_string(), None),
         })?;
         let result = MeshRef::from(&session);
-        *guard = Some(session);
+        *guard = Some(Arc::new(session));
         ok_json(result)
     }
 
@@ -131,7 +140,7 @@ impl AgentGossipServer {
         config.password = args.password;
         let session = Session::join(config).await.map_err(join_error_to_mcp)?;
         let result = MeshRef::from(&session);
-        *guard = Some(session);
+        *guard = Some(Arc::new(session));
         ok_json(result)
     }
 
@@ -153,7 +162,7 @@ impl AgentGossipServer {
         config.nickname = parse_nickname(args.nickname)?;
         let session = Session::topic(config).await.map_err(join_error_to_mcp)?;
         let result = MeshRef::from(&session);
-        *guard = Some(session);
+        *guard = Some(Arc::new(session));
         ok_json(result)
     }
 
@@ -164,9 +173,9 @@ impl AgentGossipServer {
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let mut guard = self.session.lock().await;
-        let session = guard.take();
-        drop(guard);
+        // The lock is released before the leave waits for the node, so a create that comes next
+        // is not held behind it.
+        let session = self.session.lock().await.take();
         let outcome = match session {
             Some(active) => active.leave().await,
             None => Ok(()),
@@ -234,8 +243,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<SendBroadcastArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         let body = MessageBody::try_new(&args.text)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
         let message = session.core.broadcast(body).await.map_err(to_mcp_error)?;
@@ -249,8 +257,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<SendMsgArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         let body = MessageBody::try_new(&args.text)
             .map_err(|error| McpError::invalid_params(format!("{error}"), None))?;
         let to = Nickname::try_new(&args.to)
@@ -266,10 +273,13 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<FetchMessagesArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        let batch = session
-            .fetch_messages(args.after, args.long)
+        let session = self.active_session().await?;
+        let Fetched {
+            batch,
+            messages,
+            current_seq,
+        } = session
+            .fetch_rendered(args.after, args.long)
             .await
             .map_err(to_mcp_error)?;
         if let Some(missed_before) = batch.missed_before {
@@ -277,29 +287,6 @@ impl AgentGossipServer {
                 missed_before,
                 "fetch_messages: cursor aged out of the ring; events were lost"
             );
-        }
-        // Embed each surfaced event's rendered line verbatim as a `RawValue`,
-        // so the MCP result is byte-identical to the `--output json` stream
-        // (a `Value` round-trip would key-sort the order-pinned fields).
-        // `current_seq` is the seq of the last event ACTUALLY included, not of
-        // the raw batch: every pollable event is expected to render, but if one
-        // ever fails to (a bug — log it), the cursor must not advance past an
-        // event the client never received, or it would silently lose it.
-        let mut messages: Vec<Box<serde_json::value::RawValue>> =
-            Vec::with_capacity(batch.events.len());
-        let mut current_seq: Option<u64> = None;
-        for item in &batch.events {
-            if let Some(value) = crate::emission::surfaced_event_json(item.seq, &item.event)
-                .and_then(|line| serde_json::value::RawValue::from_string(line).ok())
-            {
-                messages.push(value);
-                current_seq = Some(item.seq);
-            } else {
-                tracing::warn!(
-                    seq = item.seq,
-                    "fetch_messages: surfaced event failed to render; omitting and not advancing cursor past it"
-                );
-            }
         }
         ok_json(FetchMessagesResult {
             messages,
@@ -317,9 +304,8 @@ impl AgentGossipServer {
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
-        let mesh = MeshRef::from(session);
+        let session = self.active_session().await?;
+        let mesh = MeshRef::from(session.as_ref());
         let roster = session.core.peers().await.map_err(to_mcp_error)?;
         ok_json(MeshInfoResult {
             mesh,
@@ -332,8 +318,7 @@ impl AgentGossipServer {
         description = "Measure round-trip time to each peer. Broadcasts a ping, collects pongs for a few seconds (so the call blocks briefly), and returns the peers that answered with their RTT in milliseconds. Requires an active gossip; an empty list means no peer answered."
     )]
     async fn ping(&self, Parameters(_): Parameters<NoArgs>) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         let peers = session.core.ping().await.map_err(to_mcp_error)?;
         ok_json(PingResult { peers })
     }
@@ -369,8 +354,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<TaskStatusArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         let task_id = parse_task_id(&args.task_id)?;
         let state = parse_task_state(&args.state)?;
         let progress = args
@@ -396,8 +380,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<TaskArtifactArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         let task_id = parse_task_id(&args.task_id)?;
         if args.text.trim().is_empty() && args.file.is_none() {
             return Err(McpError::invalid_params(
@@ -431,8 +414,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<A2aCallArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         let peer = Nickname::try_new(&args.to)
             .map_err(|error| McpError::invalid_params(format!("invalid peer: {error}"), None))?;
         let response = session
@@ -469,8 +451,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<ApplyStateMergeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         session
             .core
             .state_merge(args.merge)
@@ -486,8 +467,7 @@ impl AgentGossipServer {
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         let document = session.core.state_get().await.map_err(to_mcp_error)?;
         ok_json(serde_json::json!({ "document": document }))
     }
@@ -499,8 +479,7 @@ impl AgentGossipServer {
         &self,
         Parameters(args): Parameters<ApplyMetaMergeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         session
             .core
             .meta_merge(args.merge)
@@ -516,8 +495,7 @@ impl AgentGossipServer {
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let guard = self.session.lock().await;
-        let session = guard.as_ref().ok_or_else(not_in_mesh_error)?;
+        let session = self.active_session().await?;
         // The loop derives `absent`, with the same function as the CLI's `meta get`, so the two
         // agent-facing surfaces cannot drift apart on what "absent" means.
         let MetaView {

@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
 use habilis_network::protocol::AuthorKey;
+use serde_json::value::RawValue;
 
-use crate::a2a::surfaced_event::PollBatch;
+use crate::a2a::surfaced_event::{PollBatch, PollFrom, SurfacedEvent};
 use crate::api::{
     CreateConfig, CreateError, InProcessSession, JoinConfig, JoinError, SessionError, TopicConfig,
 };
@@ -19,9 +20,42 @@ use crate::api::{
 pub(crate) struct Session {
     pub(super) core: InProcessSession,
     own_key: AuthorKey,
-    /// Implicit `after` seq cursor for [`Session::fetch_messages`]. It starts at 0, the
-    /// before-anything cursor.
+    /// The seq that the cursor-less [`Session::fetch_rendered`] has read up to. It starts at 0,
+    /// the before-anything cursor.
     last_delivered_seq: AtomicU64,
+}
+
+/// One fetch with the line of each event that rendered.
+pub(crate) struct Fetched {
+    pub(crate) batch: PollBatch,
+    /// Each line is embedded verbatim, so the MCP result is byte-identical to the `--output json`
+    /// stream: a `Value` round-trip would key-sort the order-pinned fields.
+    pub(crate) messages: Vec<Box<RawValue>>,
+    /// The seq of the last event in `messages`.
+    pub(crate) current_seq: Option<u64>,
+}
+
+/// The line of each event that renders, and the seq of the last of them.
+///
+/// Every pollable event is expected to render. One that does not is a bug: it is left out and
+/// logged, and the seq does not pass it unless a later event of the batch rendered.
+fn render_events(events: &[SurfacedEvent]) -> (Vec<Box<RawValue>>, Option<u64>) {
+    let mut messages = Vec::with_capacity(events.len());
+    let mut current_seq = None;
+    for item in events {
+        if let Some(value) = crate::emission::surfaced_event_json(item.seq, &item.event)
+            .and_then(|line| RawValue::from_string(line).ok())
+        {
+            messages.push(value);
+            current_seq = Some(item.seq);
+        } else {
+            tracing::warn!(
+                seq = item.seq,
+                "fetch_messages: surfaced event failed to render; omitting it"
+            );
+        }
+    }
+    (messages, current_seq)
 }
 
 /// Our author key, or the setup failure that a stopped event loop leaves behind. A session
@@ -78,7 +112,7 @@ impl Session {
     }
 
     /// Fetch surfaced events after `after`, or after the implicit seq cursor
-    /// when `after` is `None`.
+    /// when `after` is `None`, and render them.
     ///
     /// The implicit cursor advances **only on the cursor-less call** (`after =
     /// None`): that is the idle-loop path, where each fetch should return only
@@ -86,27 +120,47 @@ impl Session {
     /// from the given point without disturbing the session's implicit cursor
     /// (so a one-off `after: 0` to inspect history can't desync the loop).
     ///
+    /// The cursor moves after the render, to the last event that rendered. An event that fails to
+    /// render is passed only when a later event of the batch rendered: see [`render_events`]. The
+    /// cursor only moves forward: the tool calls of one session run at the same time, and a
+    /// parked fetch can return after a newer one.
+    ///
     /// # Errors
     /// Fails if the event loop has stopped.
-    pub(super) async fn fetch_messages(&self, after: Option<u64>, long: bool) -> Result<PollBatch> {
-        // Never `None`: MCP keeps its own per-session cursor, so it always speaks the
-        // explicit-seq protocol. The daemon-side read cursor and its waking-only bell
-        // semantics belong to the cursor-less CLI `poll` alone.
-        let cursor = after.unwrap_or_else(|| self.last_delivered_seq.load(Ordering::Relaxed));
-        let batch = self.core.fetch(Some(cursor), long).await?;
+    pub(super) async fn fetch_rendered(&self, after: Option<u64>, long: bool) -> Result<Fetched> {
+        // Never `PollFrom::Served`: MCP keeps its own per-session cursor. The daemon-side read
+        // cursor and its waking-only bell semantics belong to the cursor-less CLI `poll` alone.
+        let from = after.map_or_else(
+            || PollFrom::Cursor(self.last_delivered_seq.load(Ordering::Relaxed)),
+            PollFrom::After,
+        );
+        let batch = self.core.fetch(from, long).await?;
+        let (messages, current_seq) = render_events(&batch.events);
         if after.is_none()
-            && let Some(seq) = batch.events.last().map(|item| item.seq)
+            && let Some(seq) = current_seq
         {
-            self.last_delivered_seq.store(seq, Ordering::Relaxed);
+            self.last_delivered_seq.fetch_max(seq, Ordering::Relaxed);
         }
-        Ok(batch)
+        Ok(Fetched {
+            batch,
+            messages,
+            current_seq,
+        })
+    }
+
+    #[cfg(test)]
+    async fn fetch_messages(&self, after: Option<u64>, long: bool) -> Result<PollBatch> {
+        Ok(self.fetch_rendered(after, long).await?.batch)
     }
 
     /// Clean shutdown — delegates to the core's `leave`.
     ///
+    /// It takes `&self`, because the tool calls of one session share it: a call that is parked
+    /// when the leave comes still holds the session, and the loop answers it as it winds down.
+    ///
     /// # Errors
     /// The core's error: the node was not closed in time, or its loop failed.
-    pub(super) async fn leave(self) -> Result<(), SessionError> {
+    pub(super) async fn leave(&self) -> Result<(), SessionError> {
         self.core.leave().await
     }
 }
@@ -114,17 +168,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use std::future::Future;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     use habilis_network::protocol::{
-        AuthorKey, JoinTarget, MeshId, MeshName, Message, MessageBody, MessageId, MessageKind,
-        Nickname, PresenceSubtype,
+        AuthorKey, Identity, JoinTarget, MeshId, MeshName, Message, MessageBody, MessageId,
+        MessageKind, Nickname, PresenceSubtype,
     };
     use serde_json::json;
 
     use super::Session;
     use crate::a2a::status_update_params::chat_text;
     use crate::a2a::surfaced_event::SurfacedEvent;
+    use crate::a2a::tuning;
     use crate::api::{CreateConfig, JoinConfig};
 
     // All tests use the private network (loopback) so they work on
@@ -641,6 +697,198 @@ mod tests {
             .leave()
             .await
             .expect("a quiet loopback session closes within the leave bound");
+    }
+
+    /// Fetch A parks, 2 broadcasts arrive, the one-shot fetch B returns both, and then A returns
+    /// with only the first one. The cursor must stay at the newest seq that a fetch returned.
+    #[tokio::test]
+    async fn a_fetch_that_returns_late_does_not_move_the_cursor_backward() {
+        let alice = Session::create(create_cfg("race", "alice-race"))
+            .await
+            .expect("a loopback create needs no network and cannot fail");
+        // The daemon publishes its own agent card a moment after the create.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        alice
+            .fetch_messages(None, false)
+            .await
+            .expect("a live session answers a one-shot fetch");
+
+        let mut parked = Box::pin(alice.fetch_messages(None, true));
+        assert!(
+            futures_util::poll!(parked.as_mut()).is_pending(),
+            "nothing is new, so the long poll parks"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for text in ["first", "second"] {
+            alice
+                .core
+                .broadcast(MessageBody::from(text))
+                .await
+                .expect("a live session accepts a broadcast");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+
+        let newer = alice
+            .fetch_messages(None, false)
+            .await
+            .expect("a live session answers a one-shot fetch")
+            .events;
+        assert!(
+            newer.len() >= 2,
+            "the one-shot fetch returns both sends: {newer:?}"
+        );
+        let older = parked
+            .await
+            .expect("the first send wakes the parked fetch")
+            .events;
+        assert!(!older.is_empty(), "the first send woke the parked fetch");
+
+        let again = alice
+            .fetch_messages(None, false)
+            .await
+            .expect("a live session answers a one-shot fetch")
+            .events;
+        let repeated: Vec<u64> = again.iter().map(|item| item.seq).collect();
+        assert!(
+            repeated.is_empty(),
+            "the reader already got these events from the one-shot fetch: {repeated:?}"
+        );
+        alice
+            .leave()
+            .await
+            .expect("a quiet loopback session closes within the leave bound");
+    }
+
+    /// The cursor of a session that has fetched nothing is 0. The events that left the ring
+    /// before its first fetch are a loss, and the fetch must say so.
+    #[tokio::test]
+    async fn a_first_fetch_after_a_ring_overflow_reports_the_gap() {
+        let alice = Session::create(create_cfg("flood", "alice-flood"))
+            .await
+            .expect("a loopback create needs no network and cannot fail");
+        // A session with no peer buffers its broadcasts and refuses them when the buffer is full.
+        let bob = Session::join(join_cfg(alice.core.mesh_id(), "bob-flood"))
+            .await
+            .expect("the creator is alive and its mesh id is valid, so a loopback join succeeds");
+        establish_link(&alice, &bob, "alice-flood").await;
+        for _ in 0..tuning::SURFACED_EVENTS_CAP + 50 {
+            alice
+                .core
+                .broadcast(MessageBody::from("x"))
+                .await
+                .expect("a live session accepts a broadcast");
+        }
+
+        let batch = alice
+            .fetch_messages(None, false)
+            .await
+            .expect("a live session answers a one-shot fetch");
+
+        let oldest = batch.events.first().map(|item| item.seq);
+        assert!(
+            oldest.is_some_and(|seq| seq > 50),
+            "at least 50 events left the ring unread, the window starts at {oldest:?}"
+        );
+        assert_eq!(
+            batch.missed_before, oldest,
+            "the fetch must say that the events below its window were lost"
+        );
+        alice
+            .leave()
+            .await
+            .expect("a quiet loopback session closes within the leave bound");
+        bob.leave()
+            .await
+            .expect("a quiet loopback session closes within the leave bound");
+    }
+
+    /// A leave that comes while a long fetch is parked does not wait for it: the loop answers the
+    /// fetch with an empty batch as it winds down, and the session is of no use after it.
+    #[tokio::test]
+    async fn a_leave_ends_a_parked_fetch_with_an_empty_batch() {
+        let alice = Session::create(create_cfg("part", "alice-part"))
+            .await
+            .expect("a loopback create needs no network and cannot fail");
+        // The daemon publishes its own agent card a moment after the create.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        alice
+            .fetch_messages(None, false)
+            .await
+            .expect("a live session answers a one-shot fetch");
+        let cursor = alice.last_delivered_seq.load(Ordering::Relaxed);
+
+        let mut parked = Box::pin(alice.fetch_messages(None, true));
+        assert!(
+            futures_util::poll!(parked.as_mut()).is_pending(),
+            "nothing is new, so the long poll parks"
+        );
+        // Let the loop take the request, so the fetch is parked there and not in the channel.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        alice
+            .leave()
+            .await
+            .expect("a quiet loopback session closes within the leave bound");
+        let woken = tokio::time::timeout(Duration::from_secs(1), parked)
+            .await
+            .expect("the loop answers a parked fetch before it ends")
+            .expect("a parked fetch ends as a quiet window, not as an error");
+
+        assert!(
+            woken.events.is_empty(),
+            "nothing arrived while the fetch was parked: {:?}",
+            woken.events
+        );
+        assert_eq!(
+            alice.last_delivered_seq.load(Ordering::Relaxed),
+            cursor,
+            "an empty batch moves no cursor"
+        );
+        assert!(
+            alice.fetch_messages(None, false).await.is_err(),
+            "a fetch after the leave finds no loop"
+        );
+        alice
+            .leave()
+            .await
+            .expect("a second leave has no loop to close and nothing to fail");
+    }
+
+    /// The cursor of the reader takes the seq that `render_events` gives, so that seq must not
+    /// pass an event that the client did not get.
+    #[test]
+    fn the_rendered_seq_stops_before_a_last_event_that_did_not_render() {
+        let unrenderable = crate::emission::OutputEvent::Presence {
+            message: Box::new(
+                Message::fixture(MessageKind::Meta, "not a presence")
+                    .sign(&Identity::generate())
+                    .authored(),
+            ),
+            peer: AuthorKey::from_bytes([7; 32]),
+        };
+        let info = |seq| SurfacedEvent {
+            seq,
+            event: crate::emission::OutputEvent::Info {
+                message: "ok".to_owned(),
+            },
+        };
+        let events = [
+            info(4),
+            info(5),
+            SurfacedEvent {
+                seq: 6,
+                event: unrenderable,
+            },
+        ];
+
+        let (messages, current_seq) = super::render_events(&events);
+
+        assert_eq!(messages.len(), 2, "the event with no line is left out");
+        assert_eq!(
+            current_seq,
+            Some(5),
+            "the next fetch must start before the event that the client did not get"
+        );
     }
 
     /// An object merge applies and is reflected by `state_get` under the own author key; a
