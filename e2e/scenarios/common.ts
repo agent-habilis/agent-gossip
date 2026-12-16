@@ -32,13 +32,14 @@ export type Scenario = {
   run(ctx: Ctx): Promise<Verdict>;
 };
 
-// The local mode puts 3 nodes on the controller for each "1 node per host".
-export const LOCAL_SLOTS = 3;
+// The fewest nodes of one round: a churn victim, a sender and a receiver; a late joiner and 2 early
+// nodes that form a mesh.
+export const MIN_ROUND = 3;
 
-// One host (--local, or a hosts.json of one) gets LOCAL_SLOTS nodes per slot: a mesh, a churn victim
-// and a sender all need more than 1 node.
+// perHost nodes on each host, times what it takes for a round of MIN_ROUND: 3 per slot on one host
+// (--local), 2 on two hosts, 1 on three or more.
 export function layout(ctx: Ctx, perHost: number): { host: Host; label: string }[] {
-  const each = ctx.hosts.length === 1 ? perHost * LOCAL_SLOTS : perHost;
+  const each = perHost * Math.ceil(MIN_ROUND / ctx.hosts.length);
   return ctx.hosts.flatMap((h) => Array.from({ length: each }, (_, i) => ({ host: h, label: String(i) })));
 }
 
