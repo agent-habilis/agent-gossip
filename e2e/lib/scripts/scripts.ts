@@ -22,18 +22,34 @@ export function runPattern(runId: SafeId): string {
 
 export const ANY_RUN_PATTERN = "[/]tmp/agent-gossip-tests/r[0-9a-f-]*/";
 
-// Current time in ms on the host, from perl: macOS `date` has no %N.
-export const NOW_MS = `perl -MTime::HiRes=time -e 'printf "%d", time*1000'`;
+// Every script starts with this, so the builders below can call the host's bun. Exported: the
+// warden and sampler files run in a child sh, and the supervisor runs them.
+export function withBun(bun: string, script: string): string {
+  return `AGT_BUN=${bun}; export AGT_BUN\n${script}`;
+}
 
+const BUN = `"$AGT_BUN"`;
+
+// lib/host/host.ts, copied into the run folder by startWarden.
+export const hostTs = (runId: SafeId) => `${runDir(runId)}/host.ts`;
+const host = (runId: SafeId) => `${BUN} ${hostTs(runId)}`;
+
+// Current time in ms on the host: macOS `date` has no %N. Inline, not host.ts: the preflight and the
+// clock offset run before the run folder exists.
+export const NOW_MS = `${BUN} -e 'process.stdout.write(String(Date.now()))'`;
+
+export const sha256 = (runId: SafeId, file: string) => `${host(runId)} sha256 ${file}`;
+
+// An option may be undefined: scenarios pass their CLI options through as they are.
 export type DaemonArgs = {
   verb: "create" | "join";
-  gossip?: GossipId; // join only
+  gossip?: GossipId | undefined; // join only
   nick: SafeId;
-  lookup?: string; // create only
-  transport?: string; // create only
-  relayUrl?: string; // create only
-  maxConnections?: number;
-  name?: SafeId; // create only
+  lookup?: string | undefined; // create only
+  transport?: string | undefined; // create only
+  relayUrl?: string | undefined; // create only
+  maxConnections?: number | undefined;
+  name?: SafeId | undefined; // create only
 };
 
 export function daemonArgs(a: DaemonArgs): string[] {
@@ -50,10 +66,19 @@ export function daemonArgs(a: DaemonArgs): string[] {
     if (a.relayUrl) out.push("--relay-url", a.relayUrl);
   }
   if (a.maxConnections !== undefined) out.push("--max-connections", String(a.maxConnections));
-  // The args go unquoted into an inner `sh -c` word, so each one must be
-  // free of shell characters. This also keeps `ps` lines readable.
+  // The args go unquoted into the script, so each one must be free of shell
+  // characters. This also keeps `ps` lines readable.
   for (const x of out) if (!/^[A-Za-z0-9,.:\/_-]+$/.test(x)) throw new Error(`unsafe daemon arg ${JSON.stringify(x)}`);
   return out;
+}
+
+// Remove one run folder, again until it is gone. Any agent-gossip start on the
+// host sweeps the shared registry in /tmp/agent-gossip-<uid> and recreates
+// <nick>.key.lock for each dead member it lists, ours too. One that lands while
+// rm empties the folder makes the last rmdir fail. Once the folder is gone, the
+// sweep cannot recreate it (it needs the parent folder).
+function removeDir(dir: string): string {
+  return `i=0; while [ -e ${dir} ] && [ $i -lt 5 ]; do rm -rf ${dir} 2>/dev/null; [ -e ${dir} ] && sleep 1; i=$((i+1)); done`;
 }
 
 // The run folder must be mode 700: agent-gossip refuses a state folder that
@@ -63,24 +88,18 @@ export function mkRunDir(runId: SafeId): string {
   return `mkdir -p ${dir} && chmod 700 ${RUNS_ROOT} ${dir}`;
 }
 
-// Start one daemon, detached, with a life limit on the host.
-// - The daemon quits when its parent exits, so `sh -c "...; true"` stays as
-//   its parent: with `; true`, sh cannot exec the daemon in its own place.
-// - perl gives setsid on macOS, which has no setsid command, so an ssh hangup
-//   does not reach the node.
-// - perl sets alarm(ttl) and then execs sh. The alarm survives the exec, so sh
-//   gets SIGALRM after ttl seconds, and the daemon quits with its parent. This
-//   stops orphans when the controller dies before its cleanup.
+const lifeSecs = (ttlSecs: number) => Math.max(60, Math.floor(ttlSecs));
+
+// Start one daemon, detached, under a host.ts supervisor with a life limit (see host.ts). The
+// supervisor's command line holds the state file too, so the node and run patterns match it.
 export function startNode(bin: string, runId: SafeId, args: DaemonArgs, ttlSecs: number): string {
   const dir = runDir(runId);
   const daemon = [bin, ...daemonArgs(args), "--state-file", stateFile(runId, args.nick)].join(" ");
-  const inner = `${daemon}; true`;
-  const ttl = Math.max(60, Math.floor(ttlSecs));
-  return (
-    `perl -MPOSIX -e 'POSIX::setsid(); alarm(shift @ARGV); exec @ARGV' ${ttl} sh -c ${q(inner)}` +
-    ` </dev/null >/dev/null 2>${dir}/${args.nick}.err &`
-  );
+  return `${host(runId)} start ${lifeSecs(ttlSecs)} ${daemon} </dev/null >/dev/null 2>${dir}/${args.nick}.err`;
 }
+
+// A `case` arm that skips a supervisor, whose command line also holds the pattern.
+const SUPERVISOR = `*"host.ts supervise "*`;
 
 // Print `READY <nick> <ready json>` or `NOTREADY <nick> <tail of stderr>`.
 export function readyNode(bin: string, runId: SafeId, nick: SafeId): string {
@@ -126,14 +145,13 @@ export function sendMsg(bin: string, gossip: GossipId, nick: SafeId, to: SafeId,
 
 // Signal the daemon of one node, then wait, then SIGKILL what is left.
 // `leave` does not find a daemon started with --state-file (agent-gossip
-// 0.16.0), so the suite signals the process. The `case` skips the sh wrapper,
-// whose command line also holds the pattern: the daemon gets the signal, and
-// sh exits after it.
+// 0.16.0), so the suite signals the process. The `case` skips the supervisor:
+// the daemon gets the signal, and the supervisor exits after it.
 export function stopNode(runId: SafeId, nick: SafeId, signal: "TERM" | "KILL", waitSecs = 10): string {
   const pat = q(nodePattern(runId, nick));
   return [
     `for p in $(pgrep -f ${pat}); do`,
-    `  case "$(ps -o args= -p "$p" 2>/dev/null)" in "sh "*|perl*) ;; *agent-gossip*) kill -${signal} "$p" 2>/dev/null ;; esac`,
+    `  case "$(ps -o args= -p "$p" 2>/dev/null)" in ${SUPERVISOR}) ;; *agent-gossip*) kill -${signal} "$p" 2>/dev/null ;; esac`,
     `done`,
     `i=0; while pgrep -f ${pat} >/dev/null && [ $i -lt ${waitSecs} ]; do sleep 1; i=$((i+1)); done`,
     `pkill -9 -f ${pat} 2>/dev/null; true`,
@@ -157,7 +175,7 @@ export function cleanupRun(runId: SafeId): string {
     `i=0; while pgrep -f ${pat} >/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done`,
     `pkill -9 -f ${pat} 2>/dev/null; sleep 1`,
     `${leftoverFind(runId)} | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
-    `rm -rf ${runDir(runId)}`,
+    removeDir(runDir(runId)),
     `true`,
   ].join("\n");
 }
@@ -181,7 +199,7 @@ export function cleanupAllRuns(): string {
   return [
     `pkill -TERM -f ${pat} 2>/dev/null; sleep 2; pkill -9 -f ${pat} 2>/dev/null; sleep 1`,
     `find /tmp/agent-gossip-$(id -u) \${XDG_RUNTIME_DIR:+"$XDG_RUNTIME_DIR"} -maxdepth 3 -name 'r[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*' 2>/dev/null | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
-    `for d in ${RUNS_ROOT}/r*; do [ -d "$d" ] && rm -rf "$d"; done`,
+    `for d in ${RUNS_ROOT}/r*; do [ -d "$d" ] && { ${removeDir(`"$d"`)}; }; done`,
     `echo CLEAN`,
   ].join("\n");
 }
@@ -189,7 +207,7 @@ export function cleanupAllRuns(): string {
 // Facts the run needs before it starts. One `KEY value` line each.
 export function preflight(bin: string): string {
   return [
-    `echo "PERL $(command -v perl >/dev/null && echo yes || echo no)"`,
+    `echo "BUN $(${BUN} --version 2>/dev/null || echo no)"`,
     `echo "VERSION $(${bin} --version 2>/dev/null | head -n 1)"`,
     `echo "RELAYURL $(${bin} create --help 2>/dev/null | grep -q -- '--relay-url' && echo yes || echo no)"`,
     `echo "BUSY $( { ls -d ${RUNS_ROOT}/r* /tmp/mx 2>/dev/null; } | tr '\\n' ' ')"`,
@@ -231,34 +249,39 @@ export const heartbeatFile = (runId: SafeId) => `${runDir(runId)}/run.json`;
 // stops every process of the run, removes every file of the run, and exits.
 // It is a child of the run like every node: no launchd, systemd or cron.
 // Its command line holds the run folder, so the normal cleanup stops it too.
+// It spares itself and its parent, the supervisor: a SIGTERM to the
+// supervisor would stop the warden halfway through the cleanup.
 export function wardenScript(runId: SafeId, staleSecs: number, checkSecs = 30): string {
   const pat = q(runPattern(runId));
   const hb = heartbeatFile(runId);
   return [
     `while :; do`,
     `  sleep ${checkSecs}`,
-    `  age=$(perl -e 'my @s = stat shift; print @s ? time - $s[9] : 999999' ${hb})`,
+    `  age=$(${host(runId)} age ${hb})`,
     `  [ "$age" -gt ${staleSecs} ] || continue`,
-    `  for p in $(pgrep -f ${pat}); do [ "$p" = "$$" ] || kill -TERM "$p" 2>/dev/null; done`,
+    `  for p in $(pgrep -f ${pat}); do [ "$p" = "$$" ] || [ "$p" = "$PPID" ] || kill -TERM "$p" 2>/dev/null; done`,
     `  sleep 10`,
-    `  for p in $(pgrep -f ${pat}); do [ "$p" = "$$" ] || kill -9 "$p" 2>/dev/null; done`,
+    `  for p in $(pgrep -f ${pat}); do [ "$p" = "$$" ] || [ "$p" = "$PPID" ] || kill -9 "$p" 2>/dev/null; done`,
     `  sleep 1`,
     `  ${leftoverFind(runId)} | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
-    `  rm -rf ${runDir(runId)}`,
+    `  ${removeDir(runDir(runId))}`,
     `  exit 0`,
     `done`,
   ].join("\n");
 }
 
-// Write the warden script into the run folder and start it detached, with
-// the same life limit as a node.
-export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number): string {
+// Write host.ts and the warden script into the run folder, and start the
+// warden detached, with a life limit. The warden is the first process of a
+// run, so this is where host.ts reaches the host.
+export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, hostSource: string): string {
+  if (hostSource.split("\n").includes("AGT_HOST")) throw new Error("host.ts holds the heredoc delimiter AGT_HOST");
   const file = `${runDir(runId)}/warden.sh`;
   return [
     mkRunDir(runId),
     `touch ${heartbeatFile(runId)}`,
+    `cat > ${hostTs(runId)} <<'AGT_HOST'\n${hostSource}\nAGT_HOST`,
     `cat > ${file} <<'AGT_WARDEN'\n${wardenScript(runId, staleSecs)}\nAGT_WARDEN`,
-    `perl -MPOSIX -e 'POSIX::setsid(); alarm(shift @ARGV); exec @ARGV' ${Math.max(60, Math.floor(ttlSecs))} sh ${file} </dev/null >/dev/null 2>&1 &`,
+    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>&1`,
     `echo WARDEN`,
   ].join("\n");
 }
@@ -278,7 +301,7 @@ export function samplerScript(runId: SafeId, bin: string, gossip: GossipId, ever
     `  ts=$(${NOW_MS})`,
     `  for p in $(pgrep -f ${pat}); do`,
     `    a=$(ps -o args= -p "$p" 2>/dev/null)`,
-    `    case "$a" in "sh "*|perl*|"") continue ;; *agent-gossip*) ;; *) continue ;; esac`,
+    `    case "$a" in ${SUPERVISOR}|"sh "*|"") continue ;; *agent-gossip*) ;; *) continue ;; esac`,
     `    nick=$(printf '%s\\n' "$a" | sed -n 's/.*--nickname \\([^ ]*\\).*/\\1/p')`,
     `    set -- $(ps -o pcpu=,rss= -p "$p" 2>/dev/null)`,
     `    cpu=\${1:-0}; rss=\${2:-0}`,
@@ -301,7 +324,7 @@ export function startSampler(runId: SafeId, bin: string, gossip: GossipId, every
   const file = `${runDir(runId)}/sampler.sh`;
   return [
     `cat > ${file} <<'AGT_SAMPLER'\n${samplerScript(runId, bin, gossip, everySecs, rssKillKb)}\nAGT_SAMPLER`,
-    `perl -MPOSIX -e 'POSIX::setsid(); alarm(shift @ARGV); exec @ARGV' ${Math.max(60, Math.floor(ttlSecs))} sh ${file} </dev/null >/dev/null 2>${runDir(runId)}/sampler.err &`,
+    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>${runDir(runId)}/sampler.err`,
     `echo SAMPLER`,
   ].join("\n");
 }

@@ -1,6 +1,7 @@
 // How a script reaches a host: ssh for a real host, sh for --local.
-import type { Host } from "../hosts/hosts.ts";
+import { bunOf, type Host } from "../hosts/hosts.ts";
 import type { SafeId } from "../ids/ids.ts";
+import { withBun } from "../scripts/scripts.ts";
 
 export type RunResult = { code: number; stdout: string; stderr: string; timedOut: boolean };
 
@@ -28,7 +29,7 @@ async function spawnScript(cmd: string[], script: string, timeoutMs: number): Pr
 export class LocalTransport implements Transport {
   constructor(readonly host: Host) {}
   run(script: string, timeoutMs = 120_000) {
-    return spawnScript(["sh", "-s"], script, timeoutMs);
+    return spawnScript(["sh", "-s"], withBun(bunOf(this.host), script), timeoutMs);
   }
   async close() {}
 }
@@ -36,7 +37,7 @@ export class LocalTransport implements Transport {
 // One ssh master connection per host and run: each call then skips the
 // handshake, and parallel calls do not meet the MaxStartups limit of sshd.
 // The script goes to `sh -s` on stdin: no quoting through ssh, and no login
-// shell, so the binary path in the hosts file must be absolute.
+// shell, so the binary paths in the hosts file must be absolute.
 export class SshTransport implements Transport {
   private readonly control: string;
   constructor(readonly host: Host, runId: SafeId) {
@@ -55,7 +56,7 @@ export class SshTransport implements Transport {
     ];
   }
   async run(script: string, timeoutMs = 120_000) {
-    const r = await spawnScript(["ssh", ...this.opts(), this.host.name, "sh", "-s"], script, timeoutMs);
+    const r = await spawnScript(["ssh", ...this.opts(), this.host.name, "sh", "-s"], withBun(bunOf(this.host), script), timeoutMs);
     // ssh exits 255 on its own errors (no route, auth, timeout).
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);

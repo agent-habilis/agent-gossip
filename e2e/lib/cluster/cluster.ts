@@ -1,6 +1,7 @@
 // A set of agent-gossip nodes on a set of hosts, for one run.
 import { activePeers, isFormed, parseBody, type Receipt, type Snap } from "../analysis/analysis.ts";
-import type { Host } from "../hosts/hosts.ts";
+import { readFileSync } from "node:fs";
+import { bunOf, type Host } from "../hosts/hosts.ts";
 import { gossipId, safeId, type GossipId, type SafeId } from "../ids/ids.ts";
 import type { Results } from "../results/results.ts";
 import * as S from "../scripts/scripts.ts";
@@ -19,7 +20,9 @@ export type ClusterOptions = {
 
 export class NodeNotReady extends Error {}
 
-export type HostFacts = { host: string; version: string; relayUrl: boolean; disk: string; offsetMs: number; rttMs: number };
+export type HostFacts = { host: string; version: string; bun: string; relayUrl: boolean; disk: string; offsetMs: number; rttMs: number };
+
+const HOST_SOURCE = readFileSync(new URL("../host/host.ts", import.meta.url), "utf8");
 
 export class Cluster {
   readonly nodes: Node[] = [];
@@ -59,7 +62,8 @@ export class Cluster {
         const kv = new Map(
           r.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]!, l.slice(l.indexOf(" ") + 1).trim()] as const),
         );
-        if (kv.get("PERL") !== "yes") throw new Error(`${h.name}: perl is missing`);
+        const bun = kv.get("BUN") ?? "no";
+        if (bun === "no") throw new Error(`${h.name}: no bun at ${bunOf(h)} (set "bun" in hosts.json)`);
         const version = kv.get("VERSION") ?? "";
         if (!version.startsWith("agent-gossip")) throw new Error(`${h.name}: no agent-gossip at ${h.bin}`);
         const busy = kv.get("BUSY") ?? "";
@@ -69,7 +73,7 @@ export class Cluster {
         const disk = kv.get("DISK") ?? "?";
         if (parseInt(disk) >= 95) this.log(`warning: ${h.name} /tmp disk is ${disk} full`);
         const { offsetMs, rttMs } = await this.clockOffset(h);
-        this.facts.set(h.name, { host: h.name, version, relayUrl: kv.get("RELAYURL") === "yes", disk, offsetMs, rttMs });
+        this.facts.set(h.name, { host: h.name, version, bun, relayUrl: kv.get("RELAYURL") === "yes", disk, offsetMs, rttMs });
       }),
     );
     const versions = new Set([...this.facts.values()].map((f) => f.version));
@@ -84,11 +88,11 @@ export class Cluster {
   private async startWardens() {
     await Promise.all(
       this.hosts.map(async (h) => {
-        const r = await this.t(h).run(S.startWarden(this.runId, this.opts.heartbeatStaleSecs, this.opts.ttlSecs + 300), 30_000);
+        const r = await this.t(h).run(S.startWarden(this.runId, this.opts.heartbeatStaleSecs, this.opts.ttlSecs + 300, HOST_SOURCE), 30_000);
         if (!r.stdout.includes("WARDEN")) throw new Error(`${h.name}: warden did not start: ${r.stderr.trim()}`);
       }),
     );
-    this.beat = setInterval(() => {
+    this.beat ??= setInterval(() => {
       for (const h of this.hosts) this.t(h).run(S.touchHeartbeat(this.runId), 30_000).catch(() => {});
     }, 60_000);
   }
@@ -304,6 +308,15 @@ export class Cluster {
       }),
     );
     this.nodes.length = 0;
+    return dirty;
+  }
+
+  // Between the cases of a scenario: cleanup removes the run folder and stops
+  // the warden with the rest, so start a new warden (and copy host.ts again)
+  // for the next case.
+  async reset(): Promise<string[]> {
+    const dirty = await this.cleanup();
+    if (dirty.length === 0) await this.startWardens();
     return dirty;
   }
 

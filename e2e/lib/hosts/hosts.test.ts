@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseHosts, selectHosts } from "./hosts.ts";
+import { DEFAULT_BUN, bunOf, parseHosts, selectHosts } from "./hosts.ts";
 
 describe("hosts", () => {
   test("parses the example", async () => {
@@ -12,6 +12,14 @@ describe("hosts", () => {
     expect(() => selectHosts(all, ["lap"], [])).toThrow(/personal/);
     expect(selectHosts(all, ["lap"], ["my-laptop"]).map((h) => h.tag)).toEqual(["lap"]);
     expect(selectHosts(all, null, ["lap"]).length).toBe(4);
+  });
+  test("refuses a relative bun, or a bun with a shell character", () => {
+    expect(() => parseHosts(`[{"name":"h","tag":"hh","site":"s","bin":"/x","bun":"bun"}]`, "t")).toThrow();
+    expect(() => parseHosts(`[{"name":"h","tag":"hh","site":"s","bin":"/x","bun":"/x;reboot"}]`, "t")).toThrow();
+    expect(parseHosts(`[{"name":"h","tag":"hh","site":"s","bin":"/x","bun":"$HOME/.bun/bin/bun"}]`, "t")[0]!.bun).toBe("$HOME/.bun/bin/bun");
+  });
+  test("bun defaults to the installer path", () => {
+    expect(bunOf(parseHosts(`[{"name":"h","tag":"hh","site":"s","bin":"/x"}]`, "t")[0]!)).toBe(DEFAULT_BUN);
   });
   test("refuses a relative or ~ bin", () => {
     expect(() => parseHosts(`[{"name":"h","tag":"hh","site":"s","bin":"~/x"}]`, "t")).toThrow();

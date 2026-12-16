@@ -1,0 +1,85 @@
+name: e2e
+
+# The e2e suite in e2e/. Its real-host runs are manual only (e2e/README.md): CI never sees a hosts
+# file. Here it runs the harness checks, and the `smoke` scenarios with --local: every node on the
+# runner, over loopback, with the agent-gossip that this commit builds.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "e2e/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/e2e.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "e2e/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: e2e
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Type check
+        run: bun run check
+      - name: Unit tests
+        run: bun test
+
+  smoke:
+    needs: harness
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # A cold build of the iroh graph is most of it; the scenarios take about a minute.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # `cache-key`: see the `test` job of ci.yml.
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-key: profile-ci-workspace-opt1
+      - name: Build agent-gossip
+        working-directory: .
+        run: |
+          cargo build -p agent-gossip --profile ci
+          echo "$PWD/target/ci" >> "$GITHUB_PATH"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: agent-gossip --version
+      - name: Smoke scenarios (--local)
+        run: bun run.ts smoke --local
+      # Runner facts only: --local never reads hosts.json.
+      - name: Keep the results of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results-${{ matrix.os }}
+          path: e2e/results/
+          retention-days: 7

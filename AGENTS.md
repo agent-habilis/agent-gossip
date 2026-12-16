@@ -226,8 +226,9 @@ Three layers:
   the moment a gap is closed. `cargo task test`/`ci` enable the feature.
 
 A fourth layer is outside `cargo task`: **`e2e/`**, a Bun suite that runs real
-binaries on real hosts over ssh (`e2e/README.md`). Run it by hand only; CI runs
-just its unit tests and type check. `e2e/hosts.json` and `e2e/results/` name the
+binaries on real hosts over ssh (`e2e/README.md`). Run it on real hosts by hand
+only; CI (`e2e.yml`) runs its type check, its unit tests, and its `smoke`
+scenarios with `--local` on one runner. `e2e/hosts.json` and `e2e/results/` name the
 maintainer's machines and are gitignored: never commit them, and never paste
 their contents into an issue, a PR, a commit message, or a gossip. Share a
 result as its verdict and numbers, with host tags, not host names.

@@ -72,22 +72,6 @@ jobs:
       - name: Doc lints
         run: bun test scripts/rustdoc-lints/rustdoc-lints.test.ts
 
-  # The harness of the manual e2e suite. The scenarios need real hosts and never run here;
-  # this keeps the harness compiling and its pure helpers tested.
-  e2e:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: e2e
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun test
-      - run: bun run check
-
   # The RustSec advisories of every lockfile of the repo: the workspace and the browser client.
   # deny.toml holds only the advisories section. cargo-deny is pinned, so a new release does not
   # change the gate without a commit.

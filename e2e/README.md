@@ -5,8 +5,10 @@ TypeScript. One machine is the controller: it runs `bun run.ts` and starts
 nodes on the test hosts over ssh. The controller runs no node, except with
 `--local`.
 
-The scenarios are manual only: CI never runs them, and you need your own hosts.
-CI runs only the unit tests of the harness (`bun test`) and the type check.
+Runs on real hosts are manual only: you need your own hosts, and CI never sees
+a hosts file. CI (`.github/workflows/e2e.yml`) runs the type check, the unit
+tests, and `bun run.ts smoke --local` on Linux and macOS, with the agent-gossip
+that the commit builds.
 
 ## Keep your hosts private
 
@@ -35,8 +37,10 @@ the host names.
 
 - On the controller: Bun 1.4 or later, and ssh keys for each host
   (`ssh -o BatchMode=yes <host> true` must work).
-- On each host: `agent-gossip`, `perl` (for `setsid`, `alarm`, ms time, and
-  SHA-256), and a `/tmp` with free space. The preflight checks these.
+- On each host: `agent-gossip`, `bun` (for the node supervisor, ms time, and
+  SHA-256), and a `/tmp` with free space. The preflight checks these. The
+  suite needs no other language: the controller copies `lib/host/host.ts` to
+  each host at the start of a run.
 - All hosts must have the same `agent-gossip` version. If not, the run stops,
   unless you add `--allow-skew`.
 
@@ -46,8 +50,10 @@ the host names.
 2. Copy `hosts.example.json` to `hosts.json`. `hosts.json` is in `.gitignore`.
 3. Edit `hosts.json`. Give each host a `name` (the ssh name), a `tag` (2 to 4
    characters, `[a-z0-9]`), a `site` (hosts on 1 LAN share a site), and a
-   `bin`. The `bin` must be an absolute path or start with `$HOME/`: the ssh
-   shell is not a login shell, and `~` does not expand inside quotes.
+   `bin`. Add `bun` if bun is not at `$HOME/.bun/bin/bun`, where its installer
+   puts it (for example `/opt/homebrew/bin/bun`). `bin` and `bun` must be
+   absolute paths or start with `$HOME/`: the ssh shell is not a login shell,
+   and `~` does not expand inside quotes.
 
 ## Run
 
@@ -57,6 +63,7 @@ bun run.ts formation                 # 1 scenario on the default hosts
 bun run.ts delivery --local          # 1 scenario with 3 nodes on the controller
 bun run.ts formation --repeat 3      # 3 runs in a row, for a stability check
 bun run.ts all                       # every scenario except soak
+bun run.ts smoke --local             # what CI runs: formation, delivery, large-file
 bun run.ts soak --hours 8 --mode load
 bun run.ts cleanup                   # stop every suite run on every host
 ```
@@ -112,10 +119,12 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
 - All files of a run are in `/tmp/agent-gossip-tests/<run-id>/`, mode 700.
   `agent-gossip` refuses a state folder that other users can write, and the
   umask of some hosts gives 775.
-- A node starts as `perl -e 'setsid; alarm(ttl); exec' sh -c "agent-gossip ...;
-  true"`. The daemon stops when its parent stops, so the `sh` stays as its
-  parent (`; true` stops `sh` from an exec in place of itself). `perl` gives
-  `setsid` on macOS. The alarm stops the node after the life limit.
+- A node starts as `bun host.ts start <ttl> agent-gossip ...`. `start` spawns
+  a supervisor in a new session (setsid), so neither an ssh hangup nor a
+  Ctrl-C on the controller reaches it, and returns. The supervisor is the
+  parent of the daemon, and the daemon stops when its parent stops. After the
+  life limit, the supervisor sends SIGTERM, then SIGKILL. It costs about 14 MB
+  of memory per node. The warden and the soak sampler start the same way.
 - `leave` does not find a daemon started with `--state-file` (0.16.0). The
   suite stops a node with a signal: SIGTERM, a wait, then SIGKILL.
 - Every kill pattern has a `[/]` so that `pgrep -f` does not match its own

@@ -1,0 +1,118 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const HOST = path.join(import.meta.dir, "host.ts");
+
+const dirs: string[] = [];
+function scratch(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "e2e-host-"));
+  dirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function run(...args: string[]) {
+  const r = Bun.spawnSync([process.execPath, HOST, ...args]);
+  return { code: r.exitCode, out: r.stdout.toString().trim(), err: r.stderr.toString() };
+}
+
+// pgrep -f on a unique marker: the processes of one test, and no others.
+// Real use sends start's stdio to /dev/null or a file. A pipe would stay open in the detached child,
+// and spawnSync would wait on it for the child's whole life.
+function startDetached(...args: string[]): number {
+  return Bun.spawnSync([process.execPath, HOST, "start", ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exitCode;
+}
+
+function pids(marker: string): number[] {
+  const r = Bun.spawnSync(["pgrep", "-f", marker]);
+  return r.stdout.toString().split("\n").filter(Boolean).map(Number);
+}
+
+function ps(pid: number, field: string): string {
+  return Bun.spawnSync(["ps", "-o", `${field}=`, "-p", String(pid)]).stdout.toString().trim();
+}
+
+async function waitFor(check: () => boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return true;
+    await Bun.sleep(100);
+  }
+  return check();
+}
+
+describe("age", () => {
+  test("gives the seconds since the last change", () => {
+    const file = path.join(scratch(), "run.json");
+    writeFileSync(file, "");
+    const past = new Date(Date.now() - 120_000);
+    utimesSync(file, past, past);
+    const secs = Number(run("age", file).out);
+    expect(secs).toBeGreaterThanOrEqual(119);
+    expect(secs).toBeLessThan(130);
+  });
+
+  test("gives 999999 for a missing file, so the warden counts it as stale", () => {
+    expect(run("age", "/nonexistent/run.json").out).toBe("999999");
+  });
+});
+
+describe("sha256", () => {
+  test("matches node:crypto", () => {
+    const file = path.join(scratch(), "blob.bin");
+    const data = Buffer.alloc(3 * 1024 * 1024 + 7, 0xab);
+    writeFileSync(file, data);
+    expect(run("sha256", file).out).toBe(createHash("sha256").update(data).digest("hex"));
+  });
+});
+
+describe("start", () => {
+  test("returns at once and leaves cmd running in its own session", async () => {
+    const marker = `e2e-host-test-${process.pid}-a`;
+    const t0 = Date.now();
+    expect(startDetached("30", "sh", "-c", `sleep 30; : ${marker}`)).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    try {
+      expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
+      const [child] = pids(marker).filter((p) => ps(p, "args").startsWith("sh "));
+      expect(child).toBeDefined();
+      const supervisor = Number(ps(child!, "ppid"));
+      expect(ps(supervisor, "args")).toContain("host.ts supervise");
+      // setsid makes it the leader of a new session and process group, so pgid is its own pid: the
+      // controller's Ctrl-C and an ssh hangup do not reach it. (macOS ps prints 0 for sess.)
+      expect(ps(supervisor, "pgid")).toBe(String(supervisor));
+    } finally {
+      Bun.spawnSync(["pkill", "-9", "-f", marker]);
+    }
+  });
+
+  test("stops cmd after the life limit, and the supervisor with it", async () => {
+    const marker = `e2e-host-test-${process.pid}-b`;
+    startDetached("1", "sh", "-c", `sleep 30; : ${marker}`);
+    try {
+      expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
+      expect(await waitFor(() => pids(marker).length === 0, 5_000)).toBe(true);
+    } finally {
+      Bun.spawnSync(["pkill", "-9", "-f", marker]);
+    }
+  });
+
+  test("a SIGTERM to the supervisor stops cmd", async () => {
+    const marker = `e2e-host-test-${process.pid}-c`;
+    startDetached("30", "sh", "-c", `sleep 30; : ${marker}`);
+    try {
+      expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
+      const supervisor = pids(marker).find((p) => ps(p, "args").includes("host.ts supervise"));
+      expect(supervisor).toBeDefined();
+      process.kill(supervisor!, "SIGTERM");
+      expect(await waitFor(() => pids(marker).length === 0, 5_000)).toBe(true);
+    } finally {
+      Bun.spawnSync(["pkill", "-9", "-f", marker]);
+    }
+  });
+});

@@ -8,11 +8,16 @@ export type Host = {
   tag: string; // short name in nicknames
   site: string; // hosts on one site share a LAN, so mDNS can join them
   bin: string; // absolute path: the ssh shell is not a login shell
+  bun?: string; // absolute path or $HOME/...; default DEFAULT_BUN, where the bun installer puts it
   personal?: boolean; // a personal machine: used only when named with --allow-personal
 };
 
-// `--local`: every node runs on the controller, with no ssh.
-export const LOCAL: Host = { name: "local", tag: "loc", site: "local", bin: "agent-gossip" };
+export const DEFAULT_BUN = "$HOME/.bun/bin/bun";
+
+// `--local`: every node runs on the controller, with no ssh, under the bun that runs the controller.
+export const LOCAL: Host = { name: "local", tag: "loc", site: "local", bin: "agent-gossip", bun: process.execPath };
+
+export const bunOf = (h: Host) => h.bun ?? DEFAULT_BUN;
 
 const TAG = /^[a-z0-9]{2,4}$/;
 
@@ -23,8 +28,14 @@ export function parseHosts(text: string, source: string): Host[] {
     if (!h.name || !TAG.test(h.tag) || !h.site || !h.bin) {
       throw new Error(`${source}: bad host ${JSON.stringify(h)} (need name, tag [a-z0-9]{2,4}, site, bin)`);
     }
-    if (!h.bin.startsWith("/") && !h.bin.startsWith("$HOME/")) {
-      throw new Error(`${source}: bin of ${h.name} must be absolute or start with $HOME/`);
+    for (const key of ["bin", "bun"] as const) {
+      const value = h[key];
+      if (value === undefined) continue;
+      if (!value.startsWith("/") && !value.startsWith("$HOME/")) {
+        throw new Error(`${source}: ${key} of ${h.name} must be absolute or start with $HOME/`);
+      }
+      // Both go unquoted into every script.
+      if (!/^[A-Za-z0-9$._\/-]+$/.test(value)) throw new Error(`${source}: ${key} of ${h.name} has a shell character`);
     }
   }
   if (new Set(list.map((h) => h.tag)).size !== list.length) throw new Error(`${source}: tags must be unique`);

@@ -33,20 +33,20 @@ describe("kill patterns", () => {
 });
 
 describe("scripts", () => {
-  test("start script: mode 700 folder, setsid, alarm, wrapper with ; true", () => {
+  test("start script: mode 700 folder, the daemon under a host.ts supervisor", () => {
     expect(S.mkRunDir(run)).toBe(`mkdir -p /tmp/agent-gossip-tests/${run} && chmod 700 /tmp/agent-gossip-tests /tmp/agent-gossip-tests/${run}`);
     const nick = safeId(`${run}-mm1-0`);
     const s = S.startNode("$HOME/.cargo/bin/agent-gossip", run, { verb: "create", nick, lookup: "mdns,dht" }, 900);
-    expect(s).toContain("POSIX::setsid(); alarm(shift @ARGV); exec @ARGV' 900 sh -c ");
-    expect(s).toContain("; true'");
+    expect(s).toStartWith(`"$AGT_BUN" /tmp/agent-gossip-tests/${run}/host.ts start 900 $HOME/.cargo/bin/agent-gossip create --nickname`);
     expect(s).toContain(`--state-file /tmp/agent-gossip-tests/${run}/${nick}.json`);
-    // The inner sh, not the outer one, expands $HOME.
-    expect(s).toContain("sh -c '$HOME/.cargo/bin/agent-gossip create --nickname");
-    expect(s.endsWith("&")).toBe(true);
+    expect(s).toEndWith(`2>/tmp/agent-gossip-tests/${run}/${nick}.err`);
   });
   test("start script: ttl is at least 60 s", () => {
     const s = S.startNode("agent-gossip", run, { verb: "create", nick: safeId(`${run}-loc-0`) }, 1);
-    expect(s).toContain("exec @ARGV' 60 sh -c");
+    expect(s).toContain("host.ts start 60 agent-gossip");
+  });
+  test("every script gets the host's bun, exported for the warden and sampler", () => {
+    expect(S.withBun("$HOME/.bun/bin/bun", "echo hi")).toBe("AGT_BUN=$HOME/.bun/bin/bun; export AGT_BUN\necho hi");
   });
   test("daemon args refuse shell characters", () => {
     expect(() => S.daemonArgs({ verb: "create", nick: safeId(`${run}-loc-1`), lookup: "mdns;reboot" })).toThrow();
@@ -59,22 +59,25 @@ describe("scripts", () => {
     expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}`);
     expect(s).toContain(`-name '${run}-*'`);
     expect(s).not.toContain("rm -rf /tmp/agent-gossip-tests/\n");
+    // A sweep by another agent-gossip start can refill the folder while rm empties it.
+    expect(s).toContain(`while [ -e /tmp/agent-gossip-tests/${run} ] && [ $i -lt 5 ]`);
   });
-  test("stop skips the sh wrapper and signals the daemon", () => {
+  test("stop skips the supervisor and signals the daemon", () => {
     const s = S.stopNode(run, safeId(`${run}-loc-1`), "TERM");
-    expect(s).toContain(`"sh "*|perl*) ;;`);
+    expect(s).toContain(`*"host.ts supervise "*) ;;`);
     expect(s).toContain("kill -TERM");
   });
   test("message text is stamped with the host time", () => {
     const s = S.sendBroadcast("agent-gossip", gossipId("43fG41A8Mci12x6cnvyv5vbh"), safeId(`${run}-loc-0`), "agt:x:y:bc:0");
-    expect(s).toContain(`--text 'agt:x:y:bc:0:'"$(perl`);
+    expect(s).toContain(`--text 'agt:x:y:bc:0:'"$("$AGT_BUN" -e`);
   });
 });
 
 describe("warden and sampler", () => {
-  test("warden spares itself and removes the run", () => {
+  test("warden spares itself and its supervisor, and removes the run", () => {
     const s = S.wardenScript(run, 300);
-    expect(s).toContain(`[ "$p" = "$$" ] || kill -TERM`);
+    expect(s).toContain(`[ "$p" = "$$" ] || [ "$p" = "$PPID" ] || kill -TERM`);
+    expect(s).toContain(`host.ts age /tmp/agent-gossip-tests/${run}/run.json`);
     expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}`);
     expect(s).toContain("-gt 300");
   });
@@ -82,9 +85,21 @@ describe("warden and sampler", () => {
     expect(new RegExp(S.runPattern(run)).test(`sh /tmp/agent-gossip-tests/${run}/warden.sh`)).toBe(true);
     expect(new RegExp(S.runPattern(run)).test(`sh /tmp/agent-gossip-tests/${run}/sampler.sh`)).toBe(true);
   });
-  test("sampler skips sh and perl and has the rss guard", () => {
+  test("sampler skips the supervisor and sh, and has the rss guard", () => {
     const s = S.samplerScript(run, "agent-gossip", gossipId("43fG41A8Mci12x6cnvyv5vbh"), 600, 2097152);
-    expect(s).toContain(`"sh "*|perl*|"") continue`);
+    expect(s).toContain(`*"host.ts supervise "*|"sh "*|"") continue`);
     expect(s).toContain(`-gt 2097152`);
+  });
+});
+
+describe("startWarden", () => {
+  test("copies host.ts into the run folder, then starts the warden under it", () => {
+    const s = S.startWarden(run, 300, 900, "console.log(1);");
+    expect(s).toContain(`cat > /tmp/agent-gossip-tests/${run}/host.ts <<'AGT_HOST'\nconsole.log(1);\nAGT_HOST`);
+    expect(s).toContain(`host.ts start 900 sh /tmp/agent-gossip-tests/${run}/warden.sh`);
+    expect(s.indexOf("host.ts <<")).toBeLessThan(s.indexOf("host.ts start"));
+  });
+  test("refuses a host.ts that would end the heredoc early", () => {
+    expect(() => S.startWarden(run, 300, 900, "a\nAGT_HOST\nb")).toThrow();
   });
 });

@@ -1,5 +1,5 @@
 import { fmtS } from "../lib/analysis/analysis.ts";
-import { runDir } from "../lib/scripts/scripts.ts";
+import { NOW_MS, runDir, sha256 } from "../lib/scripts/scripts.ts";
 import { q } from "../lib/shell/shell.ts";
 import { deliveryCheck, EventLog, farSlot, findUrls, formGossip, layout, type Scenario } from "./common.ts";
 
@@ -8,7 +8,6 @@ import { deliveryCheck, EventLog, farSlot, findUrls, formGossip, layout, type Sc
 // send_broadcast wedged the whole mesh in fleet-e2e 2026-08-27. After each
 // transfer, a broadcast checks that the mesh still delivers.
 const SIZES_MB = [10, 100];
-const SHA = `perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile(shift)->hexdigest'`;
 
 export const largeFile: Scenario = {
   name: "large-file",
@@ -26,7 +25,7 @@ export const largeFile: Scenario = {
     let pass = true;
     for (const [i, mb] of SIZES_MB.entries()) {
       const src = `${dir}/blob-${mb}m.bin`;
-      const made = await ctx.cluster.exec(worker.host, `head -c ${mb * 1048576} /dev/urandom > ${src} && ${SHA} ${src}`, 120_000);
+      const made = await ctx.cluster.exec(worker.host, `head -c ${mb * 1048576} /dev/urandom > ${src} && ${sha256(ctx.cluster.runId, src)}`, 120_000);
       const sha = made.stdout.trim();
       const call = await ctx.cluster.cmd(initiator, ["a2a", "call", "--gossip", f.gossip, "--nickname", initiator.nick,
         "--to", worker.nick, "--method", "SendMessage", "--label", `large-file ${mb} MB`, "--text", `send ${mb} MB`]);
@@ -51,10 +50,10 @@ export const largeFile: Scenario = {
       const r = await ctx.cluster.exec(
         initiator.host,
         [
-          `s=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')`,
+          `s=$(${NOW_MS})`,
           `${initiator.host.bin} a2a fetch ${q(url)} > ${dst} 2>${dir}/fetch.err; rc=$?`,
-          `e=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')`,
-          `sz=$(wc -c < ${dst} | tr -d ' '); h=$(${SHA} ${dst}); rm -f ${dst}`,
+          `e=$(${NOW_MS})`,
+          `sz=$(wc -c < ${dst} | tr -d ' '); h=$(${sha256(ctx.cluster.runId, dst)}); rm -f ${dst}`,
           `echo "FETCH $s $e $rc $sz $h"`,
         ].join("\n"),
         900_000,

@@ -89,7 +89,7 @@ export async function awaitDelivery(ctx: Ctx, gossip: GossipId, nodes: Node[], e
 // Stop the nodes of one sub-run so the next one starts clean. Fails loud
 // if anything is left, because a leftover changes the next numbers.
 export async function resetCluster(ctx: Ctx) {
-  const dirty = await ctx.cluster.cleanup();
+  const dirty = await ctx.cluster.reset();
   if (dirty.length) throw new Error(`leftovers between cases: ${dirty.join("; ")}`);
 }
 

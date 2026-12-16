@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Run end-to-end scenarios for agent-gossip on real hosts, or on this machine.
 //
-//   bun run.ts <scenario|all> [--local] [--repeat N] [--option A|B]
+//   bun run.ts <scenario|all|smoke> [--local] [--repeat N] [--option A|B]
 //              [--relay-url URL[,URL...]] [--lookup LIST] [--hosts tag,tag]
 //              [--ttl SECS] [--period MS] [--force] [--allow-skew]
 //              [--allow-personal NAME[,NAME...]] [--heartbeat-min M]
@@ -33,6 +33,9 @@ import { relayLadder } from "./scenarios/relay-ladder.ts";
 
 const CORE: Scenario[] = [formation, lookup, paths, delivery, relayLadder, churn, cap];
 const EXTRA: Scenario[] = [leftovers, beaconChurn, lateJoiner, directedCap, largeFile, taskFlow];
+// `smoke` is what CI runs with --local on every change to the app or the suite:
+// short, and no lookup but loopback.
+const SMOKE: Scenario[] = [formation, delivery, largeFile];
 // `all` runs CORE and EXTRA. soak runs only when named: it takes hours.
 const SCENARIOS: Scenario[] = [...CORE, ...EXTRA, soak];
 const ROOT = import.meta.dir;
@@ -61,7 +64,7 @@ const { values: opt, positionals } = parseArgs({
 });
 
 function usage(): never {
-  console.error(`usage: bun run.ts <${SCENARIOS.map((s) => s.name).join("|")}|all|preflight|cleanup> [options]`);
+  console.error(`usage: bun run.ts <${SCENARIOS.map((s) => s.name).join("|")}|all|smoke|preflight|cleanup> [options]`);
   for (const s of SCENARIOS) console.error(`  ${s.name.padEnd(13)} ${s.about}`);
   process.exit(64);
 }
@@ -133,8 +136,8 @@ async function runOne(s: Scenario, hosts: Host[], args: Args): Promise<Outcome> 
   try {
     await cluster.preflight();
     results.table(
-      ["Host", "Version", "Clock offset ms", "RTT ms", "/tmp disk"],
-      [...cluster.facts.values()].map((f) => [f.host, f.version, f.offsetMs.toFixed(0), f.rttMs, f.disk]),
+      ["Host", "Version", "Bun", "Clock offset ms", "RTT ms", "/tmp disk"],
+      [...cluster.facts.values()].map((f) => [f.host, f.version, f.bun, f.offsetMs.toFixed(0), f.rttMs, f.disk]),
     );
     results.line(`Run ${runId}. Lookup ${args.lookup}. Poll period ${cluster.opts.periodMs} ms. Node life limit ${cluster.opts.ttlSecs} s.`);
     results.line();
@@ -206,7 +209,7 @@ async function main(): Promise<number> {
     await preflightCommand(hosts);
     return 0;
   }
-  const list = what === "all" ? [...CORE, ...EXTRA] : SCENARIOS.filter((s) => s.name === what);
+  const list = what === "all" ? [...CORE, ...EXTRA] : what === "smoke" ? SMOKE : SCENARIOS.filter((s) => s.name === what);
   if (list.length === 0) usage();
   const args = scenarioArgs();
   const repeat = Math.max(1, Number(opt.repeat) || 1);
