@@ -36,9 +36,14 @@ export const ANY_RUN_PATTERN = "[/]tmp/agent-gossip-tests/r[0-9a-f-]*/";
 // Every script starts with this, so the builders below can call the host's bun. Exported: the
 // warden and sampler files run in a child sh, and the supervisor runs them.
 // `$HOME/` stays outside the quotes so that the host's sh expands it.
-export function withBun(bun: string, script: string): string {
-  const path = bun.startsWith("$HOME/") ? `"$HOME"/${q(bun.slice("$HOME/".length))}` : q(bun);
-  return `AGT_BUN=${path}; export AGT_BUN\n${script}`;
+const hostPath = (p: string) => (p.startsWith("$HOME/") ? `"$HOME"/${q(p.slice("$HOME/".length))}` : q(p));
+
+// `binDir` is the folder of the agent-gossip the run tests. It goes first on PATH, so that whatever
+// runs a bare `agent-gossip` during the run (a child, a skill) gets that build, not one the host has
+// installed.
+export function withBun(bun: string, script: string, binDir?: string): string {
+  const path = binDir === undefined ? "" : `PATH=${hostPath(binDir)}:"$PATH"; export PATH\n`;
+  return `AGT_BUN=${hostPath(bun)}; export AGT_BUN\n${path}${script}`;
 }
 
 const BUN = `"$AGT_BUN"`;
@@ -277,7 +282,7 @@ export function findTools(): string {
     `  p=$(found "$(command -v "$1" 2>/dev/null)")`,
     `  [ -n "$p" ] || p=$(found "$("\${SHELL:-/bin/sh}" -lc "command -v $1" </dev/null 2>/dev/null | tail -n 1)")`,
     `  if [ -z "$p" ]; then`,
-    `    for d in /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/.bun/bin" "$HOME/.local/bin"; do`,
+    `    for d in /opt/homebrew/bin /home/linuxbrew/.linuxbrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/.bun/bin" "$HOME/.local/bin"; do`,
     `      [ -x "$d/$1" ] && { p="$d/$1"; break; }`,
     `    done`,
     `  fi`,

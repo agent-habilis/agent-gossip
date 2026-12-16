@@ -50,6 +50,15 @@ describe("scripts", () => {
     expect(S.withBun("$HOME/.bun/bin/bun", "echo hi")).toBe(`AGT_BUN="$HOME"/'.bun/bin/bun'; export AGT_BUN\necho hi`);
     expect(S.withBun("/tmp/bun tools/bun", "")).toStartWith(`AGT_BUN='/tmp/bun tools/bun';`);
   });
+  test("the folder of the build under test goes first on PATH", () => {
+    const s = S.withBun("/b/bun", "command -v agent-gossip", `/tmp/agent-gossip-tests/${run}-bin`);
+    expect(s).toContain(`PATH='/tmp/agent-gossip-tests/${run}-bin':"$PATH"; export PATH`);
+    const dir = require("node:fs").mkdtempSync(`${require("node:os").tmpdir()}/e2e-path-`);
+    require("node:fs").writeFileSync(`${dir}/agent-gossip`, "#!/bin/sh\n", { mode: 0o755 });
+    const found = Bun.spawnSync(["sh", "-c", S.withBun("/b/bun", "command -v agent-gossip", dir)]).stdout.toString().trim();
+    require("node:fs").rmSync(dir, { recursive: true });
+    expect(found).toBe(`${dir}/agent-gossip`);
+  });
   test("daemon args refuse shell characters", () => {
     expect(() => S.daemonArgs({ verb: "create", nick: safeId(`${run}-loc-1`), lookup: "mdns;reboot" })).toThrow();
   });

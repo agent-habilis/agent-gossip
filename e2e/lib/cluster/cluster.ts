@@ -58,7 +58,8 @@ export class Cluster {
   ) {
     this.hosts = resolved.map((h) => ({ ...h, bin: this.binOf(h) }));
     for (const h of this.hosts) {
-      this.transports.set(h.name, opts.local ? new LocalTransport(h) : new SshTransport(h, runId));
+      const binDir = h.bin.slice(0, h.bin.lastIndexOf("/"));
+      this.transports.set(h.name, opts.local ? new LocalTransport(h, binDir) : new SshTransport(h, runId, binDir));
     }
   }
 

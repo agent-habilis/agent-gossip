@@ -32,9 +32,13 @@ export function localHost(bin: string | undefined): HostEntry {
 
 const TAG = /^[a-z0-9]{2,4}$/;
 
-// `user@mac-mini.lan` gives `macm`.
+// The initials of the leading parts of the host name, then its last part: `lab-pi3` gives `lpi3`,
+// `user@mac-mini.lan` gives `mmin`. Names often share a prefix (a site) and differ at the end.
 export function tagOf(name: string): string {
-  return name.replace(/^.*@/, "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 4);
+  const host = name.replace(/^.*@/, "").split(".")[0]!.toLowerCase();
+  const parts = host.split(/[^a-z0-9]+/).filter(Boolean);
+  const last = parts.pop() ?? "";
+  return (parts.map((p) => p[0]).join("") + last).slice(0, 4);
 }
 
 // bin and bun go unquoted into every script, and the remote sh is not a login

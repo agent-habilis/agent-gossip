@@ -12,8 +12,10 @@ pub(crate) fn run(args: &[String]) -> TaskOutcome {
     } else {
         args.to_vec()
     };
+    let probe = Invocation::new("bun").args(["--version"]).silent();
+    if probe.run().is_err() {
+        return Err("the e2e suite needs bun: https://bun.sh".into());
+    }
     let suite = repo_root().join("e2e").join("run.ts");
-    let bun = Invocation::new("bun").args([suite]).args(&args);
-    bun.run()
-        .map_err(|error| format!("{error} (the e2e suite needs bun: https://bun.sh)").into())
+    Invocation::new("bun").args([suite]).args(&args).run()
 }
