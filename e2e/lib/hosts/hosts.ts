@@ -95,6 +95,9 @@ export function selectHosts(all: HostEntry[], tags: string[] | null, allowPerson
     if (!allowed(h)) throw new Error(`${h.name} is a personal host: name it with --allow-personal ${h.name} to use it`);
     return h;
   });
+  // Once by name and once by tag is still twice: two wardens in one run folder, two copies to one file.
+  const twice = picked.find((h, i) => picked.indexOf(h) !== i);
+  if (twice) throw new Error(`--hosts names ${twice.name} twice`);
   return picked;
 }
 

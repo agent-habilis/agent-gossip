@@ -141,7 +141,7 @@ async function runOne(s: Scenario, hosts: ResolvedHost[], args: Args, bins: Bina
     local: opt.local,
     // A soak runs for hours: its nodes need a longer life limit than the default.
     ttlSecs: s.name === "soak" ? Math.max(Number(opt.ttl), args.soakHours * 3600 + 3600) : Number(opt.ttl),
-    heartbeatStaleSecs: Number(opt["heartbeat-min"]) * 60,
+    heartbeatStaleSecs: heartbeatStaleSecs(),
     periodMs: Number(opt.period),
     force: opt.force,
     allowSkew: opt["allow-skew"],
@@ -218,6 +218,8 @@ async function preflightCommand(hosts: ResolvedHost[], bins: Binaries) {
   const cluster = new Cluster(newRunId(), hosts, results, {
     local: opt.local, ttlSecs: 60, heartbeatStaleSecs: 120, periodMs: 1000, force: true, allowSkew: true,
   }, bins);
+  // As in runOne: a Ctrl-C after the wardens start must still clean up.
+  active = cluster;
   try {
     await cluster.preflight();
     for (const f of cluster.facts.values()) console.log(JSON.stringify(f));
@@ -225,12 +227,24 @@ async function preflightCommand(hosts: ResolvedHost[], bins: Binaries) {
     const dirty = await cluster.cleanup();
     if (dirty.length) console.error(`LEFTOVERS: ${dirty.join("; ")}`);
     await cluster.close();
+    active = null;
   }
+}
+
+// The controller touches the heartbeat every 60 s and the warden checks it every 30 s, so a stale
+// time under 2 min lets the warden clean up a run whose controller is fine.
+function heartbeatStaleSecs(): number {
+  const minutes = Number(opt["heartbeat-min"]);
+  if (!Number.isInteger(minutes) || minutes < 2) {
+    throw new Error(`--heartbeat-min must be a whole number of minutes, 2 or more, not ${opt["heartbeat-min"]}`);
+  }
+  return minutes * 60;
 }
 
 async function main(): Promise<number> {
   const what = positionals[0] ?? usage();
   const entries = pickHosts();
+  heartbeatStaleSecs();
   if (what === "cleanup") {
     await cleanupCommand(entries);
     return 0;

@@ -41,6 +41,11 @@ describe("hosts", () => {
     expect(() => parseHosts(`[{"name":"hh","personal":"true"}]`, "t")).toThrow(/must be true or false/);
     expect(parseHosts(`[{"name":"hh","personal":true}]`, "t")[0]!.personal).toBe(true);
   });
+  test("a host named twice in --hosts is refused, by name and tag too", async () => {
+    const all = parseHosts(await example(), "example");
+    expect(() => selectHosts(all, ["pi", "pi"], [])).toThrow(/names pi twice/);
+    expect(() => selectHosts(all, ["mac-mini", "mmin"], [])).toThrow(/names mac-mini twice/);
+  });
   test("a host with no name is refused", () => {
     expect(() => parseHosts(`[{"tag":"hh"}]`, "t")).toThrow(/needs a name/);
   });
