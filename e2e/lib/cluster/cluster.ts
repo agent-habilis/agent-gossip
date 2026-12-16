@@ -377,7 +377,7 @@ export class Cluster {
       this.hosts.map(async (h) => {
         const dir = S.runDir(this.runId);
         const r = await this.t(h)
-          .run(`for f in ${dir}/*.err; do [ -s "$f" ] && { echo "== $f"; tail -c 600 "$f"; echo; }; done 2>/dev/null; true`, 30_000)
+          .run(`${S.ROOT_OK} || exit 0; for f in ${dir}/*.err; do [ -s "$f" ] && { echo "== $f"; tail -c 600 "$f"; echo; }; done 2>/dev/null; true`, 30_000)
           .catch(() => null);
         if (r?.stdout.trim()) this.results.file(`node-errors-${h.tag}.txt`, r.stdout);
       }),
@@ -393,6 +393,7 @@ export class Cluster {
   // (`final`), also remove the build and what the run made on the host, so that the host is as the
   // preflight found it. Returns the hosts with leftovers; the run fails if the list is not empty.
   async cleanup(final = true): Promise<string[]> {
+    if (final) this.stopBeat();
     const dirty: string[] = [];
     await Promise.all(
       this.hosts.map(async (h) => {
@@ -419,9 +420,13 @@ export class Cluster {
     return this.cleanup(false);
   }
 
-  async close() {
+  private stopBeat() {
     if (this.beat) clearInterval(this.beat);
     this.beat = null;
+  }
+
+  async close() {
+    this.stopBeat();
     await Promise.all([...this.transports.values()].map((t) => t.close().catch(() => {})));
   }
 }

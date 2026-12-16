@@ -6,6 +6,7 @@ import * as S from "./scripts.ts";
 const run = safeId("r251121120000-ab12");
 const FOUND: S.Found = { root: true, base: true };
 const R = "/tmp/agent-gossip-tests-$(id -u)";
+const BASE = `"$(case "\${AGENT_GOSSIP_RUNTIME_DIR:-}" in (/*) printf '%s' "$AGENT_GOSSIP_RUNTIME_DIR" ;; (*) printf '/tmp/agent-gossip-%s' "$(id -u)" ;; esac)"`;
 
 describe("kill patterns", () => {
   const regex = (pattern: string) => new RegExp(pattern);
@@ -147,7 +148,7 @@ describe("leave the host as found", () => {
   test("the end of the run removes the build and the folders the run made", () => {
     const s = S.cleanupRun(run, made);
     expect(s).toContain(`rm -rf ${R}/${run}-bin`);
-    expect(s).toContain(`find "\${AGENT_GOSSIP_RUNTIME_DIR:-/tmp/agent-gossip-$(id -u)}" -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`);
+    expect(s).toContain(`find ${BASE} -maxdepth 2 -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`);
     expect(s).toContain(`rmdir ${R} 2>/dev/null`);
   });
   test("a folder the host had stays", () => {
@@ -157,14 +158,14 @@ describe("leave the host as found", () => {
   });
   test("a reset between cases keeps the build and the folders", () => {
     const s = S.cleanupRun(run, null);
-    expect(s).not.toContain(`${run}-bin`);
+    expect(s).not.toContain(`rm -rf ${R}/${run}-bin`);
     expect(s).not.toContain(`rmdir ${R}`);
   });
   test("the final leftover check counts the build and a made folder with only folders in it", () => {
     const s = S.leftovers(run, made);
     expect(s).toContain(`[ -e ${R}/${run}-bin ] && echo`);
     expect(s).toContain(`dirs_only ${R}`);
-    expect(s).toContain(`dirs_only "\${AGENT_GOSSIP_RUNTIME_DIR:-/tmp/agent-gossip-$(id -u)}"`);
+    expect(s).toContain(`dirs_only ${BASE}`);
   });
   test("the warden restores the host too", () => {
     const s = S.wardenScript(run, 300, made);
@@ -223,9 +224,48 @@ describe("host safety", () => {
     expect(pat.test(`/tmp/agent-gossip-tests-501/r251121120000-ab13-bin/agent-gossip`)).toBe(false);
   });
   test("a reset keeps the warden, the end of the run stops it", () => {
-    expect(S.cleanupRun(run, null)).toContain(`*/warden.sh*) ;;`);
-    expect(S.leftovers(run, null)).toContain(`*/warden.sh*) ;;`);
-    expect(S.cleanupRun(run, FOUND)).not.toContain("warden.sh");
+    expect(S.cleanupRun(run, null)).toContain(`${run}-bin/warden[.]sh`);
+    expect(S.leftovers(run, null)).toContain(`${run}-bin/warden[.]sh`);
+    expect(S.cleanupRun(run, FOUND)).toContain("run_pids() { w=;");
+  });
+  test("a reset spares the warden's process group, its short checks too, and counts the rest", async () => {
+    const id = safeId("r200101000000-beef");
+    const root = "/tmp/agent-gossip-tests-0";
+    // A detached warden (a new session, as host.ts start makes) with a child that matches the run
+    // pattern but not warden.sh, like its host.ts age check; and a node outside that group.
+    const warden = Bun.spawn(["sh", "-c", `sh -c 'sleep 30; true' ${root}/${id}-bin/host.ts & wait`, `${root}/${id}-bin/warden.sh`], { detached: true, stdio: ["ignore", "ignore", "ignore"] });
+    const node = Bun.spawn(["sh", "-c", "sleep 30; true", `${root}/${id}/n.json`], { stdio: ["ignore", "ignore", "ignore"] });
+    try {
+      await Bun.sleep(300);
+      const count = (script: string) => /LEFT procs=(\d+)/.exec(Bun.spawnSync(["sh", "-c", script]).stdout.toString())?.[1];
+      expect(count(S.leftovers(id, null))).toBe("1");
+      expect(count(S.leftovers(id, FOUND))).toBe("3");
+    } finally {
+      try { process.kill(-warden.pid, "SIGKILL"); } catch {}
+      node.kill("SIGKILL");
+    }
+  });
+  test("a relative AGENT_GOSSIP_RUNTIME_DIR is ignored, as agent-gossip ignores it", () => {
+    const base = (env: string | undefined) =>
+      Bun.spawnSync(["sh", "-c", `printf '%s' ${BASE}`], { env: { ...process.env, AGENT_GOSSIP_RUNTIME_DIR: env ?? "" } }).stdout.toString();
+    const uid = String(process.getuid!());
+    expect(base(".")).toBe(`/tmp/agent-gossip-${uid}`);
+    expect(base(undefined)).toBe(`/tmp/agent-gossip-${uid}`);
+    expect(base("/srv/my base")).toBe("/srv/my base");
+  });
+  test("the cleanup does not remove inside a parent folder that is a link", () => {
+    const dir = tmp("e2e-link-");
+    fs.mkdirSync(`${dir}/victim/${run}`, { recursive: true });
+    fs.symlinkSync(`${dir}/victim`, `${dir}/root`);
+    try {
+      Bun.spawnSync(["sh", "-c", S.cleanupRun(run, FOUND).replaceAll(R, `${dir}/root`)]);
+      expect(fs.existsSync(`${dir}/victim/${run}`)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("the heartbeat touch has no run path in its command line", () => {
+    expect(S.touchHeartbeat(run)).toBe(`cd ${R}/${run}-bin && touch run.json && echo BEAT`);
   });
   test("a path of the kept folder stays expandable", () => {
     expect(S.shellPath(S.binFile(run))).toBe(`${R}/'${run}-bin/agent-gossip'`);

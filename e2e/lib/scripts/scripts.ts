@@ -22,9 +22,11 @@ export const binFile = (runId: SafeId) => `${keepDir(runId)}/agent-gossip`;
 // What the host had before the run, so that the end of the run leaves it so:
 // the suite's parent folder and agent-gossip's runtime folder.
 export type Found = { root: boolean; base: boolean };
-// The runtime base of agent-gossip, as agent-gossip picks it: AGENT_GOSSIP_RUNTIME_DIR, else
-// /tmp/agent-gossip-<uid>. Quoted: the variable can hold a space.
-const BASE = `"\${AGENT_GOSSIP_RUNTIME_DIR:-/tmp/agent-gossip-$(id -u)}"`;
+// The runtime base of agent-gossip, as agent-gossip picks it (runtime_base_with): an absolute
+// AGENT_GOSSIP_RUNTIME_DIR, else /tmp/agent-gossip-<uid>. agent-gossip ignores a relative one, and
+// so must the suite: it would search, and rmdir in, the folder the script runs in. Quoted: the
+// variable can hold a space. The `(pattern)` form of case: a bare `)` would end the $( early.
+const BASE = `"$(case "\${AGENT_GOSSIP_RUNTIME_DIR:-}" in (/*) printf '%s' "$AGENT_GOSSIP_RUNTIME_DIR" ;; (*) printf '/tmp/agent-gossip-%s' "$(id -u)" ;; esac)"`;
 
 // Run folders as ps shows them, the uid expanded. `[/]` keeps a pattern from matching the sh that
 // runs pgrep. BRE and ERE read it the same, so grep and pgrep take it alike.
@@ -118,7 +120,7 @@ function removeDir(dir: string): string {
 
 // The parent of the runs is the user's own folder, not a link: /tmp is open to every user, and a link
 // planted there would point the mkdir, the chmod and every rm of the suite into another folder.
-const ROOT_OK = `[ -d ${RUNS_ROOT} ] && [ ! -L ${RUNS_ROOT} ] && [ -O ${RUNS_ROOT} ]`;
+export const ROOT_OK = `[ -d ${RUNS_ROOT} ] && [ ! -L ${RUNS_ROOT} ] && [ -O ${RUNS_ROOT} ]`;
 
 // The run folders must be mode 700: agent-gossip refuses a state folder that other users can write,
 // and the umask of some hosts gives 775.
@@ -229,18 +231,27 @@ export function cleanupRun(runId: SafeId, found: Found | null): string {
     `i=0; while [ -n "$(run_pids)" ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done`,
     `kill -9 $(run_pids) 2>/dev/null; sleep 1`,
     `${leftoverFind(runId)} | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
-    removeDir(runDir(runId)),
-    ...(found ? [removeDir(keepDir(runId)), restoreHost(found)] : []),
+    // Only in the user's own parent folder: the cleanup also runs after a preflight that refused it.
+    `if ${ROOT_OK}; then`,
+    `  ${removeDir(runDir(runId))}`,
+    ...(found ? [`  ${removeDir(keepDir(runId))}`] : []),
+    `fi`,
+    ...(found ? [restoreHost(found)] : []),
     `true`,
   ].join("\n");
 }
 
-// A sh function that prints the pids of the run, without the warden and its supervisor unless
-// `withWarden`.
+// A sh function that prints the live pids of the run. Without `withWarden`, it spares the process
+// group of the warden: host.ts start makes the supervisor a session leader, so the group holds the
+// supervisor, the warden and its short `host.ts age` checks, and nothing else. A pid with no group
+// left has exited since pgrep.
 function runPids(runId: SafeId, withWarden: boolean): string {
   const pat = q(runPattern(runId));
-  const skip = withWarden ? "" : `*/warden.sh*) ;; `;
-  return `run_pids() { for p in $(pgrep -f ${pat}); do case "$(ps -o args= -p "$p" 2>/dev/null)" in ${skip}*) echo "$p" ;; esac; done; }`;
+  const pgid = `ps -o pgid= -p "$p" 2>/dev/null | tr -d ' '`;
+  const warden = withWarden
+    ? `w=`
+    : `w=$(for p in $(pgrep -f ${q(`${ROOT_PATTERN}/${runId}-bin/warden[.]sh`)}); do ${pgid}; done)`;
+  return `run_pids() { ${warden}; for p in $(pgrep -f ${pat}); do g=$(${pgid}); [ -n "$g" ] || continue; [ -n "$w" ] && printf '%s\\n' "$w" | grep -qx "$g" && continue; echo "$p"; done; }`;
 }
 
 // Print `LEFT procs=<n> files=<n>` and the names of what is left. With
@@ -301,7 +312,7 @@ export function cleanupAllRuns(): string {
     // Only the suite uses it, so an empty one goes too.
     `  rmdir ${RUNS_ROOT} 2>/dev/null`,
     `elif [ -e ${RUNS_ROOT} ] || [ -L ${RUNS_ROOT} ]; then echo "NOTOWN ${RUNS_ROOT}"; fi`,
-    `find ${BASE} -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`,
+    `find ${BASE} -maxdepth 2 -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`,
     `echo CLEAN`,
   ].join("\n");
 }
@@ -369,7 +380,8 @@ export function linkBinary(runId: SafeId, bin: string): string {
 // meanwhile stays.
 function restoreHost(found: Found): string {
   return [
-    found.base ? "" : `find ${BASE} -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`,
+    // Depth 2: a mesh folder or locks/, and a .chunks folder in a mesh folder.
+    found.base ? "" : `find ${BASE} -maxdepth 2 -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`,
     found.root ? "" : `rmdir ${RUNS_ROOT} 2>/dev/null`,
     `true`,
   ].filter(Boolean).join("\n");
@@ -428,8 +440,7 @@ export function wardenScript(runId: SafeId, staleSecs: number, found: Found, che
     `  for p in $(pgrep -f ${pat}); do [ "$p" = "$$" ] || [ "$p" = "$PPID" ] || kill -9 "$p" 2>/dev/null; done`,
     `  sleep 1`,
     `  ${leftoverFind(runId)} | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
-    `  ${removeDir(runDir(runId))}`,
-    `  ${removeDir(keepDir(runId))}`,
+    `  if ${ROOT_OK}; then ${removeDir(runDir(runId))}; ${removeDir(keepDir(runId))}; fi`,
     `  ${restoreHost(found).split("\n").join("\n  ")}`,
     `  exit 0`,
     `done`,
@@ -453,7 +464,10 @@ export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, h
   ].join("\n");
 }
 
-export const touchHeartbeat = (runId: SafeId) => `touch ${heartbeatFile(runId)} && echo BEAT`;
+// From inside the kept folder: a `touch` with the path in its command line would match the run
+// pattern, and a cleanup at that moment would count it as a leftover. Once the folder is gone, cd
+// fails, and the beat makes no new file.
+export const touchHeartbeat = (runId: SafeId) => `cd ${keepDir(runId)} && touch run.json && echo BEAT`;
 
 // The soak sampler: one per host and run, a child of the run like a node.
 // Every `everySecs` it writes 1 JSON line per daemon of the run to
