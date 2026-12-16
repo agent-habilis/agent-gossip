@@ -71,8 +71,9 @@ export type Expect = { receiver: string; sender: string; kind: "bc" | "dm"; seq:
 
 // Poll every node until each expected message arrived once, or the timeout.
 // Keeps polling 2 more rounds after that, so late duplicates are counted.
-export async function awaitDelivery(ctx: Ctx, gossip: GossipId, nodes: Node[], expected: Expect[], timeoutMs: number) {
-  const receipts: Receipt[] = [];
+// `prior`: receipts read before, by a caller that polls as it sends.
+export async function awaitDelivery(ctx: Ctx, gossip: GossipId, nodes: Node[], expected: Expect[], timeoutMs: number, prior: Receipt[] = []) {
+  const receipts: Receipt[] = [...prior];
   const t0 = Date.now();
   let extra = 0;
   while (Date.now() - t0 < timeoutMs) {

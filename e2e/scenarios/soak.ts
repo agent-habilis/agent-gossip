@@ -1,4 +1,4 @@
-import { bodyPrefix, fmtMs, slope, type PeersAnswer } from "../lib/analysis/analysis.ts";
+import { bodyPrefix, fmtMs, slope, type PeersAnswer, type Receipt } from "../lib/analysis/analysis.ts";
 import type { Node } from "../lib/cluster/cluster.ts";
 import { runDir, startSampler } from "../lib/scripts/scripts.ts";
 import { awaitDelivery, formGossip, layout, type Expect, type Scenario } from "./common.ts";
@@ -34,6 +34,9 @@ export const soak: Scenario = {
     ctx.cluster.log(`soak ${mode}, ${hours} h, ${f.nodes.length} nodes, sample every ${sampleMin} min`);
 
     const expected: Expect[] = [];
+    // Read as it goes: a daemon keeps the last 1000 events (SURFACED_EVENTS_CAP), presence included,
+    // so one read at the end of a long run finds the first msgs gone.
+    const receipts: Receipt[] = [];
     let seq = 0;
     const t0 = Date.now();
     let lastReport = t0;
@@ -48,6 +51,7 @@ export const soak: Scenario = {
           expected.push({ receiver: to.nick, sender: from.nick, kind: "dm", seq });
         }
         seq++;
+        receipts.push(...(await ctx.cluster.poll(f.gossip, f.nodes)));
       }
       if (Date.now() - lastReport > 3600_000) {
         ctx.cluster.log(`soak: ${((Date.now() - t0) / 3600_000).toFixed(1)} h of ${hours} h`);
@@ -55,8 +59,7 @@ export const soak: Scenario = {
       }
       await Bun.sleep(Math.min(60_000, Math.max(0, durationMs - (Date.now() - t0))));
     }
-    // In load mode, 1 poll per node at the end reads every msg: the daemon keeps them.
-    const st = mode === "load" ? await awaitDelivery(ctx, f.gossip, f.nodes, expected, 120_000) : null;
+    const st = mode === "load" ? await awaitDelivery(ctx, f.gossip, f.nodes, expected, 120_000, receipts) : null;
 
     const samples: Sample[] = [];
     const kills: string[] = [];
@@ -109,7 +112,7 @@ export const soak: Scenario = {
     ctx.results.table(["Node", "Samples", "RSS MB start → end", "Slope MB/h", "CPU % mean / max", "fd", "Threads", "Restarts / min peers"], table);
     if (st) {
       ctx.results.table(["Expected msgs", "Delivered", "Lost", "Duplicates", "Latency"], [
-        [st.expected, st.delivered, st.lost, st.dupes, "see raw.jsonl (msgs are read at the end, so latency is not useful)"],
+        [st.expected, st.delivered, st.lost, st.dupes, "see raw.jsonl (msgs are read once a minute, so latency is coarse)"],
       ]);
       if (st.lost > 0) pass = false;
       notes.push(`${st.delivered}/${st.expected} msgs delivered`);
