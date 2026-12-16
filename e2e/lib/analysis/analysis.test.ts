@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { safeId } from "../ids/ids.ts";
-import { activePeers, bodyPrefix, deliveryStats, isFormed, parseBody, percentile, slope, type Snap } from "./analysis.ts";
+import { activePeers, bodyPrefix, deliveryStats, isFormed, parseBody, percentile, slope, type Snap, taskIdOf } from "./analysis.ts";
 
 const run = safeId("r251121120000-ab12");
 
@@ -46,5 +46,16 @@ describe("analysis", () => {
   test("slope", () => {
     expect(slope([{ x: 0, y: 30 }, { x: 1, y: 30.5 }, { x: 2, y: 31 }])).toBeCloseTo(0.5);
     expect(Number.isNaN(slope([{ x: 0, y: 1 }]))).toBe(true);
+  });
+});
+
+describe("taskIdOf", () => {
+  test("the task id of an a2a call answer", () => {
+    expect(taskIdOf(`{"result":{"task":{"id":"355c27d6","status":{"state":"TASK_STATE_SUBMITTED"}}}}`)).toBe("355c27d6");
+  });
+  test("no task, an empty answer, or null give an empty id", () => {
+    expect(taskIdOf(`{"result":{}}`)).toBe("");
+    expect(taskIdOf("")).toBe("");
+    expect(taskIdOf("null")).toBe("");
   });
 });

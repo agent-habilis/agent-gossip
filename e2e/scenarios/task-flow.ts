@@ -1,4 +1,4 @@
-import { fmtMs } from "../lib/analysis/analysis.ts";
+import { fmtMs, taskIdOf, type PollEvent } from "../lib/analysis/analysis.ts";
 import type { Node } from "../lib/cluster/cluster.ts";
 import { EventLog, farSlot, formGossip, layout, type Scenario } from "./common.ts";
 
@@ -21,9 +21,9 @@ export const taskFlow: Scenario = {
     let pass = true;
     let taskId = "";
 
-    const step = async (name: string, from: Node, args: string[], to: Node, match: (e: any) => boolean) => {
+    const step = async (name: string, from: Node, args: string[], to: Node, match: (e: PollEvent) => boolean) => {
       const sent = await ctx.cluster.cmd(from, args);
-      if (name === "call") taskId = String(JSON.parse(sent.out || "{}")?.result?.task?.id ?? "");
+      if (name === "call") taskId = taskIdOf(sent.out);
       const hit = sent.code === 0 && (name !== "call" || taskId) ? await log.waitFor(to, match, 60_000) : null;
       const ms = hit ? hit.at - ctx.cluster.offsetOfNick(to.nick) - (sent.startMs - ctx.cluster.offsetOfNick(from.nick)) : NaN;
       rows.push([name, `${from.nick} → ${to.nick}`, sent.code === 0 ? "ok" : `exit ${sent.code}`, hit ? "yes" : "NO", fmtMs(ms)]);
@@ -31,7 +31,7 @@ export const taskFlow: Scenario = {
       if (!hit) pass = false;
       return !!hit;
     };
-    const isTask = (kind: string, state?: string) => (e: any) =>
+    const isTask = (kind: string, state?: string) => (e: PollEvent) =>
       e.event === "task" && e.task_id === taskId && e.kind === kind && (!state || e.state === state);
 
     const ok =

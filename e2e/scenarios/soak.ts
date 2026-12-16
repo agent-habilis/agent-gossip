@@ -1,4 +1,4 @@
-import { bodyPrefix, fmtMs, slope } from "../lib/analysis/analysis.ts";
+import { bodyPrefix, fmtMs, slope, type PeersAnswer } from "../lib/analysis/analysis.ts";
 import type { Node } from "../lib/cluster/cluster.ts";
 import { runDir, startSampler } from "../lib/scripts/scripts.ts";
 import { awaitDelivery, formGossip, layout, type Expect, type Scenario } from "./common.ts";
@@ -15,7 +15,7 @@ const RSS_KILL_KB = 2 * 1024 * 1024; // 2 GiB, as in the resident runbook
 const LEAK_MB_PER_H = 0.5;
 const BASELINE = "2026-08-02 idle overnight (0.7.4, 8 nodes, 23 h): |RSS slope| <= 0.07 MB/h, Pi RSS 27-35 MB, mean CPU about 1 %, 0 kills";
 
-type Sample = { ts: number; nick: string; pid: number; cpu: number; rss_kb: number; fd: number; threads: number; peers: any };
+type Sample = { ts: number; nick: string; pid: number; cpu: number; rss_kb: number; fd: number; threads: number; peers: PeersAnswer | null };
 
 export const soak: Scenario = {
   name: "soak",
@@ -67,7 +67,7 @@ export const soak: Scenario = {
       ctx.results.file(`samples-${h.tag}.jsonl`, rows.trim() + "\n");
       for (const l of rows.split("\n")) {
         try {
-          if (l.startsWith("{")) samples.push(JSON.parse(l));
+          if (l.startsWith("{")) samples.push(JSON.parse(l) as Sample);
         } catch {}
       }
       kills.push(...k.split("\n").filter(Boolean).map((x) => `${h.tag} ${x}`));
@@ -87,7 +87,7 @@ export const soak: Scenario = {
       const sl = slope(mb);
       const cpu = mine.map((s) => s.cpu);
       const pids = new Set(mine.map((s) => s.pid)).size;
-      const peersMin = Math.min(...mine.map((s) => (s.peers?.peers ?? []).filter((p: any) => !p.quiet && p.nickname !== s.nick).length));
+      const peersMin = Math.min(...mine.map((s) => (s.peers?.peers ?? []).filter((p) => !p.quiet && p.nickname !== s.nick).length));
       table.push([
         n.nick, mine.length,
         `${mb[0]!.y.toFixed(1)} → ${mb[mb.length - 1]!.y.toFixed(1)}`, sl.toFixed(3),
