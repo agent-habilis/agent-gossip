@@ -41,6 +41,12 @@ function ps(pid: number, field: string): string {
   return Bun.spawnSync(["ps", "-o", `${field}=`, "-p", String(pid)]).stdout.toString().trim();
 }
 
+// The processes of cmd, without its supervisor. The supervisor's command line holds the marker too,
+// and it is up before it spawns cmd, so a test waits on these.
+function children(marker: string): number[] {
+  return pids(marker).filter((p) => !ps(p, "args").includes("host.ts supervise"));
+}
+
 async function waitFor(check: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -82,8 +88,8 @@ describe("start", () => {
     expect(startDetached("30", ...timer(marker))).toBe(0);
     expect(Date.now() - t0).toBeLessThan(5_000);
     try {
-      expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
-      const [child] = pids(marker).filter((p) => !ps(p, "args").includes("host.ts supervise"));
+      expect(await waitFor(() => children(marker).length > 0, 3_000)).toBe(true);
+      const [child] = children(marker);
       expect(child).toBeDefined();
       const supervisor = Number(ps(child!, "ppid"));
       expect(ps(supervisor, "args")).toContain("host.ts supervise");
@@ -110,7 +116,8 @@ describe("start", () => {
     const marker = `e2e-host-test-${process.pid}-c`;
     startDetached("30", ...timer(marker));
     try {
-      expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
+      // Signal only once cmd runs, so that the test checks the forward to it.
+      expect(await waitFor(() => children(marker).length > 0, 3_000)).toBe(true);
       const supervisor = pids(marker).find((p) => ps(p, "args").includes("host.ts supervise"));
       expect(supervisor).toBeDefined();
       process.kill(supervisor!, "SIGTERM");
