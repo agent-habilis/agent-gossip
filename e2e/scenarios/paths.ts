@@ -19,8 +19,9 @@ export const paths: Scenario = {
     ctx.results.table(["From", "To", "Reach", "Path", "Quiet"], rows);
     const absent = rows.filter((r) => r[2] === "absent").length;
     // A pair with no reach or path is a peers answer that does not say what this scenario reports.
-    // agent-gossip prints "unknown" for a peer with no known path.
-    const unknown = rows.filter((r) => r[2] === "?" || r[3] === "?" || r[3] === "unknown").length;
+    // "unknown" is the path of a peer reached through the gossip, with no connection of its own, and
+    // is normal there; a direct peer always has a known path.
+    const unknown = rows.filter((r) => r[2] === "?" || r[3] === "?" || (r[2] === "direct" && r[3] === "unknown")).length;
     return { pass: f.formed && absent === 0 && unknown === 0, notes: [`${rows.length} pairs, ${absent} absent, ${unknown} without reach or path`] };
   },
 };
