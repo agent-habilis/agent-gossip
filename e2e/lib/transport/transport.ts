@@ -1,5 +1,5 @@
 // How a script reaches a host: ssh for a real host, sh for --local.
-import { bunOf, type Host } from "../hosts/hosts.ts";
+import type { HostEntry } from "../hosts/hosts.ts";
 import type { SafeId } from "../ids/ids.ts";
 import { withBun } from "../scripts/scripts.ts";
 
@@ -8,10 +8,13 @@ export type RunResult = { code: number; stdout: string; stderr: string; timedOut
 export class HostUnreachable extends Error {}
 
 export interface Transport {
-  readonly host: Host;
+  readonly host: HostEntry;
   run(script: string, timeoutMs?: number): Promise<RunResult>;
   close(): Promise<void>;
 }
+
+// Before resolveHosts, a host's bun may be unknown; only findTools runs then, and it needs no bun.
+const prelude = (host: HostEntry, script: string) => (host.bun ? withBun(host.bun, script) : script);
 
 async function spawnScript(cmd: string[], script: string, timeoutMs: number): Promise<RunResult> {
   const proc = Bun.spawn(cmd, { stdin: new Blob([script]), stdout: "pipe", stderr: "pipe" });
@@ -27,9 +30,9 @@ async function spawnScript(cmd: string[], script: string, timeoutMs: number): Pr
 }
 
 export class LocalTransport implements Transport {
-  constructor(readonly host: Host) {}
+  constructor(readonly host: HostEntry) {}
   run(script: string, timeoutMs = 120_000) {
-    return spawnScript(["sh", "-s"], withBun(bunOf(this.host), script), timeoutMs);
+    return spawnScript(["sh", "-s"], prelude(this.host, script), timeoutMs);
   }
   async close() {}
 }
@@ -40,7 +43,7 @@ export class LocalTransport implements Transport {
 // shell, so the binary paths in the hosts file must be absolute.
 export class SshTransport implements Transport {
   private readonly control: string;
-  constructor(readonly host: Host, runId: SafeId) {
+  constructor(readonly host: HostEntry, runId: SafeId) {
     // Short path: a unix socket path has a limit near 104 bytes on macOS.
     this.control = `/tmp/agt-ssh-${runId.slice(-4)}-${host.tag}`;
   }
@@ -56,7 +59,7 @@ export class SshTransport implements Transport {
     ];
   }
   async run(script: string, timeoutMs = 120_000) {
-    const r = await spawnScript(["ssh", ...this.opts(), this.host.name, "sh", "-s"], withBun(bunOf(this.host), script), timeoutMs);
+    const r = await spawnScript(["ssh", ...this.opts(), this.host.name, "sh", "-s"], prelude(this.host, script), timeoutMs);
     // ssh exits 255 on its own errors (no route, auth, timeout).
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);

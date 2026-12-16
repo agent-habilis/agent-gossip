@@ -62,16 +62,13 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache-key: profile-ci-workspace-opt1
+      # Not `cargo task e2e`: that builds the debug profile, and this job reuses the `ci` cache.
       - name: Build agent-gossip
         working-directory: .
-        run: |
-          cargo build -p agent-gossip --profile ci
-          echo "$PWD/target/ci" >> "$GITHUB_PATH"
+        run: cargo build -p agent-gossip --profile ci
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: agent-gossip --version
       - name: Smoke scenarios (--local)
-        run: bun run.ts smoke --local
+        run: bun run.ts smoke --local --bin "$GITHUB_WORKSPACE/target/ci/agent-gossip"
       # Runner facts only: --local never reads hosts.json.
       - name: Keep the results of a failed run
         if: failure()

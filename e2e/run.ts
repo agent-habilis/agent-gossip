@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Run end-to-end scenarios for agent-gossip on real hosts, or on this machine.
 //
-//   bun run.ts <scenario|all|smoke> [--local] [--repeat N] [--option A|B]
+//   bun run.ts <scenario|all|smoke> [--local [--bin PATH]] [--repeat N] [--option A|B]
 //              [--relay-url URL[,URL...]] [--lookup LIST] [--hosts tag,tag]
 //              [--ttl SECS] [--period MS] [--force] [--allow-skew]
 //              [--allow-personal NAME[,NAME...]] [--heartbeat-min M]
@@ -10,8 +10,9 @@
 //   bun run.ts cleanup [--local]      stop every suite run on every host
 import { parseArgs } from "node:util";
 import { Cluster, NodeNotReady } from "./lib/cluster/cluster.ts";
-import { LOCAL, loadHosts, selectHosts, type Host } from "./lib/hosts/hosts.ts";
+import { checkToolPath, loadHosts, localHost, selectHosts, type Host, type HostEntry } from "./lib/hosts/hosts.ts";
 import { newRunId } from "./lib/ids/ids.ts";
+import { resolveHosts } from "./lib/resolve/resolve.ts";
 import { Results } from "./lib/results/results.ts";
 import { cleanupAllRuns } from "./lib/scripts/scripts.ts";
 import { HostUnreachable, LocalTransport, SshTransport } from "./lib/transport/transport.ts";
@@ -60,6 +61,7 @@ const { values: opt, positionals } = parseArgs({
     period: { type: "string", default: "1000" },
     force: { type: "boolean", default: false },
     "allow-skew": { type: "boolean", default: false },
+    bin: { type: "string" },
   },
 });
 
@@ -69,8 +71,12 @@ function usage(): never {
   process.exit(64);
 }
 
-function pickHosts(): Host[] {
-  if (opt.local) return [LOCAL];
+function pickHosts(): HostEntry[] {
+  if (opt.bin !== undefined && !opt.local) {
+    throw new Error("--bin is for --local only: a real host runs the agent-gossip it has installed");
+  }
+  // `cargo task e2e` passes the binary of the tree; without --bin, the agent-gossip on PATH.
+  if (opt.local) return [localHost(opt.bin === undefined ? undefined : checkToolPath(opt.bin, "--bin"))];
   const allowPersonal = opt["allow-personal"] ? opt["allow-personal"].split(",") : [];
   return selectHosts(loadHosts(ROOT), opt.hosts ? opt.hosts.split(",") : null, allowPersonal);
 }
@@ -214,7 +220,7 @@ async function preflightCommand(hosts: Host[]) {
 
 async function main(): Promise<number> {
   const what = positionals[0] ?? usage();
-  const hosts = pickHosts();
+  const hosts = await resolveHosts(pickHosts(), (h) => (opt.local ? new LocalTransport(h) : new SshTransport(h, newRunId())));
   if (what === "cleanup") {
     await cleanupCommand(hosts);
     return 0;
@@ -243,4 +249,11 @@ async function main(): Promise<number> {
   return outcomes.every((o) => o.verdict!.pass) ? 0 : 1;
 }
 
-process.exit(await main());
+// A setup error (no hosts.json, a host with no bun) is one line, not a stack. Exit 2, as for a run
+// with an error.
+process.exit(
+  await main().catch((err: unknown) => {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    return 2;
+  }),
+);

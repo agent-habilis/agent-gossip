@@ -235,6 +235,28 @@ export function cleanupAllRuns(): string {
   ].join("\n");
 }
 
+// Where agent-gossip and bun are on a host whose hosts.json entry leaves them
+// out. ssh runs a plain sh, whose PATH often misses both, so this also asks the
+// user's login shell and then looks in the usual install folders. Prints `BIN
+// <path>` and `BUN <path>`; a path is empty when nothing was found.
+export function findTools(): string {
+  return [
+    `found() { case "$1" in /*) [ -x "$1" ] && printf '%s' "$1" ;; esac; }`,
+    `find_tool() {`,
+    `  p=$(found "$(command -v "$1" 2>/dev/null)")`,
+    `  [ -n "$p" ] || p=$(found "$("\${SHELL:-/bin/sh}" -lc "command -v $1" </dev/null 2>/dev/null | tail -n 1)")`,
+    `  if [ -z "$p" ]; then`,
+    `    for d in /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/.bun/bin" "$HOME/.local/bin"; do`,
+    `      [ -x "$d/$1" ] && { p="$d/$1"; break; }`,
+    `    done`,
+    `  fi`,
+    `  printf '%s' "$p"`,
+    `}`,
+    `echo "BIN $(find_tool agent-gossip)"`,
+    `echo "BUN $(find_tool bun)"`,
+  ].join("\n");
+}
+
 // Facts the run needs before it starts. One `KEY value` line each.
 export function preflight(bin: string): string {
   return [

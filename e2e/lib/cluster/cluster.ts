@@ -1,7 +1,7 @@
 // A set of agent-gossip nodes on a set of hosts, for one run.
 import { activePeers, isFormed, parseBody, type Receipt, type Snap } from "../analysis/analysis.ts";
 import { readFileSync } from "node:fs";
-import { bunOf, type Host } from "../hosts/hosts.ts";
+import type { Host } from "../hosts/hosts.ts";
 import { gossipId, safeId, type GossipId, type SafeId } from "../ids/ids.ts";
 import type { Results } from "../results/results.ts";
 import * as S from "../scripts/scripts.ts";
@@ -63,7 +63,7 @@ export class Cluster {
           r.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]!, l.slice(l.indexOf(" ") + 1).trim()] as const),
         );
         const bun = kv.get("BUN") ?? "no";
-        if (bun === "no") throw new Error(`${h.name}: no bun at ${bunOf(h)} (set "bun" in hosts.json)`);
+        if (bun === "no") throw new Error(`${h.name}: bun at ${h.bun} does not run`);
         const version = kv.get("VERSION") ?? "";
         if (!version.startsWith("agent-gossip")) throw new Error(`${h.name}: no agent-gossip at ${h.bin}`);
         const busy = kv.get("BUSY") ?? "";

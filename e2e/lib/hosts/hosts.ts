@@ -1,51 +1,80 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// The MacBook that runs `bun run.ts` is the controller only.
-// `bin` is expanded by the remote sh, so `$HOME` works; `~` inside quotes does not.
-export type Host = {
+// One host as hosts.json gives it, with the defaults filled in. Only `name` is required: the
+// preflight finds `bin` and `bun` on the host when they are not set (resolveHosts).
+export type HostEntry = {
   name: string; // ssh host name, or "local" for the controller itself
-  tag: string; // short name in nicknames
-  site: string; // hosts on one site share a LAN, so mDNS can join them
-  bin: string; // absolute path: the ssh shell is not a login shell
-  bun?: string; // absolute path or $HOME/...; default DEFAULT_BUN, where the bun installer puts it
-  personal?: boolean; // a personal machine: used only when named with --allow-personal
+  tag: string; // short name in nicknames; default: from the name
+  site: string; // hosts on one site share a LAN, so mDNS can join them; default: DEFAULT_SITE
+  bin?: string | undefined; // absolute path or $HOME/...
+  bun?: string | undefined; // absolute path or $HOME/...
+  personal?: boolean | undefined; // a personal machine: used only when named with --allow-personal
 };
 
-export const DEFAULT_BUN = "$HOME/.bun/bin/bun";
+// A host whose tools are known. Every script of a run needs both paths.
+export type Host = HostEntry & { bin: string; bun: string };
+
+// One shared site by default: then mDNS expects every host, and a host on
+// another LAN fails the lookup scenario until it gets its own site. A site per
+// host would make mDNS expect nobody, and pass on nothing.
+export const DEFAULT_SITE = "lan";
 
 // `--local`: every node runs on the controller, with no ssh, under the bun that runs the controller.
-export const LOCAL: Host = { name: "local", tag: "loc", site: "local", bin: "agent-gossip", bun: process.execPath };
-
-export const bunOf = (h: Host) => h.bun ?? DEFAULT_BUN;
+export function localHost(bin: string | undefined): HostEntry {
+  return { name: "local", tag: "loc", site: "local", bin, bun: process.execPath };
+}
 
 const TAG = /^[a-z0-9]{2,4}$/;
 
-export function parseHosts(text: string, source: string): Host[] {
-  const list = JSON.parse(text) as Host[];
+// `user@mac-mini.lan` gives `macm`.
+export function tagOf(name: string): string {
+  return name.replace(/^.*@/, "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 4);
+}
+
+// bin and bun go unquoted into every script, and the remote sh is not a login
+// shell, so a path must be absolute (or start with $HOME/, which sh expands;
+// `~` inside quotes does not) and hold no shell character.
+export function checkToolPath(value: string, what: string): string {
+  if (!value.startsWith("/") && !value.startsWith("$HOME/")) throw new Error(`${what} must be absolute or start with $HOME/, not ${value}`);
+  if (!/^[A-Za-z0-9$._\/-]+$/.test(value)) throw new Error(`${what} has a shell character: ${value}`);
+  return value;
+}
+
+type Raw = { name?: unknown; tag?: unknown; site?: unknown; bin?: unknown; bun?: unknown; personal?: unknown };
+
+export function parseHosts(text: string, source: string): HostEntry[] {
+  const list = JSON.parse(text) as Raw[];
   if (!Array.isArray(list) || list.length === 0) throw new Error(`${source}: need a non-empty array`);
-  for (const h of list) {
-    if (!h.name || !TAG.test(h.tag) || !h.site || !h.bin) {
-      throw new Error(`${source}: bad host ${JSON.stringify(h)} (need name, tag [a-z0-9]{2,4}, site, bin)`);
-    }
-    for (const key of ["bin", "bun"] as const) {
-      const value = h[key];
-      if (value === undefined) continue;
-      if (!value.startsWith("/") && !value.startsWith("$HOME/")) {
-        throw new Error(`${source}: ${key} of ${h.name} must be absolute or start with $HOME/`);
-      }
-      // Both go unquoted into every script.
-      if (!/^[A-Za-z0-9$._\/-]+$/.test(value)) throw new Error(`${source}: ${key} of ${h.name} has a shell character`);
-    }
+  const hosts = list.map((raw): HostEntry => {
+    if (typeof raw.name !== "string" || !raw.name) throw new Error(`${source}: a host needs a name: ${JSON.stringify(raw)}`);
+    const name = raw.name;
+    const tag = typeof raw.tag === "string" ? raw.tag : tagOf(name);
+    if (!TAG.test(tag)) throw new Error(`${source}: ${name} needs a "tag" of 2 to 4 characters [a-z0-9] (from its name: "${tag}")`);
+    const path = (key: "bin" | "bun") =>
+      typeof raw[key] === "string" ? checkToolPath(raw[key], `${source}: ${key} of ${name}`) : undefined;
+    return {
+      name,
+      tag,
+      site: typeof raw.site === "string" && raw.site ? raw.site : DEFAULT_SITE,
+      bin: path("bin"),
+      bun: path("bun"),
+      personal: raw.personal === true,
+    };
+  });
+  const seen = new Map<string, string>();
+  for (const h of hosts) {
+    const other = seen.get(h.tag);
+    if (other) throw new Error(`${source}: ${other} and ${h.name} both have the tag "${h.tag}": set "tag" on one`);
+    seen.set(h.tag, h.name);
   }
-  if (new Set(list.map((h) => h.tag)).size !== list.length) throw new Error(`${source}: tags must be unique`);
-  return list;
+  return hosts;
 }
 
 // Personal hosts are never in the default set. A run uses one only when
 // --allow-personal names it.
-export function selectHosts(all: Host[], tags: string[] | null, allowPersonal: string[]): Host[] {
-  const allowed = (h: Host) => !h.personal || allowPersonal.includes(h.name) || allowPersonal.includes(h.tag);
+export function selectHosts(all: HostEntry[], tags: string[] | null, allowPersonal: string[]): HostEntry[] {
+  const allowed = (h: HostEntry) => !h.personal || allowPersonal.includes(h.name) || allowPersonal.includes(h.tag);
   if (!tags) return all.filter(allowed);
   const picked = tags.map((t) => {
     const h = all.find((x) => x.tag === t || x.name === t);
@@ -57,8 +86,10 @@ export function selectHosts(all: Host[], tags: string[] | null, allowPersonal: s
 }
 
 // hosts.json is gitignored: it names the machines of the user. hosts.example.json shows the shape.
-export function loadHosts(root: string): Host[] {
+export function loadHosts(root: string): HostEntry[] {
   const path = join(root, "hosts.json");
-  if (!existsSync(path)) throw new Error(`no hosts.json: copy hosts.example.json to hosts.json and edit it`);
+  if (!existsSync(path)) {
+    throw new Error(`no hosts.json: run with --local, or copy hosts.example.json to hosts.json and list your ssh hosts`);
+  }
   return parseHosts(readFileSync(path, "utf8"), "hosts.json");
 }

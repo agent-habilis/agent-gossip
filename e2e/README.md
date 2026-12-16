@@ -1,14 +1,58 @@
 # agent-gossip e2e
 
-End-to-end tests for `agent-gossip` on real machines. The tests are in Bun and
-TypeScript. One machine is the controller: it runs `bun run.ts` and starts
-nodes on the test hosts over ssh. The controller runs no node, except with
-`--local`.
+End-to-end tests for `agent-gossip`: real binaries, real processes, and, on
+your own hosts, real networks. You need [Bun](https://bun.sh).
 
-Runs on real hosts are manual only: you need your own hosts, and CI never sees
-a hosts file. CI (`.github/workflows/e2e.yml`) runs the type check, the unit
-tests, and `bun run.ts smoke --local` on Linux, with the agent-gossip that the
-commit builds. On macOS, run `bun run.ts smoke --local` yourself.
+## Quick start
+
+From the repo root:
+
+```sh
+cargo task e2e
+```
+
+That builds agent-gossip from your tree and runs the `smoke` scenarios
+(formation, delivery, large-file) with 3 nodes on this machine, in about a
+minute. No hosts, no setup. CI runs the same on Linux for every change to the
+app or the suite.
+
+```sh
+cargo task e2e churn --local         # any scenario on this machine, with your build
+cargo task e2e all --local           # every scenario that runs on one machine
+```
+
+## On your hosts
+
+One machine is the controller: it runs the suite and starts nodes on the hosts
+over ssh. Real-host runs are manual only.
+
+1. Copy `hosts.example.json` to `hosts.json` (gitignored) and list your ssh
+   hosts. Only `name` is required:
+
+   ```json
+   [{ "name": "mac-mini" }, { "name": "pi" }, { "name": "far-host", "site": "office" }]
+   ```
+
+   - `tag`: the short name in nicknames. By default, the first 4 letters and
+     digits of the name.
+   - `site`: hosts on one LAN share a site, so mDNS expects them to meet. By
+     default every host is on one site; give a host on another network its own.
+   - `bin`, `bun`: where agent-gossip and bun are. By default the preflight
+     finds them on the host (`PATH`, the login shell, the usual install
+     folders). Set them only if it finds the wrong one.
+   - `personal: true`: used only when `--allow-personal <name>` names it.
+2. Run it:
+
+   ```sh
+   cargo task e2e preflight          # check the hosts; starts no node
+   cargo task e2e formation          # 1 scenario on every host
+   cargo task e2e all                # every scenario except soak
+   ```
+
+Each host needs ssh keys (`ssh -o BatchMode=yes <host> true` must work), bun,
+agent-gossip, and free space in `/tmp`. A real-host run tests the agent-gossip
+installed on each host, and all hosts must have the same version (or pass
+`--allow-skew`).
 
 ## Keep your hosts private
 
@@ -33,39 +77,16 @@ the host names.
 - Do not run a scenario on a host that another person or run uses now. The
   preflight refuses a host with another active run, unless you add `--force`.
 
-## Requirements
-
-- On the controller: Bun 1.4 or later, and ssh keys for each host
-  (`ssh -o BatchMode=yes <host> true` must work).
-- On each host: `agent-gossip`, `bun` (for the node supervisor, ms time, and
-  SHA-256), and a `/tmp` with free space. The preflight checks these. The
-  suite needs no other language: the controller copies `lib/host/host.ts` to
-  each host at the start of a run.
-- All hosts must have the same `agent-gossip` version. If not, the run stops,
-  unless you add `--allow-skew`.
-
-## Set up
-
-1. In `e2e/`, run `bun install`.
-2. Copy `hosts.example.json` to `hosts.json`. `hosts.json` is in `.gitignore`.
-3. Edit `hosts.json`. Give each host a `name` (the ssh name), a `tag` (2 to 4
-   characters, `[a-z0-9]`), a `site` (hosts on 1 LAN share a site), and a
-   `bin`. Add `bun` if bun is not at `$HOME/.bun/bin/bun`, where its installer
-   puts it (for example `/opt/homebrew/bin/bun`). `bin` and `bun` must be
-   absolute paths or start with `$HOME/`: the ssh shell is not a login shell,
-   and `~` does not expand inside quotes.
-
 ## Run
 
+`cargo task e2e <args>` is `bun e2e/run.ts <args>`, plus a fresh build for a
+`--local` run. Both take the same arguments:
+
 ```sh
-bun run.ts preflight                 # check the hosts; starts no node
-bun run.ts formation                 # 1 scenario on the default hosts
-bun run.ts delivery --local          # 1 scenario with 3 nodes on the controller
-bun run.ts formation --repeat 3      # 3 runs in a row, for a stability check
-bun run.ts all                       # every scenario except soak
-bun run.ts smoke --local             # what CI runs: formation, delivery, large-file
+bun run.ts delivery --local --bin <path>   # --local with a given binary; else the one on PATH
+bun run.ts formation --repeat 3            # 3 runs in a row, for a stability check
 bun run.ts soak --hours 8 --mode load
-bun run.ts cleanup                   # stop every suite run on every host
+bun run.ts cleanup                         # stop every suite run on every host
 ```
 
 The exit code is 0 if every run passed, 1 if a run failed, and 2 if a run had
@@ -147,6 +168,7 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
 ## Development
 
 ```sh
+bun install       # the type definitions, for the two commands below; a run needs no install
 bun test          # unit tests (lib/<module>/<module>.test.ts); start no agent-gossip process
 bun run check     # tsc --noEmit
 ```
