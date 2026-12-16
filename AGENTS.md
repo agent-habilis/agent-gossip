@@ -485,6 +485,6 @@ Do not write about an old version in a doc or a comment. Describe only the curre
 
 ## Agent Restrictions
 
-- **NEVER** run `git commit` unless the user explicitly asks for it in the
-  current request. Otherwise, the human user makes the commits.
-- **NEVER** run `git push`. All pushes are done by the human user.
+- Commit and push on a feature branch, and open or update its pull request.
+- **NEVER** commit or push to `main`, and **NEVER** merge a pull request. The
+  human user merges.
