@@ -34,7 +34,8 @@ export const churn: Scenario = {
         let dropMs = NaN;
         while (Date.now() - t0 < DROP_TIMEOUT_MS) {
           const snaps = await ctx.cluster.snapshot(f.gossip, rest);
-          const gone = snaps.every((s) => !(s.peers?.peers ?? []).some((p) => p.nickname === victim.nick && !p.quiet));
+          // Every survivor answered: a failed peers call is no answer, not a drop.
+          const gone = snaps.length === rest.length && snaps.every((s) => s.peers !== null && !(s.peers.peers ?? []).some((p) => p.nickname === victim.nick && !p.quiet));
           if (gone) {
             dropMs = Date.now() - t0;
             break;
@@ -50,7 +51,7 @@ export const churn: Scenario = {
         const back = await ctx.cluster.waitFormed(f.gossip, nodes, Cluster.allOf(nodes), 240_000);
         ctx.results.raw("churn", { case: c.name, round, victim: victim.nick, dropMs, delivery: st, rejoinMs: back.ms, rejoined: back.formed });
         rows.push([c.name, round, Number.isFinite(dropMs) ? fmtS(dropMs) : "timeout", `${st.delivered}/${st.expected}`, back.formed ? "yes" : "NO", fmtS(back.ms)]);
-        if (!back.formed || st.lost > 0) pass = false;
+        if (!Number.isFinite(dropMs) || !back.formed || st.lost > 0) pass = false;
       }
       await resetCluster(ctx);
     }

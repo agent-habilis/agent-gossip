@@ -23,7 +23,8 @@ async function load(ctx: Ctx) {
     ctx.hosts.map(async (h) => {
       const r = await ctx.cluster.exec(
         h,
-        `ps -Ao rss=,pcpu=,args= | grep -e ${pat} | grep -v -e ' sh -c' -e grep | awk '{r+=$1; c+=$2; n++} END {printf "%d %d %.1f\\n", n, r/1024, c}'`,
+        // Daemons only: the warden, the supervisors and the commands of the run match the pattern too.
+        `ps -Ao rss=,pcpu=,args= | grep -e ${pat} | grep -e '--state-file ' | grep -v -e 'host.ts' -e ' sh -c' -e grep | awk '{r+=$1; c+=$2; n++} END {printf "%d %d %.1f\\n", n, r/1024, c}'`,
       );
       const [n, rssMb, cpu] = r.stdout.trim().split(/\s+/).map(Number);
       return { host: h.tag, daemons: n ?? 0, rssMb: rssMb ?? 0, cpuPct: cpu ?? 0 };
@@ -91,7 +92,9 @@ export const cap: Scenario = {
         l.map((x) => (x.daemons ? `${x.host} ${(x.rssMb / x.daemons).toFixed(0)}` : `${x.host} -`)).join(", "),
       ]);
       ctx.results.table(["Nodes", "Formed", "Formation s", "Min/max peers seen", "Max cap used", "Over ceiling", "Broadcast delivered", "Directed past cap", "RSS MB per daemon"], rows);
-      if (!f.formed || st.lost > 0) pass = false;
+      // over_ceiling counts the connections past the hard ceiling that agent-gossip allows over the cap
+      // (pinned and extra ones): any is a broken cap. A node with no topology answer is unchecked.
+      if (!f.formed || st.lost > 0 || over > 0 || used.includes(-1)) pass = false;
       ctx.cluster.log(`step ${step + 1}: ${nodes.length} nodes, formed=${f.formed}, delivered ${st.delivered}/${st.expected}`);
     }
     return { pass, notes: [`${rows.length} steps`] };
