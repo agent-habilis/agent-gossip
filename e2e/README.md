@@ -46,12 +46,6 @@ the host names.
 
 ## Set up
 
-Use a dedicated user for the suite on each test host, if you can (see
-[A test user on macOS](#a-test-user-on-macos)). The runtime folder of
-agent-gossip is per user, so the nodes of a run then share it with no other
-agent-gossip, and the daemon starts of your own agents do not sweep it during a
-run.
-
 1. In `e2e/`, run `bun install`.
 2. Copy `hosts.example.json` to `hosts.json`. `hosts.json` is in `.gitignore`.
 3. Edit `hosts.json`. Give each host a `name` (the ssh name), a `tag` (2 to 4
@@ -149,25 +143,6 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
   run folder and no process left.
 - `peer_count` counts the node itself. The suite counts the `peers` list.
 - Scripts go to `sh -s` on stdin over 1 ssh master connection per host.
-
-## A test user on macOS
-
-```sh
-sudo sysadminctl -addUser gossip-test -fullName "gossip test" -password -   # prompts for a password
-sudo dscl . create /Users/gossip-test IsHidden 1                            # not on the login window
-sudo dseditgroup -o edit -a gossip-test -t user com.apple.access_ssh       # if Remote Login allows only some users
-sudo -u gossip-test -i sh -c 'mkdir -m 700 -p ~/.ssh && cat >> ~/.ssh/authorized_keys' < ~/.ssh/id_ed25519.pub
-sudo -u gossip-test -i sh -c 'curl -fsSL https://bun.sh/install | bash'
-```
-
-- Turn on Remote Login in System Settings > General > Sharing.
-- `agent-gossip` from Homebrew (`/opt/homebrew/bin/agent-gossip`) works for
-  every user. Point `bin` at it, or install a copy in the test user's home.
-- In `hosts.json`, `name` is an ssh name, so add a `Host` block with
-  `User gossip-test` to `~/.ssh/config` on the controller.
-- Check the `mdns` lookup once with `bun run.ts lookup --hosts <tag>`: macOS
-  asks for Local Network access per app, and a process started over ssh may not
-  get it.
 
 ## Development
 
