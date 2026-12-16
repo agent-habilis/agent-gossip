@@ -3528,3 +3528,31 @@ fn a_leave_of_a_daemon_that_does_not_answer_is_not_reported_as_done() {
         "a daemon that still runs is not left: {response}"
     );
 }
+
+/// A runtime base that others can write may hide a room of the session, so the room tools answer the
+/// engine's refusal, which names the base, and not that the session is in no gossip.
+#[test]
+fn a_refused_runtime_base_is_named_by_the_room_tools() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let base = std::env::temp_dir().join(format!("mcp-refused-base-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("the temp dir is writable");
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o777))
+        .expect("the test owns the folder");
+    let mut client = McpClient::spawn_as_installed(base.clone());
+
+    let listed = client.tool_call(2, "list_gossips", &serde_json::json!({}));
+    let sent = client.tool_call(3, "send_broadcast", &serde_json::json!({ "text": "hi" }));
+    drop(client);
+    let _ = fs::remove_dir_all(&base);
+
+    for (tool, response) in [("list_gossips", listed), ("send_broadcast", sent)] {
+        let error = tool_error(&response)
+            .unwrap_or_else(|| panic!("{tool} must fail under a refused base: {response}"));
+        assert!(
+            error.contains(&base.display().to_string()),
+            "{tool} names the base the engine refused, not an empty room: {error}"
+        );
+    }
+}

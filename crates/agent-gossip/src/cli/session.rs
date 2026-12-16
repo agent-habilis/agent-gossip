@@ -122,7 +122,11 @@ fn state_file_of_pid_in(base: &Path, pid: u32) -> Option<PathBuf> {
 }
 
 /// The live daemons of `session`, found through the registry and the owner each state file records.
-pub(crate) fn owned_daemons(session: ProcessRef) -> Vec<OwnedDaemon> {
+///
+/// # Errors
+///
+/// The engine's error when it refuses the runtime base: that is not "no daemon".
+pub(crate) fn owned_daemons(session: ProcessRef) -> io::Result<Vec<OwnedDaemon>> {
     owned_daemons_in(&runtime_base(), session)
 }
 
@@ -133,10 +137,8 @@ pub(crate) fn try_owned_daemons(session: ProcessRef) -> io::Result<Vec<OwnedDaem
 }
 
 /// The live daemons of the runtime base `base` that `session` owns.
-/// A base the engine refuses runs no daemon of this session: the start that follows is refused by the
-/// engine, with the reason.
-pub(super) fn owned_daemons_in(base: &Path, session: ProcessRef) -> Vec<OwnedDaemon> {
-    owned_among(discover(base).unwrap_or_default(), session)
+pub(super) fn owned_daemons_in(base: &Path, session: ProcessRef) -> io::Result<Vec<OwnedDaemon>> {
+    Ok(owned_among(discover(base)?, session))
 }
 
 fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {

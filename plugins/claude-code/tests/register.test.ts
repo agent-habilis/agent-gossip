@@ -30,6 +30,7 @@ import {
   truncate,
   type TaskBoard,
   type TrackedTask,
+  toolResultText,
 } from '../hooks/gossip-core';
 import {
   formatAbovePromptText,
@@ -37,7 +38,6 @@ import {
   register,
   rememberedToolInputs,
   rememberToolInput,
-  toolResultText,
 } from '../hooks/register';
 
 const DEFAULT_SCROLL = {
@@ -128,7 +128,7 @@ test('renders AbovePrompt status band after refreshing active rooms', async ($, 
 });
 
 test('identifies and formats agent-gossip MCP tool rows compactly', () => {
-  expect(isGossipToolName('mcp__agent-gossip__send_broadcast')).toBe(true);
+  expect(isGossipToolName('mcp__plugin_gossip_mcp__send_broadcast')).toBe(true);
   expect(isGossipToolName('mcp__other__tool')).toBe(false);
 
   expect(
@@ -479,6 +479,7 @@ test('the summaries cover the task, call and merge tools', () => {
   expect(toolResultText({ content: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }] })).toBe('a\nb');
   expect(toolResultText(42), 'an unknown shape has no text').toBe('');
   expect(toolResultText([{ type: 'image' }]), 'blocks with no text have none').toBe('');
+  expect(toolResultText({ content: [] }), 'an envelope with no text block has none').toBe('');
 });
 
 test('tracks open and done tasks from task events and formats rows like native todo', () => {

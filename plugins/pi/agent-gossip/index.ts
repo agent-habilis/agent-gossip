@@ -32,19 +32,18 @@ import {
   emptyTaskBoard,
   formatGapLine,
   formatPushPrompt,
-  formatStatusSection,
-  graphRoleOf,
   hasAnimatedTasks,
   maxSeqOf,
   parseEventArray,
-  parseMetaDocument,
-  parsePeers,
   parseSessionRoom,
   pruneTasks,
   splitGap,
   splitPolledEvents,
   syncRefreshed,
+  toolResultText,
   watcherKey,
+  readGraphRole,
+  statusReport,
 } from './gossip-core';
 import { compactPushPrompt } from './prompt-summary';
 
@@ -239,9 +238,8 @@ export default function agentGossip(pi: ExtensionAPI) {
   }
 
   async function readGraph(current: Session, room: RoomEntry | null): Promise<GraphRole | null> {
-    if (current.hidden.header || !room?.nickname) return null;
-    const out = await run(['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname], current.abort.signal);
-    return out ? graphRoleOf(parseMetaDocument(out), room) : null;
+    if (current.hidden.header) return null;
+    return readGraphRole((args) => run(args, current.abort.signal), room);
   }
 
   async function watch(current: Session, room: RoomEntry, controller: AbortController): Promise<void> {
@@ -365,17 +363,9 @@ export default function agentGossip(pi: ExtensionAPI) {
     session = null;
   }
 
-  async function statusReport(current: Session): Promise<string> {
+  async function roomStatus(current: Session): Promise<string> {
     await refresh(current);
-    const { room } = current;
-    if (!room) return '💬 not in a gossip.';
-    if (!room.nickname) return formatStatusSection(room, [], {});
-    const { signal } = current.abort;
-    const [peersOut, metaOut] = await Promise.all([
-      run(['peers', '--gossip', room.gossip, '--nickname', room.nickname], signal),
-      run(['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname], signal),
-    ]);
-    return formatStatusSection(room, parsePeers(peersOut), parseMetaDocument(metaOut));
+    return statusReport((args) => run(args, current.abort.signal), current.room);
   }
 
   // The model reads the command's whole brief; the transcript shows the command as typed, as Claude
@@ -454,10 +444,7 @@ export default function agentGossip(pi: ExtensionAPI) {
           // Not now: pi is building this row, and a redraw inside it adds the result a second time.
           queueMicrotask(() => context.invalidate());
         }
-        const text = result.content
-          .map((part) => (part.type === 'text' ? part.text : ''))
-          .join('\n')
-          .trim();
+        const text = toolResultText(result);
         const box = new Container();
         const line = context.isError
           ? theme.fg('error', `✗ ${formatToolSummary(shortToolName(toolName), context.args as Record<string, unknown>, null)}: ${text.split('\n')[0] ?? ''}`)
@@ -474,7 +461,7 @@ export default function agentGossip(pi: ExtensionAPI) {
     description: 'Show the peers and metadata of the current gossip room',
     handler: async () => {
       if (!session) return;
-      pi.appendEntry(REPORT_TYPE, { markdown: await statusReport(session) });
+      pi.appendEntry(REPORT_TYPE, { markdown: await roomStatus(session) });
     },
   });
 

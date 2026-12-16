@@ -55,7 +55,11 @@ pub(crate) fn refusal(owner: ProcessRef) -> Option<String> {
 /// switch would drop a room that peers still talk to. A room that is not ready yet has no name, so its
 /// gossip id stands in.
 fn refusal_in(base: &Path, owner: ProcessRef) -> Option<String> {
-    let rooms = session::owned_daemons_in(base, owner);
+    // A base the engine refuses could hide a room of the session, so nothing may start in it.
+    let rooms = match session::owned_daemons_in(base, owner) {
+        Ok(rooms) => rooms,
+        Err(error) => return Some(super::base_check::refusal(&error).to_string()),
+    };
     let room = rooms.first()?;
     let label = room
         .name

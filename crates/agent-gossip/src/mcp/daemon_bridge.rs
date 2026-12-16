@@ -82,36 +82,41 @@ impl DaemonBridge {
     }
 
     /// The live daemon of this session that answers `Info`. A session is in one room at a time.
-    async fn session_daemon(&self) -> Option<SessionDaemon> {
-        let daemon = owned_daemons().into_iter().next()?;
+    async fn session_daemon(&self) -> Result<Option<SessionDaemon>, McpError> {
+        let Some(daemon) = owned_daemons()?.into_iter().next() else {
+            return Ok(None);
+        };
         let in_room = info_response::live_daemons_in(&[daemon.gossip.as_str()]).await;
         let info = in_room
             .into_iter()
-            .find(|info| info.pid == daemon.process.pid)?;
-        Some(SessionDaemon {
+            .find(|info| info.pid == daemon.process.pid);
+        Ok(info.map(|info| SessionDaemon {
             info,
             process: daemon.process,
             pubkey: daemon.pubkey,
-        })
+        }))
     }
 
     /// The room of this session as `list_gossips` shows it, if it is in one.
-    pub(crate) async fn room(&self) -> Option<GossipSummary> {
-        let info = self.session_daemon().await?.info;
-        Some(GossipSummary {
-            gossip: info.gossip,
-            name: info.name,
-            nickname: info.nickname,
-            peer_count: info.peer_count,
-            pid: info.pid,
-            unread: info.unread,
-        })
+    pub(crate) async fn room(&self) -> Result<Option<GossipSummary>, McpError> {
+        let daemon = self.session_daemon().await?;
+        Ok(daemon.map(|daemon| {
+            let info = daemon.info;
+            GossipSummary {
+                gossip: info.gossip,
+                name: info.name,
+                nickname: info.nickname,
+                peer_count: info.peer_count,
+                pid: info.pid,
+                unread: info.unread,
+            }
+        }))
     }
 
     /// The room of this session, if it is in one.
     pub(crate) async fn live(&self) -> Result<Option<ResolvedDaemon>, McpError> {
         self.session_daemon()
-            .await
+            .await?
             .map(resolved_from_info)
             .transpose()
     }
@@ -426,8 +431,12 @@ fn session_for(server: ProcessRef, parent: Option<ProcessRef>) -> Result<Process
     }
 }
 
-fn owned_daemons() -> Vec<OwnedDaemon> {
-    server_session().map_or_else(|_| Vec::new(), session::owned_daemons)
+/// The daemons of this server's session. A runtime base the engine refuses is an error, not an empty
+/// list: the agent must hear why, and not that it is in no gossip.
+fn owned_daemons() -> Result<Vec<OwnedDaemon>, McpError> {
+    session::owned_daemons(server_session()?).map_err(|error| {
+        McpError::internal_error(format!("The runtime base cannot be trusted: {error}"), None)
+    })
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {

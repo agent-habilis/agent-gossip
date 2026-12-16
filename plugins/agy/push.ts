@@ -4,7 +4,15 @@ import path from 'node:path';
 
 import { DETACH_FLAG, launch } from './lib/detach.ts';
 import { formatPush } from './lib/events.ts';
-import { agentGossipBin, formatGapLine, maxSeqOf, parseEventArray, splitGap, splitPolledEvents } from './lib/gossip-core.ts';
+import {
+  agentGossipBin,
+  formatGapLine,
+  maxSeqOf,
+  parseEventArray,
+  splitGap,
+  splitPolledEvents,
+  watcherKey,
+} from './lib/gossip-core.ts';
 import type { Room } from './lib/host.ts';
 import {
   commandLineOf,
@@ -50,8 +58,9 @@ function sendMessage(conversationId: string, text: string): Promise<boolean> {
   });
 }
 
+/** The daemon's watcher key, safe as a file name. */
 function roomKey(room: Room): string {
-  return `${room.gossip.slice(0, 32)}-${room.nickname}-${room.pid ?? ''}`.replaceAll(/[^A-Za-z0-9_-]/g, '_');
+  return watcherKey(room).replaceAll(/[^A-Za-z0-9_-]/g, '_');
 }
 
 interface PusherOptions {

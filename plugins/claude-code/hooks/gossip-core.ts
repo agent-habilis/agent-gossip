@@ -186,7 +186,9 @@ export function padCells(text: string, width: number): string {
 /** `text` in at most `max` terminal cells, cut between graphemes with an ellipsis. */
 export function truncate(text: string, max: number): string {
   if (typeof text !== 'string' || max <= 0) return '';
-  if (cellWidth(text) <= max) return text;
+  // A UTF-16 unit takes at most 2 cells, so a short text fits without being measured: the task rows
+  // are laid out again on every tick of the shimmer.
+  if (text.length * 2 <= max || cellWidth(text) <= max) return text;
   let kept = '';
   let cells = 0;
   for (const cluster of clustersOf(text)) {
@@ -702,6 +704,27 @@ function stringField(record: Record<string, unknown> | null | undefined, key: st
 }
 
 /**
+ * The text of a stored tool result: an MCP call's result is its content blocks, and an errored call's
+ * is the text the model read.
+ */
+export function toolResultText(output: unknown): string {
+  if (typeof output === 'string') return output;
+  if (output === null || typeof output !== 'object') return '';
+  const blocks = Array.isArray(output) ? output : (output as { content?: unknown }).content;
+  const text = (Array.isArray(blocks) ? blocks : [])
+    .flatMap((block) => {
+      const { type, text: part } = (block ?? {}) as { type?: unknown; text?: unknown };
+      return type === 'text' && typeof part === 'string' ? [part] : [];
+    })
+    .join('\n')
+    .trim();
+  const { structuredContent } = output as { structuredContent?: unknown };
+  if (structuredContent !== undefined) return text || JSON.stringify(structuredContent);
+  // Content blocks with no text say nothing; a bare value is the result's JSON itself.
+  return Array.isArray(blocks) ? text : JSON.stringify(output);
+}
+
+/**
  * One line for a call of the agent-gossip MCP server: what the call did, never its raw JSON (an
  * artifact's result is ciphertext). `tool` is the server's own tool name, without the harness's
  * prefix; `outputText` is the result's text, or `null` while the call runs or where it is unknown.
@@ -829,6 +852,29 @@ export function formatStatusSection(room: RoomEntry, roster: readonly PeerEntry[
     );
   }
   return `${header}\n\n${rows.join('\n')}`;
+}
+
+/** Run the binary with `args`: its stdout, or `null` when the call failed. Each host runs it its own way. */
+export type RunCli = (args: string[]) => Promise<string | null>;
+
+function roomArgs(room: RoomEntry & { nickname: string }): string[] {
+  return ['--gossip', room.gossip, '--nickname', room.nickname];
+}
+
+/** The graph node this session holds in its room, from the room's meta. */
+export async function readGraphRole(run: RunCli, room: RoomEntry | null): Promise<GraphRole | null> {
+  if (!room?.nickname) return null;
+  const out = await run(['meta', 'get', ...roomArgs({ ...room, nickname: room.nickname })]);
+  return out ? graphRoleOf(parseMetaDocument(out), room) : null;
+}
+
+/** The `/gossip-status` report of the session's room, its roster and meta asked at once. */
+export async function statusReport(run: RunCli, room: RoomEntry | null): Promise<string> {
+  if (!room) return '💬 not in a gossip.';
+  if (!room.nickname) return formatStatusSection(room, [], {});
+  const args = roomArgs({ ...room, nickname: room.nickname });
+  const [peersOut, metaOut] = await Promise.all([run(['peers', ...args]), run(['meta', 'get', ...args])]);
+  return formatStatusSection(room, parsePeers(peersOut), parseMetaDocument(metaOut));
 }
 
 /** A piece of a room log line: plain text, a `<nickname>` or `#room` ref, or code a peer wrote. */

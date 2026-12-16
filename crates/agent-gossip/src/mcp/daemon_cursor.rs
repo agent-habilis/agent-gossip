@@ -2,6 +2,8 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use habilis_network::util::{RuntimeBaseCheck, check_runtime_base};
+
 use crate::process_ref::{ProcessLife, ProcessRef};
 
 /// The folder under the runtime base that holds the cursor of each daemon an MCP server reads.
@@ -128,6 +130,13 @@ async fn lock_folder(folder: &Path) -> std::io::Result<File> {
 /// behind, and nothing else would remove it. A daemon whose start cannot be read may still run, so its
 /// cursor stays: removing it would replay the whole history to the next fetch.
 pub(crate) fn prune_stale(runtime_base: &Path) {
+    // Removes nothing from a base that another user can change: the files behind a link are not ours.
+    if !matches!(
+        check_runtime_base(runtime_base),
+        Ok(RuntimeBaseCheck::Private)
+    ) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(cursors_dir(runtime_base)) else {
         return;
     };
@@ -176,7 +185,8 @@ fn parse_file_stem(stem: &str) -> Option<(u32, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
+    use std::fs::{DirBuilder, File};
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -199,10 +209,33 @@ mod tests {
     }
 
     /// A fresh runtime base per test, so tests that run at once do not share cursors.
+    /// A private runtime base, mode 0700 at any umask: a prune leaves a base others can write alone.
     fn scratch(test: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("daemon-cursor-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("the temp dir is writable");
         dir
+    }
+
+    #[test]
+    fn pruning_leaves_a_base_that_others_can_write_alone() {
+        let dir = scratch("prune-open");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777))
+            .expect("the test owns the folder");
+        std::fs::create_dir(cursors_dir(&dir)).expect("the folder is writable");
+        let stranger = cursors_dir(&dir).join("not-a-daemon.seq");
+        std::fs::write(&stranger, "3").expect("the folder is writable");
+
+        prune_stale(&dir);
+
+        assert!(
+            stranger.exists(),
+            "a prune removes nothing from a base that another user can change"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn cursor_in(dir: &std::path::Path, name: &str) -> DaemonCursor {

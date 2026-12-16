@@ -142,6 +142,46 @@ impl AgentGossipServer {
         Ok(Some(daemon))
     }
 
+    /// Join the room `launch.gossip_id`: the session's running daemon when it is that room, or a new
+    /// daemon started by `launch`. The membership lock spans the check and the start, so two joins at
+    /// once start one daemon.
+    async fn join_or_reuse(
+        &self,
+        launch: RoomLaunch<'_>,
+        about: AgentMeta,
+    ) -> Result<CallToolResult, McpError> {
+        let membership = self.bridge.lock_membership().await;
+        if let Some(daemon) = self
+            .reuse_live(&launch.gossip_id, launch.nickname.as_ref())
+            .await?
+        {
+            drop(membership);
+            return self
+                .joined(
+                    JoinedRoom::Running(daemon),
+                    about.again(),
+                    launch.settle_secs,
+                )
+                .await;
+        }
+        let mut options = Vec::new();
+        if let Some(nick) = &launch.nickname {
+            options.extend(["--nickname".to_owned(), nick.as_str().to_owned()]);
+        }
+        let (result, _) = self
+            .bridge
+            .spawn_daemon(DaemonLaunch {
+                subcommand: launch.subcommand,
+                options: &options,
+                target: Some(launch.target),
+                stdin_secret: launch.stdin_secret,
+            })
+            .await?;
+        drop(membership);
+        self.joined(JoinedRoom::Started(result), about, launch.settle_secs)
+            .await
+    }
+
     /// Add the unread note to a finished tool call, for an agent that learns of messages only by
     /// pulling.
     async fn note_unread(&self, tool: &str, response: CallToolResponse) -> CallToolResponse {
@@ -152,7 +192,8 @@ impl AgentGossipServer {
         if pulls
             && result.is_error != Some(true)
             && !TOOLS_THAT_REPORT_UNREAD.contains(&tool)
-            && let Some(note) = UnreadNote::of(self.bridge.room().await)
+            // The note only adds to a call that worked: a room that cannot be read has none.
+            && let Some(note) = UnreadNote::of(self.bridge.room().await.ok().flatten())
         {
             result.content.push(note.content());
         }
@@ -169,7 +210,7 @@ impl AgentGossipServer {
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let room = self.bridge.room().await;
+        let room = self.bridge.room().await?;
         ok_json(ListGossipsResult { room })
     }
 
@@ -180,7 +221,7 @@ impl AgentGossipServer {
         &self,
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let room = self.bridge.room().await;
+        let room = self.bridge.room().await?;
         ok_json(ListGossipsResult { room })
     }
 
@@ -287,32 +328,15 @@ impl AgentGossipServer {
         })?;
         let nickname = parse_nickname(args.nickname)?;
         let gossip_id = gossip_of(target, args.password.as_deref()).await?;
-
-        let membership = self.bridge.lock_membership().await;
-        if let Some(daemon) = self.reuse_live(&gossip_id, nickname.as_ref()).await? {
-            drop(membership);
-            return self
-                .joined(JoinedRoom::Running(daemon), about.again(), None)
-                .await;
-        }
-
-        let mut cli_args = Vec::new();
-        if let Some(nick) = &nickname {
-            cli_args.push("--nickname".to_owned());
-            cli_args.push(nick.as_str().to_owned());
-        }
-
-        let (result, _) = self
-            .bridge
-            .spawn_daemon(DaemonLaunch {
-                subcommand: "join",
-                options: &cli_args,
-                target: Some(&args.gossip),
-                stdin_secret: args.password.as_deref(),
-            })
-            .await?;
-        drop(membership);
-        self.joined(JoinedRoom::Started(result), about, None).await
+        let launch = RoomLaunch {
+            gossip_id,
+            nickname,
+            subcommand: "join",
+            target: &args.gossip,
+            stdin_secret: args.password.as_deref(),
+            settle_secs: None,
+        };
+        self.join_or_reuse(launch, about).await
     }
 
     #[tool(
@@ -324,38 +348,19 @@ impl AgentGossipServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let about = AgentMeta::of(args.model.clone(), context.client_info().as_ref());
-        let settle = Some(TOPIC_SETTLE_SECS);
         let derived = topic::derive_topic_mesh(&args.string)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         let nickname = parse_nickname(args.nickname)?;
 
-        let derived_id = derived.to_string();
-        let membership = self.bridge.lock_membership().await;
-        if let Some(daemon) = self.reuse_live(&derived_id, nickname.as_ref()).await? {
-            drop(membership);
-            return self
-                .joined(JoinedRoom::Running(daemon), about.again(), settle)
-                .await;
-        }
-
-        let mut cli_args = Vec::new();
-        if let Some(nick) = nickname {
-            cli_args.push("--nickname".to_owned());
-            cli_args.push(nick.as_str().to_owned());
-        }
-
-        let (result, _) = self
-            .bridge
-            .spawn_daemon(DaemonLaunch {
-                subcommand: "topic",
-                options: &cli_args,
-                target: Some(&args.string),
-                stdin_secret: None,
-            })
-            .await?;
-        drop(membership);
-        self.joined(JoinedRoom::Started(result), about, settle)
-            .await
+        let launch = RoomLaunch {
+            gossip_id: derived.to_string(),
+            nickname,
+            subcommand: "topic",
+            target: &args.string,
+            stdin_secret: None,
+            settle_secs: Some(TOPIC_SETTLE_SECS),
+        };
+        self.join_or_reuse(launch, about).await
     }
 
     #[tool(
@@ -456,10 +461,15 @@ impl AgentGossipServer {
                 cursor_error: None,
             });
         }
-        let reply: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
-            McpError::internal_error(format!("parse poll reply: {error}"), None)
-        })?;
-        check_ipc_error(&reply)?;
+        // The poll answers its entries as an array, or a refusal as an object: only the refusal is read
+        // whole, so a long batch is parsed once.
+        if !raw.trim_start().starts_with('[') {
+            parse_ipc_reply(&raw)?;
+            return Err(McpError::internal_error(
+                format!("the daemon answered a poll with no entries: {raw}"),
+                None,
+            ));
+        }
         let mut entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(&raw)
             .map_err(|error| {
                 McpError::internal_error(format!("parse poll reply: {error}"), None)
@@ -516,10 +526,7 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
-            McpError::internal_error(format!("parse peers reply: {error}"), None)
-        })?;
-        check_ipc_error(&parsed)?;
+        let parsed = parse_ipc_reply(&raw)?;
         let mesh = MeshRef::from(&daemon);
         let peer_count_raw = parsed.get("peer_count").and_then(serde_json::Value::as_u64);
         let peer_count: usize = peer_count_raw
@@ -554,10 +561,7 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
-            McpError::internal_error(format!("parse ping reply: {error}"), None)
-        })?;
-        check_ipc_error(&parsed)?;
+        let parsed = parse_ipc_reply(&raw)?;
         let peers = parsed
             .get("peers")
             .cloned()
@@ -699,11 +703,8 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        let response: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
-            McpError::internal_error(format!("parse a2a_call reply: {error}"), None)
-        })?;
         // The daemon's own refusal is `{"ok": false, "error": "<text>"}`, not a JSON-RPC error.
-        check_ipc_error(&response)?;
+        let response = parse_ipc_reply(&raw)?;
         if !response["error"].is_null() {
             return Err(McpError::internal_error(
                 response["error"]["message"]
@@ -752,10 +753,7 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
-            McpError::internal_error(format!("parse state reply: {error}"), None)
-        })?;
-        check_ipc_error(&parsed)?;
+        let parsed = parse_ipc_reply(&raw)?;
         ok_json(serde_json::json!({ "document": parsed["document"] }))
     }
 
@@ -788,10 +786,7 @@ impl AgentGossipServer {
                 },
             )
             .await?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|error| {
-            McpError::internal_error(format!("parse meta reply: {error}"), None)
-        })?;
-        check_ipc_error(&parsed)?;
+        let parsed = parse_ipc_reply(&raw)?;
         ok_json(serde_json::json!({
             "document": parsed["document"],
             "absent": parsed["absent"],
@@ -1114,6 +1109,16 @@ fn is_password_required_error(message: &str) -> bool {
         || (lower.contains("password") && (lower.contains("require") || lower.contains("locked")))
 }
 
+/// The room a join asks for, and how it starts the room's daemon when the session is not in it yet.
+struct RoomLaunch<'args> {
+    gossip_id: String,
+    nickname: Option<Nickname>,
+    subcommand: &'static str,
+    target: &'args str,
+    stdin_secret: Option<&'args str>,
+    settle_secs: Option<u64>,
+}
+
 fn check_ipc_error(value: &serde_json::Value) -> Result<(), McpError> {
     if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
         let message = value
@@ -1133,19 +1138,14 @@ fn parse_ipc_reply(raw: &str) -> Result<serde_json::Value, McpError> {
 }
 
 fn ipc_ok_result(raw: &str) -> Result<CallToolResult, McpError> {
-    let parsed: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|error| McpError::internal_error(format!("parse daemon reply: {error}"), None))?;
-    check_ipc_error(&parsed)?;
-    ok_json(parsed)
+    ok_json(parse_ipc_reply(raw)?)
 }
 
 /// The answer to a sealed send (`send_msg`, `task_status`, `task_artifact`): its id. The daemon also
 /// returns the wire record, whose body is ciphertext only the peer can read: kilobytes of noise in
 /// the model's context, so it is left out.
 fn ipc_sent_result(raw: &str) -> Result<CallToolResult, McpError> {
-    let parsed: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|error| McpError::internal_error(format!("parse daemon reply: {error}"), None))?;
-    check_ipc_error(&parsed)?;
+    let parsed = parse_ipc_reply(raw)?;
     ok_json(serde_json::json!({ "ok": true, "id": parsed["id"] }))
 }
 

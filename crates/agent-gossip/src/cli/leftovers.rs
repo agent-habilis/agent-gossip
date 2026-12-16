@@ -54,6 +54,11 @@ pub(super) fn sweep_logs(base: &Path) {
 /// a start that comes in that moment is refused as it is in the stop wait of `leave`. The renamed folder
 /// is deleted after the lock is let go, because the delete takes as long as the folder is large.
 pub(super) fn sweep_dead_members(base: &Path) {
+    // Removes nothing from a base that another user can change, as `sweep_logs`: a foreground start
+    // sweeps before the engine checks the base.
+    if base_check::trusted(base).is_err() {
+        return;
+    }
     super::session_claim::sweep_ended(base);
     let Ok(locks) = registry(base) else {
         return;
@@ -320,7 +325,7 @@ mod tests {
     use habilis_network::protocol::MeshId;
     use habilis_network::util::mesh_runtime_dir;
 
-    use super::{DEAD_LOG_KEEP, sweep_logs, sweep_orphan_logs};
+    use super::{DEAD_LOG_KEEP, sweep_dead_members, sweep_logs, sweep_orphan_logs};
     use crate::cli::base_check::fixtures::Bases;
 
     fn scratch(name: &str) -> PathBuf {
@@ -403,6 +408,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_member_sweep_leaves_a_base_that_is_a_link_or_open_to_others_alone() {
+        let bases = Bases::new("sweep-members");
+        for (what, base) in [("a link", &bases.linked), ("a 0777 folder", &bases.open)] {
+            // An ended session's claim: the sweep would remove it from a private base.
+            let claim = base.join("session-999999-1.lock");
+            std::fs::write(&claim, "").expect("the folder is writable");
+            sweep_dead_members(base);
+            assert!(
+                claim.exists(),
+                "{what}: a sweep removes nothing from a base that another user can change"
+            );
+        }
+        let claim = bases.private.join("session-999999-1.lock");
+        std::fs::write(&claim, "").expect("the folder is writable");
+        sweep_dead_members(&bases.private);
+        assert!(
+            !claim.exists(),
+            "an ended session's claim in a private base is removed"
+        );
+    }
+
+    #[test]
     fn a_private_base_is_still_swept() {
         let bases = Bases::new("sweep-private");
         let log = plant_old_log(&bases.private);
@@ -448,7 +475,7 @@ mod tests {
         });
         std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
 
-        super::sweep_dead_members(&base);
+        sweep_dead_members(&base);
 
         assert!(
             !chunks.exists() && !earlier.exists(),
@@ -484,7 +511,7 @@ mod tests {
         });
         std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
 
-        super::sweep_dead_members(&base);
+        sweep_dead_members(&base);
 
         assert!(
             !state_file.exists(),
@@ -517,7 +544,7 @@ mod tests {
         symlink(behind.join("real.lock"), locks.join("linked.lock"))
             .expect("the test makes the link");
 
-        super::sweep_dead_members(&base);
+        sweep_dead_members(&base);
 
         assert!(
             chunks.exists(),
@@ -636,7 +663,7 @@ mod tests {
         std::fs::write(locks.join("dead-reused.lock"), format!("{reused_record}\n"))
             .expect("writable");
 
-        super::sweep_dead_members(&base);
+        sweep_dead_members(&base);
 
         assert!(
             !state_file.exists(),

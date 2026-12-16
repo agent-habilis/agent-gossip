@@ -16,19 +16,16 @@ import {
   formatNickRef,
   formatPushPrompt,
   formatRoomRef,
-  formatStatusSection,
   formatTaskSummaryHeader,
   formatToolSummary,
+  toolResultText,
   layoutTaskRows,
-  graphRoleOf,
   hasAnimatedTasks,
   waveBand,
   hideClosedTaskList,
   isHiddenByEnv,
   maxSeqOf,
   parseEventArray,
-  parseMetaDocument,
-  parsePeers,
   parseSessionRoom,
   pruneTasks,
   selectVisibleTasks,
@@ -38,6 +35,9 @@ import {
   splitPolledEvents,
   syncRefreshed,
   watcherKey,
+  type RunCli,
+  readGraphRole,
+  statusReport,
 } from './gossip-core';
 
 const PLAIN_PAINT = { ref: (text: string) => text, code: (text: string) => text };
@@ -50,14 +50,8 @@ const CLI_TIMEOUT_MS = 8000;
 const LONG_POLL_MAX_SECS = 55;
 const LONG_POLL_TIMEOUT_MS = 70000;
 const LONG_POLL_RETRY_DELAY_MS = 1000;
-const GOSSIP_TOOL_PREFIXES = [
-  'mcp__plugin_gossip_mcp__',
-  'mcp__plugin_gossip_agent-gossip__',
-  'mcp__agent-gossip__',
-  'mcp__gossip__',
-  'agent-gossip:',
-  'gossip:',
-] as const;
+// Claude Code names a plugin's MCP tool `mcp__plugin_<plugin>_<server>__<tool>`: `.mcp.json` names the server `mcp`.
+const GOSSIP_TOOL_PREFIX = 'mcp__plugin_gossip_mcp__';
 
 interface CliResult {
   ok: boolean;
@@ -403,7 +397,7 @@ async function refreshRoomOnce($: EngineInterface): Promise<void> {
   runtime.room = room;
   // Before the meta lookup: a watcher of a room that left must not wake Claude while the lookup runs.
   syncRoomWatcher($);
-  const graph = runtime.hideHeader ? null : await readGraph($, room);
+  const graph = runtime.hideHeader ? null : await readGraphRole(cliRunner($), room);
   runtime.header = { room, graph };
   const fp = JSON.stringify([room && [room.gossip, room.name, room.peer_count, room.nickname], graph]);
   if (fp !== runtime.lastFingerprint) {
@@ -414,39 +408,13 @@ async function refreshRoomOnce($: EngineInterface): Promise<void> {
   }
 }
 
-export function isGossipToolName(name: unknown): boolean {
-  if (typeof name !== 'string') return false;
-  return GOSSIP_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix));
+export function isGossipToolName(name: unknown): name is string {
+  return typeof name === 'string' && name.startsWith(GOSSIP_TOOL_PREFIX);
 }
 
-export function shortToolName(name: unknown): string {
-  if (typeof name !== 'string') return '';
-  for (const prefix of GOSSIP_TOOL_PREFIXES) {
-    if (name.startsWith(prefix)) {
-      return name.slice(prefix.length);
-    }
-  }
-  return name;
-}
-
-/**
- * The text of a stored tool result: an MCP call's result is its content blocks, and an errored call's
- * is the text the model read.
- */
-export function toolResultText(output: unknown): string {
-  if (typeof output === 'string') return output;
-  if (output === null || typeof output !== 'object') return '';
-  const blocks = Array.isArray(output) ? output : (output as { content?: unknown }).content;
-  const text = (Array.isArray(blocks) ? blocks : [])
-    .flatMap((block) => {
-      const { type, text: part } = (block ?? {}) as { type?: unknown; text?: unknown };
-      return type === 'text' && typeof part === 'string' ? [part] : [];
-    })
-    .join('\n')
-    .trim();
-  if (text || Array.isArray(output)) return text;
-  // A result with no text block carries its JSON as structured content, or is that JSON itself.
-  return JSON.stringify((output as { structuredContent?: unknown }).structuredContent ?? output);
+/** The server's own name of a gossip tool: Claude Code's prefix taken off. */
+export function shortToolName(name: string): string {
+  return name.startsWith(GOSSIP_TOOL_PREFIX) ? name.slice(GOSSIP_TOOL_PREFIX.length) : name;
 }
 
 // The input of each gossip call the ToolUse row drew, by tool_use_id, for its ToolResult row, which
@@ -481,27 +449,12 @@ export function formatAbovePromptText(
   return `💬 on ${label}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`;
 }
 
-async function readGraph($: EngineInterface, room: RoomEntry | null): Promise<GraphRole | null> {
-  if (!room?.nickname) return null;
-  const res = await runCli($, ['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname]);
-  return res.ok ? graphRoleOf(parseMetaDocument(res.stdout), room) : null;
-}
-
-/** The `/gossip-status` report of the session's room, its roster and meta asked at once. */
-async function buildStatusReport($: EngineInterface, room: RoomEntry | null): Promise<string> {
-  if (!room) {
-    return '💬 not in a gossip.';
-  }
-  if (!room.nickname) return formatStatusSection(room, [], {});
-  const [peersRes, metaRes] = await Promise.all([
-    runCli($, ['peers', '--gossip', room.gossip, '--nickname', room.nickname]),
-    runCli($, ['meta', 'get', '--gossip', room.gossip, '--nickname', room.nickname]),
-  ]);
-  return formatStatusSection(
-    room,
-    peersRes.ok ? parsePeers(peersRes.stdout) : [],
-    metaRes.ok ? parseMetaDocument(metaRes.stdout) : {},
-  );
+/** The binary's stdout, or `null` when the call failed: the shared lookups of gossip-core take it. */
+function cliRunner($: EngineInterface): RunCli {
+  return async (args) => {
+    const res = await runCli($, args);
+    return res.ok ? (res.stdout ?? null) : null;
+  };
 }
 
 export function register(on: On): void {
@@ -572,7 +525,7 @@ export function register(on: On): void {
   on('command.run', { command: 'gossip-status' }, async ($) => {
     await refreshRoom($);
     return {
-      text: await buildStatusReport($, runtime.room),
+      text: await statusReport(cliRunner($), runtime.room),
       isTextDisplayOnly: true,
     };
   });
