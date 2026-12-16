@@ -275,7 +275,7 @@ async function watchRoom(
       const { gap, events: parsed } = splitGap(answer);
       const gapLine = gap ? formatGapLine(room, gap) : '';
       if (gapLine && gapLine !== lastGapLine) {
-        await logLine($, gapLine);
+        await logLine($, gapLine, owns);
         if (!owns()) break;
         lastGapLine = gapLine;
       }
@@ -293,7 +293,7 @@ async function watchRoom(
       for (const ev of splitPolledEvents(fresh, nickname).notices) {
         // A transcript row is plain text: the line is built from the event's fields, so no
         // markdown backtick of the daemon's `display` shows.
-        await logLine($, paintSegments(noticeSegments(ev, room), PLAIN_PAINT));
+        await logLine($, paintSegments(noticeSegments(ev, room), PLAIN_PAINT), owns);
         if (!owns()) return;
       }
       seenThrough = Math.max(seenThrough, maxSeq);
@@ -327,9 +327,14 @@ async function watchRoom(
   }
 }
 
-/** Write a line to the log and to the transcript, without waking Claude. */
-async function logLine($: EngineInterface, line: string): Promise<void> {
+/**
+ * Write a line to the log and to the transcript, without waking Claude. `owns` is asked again between
+ * the two: a watcher that a refresh revoked while the log was written leaves the transcript to its
+ * successor.
+ */
+async function logLine($: EngineInterface, line: string, owns: () => boolean): Promise<void> {
   await $.ui.log(line);
+  if (!owns()) return;
   await $.session.append({
     message: { type: 'system', content: [{ type: 'text', text: line }] },
   });

@@ -15,7 +15,7 @@ use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::OwnedDaemon;
 use crate::cli::{password_flag, send, session, session_claim};
-use crate::process_ref::ProcessRef;
+use crate::process_ref::{ProcessLife, ProcessRef};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedDaemon {
@@ -87,10 +87,16 @@ impl DaemonBridge {
             return Ok(None);
         };
         let in_room = info_response::live_daemons_in(&[daemon.gossip.as_str()]).await;
-        let info = in_room
-            .into_iter()
-            .find(|info| info.pid == daemon.process.pid);
-        Ok(info.map(|info| SessionDaemon {
+        // The probe asks every daemon of the room, of every session: the answer is this session's only when
+        // it names the member of the record, and the record's process still runs after the wait, so a pid
+        // that another daemon took meanwhile is not taken for this one.
+        let info = in_room.into_iter().find(|info| {
+            info.pid == daemon.process.pid
+                && info.nickname == daemon.nickname
+                && info.gossip == daemon.gossip
+        });
+        let runs = daemon.process.life() != ProcessLife::Ended;
+        Ok(info.filter(|_| runs).map(|info| SessionDaemon {
             info,
             process: daemon.process,
             pubkey: daemon.pubkey,

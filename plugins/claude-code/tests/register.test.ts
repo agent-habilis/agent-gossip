@@ -1605,6 +1605,7 @@ test('a gap notice is logged once while its waking batch waits for Claude', asyn
   const clock = mock.clock(on);
   const longPollAfter: string[] = [];
   const logged: string[] = [];
+  const appended: string[] = [];
   const submitted: string[] = [];
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
@@ -1631,7 +1632,11 @@ test('a gap notice is logged once while its waking batch waits for Claude', asyn
     logged.push(String((event as { text?: unknown }).text ?? JSON.stringify(event)));
     return { value: undefined };
   });
-  on('session.append', (_$, event, next) => next(event));
+  on('session.append', (_$, event, next) => {
+    const content = (event.message as { content?: Array<{ text?: string }> }).content;
+    appended.push(content?.[0]?.text ?? '');
+    return next(event);
+  });
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
     return submitted.length === 1 ? { drop: 'a Stop stands' } : { text: event.text };
@@ -1645,6 +1650,7 @@ test('a gap notice is logged once while its waking batch waits for Claude', asyn
 
   expect(submitted).toHaveLength(2);
   expect(logged.filter((line) => line.includes('before seq 40'))).toHaveLength(1);
+  expect(appended.filter((line) => line.includes('before seq 40')), 'the transcript gets the notice once too').toHaveLength(1);
 });
 
 function answerLateDaemon(on: On, startedAtMs: number, seen: { seedPolls: number; submitted: string[] }): void {
