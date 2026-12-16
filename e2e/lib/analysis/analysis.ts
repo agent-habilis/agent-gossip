@@ -4,7 +4,7 @@
 // uses: raw.jsonl keeps the whole answer. A field is optional when some answers leave it out.
 export type PeerRow = { nickname: string; quiet?: boolean; reach?: string; path?: string };
 export type PeersAnswer = { peers?: PeerRow[] };
-export type Topology = { cap?: { used?: number; over_ceiling?: number } };
+export type Topology = { cap?: { used?: number; max_connections?: number; over_ceiling?: number } };
 export type Snap = { host: string; nick: string; at: number; peers: PeersAnswer | null; topo: Topology | null };
 
 // One event of `agent-gossip poll`. `event` says which: a chat "message" (with `self` and `body`),

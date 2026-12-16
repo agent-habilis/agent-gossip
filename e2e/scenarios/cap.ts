@@ -59,6 +59,9 @@ export const cap: Scenario = {
       const seen = f.snaps.map((s) => ctx.cluster.activePeerCount(s));
       const used = f.snaps.map((s) => Number(s.topo?.cap?.used ?? -1));
       const over = f.snaps.reduce((a, s) => a + Number(s.topo?.cap?.over_ceiling ?? 0), 0);
+      // A daemon that ignored --max-connections runs the default cap, under whose ceiling every count
+      // above can look fine.
+      const capOff = f.snaps.filter((s) => s.topo?.cap?.max_connections !== plan.cap).length;
       // 1 broadcast from the first node of each host.
       const senders = ctx.local ? nodes.slice(0, 1) : ctx.hosts.map((h) => nodes.find((n) => n.host === h)!).filter(Boolean);
       const expected = [];
@@ -94,7 +97,8 @@ export const cap: Scenario = {
       ctx.results.table(["Nodes", "Formed", "Formation s", "Min/max peers seen", "Max cap used", "Over ceiling", "Broadcast delivered", "Directed past cap", "RSS MB per daemon"], rows);
       // over_ceiling counts the connections past the hard ceiling that agent-gossip allows over the cap
       // (pinned and extra ones): any is a broken cap. A node with no topology answer is unchecked.
-      if (!f.formed || st.lost > 0 || over > 0 || used.includes(-1)) pass = false;
+      if (!f.formed || st.lost > 0 || over > 0 || used.includes(-1) || capOff > 0) pass = false;
+      if (capOff > 0) ctx.results.line(`step ${step + 1}: ${capOff} nodes do not run cap ${plan.cap}`);
       ctx.cluster.log(`step ${step + 1}: ${nodes.length} nodes, formed=${f.formed}, delivered ${st.delivered}/${st.expected}`);
     }
     return { pass, notes: [`${rows.length} steps`] };
