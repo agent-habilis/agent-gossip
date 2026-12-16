@@ -7,6 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 use habilis_network::runtime::{DaemonState, read_record, registry};
 use habilis_network::util::mesh_runtime_dir;
 
+use super::base_check;
+
 /// The name that a sweep adds to a chunk folder that it sets aside, then the pid of the sweep.
 const ASIDE_MARK: &str = ".removing-";
 
@@ -33,6 +35,11 @@ const MAX_STATE_FILE_BYTES: usize = 64 * 1024;
 /// A daemon removes its own socket and chunk folder at a clean stop. What a killed daemon leaves is
 /// removed by [`sweep_dead_members`].
 pub(super) fn sweep_logs(base: &Path) {
+    // Removes nothing from a base that another user can change; the refusal is reported by `session-file`, `doctor`, `leave`, `session`
+    // and `send`, not here.
+    if base_check::trusted(base).is_err() {
+        return;
+    }
     sweep_orphan_logs(base, SystemTime::now());
 }
 
@@ -306,20 +313,27 @@ fn remove_old_log(path: &Path, now: SystemTime) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::{DirBuilderExt as _, symlink};
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     use habilis_network::protocol::MeshId;
     use habilis_network::util::mesh_runtime_dir;
 
-    use super::{DEAD_LOG_KEEP, sweep_orphan_logs};
+    use super::{DEAD_LOG_KEEP, sweep_logs, sweep_orphan_logs};
+    use crate::cli::base_check::fixtures::Bases;
 
     fn scratch(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("leftovers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).expect("the temp dir is writable");
+        // Mode 0700 at any umask: create_dir_all gives 0775 at umask 002, which the registry refuses.
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&base)
+            .expect("the temp dir is writable");
         base
     }
 
@@ -359,6 +373,43 @@ mod tests {
             "a log beside a socket is a member that this scan does not judge"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An old log of a member that does not run, in a mesh folder of `base`.
+    fn plant_old_log(base: &Path) -> PathBuf {
+        let folder = base.join("deadmesh");
+        std::fs::create_dir_all(&folder).expect("the base is writable");
+        let log = folder.join("dead-one.tracing.log");
+        std::fs::write(&log, "log").expect("the folder is writable");
+        let eight_days = Duration::from_hours(8 * 24);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&log)
+            .expect("the log was just made");
+        file.set_modified(SystemTime::now() - eight_days)
+            .expect("the file system keeps a modified time");
+        log
+    }
+
+    #[test]
+    fn a_base_that_is_a_link_or_open_to_others_is_not_swept() {
+        let bases = Bases::new("sweep");
+        for (what, base) in [("a link", &bases.linked), ("a 0777 folder", &bases.open)] {
+            let log = plant_old_log(base);
+            sweep_logs(base);
+            assert!(
+                log.exists(),
+                "{what}: a sweep removes nothing from a base that another user can change"
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_base_is_still_swept() {
+        let bases = Bases::new("sweep-private");
+        let log = plant_old_log(&bases.private);
+        sweep_logs(&bases.private);
+        assert!(!log.exists(), "a week-old log in a private base is removed");
     }
 
     #[test]
@@ -620,7 +671,7 @@ mod tests {
             .lock()
             .expect("no other process holds this test lock");
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(30));
             drop(held_lock);
         });
 
