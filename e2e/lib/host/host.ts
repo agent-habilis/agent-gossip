@@ -1,10 +1,5 @@
-// Runs on a test host, under that host's bun. The controller copies this file into the run folder
-// (startWarden), so a host needs nothing but bun and agent-gossip. Only node: and Bun APIs: no import
-// of the suite, which is not on the host.
-//
-//   bun host.ts start <ttl secs> <cmd> [args...]   start cmd detached, with a life limit
-//   bun host.ts age <file>                          seconds since the file changed, 999999 if missing
-//   bun host.ts sha256 <file>                       hex SHA-256 of the file
+// Only node: and Bun APIs: startWarden copies this one file to the host, and the rest of the suite
+// is not there.
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 

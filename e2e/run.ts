@@ -81,6 +81,12 @@ function scenarioArgs(): Args {
   const option = opt.option === "A" ? "A" : opt.option === "B" ? "B" : usage();
   const relayUrls = opt["relay-url"] ? opt["relay-url"].split(",") : [];
   for (const u of relayUrls) if (!RELAY_URL.test(u)) throw new Error(`bad relay url ${u}`);
+  // A zero interval would make the sampler scan the processes with no pause.
+  const positive = (flag: string, text: string | undefined) => {
+    const value = Number(text);
+    if (!Number.isFinite(value) || value <= 0) throw new Error(`${flag} must be a positive number, not ${text}`);
+    return value;
+  };
   // loopback keeps a --local run off the network.
   const lookup = opt.lookup ?? (opt.local ? "loopback" : "mdns,dht,relay");
   if (!/^[a-z,]+$/.test(lookup)) throw new Error(`bad --lookup ${lookup}`);
@@ -89,7 +95,7 @@ function scenarioArgs(): Args {
     option, relayUrls, lookup, soakMode,
     lateWaitSecs: Number(opt["late-wait"]),
     soakHours: Number(opt.hours),
-    soakSampleMin: Number(opt["sample-min"]),
+    soakSampleMin: positive("--sample-min", opt["sample-min"]),
   };
 }
 
@@ -148,10 +154,18 @@ async function runOne(s: Scenario, hosts: Host[], args: Args): Promise<Outcome> 
       : err instanceof NodeNotReady ? `node not ready: ${err.message}`
       : String(err instanceof Error ? (err.stack ?? err.message) : err);
   } finally {
-    await cluster.collectErrors();
-    leftovers = await cluster.cleanup();
-    await cluster.close();
-    active = null;
+    try {
+      await cluster.collectErrors();
+    } catch (err) {
+      error ??= `collecting node errors failed: ${err}`;
+    } finally {
+      try {
+        leftovers = await cluster.cleanup();
+      } finally {
+        await cluster.close();
+        active = null;
+      }
+    }
   }
   const status = error ? "ERROR" : leftovers.length ? "FAIL (leftovers)" : verdict!.skipped ? "SKIP" : verdict!.pass ? "PASS" : "FAIL";
   results.line(`## Verdict: ${status}`);

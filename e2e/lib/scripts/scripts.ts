@@ -24,8 +24,10 @@ export const ANY_RUN_PATTERN = "[/]tmp/agent-gossip-tests/r[0-9a-f-]*/";
 
 // Every script starts with this, so the builders below can call the host's bun. Exported: the
 // warden and sampler files run in a child sh, and the supervisor runs them.
+// `$HOME/` stays outside the quotes so that the host's sh expands it.
 export function withBun(bun: string, script: string): string {
-  return `AGT_BUN=${bun}; export AGT_BUN\n${script}`;
+  const path = bun.startsWith("$HOME/") ? `"$HOME"/${q(bun.slice("$HOME/".length))}` : q(bun);
+  return `AGT_BUN=${path}; export AGT_BUN\n${script}`;
 }
 
 const BUN = `"$AGT_BUN"`;
@@ -276,12 +278,13 @@ export function wardenScript(runId: SafeId, staleSecs: number, checkSecs = 30): 
 export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, hostSource: string): string {
   if (hostSource.split("\n").includes("AGT_HOST")) throw new Error("host.ts holds the heredoc delimiter AGT_HOST");
   const file = `${runDir(runId)}/warden.sh`;
+  // WARDEN only when every step worked: the cluster takes it as a running warden.
   return [
-    mkRunDir(runId),
-    `touch ${heartbeatFile(runId)}`,
-    `cat > ${hostTs(runId)} <<'AGT_HOST'\n${hostSource}\nAGT_HOST`,
-    `cat > ${file} <<'AGT_WARDEN'\n${wardenScript(runId, staleSecs)}\nAGT_WARDEN`,
-    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>&1`,
+    `${mkRunDir(runId)} || exit 1`,
+    `touch ${heartbeatFile(runId)} || exit 1`,
+    `cat > ${hostTs(runId)} <<'AGT_HOST' || exit 1\n${hostSource}\nAGT_HOST`,
+    `cat > ${file} <<'AGT_WARDEN' || exit 1\n${wardenScript(runId, staleSecs)}\nAGT_WARDEN`,
+    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>&1 || exit 1`,
     `echo WARDEN`,
   ].join("\n");
 }
@@ -323,8 +326,8 @@ export function samplerScript(runId: SafeId, bin: string, gossip: GossipId, ever
 export function startSampler(runId: SafeId, bin: string, gossip: GossipId, everySecs: number, rssKillKb: number, ttlSecs: number): string {
   const file = `${runDir(runId)}/sampler.sh`;
   return [
-    `cat > ${file} <<'AGT_SAMPLER'\n${samplerScript(runId, bin, gossip, everySecs, rssKillKb)}\nAGT_SAMPLER`,
-    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>${runDir(runId)}/sampler.err`,
+    `cat > ${file} <<'AGT_SAMPLER' || exit 1\n${samplerScript(runId, bin, gossip, everySecs, rssKillKb)}\nAGT_SAMPLER`,
+    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>${runDir(runId)}/sampler.err || exit 1`,
     `echo SAMPLER`,
   ].join("\n");
 }

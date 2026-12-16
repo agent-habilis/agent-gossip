@@ -28,6 +28,10 @@ function startDetached(...args: string[]): number {
   return Bun.spawnSync([process.execPath, HOST, "start", ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exitCode;
 }
 
+// The child of every start test: a bun timer whose own command line holds the marker. A `sh -c "sleep
+// ...; : marker"` would leave its `sleep`, which has no marker, after the shell is killed.
+const timer = (marker: string) => [process.execPath, "-e", "setTimeout(() => {}, 30_000)", marker];
+
 function pids(marker: string): number[] {
   const r = Bun.spawnSync(["pgrep", "-f", marker]);
   return r.stdout.toString().split("\n").filter(Boolean).map(Number);
@@ -75,11 +79,11 @@ describe("start", () => {
   test("returns at once and leaves cmd running in its own session", async () => {
     const marker = `e2e-host-test-${process.pid}-a`;
     const t0 = Date.now();
-    expect(startDetached("30", "sh", "-c", `sleep 30; : ${marker}`)).toBe(0);
+    expect(startDetached("30", ...timer(marker))).toBe(0);
     expect(Date.now() - t0).toBeLessThan(5_000);
     try {
       expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
-      const [child] = pids(marker).filter((p) => ps(p, "args").startsWith("sh "));
+      const [child] = pids(marker).filter((p) => !ps(p, "args").includes("host.ts supervise"));
       expect(child).toBeDefined();
       const supervisor = Number(ps(child!, "ppid"));
       expect(ps(supervisor, "args")).toContain("host.ts supervise");
@@ -93,7 +97,7 @@ describe("start", () => {
 
   test("stops cmd after the life limit, and the supervisor with it", async () => {
     const marker = `e2e-host-test-${process.pid}-b`;
-    startDetached("1", "sh", "-c", `sleep 30; : ${marker}`);
+    startDetached("1", ...timer(marker));
     try {
       expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
       expect(await waitFor(() => pids(marker).length === 0, 5_000)).toBe(true);
@@ -104,7 +108,7 @@ describe("start", () => {
 
   test("a SIGTERM to the supervisor stops cmd", async () => {
     const marker = `e2e-host-test-${process.pid}-c`;
-    startDetached("30", "sh", "-c", `sleep 30; : ${marker}`);
+    startDetached("30", ...timer(marker));
     try {
       expect(await waitFor(() => pids(marker).length > 0, 3_000)).toBe(true);
       const supervisor = pids(marker).find((p) => ps(p, "args").includes("host.ts supervise"));

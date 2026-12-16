@@ -46,7 +46,8 @@ describe("scripts", () => {
     expect(s).toContain("host.ts start 60 agent-gossip");
   });
   test("every script gets the host's bun, exported for the warden and sampler", () => {
-    expect(S.withBun("$HOME/.bun/bin/bun", "echo hi")).toBe("AGT_BUN=$HOME/.bun/bin/bun; export AGT_BUN\necho hi");
+    expect(S.withBun("$HOME/.bun/bin/bun", "echo hi")).toBe(`AGT_BUN="$HOME"/'.bun/bin/bun'; export AGT_BUN\necho hi`);
+    expect(S.withBun("/tmp/bun tools/bun", "")).toStartWith(`AGT_BUN='/tmp/bun tools/bun';`);
   });
   test("daemon args refuse shell characters", () => {
     expect(() => S.daemonArgs({ verb: "create", nick: safeId(`${run}-loc-1`), lookup: "mdns;reboot" })).toThrow();
@@ -95,7 +96,7 @@ describe("warden and sampler", () => {
 describe("startWarden", () => {
   test("copies host.ts into the run folder, then starts the warden under it", () => {
     const s = S.startWarden(run, 300, 900, "console.log(1);");
-    expect(s).toContain(`cat > /tmp/agent-gossip-tests/${run}/host.ts <<'AGT_HOST'\nconsole.log(1);\nAGT_HOST`);
+    expect(s).toContain(`cat > /tmp/agent-gossip-tests/${run}/host.ts <<'AGT_HOST' || exit 1\nconsole.log(1);\nAGT_HOST`);
     expect(s).toContain(`host.ts start 900 sh /tmp/agent-gossip-tests/${run}/warden.sh`);
     expect(s.indexOf("host.ts <<")).toBeLessThan(s.indexOf("host.ts start"));
   });

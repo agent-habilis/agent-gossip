@@ -84,11 +84,19 @@ export class Cluster {
     await this.startWardens();
   }
 
+  // The warden must outlive every node and still see the heartbeat go stale,
+  // or its life limit ends it before its cleanup: the run folder stays, and
+  // the next preflight finds the host busy. 300 s covers its check period and
+  // the cleanup.
+  private wardenLifeSecs(): number {
+    return this.opts.ttlSecs + this.opts.heartbeatStaleSecs + 300;
+  }
+
   // One warden per host, then a heartbeat every 60 s. See wardenScript.
   private async startWardens() {
     await Promise.all(
       this.hosts.map(async (h) => {
-        const r = await this.t(h).run(S.startWarden(this.runId, this.opts.heartbeatStaleSecs, this.opts.ttlSecs + 300, HOST_SOURCE), 30_000);
+        const r = await this.t(h).run(S.startWarden(this.runId, this.opts.heartbeatStaleSecs, this.wardenLifeSecs(), HOST_SOURCE), 30_000);
         if (!r.stdout.includes("WARDEN")) throw new Error(`${h.name}: warden did not start: ${r.stderr.trim()}`);
       }),
     );
