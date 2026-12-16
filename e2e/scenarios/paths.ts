@@ -18,6 +18,8 @@ export const paths: Scenario = {
     }
     ctx.results.table(["From", "To", "Reach", "Path", "Quiet"], rows);
     const absent = rows.filter((r) => r[2] === "absent").length;
-    return { pass: f.formed && absent === 0, notes: [`${rows.length} pairs, ${absent} absent`] };
+    // A pair with no reach or path is a peers answer that does not say what this scenario reports.
+    const unknown = rows.filter((r) => r[2] === "?" || r[3] === "?").length;
+    return { pass: f.formed && absent === 0 && unknown === 0, notes: [`${rows.length} pairs, ${absent} absent, ${unknown} without reach or path`] };
   },
 };

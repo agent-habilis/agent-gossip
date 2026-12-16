@@ -44,6 +44,6 @@ export const directedCap: Scenario = {
     ctx.results.table(["From", "To", "Reach", "Path", "Delivered", "Duplicates"], [
       [pick.from.nick, pick.to.nick, pick.reach, pick.path, `${st.delivered}/${SENDS}`, st.dupes],
     ]);
-    return { pass: st.delivered === SENDS, notes: [`${st.delivered}/${SENDS} directed msgs past the cap delivered (path ${pick.path})`] };
+    return { pass: st.delivered === SENDS && st.dupes === 0, notes: [`${st.delivered}/${SENDS} directed msgs past the cap delivered (path ${pick.path})`] };
   },
 };
