@@ -1,5 +1,5 @@
 // A set of agent-gossip nodes on a set of hosts, for one run.
-import { activePeers, isFormed, parseBody, type Receipt, type Snap } from "../analysis/analysis.ts";
+import { activePeers, isFormed, parseBody, type PollEvent, type PollRow, type Receipt, type Snap } from "../analysis/analysis.ts";
 import { readFileSync } from "node:fs";
 import { sha256File } from "../build/build.ts";
 import type { Host, ResolvedHost } from "../hosts/hosts.ts";
@@ -238,7 +238,7 @@ export class Cluster {
     const nick = this.nick(host, label);
     const lines = await this.start([{ host, args: { verb: "create", nick, ...extra } }]);
     const json = lines[0]!.slice(`READY ${nick} `.length);
-    const gossip = gossipId(JSON.parse(json).gossip ?? "");
+    const gossip = gossipId((JSON.parse(json) as { gossip?: string }).gossip ?? "");
     this.results.raw("create", { host: host.name, nick, gossip });
     this.log(`gossip ${gossip} created by ${nick}`);
     return { node: { host, nick }, gossip };
@@ -265,7 +265,7 @@ export class Cluster {
           .filter((l) => l.startsWith("{"))
           .flatMap((l) => {
             try {
-              return [{ host: h.name, ...JSON.parse(l) }];
+              return [{ host: h.name, ...(JSON.parse(l) as T) }];
             } catch {
               return [];
             }
@@ -299,7 +299,7 @@ export class Cluster {
   }
 
   async poll(gossip: GossipId, nodes = this.nodes): Promise<Receipt[]> {
-    const rows = await this.perNodeJson<{ nick: string; at: number; events: any[] }>(nodes, (h, n) =>
+    const rows = await this.perNodeJson<PollRow>(nodes, (h, n) =>
       S.pollNode(h.bin, gossip, n.nick),
     );
     const out: Receipt[] = [];
@@ -340,8 +340,8 @@ export class Cluster {
   }
 
   // All events of one node since its last poll, with the host time of the poll.
-  async pollRaw(gossip: GossipId, node: Node): Promise<{ at: number; events: any[] }> {
-    const [row] = await this.perNodeJson<{ nick: string; at: number; events: any[] }>([node], (h, n) => S.pollNode(h.bin, gossip, n.nick));
+  async pollRaw(gossip: GossipId, node: Node): Promise<{ at: number; events: PollEvent[] }> {
+    const [row] = await this.perNodeJson<PollRow>([node], (h, n) => S.pollNode(h.bin, gossip, n.nick));
     return { at: row?.at ?? NaN, events: row?.events ?? [] };
   }
 

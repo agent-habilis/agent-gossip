@@ -1,7 +1,31 @@
 // Pure functions over the JSON that agent-gossip prints. No I/O.
 
+// The JSON answers of agent-gossip that the suite reads. Each type names only the fields the suite
+// uses: raw.jsonl keeps the whole answer. A field is optional when some answers leave it out.
 export type PeerRow = { nickname: string; quiet?: boolean; reach?: string; path?: string };
-export type Snap = { host: string; nick: string; at: number; peers: { peers?: PeerRow[] } | null; topo: any };
+export type PeersAnswer = { peers?: PeerRow[] };
+export type Topology = { cap?: { used?: number; over_ceiling?: number } };
+export type Snap = { host: string; nick: string; at: number; peers: PeersAnswer | null; topo: Topology | null };
+
+// One event of `agent-gossip poll`. `event` says which: a chat "message" (with `self` and `body`),
+// a "task" (with `task_id`, `kind`, `state`, `body`, `payload`), presence, and others.
+export type PollEvent = {
+  event: string;
+  self?: boolean;
+  body?: string;
+  task_id?: string;
+  kind?: string;
+  state?: string;
+  payload?: unknown;
+};
+// One poll of one node: the events since its last poll, and the host time of the poll.
+export type PollRow = { nick: string; at: number; events: PollEvent[] | null };
+
+// The answer of `a2a call`: its task id, or "" when the call made no task.
+export function taskIdOf(callOutput: string): string {
+  const answer = JSON.parse(callOutput || "{}") as { result?: { task?: { id?: string } } } | null;
+  return String(answer?.result?.task?.id ?? "");
+}
 
 // peer_count counts the node itself, so the suite counts the peers list.
 export function activePeers(s: Snap): PeerRow[] {

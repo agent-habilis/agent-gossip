@@ -1,4 +1,4 @@
-import { deliveryStats, type Receipt } from "../lib/analysis/analysis.ts";
+import { deliveryStats, type PollEvent, type Receipt } from "../lib/analysis/analysis.ts";
 import { Cluster, type Node } from "../lib/cluster/cluster.ts";
 import type { Host } from "../lib/hosts/hosts.ts";
 import type { GossipId } from "../lib/ids/ids.ts";
@@ -95,10 +95,10 @@ export async function resetCluster(ctx: Ctx) {
 // poll moves a cursor per node, so a scenario that waits for task events
 // keeps every event it reads here and searches this buffer.
 export class EventLog {
-  private readonly seen = new Map<string, { at: number; e: any }[]>();
+  private readonly seen = new Map<string, { at: number; e: PollEvent }[]>();
   constructor(private readonly ctx: Ctx, private readonly gossip: GossipId) {}
 
-  async waitFor(node: Node, match: (e: any) => boolean, timeoutMs: number): Promise<{ at: number; e: any } | null> {
+  async waitFor(node: Node, match: (e: PollEvent) => boolean, timeoutMs: number): Promise<{ at: number; e: PollEvent } | null> {
     const t0 = Date.now();
     for (;;) {
       const hit = (this.seen.get(node.nick) ?? []).find((x) => match(x.e));

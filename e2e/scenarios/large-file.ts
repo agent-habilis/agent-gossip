@@ -1,4 +1,4 @@
-import { fmtS } from "../lib/analysis/analysis.ts";
+import { fmtS, taskIdOf } from "../lib/analysis/analysis.ts";
 import type { Node } from "../lib/cluster/cluster.ts";
 import { NOW_MS, runDir, sha256, shellPath } from "../lib/scripts/scripts.ts";
 import { q } from "../lib/shell/shell.ts";
@@ -40,7 +40,7 @@ export const largeFile: Scenario = {
       const sha = made.stdout.trim();
       const call = await ctx.cluster.cmd(initiator, ["a2a", "call", "--gossip", f.gossip, "--nickname", initiator.nick,
         "--to", worker.nick, "--method", "SendMessage", "--label", `large-file ${mb} MB`, "--text", `send ${mb} MB`]);
-      const taskId = String(JSON.parse(call.out || "{}")?.result?.task?.id ?? "");
+      const taskId = taskIdOf(call.out);
       const row = (status: string, extra: (string | number)[] = []) => rows.push([mb, status, ...extra]);
       if (!taskId) {
         row("call failed", ["-", "-", "-"]);
