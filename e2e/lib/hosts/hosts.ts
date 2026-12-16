@@ -2,18 +2,23 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // One host as hosts.json gives it, with the defaults filled in. Only `name` is required: the
-// preflight finds `bin` and `bun` on the host when they are not set (resolveHosts).
+// controller finds `bun`, and with --installed `bin`, on the host when they are not set (resolveHosts).
 export type HostEntry = {
   name: string; // ssh host name, or "local" for the controller itself
   tag: string; // short name in nicknames; default: from the name
   site: string; // hosts on one site share a LAN, so mDNS can join them; default: DEFAULT_SITE
-  bin?: string | undefined; // absolute path or $HOME/...
+  bin?: string | undefined; // the installed agent-gossip, for --installed: absolute path or $HOME/...
   bun?: string | undefined; // absolute path or $HOME/...
   personal?: boolean | undefined; // a personal machine: used only when named with --allow-personal
 };
 
-// A host whose tools are known. Every script of a run needs both paths.
-export type Host = HostEntry & { bin: string; bun: string };
+// A host the controller has asked: its platform (`darwin-aarch64`, `linux-x86_64`, ...) picks the
+// build it gets, and bun runs every script.
+export type ResolvedHost = HostEntry & { bun: string; platform: string; installedBin: string | undefined };
+
+// A host in one run. `bin` is the agent-gossip this run tests on it: the build that the run copied
+// into its run folder, the build itself with --local, or the installed one with --installed.
+export type Host = ResolvedHost & { bin: string };
 
 // One shared site by default: then mDNS expects every host, and a host on
 // another LAN fails the lookup scenario until it gets its own site. A site per

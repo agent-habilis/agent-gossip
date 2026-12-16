@@ -1,22 +1,34 @@
-import { checkToolPath, type Host, type HostEntry } from "../hosts/hosts.ts";
+import { platformOf } from "../build/build.ts";
+import { checkToolPath, type HostEntry, type ResolvedHost } from "../hosts/hosts.ts";
 import { findTools } from "../scripts/scripts.ts";
 import type { Transport } from "../transport/transport.ts";
 
-// Fill in the bin and bun that hosts.json leaves out, by asking each host (findTools). A host with
-// both set gets no call.
-export async function resolveHosts(entries: HostEntry[], transportOf: (entry: HostEntry) => Transport): Promise<Host[]> {
+// Ask each host for its platform, its bun, and its installed agent-gossip (findTools). A path set in
+// hosts.json wins. The installed agent-gossip is required only when the run tests it (--installed):
+// otherwise the run copies its own build to the host.
+export async function resolveHosts(
+  entries: HostEntry[],
+  transportOf: (entry: HostEntry) => Transport,
+  needInstalled: boolean,
+): Promise<ResolvedHost[]> {
   return Promise.all(
-    entries.map(async (entry): Promise<Host> => {
-      if (entry.bin && entry.bun) return { ...entry, bin: entry.bin, bun: entry.bun };
+    entries.map(async (entry): Promise<ResolvedHost> => {
       const transport = transportOf(entry);
       try {
         const found = parseFound((await transport.run(findTools(), 30_000)).stdout);
-        const pick = (key: "bin" | "bun", tool: string) => {
-          const value = entry[key] ?? found[key];
-          if (!value) throw new Error(`${entry.name}: no ${tool} found: install it, or set "${key}" in hosts.json`);
-          return checkToolPath(value, `${entry.name}: ${tool}`);
+        const bun = entry.bun ?? found.bun;
+        if (!bun) throw new Error(`${entry.name}: no bun found: install it (https://bun.sh), or set "bun" in hosts.json`);
+        const installed = entry.bin ?? (found.bin || undefined);
+        if (needInstalled && !installed) {
+          throw new Error(`${entry.name}: no agent-gossip installed (--installed): install it, or set "bin" in hosts.json`);
+        }
+        if (!found.os || !found.arch) throw new Error(`${entry.name}: uname gave no platform`);
+        return {
+          ...entry,
+          bun: checkToolPath(bun, `${entry.name}: bun`),
+          platform: platformOf(found.os, found.arch),
+          installedBin: installed === undefined ? undefined : checkToolPath(installed, `${entry.name}: agent-gossip`),
         };
-        return { ...entry, bin: pick("bin", "agent-gossip"), bun: pick("bun", "bun") };
       } finally {
         await transport.close();
       }
@@ -24,7 +36,7 @@ export async function resolveHosts(entries: HostEntry[], transportOf: (entry: Ho
   );
 }
 
-export function parseFound(stdout: string): { bin: string; bun: string } {
+export function parseFound(stdout: string): { bin: string; bun: string; os: string; arch: string } {
   const line = (key: string) => stdout.split("\n").find((l) => l.startsWith(`${key} `))?.slice(key.length + 1).trim() ?? "";
-  return { bin: line("BIN"), bun: line("BUN") };
+  return { bin: line("BIN"), bun: line("BUN"), os: line("OS"), arch: line("ARCH") };
 }

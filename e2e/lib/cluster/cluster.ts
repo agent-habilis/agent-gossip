@@ -1,7 +1,8 @@
 // A set of agent-gossip nodes on a set of hosts, for one run.
 import { activePeers, isFormed, parseBody, type Receipt, type Snap } from "../analysis/analysis.ts";
 import { readFileSync } from "node:fs";
-import type { Host } from "../hosts/hosts.ts";
+import { sha256File } from "../build/build.ts";
+import type { Host, ResolvedHost } from "../hosts/hosts.ts";
 import { gossipId, safeId, type GossipId, type SafeId } from "../ids/ids.ts";
 import type { Results } from "../results/results.ts";
 import * as S from "../scripts/scripts.ts";
@@ -20,25 +21,55 @@ export type ClusterOptions = {
 
 export class NodeNotReady extends Error {}
 
-export type HostFacts = { host: string; version: string; bun: string; relayUrl: boolean; disk: string; offsetMs: number; rttMs: number };
+export type HostFacts = {
+  host: string;
+  platform: string;
+  version: string;
+  bun: string;
+  relayUrl: boolean;
+  disk: string;
+  offsetMs: number;
+  rttMs: number;
+};
+
+// The agent-gossip a run tests: the builds of the tree by platform (copied to each host, or used in
+// place with --local), or the one installed on each host (--installed).
+export type Binaries = { kind: "built"; byPlatform: Map<string, string> } | { kind: "installed" };
 
 const HOST_SOURCE = readFileSync(new URL("../host/host.ts", import.meta.url), "utf8");
 
 export class Cluster {
   readonly nodes: Node[] = [];
   readonly facts = new Map<string, HostFacts>();
+  // The hosts of this run, each with the agent-gossip it tests: scenarios take these.
+  readonly hosts: Host[];
   private readonly transports = new Map<string, Transport>();
+  // What each host had before the run (preflight), so that cleanup leaves it so. A host the
+  // preflight never reached has no entry, and the cleanup then removes no folder but the run's.
+  private readonly found = new Map<string, S.Found>();
   private beat: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     readonly runId: SafeId,
-    readonly hosts: Host[],
+    resolved: ResolvedHost[],
     readonly results: Results,
     readonly opts: ClusterOptions,
+    private readonly binaries: Binaries,
   ) {
-    for (const h of hosts) {
+    this.hosts = resolved.map((h) => ({ ...h, bin: this.binOf(h) }));
+    for (const h of this.hosts) {
       this.transports.set(h.name, opts.local ? new LocalTransport(h) : new SshTransport(h, runId));
     }
+  }
+
+  private binOf(h: ResolvedHost): string {
+    if (this.binaries.kind === "installed") {
+      if (!h.installedBin) throw new Error(`${h.name}: no agent-gossip installed`);
+      return h.installedBin;
+    }
+    const build = this.binaries.byPlatform.get(h.platform);
+    if (!build) throw new Error(`${h.name}: no build for ${h.platform}`);
+    return this.opts.local ? build : S.binFile(this.runId);
   }
 
   private t(host: Host): Transport {
@@ -54,35 +85,63 @@ export class Cluster {
     return safeId(`${this.runId}-${host.tag}-${label}`);
   }
 
-  // Check each host, then measure its clock offset against the controller.
+  // Check each host and note what it has, start its warden, put the build on it, then check the
+  // agent-gossip that the run tests and measure the clock offset against the controller.
   async preflight(): Promise<void> {
+    const checked = new Map<string, { bun: string; disk: string }>();
     await Promise.all(
       this.hosts.map(async (h) => {
-        const r = await this.t(h).run(S.preflight(h.bin), 30_000);
-        const kv = new Map(
-          r.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]!, l.slice(l.indexOf(" ") + 1).trim()] as const),
-        );
+        const kv = keyValues((await this.t(h).run(S.preflight(), 30_000)).stdout);
         const bun = kv.get("BUN") ?? "no";
         if (bun === "no") throw new Error(`${h.name}: bun at ${h.bun} does not run`);
-        const version = kv.get("VERSION") ?? "";
-        if (!version.startsWith("agent-gossip")) throw new Error(`${h.name}: no agent-gossip at ${h.bin}`);
         const busy = kv.get("BUSY") ?? "";
         if (busy && !this.opts.force) {
           throw new Error(`${h.name}: another run is active (${busy}). Stop it, or pass --force`);
         }
+        this.found.set(h.name, { root: kv.get("ROOT") === "yes", base: kv.get("BASE") === "yes" });
         const disk = kv.get("DISK") ?? "?";
         if (parseInt(disk) >= 95) this.log(`warning: ${h.name} /tmp disk is ${disk} full`);
+        checked.set(h.name, { bun, disk });
+      }),
+    );
+    await this.removeStaleRuns();
+    await this.startWardens();
+    await this.sendBuilds();
+    await Promise.all(
+      this.hosts.map(async (h) => {
+        const kv = keyValues((await this.t(h).run(S.toolFacts(h.bin), 30_000)).stdout);
+        const version = kv.get("VERSION") ?? "";
+        if (!version.startsWith("agent-gossip")) throw new Error(`${h.name}: no agent-gossip runs at ${h.bin}`);
         const { offsetMs, rttMs } = await this.clockOffset(h);
-        this.facts.set(h.name, { host: h.name, version, bun, relayUrl: kv.get("RELAYURL") === "yes", disk, offsetMs, rttMs });
+        const { bun, disk } = checked.get(h.name)!;
+        this.facts.set(h.name, { host: h.name, platform: h.platform, version, bun, relayUrl: kv.get("RELAYURL") === "yes", disk, offsetMs, rttMs });
       }),
     );
     const versions = new Set([...this.facts.values()].map((f) => f.version));
     if (versions.size > 1 && !this.opts.allowSkew) {
       throw new Error(`version skew: ${[...this.facts.values()].map((f) => `${f.host}=${f.version}`).join(", ")}. Pass --allow-skew to run anyway`);
     }
-    this.results.raw("preflight", { facts: [...this.facts.values()] });
-    await this.removeStaleRuns();
-    await this.startWardens();
+    this.results.raw("preflight", { facts: [...this.facts.values()], found: Object.fromEntries(this.found) });
+  }
+
+  // Copy the build of each host's platform into the run, and check that the host has the same bytes.
+  // --local and --installed copy nothing.
+  private async sendBuilds() {
+    if (this.binaries.kind === "installed" || this.opts.local) return;
+    const byPlatform = this.binaries.byPlatform;
+    const hashes = new Map<string, Promise<string>>();
+    const hashOf = (file: string) => hashes.get(file) ?? hashes.set(file, sha256File(file)).get(file)!;
+    await Promise.all(
+      this.hosts.map(async (h) => {
+        const build = byPlatform.get(h.platform)!;
+        const t0 = Date.now();
+        const sent = await this.t(h).send(build, S.receiveBinary(this.runId));
+        if (!sent.stdout.includes("RECEIVED")) throw new Error(`${h.name}: copy of the build failed: ${sent.stderr.trim()}`);
+        const remote = (await this.t(h).run(S.sha256(this.runId, h.bin), 120_000)).stdout.trim();
+        if (remote !== (await hashOf(build))) throw new Error(`${h.name}: the build arrived changed (sha256 ${remote})`);
+        this.log(`${h.name}: build for ${h.platform} copied in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      }),
+    );
   }
 
   // Earlier runs that ended without their cleanup leave files in the runtime
@@ -109,7 +168,7 @@ export class Cluster {
   private async startWardens() {
     await Promise.all(
       this.hosts.map(async (h) => {
-        const r = await this.t(h).run(S.startWarden(this.runId, this.opts.heartbeatStaleSecs, this.wardenLifeSecs(), HOST_SOURCE), 30_000);
+        const r = await this.t(h).run(S.startWarden(this.runId, this.opts.heartbeatStaleSecs, this.wardenLifeSecs(), HOST_SOURCE, this.foundOf(h)), 30_000);
         if (!r.stdout.includes("WARDEN")) throw new Error(`${h.name}: warden did not start: ${r.stderr.trim()}`);
       }),
     );
@@ -310,15 +369,22 @@ export class Cluster {
     );
   }
 
-  // Stop all nodes, remove all files, then check that nothing is left.
-  // Returns the hosts with leftovers; the run fails if the list is not empty.
-  async cleanup(): Promise<string[]> {
+  // A host the preflight did not reach: keep every folder that is not the run's.
+  private foundOf(h: Host): S.Found {
+    return this.found.get(h.name) ?? { root: true, base: true };
+  }
+
+  // Stop all nodes, remove all files, then check that nothing is left. At the end of the run
+  // (`final`), also remove the build and what the run made on the host, so that the host is as the
+  // preflight found it. Returns the hosts with leftovers; the run fails if the list is not empty.
+  async cleanup(final = true): Promise<string[]> {
     const dirty: string[] = [];
     await Promise.all(
       this.hosts.map(async (h) => {
+        const found = final ? this.foundOf(h) : null;
         try {
-          await this.t(h).run(S.cleanupRun(this.runId), 60_000);
-          const r = await this.t(h).run(S.leftovers(this.runId), 30_000);
+          await this.t(h).run(S.cleanupRun(this.runId, found), 60_000);
+          const r = await this.t(h).run(S.leftovers(this.runId, found), 30_000);
           const m = /LEFT procs=(\d+) files=(\d+)/.exec(r.stdout);
           const ok = m && m[1] === "0" && m[2] === "0";
           this.results.raw("leftovers", { host: h.name, output: r.stdout.trim() });
@@ -334,9 +400,9 @@ export class Cluster {
 
   // Between the cases of a scenario: cleanup removes the run folder and stops
   // the warden with the rest, so start a new warden (and copy host.ts again)
-  // for the next case.
+  // for the next case. The build stays: it has its own folder (binDir).
   async reset(): Promise<string[]> {
-    const dirty = await this.cleanup();
+    const dirty = await this.cleanup(false);
     if (dirty.length === 0) await this.startWardens();
     return dirty;
   }
@@ -346,4 +412,9 @@ export class Cluster {
     this.beat = null;
     await Promise.all([...this.transports.values()].map((t) => t.close().catch(() => {})));
   }
+}
+
+// `KEY value` lines, as the host scripts print them.
+function keyValues(stdout: string): Map<string, string> {
+  return new Map(stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]!, l.slice(l.indexOf(" ") + 1).trim()] as const));
 }

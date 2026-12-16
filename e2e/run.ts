@@ -1,16 +1,18 @@
 #!/usr/bin/env bun
 // Run end-to-end scenarios for agent-gossip on real hosts, or on this machine.
 //
-//   bun run.ts <scenario|all|smoke> [--local [--bin PATH]] [--repeat N] [--option A|B]
+//   bun run.ts <scenario|all|smoke> [--local [--bin PATH]] [--installed] [--repeat N] [--option A|B]
 //              [--relay-url URL[,URL...]] [--lookup LIST] [--hosts tag,tag]
 //              [--ttl SECS] [--period MS] [--force] [--allow-skew]
 //              [--allow-personal NAME[,NAME...]] [--heartbeat-min M]
 //              [--late-wait SECS] [--hours H] [--sample-min M] [--mode idle|load]
 //   bun run.ts preflight [--local] [--hosts tag,tag]
 //   bun run.ts cleanup [--local]      stop every suite run on every host
+import path from "node:path";
 import { parseArgs } from "node:util";
-import { Cluster, NodeNotReady } from "./lib/cluster/cluster.ts";
-import { checkToolPath, loadHosts, localHost, selectHosts, type Host, type HostEntry } from "./lib/hosts/hosts.ts";
+import { buildAll, controllerPlatform } from "./lib/build/build.ts";
+import { Cluster, NodeNotReady, type Binaries } from "./lib/cluster/cluster.ts";
+import { checkToolPath, loadHosts, localHost, selectHosts, type HostEntry, type ResolvedHost } from "./lib/hosts/hosts.ts";
 import { newRunId } from "./lib/ids/ids.ts";
 import { resolveHosts } from "./lib/resolve/resolve.ts";
 import { Results } from "./lib/results/results.ts";
@@ -62,6 +64,7 @@ const { values: opt, positionals } = parseArgs({
     force: { type: "boolean", default: false },
     "allow-skew": { type: "boolean", default: false },
     bin: { type: "string" },
+    installed: { type: "boolean", default: false },
   },
 });
 
@@ -72,11 +75,9 @@ function usage(): never {
 }
 
 function pickHosts(): HostEntry[] {
-  if (opt.bin !== undefined && !opt.local) {
-    throw new Error("--bin is for --local only: a real host runs the agent-gossip it has installed");
-  }
-  // `cargo task e2e` passes the binary of the tree; without --bin, the agent-gossip on PATH.
-  if (opt.local) return [localHost(opt.bin === undefined ? undefined : checkToolPath(opt.bin, "--bin"))];
+  if (opt.bin !== undefined && !opt.local) throw new Error("--bin is for --local only: the run builds for the platform of each host");
+  if (opt.bin !== undefined && opt.installed) throw new Error("--bin and --installed: pass one");
+  if (opt.local) return [localHost(undefined)];
   const allowPersonal = opt["allow-personal"] ? opt["allow-personal"].split(",") : [];
   return selectHosts(loadHosts(ROOT), opt.hosts ? opt.hosts.split(",") : null, allowPersonal);
 }
@@ -124,7 +125,16 @@ process.on("SIGTERM", () => void onSignal("SIGTERM"));
 
 type Outcome = { scenario: string; verdict: Verdict | null; error: string | null; leftovers: string[]; dir: string };
 
-async function runOne(s: Scenario, hosts: Host[], args: Args): Promise<Outcome> {
+// The agent-gossip that the run tests. By default the tree, built once for each platform among the
+// hosts. --bin gives the build for --local (CI passes the one it built). --installed tests what each
+// host has.
+async function binaries(hosts: ResolvedHost[]): Promise<Binaries> {
+  if (opt.installed) return { kind: "installed" };
+  if (opt.bin !== undefined) return { kind: "built", byPlatform: new Map([[controllerPlatform(), checkToolPath(opt.bin, "--bin")]]) };
+  return { kind: "built", byPlatform: await buildAll(hosts.map((h) => h.platform), path.join(ROOT, "..")) };
+}
+
+async function runOne(s: Scenario, hosts: ResolvedHost[], args: Args, bins: Binaries): Promise<Outcome> {
   const runId = newRunId();
   const results = new Results(ROOT, s.name);
   const cluster = new Cluster(runId, hosts, results, {
@@ -135,7 +145,7 @@ async function runOne(s: Scenario, hosts: Host[], args: Args): Promise<Outcome> 
     periodMs: Number(opt.period),
     force: opt.force,
     allowSkew: opt["allow-skew"],
-  });
+  }, bins);
   active = cluster;
   results.line(`# ${s.name}`);
   results.line();
@@ -148,12 +158,12 @@ async function runOne(s: Scenario, hosts: Host[], args: Args): Promise<Outcome> 
   try {
     await cluster.preflight();
     results.table(
-      ["Host", "Version", "Bun", "Clock offset ms", "RTT ms", "/tmp disk"],
-      [...cluster.facts.values()].map((f) => [f.host, f.version, f.bun, f.offsetMs.toFixed(0), f.rttMs, f.disk]),
+      ["Host", "Platform", "Version", "Bun", "Clock offset ms", "RTT ms", "/tmp disk"],
+      [...cluster.facts.values()].map((f) => [f.host, f.platform, f.version, f.bun, f.offsetMs.toFixed(0), f.rttMs, f.disk]),
     );
     results.line(`Run ${runId}. Lookup ${args.lookup}. Poll period ${cluster.opts.periodMs} ms. Node life limit ${cluster.opts.ttlSecs} s.`);
     results.line();
-    verdict = await s.run({ cluster, results, hosts, local: opt.local, args });
+    verdict = await s.run({ cluster, results, hosts: cluster.hosts, local: opt.local, args });
   } catch (err) {
     error =
       err instanceof HostUnreachable ? `host unreachable: ${err.message}`
@@ -185,7 +195,7 @@ async function runOne(s: Scenario, hosts: Host[], args: Args): Promise<Outcome> 
   return { scenario: s.name, verdict, error, leftovers, dir: results.dir };
 }
 
-async function cleanupCommand(hosts: Host[]) {
+async function cleanupCommand(hosts: HostEntry[]) {
   const runId = newRunId();
   const rows = await Promise.all(
     hosts.map(async (h) => {
@@ -203,11 +213,11 @@ async function cleanupCommand(hosts: Host[]) {
   console.log(rows.join("\n"));
 }
 
-async function preflightCommand(hosts: Host[]) {
+async function preflightCommand(hosts: ResolvedHost[], bins: Binaries) {
   const results = new Results(ROOT, "preflight");
   const cluster = new Cluster(newRunId(), hosts, results, {
     local: opt.local, ttlSecs: 60, heartbeatStaleSecs: 120, periodMs: 1000, force: true, allowSkew: true,
-  });
+  }, bins);
   try {
     await cluster.preflight();
     for (const f of cluster.facts.values()) console.log(JSON.stringify(f));
@@ -220,24 +230,26 @@ async function preflightCommand(hosts: Host[]) {
 
 async function main(): Promise<number> {
   const what = positionals[0] ?? usage();
-  const hosts = await resolveHosts(pickHosts(), (h) => (opt.local ? new LocalTransport(h) : new SshTransport(h, newRunId())));
+  const entries = pickHosts();
   if (what === "cleanup") {
-    await cleanupCommand(hosts);
+    await cleanupCommand(entries);
     return 0;
   }
+  const hosts = await resolveHosts(entries, (h) => (opt.local ? new LocalTransport(h) : new SshTransport(h, newRunId())), opt.installed);
   if (what === "preflight") {
-    await preflightCommand(hosts);
+    await preflightCommand(hosts, await binaries(hosts));
     return 0;
   }
   const list = what === "all" ? [...CORE, ...EXTRA] : what === "smoke" ? SMOKE : SCENARIOS.filter((s) => s.name === what);
   if (list.length === 0) usage();
   const args = scenarioArgs();
   const repeat = Math.max(1, Number(opt.repeat) || 1);
+  const bins = await binaries(hosts);
   const outcomes: Outcome[] = [];
   for (const s of list) {
     for (let i = 0; i < repeat; i++) {
       if (stopping) break;
-      outcomes.push(await runOne(s, hosts, args));
+      outcomes.push(await runOne(s, hosts, args, bins));
     }
   }
   console.log("\nscenario       status");

@@ -3,6 +3,7 @@ import { gossipId, safeId } from "../ids/ids.ts";
 import * as S from "./scripts.ts";
 
 const run = safeId("r251121120000-ab12");
+const FOUND: S.Found = { root: true, base: true };
 
 describe("kill patterns", () => {
   const regex = (pattern: string) => new RegExp(pattern);
@@ -56,7 +57,7 @@ describe("scripts", () => {
     expect(() => S.daemonArgs({ verb: "join", nick: safeId(`${run}-loc-1`) })).toThrow();
   });
   test("cleanup removes the run folder and runtime files of this run only", () => {
-    const s = S.cleanupRun(run);
+    const s = S.cleanupRun(run, FOUND);
     expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}`);
     expect(s).toContain(`-name '${run}-*'`);
     expect(s).not.toContain("rm -rf /tmp/agent-gossip-tests/\n");
@@ -76,7 +77,7 @@ describe("scripts", () => {
 
 describe("warden and sampler", () => {
   test("warden spares itself and its supervisor, and removes the run", () => {
-    const s = S.wardenScript(run, 300);
+    const s = S.wardenScript(run, 300, FOUND);
     expect(s).toContain(`[ "$p" = "$$" ] || [ "$p" = "$PPID" ] || kill -TERM`);
     expect(s).toContain(`host.ts age /tmp/agent-gossip-tests/${run}/run.json`);
     expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}`);
@@ -95,19 +96,19 @@ describe("warden and sampler", () => {
 
 describe("startWarden", () => {
   test("copies host.ts into the run folder, then starts the warden under it", () => {
-    const s = S.startWarden(run, 300, 900, "console.log(1);");
+    const s = S.startWarden(run, 300, 900, "console.log(1);", FOUND);
     expect(s).toContain(`cat > /tmp/agent-gossip-tests/${run}/host.ts <<'AGT_HOST' || exit 1\nconsole.log(1);\nAGT_HOST`);
     expect(s).toContain(`host.ts start 900 sh /tmp/agent-gossip-tests/${run}/warden.sh`);
     expect(s.indexOf("host.ts <<")).toBeLessThan(s.indexOf("host.ts start"));
   });
   test("refuses a host.ts that would end the heredoc early", () => {
-    expect(() => S.startWarden(run, 300, 900, "a\nAGT_HOST\nb")).toThrow();
+    expect(() => S.startWarden(run, 300, 900, "a\nAGT_HOST\nb", FOUND)).toThrow();
   });
 });
 
 describe("runtime folder names", () => {
   test("cleanup also matches the daemon registry, <mesh prefix>-<nick>.lock", () => {
-    const s = S.cleanupRun(run);
+    const s = S.cleanupRun(run, FOUND);
     expect(s).toContain(`\\( -name '${run}-*' -o -name '*-${run}-*' \\)`);
   });
   test("node leftovers count the node's registry file", () => {
@@ -121,8 +122,46 @@ describe("runtime folder names", () => {
   });
   test("every runtime-folder script is valid sh", () => {
     const nick = safeId(`${run}-loc-0`);
-    for (const script of [S.cleanupRun(run), S.leftovers(run), S.nodeLeftovers(run, nick), S.removeStaleRuns(), S.cleanupAllRuns(), S.wardenScript(run, 300)]) {
+    for (const script of [S.cleanupRun(run, FOUND), S.leftovers(run, FOUND), S.nodeLeftovers(run, nick), S.removeStaleRuns(), S.cleanupAllRuns(), S.wardenScript(run, 300, FOUND)]) {
       expect(Bun.spawnSync(["sh", "-n"], { stdin: new Blob([script]) }).exitCode).toBe(0);
     }
+  });
+});
+
+describe("leave the host as found", () => {
+  const made: S.Found = { root: false, base: false };
+  test("the end of the run removes the build and the folders the run made", () => {
+    const s = S.cleanupRun(run, made);
+    expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}-bin`);
+    expect(s).toContain(`find /tmp/agent-gossip-$(id -u) -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`);
+    expect(s).toContain(`rmdir /tmp/agent-gossip-tests 2>/dev/null`);
+  });
+  test("a folder the host had stays", () => {
+    const s = S.cleanupRun(run, { root: true, base: true });
+    expect(s).not.toContain("rmdir /tmp/agent-gossip-tests");
+    expect(s).not.toContain("-empty -exec rmdir");
+  });
+  test("a reset between cases keeps the build and the folders", () => {
+    const s = S.cleanupRun(run, null);
+    expect(s).not.toContain(`${run}-bin`);
+    expect(s).not.toContain("rmdir /tmp/agent-gossip-tests");
+  });
+  test("the final leftover check counts the build and a made folder with only folders in it", () => {
+    const s = S.leftovers(run, made);
+    expect(s).toContain(`[ -e /tmp/agent-gossip-tests/${run}-bin ] && echo`);
+    expect(s).toContain("dirs_only /tmp/agent-gossip-tests");
+    expect(s).toContain("dirs_only /tmp/agent-gossip-$(id -u)");
+  });
+  test("the warden restores the host too", () => {
+    const s = S.wardenScript(run, 300, made);
+    expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}-bin`);
+    expect(s).toContain("rmdir /tmp/agent-gossip-tests 2>/dev/null");
+  });
+  test("dirs_only names a tree of empty folders, and not one with a file", () => {
+    const dir = `${require("node:os").tmpdir()}/e2e-dirs-only-${process.pid}`;
+    const script = (setup: string) => `${setup}\n${S.leftovers(run, made).split("\n")[0]}\ndirs_only ${dir}; rm -rf ${dir}`;
+    const sh = (text: string) => Bun.spawnSync(["sh", "-c", text]).stdout.toString().trim();
+    expect(sh(script(`mkdir -p ${dir}/locks/a`))).toBe(dir);
+    expect(sh(script(`mkdir -p ${dir}/locks && touch ${dir}/locks/x.lock`))).toBe("");
   });
 });

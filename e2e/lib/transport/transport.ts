@@ -2,6 +2,7 @@
 import type { HostEntry } from "../hosts/hosts.ts";
 import type { SafeId } from "../ids/ids.ts";
 import { withBun } from "../scripts/scripts.ts";
+import { q } from "../shell/shell.ts";
 
 export type RunResult = { code: number; stdout: string; stderr: string; timedOut: boolean };
 
@@ -10,6 +11,9 @@ export class HostUnreachable extends Error {}
 export interface Transport {
   readonly host: HostEntry;
   run(script: string, timeoutMs?: number): Promise<RunResult>;
+  // Send a local file, gzipped, to the stdin of `script` on the host (receiveBinary). gzip -1
+  // takes a debug build from 83 MB to 24 MB in about 1 s.
+  send(localFile: string, script: string, timeoutMs?: number): Promise<RunResult>;
   close(): Promise<void>;
 }
 
@@ -33,6 +37,9 @@ export class LocalTransport implements Transport {
   constructor(readonly host: HostEntry) {}
   run(script: string, timeoutMs = 120_000) {
     return spawnScript(["sh", "-s"], prelude(this.host, script), timeoutMs);
+  }
+  send(localFile: string, script: string, timeoutMs = 600_000) {
+    return spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | sh -c ${q(script)}`], "", timeoutMs);
   }
   async close() {}
 }
@@ -61,6 +68,14 @@ export class SshTransport implements Transport {
   async run(script: string, timeoutMs = 120_000) {
     const r = await spawnScript(["ssh", ...this.opts(), this.host.name, "sh", "-s"], prelude(this.host, script), timeoutMs);
     // ssh exits 255 on its own errors (no route, auth, timeout).
+    if (r.code === 255 && !r.timedOut) {
+      throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);
+    }
+    return r;
+  }
+  async send(localFile: string, script: string, timeoutMs = 600_000) {
+    const ssh = ["ssh", ...this.opts(), this.host.name, script].map(q).join(" ");
+    const r = await spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | ${ssh}`], "", timeoutMs);
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);
     }

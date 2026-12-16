@@ -35,12 +35,11 @@ export type Scenario = {
 // The local mode puts 3 nodes on the controller for each "1 node per host".
 export const LOCAL_SLOTS = 3;
 
+// One host (--local, or a hosts.json of one) gets LOCAL_SLOTS nodes per slot: a mesh, a churn victim
+// and a sender all need more than 1 node.
 export function layout(ctx: Ctx, perHost: number): { host: Host; label: string }[] {
-  if (ctx.local) {
-    const h = ctx.hosts[0]!;
-    return Array.from({ length: perHost * LOCAL_SLOTS }, (_, i) => ({ host: h, label: String(i) }));
-  }
-  return ctx.hosts.flatMap((h) => Array.from({ length: perHost }, (_, i) => ({ host: h, label: String(i) })));
+  const each = ctx.hosts.length === 1 ? perHost * LOCAL_SLOTS : perHost;
+  return ctx.hosts.flatMap((h) => Array.from({ length: each }, (_, i) => ({ host: h, label: String(i) })));
 }
 
 // Create on the first slot, join the rest, and wait for a full roster.

@@ -9,6 +9,17 @@ export const RUNS_ROOT = "/tmp/agent-gossip-tests";
 export const runDir = (runId: SafeId) => `${RUNS_ROOT}/${runId}`;
 export const stateFile = (runId: SafeId, nick: SafeId) => `${runDir(runId)}/${nick}.json`;
 
+// The build that a run copies to a host. Its own folder, beside the run
+// folder: a reset between the cases of a scenario removes the run folder, and
+// the build stays for the next case. Only the end of the run removes it.
+export const binDir = (runId: SafeId) => `${RUNS_ROOT}/${runId}-bin`;
+export const binFile = (runId: SafeId) => `${binDir(runId)}/agent-gossip`;
+
+// What the host had before the run, so that the end of the run leaves it so:
+// the suite's parent folder and agent-gossip's runtime folder.
+export type Found = { root: boolean; base: boolean };
+const BASE = "/tmp/agent-gossip-$(id -u)";
+
 // A pgrep/pkill -f pattern for one node. The `[/]` keeps the pattern from
 // matching the sh that runs pgrep. The `[.]json` suffix keeps node n1 from
 // matching n10.
@@ -182,7 +193,9 @@ function leftoverFind(runId: SafeId): string {
 const RUN_ID_GLOB = `r${"[0-9]".repeat(12)}-${"[0-9a-f]".repeat(4)}`;
 
 // Stop every node of the run and remove all its files. Safe to run twice.
-export function cleanupRun(runId: SafeId): string {
+// `found` is given at the end of the run: then the build goes too, and the
+// host gets back what it had. A reset between cases gives null.
+export function cleanupRun(runId: SafeId, found: Found | null): string {
   const pat = q(runPattern(runId));
   return [
     `pkill -TERM -f ${pat} 2>/dev/null`,
@@ -190,19 +203,34 @@ export function cleanupRun(runId: SafeId): string {
     `pkill -9 -f ${pat} 2>/dev/null; sleep 1`,
     `${leftoverFind(runId)} | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
     removeDir(runDir(runId)),
+    ...(found ? [removeDir(binDir(runId)), restoreHost(found)] : []),
     `true`,
   ].join("\n");
 }
 
-// Print `LEFT procs=<n> files=<n>` and the names of what is left.
-export function leftovers(runId: SafeId): string {
+// Print `LEFT procs=<n> files=<n>` and the names of what is left. With
+// `found` (the end of the run), also the build and a folder the run made.
+export function leftovers(runId: SafeId, found: Found | null): string {
   const pat = q(runPattern(runId));
+  const list = [
+    leftoverFind(runId),
+    `[ -e ${runDir(runId)} ] && echo ${runDir(runId)}`,
+    ...(found
+      ? [
+          `[ -e ${binDir(runId)} ] && echo ${binDir(runId)}`,
+          found.root ? "" : `dirs_only ${RUNS_ROOT}`,
+          found.base ? "" : `dirs_only ${BASE}`,
+        ]
+      : []),
+  ].filter(Boolean);
+  const names = `{ ${list.join("; ")}; }`;
   return [
+    dirsOnly,
     `procs=$(pgrep -f ${pat} | wc -l | tr -d ' ')`,
-    `files=$( { ${leftoverFind(runId)}; [ -e ${runDir(runId)} ] && echo ${runDir(runId)}; } | wc -l | tr -d ' ')`,
+    `files=$(${names} | wc -l | tr -d ' ')`,
     `echo "LEFT procs=$procs files=$files"`,
     `pgrep -fl ${pat} 2>/dev/null | head -5`,
-    `{ ${leftoverFind(runId)}; [ -e ${runDir(runId)} ] && echo ${runDir(runId)}; } | head -5`,
+    `${names} | head -5`,
     `true`,
   ].join("\n");
 }
@@ -231,6 +259,8 @@ export function cleanupAllRuns(): string {
     `pkill -TERM -f ${pat} 2>/dev/null; sleep 2; pkill -9 -f ${pat} 2>/dev/null; sleep 1`,
     `find ${RUNTIME_DIRS} -maxdepth 3 ${namedFor(`${RUN_ID_GLOB}-`)} 2>/dev/null | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
     `for d in ${RUNS_ROOT}/r*; do [ -d "$d" ] && { ${removeDir(`"$d"`)}; }; done`,
+    // Only the suite uses it, so an empty one goes too.
+    `rmdir ${RUNS_ROOT} 2>/dev/null`,
     `echo CLEAN`,
   ].join("\n");
 }
@@ -238,7 +268,8 @@ export function cleanupAllRuns(): string {
 // Where agent-gossip and bun are on a host whose hosts.json entry leaves them
 // out. ssh runs a plain sh, whose PATH often misses both, so this also asks the
 // user's login shell and then looks in the usual install folders. Prints `BIN
-// <path>` and `BUN <path>`; a path is empty when nothing was found.
+// <path>`, `BUN <path>` (empty when nothing was found), and `OS`/`ARCH` from
+// uname, which pick the build the host gets.
 export function findTools(): string {
   return [
     `found() { case "$1" in /*) [ -x "$1" ] && printf '%s' "$1" ;; esac; }`,
@@ -254,20 +285,53 @@ export function findTools(): string {
     `}`,
     `echo "BIN $(find_tool agent-gossip)"`,
     `echo "BUN $(find_tool bun)"`,
+    `echo "OS $(uname -s)"`,
+    `echo "ARCH $(uname -m)"`,
   ].join("\n");
 }
 
 // Facts the run needs before it starts. One `KEY value` line each.
-export function preflight(bin: string): string {
+export function preflight(): string {
   return [
     `echo "BUN $(${BUN} --version 2>/dev/null || echo no)"`,
-    `echo "VERSION $(${bin} --version 2>/dev/null | head -n 1)"`,
-    `echo "RELAYURL $(${bin} create --help 2>/dev/null | grep -q -- '--relay-url' && echo yes || echo no)"`,
+    `echo "ROOT $([ -e ${RUNS_ROOT} ] && echo yes || echo no)"`,
+    `echo "BASE $([ -e ${BASE} ] && echo yes || echo no)"`,
     `echo "BUSY $( { ls -d ${RUNS_ROOT}/r* /tmp/mx 2>/dev/null; } | tr '\\n' ' ')"`,
     `echo "DISK $(df -P /tmp | awk 'NR==2 {print $5}')"`,
     `echo "NOW $(${NOW_MS})"`,
   ].join("\n");
 }
+
+// Facts of the agent-gossip that the run tests, once it is on the host.
+export function toolFacts(bin: string): string {
+  return [
+    `echo "VERSION $(${bin} --version 2>/dev/null | head -n 1)"`,
+    `echo "RELAYURL $(${bin} create --help 2>/dev/null | grep -q -- '--relay-url' && echo yes || echo no)"`,
+  ].join("\n");
+}
+
+// The host end of a copy: gzip comes in on stdin (Transport.send). The .part
+// name keeps a broken copy from looking like a build.
+export function receiveBinary(runId: SafeId): string {
+  const dir = binDir(runId);
+  const file = binFile(runId);
+  return `umask 077 && mkdir -p ${dir} && gunzip -c > ${file}.part && chmod 700 ${file}.part && mv ${file}.part ${file} && echo RECEIVED`;
+}
+
+// Remove what the run made and the host did not have: the suite's parent
+// folder, and the runtime folder of agent-gossip with its empty subfolders.
+// rmdir removes only empty folders, so whatever another agent-gossip wrote
+// meanwhile stays.
+function restoreHost(found: Found): string {
+  return [
+    found.base ? "" : `find ${BASE} -depth -type d -empty -exec rmdir {} \\; 2>/dev/null`,
+    found.root ? "" : `rmdir ${RUNS_ROOT} 2>/dev/null`,
+    `true`,
+  ].filter(Boolean).join("\n");
+}
+
+// A folder the run made that holds nothing but folders: it is the run's.
+const dirsOnly = `dirs_only() { [ -d "$1" ] && [ -z "$(find "$1" ! -type d 2>/dev/null | head -n 1)" ] && echo "$1"; }`;
 
 // Run one agent-gossip command for a node. Print `T <host ms before> <host ms
 // after>` and then the command output, so a step time uses the host clock.
@@ -304,7 +368,7 @@ export const heartbeatFile = (runId: SafeId) => `${runDir(runId)}/run.json`;
 // Its command line holds the run folder, so the normal cleanup stops it too.
 // It spares itself and its parent, the supervisor: a SIGTERM to the
 // supervisor would stop the warden halfway through the cleanup.
-export function wardenScript(runId: SafeId, staleSecs: number, checkSecs = 30): string {
+export function wardenScript(runId: SafeId, staleSecs: number, found: Found, checkSecs = 30): string {
   const pat = q(runPattern(runId));
   const hb = heartbeatFile(runId);
   return [
@@ -318,6 +382,8 @@ export function wardenScript(runId: SafeId, staleSecs: number, checkSecs = 30): 
     `  sleep 1`,
     `  ${leftoverFind(runId)} | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
     `  ${removeDir(runDir(runId))}`,
+    `  ${removeDir(binDir(runId))}`,
+    `  ${restoreHost(found).split("\n").join("\n  ")}`,
     `  exit 0`,
     `done`,
   ].join("\n");
@@ -326,7 +392,7 @@ export function wardenScript(runId: SafeId, staleSecs: number, checkSecs = 30): 
 // Write host.ts and the warden script into the run folder, and start the
 // warden detached, with a life limit. The warden is the first process of a
 // run, so this is where host.ts reaches the host.
-export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, hostSource: string): string {
+export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, hostSource: string, found: Found): string {
   if (hostSource.split("\n").includes("AGT_HOST")) throw new Error("host.ts holds the heredoc delimiter AGT_HOST");
   const file = `${runDir(runId)}/warden.sh`;
   // WARDEN only when every step worked: the cluster takes it as a running warden.
@@ -334,7 +400,7 @@ export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, h
     `${mkRunDir(runId)} || exit 1`,
     `touch ${heartbeatFile(runId)} || exit 1`,
     `cat > ${hostTs(runId)} <<'AGT_HOST' || exit 1\n${hostSource}\nAGT_HOST`,
-    `cat > ${file} <<'AGT_WARDEN' || exit 1\n${wardenScript(runId, staleSecs)}\nAGT_WARDEN`,
+    `cat > ${file} <<'AGT_WARDEN' || exit 1\n${wardenScript(runId, staleSecs, found)}\nAGT_WARDEN`,
     `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>&1 || exit 1`,
     `echo WARDEN`,
   ].join("\n");

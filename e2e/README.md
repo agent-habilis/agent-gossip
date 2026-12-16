@@ -37,9 +37,10 @@ over ssh. Real-host runs are manual only.
      digits of the name.
    - `site`: hosts on one LAN share a site, so mDNS expects them to meet. By
      default every host is on one site; give a host on another network its own.
-   - `bin`, `bun`: where agent-gossip and bun are. By default the preflight
-     finds them on the host (`PATH`, the login shell, the usual install
-     folders). Set them only if it finds the wrong one.
+   - `bun`: where bun is. By default the controller finds it on the host
+     (`PATH`, the login shell, the usual install folders). Set it only if it
+     finds the wrong one. `bin` does the same for the installed agent-gossip,
+     which only `--installed` uses.
    - `personal: true`: used only when `--allow-personal <name>` names it.
 2. Run it:
 
@@ -50,9 +51,18 @@ over ssh. Real-host runs are manual only.
    ```
 
 Each host needs ssh keys (`ssh -o BatchMode=yes <host> true` must work), bun,
-agent-gossip, and free space in `/tmp`. A real-host run tests the agent-gossip
-installed on each host, and all hosts must have the same version (or pass
-`--allow-skew`).
+and free space in `/tmp`. It needs no agent-gossip: the run builds your tree
+once for each platform among the hosts (`darwin` like the controller, `linux`
+on `aarch64` or `x86_64` through `cargo task build --arch`), copies it to each
+host, gzipped, into the run, and checks its SHA-256 there. On the wire, the
+macOS debug build is 24 MB and the Linux one 17 MB (built with no debug info,
+which Linux keeps inside the binary). The first Linux build takes about 10
+minutes, and needs rustup's `cargo` first on `PATH` (Homebrew's Rust ignores
+`rust-toolchain.toml` and cannot cross-build).
+
+To test the agent-gossip installed on each host instead, a release for
+example, pass `--installed`. All hosts must then have the same version (or
+pass `--allow-skew`).
 
 ## Keep your hosts private
 
@@ -66,11 +76,15 @@ the host names.
 
 - A test runs only while the runner runs. The suite installs no launchd,
   systemd, or cron job. Every node, warden, and sampler is a child of a run.
-- When the runner stops (done, error, Ctrl-C, or SIGTERM), it stops every
-  process and removes every file of the run on every host. Then it checks that
-  0 processes and 0 files are left. If something is left, the run fails.
+- A run leaves each host as it found it. When the runner stops (done, error,
+  Ctrl-C, or SIGTERM), it stops every process of the run, removes every file
+  and the build, and removes the folders the run made (`/tmp/agent-gossip-tests`,
+  and `/tmp/agent-gossip-<uid>` on a host that had no agent-gossip). Then it
+  checks that 0 processes and 0 files are left. If something is left, the run
+  fails.
 - If the runner dies without a cleanup (laptop asleep, ssh dropped, SIGKILL),
-  the warden on each host removes the run when the heartbeat stops for 5 min.
+  the warden on each host does the same cleanup when the heartbeat stops for
+  5 min.
   Each node also has a life limit (`--ttl`, default 1800 s).
 - Personal hosts (`"personal": true`) are never in the default set. A run uses
   one only when `--allow-personal <name>` names it.
@@ -83,7 +97,8 @@ the host names.
 `--local` run. Both take the same arguments:
 
 ```sh
-bun run.ts delivery --local --bin <path>   # --local with a given binary; else the one on PATH
+bun run.ts delivery --local --bin <path>   # --local with a given build; else the run builds the tree
+bun run.ts formation --installed           # the agent-gossip installed on each host
 bun run.ts formation --repeat 3            # 3 runs in a row, for a stability check
 bun run.ts soak --hours 8 --mode load
 bun run.ts cleanup                         # stop every suite run on every host
@@ -137,7 +152,9 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
 
 ## What the suite does on a host
 
-- All files of a run are in `/tmp/agent-gossip-tests/<run-id>/`, mode 700.
+- All files of a run are in `/tmp/agent-gossip-tests/<run-id>/`, mode 700, and
+  its build in `/tmp/agent-gossip-tests/<run-id>-bin/`. A reset between the
+  cases of a scenario removes the run folder and keeps the build.
   `agent-gossip` refuses a state folder that other users can write, and the
   umask of some hosts gives 775.
 - A node starts as `bun host.ts start <ttl> agent-gossip ...`. `start` spawns

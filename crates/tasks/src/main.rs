@@ -73,9 +73,9 @@ enum Task {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run the e2e suite (`e2e/run.ts`, needs bun). No args = the `smoke`
-    /// scenarios on this machine. A `--local` run builds and tests this tree;
-    /// extra args go to the suite (e.g. `cargo task e2e churn --local`).
+    /// Run the e2e suite (`e2e/run.ts`, needs bun) on the build of this tree.
+    /// No args = the `smoke` scenarios on this machine; extra args go to the
+    /// suite (e.g. `cargo task e2e churn --local`, `cargo task e2e all`).
     E2e {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
