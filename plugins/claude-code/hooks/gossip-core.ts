@@ -87,8 +87,10 @@ export interface TrackedTask {
   gossip: string;
   counterparty: string;
   label: string;
+  /** The word the row shows for its state; on an ended task, how it ended: failed, rejected, canceled or timed out. */
   badge: string;
-  status: 'open' | 'done' | 'dropped';
+  /** `ended` is a task closed without completing. */
+  status: 'open' | 'done' | 'ended';
   progress?: number;
   updatedAt: number;
 }
@@ -326,6 +328,8 @@ export function graphRoleOf(document: unknown, room: RoomEntry): GraphRole | nul
 }
 
 const ENDED_TASK_STATES = new Set(['failed', 'rejected', 'canceled']);
+/** The badge of a task the daemon timed out: the last of the words an ended task shows. */
+const TIMED_OUT = 'timed out';
 
 export function formatEventLine(ev: SurfacedEvent): string {
   if (ev.display) return ev.display;
@@ -425,8 +429,8 @@ export function trackTaskEvent(
   let badge = existing?.badge ?? 'waiting';
   let status: TrackedTask['status'] = existing?.status ?? 'open';
   if (ev.event === 'task_timeout') {
-    badge = 'dropped';
-    status = 'dropped';
+    badge = TIMED_OUT;
+    status = 'ended';
   } else if (ev.event === 'task_overdue') {
     badge = ev.waiting === 'user' ? 'waiting-user' : 'overdue';
     status = 'open';
@@ -440,9 +444,9 @@ export function trackTaskEvent(
   } else if (ev.state === 'completed') {
     badge = 'done';
     status = 'done';
-  } else if (ENDED_TASK_STATES.has(ev.state ?? '')) {
-    badge = 'dropped';
-    status = 'dropped';
+  } else if (ev.state && ENDED_TASK_STATES.has(ev.state)) {
+    badge = ev.state;
+    status = 'ended';
   } else if (ev.kind === 'message') {
     // A message carries the state the task has after it, so it goes before the open state arms. A
     // message from either side keeps a wait on the worker's user, as the daemon does. Otherwise an own
@@ -572,7 +576,7 @@ export function waveBand(task: TrackedTask): 'dim' | 'success' | 'warning' {
 // has run out, ⌛️.
 export function getTaskIcon(task: TrackedTask): string {
   if (task.status === 'done') return '✅';
-  if (task.status === 'dropped') return '❌';
+  if (task.status === 'ended') return '❌';
   if (task.badge === 'working') return '🔄';
   if (task.badge === 'overdue') return '⌛️';
   return '⏳';
@@ -588,8 +592,7 @@ const COLUMN_GAP = '  ';
  * word `working` before a first percent, or the name of any other open state), and `rest`, which stays still.
  */
 export function taskState(task: TrackedTask): { shimmer: string; rest: string } {
-  if (task.status === 'done') return { shimmer: '', rest: 'done' };
-  if (task.status === 'dropped') return { shimmer: '', rest: 'dropped' };
+  if (task.status !== 'open') return { shimmer: '', rest: task.badge };
   if (task.badge === 'parked') return { shimmer: '', rest: 'parked' };
   if (task.badge !== 'working') return { shimmer: task.badge, rest: '' };
   if (typeof task.progress !== 'number') return { shimmer: 'working', rest: '' };
@@ -680,13 +683,17 @@ export function selectVisibleTasks(tasks: readonly TrackedTask[]): {
   const visible = ordered.slice(0, MAX_VISIBLE_TASKS);
   const hidden = ordered.slice(MAX_VISIBLE_TASKS);
   if (hidden.length === 0) return { visible, overflowFooter: null };
-  const count = (status: TrackedTask['status']) => hidden.filter((task) => task.status === status).length;
-  const buckets: string[] = [];
-  if (count('open') > 0) buckets.push(`${count('open')} in progress`);
-  if (count('done') > 0) buckets.push(`${count('done')} done`);
-  if (count('dropped') > 0) buckets.push(`${count('dropped')} dropped`);
-  const detail = buckets.length > 0 ? ` (${buckets.join(', ')})` : '';
-  return { visible, overflowFooter: `… +${hidden.length} ${hidden.length === 1 ? 'task' : 'tasks'}${detail}` };
+  // Each bucket is named by the word its rows show: an ended task by how it ended.
+  const counts = new Map<string, number>();
+  for (const task of hidden) {
+    const word = task.status === 'open' ? 'in progress' : task.badge;
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  const buckets = ['in progress', 'done', ...ENDED_TASK_STATES, TIMED_OUT]
+    .filter((word) => counts.has(word))
+    .map((word) => `${counts.get(word)} ${word}`);
+  const noun = hidden.length === 1 ? 'task' : 'tasks';
+  return { visible, overflowFooter: `… +${hidden.length} ${noun} (${buckets.join(', ')})` };
 }
 
 function stringField(record: Record<string, unknown> | null | undefined, key: string): string {

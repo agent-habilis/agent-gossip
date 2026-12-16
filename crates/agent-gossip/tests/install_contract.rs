@@ -264,7 +264,7 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
     let companion = home.join(".claude/skills/gossip-ui");
     assert!(
         companion.join("hooks/register.ts").is_file(),
-        "the companion that hides the pushed prompt rows comes with the plugin"
+        "the companion that draws the pushed prompt rows collapsed comes with the plugin"
     );
     let mcp = std::fs::read_to_string(claude_plugin.join(".mcp.json"))
         .expect("the plugin carries its MCP config");

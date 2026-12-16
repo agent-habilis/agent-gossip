@@ -100,7 +100,7 @@ export function widgetLines(
         .join('');
       if (row.task.status !== 'open') {
         // Dim runs with no accent inside: an accented nick would reset the color and leave the rest bright. A closed
-        // row stays gray but for its state, which reads at a glance: done green, dropped red.
+        // row stays gray but for its state, which reads at a glance: done green, ended red.
         const state = (row.task.status === 'done' ? paint.success : paint.error)(row.stateRest);
         lines.push(`${paint.dim(`${row.icon}${row.nick}`)}${state}${paint.dim(row.label)}`);
         continue;

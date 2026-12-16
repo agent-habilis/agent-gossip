@@ -634,8 +634,8 @@ export function register(on: On): void {
       const { visible, overflowFooter } = selectVisibleTasks(allTasks);
       for (const row of layoutTaskRows(visible, columns, runtime.tick)) {
         const isClosed = row.task.status !== 'open';
-        // A closed row stays gray but for its state, which reads at a glance: done green, dropped red.
-        const closedColor = row.task.status === 'done' ? 'success' : row.task.status === 'dropped' ? 'error' : undefined;
+        // A closed row stays gray but for its state, which reads at a glance: done green, ended red.
+        const closedColor = row.task.status === 'done' ? 'success' : row.task.status === 'ended' ? 'error' : undefined;
         // The wave runs over the bar or the state's word alone, so the peer and label read still.
         const band = waveBand(row.task);
         const shimmerNodes = splitShimmerSegments(row.stateShimmer, row.tick).map((seg) =>

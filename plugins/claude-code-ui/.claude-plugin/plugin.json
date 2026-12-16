@@ -1,7 +1,7 @@
 {
   "name": "gossip-ui",
   "version": "0.18.0",
-  "description": "Draws the transcript rows of the gossip plugin: hides the prompts it pushes to hand Claude a room event.",
+  "description": "Draws the transcript rows of the gossip plugin: shows the prompts it pushes to hand Claude a room event collapsed, with ctrl+o to expand.",
   "author": {
     "name": "agent-habilis"
   }

@@ -15,7 +15,10 @@ class Text {
 // The rows pi's pane had to cut: the table fits each row to the pane itself, so a cut loses a cell
 // of a label the table thought fit.
 const paneCuts: string[] = [];
-mock.module('@earendil-works/pi-coding-agent', () => ({ getMarkdownTheme: () => ({}) }));
+mock.module('@earendil-works/pi-coding-agent', () => ({
+  getMarkdownTheme: () => ({}),
+  keyHint: (_action: string, description: string) => `ctrl+o ${description}`,
+}));
 mock.module('@earendil-works/pi-tui', () => ({
   Container,
   Markdown: Text,
@@ -41,6 +44,12 @@ type Answer = (args: string[], signal: AbortSignal | undefined) => ExecResult | 
 const ok = (value: unknown): ExecResult => ({ code: 0, stdout: JSON.stringify(value), stderr: '' });
 const failed: ExecResult = { code: 1, stdout: '', stderr: 'down' };
 
+type MessageRenderer = (
+  message: { content: string },
+  options: { expanded: boolean },
+  theme: { fg: (key: string, text: string) => string },
+) => Container;
+
 /** A pi that records what the extension does, with `answer` standing in for the agent-gossip CLI. */
 function fakePi(answer: Answer) {
   const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
@@ -48,9 +57,10 @@ function fakePi(answer: Answer) {
   const entries: Array<{ type: string; data: unknown }> = [];
   const execs: string[][] = [];
   let widget: (() => Container) | undefined;
+  const renderers = new Map<string, MessageRenderer>();
   const pi = {
     registerMcpServer: () => undefined,
-    registerMessageRenderer: () => undefined,
+    registerMessageRenderer: (type: string, renderer: MessageRenderer) => renderers.set(type, renderer),
     registerEntryRenderer: () => undefined,
     registerToolRenderer: () => undefined,
     registerCommand: () => undefined,
@@ -78,6 +88,7 @@ function fakePi(answer: Answer) {
     sent,
     entries,
     execs,
+    renderers,
     start: () => handlers.get('session_start')?.({}, ctx),
     stop: () => handlers.get('session_shutdown')?.({}, ctx),
     /** The widget's rows as pi draws them at `width`. */
@@ -108,6 +119,19 @@ afterEach(() => {
 const isLongPoll = (args: string[]) => args[0] === 'poll' && args.includes('--long');
 const parked = (signal: AbortSignal | undefined) =>
   new Promise<ExecResult>((resolve) => signal?.addEventListener('abort', () => resolve(failed), { once: true }));
+
+test('a pushed event draws a summary with the expand hint, and in full when expanded', () => {
+  const render = fakePi(() => failed).renderers.get('agent-gossip');
+  const content = `💬 task from <x> in #room (task_id=abc): ${'step. '.repeat(40)}[worker: task_status / task_artifact]`;
+  const theme = { fg: (_key: string, text: string) => text };
+  const textOf = (expanded: boolean) =>
+    (render?.({ content }, { expanded }, theme).children ?? []).map((child) => (child as Text).text).join('\n');
+  const collapsed = textOf(false);
+  expect(collapsed.startsWith('💬 task from <x> in #room: step.')).toBe(true);
+  expect(collapsed).toContain('…\n(ctrl+o to expand)');
+  expect(collapsed).not.toContain('task_id=abc');
+  expect(textOf(true)).toBe(content);
+});
 
 test('a task row as wide as the pane is drawn whole after the 1-cell margin', async () => {
   const columns = process.stdout.columns;

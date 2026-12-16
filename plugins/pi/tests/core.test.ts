@@ -195,13 +195,13 @@ describe('task board', () => {
     expect(widgetLines(null, null, board, shown, 10)).toBeDefined();
     expect(widgetLines(null, null, board, shown, 10 + COMPLETED_TASKS_HIDE_MS)).toBeUndefined();
   });
-  test('an own brief shows the task at once, waiting on the peer, and an own cancel drops it', () => {
+  test('an own brief shows the task at once, waiting on the peer, and an own cancel ends it as canceled', () => {
     const tasks = new Map();
     const brief = { event: 'task', task_id: 't', kind: 'message', state: 'submitted', author: 'me', to: 'p', label: 'Compute 10!', self: true };
     expect(trackTaskEvent(tasks, brief, 'g1', 'me')).toBe(true);
     expect(tasks.get('t')).toMatchObject({ counterparty: 'p', badge: 'waiting', status: 'open', label: 'Compute 10!' });
     trackTaskEvent(tasks, { ...brief, state: 'canceled' }, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'dropped', status: 'dropped' });
+    expect(tasks.get('t')).toMatchObject({ badge: 'canceled', status: 'ended' });
   });
   test('a park reads parked, and an own follow-up after it waits again', () => {
     const tasks = new Map();
@@ -296,8 +296,8 @@ describe('widgetLines', () => {
     };
     const rows = (widgetLines(null, null, board, shown, 0, 80, paint) ?? []).slice(1);
     const closed = rows.find((line) => line.includes('✅'));
-    expect(closed).toBe('<d>✅ <q>  </d><s>done     </s><d>done</d>');
-    expect(rows.find((line) => line.includes('❌'))).toBe('<d>❌ <r>  </d><e>dropped  </e><d>gone</d>');
+    expect(closed).toBe('<d>✅ <q>  </d><s>done      </s><d>done</d>');
+    expect(rows.find((line) => line.includes('❌'))).toBe('<d>❌ <r>  </d><e>canceled  </e><d>gone</d>');
     expect(rows.find((line) => line.includes('🔄')), 'an open row keeps its accent').toContain('<a><p></a>');
   });
   test('both hidden clears the widget', () => {
@@ -437,5 +437,17 @@ describe('room log lines', () => {
   });
   test('no segment ever holds a backtick', () => {
     for (const segment of codeSpans('a `<x>` b `#room` c `code` d')) expect(segment.text).not.toContain('`');
+  });
+});
+
+describe('the collapsed push prompt', () => {
+  test('leaves out every cue gossip-core appends for the agent, and the task id of the header', async () => {
+    const gossipCore = await import('../agent-gossip/gossip-core');
+    const { compactPushPrompt } = await import('../agent-gossip/prompt-summary');
+    const cues = Object.entries(gossipCore).filter(([name]) => name.endsWith('_CUE'));
+    expect(cues.length, 'gossip-core still names its cues *_CUE').toBeGreaterThan(0);
+    for (const [name, cue] of cues) {
+      expect(compactPushPrompt(`💬 task from <p> in #room (task_id=t-1): body ${cue}`), name).toBe('💬 task from <p> in #room: body');
+    }
   });
 });

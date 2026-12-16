@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { getMarkdownTheme } from '@earendil-works/pi-coding-agent';
+import { getMarkdownTheme, keyHint } from '@earendil-works/pi-coding-agent';
 import { Container, Markdown, Spacer, Text, truncateToWidth } from '@earendil-works/pi-tui';
 import type { Component } from '@earendil-works/pi-tui';
 
@@ -46,6 +46,7 @@ import {
   syncRefreshed,
   watcherKey,
 } from './gossip-core';
+import { compactPushPrompt } from './prompt-summary';
 
 const ROOM_SYNC_INTERVAL_MS = 3000;
 const CLI_TIMEOUT_MS = 8000;
@@ -392,11 +393,17 @@ export default function agentGossip(pi: ExtensionAPI) {
     else startTurn(command.name, args, turn.prompt);
   }
 
-  // A pushed event is how the extension hands a message to the model; its row is plumbing, and the
-  // reply already says what arrived. Collapsed it draws nothing; expanded it shows the event.
+  // A pushed event is how the extension hands a message to the model. Collapsed, its row is a dim
+  // summary with the hint a long tool result carries; expanded, it shows the event as the model read it.
   pi.registerMessageRenderer(MESSAGE_TYPE, (message, { expanded }, theme) => {
     const box = new Container();
-    if (expanded) box.addChild(new Text(theme.fg('dim', String(message.content)), 0, 0));
+    const content = String(message.content);
+    if (expanded) {
+      box.addChild(new Text(theme.fg('dim', content), 0, 0));
+    } else {
+      const hint = `${theme.fg('muted', '(')}${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`;
+      box.addChild(new Text(`${theme.fg('dim', compactPushPrompt(content))}\n${hint}`, 0, 0));
+    }
     return box;
   });
 

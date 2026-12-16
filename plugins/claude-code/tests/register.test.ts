@@ -1889,8 +1889,15 @@ test('every waiting state draws ⏳, whoever it waits on, and an overdue one ⌛
   expect(icon('question')).toBe('⏳');
   expect(icon('overdue')).toBe('⌛️');
   expect(icon('done', 'done')).toBe('✅');
-  expect(icon('dropped', 'dropped')).toBe('❌');
+  expect(icon('canceled', 'ended')).toBe('❌');
   expect(cellWidth(icon('overdue'))).toBe(2);
+});
+
+test('the overflow footer counts an ended task by how it ended', () => {
+  const task = (badge: string, status: TrackedTask['status'], updatedAt: number) => ({ badge, status, updatedAt }) as TrackedTask;
+  const shown = Array.from({ length: 5 }, (_, index) => task('working', 'open', 100 + index));
+  const hidden = [task('canceled', 'ended', 1), task('done', 'done', 2), task('canceled', 'ended', 3), task('timed out', 'ended', 4)];
+  expect(selectVisibleTasks([...shown, ...hidden]).overflowFooter).toBe('… +4 tasks (1 done, 2 canceled, 1 timed out)');
 });
 
 test('the wave runs over every open state\'s name, and only open rows keep the tick running', () => {
@@ -1900,12 +1907,12 @@ test('the wave runs over every open state\'s name, and only open rows keep the t
   expect(taskState(task('overdue'))).toEqual({ shimmer: 'overdue', rest: '' });
   expect(taskState(task('parked')), 'a parked row owes nothing, so it does not wave').toEqual({ shimmer: '', rest: 'parked' });
   expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
-  expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
+  expect(taskState(task('timed out', 'ended')), 'an ended row says how it ended').toEqual({ shimmer: '', rest: 'timed out' });
   const board = (...tasks: TrackedTask[]) => ({ tasks: new Map(tasks.map((one, index) => [String(index), one])) }) as TaskBoard;
   expect(hasAnimatedTasks(board(task('asked')))).toBe(true);
   expect(hasAnimatedTasks(board(task('working')))).toBe(true);
   expect(hasAnimatedTasks(board(task('overdue')))).toBe(true);
-  expect(hasAnimatedTasks(board(task('done', 'done'), task('dropped', 'dropped')))).toBe(false);
+  expect(hasAnimatedTasks(board(task('done', 'done'), task('failed', 'ended')))).toBe(false);
   expect(hasAnimatedTasks(board(task('parked')))).toBe(false);
 });
 
