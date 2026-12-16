@@ -164,7 +164,14 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache-key` names the `[profile.ci]` settings: rust-cache hashes the
+      # dependency tables of Cargo.toml but not `[profile.*]`, so a profile
+      # change keeps the old key, rebuilds every dependency, and never saves
+      # the rebuilt cache (a full key match skips the save). Change the value
+      # with `[profile.ci]`.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-key: profile-ci-workspace-opt1
       # Build every test binary, capturing the artifact list. `--no-run`
       # so the build is a separate, readable step from the run, and
       # `--message-format=json` because the executable paths it reports
@@ -172,9 +179,10 @@ jobs:
       # build, never a hand-maintained list that a new test file could
       # silently fall off.
       #
-      # `--profile ci` is release-quality runtime (opt-level=3) without
-      # LTO and with panic=unwind — fast enough build for CI, fast enough
-      # crypto/network paths for integration tests. See Cargo.toml
+      # `--profile ci` builds the dependencies at opt-level 3 and the
+      # workspace crates at 1, without LTO and with panic=unwind: the
+      # crypto/network paths stay fast, and the per-shard rebuild of the
+      # workspace stays short. See Cargo.toml
       # `[profile.ci]` for why LTO is off and why it unwinds.
       #
       # `--workspace`, not `-p agent-gossip`: it also covers the shared test
@@ -323,7 +331,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # `cache-key`: see the `test` job.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-key: profile-ci-workspace-opt1
       - run: >-
           cargo test -p agent-gossip --features adversarial --test adversarial
           --profile ci --no-fail-fast -- --test-threads=4

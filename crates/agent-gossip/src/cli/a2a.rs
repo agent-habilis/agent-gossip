@@ -218,7 +218,7 @@ async fn fetch(
         Some(path) => Some(path),
         None => match nickname {
             Some(nick) => {
-                let mesh = super::session::mesh_for_nickname(nick.as_str()).ok_or_else(|| {
+                let mesh = super::session::mesh_for_nickname(nick.as_str())?.ok_or_else(|| {
                     anyhow::anyhow!(
                         "no live session for nickname '{}' — start one, or pass --output",
                         nick.as_str()

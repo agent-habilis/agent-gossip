@@ -45,7 +45,7 @@ rust-version = "1.93"
 #
 # Bumping this is what carries an engine fix into the app; keep it in step with
 # agent-share, which pins the same tag. Bump the wasm client's pins with it.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.7.0" }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.7.1" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
@@ -250,9 +250,19 @@ opt-level = 3
 # release: where the profile unwinds, `main.rs` installs a panic hook that
 # aborts after the default report. A panic in a detached tokio task of the
 # exec'd daemon still ends the process, not just the task.
+#
+# `opt-level = 1` for the workspace crates, 3 for every dependency. CI caches the
+# dependencies but rebuilds the workspace crates in each test shard, and at 3 that
+# rebuild was 1508 s of CPU (about 5.8 min on a 4-core runner) against 414 s at 1.
+# The handshake math (curve, AEAD, hash) lives in dependencies, so it stays at 3.
+# A change here changes `cache-key` in .github/workflows/ci.yml too: see the note there.
 [profile.ci]
 inherits = "release"
+opt-level = 1
 lto = false
 codegen-units = 256
 strip = false
 panic = "unwind"
+
+[profile.ci.package."*"]
+opt-level = 3

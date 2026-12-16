@@ -27,13 +27,17 @@ pub(crate) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
 /// that was used, and a daemon that runs has a record in it whose pid and start name a live process.
 /// No lock is taken and no daemon is asked: the record is the whole proof, so a stopped daemon is
 /// listed, and a state file with no live record is not.
-fn discover(base: &Path) -> Vec<Target> {
-    let Ok(entries) = registry(base) else {
-        return Vec::new();
-    };
-    let locks: Vec<PathBuf> = entries.flatten().collect();
+///
+/// # Errors
+///
+/// The engine's error when it refuses the base (a link, a file, a folder of another user, or one that
+/// group or others can write). The error names the base and says why, and no caller reads the base after
+/// it. A base that is absent is not an error: no daemon runs there. A lock that cannot be read is skipped:
+/// a stop, which must not miss a daemon, uses [`try_discover`].
+fn discover(base: &Path) -> io::Result<Vec<Target>> {
+    let locks: Vec<PathBuf> = registry(base)?.flatten().collect();
     let found = locks.iter().map(|lock| target_of(lock).ok().flatten());
-    found.flatten().collect()
+    Ok(found.flatten().collect())
 }
 
 /// The daemons of the runtime base that run, or the error that kept the registry from being read. A list
@@ -119,7 +123,7 @@ fn state_file_of_pid_in(base: &Path, pid: u32) -> Option<PathBuf> {
 
 /// The live daemons of `session`, found through the registry and the owner each state file records.
 pub(crate) fn owned_daemons(session: ProcessRef) -> Vec<OwnedDaemon> {
-    owned_among(discover(&runtime_base()), session)
+    owned_daemons_in(&runtime_base(), session)
 }
 
 /// The live daemons of `session`, or the error that kept a record from being read: a list that
@@ -129,8 +133,10 @@ pub(crate) fn try_owned_daemons(session: ProcessRef) -> io::Result<Vec<OwnedDaem
 }
 
 /// The live daemons of the runtime base `base` that `session` owns.
+/// A base the engine refuses runs no daemon of this session: the start that follows is refused by the
+/// engine, with the reason.
 pub(super) fn owned_daemons_in(base: &Path, session: ProcessRef) -> Vec<OwnedDaemon> {
-    owned_among(discover(base), session)
+    owned_among(discover(base).unwrap_or_default(), session)
 }
 
 fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {
@@ -152,11 +158,14 @@ fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {
 /// Resolve a live session's mesh id from its nickname — for commands that need
 /// the session's runtime dir without retyping the mesh id (e.g. `a2a fetch`
 /// landing a blob under `<nick>.recv`). `None` if no live session claims it.
-pub(crate) fn mesh_for_nickname(nickname: &str) -> Option<String> {
-    discover(&runtime_base())
-        .into_iter()
-        .find(|target| target.nickname == nickname)
-        .map(|target| target.mesh)
+///
+/// # Errors
+///
+/// The engine's error when it refuses the runtime base: that is not "no live session".
+pub(crate) fn mesh_for_nickname(nickname: &str) -> io::Result<Option<String>> {
+    let live = discover(&runtime_base())?;
+    let claimed = live.into_iter().find(|target| target.nickname == nickname);
+    Ok(claimed.map(|target| target.mesh))
 }
 
 /// Split the live daemons into the calling session's own vs everyone
@@ -236,7 +245,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         session_anchor(Some(pid), parent)?;
     }
     let base = runtime_base();
-    let live = discover(&base);
+    let live = discover(&base)?;
     let (matched, other_sessions) = if let Some(mesh_id) = &mesh {
         (
             select_explicit(
@@ -381,7 +390,7 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
     let SessionOpts { session_pid } = options;
     let anchor = session_anchor(*session_pid, process::parent_of(std::process::id()))?;
     let base = runtime_base();
-    let live = discover(&base);
+    let live = discover(&base)?;
     leftovers::sweep_dead_members(&base);
     leftovers::sweep_logs(&base);
     let (owned, other_sessions) = owned_sessions(live, anchor);
@@ -456,7 +465,7 @@ pub(crate) async fn bell_check(options: &BellCheckOpts) -> Result<bool> {
         grace_ms,
     } = options;
     let anchor = session_anchor(session_pid, process::parent_of(std::process::id()))?;
-    let (owned, _) = owned_sessions(discover(&runtime_base()), anchor);
+    let (owned, _) = owned_sessions(discover(&runtime_base())?, anchor);
     // A bell re-armed in the same breath as the turn ends may not hold its
     // lock yet.
     let deadline = std::time::Instant::now() + Duration::from_millis(grace_ms);
@@ -482,6 +491,8 @@ pub(crate) async fn bell_check(options: &BellCheckOpts) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::mpsc;
@@ -517,10 +528,18 @@ mod tests {
         }
     }
 
+    /// The folder and its parents with mode 0700 at any umask.
+    fn private_folders(path: &Path) {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path).expect("the temp dir is writable");
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("session-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("locks")).expect("the temp dir is writable");
+        // Mode 0700 at any umask: create_dir_all gives 0775 at umask 002, which the registry refuses.
+        private_folders(&base.join("locks"));
         base
     }
 
@@ -655,7 +674,8 @@ mod tests {
         .expect("the temp dir is writable");
         write_record(&base, "one-two", (std::process::id(), own_start()), &state);
 
-        let listed = discover(&base);
+        let listed =
+            discover(&base).expect("the scratch base is private, so the engine accepts it");
 
         assert_eq!(listed.len(), 1, "one daemon runs: {listed:?}");
         assert_eq!(listed[0].pid, std::process::id(), "the pid is the record's");
@@ -686,7 +706,8 @@ mod tests {
         .expect("the temp dir is writable");
         write_record(&base, "one-two", (std::process::id(), own_start()), &state);
 
-        let listed = discover(&base);
+        let listed =
+            discover(&base).expect("the scratch base is private, so the engine accepts it");
         std::fs::remove_file(&state).expect("the temp dir is writable");
         let owned = super::owned_among(listed, ProcessRef { pid: 5, start: 6 });
         let _ = std::fs::remove_dir_all(&base);
@@ -705,7 +726,8 @@ mod tests {
         let state = base.join("not-there-yet.json");
         write_record(&base, "one-two", (std::process::id(), own_start()), &state);
 
-        let listed = discover(&base);
+        let listed =
+            discover(&base).expect("the scratch base is private, so the engine accepts it");
 
         assert_eq!(
             listed.len(),
@@ -747,7 +769,8 @@ mod tests {
         std::fs::write(locks.join("3HUwLw2tgo15FvgqRBc-empty-one.lock"), "")
             .expect("the temp dir is writable");
 
-        let listed = discover(&base);
+        let listed =
+            discover(&base).expect("the scratch base is private, so the engine accepts it");
 
         assert!(
             listed.is_empty(),
@@ -816,10 +839,12 @@ mod tests {
     fn a_folder_with_no_locks_lists_nothing() {
         let base = std::env::temp_dir().join(format!("session-nolocks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).expect("the temp dir is writable");
+        private_folders(&base);
 
         assert!(
-            discover(&base).is_empty(),
+            discover(&base)
+                .expect("the folder is private, so the engine accepts it")
+                .is_empty(),
             "a base that has no locks folder has no daemon"
         );
         let _ = std::fs::remove_dir_all(&base);

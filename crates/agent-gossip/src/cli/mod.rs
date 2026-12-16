@@ -15,6 +15,7 @@ mod advertised_file_name;
 pub(crate) mod agent;
 mod agy_grants;
 pub(crate) mod args;
+mod base_check;
 pub(crate) mod bell;
 mod create;
 pub(crate) mod daemon_ownership;
