@@ -221,22 +221,25 @@ async function cleanupCommand(hosts: HostEntry[]) {
   console.log(rows.join("\n"));
 }
 
-async function preflightCommand(hosts: ResolvedHost[], bins: Binaries) {
+// Exit 2 when a host is left dirty, as for a scenario run.
+async function preflightCommand(hosts: ResolvedHost[], bins: Binaries): Promise<number> {
   const results = new Results(ROOT, "preflight");
   const cluster = new Cluster(newRunId(), hosts, results, {
-    local: opt.local, ttlSecs: 60, heartbeatStaleSecs: 120, periodMs: 1000, force: opt.force, allowSkew: true,
+    local: opt.local, ttlSecs: 60, heartbeatStaleSecs: 120, periodMs: 1000, force: opt.force, allowSkew: opt["allow-skew"],
   }, bins);
   // As in runOne: a Ctrl-C after the wardens start must still clean up.
   active = cluster;
+  let dirty: string[] = [];
   try {
     await cluster.preflight();
     for (const f of cluster.facts.values()) console.log(JSON.stringify(f));
   } finally {
-    const dirty = await cluster.cleanup();
+    dirty = await cluster.cleanup();
     if (dirty.length) console.error(`LEFTOVERS: ${dirty.join("; ")}`);
     await cluster.close();
     active = null;
   }
+  return dirty.length ? 2 : 0;
 }
 
 // The controller touches the heartbeat every 60 s and the warden checks it every 30 s, so a stale
@@ -259,8 +262,7 @@ async function main(): Promise<number> {
   }
   const hosts = await resolveHosts(entries, (h) => track(opt.local ? new LocalTransport(h) : new SshTransport(h, newRunId())), opt.installed);
   if (what === "preflight") {
-    await preflightCommand(hosts, await binaries(hosts));
-    return 0;
+    return preflightCommand(hosts, await binaries(hosts));
   }
   const list = what === "all" ? [...CORE, ...EXTRA] : what === "smoke" ? SMOKE : SCENARIOS.filter((s) => s.name === what);
   if (list.length === 0) usage();
