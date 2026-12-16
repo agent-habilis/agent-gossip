@@ -5,6 +5,7 @@ import { Chrome } from '../../components/Chrome/index.tsx'
 import { Centered } from '../../components/Centered/index.tsx'
 import { Connecting } from '../../components/Connecting/index.tsx'
 import { joinMesh, type Joined } from '../../lib/mesh.ts'
+import { appendMessages } from '../../lib/messageLog.ts'
 import { meshUrl } from '../../lib/route.ts'
 import type { GossipMessage, RosterPeer } from '../../lib/agentTools/session.ts'
 
@@ -72,7 +73,7 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
     const fresh = joined.messages(seen)
     if (fresh.length > 0) {
       seen = fresh[fresh.length - 1]?.seq ?? seen
-      messages.value = [...messages.value, ...fresh]
+      messages.value = appendMessages(messages.value, fresh)
     }
     const fresh_roster = joined.rosterJson()
     if (fresh_roster !== rosterJson) {
@@ -95,15 +96,14 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
     void joined.broadcast(text).catch((error: unknown) => {
       // The text is already out of the composer, so silence here loses it. The
       // Rust driver reports its own send failures the same way.
-      messages.value = [
-        ...messages.value,
+      messages.value = appendMessages(messages.value, [
         {
           seq: (messages.value.at(-1)?.seq ?? 0) + 1,
           from: 'system',
           kind: 'system',
           text: `could not send: ${error instanceof Error ? error.message : String(error)}`,
         },
-      ]
+      ])
     })
   }
 
