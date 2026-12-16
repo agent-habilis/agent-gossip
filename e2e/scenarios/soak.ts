@@ -28,7 +28,7 @@ export const soak: Scenario = {
     await Promise.all(
       ctx.hosts.map(async (h) => {
         const r = await ctx.cluster.exec(h, startSampler(ctx.cluster.runId, h.bin, f.gossip, sampleMin * 60, RSS_KILL_KB, hours * 3600 + 3600));
-        if (!r.stdout.includes("SAMPLER")) throw new Error(`${h.name}: sampler did not start`);
+        if (!r.stdout.includes("SAMPLER")) throw new Error(`${h.name}: sampler did not start: ${r.stderr.trim()}`);
       }),
     );
     ctx.cluster.log(`soak ${mode}, ${hours} h, ${f.nodes.length} nodes, sample every ${sampleMin} min`);
@@ -61,6 +61,11 @@ export const soak: Scenario = {
     }
     const st = mode === "load" ? await awaitDelivery(ctx, f.gossip, f.nodes, expected, 120_000, receipts) : null;
 
+    // Each node must still run at the end: a daemon that died after 2 flat samples left a history
+    // that passed every other check.
+    const endSnaps = await ctx.cluster.snapshot(f.gossip, f.nodes);
+    const answered = new Set(endSnaps.filter((s) => s.peers !== null).map((s) => s.nick));
+    const endMs = Date.now();
     const samples: Sample[] = [];
     const kills: string[] = [];
     for (const h of ctx.hosts) {
@@ -79,8 +84,21 @@ export const soak: Scenario = {
     const table: (string | number)[][] = [];
     let pass = kills.length === 0;
     const notes: string[] = [];
+    // The sampler writes a row per daemon each sampleMin: a node with no row in the last 2 periods (and
+    // a minute of slack) was gone, or its sampler was.
+    const sampleMs = sampleMin * 60_000;
     for (const n of f.nodes) {
       const mine = samples.filter((s) => s.nick === n.nick).sort((a, b) => a.ts - b.ts);
+      const hostNow = endMs + ctx.cluster.offsetOfHost(n.host.name);
+      const last = mine.at(-1)?.ts ?? 0;
+      if (hostNow - last > 2 * sampleMs + 60_000) {
+        pass = false;
+        notes.push(`${n.nick}: last sample ${((hostNow - last) / 60_000).toFixed(0)} min before the end`);
+      }
+      if (!answered.has(n.nick)) {
+        pass = false;
+        notes.push(`${n.nick}: no answer at the end of the run`);
+      }
       if (mine.length < 2) {
         table.push([n.nick, mine.length, "-", "-", "-", "-", "-", "-"]);
         pass = false;
