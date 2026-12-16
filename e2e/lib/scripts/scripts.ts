@@ -35,15 +35,17 @@ export const ANY_RUN_PATTERN = "[/]tmp/agent-gossip-tests/r[0-9a-f-]*/";
 
 // Every script starts with this, so the builders below can call the host's bun. Exported: the
 // warden and sampler files run in a child sh, and the supervisor runs them.
-// `$HOME/` stays outside the quotes so that the host's sh expands it.
-const hostPath = (p: string) => (p.startsWith("$HOME/") ? `"$HOME"/${q(p.slice("$HOME/".length))}` : q(p));
+// A path as one word of a host script: quoted, so that a space in it (a
+// checkout under "My Projects") stays one word. `$HOME/` stays outside the
+// quotes so that the host's sh expands it.
+export const shellPath = (p: string) => (p.startsWith("$HOME/") ? `"$HOME"/${q(p.slice("$HOME/".length))}` : q(p));
 
 // `binDir` is the folder of the agent-gossip the run tests. It goes first on PATH, so that whatever
 // runs a bare `agent-gossip` during the run (a child, a skill) gets that build, not one the host has
 // installed.
 export function withBun(bun: string, script: string, binDir?: string): string {
-  const path = binDir === undefined ? "" : `PATH=${hostPath(binDir)}:"$PATH"; export PATH\n`;
-  return `AGT_BUN=${hostPath(bun)}; export AGT_BUN\n${path}${script}`;
+  const path = binDir === undefined ? "" : `PATH=${shellPath(binDir)}:"$PATH"; export PATH\n`;
+  return `AGT_BUN=${shellPath(bun)}; export AGT_BUN\n${path}${script}`;
 }
 
 const BUN = `"$AGT_BUN"`;
@@ -112,7 +114,7 @@ const lifeSecs = (ttlSecs: number) => Math.max(60, Math.floor(ttlSecs));
 // supervisor's command line holds the state file too, so the node and run patterns match it.
 export function startNode(bin: string, runId: SafeId, args: DaemonArgs, ttlSecs: number): string {
   const dir = runDir(runId);
-  const daemon = [bin, ...daemonArgs(args), "--state-file", stateFile(runId, args.nick)].join(" ");
+  const daemon = [shellPath(bin), ...daemonArgs(args), "--state-file", stateFile(runId, args.nick)].join(" ");
   return `${host(runId)} start ${lifeSecs(ttlSecs)} ${daemon} </dev/null >/dev/null 2>${dir}/${args.nick}.err`;
 }
 
@@ -123,7 +125,7 @@ const SUPERVISOR = `*"host.ts supervise "*`;
 export function readyNode(bin: string, runId: SafeId, nick: SafeId): string {
   const dir = runDir(runId);
   return (
-    `if out=$(${bin} ready --state-file ${stateFile(runId, nick)} 2>&1); then ` +
+    `if out=$(${shellPath(bin)} ready --state-file ${stateFile(runId, nick)} 2>&1); then ` +
     `printf 'READY %s %s\\n' ${nick} "$(printf '%s' "$out" | tail -n 1)"; ` +
     `else printf 'NOTREADY %s %s\\n' ${nick} "$(tail -c 300 ${dir}/${nick}.err 2>/dev/null | tr '\\n' ' ')"; fi`
   );
@@ -132,8 +134,8 @@ export function readyNode(bin: string, runId: SafeId, nick: SafeId): string {
 // One JSON line per node: {"nick","at","peers","topo"}.
 export function snapshotNode(bin: string, gossip: GossipId, nick: SafeId): string {
   return (
-    `p=$(${bin} peers --gossip ${gossip} --nickname ${nick} 2>/dev/null); ` +
-    `t=$(${bin} topology --gossip ${gossip} --nickname ${nick} 2>/dev/null); ` +
+    `p=$(${shellPath(bin)} peers --gossip ${gossip} --nickname ${nick} 2>/dev/null); ` +
+    `t=$(${shellPath(bin)} topology --gossip ${gossip} --nickname ${nick} 2>/dev/null); ` +
     `printf '{"nick":"%s","at":%s,"peers":%s,"topo":%s}\\n' ${nick} "$(${NOW_MS})" "\${p:-null}" "\${t:-null}"`
   );
 }
@@ -142,7 +144,7 @@ export function snapshotNode(bin: string, gossip: GossipId, nick: SafeId): strin
 // poll moves a cursor per nickname.
 export function pollNode(bin: string, gossip: GossipId, nick: SafeId): string {
   return (
-    `e=$(${bin} poll --gossip ${gossip} --nickname ${nick} 2>/dev/null); ` +
+    `e=$(${shellPath(bin)} poll --gossip ${gossip} --nickname ${nick} 2>/dev/null); ` +
     `printf '{"nick":"%s","at":%s,"events":%s}\\n' ${nick} "$(${NOW_MS})" "\${e:-[]}"`
   );
 }
@@ -154,11 +156,11 @@ function stampedText(prefix: string): string {
 }
 
 export function sendBroadcast(bin: string, gossip: GossipId, nick: SafeId, prefix: string): string {
-  return `${bin} a2a broadcast --gossip ${gossip} --nickname ${nick} --text ${stampedText(prefix)} >/dev/null 2>&1 && echo SENT || echo SENDFAIL`;
+  return `${shellPath(bin)} a2a broadcast --gossip ${gossip} --nickname ${nick} --text ${stampedText(prefix)} >/dev/null 2>&1 && echo SENT || echo SENDFAIL`;
 }
 
 export function sendMsg(bin: string, gossip: GossipId, nick: SafeId, to: SafeId, prefix: string): string {
-  return `${bin} a2a msg --gossip ${gossip} --nickname ${nick} --to ${to} --text ${stampedText(prefix)} >/dev/null 2>&1 && echo SENT || echo SENDFAIL`;
+  return `${shellPath(bin)} a2a msg --gossip ${gossip} --nickname ${nick} --to ${to} --text ${stampedText(prefix)} >/dev/null 2>&1 && echo SENT || echo SENDFAIL`;
 }
 
 // Signal the daemon of one node, then wait, then SIGKILL what is left.
@@ -310,8 +312,8 @@ export function preflight(): string {
 // Facts of the agent-gossip that the run tests, once it is on the host.
 export function toolFacts(bin: string): string {
   return [
-    `echo "VERSION $(${bin} --version 2>/dev/null | head -n 1)"`,
-    `echo "RELAYURL $(${bin} create --help 2>/dev/null | grep -q -- '--relay-url' && echo yes || echo no)"`,
+    `echo "VERSION $(${shellPath(bin)} --version 2>/dev/null | head -n 1)"`,
+    `echo "RELAYURL $(${shellPath(bin)} create --help 2>/dev/null | grep -q -- '--relay-url' && echo yes || echo no)"`,
   ].join("\n");
 }
 
@@ -343,7 +345,7 @@ const dirsOnly = `dirs_only() { [ -d "$1" ] && [ -z "$(find "$1" ! -type d 2>/de
 export function stampedCmd(bin: string, args: string[]): string {
   return [
     `s=$(${NOW_MS})`,
-    `out=$(${bin} ${args.map(q).join(" ")} 2>&1); rc=$?`,
+    `out=$(${shellPath(bin)} ${args.map(q).join(" ")} 2>&1); rc=$?`,
     `printf 'T %s %s %s\\n' "$s" "$(${NOW_MS})" "$rc"`,
     `printf '%s\\n' "$out"`,
   ].join("\n");
@@ -432,7 +434,7 @@ export function samplerScript(runId: SafeId, bin: string, gossip: GossipId, ever
     `    cpu=\${1:-0}; rss=\${2:-0}`,
     `    if [ -d /proc/"$p"/fd ]; then fd=$(ls /proc/"$p"/fd 2>/dev/null | wc -l | tr -d ' '); th=$(awk '/^Threads:/ {print $2}' /proc/"$p"/status 2>/dev/null)`,
     `    else fd=$(lsof -p "$p" 2>/dev/null | tail -n +2 | wc -l | tr -d ' '); th=$(ps -M -p "$p" 2>/dev/null | tail -n +2 | wc -l | tr -d ' '); fi`,
-    `    peers=$(${bin} peers --gossip ${gossip} --nickname "$nick" 2>/dev/null | tr -d '\\n')`,
+    `    peers=$(${shellPath(bin)} peers --gossip ${gossip} --nickname "$nick" 2>/dev/null | tr -d '\\n')`,
     `    printf '{"ts":%s,"nick":"%s","pid":%s,"cpu":%s,"rss_kb":%s,"fd":%s,"threads":%s,"peers":%s}\\n' "$ts" "$nick" "$p" "$cpu" "$rss" "\${fd:-0}" "\${th:-0}" "\${peers:-null}" >> ${dir}/samples.jsonl`,
     `    if [ "$rss" -gt ${rssKillKb} ]; then`,
     `      echo "$ts KILL reason=rss pid=$p nick=$nick rss_kb=$rss" >> ${dir}/kills.log`,

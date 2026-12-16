@@ -132,7 +132,9 @@ export class Cluster {
     const byPlatform = this.binaries.byPlatform;
     const hashes = new Map<string, Promise<string>>();
     const hashOf = (file: string) => hashes.get(file) ?? hashes.set(file, sha256File(file)).get(file)!;
-    await Promise.all(
+    // allSettled, not all: a copy that fails must not start the cleanup while another host's copy still
+    // writes, or that copy lands after the host's leftover check and stays.
+    const copies = await Promise.allSettled(
       this.hosts.map(async (h) => {
         const build = byPlatform.get(h.platform)!;
         const t0 = Date.now();
@@ -143,6 +145,8 @@ export class Cluster {
         this.log(`${h.name}: build for ${h.platform} copied in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
       }),
     );
+    const failed = copies.find((c) => c.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   // Earlier runs that ended without their cleanup leave files in the runtime

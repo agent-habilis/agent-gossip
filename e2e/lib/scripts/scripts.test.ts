@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { gossipId, safeId } from "../ids/ids.ts";
+import { q } from "../shell/shell.ts";
 import * as S from "./scripts.ts";
 
 const run = safeId("r251121120000-ab12");
@@ -38,13 +39,13 @@ describe("scripts", () => {
     expect(S.mkRunDir(run)).toBe(`mkdir -p /tmp/agent-gossip-tests/${run} && chmod 700 /tmp/agent-gossip-tests /tmp/agent-gossip-tests/${run}`);
     const nick = safeId(`${run}-mm1-0`);
     const s = S.startNode("$HOME/.cargo/bin/agent-gossip", run, { verb: "create", nick, lookup: "mdns,dht" }, 900);
-    expect(s).toStartWith(`"$AGT_BUN" /tmp/agent-gossip-tests/${run}/host.ts start 900 $HOME/.cargo/bin/agent-gossip create --nickname`);
+    expect(s).toStartWith(`"$AGT_BUN" /tmp/agent-gossip-tests/${run}/host.ts start 900 "$HOME"/'.cargo/bin/agent-gossip' create --nickname`);
     expect(s).toContain(`--state-file /tmp/agent-gossip-tests/${run}/${nick}.json`);
     expect(s).toEndWith(`2>/tmp/agent-gossip-tests/${run}/${nick}.err`);
   });
   test("start script: ttl is at least 60 s", () => {
     const s = S.startNode("agent-gossip", run, { verb: "create", nick: safeId(`${run}-loc-0`) }, 1);
-    expect(s).toContain("host.ts start 60 agent-gossip");
+    expect(s).toContain("host.ts start 60 'agent-gossip'");
   });
   test("every script gets the host's bun, exported for the warden and sampler", () => {
     expect(S.withBun("$HOME/.bun/bin/bun", "echo hi")).toBe(`AGT_BUN="$HOME"/'.bun/bin/bun'; export AGT_BUN\necho hi`);
@@ -167,10 +168,43 @@ describe("leave the host as found", () => {
     expect(s).toContain("rmdir /tmp/agent-gossip-tests 2>/dev/null");
   });
   test("dirs_only names a tree of empty folders, and not one with a file", () => {
-    const dir = `${require("node:os").tmpdir()}/e2e-dirs-only-${process.pid}`;
-    const script = (setup: string) => `${setup}\n${S.leftovers(run, made).split("\n")[0]}\ndirs_only ${dir}; rm -rf ${dir}`;
-    const sh = (text: string) => Bun.spawnSync(["sh", "-c", text]).stdout.toString().trim();
-    expect(sh(script(`mkdir -p ${dir}/locks/a`))).toBe(dir);
-    expect(sh(script(`mkdir -p ${dir}/locks && touch ${dir}/locks/x.lock`))).toBe("");
+    const fs = require("node:fs") as typeof import("node:fs");
+    const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-dirs-only-`);
+    const dirsOnly = () =>
+      Bun.spawnSync(["sh", "-c", `${S.leftovers(run, made).split("\n")[0]}\ndirs_only ${q(dir)}`]).stdout.toString().trim();
+    try {
+      fs.mkdirSync(`${dir}/locks/a`, { recursive: true });
+      expect(dirsOnly()).toBe(dir);
+      fs.writeFileSync(`${dir}/locks/x.lock`, "");
+      expect(dirsOnly()).toBe("");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("paths with a space", () => {
+  test("every binary path is one quoted word", () => {
+    const bin = "/tmp/my projects/agent-gossip/target/debug/agent-gossip";
+    const g = gossipId("43fG41A8Mci12x6cnvyv5vbh");
+    const nick = safeId(`${run}-loc-0`);
+    const quoted = `'${bin}'`;
+    for (const script of [
+      S.toolFacts(bin),
+      S.startNode(bin, run, { verb: "create", nick }, 900),
+      S.readyNode(bin, run, nick),
+      S.snapshotNode(bin, g, nick),
+      S.pollNode(bin, g, nick),
+      S.sendBroadcast(bin, g, nick, "agt:x"),
+      S.sendMsg(bin, g, nick, nick, "agt:x"),
+      S.stampedCmd(bin, ["--version"]),
+      S.samplerScript(run, bin, g, 600, 2097152),
+    ]) {
+      expect(script).toContain(quoted);
+      expect(script.replaceAll(quoted, "")).not.toContain(bin);
+    }
+  });
+  test("a $HOME path stays expandable", () => {
+    expect(S.shellPath("$HOME/.cargo/bin/agent-gossip")).toBe(`"$HOME"/'.cargo/bin/agent-gossip'`);
   });
 });

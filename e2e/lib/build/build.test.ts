@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildPlan, platformOf } from "./build.ts";
+import { buildPlan, platformOf, targetDir } from "./build.ts";
 
 describe("platformOf", () => {
   test("uname and node names give one platform name", () => {
@@ -11,23 +11,35 @@ describe("platformOf", () => {
   });
 });
 
+const NATIVE = { command: ["cargo", "build", "-p", "agent-gossip"], output: "debug/agent-gossip", env: {} };
+const linux = (arch: string) => ({
+  command: ["cargo", "task", "build", "--arch", arch],
+  output: `${arch}-unknown-linux-gnu/debug/agent-gossip`,
+  env: { CARGO_PROFILE_DEV_DEBUG: "0" },
+});
+
 describe("buildPlan", () => {
-  test("the controller's own platform is a plain debug build", () => {
-    expect(buildPlan("darwin-aarch64", "darwin-aarch64")).toEqual({
-      command: ["cargo", "build", "-p", "agent-gossip"],
-      output: "target/debug/agent-gossip",
-      env: {},
-    });
+  test("--local is the controller's native build", () => {
+    expect(buildPlan("darwin-aarch64", "darwin-aarch64", true)).toEqual(NATIVE);
+    expect(buildPlan("linux-x86_64", "linux-x86_64", true)).toEqual(NATIVE);
   });
-  test("a Linux host is a cross build through cargo task", () => {
-    expect(buildPlan("linux-aarch64", "darwin-aarch64")).toEqual({
-      command: ["cargo", "task", "build", "--arch", "aarch64"],
-      output: "target/aarch64-unknown-linux-gnu/debug/agent-gossip",
-      env: { CARGO_PROFILE_DEV_DEBUG: "0" },
-    });
+  test("a Mac host like the controller gets the native build", () => {
+    expect(buildPlan("darwin-aarch64", "darwin-aarch64", false)).toEqual(NATIVE);
+  });
+  test("a Linux host gets the portable build, even from a Linux controller of its platform", () => {
+    expect(buildPlan("linux-aarch64", "darwin-aarch64", false)).toEqual(linux("aarch64"));
+    expect(buildPlan("linux-x86_64", "linux-x86_64", false)).toEqual(linux("x86_64"));
   });
   test("a platform with no cross build points at --installed", () => {
-    expect(() => buildPlan("darwin-x86_64", "darwin-aarch64")).toThrow(/--installed/);
-    expect(() => buildPlan("freebsd-x86_64", "linux-x86_64")).toThrow(/--installed/);
+    expect(() => buildPlan("darwin-x86_64", "darwin-aarch64", false)).toThrow(/--installed/);
+    expect(() => buildPlan("freebsd-x86_64", "linux-x86_64", false)).toThrow(/--installed/);
+  });
+});
+
+describe("targetDir", () => {
+  test("CARGO_TARGET_DIR wins, relative to the repo root as for cargo", () => {
+    expect(targetDir("/repo", {})).toBe("/repo/target");
+    expect(targetDir("/repo", { CARGO_TARGET_DIR: "/tmp/t" })).toBe("/tmp/t");
+    expect(targetDir("/repo", { CARGO_TARGET_DIR: "out" })).toBe("/repo/out");
   });
 });

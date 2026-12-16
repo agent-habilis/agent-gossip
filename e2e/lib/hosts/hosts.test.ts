@@ -37,6 +37,10 @@ describe("hosts", () => {
     expect(() => parseHosts(`[{"name":"hh","bun":"/x;reboot"}]`, "t")).toThrow(/shell character/);
     expect(parseHosts(`[{"name":"hh","bun":"$HOME/.bun/bin/bun"}]`, "t")[0]!.bun).toBe("$HOME/.bun/bin/bun");
   });
+  test("personal must be true or false: a string would read as false", () => {
+    expect(() => parseHosts(`[{"name":"hh","personal":"true"}]`, "t")).toThrow(/must be true or false/);
+    expect(parseHosts(`[{"name":"hh","personal":true}]`, "t")[0]!.personal).toBe(true);
+  });
   test("a host with no name is refused", () => {
     expect(() => parseHosts(`[{"tag":"hh"}]`, "t")).toThrow(/needs a name/);
   });

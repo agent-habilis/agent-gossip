@@ -27,7 +27,8 @@ export async function resolveHosts(
           ...entry,
           bun: checkToolPath(bun, `${entry.name}: bun`),
           platform: platformOf(found.os, found.arch),
-          installedBin: installed === undefined ? undefined : checkToolPath(installed, `${entry.name}: agent-gossip`),
+          // Without --installed, the run copies its own build, and the installed path is never used.
+          installedBin: needInstalled && installed !== undefined ? checkToolPath(installed, `${entry.name}: agent-gossip`) : undefined,
         };
       } finally {
         await transport.close();

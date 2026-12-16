@@ -131,7 +131,7 @@ type Outcome = { scenario: string; verdict: Verdict | null; error: string | null
 async function binaries(hosts: ResolvedHost[]): Promise<Binaries> {
   if (opt.installed) return { kind: "installed" };
   if (opt.bin !== undefined) return { kind: "built", byPlatform: new Map([[controllerPlatform(), checkToolPath(opt.bin, "--bin")]]) };
-  return { kind: "built", byPlatform: await buildAll(hosts.map((h) => h.platform), path.join(ROOT, "..")) };
+  return { kind: "built", byPlatform: await buildAll(hosts.map((h) => h.platform), path.join(ROOT, ".."), opt.local) };
 }
 
 async function runOne(s: Scenario, hosts: ResolvedHost[], args: Args, bins: Binaries): Promise<Outcome> {

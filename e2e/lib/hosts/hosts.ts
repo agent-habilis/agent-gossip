@@ -60,6 +60,10 @@ export function parseHosts(text: string, source: string): HostEntry[] {
     const name = raw.name;
     const tag = typeof raw.tag === "string" ? raw.tag : tagOf(name);
     if (!TAG.test(tag)) throw new Error(`${source}: ${name} needs a "tag" of 2 to 4 characters [a-z0-9] (from its name: "${tag}")`);
+    // A string such as "true" would read as false and put a personal host in the default set.
+    if (raw.personal !== undefined && typeof raw.personal !== "boolean") {
+      throw new Error(`${source}: "personal" of ${name} must be true or false, not ${JSON.stringify(raw.personal)}`);
+    }
     const path = (key: "bin" | "bun") =>
       typeof raw[key] === "string" ? checkToolPath(raw[key], `${source}: ${key} of ${name}`) : undefined;
     return {

@@ -13,13 +13,15 @@ export const controllerPlatform = () => platformOf(process.platform, process.arc
 export type BuildPlan = { command: string[]; output: string; env: Record<string, string> };
 
 // The cargo command that builds agent-gossip for `platform` on this controller, and the file it
-// writes, relative to the repo root. A debug build: it compiles fast, and a run tests the tree, not
-// its speed. Linux goes through `cargo task build --arch` (the pinned zig, glibc 2.31 floor).
-export function buildPlan(platform: string, controller: string): BuildPlan {
-  if (platform === controller) {
-    return { command: ["cargo", "build", "-p", "agent-gossip"], output: "target/debug/agent-gossip", env: {} };
-  }
+// writes, relative to the cargo target folder. A debug build: it compiles fast, and a run tests the
+// tree, not its speed. The controller itself (--local) gets its native build. A Linux host gets
+// `cargo task build --arch` (the pinned zig, glibc 2.31 floor) even from a Linux controller of the
+// same platform: a native build links against the controller's glibc, which the host may not have.
+export function buildPlan(platform: string, controller: string, local: boolean): BuildPlan {
   const linux = /^linux-(aarch64|x86_64)$/.exec(platform);
+  if (local || (platform === controller && !linux)) {
+    return { command: ["cargo", "build", "-p", "agent-gossip"], output: "debug/agent-gossip", env: {} };
+  }
   if (linux) {
     const arch = linux[1]!;
     // No debug info: on Linux it sits inside the binary, 708 MB for a debug build (184 MB gzipped),
@@ -27,7 +29,7 @@ export function buildPlan(platform: string, controller: string): BuildPlan {
     // target's folder sees the setting; the plain debug build of the controller keeps its cache.
     return {
       command: ["cargo", "task", "build", "--arch", arch],
-      output: `target/${arch}-unknown-linux-gnu/debug/agent-gossip`,
+      output: `${arch}-unknown-linux-gnu/debug/agent-gossip`,
       env: { CARGO_PROFILE_DEV_DEBUG: "0" },
     };
   }
@@ -39,9 +41,15 @@ export function buildPlan(platform: string, controller: string): BuildPlan {
 
 // Build once for each platform, in turn (cargo locks the target folder anyway). Returns the absolute
 // path of each build. cargo writes its progress to this terminal.
-export async function buildAll(platforms: Iterable<string>, repoRoot: string): Promise<Map<string, string>> {
+// Where cargo writes: CARGO_TARGET_DIR when set (relative to the repo root, as for cargo), else target/.
+export function targetDir(repoRoot: string, env: Record<string, string | undefined> = process.env): string {
+  const dir = env.CARGO_TARGET_DIR;
+  return dir ? path.resolve(repoRoot, dir) : path.join(repoRoot, "target");
+}
+
+export async function buildAll(platforms: Iterable<string>, repoRoot: string, local: boolean): Promise<Map<string, string>> {
   const controller = controllerPlatform();
-  const plans = [...new Set(platforms)].map((p) => [p, buildPlan(p, controller)] as const);
+  const plans = [...new Set(platforms)].map((p) => [p, buildPlan(p, controller, local)] as const);
   const built = new Map<string, string>();
   for (const [platform, plan] of plans) {
     console.log(`building agent-gossip for ${platform}: ${plan.command.join(" ")}`);
@@ -55,10 +63,12 @@ export async function buildAll(platforms: Iterable<string>, repoRoot: string): P
     if ((await proc.exited) !== 0) {
       // The usual cause on a Mac: Homebrew's cargo first on PATH. It ignores rust-toolchain.toml and
       // has no std for another target ("can't find crate for `core`").
-      const hint = platform === controller ? "" : ". A cross build needs rustup's cargo first on PATH, so that rust-toolchain.toml and `rustup target add` apply";
+      const hint = plan.command.includes("--arch")
+        ? ". A cross build needs rustup's cargo first on PATH, so that rust-toolchain.toml and `rustup target add` apply"
+        : "";
       throw new Error(`build for ${platform} failed: ${plan.command.join(" ")}${hint}`);
     }
-    built.set(platform, path.join(repoRoot, plan.output));
+    built.set(platform, path.join(targetDir(repoRoot), plan.output));
   }
   return built;
 }

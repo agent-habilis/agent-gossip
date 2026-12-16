@@ -1,6 +1,6 @@
 import { fmtS } from "../lib/analysis/analysis.ts";
 import type { Node } from "../lib/cluster/cluster.ts";
-import { NOW_MS, runDir, sha256 } from "../lib/scripts/scripts.ts";
+import { NOW_MS, runDir, sha256, shellPath } from "../lib/scripts/scripts.ts";
 import { q } from "../lib/shell/shell.ts";
 import { deliveryCheck, EventLog, farSlot, findUrls, formGossip, layout, type Scenario } from "./common.ts";
 
@@ -62,7 +62,7 @@ export const largeFile: Scenario = {
         initiator.host,
         [
           `s=$(${NOW_MS})`,
-          `${initiator.host.bin} a2a fetch ${q(url)} > ${dst} 2>${dir}/fetch.err; rc=$?`,
+          `${shellPath(initiator.host.bin)} a2a fetch ${q(url)} > ${dst} 2>${dir}/fetch.err; rc=$?`,
           `e=$(${NOW_MS})`,
           `sz=$(wc -c < ${dst} | tr -d ' '); h=$(${sha256(ctx.cluster.runId, dst)}); rm -f ${dst}`,
           `echo "FETCH $s $e $rc $sz $h"`,
