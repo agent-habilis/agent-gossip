@@ -14,6 +14,7 @@ mod a2a_discover;
 mod advertised_file_name;
 pub(crate) mod agent;
 pub(crate) mod args;
+mod base_check;
 pub(crate) mod bell;
 mod create;
 mod detach_if_owned;
