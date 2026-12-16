@@ -41,12 +41,12 @@ export function tagOf(name: string): string {
   return (parts.map((p) => p[0]).join("") + last).slice(0, 4);
 }
 
-// bin and bun go unquoted into every script, and the remote sh is not a login
-// shell, so a path must be absolute (or start with $HOME/, which sh expands;
-// `~` inside quotes does not) and hold no shell character.
+// The remote sh is not a login shell, so a path must be absolute (or start with $HOME/, which sh
+// expands; `~` inside quotes does not). Every script quotes it (shellPath), so a space is fine; a
+// line break would end the line of the script.
 export function checkToolPath(value: string, what: string): string {
   if (!value.startsWith("/") && !value.startsWith("$HOME/")) throw new Error(`${what} must be absolute or start with $HOME/, not ${value}`);
-  if (!/^[A-Za-z0-9$._\/-]+$/.test(value)) throw new Error(`${what} has a shell character: ${value}`);
+  if (/[\n\r\0]/.test(value)) throw new Error(`${what} has a line break: ${JSON.stringify(value)}`);
   return value;
 }
 
@@ -58,6 +58,8 @@ export function parseHosts(text: string, source: string): HostEntry[] {
   const hosts = list.map((raw): HostEntry => {
     if (typeof raw.name !== "string" || !raw.name) throw new Error(`${source}: a host needs a name: ${JSON.stringify(raw)}`);
     const name = raw.name;
+    // ssh would read a leading "-" as one of its options.
+    if (name.startsWith("-") || /\s/.test(name)) throw new Error(`${source}: a host name cannot start with "-" or hold a space: ${JSON.stringify(name)}`);
     const tag = typeof raw.tag === "string" ? raw.tag : tagOf(name);
     if (!TAG.test(tag)) throw new Error(`${source}: ${name} needs a "tag" of 2 to 4 characters [a-z0-9] (from its name: "${tag}")`);
     // A string such as "true" would read as false and put a personal host in the default set.

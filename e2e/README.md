@@ -78,13 +78,15 @@ the host names.
   systemd, or cron job. Every node, warden, and sampler is a child of a run.
 - A run leaves each host as it found it. When the runner stops (done, error,
   Ctrl-C, or SIGTERM), it stops every process of the run, removes every file
-  and the build, and removes the folders the run made (`/tmp/agent-gossip-tests`,
-  and `/tmp/agent-gossip-<uid>` on a host that had no agent-gossip). Then it
+  and the build, and removes the folders the run made (`/tmp/agent-gossip-tests-<uid>`,
+  and the runtime base of agent-gossip on a host that had none: `/tmp/agent-gossip-<uid>`, or
+  `$AGENT_GOSSIP_RUNTIME_DIR`). Then it
   checks that 0 processes and 0 files are left. If something is left, the run
   fails.
 - If the runner dies without a cleanup (laptop asleep, ssh dropped, SIGKILL),
   the warden on each host does the same cleanup when the heartbeat stops for
-  5 min.
+  5 min. The heartbeat, not a clock, ends the warden, so it guards a run of
+  any length.
   Each node also has a life limit (`--ttl`, default 1800 s).
 - Personal hosts (`"personal": true`) are never in the default set. A run uses
   one only when `--allow-personal <name>` names it.
@@ -152,9 +154,13 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
 
 ## What the suite does on a host
 
-- All files of a run are in `/tmp/agent-gossip-tests/<run-id>/`, mode 700, and
-  its build in `/tmp/agent-gossip-tests/<run-id>-bin/`. A reset between the
-  cases of a scenario removes the run folder and keeps the build.
+- All files of a run are in `/tmp/agent-gossip-tests-<uid>/<run-id>/`, mode 700.
+  Its build, `host.ts` and the warden are in `/tmp/agent-gossip-tests-<uid>/<run-id>-bin/`.
+  With `--local` or `--installed`, that folder holds a link to the agent-gossip
+  under test, so every command of the run starts from a path of the run and the
+  cleanup finds it. A reset between the cases of a scenario removes the run
+  folder and keeps the other one, warden included. The suite refuses a
+  `/tmp/agent-gossip-tests-<uid>` that is a link or belongs to another user.
   `agent-gossip` refuses a state folder that other users can write, and the
   umask of some hosts gives 775.
 - A node starts as `bun host.ts start <ttl> agent-gossip ...`. `start` spawns

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { safeId } from "../ids/ids.ts";
-import { activePeers, bodyPrefix, deliveryStats, isFormed, parseBody, percentile, slope, type Snap, taskIdOf } from "./analysis.ts";
+import { activePeers, bodyPrefix, deliveryStats, eventsOf, isFormed, parseBody, percentile, slope, type Snap, taskIdOf } from "./analysis.ts";
 
 const run = safeId("r251121120000-ab12");
 
@@ -57,5 +57,15 @@ describe("taskIdOf", () => {
     expect(taskIdOf(`{"result":{}}`)).toBe("");
     expect(taskIdOf("")).toBe("");
     expect(taskIdOf("null")).toBe("");
+    // A warning line or an error text is no task, not a crash of the scenario.
+    expect(taskIdOf("error: no such peer")).toBe("");
+  });
+});
+
+describe("eventsOf", () => {
+  test("a poll answer that is not a list has no events", () => {
+    expect(eventsOf([{ event: "message" }])).toEqual([{ event: "message" }]);
+    expect(eventsOf({ ok: false, error: "no daemon" })).toEqual([]);
+    expect(eventsOf(null)).toEqual([]);
   });
 });

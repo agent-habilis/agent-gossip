@@ -31,7 +31,7 @@ export const largeFile: Scenario = {
       const r = await ctx.cluster.cmd(node, ["a2a", "status", "--gossip", f.gossip, "--nickname", node.nick, "--task-id", taskId, ...args]);
       if (r.code !== 0) {
         pass = false;
-        statusErrors.push(`status ${args[1]} exit ${r.code}: ${r.out.trim().split("\n").pop()}`);
+        statusErrors.push(`status ${args[1]} exit ${r.code}: ${(r.err || r.out).split("\n").pop()}`);
       }
     };
     for (const [i, mb] of SIZES_MB.entries()) {
@@ -40,7 +40,7 @@ export const largeFile: Scenario = {
       const sha = made.stdout.trim();
       const call = await ctx.cluster.cmd(initiator, ["a2a", "call", "--gossip", f.gossip, "--nickname", initiator.nick,
         "--to", worker.nick, "--method", "SendMessage", "--label", `large-file ${mb} MB`, "--text", `send ${mb} MB`]);
-      const taskId = taskIdOf(call.out);
+      const taskId = call.code === 0 ? taskIdOf(call.out) : "";
       const row = (status: string, extra: (string | number)[] = []) => rows.push([mb, status, ...extra]);
       if (!taskId) {
         row("call failed", ["-", "-", "-"]);

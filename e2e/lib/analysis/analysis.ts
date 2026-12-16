@@ -18,13 +18,23 @@ export type PollEvent = {
   state?: string;
   payload?: unknown;
 };
-// One poll of one node: the events since its last poll, and the host time of the poll.
-export type PollRow = { nick: string; at: number; events: PollEvent[] | null };
+// One poll of one node: the events since its last poll, and the host time of the poll. `events` is
+// what poll printed: a list, or an error object when the daemon refused the poll.
+export type PollRow = { nick: string; at: number; events: unknown };
 
-// The answer of `a2a call`: its task id, or "" when the call made no task.
+// The events of a poll answer: none when it is not a list (an error object, or nothing).
+export function eventsOf(answer: unknown): PollEvent[] {
+  return Array.isArray(answer) ? (answer as PollEvent[]) : [];
+}
+
+// The answer of `a2a call`: its task id, or "" when the call made no task or printed no JSON.
 export function taskIdOf(callOutput: string): string {
-  const answer = JSON.parse(callOutput || "{}") as { result?: { task?: { id?: string } } } | null;
-  return String(answer?.result?.task?.id ?? "");
+  try {
+    const answer = JSON.parse(callOutput || "{}") as { result?: { task?: { id?: string } } } | null;
+    return String(answer?.result?.task?.id ?? "");
+  } catch {
+    return "";
+  }
 }
 
 // peer_count counts the node itself, so the suite counts the peers list.

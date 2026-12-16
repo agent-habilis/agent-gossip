@@ -23,11 +23,11 @@ export const taskFlow: Scenario = {
 
     const step = async (name: string, from: Node, args: string[], to: Node, match: (e: PollEvent) => boolean) => {
       const sent = await ctx.cluster.cmd(from, args);
-      if (name === "call") taskId = taskIdOf(sent.out);
+      if (name === "call") taskId = sent.code === 0 ? taskIdOf(sent.out) : "";
       const hit = sent.code === 0 && (name !== "call" || taskId) ? await log.waitFor(to, match, 60_000) : null;
       const ms = hit ? hit.at - ctx.cluster.offsetOfNick(to.nick) - (sent.startMs - ctx.cluster.offsetOfNick(from.nick)) : NaN;
       rows.push([name, `${from.nick} → ${to.nick}`, sent.code === 0 ? "ok" : `exit ${sent.code}`, hit ? "yes" : "NO", fmtMs(ms)]);
-      ctx.results.raw("task-step", { name, code: sent.code, out: sent.out.slice(0, 500), seen: !!hit, ms, event: hit?.e ?? null });
+      ctx.results.raw("task-step", { name, code: sent.code, out: sent.out.slice(0, 500), err: sent.err.slice(0, 500), seen: !!hit, ms, event: hit?.e ?? null });
       if (!hit) pass = false;
       return !!hit;
     };

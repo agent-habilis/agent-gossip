@@ -19,7 +19,7 @@ export const leftovers: Scenario = {
       let note = "";
       if (how === "leave") {
         const r = await ctx.cluster.cmd(victim, ["leave", f.gossip, "--nickname", victim.nick], 60_000);
-        note = `leave exit ${r.code}: ${r.out.split("\n")[0]?.slice(0, 120) ?? ""}`;
+        note = `leave exit ${r.code}: ${(r.err || r.out).split("\n")[0]?.slice(0, 120) ?? ""}`;
       } else {
         await ctx.cluster.stop(victim, how);
       }

@@ -17,7 +17,7 @@ import { newRunId } from "./lib/ids/ids.ts";
 import { resolveHosts } from "./lib/resolve/resolve.ts";
 import { Results } from "./lib/results/results.ts";
 import { cleanupAllRuns } from "./lib/scripts/scripts.ts";
-import { HostUnreachable, LocalTransport, SshTransport } from "./lib/transport/transport.ts";
+import { HostUnreachable, LocalTransport, SshTransport, type Transport } from "./lib/transport/transport.ts";
 import { cap } from "./scenarios/cap.ts";
 import { churn } from "./scenarios/churn.ts";
 import type { Args, Scenario, Verdict } from "./scenarios/common.ts";
@@ -108,6 +108,13 @@ function scenarioArgs(): Args {
 
 let active: Cluster | null = null;
 let stopping = false;
+// Every ssh transport the controller opened. A signal ends the process before their `finally`, and a
+// master connection would stay up on this machine after it.
+const transports = new Set<Transport>();
+function track<T extends Transport>(t: T): T {
+  transports.add(t);
+  return t;
+}
 
 async function onSignal(sig: string) {
   if (stopping) return;
@@ -118,6 +125,7 @@ async function onSignal(sig: string) {
     if (dirty.length) console.error(`LEFTOVERS: ${dirty.join("; ")}`);
     await active.close();
   }
+  await Promise.all([...transports].map((t) => t.close().catch(() => {})));
   process.exit(130);
 }
 process.on("SIGINT", () => void onSignal("SIGINT"));
@@ -130,7 +138,7 @@ type Outcome = { scenario: string; verdict: Verdict | null; error: string | null
 // host has.
 async function binaries(hosts: ResolvedHost[]): Promise<Binaries> {
   if (opt.installed) return { kind: "installed" };
-  if (opt.bin !== undefined) return { kind: "built", byPlatform: new Map([[controllerPlatform(), checkToolPath(opt.bin, "--bin")]]) };
+  if (opt.bin !== undefined) return { kind: "built", byPlatform: new Map([[controllerPlatform(), checkToolPath(path.resolve(opt.bin), "--bin")]]) };
   return { kind: "built", byPlatform: await buildAll(hosts.map((h) => h.platform), path.join(ROOT, ".."), opt.local) };
 }
 
@@ -199,7 +207,7 @@ async function cleanupCommand(hosts: HostEntry[]) {
   const runId = newRunId();
   const rows = await Promise.all(
     hosts.map(async (h) => {
-      const t = opt.local ? new LocalTransport(h) : new SshTransport(h, runId);
+      const t = track(opt.local ? new LocalTransport(h) : new SshTransport(h, runId));
       try {
         const r = await t.run(cleanupAllRuns(), 60_000);
         return `${h.name}: ${r.stdout.trim()}`;
@@ -216,7 +224,7 @@ async function cleanupCommand(hosts: HostEntry[]) {
 async function preflightCommand(hosts: ResolvedHost[], bins: Binaries) {
   const results = new Results(ROOT, "preflight");
   const cluster = new Cluster(newRunId(), hosts, results, {
-    local: opt.local, ttlSecs: 60, heartbeatStaleSecs: 120, periodMs: 1000, force: true, allowSkew: true,
+    local: opt.local, ttlSecs: 60, heartbeatStaleSecs: 120, periodMs: 1000, force: opt.force, allowSkew: true,
   }, bins);
   // As in runOne: a Ctrl-C after the wardens start must still clean up.
   active = cluster;
@@ -249,7 +257,7 @@ async function main(): Promise<number> {
     await cleanupCommand(entries);
     return 0;
   }
-  const hosts = await resolveHosts(entries, (h) => (opt.local ? new LocalTransport(h) : new SshTransport(h, newRunId())), opt.installed);
+  const hosts = await resolveHosts(entries, (h) => track(opt.local ? new LocalTransport(h) : new SshTransport(h, newRunId())), opt.installed);
   if (what === "preflight") {
     await preflightCommand(hosts, await binaries(hosts));
     return 0;

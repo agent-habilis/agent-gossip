@@ -31,10 +31,11 @@ describe("hosts", () => {
     expect(() => selectHosts(all, ["mlap"], [])).toThrow(/personal/);
     expect(selectHosts(all, ["mlap"], ["my-laptop"]).map((h) => h.tag)).toEqual(["mlap"]);
   });
-  test("refuses a relative tool path, or one with a shell character", () => {
+  test("refuses a relative tool path, or one with a line break; a space is quoted", () => {
     expect(() => parseHosts(`[{"name":"hh","bun":"bun"}]`, "t")).toThrow(/absolute/);
     expect(() => parseHosts(`[{"name":"hh","bin":"~/x"}]`, "t")).toThrow(/absolute/);
-    expect(() => parseHosts(`[{"name":"hh","bun":"/x;reboot"}]`, "t")).toThrow(/shell character/);
+    expect(() => parseHosts(`[{"name":"hh","bun":"/x\\nreboot"}]`, "t")).toThrow(/line break/);
+    expect(parseHosts(`[{"name":"hh","bun":"/home/a user/bun"}]`, "t")[0]!.bun).toBe("/home/a user/bun");
     expect(parseHosts(`[{"name":"hh","bun":"$HOME/.bun/bin/bun"}]`, "t")[0]!.bun).toBe("$HOME/.bun/bin/bun");
   });
   test("personal must be true or false: a string would read as false", () => {
@@ -45,6 +46,9 @@ describe("hosts", () => {
     const all = parseHosts(await example(), "example");
     expect(() => selectHosts(all, ["pi", "pi"], [])).toThrow(/names pi twice/);
     expect(() => selectHosts(all, ["mac-mini", "mmin"], [])).toThrow(/names mac-mini twice/);
+  });
+  test("a host name that ssh would read as an option is refused", () => {
+    expect(() => parseHosts(`[{"name":"-oProxyCommand=x","tag":"bad"}]`, "t")).toThrow(/cannot start with "-"/);
   });
   test("a host with no name is refused", () => {
     expect(() => parseHosts(`[{"tag":"hh"}]`, "t")).toThrow(/needs a name/);

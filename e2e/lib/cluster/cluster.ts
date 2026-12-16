@@ -1,5 +1,5 @@
 // A set of agent-gossip nodes on a set of hosts, for one run.
-import { activePeers, isFormed, parseBody, type PollEvent, type PollRow, type Receipt, type Snap } from "../analysis/analysis.ts";
+import { activePeers, eventsOf, isFormed, parseBody, type PollEvent, type PollRow, type Receipt, type Snap } from "../analysis/analysis.ts";
 import { readFileSync } from "node:fs";
 import { sha256File } from "../build/build.ts";
 import type { Host, ResolvedHost } from "../hosts/hosts.ts";
@@ -38,6 +38,9 @@ export type Binaries = { kind: "built"; byPlatform: Map<string, string> } | { ki
 
 const HOST_SOURCE = readFileSync(new URL("../host/host.ts", import.meta.url), "utf8");
 
+// 7 days: longer than any soak the suite runs.
+const WARDEN_BACKSTOP_SECS = 7 * 24 * 3600;
+
 export class Cluster {
   readonly nodes: Node[] = [];
   readonly facts = new Map<string, HostFacts>();
@@ -56,21 +59,24 @@ export class Cluster {
     readonly opts: ClusterOptions,
     private readonly binaries: Binaries,
   ) {
-    this.hosts = resolved.map((h) => ({ ...h, bin: this.binOf(h) }));
+    // Every host runs the agent-gossip in the kept folder of the run (S.keepDir): placeBuilds puts it there.
+    for (const h of resolved) this.sourceOf(h);
+    this.hosts = resolved.map((h) => ({ ...h, bin: S.binFile(runId) }));
     for (const h of this.hosts) {
-      const binDir = h.bin.slice(0, h.bin.lastIndexOf("/"));
+      const binDir = S.keepDir(runId);
       this.transports.set(h.name, opts.local ? new LocalTransport(h, binDir) : new SshTransport(h, runId, binDir));
     }
   }
 
-  private binOf(h: ResolvedHost): string {
+  // The agent-gossip a host gets: a local build to copy (`copy`), or a path on the host to link.
+  private sourceOf(h: ResolvedHost): { copy: string } | { link: string } {
     if (this.binaries.kind === "installed") {
       if (!h.installedBin) throw new Error(`${h.name}: no agent-gossip installed`);
-      return h.installedBin;
+      return { link: h.installedBin };
     }
     const build = this.binaries.byPlatform.get(h.platform);
     if (!build) throw new Error(`${h.name}: no build for ${h.platform}`);
-    return this.opts.local ? build : S.binFile(this.runId);
+    return this.opts.local ? { link: build } : { copy: build };
   }
 
   private t(host: Host): Transport {
@@ -95,6 +101,7 @@ export class Cluster {
         const kv = keyValues((await this.t(h).run(S.preflight(), 30_000)).stdout);
         const bun = kv.get("BUN") ?? "no";
         if (bun === "no") throw new Error(`${h.name}: bun at ${h.bun} does not run`);
+        if (kv.get("ROOT") === "bad") throw new Error(`${h.name}: ${S.RUNS_ROOT} is a link or another user's: remove it`);
         const busy = kv.get("BUSY") ?? "";
         if (busy && !this.opts.force) {
           throw new Error(`${h.name}: another run is active (${busy}). Stop it, or pass --force`);
@@ -107,7 +114,7 @@ export class Cluster {
     );
     await this.removeStaleRuns();
     await this.startWardens();
-    await this.sendBuilds();
+    await this.placeBuilds();
     await Promise.all(
       this.hosts.map(async (h) => {
         const kv = keyValues((await this.t(h).run(S.toolFacts(h.bin), 30_000)).stdout);
@@ -126,17 +133,21 @@ export class Cluster {
   }
 
   // Copy the build of each host's platform into the run, and check that the host has the same bytes.
-  // --local and --installed copy nothing.
-  private async sendBuilds() {
-    if (this.binaries.kind === "installed" || this.opts.local) return;
-    const byPlatform = this.binaries.byPlatform;
+  // --local and --installed link the agent-gossip they test instead.
+  private async placeBuilds() {
     const hashes = new Map<string, Promise<string>>();
     const hashOf = (file: string) => hashes.get(file) ?? hashes.set(file, sha256File(file)).get(file)!;
     // allSettled, not all: a copy that fails must not start the cleanup while another host's copy still
     // writes, or that copy lands after the host's leftover check and stays.
     const copies = await Promise.allSettled(
       this.hosts.map(async (h) => {
-        const build = byPlatform.get(h.platform)!;
+        const source = this.sourceOf(h);
+        if ("link" in source) {
+          const r = await this.t(h).run(S.linkBinary(this.runId, source.link), 30_000);
+          if (!r.stdout.includes("LINKED")) throw new Error(`${h.name}: link to ${source.link} failed: ${r.stderr.trim()}`);
+          return;
+        }
+        const build = source.copy;
         const t0 = Date.now();
         const sent = await this.t(h).send(build, S.receiveBinary(this.runId));
         if (!sent.stdout.includes("RECEIVED")) throw new Error(`${h.name}: copy of the build failed: ${sent.stderr.trim()}`);
@@ -161,12 +172,11 @@ export class Cluster {
     );
   }
 
-  // The warden must outlive every node and still see the heartbeat go stale,
-  // or its life limit ends it before its cleanup: the run folder stays, and
-  // the next preflight finds the host busy. 300 s covers its check period and
-  // the cleanup.
+  // The heartbeat ends the warden, not a clock: a run can last longer than any one node's ttl (nodes
+  // start late, cases follow each other), and a warden that dies first leaves the host dirty when the
+  // controller goes. The limit is only a backstop against a warden that never ends.
   private wardenLifeSecs(): number {
-    return this.opts.ttlSecs + this.opts.heartbeatStaleSecs + 300;
+    return WARDEN_BACKSTOP_SECS;
   }
 
   // One warden per host, then a heartbeat every 60 s. See wardenScript.
@@ -304,7 +314,7 @@ export class Cluster {
     );
     const out: Receipt[] = [];
     for (const row of rows) {
-      for (const e of row.events ?? []) {
+      for (const e of eventsOf(row.events)) {
         if (e.event !== "message" || e.self) continue;
         const body = parseBody(String(e.body ?? ""));
         if (body && body.run === this.runId) out.push({ receiver: row.nick, body, recvMs: row.at });
@@ -336,13 +346,13 @@ export class Cluster {
     const [head, ...rest] = r.stdout.split("\n");
     const m = /^T (\d+) (\d+) (\d+)$/.exec(head ?? "");
     if (!m) throw new Error(`${node.nick}: no stamp in output: ${r.stdout.slice(0, 200)} ${r.stderr.slice(0, 200)}`);
-    return { startMs: Number(m[1]), endMs: Number(m[2]), code: Number(m[3]), out: rest.join("\n").trim() };
+    return { startMs: Number(m[1]), endMs: Number(m[2]), code: Number(m[3]), out: rest.join("\n").trim(), err: r.stderr.trim() };
   }
 
   // All events of one node since its last poll, with the host time of the poll.
   async pollRaw(gossip: GossipId, node: Node): Promise<{ at: number; events: PollEvent[] }> {
     const [row] = await this.perNodeJson<PollRow>([node], (h, n) => S.pollNode(h.bin, gossip, n.nick));
-    return { at: row?.at ?? NaN, events: row?.events ?? [] };
+    return { at: row?.at ?? NaN, events: eventsOf(row?.events) };
   }
 
   async nodeLeftovers(node: Node): Promise<{ procs: number; files: number; detail: string }> {
@@ -403,13 +413,10 @@ export class Cluster {
     return dirty;
   }
 
-  // Between the cases of a scenario: cleanup removes the run folder and stops
-  // the warden with the rest, so start a new warden (and copy host.ts again)
-  // for the next case. The build stays: it has its own folder (binDir).
-  async reset(): Promise<string[]> {
-    const dirty = await this.cleanup(false);
-    if (dirty.length === 0) await this.startWardens();
-    return dirty;
+  // Between the cases of a scenario: stop the nodes and remove the run folder. The kept folder stays,
+  // with the build and the warden, which guards the host between the cases too.
+  reset(): Promise<string[]> {
+    return this.cleanup(false);
   }
 
   async close() {

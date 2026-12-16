@@ -68,7 +68,8 @@ export class SshTransport implements Transport {
     ];
   }
   async run(script: string, timeoutMs = 120_000) {
-    const r = await spawnScript(["ssh", ...this.opts(), this.host.name, "sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs);
+    // `--`: the host name is never read as an ssh option.
+    const r = await spawnScript(["ssh", ...this.opts(), "--", this.host.name, "sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs);
     // ssh exits 255 on its own errors (no route, auth, timeout).
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);
@@ -76,7 +77,10 @@ export class SshTransport implements Transport {
     return r;
   }
   async send(localFile: string, script: string, timeoutMs = 600_000) {
-    const ssh = ["ssh", ...this.opts(), this.host.name, script].map(q).join(" ");
+    // ssh hands its command to the login shell of the host, which may not be sh: name sh, so that
+    // the login shell has only one quoted word to read.
+    const remote = `sh -c ${q(prelude(this.host, script, this.binDir))}`;
+    const ssh = ["ssh", ...this.opts(), "--", this.host.name, remote].map(q).join(" ");
     const r = await spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | ${ssh}`], "", timeoutMs);
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);
@@ -84,6 +88,6 @@ export class SshTransport implements Transport {
     return r;
   }
   async close() {
-    await spawnScript(["ssh", ...this.opts(), "-O", "exit", this.host.name], "", 10_000);
+    await spawnScript(["ssh", ...this.opts(), "-O", "exit", "--", this.host.name], "", 10_000);
   }
 }

@@ -35,10 +35,10 @@ describe("resolveHosts", () => {
     expect(h).toMatchObject({ platform: "darwin-aarch64", installedBin: undefined });
   });
   test("an installed path the run will not use is not checked", async () => {
-    const [h] = await resolveHosts([entry()], (e) => fakeTransport(e, "BIN /home/a user/bin/agent-gossip\nBUN /b/bun\nOS Linux\nARCH aarch64\n"), false);
+    const [h] = await resolveHosts([entry()], (e) => fakeTransport(e, "BIN bin/agent-gossip\nBUN /b/bun\nOS Linux\nARCH aarch64\n"), false);
     expect(h!.installedBin).toBeUndefined();
-    const run = resolveHosts([entry()], (e) => fakeTransport(e, "BIN /home/a user/bin/agent-gossip\nBUN /b/bun\nOS Linux\nARCH aarch64\n"), true);
-    expect(run).rejects.toThrow(/shell character/);
+    const run = resolveHosts([entry()], (e) => fakeTransport(e, "BIN bin/agent-gossip\nBUN /b/bun\nOS Linux\nARCH aarch64\n"), true);
+    expect(run).rejects.toThrow(/absolute/);
   });
   test("--installed needs an installed agent-gossip", async () => {
     const run = resolveHosts([entry()], (e) => fakeTransport(e, "BIN \nBUN /b/bun\nOS Linux\nARCH x86_64\n"), true);
