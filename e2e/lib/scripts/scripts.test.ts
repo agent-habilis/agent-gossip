@@ -1,0 +1,90 @@
+import { describe, expect, test } from "bun:test";
+import { gossipId, safeId } from "../ids/ids.ts";
+import * as S from "./scripts.ts";
+
+const run = safeId("r251121120000-ab12");
+
+describe("kill patterns", () => {
+  const regex = (pattern: string) => new RegExp(pattern);
+  test("node pattern matches its own command line", () => {
+    const n1 = safeId(`${run}-loc-1`);
+    const line = `agent-gossip join X --nickname ${n1} --state-file /tmp/agent-gossip-tests/${run}/${n1}.json`;
+    expect(regex(S.nodePattern(run, n1)).test(line)).toBe(true);
+  });
+  test("node 1 does not match node 10", () => {
+    const n1 = safeId(`${run}-loc-1`);
+    const n10 = safeId(`${run}-loc-10`);
+    const line = `agent-gossip join X --state-file /tmp/agent-gossip-tests/${run}/${n10}.json`;
+    expect(regex(S.nodePattern(run, n1)).test(line)).toBe(false);
+  });
+  test("pattern does not match the shell that runs pgrep", () => {
+    const n1 = safeId(`${run}-loc-1`);
+    const pat = S.nodePattern(run, n1);
+    expect(regex(pat).test(`sh -c pgrep -f '${pat}'`)).toBe(false);
+  });
+  test("run pattern does not match another run", () => {
+    const other = safeId("r251121120000-ab13");
+    expect(regex(S.runPattern(run)).test(`--state-file /tmp/agent-gossip-tests/${other}/x.json`)).toBe(false);
+  });
+  test("any-run pattern does not match the cap test folder /tmp/mx", () => {
+    expect(regex(S.ANY_RUN_PATTERN).test("--state-file /tmp/mx/mxB-mm1-0.json")).toBe(false);
+    expect(regex(S.ANY_RUN_PATTERN).test(`--state-file /tmp/agent-gossip-tests/${run}/x.json`)).toBe(true);
+  });
+});
+
+describe("scripts", () => {
+  test("start script: mode 700 folder, setsid, alarm, wrapper with ; true", () => {
+    expect(S.mkRunDir(run)).toBe(`mkdir -p /tmp/agent-gossip-tests/${run} && chmod 700 /tmp/agent-gossip-tests /tmp/agent-gossip-tests/${run}`);
+    const nick = safeId(`${run}-mm1-0`);
+    const s = S.startNode("$HOME/.cargo/bin/agent-gossip", run, { verb: "create", nick, lookup: "mdns,dht" }, 900);
+    expect(s).toContain("POSIX::setsid(); alarm(shift @ARGV); exec @ARGV' 900 sh -c ");
+    expect(s).toContain("; true'");
+    expect(s).toContain(`--state-file /tmp/agent-gossip-tests/${run}/${nick}.json`);
+    // The inner sh, not the outer one, expands $HOME.
+    expect(s).toContain("sh -c '$HOME/.cargo/bin/agent-gossip create --nickname");
+    expect(s.endsWith("&")).toBe(true);
+  });
+  test("start script: ttl is at least 60 s", () => {
+    const s = S.startNode("agent-gossip", run, { verb: "create", nick: safeId(`${run}-loc-0`) }, 1);
+    expect(s).toContain("exec @ARGV' 60 sh -c");
+  });
+  test("daemon args refuse shell characters", () => {
+    expect(() => S.daemonArgs({ verb: "create", nick: safeId(`${run}-loc-1`), lookup: "mdns;reboot" })).toThrow();
+  });
+  test("join needs a gossip id", () => {
+    expect(() => S.daemonArgs({ verb: "join", nick: safeId(`${run}-loc-1`) })).toThrow();
+  });
+  test("cleanup removes the run folder and runtime files of this run only", () => {
+    const s = S.cleanupRun(run);
+    expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}`);
+    expect(s).toContain(`-name '${run}-*'`);
+    expect(s).not.toContain("rm -rf /tmp/agent-gossip-tests/\n");
+  });
+  test("stop skips the sh wrapper and signals the daemon", () => {
+    const s = S.stopNode(run, safeId(`${run}-loc-1`), "TERM");
+    expect(s).toContain(`"sh "*|perl*) ;;`);
+    expect(s).toContain("kill -TERM");
+  });
+  test("message text is stamped with the host time", () => {
+    const s = S.sendBroadcast("agent-gossip", gossipId("43fG41A8Mci12x6cnvyv5vbh"), safeId(`${run}-loc-0`), "agt:x:y:bc:0");
+    expect(s).toContain(`--text 'agt:x:y:bc:0:'"$(perl`);
+  });
+});
+
+describe("warden and sampler", () => {
+  test("warden spares itself and removes the run", () => {
+    const s = S.wardenScript(run, 300);
+    expect(s).toContain(`[ "$p" = "$$" ] || kill -TERM`);
+    expect(s).toContain(`rm -rf /tmp/agent-gossip-tests/${run}`);
+    expect(s).toContain("-gt 300");
+  });
+  test("warden and sampler command lines match the run pattern", () => {
+    expect(new RegExp(S.runPattern(run)).test(`sh /tmp/agent-gossip-tests/${run}/warden.sh`)).toBe(true);
+    expect(new RegExp(S.runPattern(run)).test(`sh /tmp/agent-gossip-tests/${run}/sampler.sh`)).toBe(true);
+  });
+  test("sampler skips sh and perl and has the rss guard", () => {
+    const s = S.samplerScript(run, "agent-gossip", gossipId("43fG41A8Mci12x6cnvyv5vbh"), 600, 2097152);
+    expect(s).toContain(`"sh "*|perl*|"") continue`);
+    expect(s).toContain(`-gt 2097152`);
+  });
+});

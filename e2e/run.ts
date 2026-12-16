@@ -1,0 +1,229 @@
+#!/usr/bin/env bun
+// Run end-to-end scenarios for agent-gossip on real hosts, or on this machine.
+//
+//   bun run.ts <scenario|all> [--local] [--repeat N] [--option A|B]
+//              [--relay-url URL[,URL...]] [--lookup LIST] [--hosts tag,tag]
+//              [--ttl SECS] [--period MS] [--force] [--allow-skew]
+//              [--allow-personal NAME[,NAME...]] [--heartbeat-min M]
+//              [--late-wait SECS] [--hours H] [--sample-min M] [--mode idle|load]
+//   bun run.ts preflight [--local] [--hosts tag,tag]
+//   bun run.ts cleanup [--local]      stop every suite run on every host
+import { parseArgs } from "node:util";
+import { Cluster, NodeNotReady } from "./lib/cluster/cluster.ts";
+import { LOCAL, loadHosts, selectHosts, type Host } from "./lib/hosts/hosts.ts";
+import { newRunId } from "./lib/ids/ids.ts";
+import { Results } from "./lib/results/results.ts";
+import { cleanupAllRuns } from "./lib/scripts/scripts.ts";
+import { HostUnreachable, LocalTransport, SshTransport } from "./lib/transport/transport.ts";
+import { cap } from "./scenarios/cap.ts";
+import { churn } from "./scenarios/churn.ts";
+import type { Args, Scenario, Verdict } from "./scenarios/common.ts";
+import { delivery } from "./scenarios/delivery.ts";
+import { formation } from "./scenarios/formation.ts";
+import { lookup } from "./scenarios/lookup.ts";
+import { paths } from "./scenarios/paths.ts";
+import { leftovers } from "./scenarios/leftovers.ts";
+import { beaconChurn } from "./scenarios/beacon-churn.ts";
+import { lateJoiner } from "./scenarios/late-joiner.ts";
+import { directedCap } from "./scenarios/directed-cap.ts";
+import { largeFile } from "./scenarios/large-file.ts";
+import { taskFlow } from "./scenarios/task-flow.ts";
+import { soak } from "./scenarios/soak.ts";
+import { relayLadder } from "./scenarios/relay-ladder.ts";
+
+const CORE: Scenario[] = [formation, lookup, paths, delivery, relayLadder, churn, cap];
+const EXTRA: Scenario[] = [leftovers, beaconChurn, lateJoiner, directedCap, largeFile, taskFlow];
+// `all` runs CORE and EXTRA. soak runs only when named: it takes hours.
+const SCENARIOS: Scenario[] = [...CORE, ...EXTRA, soak];
+const ROOT = import.meta.dir;
+
+const { values: opt, positionals } = parseArgs({
+  args: Bun.argv.slice(2),
+  allowPositionals: true,
+  options: {
+    local: { type: "boolean", default: false },
+    repeat: { type: "string", default: "1" },
+    option: { type: "string", default: "B" },
+    "relay-url": { type: "string", default: "" },
+    lookup: { type: "string" },
+    hosts: { type: "string" },
+    "allow-personal": { type: "string", default: "" },
+    ttl: { type: "string", default: "1800" },
+    "heartbeat-min": { type: "string", default: "5" },
+    "late-wait": { type: "string", default: "300" },
+    hours: { type: "string", default: "8" },
+    "sample-min": { type: "string", default: "10" },
+    mode: { type: "string", default: "idle" },
+    period: { type: "string", default: "1000" },
+    force: { type: "boolean", default: false },
+    "allow-skew": { type: "boolean", default: false },
+  },
+});
+
+function usage(): never {
+  console.error(`usage: bun run.ts <${SCENARIOS.map((s) => s.name).join("|")}|all|preflight|cleanup> [options]`);
+  for (const s of SCENARIOS) console.error(`  ${s.name.padEnd(13)} ${s.about}`);
+  process.exit(64);
+}
+
+function pickHosts(): Host[] {
+  if (opt.local) return [LOCAL];
+  const allowPersonal = opt["allow-personal"] ? opt["allow-personal"].split(",") : [];
+  return selectHosts(loadHosts(ROOT), opt.hosts ? opt.hosts.split(",") : null, allowPersonal);
+}
+
+const RELAY_URL = /^https?:\/\/[A-Za-z0-9.:/-]+$/;
+
+function scenarioArgs(): Args {
+  const option = opt.option === "A" ? "A" : opt.option === "B" ? "B" : usage();
+  const relayUrls = opt["relay-url"] ? opt["relay-url"].split(",") : [];
+  for (const u of relayUrls) if (!RELAY_URL.test(u)) throw new Error(`bad relay url ${u}`);
+  // loopback keeps a --local run off the network.
+  const lookup = opt.lookup ?? (opt.local ? "loopback" : "mdns,dht,relay");
+  if (!/^[a-z,]+$/.test(lookup)) throw new Error(`bad --lookup ${lookup}`);
+  const soakMode = opt.mode === "load" ? "load" : opt.mode === "idle" ? "idle" : usage();
+  return {
+    option, relayUrls, lookup, soakMode,
+    lateWaitSecs: Number(opt["late-wait"]),
+    soakHours: Number(opt.hours),
+    soakSampleMin: Number(opt["sample-min"]),
+  };
+}
+
+let active: Cluster | null = null;
+let stopping = false;
+
+async function onSignal(sig: string) {
+  if (stopping) return;
+  stopping = true;
+  console.error(`\n${sig}: cleanup, then exit`);
+  if (active) {
+    const dirty = await active.cleanup();
+    if (dirty.length) console.error(`LEFTOVERS: ${dirty.join("; ")}`);
+    await active.close();
+  }
+  process.exit(130);
+}
+process.on("SIGINT", () => void onSignal("SIGINT"));
+process.on("SIGTERM", () => void onSignal("SIGTERM"));
+
+type Outcome = { scenario: string; verdict: Verdict | null; error: string | null; leftovers: string[]; dir: string };
+
+async function runOne(s: Scenario, hosts: Host[], args: Args): Promise<Outcome> {
+  const runId = newRunId();
+  const results = new Results(ROOT, s.name);
+  const cluster = new Cluster(runId, hosts, results, {
+    local: opt.local,
+    // A soak runs for hours: its nodes need a longer life limit than the default.
+    ttlSecs: s.name === "soak" ? Math.max(Number(opt.ttl), args.soakHours * 3600 + 3600) : Number(opt.ttl),
+    heartbeatStaleSecs: Number(opt["heartbeat-min"]) * 60,
+    periodMs: Number(opt.period),
+    force: opt.force,
+    allowSkew: opt["allow-skew"],
+  });
+  active = cluster;
+  results.line(`# ${s.name}`);
+  results.line();
+  results.line(`${s.about}.`);
+  results.line();
+  cluster.log(`${s.name}: run ${runId}, hosts ${hosts.map((h) => h.name).join(", ")}`);
+  let verdict: Verdict | null = null;
+  let error: string | null = null;
+  let leftovers: string[] = [];
+  try {
+    await cluster.preflight();
+    results.table(
+      ["Host", "Version", "Clock offset ms", "RTT ms", "/tmp disk"],
+      [...cluster.facts.values()].map((f) => [f.host, f.version, f.offsetMs.toFixed(0), f.rttMs, f.disk]),
+    );
+    results.line(`Run ${runId}. Lookup ${args.lookup}. Poll period ${cluster.opts.periodMs} ms. Node life limit ${cluster.opts.ttlSecs} s.`);
+    results.line();
+    verdict = await s.run({ cluster, results, hosts, local: opt.local, args });
+  } catch (err) {
+    error =
+      err instanceof HostUnreachable ? `host unreachable: ${err.message}`
+      : err instanceof NodeNotReady ? `node not ready: ${err.message}`
+      : String(err instanceof Error ? (err.stack ?? err.message) : err);
+  } finally {
+    await cluster.collectErrors();
+    leftovers = await cluster.cleanup();
+    await cluster.close();
+    active = null;
+  }
+  const status = error ? "ERROR" : leftovers.length ? "FAIL (leftovers)" : verdict!.skipped ? "SKIP" : verdict!.pass ? "PASS" : "FAIL";
+  results.line(`## Verdict: ${status}`);
+  results.line();
+  for (const n of verdict?.notes ?? []) results.line(`- ${n}`);
+  if (error) results.line(`- error: ${error}`);
+  for (const l of leftovers) results.line(`- leftover: ${l}`);
+  results.raw("verdict", { status, verdict, error, leftovers });
+  cluster.log(`${s.name}: ${status} · ${results.dir}`);
+  if (error) console.error(error);
+  return { scenario: s.name, verdict, error, leftovers, dir: results.dir };
+}
+
+async function cleanupCommand(hosts: Host[]) {
+  const runId = newRunId();
+  const rows = await Promise.all(
+    hosts.map(async (h) => {
+      const t = opt.local ? new LocalTransport(h) : new SshTransport(h, runId);
+      try {
+        const r = await t.run(cleanupAllRuns(), 60_000);
+        return `${h.name}: ${r.stdout.trim()}`;
+      } catch (err) {
+        return `${h.name}: ${err}`;
+      } finally {
+        await t.close();
+      }
+    }),
+  );
+  console.log(rows.join("\n"));
+}
+
+async function preflightCommand(hosts: Host[]) {
+  const results = new Results(ROOT, "preflight");
+  const cluster = new Cluster(newRunId(), hosts, results, {
+    local: opt.local, ttlSecs: 60, heartbeatStaleSecs: 120, periodMs: 1000, force: true, allowSkew: true,
+  });
+  try {
+    await cluster.preflight();
+    for (const f of cluster.facts.values()) console.log(JSON.stringify(f));
+  } finally {
+    const dirty = await cluster.cleanup();
+    if (dirty.length) console.error(`LEFTOVERS: ${dirty.join("; ")}`);
+    await cluster.close();
+  }
+}
+
+async function main(): Promise<number> {
+  const what = positionals[0] ?? usage();
+  const hosts = pickHosts();
+  if (what === "cleanup") {
+    await cleanupCommand(hosts);
+    return 0;
+  }
+  if (what === "preflight") {
+    await preflightCommand(hosts);
+    return 0;
+  }
+  const list = what === "all" ? [...CORE, ...EXTRA] : SCENARIOS.filter((s) => s.name === what);
+  if (list.length === 0) usage();
+  const args = scenarioArgs();
+  const repeat = Math.max(1, Number(opt.repeat) || 1);
+  const outcomes: Outcome[] = [];
+  for (const s of list) {
+    for (let i = 0; i < repeat; i++) {
+      if (stopping) break;
+      outcomes.push(await runOne(s, hosts, args));
+    }
+  }
+  console.log("\nscenario       status");
+  for (const o of outcomes) {
+    const status = o.error ? "ERROR" : o.leftovers.length ? "FAIL (leftovers)" : o.verdict!.skipped ? "SKIP" : o.verdict!.pass ? "PASS" : "FAIL";
+    console.log(`${o.scenario.padEnd(14)} ${status.padEnd(17)} ${o.dir}`);
+  }
+  if (outcomes.some((o) => o.error || o.leftovers.length)) return 2;
+  return outcomes.every((o) => o.verdict!.pass) ? 0 : 1;
+}
+
+process.exit(await main());

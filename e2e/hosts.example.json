@@ -1,0 +1,6 @@
+[
+  { "name": "mac-host", "tag": "mac", "site": "home", "bin": "/opt/homebrew/bin/agent-gossip" },
+  { "name": "pi-host", "tag": "pi", "site": "home", "bin": "$HOME/.cargo/bin/agent-gossip" },
+  { "name": "far-host", "tag": "far", "site": "office", "bin": "$HOME/.cargo/bin/agent-gossip" },
+  { "name": "my-laptop", "tag": "lap", "site": "home", "bin": "/opt/homebrew/bin/agent-gossip", "personal": true }
+]

@@ -225,6 +225,13 @@ Three layers:
   produces; defended cases pass, open-gap `#[should_panic]` tripwires go red
   the moment a gap is closed. `cargo task test`/`ci` enable the feature.
 
+A fourth layer is outside `cargo task`: **`e2e/`**, a Bun suite that runs real
+binaries on real hosts over ssh (`e2e/README.md`). Run it by hand only; CI runs
+just its unit tests and type check. `e2e/hosts.json` and `e2e/results/` name the
+maintainer's machines and are gitignored: never commit them, and never paste
+their contents into an issue, a PR, a commit message, or a gossip. Share a
+result as its verdict and numbers, with host tags, not host names.
+
 **Almost no environment-variable config.** Every knob is a `const` in
 `a2a::tuning` or in the engine `habilis_network::util::consts` (edit + commit to
 experiment). The few the suite must

@@ -1,0 +1,315 @@
+// A set of agent-gossip nodes on a set of hosts, for one run.
+import { activePeers, isFormed, parseBody, type Receipt, type Snap } from "../analysis/analysis.ts";
+import type { Host } from "../hosts/hosts.ts";
+import { gossipId, safeId, type GossipId, type SafeId } from "../ids/ids.ts";
+import type { Results } from "../results/results.ts";
+import * as S from "../scripts/scripts.ts";
+import { LocalTransport, SshTransport, type Transport } from "../transport/transport.ts";
+
+export type Node = { host: Host; nick: SafeId };
+
+export type ClusterOptions = {
+  local: boolean;
+  ttlSecs: number; // life limit of each node on its host
+  heartbeatStaleSecs: number; // the warden stops the run when run.json is older
+  periodMs: number; // poll period of the controller: the time resolution
+  force: boolean; // start even if another run is on a host
+  allowSkew: boolean; // start even if the hosts have different versions
+};
+
+export class NodeNotReady extends Error {}
+
+export type HostFacts = { host: string; version: string; relayUrl: boolean; disk: string; offsetMs: number; rttMs: number };
+
+export class Cluster {
+  readonly nodes: Node[] = [];
+  readonly facts = new Map<string, HostFacts>();
+  private readonly transports = new Map<string, Transport>();
+  private beat: ReturnType<typeof setInterval> | null = null;
+
+  constructor(
+    readonly runId: SafeId,
+    readonly hosts: Host[],
+    readonly results: Results,
+    readonly opts: ClusterOptions,
+  ) {
+    for (const h of hosts) {
+      this.transports.set(h.name, opts.local ? new LocalTransport(h) : new SshTransport(h, runId));
+    }
+  }
+
+  private t(host: Host): Transport {
+    return this.transports.get(host.name)!;
+  }
+
+  log(text: string) {
+    console.log(`${new Date().toISOString().slice(11, 19)} ${text}`);
+  }
+
+  // A nick starts with the run id, so cleanup globs match this run only.
+  nick(host: Host, label: string): SafeId {
+    return safeId(`${this.runId}-${host.tag}-${label}`);
+  }
+
+  // Check each host, then measure its clock offset against the controller.
+  async preflight(): Promise<void> {
+    await Promise.all(
+      this.hosts.map(async (h) => {
+        const r = await this.t(h).run(S.preflight(h.bin), 30_000);
+        const kv = new Map(
+          r.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]!, l.slice(l.indexOf(" ") + 1).trim()] as const),
+        );
+        if (kv.get("PERL") !== "yes") throw new Error(`${h.name}: perl is missing`);
+        const version = kv.get("VERSION") ?? "";
+        if (!version.startsWith("agent-gossip")) throw new Error(`${h.name}: no agent-gossip at ${h.bin}`);
+        const busy = kv.get("BUSY") ?? "";
+        if (busy && !this.opts.force) {
+          throw new Error(`${h.name}: another run is active (${busy}). Stop it, or pass --force`);
+        }
+        const disk = kv.get("DISK") ?? "?";
+        if (parseInt(disk) >= 95) this.log(`warning: ${h.name} /tmp disk is ${disk} full`);
+        const { offsetMs, rttMs } = await this.clockOffset(h);
+        this.facts.set(h.name, { host: h.name, version, relayUrl: kv.get("RELAYURL") === "yes", disk, offsetMs, rttMs });
+      }),
+    );
+    const versions = new Set([...this.facts.values()].map((f) => f.version));
+    if (versions.size > 1 && !this.opts.allowSkew) {
+      throw new Error(`version skew: ${[...this.facts.values()].map((f) => `${f.host}=${f.version}`).join(", ")}. Pass --allow-skew to run anyway`);
+    }
+    this.results.raw("preflight", { facts: [...this.facts.values()] });
+    await this.startWardens();
+  }
+
+  // One warden per host, then a heartbeat every 60 s. See wardenScript.
+  private async startWardens() {
+    await Promise.all(
+      this.hosts.map(async (h) => {
+        const r = await this.t(h).run(S.startWarden(this.runId, this.opts.heartbeatStaleSecs, this.opts.ttlSecs + 300), 30_000);
+        if (!r.stdout.includes("WARDEN")) throw new Error(`${h.name}: warden did not start: ${r.stderr.trim()}`);
+      }),
+    );
+    this.beat = setInterval(() => {
+      for (const h of this.hosts) this.t(h).run(S.touchHeartbeat(this.runId), 30_000).catch(() => {});
+    }, 60_000);
+  }
+
+  // Host time minus controller time, from the sample with the shortest round trip.
+  private async clockOffset(h: Host): Promise<{ offsetMs: number; rttMs: number }> {
+    let best = { offsetMs: 0, rttMs: Infinity };
+    for (let i = 0; i < 5; i++) {
+      const t0 = Date.now();
+      const r = await this.t(h).run(S.NOW_MS, 15_000);
+      const t1 = Date.now();
+      const remote = Number(r.stdout.trim());
+      if (!Number.isFinite(remote)) continue;
+      if (t1 - t0 < best.rttMs) best = { offsetMs: remote - (t0 + t1) / 2, rttMs: t1 - t0 };
+    }
+    return best;
+  }
+
+  offsetOfHost(name: string): number {
+    return this.facts.get(name)?.offsetMs ?? 0;
+  }
+
+  offsetOfNick(nick: string): number {
+    const n = this.nodes.find((x) => x.nick === nick);
+    return n ? this.offsetOfHost(n.host.name) : 0;
+  }
+
+  resolutionMs(): number {
+    const rtt = Math.max(0, ...[...this.facts.values()].map((f) => f.rttMs));
+    return this.opts.periodMs + rtt;
+  }
+
+  // Start nodes, grouped per host: one ssh call per host. Throws
+  // NodeNotReady with the stderr tail of each node that did not come up.
+  async start(list: { host: Host; args: S.DaemonArgs }[]): Promise<string[]> {
+    const byHost = new Map<Host, S.DaemonArgs[]>();
+    for (const x of list) byHost.set(x.host, [...(byHost.get(x.host) ?? []), x.args]);
+    const lines: string[] = [];
+    await Promise.all(
+      [...byHost].map(async ([h, argsList]) => {
+        const script = [
+          S.mkRunDir(this.runId),
+          ...argsList.map((a) => S.startNode(h.bin, this.runId, a, this.opts.ttlSecs)),
+          ...argsList.map((a) => S.readyNode(h.bin, this.runId, a.nick)),
+        ].join("\n");
+        for (const a of argsList) this.nodes.push({ host: h, nick: a.nick });
+        const r = await this.t(h).run(script, 90_000);
+        if (r.timedOut) throw new NodeNotReady(`${h.name}: ready timed out for ${argsList.map((a) => a.nick).join(", ")}`);
+        lines.push(...r.stdout.split("\n").filter((l) => l.startsWith("READY ") || l.startsWith("NOTREADY ")));
+      }),
+    );
+    const bad = lines.filter((l) => l.startsWith("NOTREADY "));
+    if (bad.length) throw new NodeNotReady(`not ready: ${bad.join(" | ")}`);
+    return lines;
+  }
+
+  async create(host: Host, label: string, extra: Partial<S.DaemonArgs> = {}): Promise<{ node: Node; gossip: GossipId }> {
+    const nick = this.nick(host, label);
+    const lines = await this.start([{ host, args: { verb: "create", nick, ...extra } }]);
+    const json = lines[0]!.slice(`READY ${nick} `.length);
+    const gossip = gossipId(JSON.parse(json).gossip ?? "");
+    this.results.raw("create", { host: host.name, nick, gossip });
+    this.log(`gossip ${gossip} created by ${nick}`);
+    return { node: { host, nick }, gossip };
+  }
+
+  async join(gossip: GossipId, list: { host: Host; label: string }[], extra: Partial<S.DaemonArgs> = {}): Promise<Node[]> {
+    const nodes = list.map((x) => ({ host: x.host, nick: this.nick(x.host, x.label) }));
+    await this.start(nodes.map((n) => ({ host: n.host, args: { verb: "join", gossip, nick: n.nick, ...extra } })));
+    return nodes;
+  }
+
+  private groupByHost(nodes: Node[]): Map<Host, Node[]> {
+    const m = new Map<Host, Node[]>();
+    for (const n of nodes) m.set(n.host, [...(m.get(n.host) ?? []), n]);
+    return m;
+  }
+
+  private async perNodeJson<T>(nodes: Node[], build: (h: Host, n: Node) => string): Promise<(T & { host: string })[]> {
+    const parts = await Promise.all(
+      [...this.groupByHost(nodes)].map(async ([h, ns]) => {
+        const r = await this.t(h).run(ns.map((n) => build(h, n)).join("\n"));
+        return r.stdout
+          .split("\n")
+          .filter((l) => l.startsWith("{"))
+          .flatMap((l) => {
+            try {
+              return [{ host: h.name, ...JSON.parse(l) }];
+            } catch {
+              return [];
+            }
+          });
+      }),
+    );
+    return parts.flat();
+  }
+
+  snapshot(gossip: GossipId, nodes = this.nodes): Promise<Snap[]> {
+    return this.perNodeJson<Snap>(nodes, (h, n) => S.snapshotNode(h.bin, gossip, n.nick));
+  }
+
+  // Poll until each node sees what `expected` names for it, or the timeout.
+  async waitFormed(gossip: GossipId, nodes: Node[], expected: (nick: string) => string[], timeoutMs: number) {
+    const t0 = Date.now();
+    let snaps: Snap[] = [];
+    while (Date.now() - t0 < timeoutMs) {
+      snaps = await this.snapshot(gossip, nodes);
+      if (snaps.length === nodes.length && isFormed(snaps, expected)) {
+        return { formed: true, ms: Date.now() - t0, snaps };
+      }
+      await Bun.sleep(this.opts.periodMs);
+    }
+    return { formed: false, ms: Date.now() - t0, snaps };
+  }
+
+  // Every node sees every other node in `nodes`.
+  static allOf(nodes: Node[]) {
+    return (nick: string) => nodes.map((n) => n.nick).filter((n) => n !== nick);
+  }
+
+  async poll(gossip: GossipId, nodes = this.nodes): Promise<Receipt[]> {
+    const rows = await this.perNodeJson<{ nick: string; at: number; events: any[] }>(nodes, (h, n) =>
+      S.pollNode(h.bin, gossip, n.nick),
+    );
+    const out: Receipt[] = [];
+    for (const row of rows) {
+      for (const e of row.events ?? []) {
+        if (e.event !== "message" || e.self) continue;
+        const body = parseBody(String(e.body ?? ""));
+        if (body && body.run === this.runId) out.push({ receiver: row.nick, body, recvMs: row.at });
+      }
+    }
+    return out;
+  }
+
+  async broadcast(gossip: GossipId, from: Node, prefix: string): Promise<boolean> {
+    const r = await this.t(from.host).run(S.sendBroadcast(from.host.bin, gossip, from.nick, prefix));
+    return r.stdout.includes("SENT");
+  }
+
+  async msg(gossip: GossipId, from: Node, to: Node, prefix: string): Promise<boolean> {
+    const r = await this.t(from.host).run(S.sendMsg(from.host.bin, gossip, from.nick, to.nick, prefix));
+    return r.stdout.includes("SENT");
+  }
+
+  async stop(node: Node, signal: "TERM" | "KILL") {
+    await this.t(node.host).run(S.stopNode(this.runId, node.nick, signal), 30_000);
+    const i = this.nodes.findIndex((n) => n.nick === node.nick);
+    if (i >= 0) this.nodes.splice(i, 1);
+  }
+
+  // Run `agent-gossip <args>` for a node. Returns the host times around the
+  // command (ms, host clock), its exit code, and its output.
+  async cmd(node: Node, args: string[], timeoutMs = 120_000) {
+    const r = await this.t(node.host).run(S.stampedCmd(node.host.bin, args), timeoutMs);
+    const [head, ...rest] = r.stdout.split("\n");
+    const m = /^T (\d+) (\d+) (\d+)$/.exec(head ?? "");
+    if (!m) throw new Error(`${node.nick}: no stamp in output: ${r.stdout.slice(0, 200)} ${r.stderr.slice(0, 200)}`);
+    return { startMs: Number(m[1]), endMs: Number(m[2]), code: Number(m[3]), out: rest.join("\n").trim() };
+  }
+
+  // All events of one node since its last poll, with the host time of the poll.
+  async pollRaw(gossip: GossipId, node: Node): Promise<{ at: number; events: any[] }> {
+    const [row] = await this.perNodeJson<{ nick: string; at: number; events: any[] }>([node], (h, n) => S.pollNode(h.bin, gossip, n.nick));
+    return { at: row?.at ?? NaN, events: row?.events ?? [] };
+  }
+
+  async nodeLeftovers(node: Node): Promise<{ procs: number; files: number; detail: string }> {
+    const r = await this.t(node.host).run(S.nodeLeftovers(this.runId, node.nick), 30_000);
+    const m = /LEFT procs=(\d+) files=(\d+)/.exec(r.stdout);
+    return { procs: Number(m?.[1] ?? -1), files: Number(m?.[2] ?? -1), detail: r.stdout.trim() };
+  }
+
+  activePeerCount(s: Snap): number {
+    return activePeers(s).length;
+  }
+
+  // Run a script on one host, for a scenario that needs a fact the cluster
+  // does not wrap (for example the load of the daemons).
+  exec(host: Host, script: string, timeoutMs?: number) {
+    return this.t(host).run(script, timeoutMs);
+  }
+
+  // Keep a short tail of each node stderr. Some hosts have little disk.
+  async collectErrors() {
+    await Promise.all(
+      this.hosts.map(async (h) => {
+        const dir = S.runDir(this.runId);
+        const r = await this.t(h)
+          .run(`for f in ${dir}/*.err; do [ -s "$f" ] && { echo "== $f"; tail -c 600 "$f"; echo; }; done 2>/dev/null; true`, 30_000)
+          .catch(() => null);
+        if (r?.stdout.trim()) this.results.file(`node-errors-${h.tag}.txt`, r.stdout);
+      }),
+    );
+  }
+
+  // Stop all nodes, remove all files, then check that nothing is left.
+  // Returns the hosts with leftovers; the run fails if the list is not empty.
+  async cleanup(): Promise<string[]> {
+    const dirty: string[] = [];
+    await Promise.all(
+      this.hosts.map(async (h) => {
+        try {
+          await this.t(h).run(S.cleanupRun(this.runId), 60_000);
+          const r = await this.t(h).run(S.leftovers(this.runId), 30_000);
+          const m = /LEFT procs=(\d+) files=(\d+)/.exec(r.stdout);
+          const ok = m && m[1] === "0" && m[2] === "0";
+          this.results.raw("leftovers", { host: h.name, output: r.stdout.trim() });
+          if (!ok) dirty.push(`${h.name}: ${r.stdout.trim().replace(/\n/g, " | ")}`);
+        } catch (err) {
+          dirty.push(`${h.name}: cleanup failed: ${err}`);
+        }
+      }),
+    );
+    this.nodes.length = 0;
+    return dirty;
+  }
+
+  async close() {
+    if (this.beat) clearInterval(this.beat);
+    this.beat = null;
+    await Promise.all([...this.transports.values()].map((t) => t.close().catch(() => {})));
+  }
+}
