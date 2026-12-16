@@ -15,12 +15,11 @@ pub(super) struct InfoResponse {
 }
 
 /// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the connection
-/// and never answers, and with no limit that one daemon hangs `leave`, `doctor` and a start with `--state-file` of every session
-/// on the host.
+/// and never answers, and with no limit that one daemon hangs `doctor` on the host.
 const PROBE_LIMIT: Duration = Duration::from_secs(2);
 
-/// Probes that run at one time. In sequence, each mute daemon adds [`PROBE_LIMIT`] to the scan, and 4 of them
-/// use up the whole time that `leave` waits for its own daemon. The cap keeps the open sockets below the default
+/// Probes that run at one time. In sequence, each mute daemon adds [`PROBE_LIMIT`] to the scan that `doctor`
+/// waits for. The cap keeps the open sockets below the default
 /// file descriptor limit of 256, also on a host with thousands of stale socket files.
 const PROBE_CONCURRENCY: usize = 32;
 
@@ -63,7 +62,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         assert!(
             outcome.is_ok_and(|info| info.is_none()),
-            "the probe waited more than 3 s on a daemon that is mute, so `leave` is slow or hangs for every session on the host"
+            "the probe waited more than 3 s on a daemon that is mute, so `doctor` is slow or hangs on this host"
         );
     }
 }

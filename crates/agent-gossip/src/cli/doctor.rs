@@ -1,4 +1,5 @@
 use std::env::consts;
+use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use serde::Serialize;
 
 use super::agent::{self, AgentState};
 use super::args::{DoctorOpts, OutputFormat};
-use super::info_response;
+use super::{base_check, info_response};
 use crate::status as output;
 
 /// Budget for the machine net-report (build endpoint + first completed report).
@@ -130,13 +131,26 @@ pub(super) async fn run(options: DoctorOpts) -> Result<()> {
 // ---- Mode 1: machine health ------------------------------------------------
 
 async fn machine_report(no_probe: bool) -> Report {
-    let mut sections = vec![environment_section(), integrations_section()];
+    let mut sections = vec![
+        environment_section(&crate::runtime_base()),
+        integrations_section(),
+    ];
     sections.push(network_section(no_probe).await);
     sections.push(active_meshes_section().await);
     Report::new("machine", sections)
 }
 
-fn environment_section() -> Section {
+/// A refused base is a failure here, not only in `session-file`: a user who runs `doctor` is looking for
+/// why gossips are missing, and under a refused base the engine lists none.
+fn runtime_dir_check(base: &Path) -> Check {
+    let shown = output::home_path(base);
+    match base_check::trusted(base) {
+        Ok(()) => Check::new("runtime dir", Verdict::Ok, &shown),
+        Err(error) => Check::new("runtime dir", Verdict::Fail, &error.to_string()),
+    }
+}
+
+fn environment_section(base: &Path) -> Section {
     let checks = vec![
         Check::new("agent-gossip", Verdict::Ok, crate::version()),
         Check::new(
@@ -145,11 +159,7 @@ fn environment_section() -> Section {
             &format!("{}/{}", consts::OS, consts::ARCH),
         ),
         Check::new("log dir", Verdict::Ok, &output::home_path(&logs::log_dir())),
-        Check::new(
-            "runtime dir",
-            Verdict::Ok,
-            &output::home_path(&crate::runtime_base()),
-        ),
+        runtime_dir_check(base),
     ];
     Section {
         title: "Environment".to_owned(),
@@ -582,6 +592,45 @@ fn plural(count: usize, singular: &'static str, plural: &'static str) -> &'stati
 #[cfg(test)]
 mod tests {
     use habilis_network::protocol::{LockedMesh, Mesh, MeshConfig, MeshName, Seed};
+
+    use super::{Verdict, environment_section};
+    use crate::cli::base_check::fixtures::Bases;
+
+    fn runtime_dir_row(base: &std::path::Path) -> (Verdict, String) {
+        let section = environment_section(base);
+        let row = section
+            .checks
+            .into_iter()
+            .find(|check| check.name == "runtime dir")
+            .expect("the environment section has a runtime dir row");
+        (row.verdict, row.detail.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_runtime_dir_that_is_a_link_or_open_to_others_fails_with_the_reason() {
+        let bases = Bases::new("doctor");
+        for (what, base) in [("a link", &bases.linked), ("a 0777 folder", &bases.open)] {
+            let (verdict, detail) = runtime_dir_row(base);
+            assert!(
+                matches!(verdict, Verdict::Fail),
+                "{what}: doctor is where a user looks, so an untrusted base is a failure, got {verdict:?}"
+            );
+            assert!(
+                detail.contains("cannot be trusted"),
+                "{what}: the row says why the base is refused, got {detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_runtime_dir_is_ok() {
+        let bases = Bases::new("doctor-private");
+        let (verdict, _detail) = runtime_dir_row(&bases.private);
+        assert!(
+            matches!(verdict, Verdict::Ok),
+            "a private base of this user is no fault, got {verdict:?}"
+        );
+    }
 
     #[test]
     fn declared_methods_does_not_derive_ports_for_an_invite_only_mesh() {
