@@ -7,8 +7,8 @@ nodes on the test hosts over ssh. The controller runs no node, except with
 
 Runs on real hosts are manual only: you need your own hosts, and CI never sees
 a hosts file. CI (`.github/workflows/e2e.yml`) runs the type check, the unit
-tests, and `bun run.ts smoke --local` on Linux and macOS, with the agent-gossip
-that the commit builds.
+tests, and `bun run.ts smoke --local` on Linux, with the agent-gossip that the
+commit builds. On macOS, run `bun run.ts smoke --local` yourself.
 
 ## Keep your hosts private
 
