@@ -168,7 +168,12 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
   Ctrl-C on the controller reaches it, and returns. The supervisor is the
   parent of the daemon, and the daemon stops when its parent stops. After the
   life limit, the supervisor sends SIGTERM, then SIGKILL. It costs about 14 MB
-  of memory per node. The warden and the soak sampler start the same way.
+  of memory per node. The warden and the soak sampler start the same way, and
+  `start` returns only once the supervisor confirms that they still run 0.5 s
+  later. A failed launch fails the run, with its error.
+- The preflight takes each host in one step: it checks that no other run is
+  there and makes the run's folders under a short `mkdir` lock, so two runs
+  that start together cannot both take a host.
 - `leave` does not find a daemon started with `--state-file` (0.16.0). The
   suite stops a node with a signal: SIGTERM, a wait, then SIGKILL.
 - Every kill pattern has a `[/]` so that `pgrep -f` does not match its own

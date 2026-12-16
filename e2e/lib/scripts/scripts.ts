@@ -139,6 +139,11 @@ export function startNode(bin: string, runId: SafeId, args: DaemonArgs, ttlSecs:
   return `${host(runId)} start ${lifeSecs(ttlSecs)} ${daemon} </dev/null >/dev/null 2>${dir}/${args.nick}.err`;
 }
 
+// How long a warden or a sampler must run before host.ts start confirms it: a script that cannot
+// start (a missing file, a bad line) has ended by then. The stderr of a failed launch goes on to the
+// caller, which puts it in its error.
+const CONFIRM_MS = 500;
+
 // A `case` arm that skips a supervisor, whose command line also holds the pattern.
 const SUPERVISOR = `*"host.ts supervise "*`;
 
@@ -309,6 +314,7 @@ export function cleanupAllRuns(): string {
     `find ${RUNTIME_DIRS} -maxdepth 3 ${namedFor(`${RUN_ID_GLOB}-`)} 2>/dev/null | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
     `if ${ROOT_OK}; then`,
     `  for d in ${RUNS_ROOT}/r*; do [ -d "$d" ] && { ${removeDir(`"$d"`)}; }; done`,
+    `  rmdir ${RUNS_ROOT}/.claim 2>/dev/null`,
     // Only the suite uses it, so an empty one goes too.
     `  rmdir ${RUNS_ROOT} 2>/dev/null`,
     `elif [ -e ${RUNS_ROOT} ] || [ -L ${RUNS_ROOT} ]; then echo "NOTOWN ${RUNS_ROOT}"; fi`,
@@ -342,13 +348,28 @@ export function findTools(): string {
   ].join("\n");
 }
 
+// Take the host for one run: check that no other run is on it, and make the run's folders, as one
+// step. The check and the mkdir alone let two runs that start together both find the host free.
+// mkdir of .claim is atomic, so it is the lock around them, held for a few ms. With `force`, a run
+// takes a host that another run uses. Prints `CLAIM ok`, `CLAIM busy <runs>`, `CLAIM bad` (the
+// parent is a link or another user's) or `CLAIM locked` (a claim that never let go: cleanup removes it).
+export function claimHost(runId: SafeId, force: boolean): string {
+  const lock = `${RUNS_ROOT}/.claim`;
+  return [
+    `mkdir -m 700 ${RUNS_ROOT} 2>/dev/null; ${ROOT_OK} || { echo "CLAIM bad"; exit 0; }`,
+    `i=0; until mkdir ${lock} 2>/dev/null; do i=$((i+1)); [ $i -ge 10 ] && { echo "CLAIM locked"; exit 0; }; sleep 1; done`,
+    `busy=$( { ls -d ${RUNS_ROOT}/r* /tmp/mx 2>/dev/null; } | tr '\\n' ' ')`,
+    `if ${force ? "true" : `[ -z "$busy" ]`}; then ${mkRunDir(runId)} && echo "CLAIM ok"; else echo "CLAIM busy $busy"; fi`,
+    `rmdir ${lock}`,
+  ].join("\n");
+}
+
 // Facts the run needs before it starts. One `KEY value` line each.
 export function preflight(): string {
   return [
     `echo "BUN $(${BUN} --version 2>/dev/null || echo no)"`,
     `echo "ROOT $(if ${ROOT_OK}; then echo yes; elif [ -e ${RUNS_ROOT} ] || [ -L ${RUNS_ROOT} ]; then echo bad; else echo no; fi)"`,
     `echo "BASE $([ -e ${BASE} ] && echo yes || echo no)"`,
-    `echo "BUSY $( { ls -d ${RUNS_ROOT}/r* /tmp/mx 2>/dev/null; } | tr '\\n' ' ')"`,
     `echo "DISK $(df -P /tmp | awk 'NR==2 {print $5}')"`,
     `echo "NOW $(${NOW_MS})"`,
   ].join("\n");
@@ -459,7 +480,7 @@ export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, h
     `touch ${heartbeatFile(runId)} || exit 1`,
     `cat > ${hostTs(runId)} <<'AGT_HOST' || exit 1\n${hostSource}\nAGT_HOST`,
     `cat > ${file} <<'AGT_WARDEN' || exit 1\n${wardenScript(runId, staleSecs, found)}\nAGT_WARDEN`,
-    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>&1 || exit 1`,
+    `${host(runId)} start --confirm-ms ${CONFIRM_MS} ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>${keepDir(runId)}/warden.err || { cat ${keepDir(runId)}/warden.err >&2; exit 1; }`,
     `echo WARDEN`,
   ].join("\n");
 }
@@ -467,7 +488,7 @@ export function startWarden(runId: SafeId, staleSecs: number, ttlSecs: number, h
 // From inside the kept folder: a `touch` with the path in its command line would match the run
 // pattern, and a cleanup at that moment would count it as a leftover. Once the folder is gone, cd
 // fails, and the beat makes no new file.
-export const touchHeartbeat = (runId: SafeId) => `cd ${keepDir(runId)} && touch run.json && echo BEAT`;
+export const touchHeartbeat = (runId: SafeId) => `${ROOT_OK} && cd ${keepDir(runId)} && touch run.json && echo BEAT`;
 
 // The soak sampler: one per host and run, a child of the run like a node.
 // Every `everySecs` it writes 1 JSON line per daemon of the run to
@@ -506,7 +527,7 @@ export function startSampler(runId: SafeId, bin: string, gossip: GossipId, every
   const file = `${runDir(runId)}/sampler.sh`;
   return [
     `cat > ${file} <<'AGT_SAMPLER' || exit 1\n${samplerScript(runId, bin, gossip, everySecs, rssKillKb)}\nAGT_SAMPLER`,
-    `${host(runId)} start ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>${runDir(runId)}/sampler.err || exit 1`,
+    `${host(runId)} start --confirm-ms ${CONFIRM_MS} ${lifeSecs(ttlSecs)} sh ${file} </dev/null >/dev/null 2>${runDir(runId)}/sampler.err || { cat ${runDir(runId)}/sampler.err >&2; exit 1; }`,
     `echo SAMPLER`,
   ].join("\n");
 }

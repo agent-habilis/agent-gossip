@@ -24,3 +24,28 @@ describe("send", () => {
     expect(Buffer.compare(readFileSync(dst), data)).toBe(0);
   });
 });
+
+describe("deadline", () => {
+  const t = new LocalTransport({ name: "local", tag: "loc", site: "local" });
+  test("ends a call whose foreground child holds the output pipes", async () => {
+    // Killing only sh left `sleep` holding stdout, and the read waited the full 5 s.
+    const t0 = Date.now();
+    const r = await t.run("echo before; sleep 5; echo after", 300);
+    expect(Date.now() - t0).toBeLessThan(2_500);
+    expect(r.timedOut).toBe(true);
+    expect(r.stdout).toBe("before\n");
+  });
+  test("abort ends every call in flight", async () => {
+    const t0 = Date.now();
+    const call = t.run("sleep 5", 60_000);
+    await Bun.sleep(200);
+    t.abort();
+    const r = await call;
+    expect(Date.now() - t0).toBeLessThan(2_500);
+    expect(r.timedOut).toBe(true);
+  });
+  test("a call that ends in time is whole", async () => {
+    const r = await t.run("echo out; echo err >&2; exit 3", 10_000);
+    expect(r).toEqual({ code: 3, stdout: "out\n", stderr: "err\n", timedOut: false });
+  });
+});

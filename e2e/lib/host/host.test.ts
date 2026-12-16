@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { q } from "../shell/shell.ts";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -122,6 +123,36 @@ describe("start", () => {
       expect(supervisor).toBeDefined();
       process.kill(supervisor!, "SIGTERM");
       expect(await waitFor(() => pids(marker).length === 0, 5_000)).toBe(true);
+    } finally {
+      Bun.spawnSync(["pkill", "-9", "-f", marker]);
+    }
+  });
+});
+
+describe("start confirms", () => {
+  // stderr to a file, as the warden launch does: a pipe would stay open in the detached child.
+  const startWithErr = (...args: string[]) => {
+    const err = `${require("node:os").tmpdir()}/e2e-start-err-${process.pid}-${Math.random()}`;
+    const code = Bun.spawnSync(["sh", "-c", `${q(process.execPath)} ${q(HOST)} start ${args.map(q).join(" ")} </dev/null >/dev/null 2>${q(err)}`]).exitCode;
+    const text = require("node:fs").readFileSync(err, "utf8") as string;
+    require("node:fs").rmSync(err, { force: true });
+    return { code, text };
+  };
+  test("fails, with the reason on stderr, when cmd cannot start", () => {
+    const r = startWithErr("30", "/no/such/cmd");
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("/no/such/cmd");
+  });
+  test("with --confirm-ms, fails when cmd exits at once", () => {
+    const r = startWithErr("--confirm-ms", "500", "30", "sh", "-c", "exit 3");
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("exited with 3");
+  });
+  test("with --confirm-ms, passes for a cmd that keeps running", async () => {
+    const marker = `e2e-host-test-${process.pid}-confirm`;
+    try {
+      expect(startWithErr("--confirm-ms", "300", "30", ...timer(marker)).code).toBe(0);
+      expect(children(marker).length).toBeGreaterThan(0);
     } finally {
       Bun.spawnSync(["pkill", "-9", "-f", marker]);
     }

@@ -113,7 +113,9 @@ describe("startWarden", () => {
   test("copies host.ts into the kept folder, then starts the warden under it", () => {
     const s = S.startWarden(run, 300, 900, "console.log(1);", FOUND);
     expect(s).toContain(`cat > ${R}/${run}-bin/host.ts <<'AGT_HOST' || exit 1\nconsole.log(1);\nAGT_HOST`);
-    expect(s).toContain(`host.ts start 900 sh ${R}/${run}-bin/warden.sh`);
+    expect(s).toContain(`host.ts start --confirm-ms 500 900 sh ${R}/${run}-bin/warden.sh`);
+    // A failed launch hands its stderr to the caller, which puts it in its error.
+    expect(s).toContain(`|| { cat ${R}/${run}-bin/warden.err >&2; exit 1; }`);
     expect(s.indexOf("host.ts <<")).toBeLessThan(s.indexOf("host.ts start"));
   });
   test("refuses a host.ts that would end the heredoc early", () => {
@@ -265,7 +267,7 @@ describe("host safety", () => {
     }
   });
   test("the heartbeat touch has no run path in its command line", () => {
-    expect(S.touchHeartbeat(run)).toBe(`cd ${R}/${run}-bin && touch run.json && echo BEAT`);
+    expect(S.touchHeartbeat(run)).toBe(`${S.ROOT_OK} && cd ${R}/${run}-bin && touch run.json && echo BEAT`);
   });
   test("a path of the kept folder stays expandable", () => {
     expect(S.shellPath(S.binFile(run))).toBe(`${R}/'${run}-bin/agent-gossip'`);
@@ -302,6 +304,49 @@ describe("host safety", () => {
       expect(r.stdout.toString()).toContain("STALE 1");
       expect(fs.existsSync(stale)).toBe(false);
       expect(fs.existsSync(other)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("claimHost", () => {
+  const fs = require("node:fs") as typeof import("node:fs");
+  const claimIn = (root: string, id: string, force: boolean) =>
+    Bun.spawnSync(["sh", "-c", S.claimHost(safeId(id), force).replaceAll(R, root)]).stdout.toString().trim();
+  test("takes a free host, refuses a busy one unless forced, and lets go of the lock", () => {
+    const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-claim-`);
+    const root = `${dir}/root`;
+    try {
+      expect(claimIn(root, "r200101000000-aaaa", false)).toBe("CLAIM ok");
+      expect(fs.existsSync(`${root}/r200101000000-aaaa-bin`)).toBe(true);
+      expect(claimIn(root, "r200101000000-bbbb", false)).toStartWith("CLAIM busy");
+      expect(fs.existsSync(`${root}/r200101000000-bbbb`)).toBe(false);
+      expect(claimIn(root, "r200101000000-bbbb", true)).toBe("CLAIM ok");
+      expect(fs.existsSync(`${root}/.claim`)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("two claims at once: one takes the host, the other finds it busy", async () => {
+    const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-claim2-`);
+    const root = `${dir}/root`;
+    try {
+      const run = (id: string) =>
+        new Response(Bun.spawn(["sh", "-c", S.claimHost(safeId(id), false).replaceAll(R, root)]).stdout).text();
+      const answers = (await Promise.all([run("r200101000000-cccc"), run("r200101000000-dddd")])).map((a) => a.trim().split(" ")[1]);
+      expect(answers.sort()).toEqual(["busy", "ok"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("refuses a parent folder that is a link", () => {
+    const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-claim3-`);
+    fs.mkdirSync(`${dir}/victim`);
+    fs.symlinkSync(`${dir}/victim`, `${dir}/root`);
+    try {
+      expect(claimIn(`${dir}/root`, "r200101000000-eeee", false)).toBe("CLAIM bad");
+      expect(fs.readdirSync(`${dir}/victim`)).toEqual([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

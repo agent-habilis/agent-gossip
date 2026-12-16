@@ -21,6 +21,9 @@ export type ClusterOptions = {
 
 export class NodeNotReady extends Error {}
 
+// The run is stopping (a signal): the cluster takes no new work.
+export class RunStopping extends Error {}
+
 export type HostFacts = {
   host: string;
   platform: string;
@@ -51,6 +54,10 @@ export class Cluster {
   // preflight never reached has no entry, and the cleanup then removes no folder but the run's.
   private readonly found = new Map<string, S.Found>();
   private beat: ReturnType<typeof setInterval> | null = null;
+  // Set by shutdown. Every call of the scenario goes through t(), which then refuses it.
+  private stopping = false;
+  private readonly inflight = new Set<Promise<unknown>>();
+  private finalCleanup: Promise<string[]> | null = null;
 
   constructor(
     readonly runId: SafeId,
@@ -79,8 +86,33 @@ export class Cluster {
     return this.opts.local ? { link: build } : { copy: build };
   }
 
-  private t(host: Host): Transport {
+  // The transport of a host for the work of the scenario: refused once the run stops, and tracked,
+  // so that shutdown can wait for what is in flight.
+  private t(host: Host): Pick<Transport, "run" | "send"> {
+    if (this.stopping) throw new RunStopping(`${host.name}: the run is stopping`);
+    const transport = this.tc(host);
+    const track = <T>(call: Promise<T>): Promise<T> => {
+      this.inflight.add(call);
+      void call.finally(() => this.inflight.delete(call)).catch(() => {});
+      return call;
+    };
+    return {
+      run: (script, timeoutMs) => track(transport.run(script, timeoutMs)),
+      send: (file, script, timeoutMs) => track(transport.send(file, script, timeoutMs)),
+    };
+  }
+
+  // The transport for the cleanup, which must run after shutdown too.
+  private tc(host: Host): Transport {
     return this.transports.get(host.name)!;
+  }
+
+  // Before the cleanup of a stopping run: take no new work, end the calls in flight, and wait for
+  // them to settle. A call still at work could start a node after the cleanup checked its host.
+  async shutdown() {
+    this.stopping = true;
+    for (const transport of this.transports.values()) transport.abort();
+    await Promise.allSettled([...this.inflight]);
   }
 
   log(text: string) {
@@ -101,12 +133,14 @@ export class Cluster {
         const kv = keyValues((await this.t(h).run(S.preflight(), 30_000)).stdout);
         const bun = kv.get("BUN") ?? "no";
         if (bun === "no") throw new Error(`${h.name}: bun at ${h.bun} does not run`);
-        if (kv.get("ROOT") === "bad") throw new Error(`${h.name}: ${S.RUNS_ROOT} is a link or another user's: remove it`);
-        const busy = kv.get("BUSY") ?? "";
-        if (busy && !this.opts.force) {
-          throw new Error(`${h.name}: another run is active (${busy}). Stop it, or pass --force`);
-        }
+        const bad = `${h.name}: ${S.RUNS_ROOT} is a link or another user's: remove it`;
+        if (kv.get("ROOT") === "bad") throw new Error(bad);
         this.found.set(h.name, { root: kv.get("ROOT") === "yes", base: kv.get("BASE") === "yes" });
+        const claim = /CLAIM (\w+) ?(.*)/.exec((await this.t(h).run(S.claimHost(this.runId, this.opts.force), 30_000)).stdout);
+        if (claim?.[1] === "busy") throw new Error(`${h.name}: another run is active (${claim[2]}). Stop it, or pass --force`);
+        if (claim?.[1] === "bad") throw new Error(bad);
+        if (claim?.[1] === "locked") throw new Error(`${h.name}: a claim of the host never let go: run \`bun run.ts cleanup\``);
+        if (claim?.[1] !== "ok") throw new Error(`${h.name}: claim of the host failed`);
         const disk = kv.get("DISK") ?? "?";
         if (parseInt(disk) >= 95) this.log(`warning: ${h.name} /tmp disk is ${disk} full`);
         checked.set(h.name, { bun, disk });
@@ -188,7 +222,7 @@ export class Cluster {
       }),
     );
     this.beat ??= setInterval(() => {
-      for (const h of this.hosts) this.t(h).run(S.touchHeartbeat(this.runId), 30_000).catch(() => {});
+      for (const h of this.hosts) this.tc(h).run(S.touchHeartbeat(this.runId), 30_000).catch(() => {});
     }, 60_000);
   }
 
@@ -229,7 +263,8 @@ export class Cluster {
     await Promise.all(
       [...byHost].map(async ([h, argsList]) => {
         const script = [
-          S.mkRunDir(this.runId),
+          // No node starts unless the run folders are the user's own: sh runs on after a failed line.
+          `${S.mkRunDir(this.runId)} || { echo "NOTREADY ${h.name} ${S.RUNS_ROOT} is a link or another user's"; exit 1; }`,
           ...argsList.map((a) => S.startNode(h.bin, this.runId, a, this.opts.ttlSecs)),
           ...argsList.map((a) => S.readyNode(h.bin, this.runId, a.nick)),
         ].join("\n");
@@ -376,7 +411,7 @@ export class Cluster {
     await Promise.all(
       this.hosts.map(async (h) => {
         const dir = S.runDir(this.runId);
-        const r = await this.t(h)
+        const r = await this.tc(h)
           .run(`${S.ROOT_OK} || exit 0; for f in ${dir}/*.err; do [ -s "$f" ] && { echo "== $f"; tail -c 600 "$f"; echo; }; done 2>/dev/null; true`, 30_000)
           .catch(() => null);
         if (r?.stdout.trim()) this.results.file(`node-errors-${h.tag}.txt`, r.stdout);
@@ -392,15 +427,22 @@ export class Cluster {
   // Stop all nodes, remove all files, then check that nothing is left. At the end of the run
   // (`final`), also remove the build and what the run made on the host, so that the host is as the
   // preflight found it. Returns the hosts with leftovers; the run fails if the list is not empty.
-  async cleanup(final = true): Promise<string[]> {
+  // The final cleanup runs once: a signal and the end of the scenario can both ask for it.
+  cleanup(final = true): Promise<string[]> {
+    if (!final) return this.cleanupOnce(false);
+    this.finalCleanup ??= this.cleanupOnce(true);
+    return this.finalCleanup;
+  }
+
+  private async cleanupOnce(final: boolean): Promise<string[]> {
     if (final) this.stopBeat();
     const dirty: string[] = [];
     await Promise.all(
       this.hosts.map(async (h) => {
         const found = final ? this.foundOf(h) : null;
         try {
-          await this.t(h).run(S.cleanupRun(this.runId, found), 60_000);
-          const r = await this.t(h).run(S.leftovers(this.runId, found), 30_000);
+          await this.tc(h).run(S.cleanupRun(this.runId, found), 60_000);
+          const r = await this.tc(h).run(S.leftovers(this.runId, found), 30_000);
           const m = /LEFT procs=(\d+) files=(\d+)/.exec(r.stdout);
           const ok = m && m[1] === "0" && m[2] === "0";
           this.results.raw("leftovers", { host: h.name, output: r.stdout.trim() });

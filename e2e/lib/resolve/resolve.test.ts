@@ -12,6 +12,7 @@ function fakeTransport(host: HostEntry, stdout: string): Transport {
     async send(): Promise<RunResult> {
       throw new Error("not used");
     },
+    abort() {},
     async close() {},
   };
 }

@@ -11,7 +11,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { buildAll, controllerPlatform } from "./lib/build/build.ts";
-import { Cluster, NodeNotReady, type Binaries } from "./lib/cluster/cluster.ts";
+import { Cluster, NodeNotReady, RunStopping, type Binaries } from "./lib/cluster/cluster.ts";
 import { checkToolPath, loadHosts, localHost, selectHosts, type HostEntry, type ResolvedHost } from "./lib/hosts/hosts.ts";
 import { newRunId } from "./lib/ids/ids.ts";
 import { resolveHosts } from "./lib/resolve/resolve.ts";
@@ -79,7 +79,12 @@ function pickHosts(): HostEntry[] {
   if (opt.bin !== undefined && opt.installed) throw new Error("--bin and --installed: pass one");
   if (opt.local) return [localHost(undefined)];
   const allowPersonal = opt["allow-personal"] ? opt["allow-personal"].split(",") : [];
-  return selectHosts(loadHosts(ROOT), opt.hosts ? opt.hosts.split(",") : null, allowPersonal);
+  // Only an absent --hosts means the default set: an empty one (an empty shell variable) must not
+  // widen a run or a cleanup to every host.
+  if (opt.hosts !== undefined && opt.hosts.split(",").some((h) => h.trim() === "")) {
+    throw new Error(`--hosts names an empty host: ${JSON.stringify(opt.hosts)}`);
+  }
+  return selectHosts(loadHosts(ROOT), opt.hosts !== undefined ? opt.hosts.split(",") : null, allowPersonal);
 }
 
 const RELAY_URL = /^https?:\/\/[A-Za-z0-9.:/-]+$/;
@@ -121,6 +126,7 @@ async function onSignal(sig: string) {
   stopping = true;
   console.error(`\n${sig}: cleanup, then exit`);
   if (active) {
+    await active.shutdown();
     const dirty = await active.cleanup();
     if (dirty.length) console.error(`LEFTOVERS: ${dirty.join("; ")}`);
     await active.close();
@@ -176,6 +182,7 @@ async function runOne(s: Scenario, hosts: ResolvedHost[], args: Args, bins: Bina
     error =
       err instanceof HostUnreachable ? `host unreachable: ${err.message}`
       : err instanceof NodeNotReady ? `node not ready: ${err.message}`
+      : err instanceof RunStopping ? `stopped: ${err.message}`
       : String(err instanceof Error ? (err.stack ?? err.message) : err);
   } finally {
     try {

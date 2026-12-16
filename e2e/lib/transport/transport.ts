@@ -14,34 +14,78 @@ export interface Transport {
   // Send a local file, gzipped, to the stdin of `script` on the host (receiveBinary). gzip -1
   // takes a debug build from 83 MB to 24 MB in about 1 s.
   send(localFile: string, script: string, timeoutMs?: number): Promise<RunResult>;
+  // End every call in flight now, as a timeout does. The cleanup of a stopping run calls this first,
+  // so that no call still at work starts a node behind it.
+  abort(): void;
   close(): Promise<void>;
 }
+
+// How long a call that hit its deadline, or was aborted, may still take to hand back what it read.
+const GRACE_MS = 2_000;
 
 // Before resolveHosts, a host's bun may be unknown; only findTools runs then, and it needs no bun.
 const prelude = (host: HostEntry, script: string, binDir: string | undefined) =>
   host.bun ? withBun(host.bun, script, binDir) : script;
 
-async function spawnScript(cmd: string[], script: string, timeoutMs: number): Promise<RunResult> {
-  const proc = Bun.spawn(cmd, { stdin: new Blob([script]), stdout: "pipe", stderr: "pipe" });
+// The calls in flight of one transport, so that abort can end them.
+class Calls {
+  private readonly live = new Set<() => void>();
+  add(stop: () => void): () => void {
+    this.live.add(stop);
+    return () => this.live.delete(stop);
+  }
+  stopAll() {
+    for (const stop of [...this.live]) stop();
+  }
+}
+
+// The script runs in a process group of its own (detached), and the deadline kills the whole group:
+// killing only sh left a foreground child that held the output pipes, and the read waited for that
+// child to end. The read itself also stops GRACE_MS after the kill, for a child that left the group.
+// Nodes start in sessions of their own (host.ts start), so the kill never reaches them.
+async function spawnScript(cmd: string[], script: string, timeoutMs: number, calls?: Calls): Promise<RunResult> {
+  const proc = Bun.spawn(cmd, { stdin: new Blob([script]), stdout: "pipe", stderr: "pipe", detached: true });
   let timedOut = false;
-  const timer = setTimeout(() => {
+  let killed: () => void = () => {};
+  const afterKill = new Promise<void>((resolve) => (killed = resolve));
+  const stop = () => {
     timedOut = true;
-    proc.kill("SIGKILL");
-  }, timeoutMs);
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-  const code = await proc.exited;
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {
+      proc.kill("SIGKILL");
+    }
+    killed();
+  };
+  const timer = setTimeout(stop, timeoutMs);
+  const forget = calls?.add(stop);
+  const out: Uint8Array[] = [];
+  const err: Uint8Array[] = [];
+  const drain = async (stream: ReadableStream<Uint8Array>, into: Uint8Array[]) => {
+    for await (const chunk of stream) into.push(chunk);
+  };
+  const reads = Promise.all([drain(proc.stdout, out), drain(proc.stderr, err)]);
+  const grace = afterKill.then(() => Bun.sleep(GRACE_MS));
+  await Promise.race([reads, grace]);
+  const code = await Promise.race([proc.exited, grace.then(() => -1)]);
   clearTimeout(timer);
-  return { code, stdout, stderr, timedOut };
+  forget?.();
+  const text = (chunks: Uint8Array[]) => Buffer.concat(chunks).toString("utf8");
+  return { code, stdout: text(out), stderr: text(err), timedOut };
 }
 
 export class LocalTransport implements Transport {
+  private readonly calls = new Calls();
   // binDir: see withBun. A transport of the run has one; the one that asks a host for its tools does not.
   constructor(readonly host: HostEntry, private readonly binDir?: string) {}
   run(script: string, timeoutMs = 120_000) {
-    return spawnScript(["sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs);
+    return spawnScript(["sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs, this.calls);
   }
   send(localFile: string, script: string, timeoutMs = 600_000) {
-    return spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | sh -c ${q(script)}`], "", timeoutMs);
+    return spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | sh -c ${q(script)}`], "", timeoutMs, this.calls);
+  }
+  abort() {
+    this.calls.stopAll();
   }
   async close() {}
 }
@@ -52,6 +96,7 @@ export class LocalTransport implements Transport {
 // shell, so the binary paths in the hosts file must be absolute.
 export class SshTransport implements Transport {
   private readonly control: string;
+  private readonly calls = new Calls();
   constructor(readonly host: HostEntry, runId: SafeId, private readonly binDir?: string) {
     // Short path: a unix socket path has a limit near 104 bytes on macOS.
     this.control = `/tmp/agt-ssh-${runId.slice(-4)}-${host.tag}`;
@@ -69,7 +114,7 @@ export class SshTransport implements Transport {
   }
   async run(script: string, timeoutMs = 120_000) {
     // `--`: the host name is never read as an ssh option.
-    const r = await spawnScript(["ssh", ...this.opts(), "--", this.host.name, "sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs);
+    const r = await spawnScript(["ssh", ...this.opts(), "--", this.host.name, "sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs, this.calls);
     // ssh exits 255 on its own errors (no route, auth, timeout).
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);
@@ -81,11 +126,14 @@ export class SshTransport implements Transport {
     // the login shell has only one quoted word to read.
     const remote = `sh -c ${q(prelude(this.host, script, this.binDir))}`;
     const ssh = ["ssh", ...this.opts(), "--", this.host.name, remote].map(q).join(" ");
-    const r = await spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | ${ssh}`], "", timeoutMs);
+    const r = await spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | ${ssh}`], "", timeoutMs, this.calls);
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);
     }
     return r;
+  }
+  abort() {
+    this.calls.stopAll();
   }
   async close() {
     await spawnScript(["ssh", ...this.opts(), "-O", "exit", "--", this.host.name], "", 10_000);
