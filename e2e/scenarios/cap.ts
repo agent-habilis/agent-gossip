@@ -5,15 +5,15 @@ import { runPattern } from "../lib/scripts/scripts.ts";
 import { q } from "../lib/shell/shell.ts";
 import { awaitDelivery, layout, type Ctx, type Scenario } from "./common.ts";
 
-// Many nodes past --max-connections. Option B: a small cap reached early.
-// Option A: the default cap 16, reached with more nodes.
+// Many nodes past --max-connections. Option B: the lowest cap agent-gossip
+// takes (8), reached early. Option A: the default cap 16, reached with more nodes.
 // Directed msgs to each peer past the cap (reach "gossip"), sent this many
 // times per step. The first cap run lost 1 such msg in 45 s (option B,
 // 6 nodes, path ip+multihop+relay), so the suite repeats the check.
 const DIRECTED_REPEATS = 3;
 
 const PLANS = {
-  B: { cap: 4, perHost: [1, 2, 3, 5] },
+  B: { cap: 8, perHost: [1, 2, 3, 5] },
   A: { cap: 16, perHost: [1, 2, 4, 8, 12] },
 } as const;
 

@@ -1,4 +1,5 @@
 import { fmtS } from "../lib/analysis/analysis.ts";
+import type { Node } from "../lib/cluster/cluster.ts";
 import { NOW_MS, runDir, sha256 } from "../lib/scripts/scripts.ts";
 import { q } from "../lib/shell/shell.ts";
 import { deliveryCheck, EventLog, farSlot, findUrls, formGossip, layout, type Scenario } from "./common.ts";
@@ -23,6 +24,16 @@ export const largeFile: Scenario = {
     const dir = runDir(ctx.cluster.runId);
     const rows: (string | number)[][] = [];
     let pass = true;
+    // A status the CLI refuses fails the run: the call once went unchecked, and a CLI change that
+    // made it fail stayed hidden.
+    const statusErrors: string[] = [];
+    const status = async (node: Node, taskId: string, args: string[]) => {
+      const r = await ctx.cluster.cmd(node, ["a2a", "status", "--gossip", f.gossip, "--nickname", node.nick, "--task-id", taskId, ...args]);
+      if (r.code !== 0) {
+        pass = false;
+        statusErrors.push(`status ${args[1]} exit ${r.code}: ${r.out.trim().split("\n").pop()}`);
+      }
+    };
     for (const [i, mb] of SIZES_MB.entries()) {
       const src = `${dir}/blob-${mb}m.bin`;
       const made = await ctx.cluster.exec(worker.host, `head -c ${mb * 1048576} /dev/urandom > ${src} && ${sha256(ctx.cluster.runId, src)}`, 120_000);
@@ -37,7 +48,7 @@ export const largeFile: Scenario = {
         continue;
       }
       await log.waitFor(worker, (e) => e.task_id === taskId, 60_000);
-      await ctx.cluster.cmd(worker, ["a2a", "status", "--gossip", f.gossip, "--nickname", worker.nick, "--task-id", taskId, "--state", "working"]);
+      await status(worker, taskId, ["--state", "working", "--text", `sending ${mb} MB`, "--progress", "0"]);
       const sent = await ctx.cluster.cmd(worker, ["a2a", "artifact", "--gossip", f.gossip, "--nickname", worker.nick, "--task-id", taskId, "--file", src], 300_000);
       const art = await log.waitFor(initiator, (e) => e.task_id === taskId && e.kind === "artifact-update", 120_000);
       const url = art ? findUrls(art.e.payload).at(0) : undefined;
@@ -63,7 +74,7 @@ export const largeFile: Scenario = {
       const ms = m ? Number(m[2]) - Number(m[1]) : NaN;
       const ok = !!m && m[3] === "0" && Number(m[4]) === mb * 1048576 && m[5] === sha;
       const mbps = ok ? ((mb * 8) / (ms / 1000)).toFixed(1) : "-";
-      await ctx.cluster.cmd(worker, ["a2a", "status", "--gossip", f.gossip, "--nickname", worker.nick, "--task-id", taskId, "--state", "completed"]);
+      await status(worker, taskId, ["--state", "completed"]);
       const st = await deliveryCheck(ctx, f.gossip, f.nodes, worker, i);
       ctx.results.raw("large-file", { mb, taskId, fetch: r.stdout.trim(), ok, ms, delivery: st });
       row(ok ? "ok" : `bad (rc ${m?.[3]}, ${m?.[4]} bytes)`, [fmtS(ms), mbps, `${st.delivered}/${st.expected}`]);
@@ -72,6 +83,6 @@ export const largeFile: Scenario = {
     ctx.results.table(["Size MB", "Transfer", "Fetch s", "Mbit/s", "Broadcast after"], rows);
     ctx.results.line(`Worker ${worker.nick}, receiver ${initiator.nick}. Fetch time is on the receiver host clock; the size and SHA-256 must match.`);
     ctx.results.line();
-    return { pass, notes: rows.map((r) => `${r[0]} MB: ${r[1]}`) };
+    return { pass, notes: [...rows.map((r) => `${r[0]} MB: ${r[1]}`), ...statusErrors] };
   },
 };

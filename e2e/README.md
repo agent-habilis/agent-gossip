@@ -117,11 +117,11 @@ an error or left something on a host.
 | `delivery` | 5 broadcasts per node and 1 msg per pair: loss, duplicates, order, latency |
 | `relay-ladder` | `--lookup relay --relay-url <ladder>`, as given and with a dead first rung; skipped without `--relay-url` |
 | `churn` | stop 1 node and join a new one, 2 rounds, for a leave (SIGTERM) and a crash (SIGKILL) |
-| `cap` | grow past `--max-connections` (`--option A`: cap 16, `--option B`: cap 4); roster, cap, broadcasts, 3 directed msgs to each peer past the cap |
+| `cap` | grow past `--max-connections` (`--option A`: cap 16, `--option B`: cap 8, the lowest); roster, cap, broadcasts, 3 directed msgs to each peer past the cap |
 | `leftovers` | stop a node by `leave`, SIGTERM, and SIGKILL; 0 processes and 0 files must be left |
 | `beacon-churn` | kill the creator (the beacon holder); a new node must meet all |
 | `late-joiner` | form a mesh, wait `--late-wait` s (default 300), join the far node; it must meet all |
-| `directed-cap` | cap 4, 6 nodes, 20 directed msgs to a peer past the cap; reports the pass count |
+| `directed-cap` | cap 8, 10 nodes, 20 directed msgs to a peer past the cap; reports the pass count |
 | `large-file` | 10 MB and 100 MB as a task artifact (`a2a artifact --file`) to the far node; size, SHA-256, throughput; then the mesh must still deliver |
 | `task-flow` | `a2a call`, working, artifact, approve, completed across hosts; time per step |
 | `soak` | `--hours` (default 8), `--mode idle` or `load`, 4 nodes per host; a sampler per host every `--sample-min` min (default 10) with an RSS kill guard at 2 GiB; RSS slope, CPU, fd, threads, restarts, lost msgs, against the 2026-08-02 baseline |

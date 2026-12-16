@@ -37,12 +37,15 @@ export const taskFlow: Scenario = {
     const ok =
       (await step("call", initiator, ["a2a", "call", ...g, "--nickname", initiator.nick, "--to", worker.nick,
         "--method", "SendMessage", "--label", "task-flow", "--text", "task-flow check"], worker, isTask("message", "submitted"))) &&
-      (await step("working", worker, ["a2a", "status", ...g, "--nickname", worker.nick, "--task-id", taskId, "--state", "working"],
+      (await step("working", worker, ["a2a", "status", ...g, "--nickname", worker.nick, "--task-id", taskId, "--state", "working",
+        "--text", "task-flow working", "--progress", "50"],
         initiator, isTask("status-update", "working"))) &&
       (await step("artifact", worker, ["a2a", "artifact", ...g, "--nickname", worker.nick, "--task-id", taskId, "--text", "task-flow result"],
         initiator, isTask("artifact-update", "input-required"))) &&
       (await step("approve", initiator, ["a2a", "call", ...g, "--nickname", initiator.nick, "--to", worker.nick,
-        "--method", "SendMessage", "--task-id", taskId, "--text", "approved"], worker, isTask("message"))) &&
+        "--method", "SendMessage", "--task-id", taskId, "--text", "approved"], worker,
+        // The body: the call that opened the task is a message on it too, seen before this send.
+        (e) => isTask("message")(e) && e.body === "approved")) &&
       (await step("completed", worker, ["a2a", "status", ...g, "--nickname", worker.nick, "--task-id", taskId, "--state", "completed"],
         initiator, isTask("status-update", "completed")));
 

@@ -1,18 +1,20 @@
 import { bodyPrefix } from "../lib/analysis/analysis.ts";
 import { awaitDelivery, formGossip, layout, type Scenario } from "./common.ts";
 
-// Option B of the cap test: --max-connections 4 and 6 nodes. A directed msg
-// to a peer past the cap (reach is not "direct") failed 1 of 1 in the first
-// cap run. A multihop fix is in progress; this case counts the passes.
-const CAP = 4;
-const NODES = 6;
+// Option B of the cap test: the lowest --max-connections (8), and 2 nodes more
+// than that, so that a peer is past the cap. A directed msg to a peer past the
+// cap (reach is not "direct") failed 1 of 1 in the first cap run; this case
+// counts the passes.
+const CAP = 8;
+const NODES = CAP + 2;
 const SENDS = 20;
 
 export const directedCap: Scenario = {
   name: "directed-cap",
   about: `cap ${CAP}, ${NODES} nodes: ${SENDS} directed msgs to a peer with reach not direct; report the pass count`,
   async run(ctx) {
-    const perHost = ctx.local ? NODES / 3 : Math.ceil(NODES / ctx.hosts.length);
+    // layout(ctx, 1) is the nodes per round over the hosts: 3 on one host, 1 per host on many.
+    const perHost = Math.ceil(NODES / layout(ctx, 1).length);
     const slots = layout(ctx, perHost).slice(0, NODES);
     const f = await formGossip(ctx, slots, { maxConnections: CAP }, 240_000);
     if (!f.formed) return { pass: false, notes: ["not formed"] };
