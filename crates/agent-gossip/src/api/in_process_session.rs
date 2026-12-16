@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use habilis_network::embed::RosterSnapshot;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MeshId, MeshName, MessageBody, Nickname};
@@ -94,22 +96,27 @@ impl InProcessSession {
         )
     }
 
-    /// Create a new mesh as a poll-only, silent core (the MCP server).
+    /// Create a new mesh as a poll-only, silent core (the MCP server), with its runtime files under `base`:
+    /// the runtime base of the host, or a base of its own that a test names, so that it writes nothing
+    /// where the live daemons are.
     ///
     /// # Errors
     /// [`CreateError::AdvertiseRequiresReachable`] / [`CreateError::Setup`].
-    pub(crate) async fn create_poll(config: CreateConfig) -> Result<Self, CreateError> {
-        let (elc, io, advertiser) =
-            create_setup(config, Output::silent(), crate::runtime_base()).await?;
+    pub(crate) async fn create_poll_in(
+        config: CreateConfig,
+        base: PathBuf,
+    ) -> Result<Self, CreateError> {
+        let (elc, io, advertiser) = create_setup(config, Output::silent(), base).await?;
         Ok(Self::spawn_poll(elc, io, advertiser))
     }
 
-    /// Join an existing mesh as a poll-only, silent core (the MCP server).
+    /// Join an existing mesh as a poll-only, silent core (the MCP server), with its runtime files under
+    /// `base`, as [`Self::create_poll_in`].
     ///
     /// # Errors
     /// [`JoinError::Resolve`] / [`JoinError::Setup`].
-    pub(crate) async fn join_poll(config: JoinConfig) -> Result<Self, JoinError> {
-        let (elc, io) = join_setup(config, Output::silent(), crate::runtime_base()).await?;
+    pub(crate) async fn join_poll_in(config: JoinConfig, base: PathBuf) -> Result<Self, JoinError> {
+        let (elc, io) = join_setup(config, Output::silent(), base).await?;
         Ok(Self::spawn_poll(elc, io, None))
     }
 
