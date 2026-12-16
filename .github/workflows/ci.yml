@@ -358,3 +358,5 @@ jobs:
       - run: >-
           cargo check --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
           --target wasm32-unknown-unknown
+      # The tests of the client are plain Rust, so they run on the host.
+      - run: cargo test --manifest-path crates/agent-gossip-wasm-client/Cargo.toml --lib
