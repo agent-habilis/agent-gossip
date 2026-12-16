@@ -81,7 +81,20 @@ export class Cluster {
       throw new Error(`version skew: ${[...this.facts.values()].map((f) => `${f.host}=${f.version}`).join(", ")}. Pass --allow-skew to run anyway`);
     }
     this.results.raw("preflight", { facts: [...this.facts.values()] });
+    await this.removeStaleRuns();
     await this.startWardens();
+  }
+
+  // Earlier runs that ended without their cleanup leave files in the runtime
+  // folder, which every agent-gossip on the host sweeps on each start.
+  private async removeStaleRuns() {
+    await Promise.all(
+      this.hosts.map(async (h) => {
+        const r = await this.t(h).run(S.removeStaleRuns(), 60_000);
+        const n = Number(/STALE (\d+)/.exec(r.stdout)?.[1] ?? 0);
+        if (n > 0) this.log(`${h.name}: removed ${n} files of earlier runs`);
+      }),
+    );
   }
 
   // The warden must outlive every node and still see the heartbeat go stale,

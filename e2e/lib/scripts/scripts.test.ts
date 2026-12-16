@@ -104,3 +104,25 @@ describe("startWarden", () => {
     expect(() => S.startWarden(run, 300, 900, "a\nAGT_HOST\nb")).toThrow();
   });
 });
+
+describe("runtime folder names", () => {
+  test("cleanup also matches the daemon registry, <mesh prefix>-<nick>.lock", () => {
+    const s = S.cleanupRun(run);
+    expect(s).toContain(`\\( -name '${run}-*' -o -name '*-${run}-*' \\)`);
+  });
+  test("node leftovers count the node's registry file", () => {
+    const nick = safeId(`${run}-loc-1`);
+    expect(S.nodeLeftovers(run, nick)).toContain(`-name '*-${nick}.lock'`);
+  });
+  test("stale removal spares a run that still has its folder or a process", () => {
+    const s = S.removeStaleRuns();
+    expect(s).toContain(`[ -e /tmp/agent-gossip-tests/"$id" ] && continue`);
+    expect(s).toContain(`pgrep -f "[/]tmp/agent-gossip-tests/$id/" >/dev/null && continue`);
+  });
+  test("every runtime-folder script is valid sh", () => {
+    const nick = safeId(`${run}-loc-0`);
+    for (const script of [S.cleanupRun(run), S.leftovers(run), S.nodeLeftovers(run, nick), S.removeStaleRuns(), S.cleanupAllRuns(), S.wardenScript(run, 300)]) {
+      expect(Bun.spawnSync(["sh", "-n"], { stdin: new Blob([script]) }).exitCode).toBe(0);
+    }
+  });
+});

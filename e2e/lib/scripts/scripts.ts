@@ -165,9 +165,21 @@ export function stopNode(runId: SafeId, nick: SafeId, signal: "TERM" | "KILL", w
 // (ipc socket, tracing log, and a <nick>.chunks folder that stays even after
 // a clean SIGTERM stop in 0.16.0). Every nick starts with the run id, so
 // one glob finds them all and nothing else.
+// The runtime folders of agent-gossip on the host: shared with every other
+// agent-gossip of the same user, so the suite removes only names of its runs.
+const RUNTIME_DIRS = `/tmp/agent-gossip-$(id -u) \${XDG_RUNTIME_DIR:+"$XDG_RUNTIME_DIR"}`;
+
+// A name of one run: `<nick>.*` in a mesh folder (socket, log, chunks), and
+// `<mesh prefix>-<nick>.lock` in locks/, the daemon registry. The engine
+// keeps a registry file after its daemon ends, until the runtime folder goes.
+const namedFor = (glob: string) => `\\( -name ${q(`${glob}*`)} -o -name ${q(`*-${glob}*`)} \\)`;
+
 function leftoverFind(runId: SafeId): string {
-  return `find /tmp/agent-gossip-$(id -u) \${XDG_RUNTIME_DIR:+"$XDG_RUNTIME_DIR"} -maxdepth 3 -name ${q(`${runId}-*`)} 2>/dev/null`;
+  return `find ${RUNTIME_DIRS} -maxdepth 3 ${namedFor(`${runId}-`)} 2>/dev/null`;
 }
+
+// Any run id, as a find glob: r<12 digits>-<4 hex>.
+const RUN_ID_GLOB = `r${"[0-9]".repeat(12)}-${"[0-9a-f]".repeat(4)}`;
 
 // Stop every node of the run and remove all its files. Safe to run twice.
 export function cleanupRun(runId: SafeId): string {
@@ -196,11 +208,28 @@ export function leftovers(runId: SafeId): string {
 }
 
 // Stop every suite run on the host, even one from a dead controller.
+// Files of earlier runs that are over: a run id with no run folder and no
+// process. A run that still goes keeps both, so it is never touched, and the
+// other agent-gossip of the user never have a run id in their names.
+export function removeStaleRuns(): string {
+  return [
+    `n=0`,
+    `for f in $(find ${RUNTIME_DIRS} -maxdepth 3 ${namedFor(`${RUN_ID_GLOB}-`)} 2>/dev/null); do`,
+    `  id=$(basename "$f" | grep -oE 'r[0-9]{12}-[0-9a-f]{4}' | head -n 1)`,
+    `  [ -n "$id" ] || continue`,
+    `  [ -e ${RUNS_ROOT}/"$id" ] && continue`,
+    `  pgrep -f "[/]tmp/agent-gossip-tests/$id/" >/dev/null && continue`,
+    `  rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; n=$((n+1))`,
+    `done`,
+    `echo "STALE $n"`,
+  ].join("\n");
+}
+
 export function cleanupAllRuns(): string {
   const pat = q(ANY_RUN_PATTERN);
   return [
     `pkill -TERM -f ${pat} 2>/dev/null; sleep 2; pkill -9 -f ${pat} 2>/dev/null; sleep 1`,
-    `find /tmp/agent-gossip-$(id -u) \${XDG_RUNTIME_DIR:+"$XDG_RUNTIME_DIR"} -maxdepth 3 -name 'r[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*' 2>/dev/null | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
+    `find ${RUNTIME_DIRS} -maxdepth 3 ${namedFor(`${RUN_ID_GLOB}-`)} 2>/dev/null | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
     `for d in ${RUNS_ROOT}/r*; do [ -d "$d" ] && { ${removeDir(`"$d"`)}; }; done`,
     `echo CLEAN`,
   ].join("\n");
@@ -234,7 +263,7 @@ export function stampedCmd(bin: string, args: string[]): string {
 // of agent-gossip, so it does not count.
 export function nodeLeftovers(runId: SafeId, nick: SafeId): string {
   const pat = q(nodePattern(runId, nick));
-  const files = `{ find /tmp/agent-gossip-$(id -u) \${XDG_RUNTIME_DIR:+"$XDG_RUNTIME_DIR"} -maxdepth 3 -name ${q(`${nick}.*`)} 2>/dev/null; ls -d ${runDir(runId)}/${nick}.* 2>/dev/null | grep -v '[.]err$'; }`;
+  const files = `{ find ${RUNTIME_DIRS} -maxdepth 3 \\( -name ${q(`${nick}.*`)} -o -name ${q(`*-${nick}.lock`)} \\) 2>/dev/null; ls -d ${runDir(runId)}/${nick}.* 2>/dev/null | grep -v '[.]err$'; }`;
   return [
     `procs=$(pgrep -f ${pat} | wc -l | tr -d ' ')`,
     `files=$(${files} | wc -l | tr -d ' ')`,
