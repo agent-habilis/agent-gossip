@@ -3,6 +3,7 @@
 //! server, tool handlers, and arg/result types live in [`super`]; only the
 //! session plumbing lives here, reused from `api` rather than duplicated.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
@@ -37,7 +38,19 @@ impl Session {
     /// Propagates [`CreateError`] so the tool layer can classify
     /// advertise-on-loopback (`invalid_params`) vs setup (`internal`).
     pub(super) async fn create(config: CreateConfig) -> Result<Self, CreateError> {
-        let core = InProcessSession::create_poll(config).await?;
+        Self::create_in(config, crate::runtime_base()).await
+    }
+
+    /// [`Self::create`] with its runtime files under `base`: a test names a base of its own, so that
+    /// it writes nothing into the runtime base of the host.
+    ///
+    /// # Errors
+    /// The same as [`Self::create`].
+    pub(super) async fn create_in(
+        config: CreateConfig,
+        base: PathBuf,
+    ) -> Result<Self, CreateError> {
+        let core = InProcessSession::create_poll_in(config, base).await?;
         let own_key = require_own_key(core.own_key().await).map_err(CreateError::Setup)?;
         Ok(Self::wrap(core, own_key))
     }
@@ -48,7 +61,15 @@ impl Session {
     /// # Errors
     /// [`JoinError`] if the target can't be resolved or setup fails.
     pub(super) async fn join(config: JoinConfig) -> Result<Self, JoinError> {
-        let core = InProcessSession::join_poll(config).await?;
+        Self::join_in(config, crate::runtime_base()).await
+    }
+
+    /// [`Self::join`] with its runtime files under `base`, as [`Self::create_in`].
+    ///
+    /// # Errors
+    /// The same as [`Self::join`].
+    pub(super) async fn join_in(config: JoinConfig, base: PathBuf) -> Result<Self, JoinError> {
+        let core = InProcessSession::join_poll_in(config, base).await?;
         let own_key = require_own_key(core.own_key().await).map_err(JoinError::Setup)?;
         Ok(Self::wrap(core, own_key))
     }
@@ -129,6 +150,12 @@ mod tests {
 
     // All tests use the private network (loopback) so they work on
     // any CI without public iroh DNS / relay access.
+
+    /// The runtime base of the test on this thread: the one that `isolated_runtime_base` made for it, not the
+    /// runtime base of the host, where the live daemons are.
+    fn test_base() -> std::path::PathBuf {
+        agent_gossip_test_fixtures::runtime_base()
+    }
 
     /// A loopback create config with an explicit nickname, no advertising.
     fn create_cfg(name: &str, nick: &str) -> CreateConfig {
@@ -297,7 +324,8 @@ mod tests {
 
     #[tokio::test]
     async fn create_session_yields_valid_mesh_and_nickname() {
-        let session = Session::create(create_cfg("test1", "alice-test"))
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
+        let session = Session::create_in(create_cfg("test1", "alice-test"), test_base())
             .await
             .expect("a loopback create needs no network and cannot fail");
         assert!(
@@ -322,12 +350,13 @@ mod tests {
 
     #[tokio::test]
     async fn two_sessions_same_mesh_task_messages() {
-        let creator = Session::create(create_cfg("two", "alice-two"))
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
+        let creator = Session::create_in(create_cfg("two", "alice-two"), test_base())
             .await
             .expect("a loopback create needs no network and cannot fail");
         let mesh = creator.core.mesh_id().clone();
 
-        let joiner = Session::join(join_cfg(&mesh, "bob-two"))
+        let joiner = Session::join_in(join_cfg(&mesh, "bob-two"), test_base())
             .await
             .expect("the creator is alive and its mesh id is valid, so a loopback join succeeds");
         assert_eq!(
@@ -382,11 +411,12 @@ mod tests {
 
     #[tokio::test]
     async fn long_poll_blocks_then_returns_on_peer_traffic() {
-        let creator = Session::create(create_cfg("lp", "alice-lp"))
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
+        let creator = Session::create_in(create_cfg("lp", "alice-lp"), test_base())
             .await
             .expect("a loopback create needs no network and cannot fail");
         let mesh = creator.core.mesh_id().clone();
-        let joiner = Session::join(join_cfg(&mesh, "bob-lp"))
+        let joiner = Session::join_in(join_cfg(&mesh, "bob-lp"), test_base())
             .await
             .expect("the creator is alive and its mesh id is valid, so a loopback join succeeds");
 
@@ -456,11 +486,12 @@ mod tests {
 
     #[tokio::test]
     async fn send_broadcast_returns_full_echo_and_surfaces_self() {
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
         // send_broadcast returns an authoritative echo (id, author, ts, body)
         // so callers don't need to re-fetch to see their own send. With
         // stream-parity, the self-echo also surfaces once in a later fetch
         // tagged `self:true` — the same as the live `--output json` stream.
-        let alice = Session::create(create_cfg("replay", "alice-replay"))
+        let alice = Session::create_in(create_cfg("replay", "alice-replay"), test_base())
             .await
             .expect("a loopback create needs no network and cannot fail");
 
@@ -510,15 +541,16 @@ mod tests {
 
     #[tokio::test]
     async fn implicit_cursor_returns_delta_on_subsequent_fetches() {
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
         // First `fetch_messages(None)` sees full history. Subsequent
         // `fetch_messages(None)` calls see only what arrived since the last one
         // (the cursor-less call advances the implicit cursor). An explicit
         // `after` is a non-mutating replay that does NOT touch the cursor.
-        let alice = Session::create(create_cfg("cursor", "alice-cursor"))
+        let alice = Session::create_in(create_cfg("cursor", "alice-cursor"), test_base())
             .await
             .expect("a loopback create needs no network and cannot fail");
         let mesh = alice.core.mesh_id().clone();
-        let bob = Session::join(join_cfg(&mesh, "bob-cursor"))
+        let bob = Session::join_in(join_cfg(&mesh, "bob-cursor"), test_base())
             .await
             .expect("the creator is alive and its mesh id is valid, so a loopback join succeeds");
 
@@ -613,8 +645,9 @@ mod tests {
 
     #[tokio::test]
     async fn create_after_leave_succeeds_in_same_process() {
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
         // First cycle.
-        let first = Session::create(create_cfg("cy-a", "cycler-a"))
+        let first = Session::create_in(create_cfg("cy-a", "cycler-a"), test_base())
             .await
             .expect("a fresh process has no session yet, so the first create is not blocked");
         let first_mesh = first.core.mesh_id().clone();
@@ -624,7 +657,7 @@ mod tests {
             .expect("a quiet loopback session closes within the leave bound");
 
         // Second cycle — new session, new mesh.
-        let second = Session::create(create_cfg("cy-b", "cycler-b"))
+        let second = Session::create_in(create_cfg("cy-b", "cycler-b"), test_base())
             .await
             .expect("second create after first was left");
         assert_ne!(
@@ -647,7 +680,8 @@ mod tests {
     /// non-object top-level merge is rejected, because the slice of an author is always a map.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn apply_state_merge_applies_and_reads_back() {
-        let session = Session::create(create_cfg("merge", "alice"))
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
+        let session = Session::create_in(create_cfg("merge", "alice"), test_base())
             .await
             .expect("a loopback create needs no network and cannot fail");
         let own = session.own_key().to_string();

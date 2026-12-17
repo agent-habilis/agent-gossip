@@ -10,6 +10,7 @@ mod build;
 mod ci;
 mod clean;
 mod coverage;
+mod e2e;
 mod fmt;
 mod install;
 mod lint;
@@ -72,6 +73,13 @@ enum Task {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run the e2e suite (`e2e/run.ts`, needs bun) on the build of this tree.
+    /// No args = the `smoke` scenarios on this machine; extra args go to the
+    /// suite (e.g. `cargo task e2e churn --local`, `cargo task e2e all`).
+    E2e {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Install the binary.
     Install,
     /// Uninstall the binary.
@@ -121,6 +129,7 @@ fn main() -> ExitCode {
         Task::Bench { args } => bench::run(&args),
         Task::Release => release::run(),
         Task::Run { args } => run::run(&args),
+        Task::E2e { args } => e2e::run(&args),
         Task::Install => install::run(),
         Task::Uninstall => uninstall::run(),
         Task::Coverage => coverage::run(),

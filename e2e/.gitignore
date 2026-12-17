@@ -1,0 +1,4 @@
+# Anchored to this folder: an unanchored `results/` also hid `lib/results/`.
+node_modules/
+/results/
+/hosts.json
