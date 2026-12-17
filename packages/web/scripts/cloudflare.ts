@@ -115,8 +115,8 @@ export function backupPath(zone: string, phase: string, now: Date): string {
 
 export type Check = {
   url: string
-  /** The status it must have. */
-  status: number
+  /** The status it must have, or the statuses it may have. */
+  status: number | readonly number[]
   /** A header it must have, and the value it must have if one is given. */
   header?: string
   headerValue?: string
@@ -137,8 +137,7 @@ const SITE_URL = 'https://agent-gossip.com'
  * The built files to check on the live site: the first `/_next/static/` URL in
  * a `src` or `href` of the home page, plus the app's entry script and pagefind's
  * (no page references it: it is loaded by a script). The first comes from the
- * live page and not from out/ because the edge rules are applied before a
- * deploy, and the build on disk may not be the one that is live.
+ * live page, not from out/, so it is a file that is deployed.
  */
 export function liveAssets(html: string): { paths: string[]; problems: string[] } {
   const next = /(?:src|href)=["'](\/_next\/static\/[^"'?#]+)/.exec(html)?.[1]
@@ -209,6 +208,9 @@ export function smokeChecks(zone: string, assetPaths: readonly string[] = []): S
     for (const path of ['/', '/docs/', '/app/?mesh=abc', '/cdn-cgi/trace', ...assetPaths]) {
       plan.allow.push({ url: `${SITE_URL}${path}`, status: 200 })
     }
+    // A deployed build links /og.png and a clean build redirects it to the
+    // current image. The page's own link is checked as a 200 when it is there.
+    if (!assetPaths.includes('/og.png')) plan.allow.push({ url: `${SITE_URL}/og.png`, status: [200, 301] })
     // The unslashed /app is redirected by server.ts, and its query has to
     // reach it: the strip rule must not touch it. Plain HTTP goes to HTTPS
     // with the query kept.
@@ -221,10 +223,14 @@ export function smokeChecks(zone: string, assetPaths: readonly string[] = []): S
   return plan
 }
 
+/** The statuses a check accepts. */
+export const statusesOf = (check: Check): readonly number[] => (typeof check.status === 'number' ? [check.status] : check.status)
+
 export async function runCheck(check: Check, fetcher: typeof fetch = fetch): Promise<string | null> {
   try {
     const res = await fetcher(check.url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) })
-    if (res.status !== check.status) return `${check.url}: got ${res.status}, expected ${check.status}`
+    const expected = statusesOf(check)
+    if (!expected.includes(res.status)) return `${check.url}: got ${res.status}, expected ${expected.join(' or ')}`
     if (check.header !== undefined) {
       const value = res.headers.get(check.header)
       if (value === null) return `${check.url}: no ${check.header} header`
@@ -289,7 +295,16 @@ export async function runSmoke(
 
 const REPEAT_ROUNDS = 6
 
-/** The lines that put a phase of a zone back: from its backup (an absolute path) if there is one, else empty. */
+/** A string as one shell word, whatever it holds. */
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`
+}
+
+/**
+ * The lines that put a phase of a zone back: from its backup (an absolute path)
+ * if there is one, else empty. From a backup, `cf` runs only if `jq` succeeded,
+ * so a failed read cannot send an empty body.
+ */
 export function restoreLines(zone: string, phase: string, backup: string | undefined, hasJq: boolean): string[] {
   const base = `cf rulesets entrypoint replace ${phase} --zone ${zone}`
   const empty = `${base} --body '{"rules":[]}'`
@@ -297,7 +312,8 @@ export function restoreLines(zone: string, phase: string, backup: string | undef
   if (!hasJq) {
     return [`restoring from ${backup} needs jq, which is not installed (brew install jq); or empty the phase:`, empty]
   }
-  return [`${base} --body "$(jq -c '{rules: [(.rules // [])[] | del(.id, .version, .last_updated)]}' ${backup})"`]
+  const rules = `'{rules: [(.rules // [])[] | del(.id, .version, .last_updated)]}'`
+  return [`body=$(jq -c ${rules} ${shellQuote(backup)}) && ${base} --body "$body"`]
 }
 
 type Plan = {
@@ -469,14 +485,25 @@ export type ApplyState = {
 
 export const newState = (): ApplyState => ({ wrote: false, phases: [], settings: [], backups: new Map() })
 
+/** The setting with its live value read now: what a restore has to put back is what is there just before the write. */
+export async function freshSetting(change: SettingChange, read: (key: string) => Promise<unknown>): Promise<SettingChange> {
+  return { ...change, live: await read(change.key) }
+}
+
+function liveValue(zone: string, key: string): Promise<unknown> {
+  if (key === 'smartTieredCache') return liveSmartTieredCache(zone)
+  if (key === 'urlNormalization') return liveUrlNormalization(zone)
+  return liveSetting(zone, key)
+}
+
 async function applyPlan(plan: Plan, state: ApplyState): Promise<void> {
   const zone = ZONES[plan.zone]!
   const differing = plan.phases.filter((p) => p.changes.length > 0)
-  const ordered = orderPhases(differing.map((p) => p.phase)).map((phase) => differing.find((p) => p.phase === phase)!)
+  const ordered = orderPhases(differing.map((p) => p.phase))
   const body = (phase: string): string => JSON.stringify({ rules: zone.phases[phase] })
 
   // Nothing is written until every phase has passed validation.
-  for (const { phase } of ordered) {
+  for (const phase of ordered) {
     console.log(`validating ${phase} on ${plan.zone}`)
     await write(['rulesets', 'entrypoint', 'replace', phase, '--zone', plan.zone, '--body', body(phase), '--validate-only'])
   }
@@ -486,24 +513,22 @@ async function applyPlan(plan: Plan, state: ApplyState): Promise<void> {
   const urlNormalization = plan.settings.filter((x) => x.key === 'urlNormalization')
   const otherSettings = plan.settings.filter((x) => x.key !== 'urlNormalization')
 
-  if (plan.settings.length > 0) {
-    console.log(`\nsettings have no backup file: to put them back, run`)
-    for (const x of plan.settings) {
-      console.log(x.live === undefined ? `  # ${x.key}: no live value known` : `  ${restoreSettingCommand(plan.zone, x.key, x.live)}`)
-    }
-    console.log('')
-  }
-
-  const setting = async (x: SettingChange): Promise<void> => {
+  // The live value of a setting, and the live rules of a phase, are read right
+  // before each write: the plan is older, and a dashboard edit in between would
+  // otherwise be missing from the backup and from the restore command.
+  const setting = async (planned: SettingChange): Promise<void> => {
+    const x = await freshSetting(planned, (key) => liveValue(plan.zone, key))
     state.wrote = true
     state.settings.push(x)
+    console.log(x.live === undefined ? `# ${x.key}: no live value known` : `to put ${x.key} back: ${restoreSettingCommand(plan.zone, x.key, x.live)}`)
     console.log(`setting ${x.key} on ${plan.zone}`)
     await write(settingArgs(plan.zone, x.key, x.desired))
   }
 
   for (const x of urlNormalization) await setting(x)
 
-  for (const { phase, live } of ordered) {
+  for (const phase of ordered) {
+    const live = await liveRuleset(plan.zone, phase)
     if (live === null) console.log(`${phase} has no live ruleset: nothing to back up`)
     else {
       const path = join(REPO, backupPath(plan.zone, phase, new Date()))
@@ -608,7 +633,7 @@ export function smokeReport(
   const lines = checks.map((check) => {
     const failure = results.get(check.url)
     if (failure === undefined) return `  not run  ${check.url}`
-    return failure === null ? `  ok    ${check.status} ${check.url}` : `  FAIL  ${failure}`
+    return failure === null ? `  ok    ${statusesOf(check).join('/')} ${check.url}` : `  FAIL  ${failure}`
   })
   lines.push(...problems.map((problem) => `  FAIL  ${problem}`))
   const passed = checks.filter((check) => results.get(check.url) === null).length

@@ -10,6 +10,7 @@ import {
   parseArgs,
   homeFindings,
   homePageWithRetry,
+  freshSetting,
   linkedImages,
   liveAssets,
   pollChecks,
@@ -21,6 +22,8 @@ import {
   smokeReport,
   restoreSettingCommand,
   settingArgs,
+  shellQuote,
+  statusesOf,
   runCheck,
   smokeChecks,
 } from './cloudflare.ts'
@@ -120,9 +123,17 @@ describe('smoke checks', () => {
       ['https://agent-gossip.com/app/?mesh=abc', 200],
       ['https://agent-gossip.com/cdn-cgi/trace', 200],
       ['https://agent-gossip.com/_next/static/a.js', 200],
+      ['https://agent-gossip.com/og.png', [200, 301]],
       ['https://agent-gossip.com/app?mesh=abc', 308],
       ['http://agent-gossip.com/app?mesh=abc', 301],
     ])
+  })
+
+  test('og.png is checked as a 200 when the page links it, else as a 200 or a 301', () => {
+    const linked = smokeChecks('agent-gossip.com', ['/og.png']).allow.filter((c) => c.url.endsWith('/og.png'))
+    expect(linked.map((c) => c.status)).toEqual([200])
+    const alias = smokeChecks('agent-gossip.com').allow.filter((c) => c.url.endsWith('/og.png'))
+    expect(alias.map((c) => c.status)).toEqual([[200, 301]])
   })
 
   test('the redirects must keep the query', () => {
@@ -223,6 +234,13 @@ describe('runCheck', () => {
     expect(await runCheck({ url: 'u', status: 200 }, answer(200))).toBeNull()
     expect(await runCheck({ url: 'u', status: 403 }, answer(429))).toContain('got 429')
     expect(await runCheck({ url: 'u', status: 200 }, answer(530))).toContain('got 530')
+  })
+
+  test('a check may accept several statuses', async () => {
+    const check = { url: 'u', status: [200, 301] }
+    expect(await runCheck(check, answer(200))).toBeNull()
+    expect(await runCheck(check, answer(301))).toBeNull()
+    expect(await runCheck(check, answer(404))).toBe('u: got 404, expected 200 or 301')
   })
 
   test('the header and its value, when one is expected', async () => {
@@ -457,7 +475,20 @@ describe('restoreLines', () => {
     const [line] = restoreLines('agent-gossip.com', firewall, '/repo/cloudflare/backups/x.json', true)
     expect(line).toContain(base)
     expect(line).toContain('(.rules // [])[] | del(.id, .version, .last_updated)')
-    expect(line).toContain('/repo/cloudflare/backups/x.json')
+    expect(line).toContain(`'/repo/cloudflare/backups/x.json'`)
+  })
+
+  test('cf runs only when jq succeeded, so a failed read cannot send an empty body', () => {
+    const [line] = restoreLines('agent-gossip.com', firewall, '/repo/x.json', true)
+    expect(line).toMatch(/^body=\$\(jq -c .* '\/repo\/x\.json'\) && cf rulesets entrypoint replace /)
+    expect(line).toEndWith('--body "$body"')
+  })
+
+  test('a backup path with a space or a quote is one shell word', () => {
+    const [spaced] = restoreLines('agent-gossip.com', firewall, '/my repo/x y.json', true)
+    expect(spaced).toContain(`'/my repo/x y.json'`)
+    const [quoted] = restoreLines('agent-gossip.com', firewall, `/it's/x.json`, true)
+    expect(quoted).toContain(`'/it'\\''s/x.json'`)
   })
 
   test('without jq it says so and offers the empty form', () => {
@@ -489,7 +520,7 @@ describe('rollbackLines', () => {
     const text = rollbackLines('z.com', state, true).join('\n')
     expect(text).toContain('put the firewall rules back')
     expect(text).toContain('to put http_request_cache_settings back:')
-    expect(text).toContain('replace http_request_cache_settings --zone z.com --body "$(jq')
+    expect(text).toContain('replace http_request_cache_settings --zone z.com --body "$body"')
     expect(text).toContain('/repo/cache.json')
   })
 
@@ -547,6 +578,30 @@ describe('rollbackLines', () => {
 
   test('nothing written yet', () => {
     expect(rollbackLines('z.com', newState(), true).join('\n')).toContain('nothing was written yet')
+  })
+})
+
+describe('shellQuote', () => {
+  test('one word, whatever the string holds', () => {
+    expect(shellQuote('/a b/c')).toBe(`'/a b/c'`)
+    expect(shellQuote(`it's`)).toBe(`'it'\\''s'`)
+    expect(shellQuote('$(rm -rf x)')).toBe(`'$(rm -rf x)'`)
+  })
+})
+
+describe('freshSetting', () => {
+  test('the live value is read at the write, not taken from the plan', async () => {
+    const planned = { key: 'ssl', live: 'full', desired: 'strict' }
+    const fresh = await freshSetting(planned, async (key) => (key === 'ssl' ? 'flexible' : undefined))
+    expect(fresh).toEqual({ key: 'ssl', live: 'flexible', desired: 'strict' })
+    expect(planned.live).toBe('full')
+  })
+})
+
+describe('statusesOf', () => {
+  test('one status or several', () => {
+    expect(statusesOf({ url: 'u', status: 200 })).toEqual([200])
+    expect(statusesOf({ url: 'u', status: [200, 301] })).toEqual([200, 301])
   })
 })
 
