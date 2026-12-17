@@ -32,6 +32,8 @@ export const WILDCARD_PATHS = [
   // The RSC payloads Next writes beside index.html.
   '/__next.*.txt',
   '/_next/*',
+  // Cloudflare's own endpoints on the zone: the challenge platform, trace.
+  '/cdn-cgi/*',
   '/_not-found/*',
   '/404/*',
   // Pagefind's search index and its scripts, from the postbuild step.

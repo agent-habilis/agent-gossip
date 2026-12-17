@@ -74,6 +74,7 @@ describe('urls', () => {
     expect(allowed('/docs/changelog')).toBe(true)
     expect(allowed('/docs/changelog/')).toBe(true)
     expect(allowed('/_pagefind/pagefind.js')).toBe(true)
+    expect(allowed('/cdn-cgi/trace')).toBe(true)
   })
 
   test('robots.txt passes, as the edge serves it', () => {
