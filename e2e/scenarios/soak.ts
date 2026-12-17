@@ -1,5 +1,5 @@
-import { bodyPrefix, fmtMs, slope, type PeersAnswer, type Receipt } from "../lib/analysis/analysis.ts";
-import type { Node } from "../lib/cluster/cluster.ts";
+import { activePeers, bodyPrefix, fmtMs, slope, type PeersAnswer, type Receipt } from "../lib/analysis/analysis.ts";
+import { Cluster, type Node } from "../lib/cluster/cluster.ts";
 import { runDir, startSampler } from "../lib/scripts/scripts.ts";
 import { awaitDelivery, formGossip, layout, type Expect, type Scenario } from "./common.ts";
 
@@ -61,10 +61,20 @@ export const soak: Scenario = {
     }
     const st = mode === "load" ? await awaitDelivery(ctx, f.gossip, f.nodes, expected, 120_000, receipts) : null;
 
-    // Each node must still run at the end: a daemon that died after 2 flat samples left a history
-    // that passed every other check.
+    // Each node must still run, and still see every other node, at the end: a daemon that died after
+    // 2 flat samples left a history that passed every other check, and an idle mesh that fell apart
+    // sends nothing that could be lost. An answer with no peers list (an error object) is no answer.
     const endSnaps = await ctx.cluster.snapshot(f.gossip, f.nodes);
-    const answered = new Set(endSnaps.filter((s) => s.peers !== null).map((s) => s.nick));
+    const want = Cluster.allOf(f.nodes);
+    const seesAll = new Set(
+      endSnaps
+        .filter((s) => Array.isArray(s.peers?.peers))
+        .filter((s) => {
+          const seen = new Set(activePeers(s).map((p) => p.nickname));
+          return want(s.nick).every((n) => seen.has(n));
+        })
+        .map((s) => s.nick),
+    );
     const endMs = Date.now();
     const samples: Sample[] = [];
     const kills: string[] = [];
@@ -95,9 +105,9 @@ export const soak: Scenario = {
         pass = false;
         notes.push(`${n.nick}: last sample ${((hostNow - last) / 60_000).toFixed(0)} min before the end`);
       }
-      if (!answered.has(n.nick)) {
+      if (!seesAll.has(n.nick)) {
         pass = false;
-        notes.push(`${n.nick}: no answer at the end of the run`);
+        notes.push(`${n.nick}: at the end of the run, no answer or not every peer seen`);
       }
       if (mine.length < 2) {
         table.push([n.nick, mine.length, "-", "-", "-", "-", "-", "-"]);
