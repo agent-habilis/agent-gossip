@@ -1,0 +1,6 @@
+[
+  { "name": "mac-mini" },
+  { "name": "pi" },
+  { "name": "far-host", "site": "office" },
+  { "name": "my-laptop", "personal": true }
+]
