@@ -33,23 +33,24 @@ import {
   formatGapLine,
   formatPushPrompt,
   hasAnimatedTasks,
-  maxSeqOf,
-  parseEventArray,
+  ackArgs,
   parseSessionRoom,
   pruneTasks,
-  splitGap,
-  splitPolledEvents,
+  readWatchAnswer,
   syncRefreshed,
   toolResultText,
+  watchArgs,
   watcherKey,
-  readGraphRole,
   statusReport,
 } from './gossip-core';
 import { compactPushPrompt } from './prompt-summary';
 
-const ROOM_SYNC_INTERVAL_MS = 3000;
+// While the session is in no room, a slow check finds one joined from outside the agent's tools. A
+// watched room needs no timer: its watch answers.
+const ROOM_CHECK_INTERVAL_MS = 15000;
 const CLI_TIMEOUT_MS = 8000;
-const LONG_POLL_MAX_SECS = 55;
+/** The gossip tools whose result changes the room or the agent's role. */
+const ROOM_TOOLS = new Set(['create_gossip', 'join_gossip', 'topic_gossip', 'leave_gossip', 'apply_meta_merge']);
 const LONG_POLL_TIMEOUT_MS = 70000;
 const RETRY_DELAY_MS = 1000;
 const MESSAGE_TYPE = 'agent-gossip';
@@ -70,14 +71,10 @@ interface Session {
   room: RoomEntry | null;
   graph: GraphRole | null;
   board: TaskBoard;
-  // The last seq the room's watcher handed on, by its watcherKey: a new daemon or room starts at 0.
-  cursor: { key: string; seq: number } | null;
   // The long poll of the room's daemon, by its watcherKey. A refresh that drops the room aborts it; one
   // that brings it back, or another room after a leave and a join, starts a new one, which the old must
   // not outlive.
   watcher: { key: string; controller: AbortController } | null;
-  // The wall-clock start of this session: a daemon that started before it holds old events to skip.
-  startedAt: number;
   hidden: Hidden;
   refreshing: Promise<void> | null;
   timer: ReturnType<typeof setInterval> | null;
@@ -237,83 +234,65 @@ export default function agentGossip(pi: ExtensionAPI) {
     }
   }
 
-  async function readGraph(current: Session, room: RoomEntry | null): Promise<GraphRole | null> {
-    if (current.hidden.header) return null;
-    return readGraphRole((args) => run(args, current.abort.signal), room);
-  }
-
   async function watch(current: Session, room: RoomEntry, controller: AbortController): Promise<void> {
-    const key = watcherKey(room);
     const nickname = room.nickname ?? '';
+    const target = { gossip: room.gossip, nickname };
+    const key = watcherKey(room);
     const signal = AbortSignal.any([current.abort.signal, controller.signal]);
     const live = () => !signal.aborted && current.watcher?.controller === controller;
-    const base = ['poll', '--gossip', room.gossip, '--nickname', nickname];
-    // The cursor stays below a gap until events past it come, so the next poll can answer the same marker.
-    let lastGapLine = '';
     try {
-      if (startedBeforeSession(current, room) && current.cursor?.key !== key) {
-        // A daemon that started before this session holds events the agent saw or does not need pushed:
-        // they seed the cursor. A daemon that started later, or gives no start, holds only new events, and
-        // a seed would swallow a brief sent in its first seconds.
-        let snapshot = null;
-        while (snapshot === null && live()) {
-          snapshot = parseEventArray((await run([...base, '--after', '0'], signal)) ?? undefined);
-          if (snapshot === null) await sleep(RETRY_DELAY_MS, signal);
-        }
-        if (!snapshot || !live()) return;
-        current.cursor = { key, seq: maxSeqOf(snapshot, 0) };
-        if (applyTaskEvents(current.board, snapshot, room.gossip, nickname)) draw(current);
-      }
+      // The daemon keeps what this session read: a watch serves what it has not confirmed, each shown
+      // event once unless it is a turn still to deliver, so the loop holds no cursor of its own.
       while (live()) {
-        const cursor = current.cursor?.key === key ? current.cursor.seq : 0;
-        const out = await run(
-          [...base, '--long', '--after', String(cursor), '--max-secs', String(LONG_POLL_MAX_SECS)],
-          signal,
-          LONG_POLL_TIMEOUT_MS,
-        );
+        const out = await run(watchArgs(target), signal, LONG_POLL_TIMEOUT_MS);
         if (!live()) return;
-        const answer = parseEventArray(out ?? undefined);
-        if (answer === null) {
+        const batch = readWatchAnswer(out ?? undefined, nickname);
+        if (batch === null) {
           await sleep(RETRY_DELAY_MS, signal);
           continue;
         }
-        const { gap, events } = splitGap(answer);
-        const known = current.room && watcherKey(current.room) === key ? current.room : room;
-        const gapLine = gap ? formatGapLine(known, gap) : '';
-        const logGap = gapLine !== '' && gapLine !== lastGapLine;
-        if (logGap) {
-          lastGapLine = gapLine;
-          pi.appendEntry(NOTICE_TYPE, { segments: [{ text: gapLine, style: 'plain' }] });
+        if (batch.shutdown) {
+          // The room ended: the refresh finds no room, and the slow check takes over.
+          void refresh(current);
+          return;
         }
-        if (applyTaskEvents(current.board, events, room.gossip, nickname)) draw(current);
-        const { notices, waking } = splitPolledEvents(events, nickname);
+        const known = current.room && watcherKey(current.room) === key ? current.room : room;
+        if (batch.gap) {
+          pi.appendEntry(NOTICE_TYPE, { segments: [{ text: formatGapLine(known, batch.gap), style: 'plain' }] });
+        }
+        if (applyTaskEvents(current.board, batch.fresh, room.gossip, nickname)) draw(current);
         // A notice is a transcript line only: it never reaches the model, as the Claude Code plugin logs it.
-        for (const ev of notices) pi.appendEntry(NOTICE_TYPE, { segments: noticeSegments(ev, known) });
+        for (const ev of batch.notices) pi.appendEntry(NOTICE_TYPE, { segments: noticeSegments(ev, known) });
         // An entry appended while pi is idle waits for the next frame: a fresh widget brings it in.
-        if (notices.length > 0 || logGap) {
+        if (batch.notices.length > 0 || batch.gap) {
           current.drawn = null;
           draw(current);
         }
-        if (waking.length > 0) {
+        if (batch.roomChanged) void refresh(current);
+        if (!batch.gap && batch.fresh.length === 0 && batch.waking.length === 0) {
+          // A quiet park, or a watch another one replaced: the refresh keeps the header and the closing
+          // task list current, and the pause keeps a daemon that answers at once from spinning the loop.
+          void refresh(current);
+          await sleep(RETRY_DELAY_MS, signal);
+          continue;
+        }
+        if (batch.waking.length > 0) {
+          // pi queues the turn as a follow-up: once sent, it is delivered, so the batch is confirmed.
           pi.sendMessage(
             {
               customType: MESSAGE_TYPE,
-              content: formatPushPrompt(known, waking),
+              content: formatPushPrompt(known, batch.waking),
               display: true,
-              details: { gossip: room.gossip, events: waking.length },
+              details: { gossip: room.gossip, events: batch.waking.length },
             },
             { triggerTurn: true, deliverAs: 'followUp' },
           );
         }
-        current.cursor = { key, seq: maxSeqOf(events, cursor) };
+        if (batch.waking.length > 0 || batch.ackWithoutTurn) await run(ackArgs(target, batch.through), signal);
       }
     } finally {
       if (current.watcher?.controller === controller) current.watcher = null;
     }
-  }
-
-  function startedBeforeSession(current: Session, room: RoomEntry): boolean {
-    return typeof room.started_at_ms === 'number' && room.started_at_ms < current.startedAt;
   }
 
   function syncWatcher(current: Session): void {
@@ -323,7 +302,6 @@ export default function agentGossip(pi: ExtensionAPI) {
       current.watcher.controller.abort();
       current.watcher = null;
     }
-    if (current.cursor && current.cursor.key !== key) current.cursor = null;
     pruneTasks(current.board, new Set(room ? [room.gossip] : []));
     if (!room || key === null || current.watcher) return;
     const controller = new AbortController();
@@ -335,10 +313,8 @@ export default function agentGossip(pi: ExtensionAPI) {
     const out = await run(['session', '--session-pid', String(process.pid)], current.abort.signal);
     if (out === null || current.abort.signal.aborted) return;
     current.room = parseSessionRoom(out);
-    // Before the meta lookup: a watcher of a room that left must not wake the agent while it runs.
     syncWatcher(current);
-    current.graph = await readGraph(current, current.room);
-    if (current.abort.signal.aborted) return;
+    current.graph = current.hidden.header ? null : (current.room?.graph ?? null);
     draw(current);
   }
 
@@ -502,9 +478,7 @@ export default function agentGossip(pi: ExtensionAPI) {
       room: null,
       graph: null,
       board: emptyTaskBoard(),
-      cursor: null,
       watcher: null,
-      startedAt: Date.now(),
       hidden: hiddenParts(process.env),
       refreshing: null,
       timer: null,
@@ -516,7 +490,17 @@ export default function agentGossip(pi: ExtensionAPI) {
     void syncInstall(current);
     void serverInstructions();
     void refresh(current);
-    current.timer = setInterval(() => void refresh(current), ROOM_SYNC_INTERVAL_MS);
+    current.timer = setInterval(() => {
+      if (!current.watcher) void refresh(current);
+    }, ROOM_CHECK_INTERVAL_MS);
+  });
+
+  // A gossip tool that joins, leaves or changes the agent's meta changes the header: refresh it now,
+  // not at the next slow check.
+  pi.on('tool_result', async (event) => {
+    if (session && isGossipToolName(event.toolName) && ROOM_TOOLS.has(shortToolName(event.toolName))) {
+      void refresh(session);
+    }
   });
 
   pi.on('session_shutdown', async () => {

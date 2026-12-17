@@ -25,6 +25,33 @@ pub(crate) struct TaskListFile {
     /// A digest of the task table the file holds. The daemon refreshes on every loop turn, and
     /// most turns change no task: an equal digest skips the sort and the render.
     seen: Option<u64>,
+    /// The graph node this agent holds in the room, from its own entry of the meta document. A
+    /// header shows it, and `session` reads it here: the engine rewrites the state file from what
+    /// it took at start.
+    graph: Option<GraphRole>,
+}
+
+/// The node of an agent graph that this agent holds, and the instance of the graph.
+#[derive(Serialize, Hash, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GraphRole {
+    pub(crate) node: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) instance: Option<String>,
+}
+
+impl GraphRole {
+    /// The role in an agent's own entry of the meta document: its `node`, and the `instance` when
+    /// it names one. `None` when the entry holds no node.
+    pub(crate) fn of_entry(entry: Option<&serde_json::Value>) -> Option<Self> {
+        let text = |key: &str| -> Option<String> {
+            let value = entry?.get(key)?.as_str()?;
+            (!value.is_empty()).then(|| value.to_owned())
+        };
+        Some(Self {
+            node: text("node")?,
+            instance: text("instance"),
+        })
+    }
 }
 
 #[derive(Serialize, Hash)]
@@ -57,6 +84,15 @@ impl TaskListFile {
             path,
             written: None,
             seen: None,
+            graph: None,
+        }
+    }
+
+    /// Record the graph role, so the next refresh writes it when it changed.
+    pub(crate) fn set_graph(&mut self, graph: Option<GraphRole>) {
+        if self.graph != graph {
+            self.graph = graph;
+            self.seen = None;
         }
     }
 
@@ -84,7 +120,7 @@ impl TaskListFile {
         if self.seen == Some(digest) {
             return;
         }
-        let document = Self::render(tasks);
+        let document = Self::render(tasks, self.graph.as_ref());
         if self.written.as_deref() != Some(document.as_str()) {
             // Task labels are the user's words, so the file is private, as the state file is.
             if crate::private_file::write(&self.path, &document).is_err() {
@@ -100,7 +136,7 @@ impl TaskListFile {
         let _ = std::fs::remove_file(&self.path);
     }
 
-    fn render(tasks: &HashMap<TaskId, TaskRecord>) -> String {
+    fn render(tasks: &HashMap<TaskId, TaskRecord>, graph: Option<&GraphRole>) -> String {
         let mut records: Vec<(&TaskId, &TaskRecord)> = tasks.iter().collect();
         // Newest first, the id breaking a tie so the order never follows the map's.
         records.sort_by(|(left_id, left), (right_id, right)| {
@@ -112,7 +148,10 @@ impl TaskListFile {
             .into_iter()
             .map(|(id, record)| Self::row(id, record))
             .collect();
-        serde_json::json!({ "tasks": rows }).to_string()
+        match graph {
+            Some(graph) => serde_json::json!({ "tasks": rows, "graph": graph }).to_string(),
+            None => serde_json::json!({ "tasks": rows }).to_string(),
+        }
     }
 
     /// A digest of every row, the same whatever the map's order. Hashed from [`Self::row`], so a
@@ -167,7 +206,7 @@ mod tests {
     }
 
     fn list_of(tasks: &HashMap<TaskId, TaskRecord>) -> serde_json::Value {
-        serde_json::from_str(&TaskListFile::render(tasks)).expect("the list renders as JSON")
+        serde_json::from_str(&TaskListFile::render(tasks, None)).expect("the list renders as JSON")
     }
 
     #[test]

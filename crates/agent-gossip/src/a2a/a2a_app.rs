@@ -4,10 +4,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use habilis_network::embed::EventLoopState;
 use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
-use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs};
+use habilis_network::protocol::{
+    AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
+};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use habilis_network::util::cooldown::Cooldown;
 use tokio::sync::mpsc;
@@ -23,7 +26,7 @@ use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
-use crate::a2a::task_list_file::TaskListFile;
+use crate::a2a::task_list_file::{GraphRole, TaskListFile};
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
@@ -528,6 +531,19 @@ impl A2aApp {
         if let Some(task_list) = self.task_list.as_mut() {
             task_list.refresh(&self.tasks);
         }
+    }
+
+    /// Record this agent's graph role from its own entry of the meta document, and write it to the
+    /// task list file at once, before the merge that changed it answers: a `session` run right after
+    /// the merge reads the file.
+    pub(crate) fn sync_graph_role(&mut self, state: &EventLoopState) {
+        let document = state.view(Channel::Meta);
+        let own = state.identity().author_key().to_string();
+        let graph = GraphRole::of_entry(document.get(own.as_str()));
+        if let Some(task_list) = self.task_list.as_mut() {
+            task_list.set_graph(graph);
+        }
+        self.refresh_task_list();
     }
 
     pub(crate) fn remove_task_list(&self) {

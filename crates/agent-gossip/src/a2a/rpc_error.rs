@@ -459,6 +459,9 @@ pub(crate) async fn handle_op(
                     |reply| RpcError::invalid_params(&reply.to_rpc_message()),
                 )
             })?;
+            if channel == Channel::Meta {
+                app.sync_graph_role(state);
+            }
             Ok(serde_json::json!({ "ok": true }))
         }
         A2aOp::OwnCard => {

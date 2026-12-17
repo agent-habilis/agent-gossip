@@ -131,11 +131,6 @@ export function pusherFile(dir: string, agyPid: number): string {
   return path.join(dir, 'pushers', `${agyPid}.json`);
 }
 
-/** Where the pusher of the agy process `agyPid` keeps a cursor per room. */
-export function cursorDir(dir: string, agyPid: number): string {
-  return path.join(dir, 'cursors', String(agyPid));
-}
-
 /** Whether a process's command line is a pusher's: a pid in a stale record may now be any process. */
 export function isPusherCommand(args: string | null): boolean {
   return args !== null && /(^|[\s/])push\.ts(\s|$)/.test(args);
@@ -152,26 +147,20 @@ export function commandLineOf(pid: number): string | null {
 }
 
 /**
- * Remove the pusher records and cursors of agy processes that are gone. The data dir is shared by
- * every agy process, so without this it would keep one record and one cursor folder per agy run
- * forever; with it, it keeps one per process that runs. Liveness is a signal check, not `ps`: agy's
+ * Remove the pusher records of agy processes that are gone. The data dir is shared by every agy
+ * process, so without this it would keep one record per agy run forever; with it, it keeps one per
+ * process that runs. Liveness is a signal check, not `ps`: agy's
  * terminal sandbox can hide the process tree, and a hidden agy must keep its state.
  */
 export function pruneGoneAgyState(dir: string, alive: (pid: number) => boolean = isAlive): void {
-  const running = (name: string) => alive(Number(name));
-  for (const [folder, name] of [
-    ['pushers', (entry: string) => entry.replace(/\.json$/, '')],
-    ['cursors', (entry: string) => entry],
-  ] as const) {
-    let entries: string[] = [];
-    try {
-      entries = fs.readdirSync(path.join(dir, folder));
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!running(name(entry))) fs.rmSync(path.join(dir, folder, entry), { recursive: true, force: true });
-    }
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(path.join(dir, 'pushers'));
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!alive(Number(entry.replace(/\.json$/, '')))) fs.rmSync(path.join(dir, 'pushers', entry), { force: true });
   }
 }
 

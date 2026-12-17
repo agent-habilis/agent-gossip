@@ -272,8 +272,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         })
         .collect();
 
-    leftovers::sweep_dead_members(&base);
-    leftovers::sweep_logs(&base);
+    sweep_leftovers();
 
     let report = serde_json::json!({
         "ok": true,
@@ -392,9 +391,9 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
     let SessionOpts { session_pid } = options;
     let anchor = session_anchor(*session_pid, process::parent_of(std::process::id()))?;
     let base = runtime_base();
+    // No sweep here: the plugins ask `session` every few seconds, and a sweep reads every member of the
+    // base. A daemon start and `leave` sweep instead.
     let live = discover(&base)?;
-    leftovers::sweep_dead_members(&base);
-    leftovers::sweep_logs(&base);
     let (owned, other_sessions) = owned_sessions(live, anchor);
 
     let sessions: Vec<_> = owned
@@ -405,8 +404,8 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
             if let Some(peer_count) = target.peer_count {
                 json["peer_count"] = peer_count.into();
             }
-            if let Some(started) = started_at_ms(&target.lock) {
-                json["started_at_ms"] = started.into();
+            if let Some(graph) = graph_of(target) {
+                json["graph"] = graph;
             }
             json
         })
@@ -418,6 +417,16 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
     });
     println!("{report}");
     Ok(())
+}
+
+/// Remove what killed members left in the runtime base (socket, chunk folder, stale state file) and
+/// their week-old logs. `session` runs often and never sweeps; a leave, a daemon start and a directory
+/// browse do, so a host that only leaves or browses still gets cleaned. A base another user can change is
+/// left alone.
+pub(crate) fn sweep_leftovers() {
+    let base = runtime_base();
+    leftovers::sweep_dead_members(&base);
+    leftovers::sweep_logs(&base);
 }
 
 fn owned_sessions(live: Vec<Target>, anchor: ProcessRef) -> (Vec<Target>, usize) {
@@ -438,14 +447,13 @@ fn unarmed(
     deaf.map(|target| target.nickname.as_str()).collect()
 }
 
-/// The wall-clock start of a daemon, in milliseconds since the epoch. A daemon writes its record into its
-/// lock file once, as it takes the lock, so the time of that write is its start. The record keeps the
-/// process start too, but in a unit that differs by system, and a plugin compares this value with its
-/// own session start.
-fn started_at_ms(lock: &Path) -> Option<u64> {
-    let written = std::fs::metadata(lock).ok()?.modified().ok()?;
-    let since_epoch = written.duration_since(std::time::UNIX_EPOCH).ok()?;
-    u64::try_from(since_epoch.as_millis()).ok()
+/// The graph node the daemon's agent holds, from its task list file, which the state file names. The
+/// daemon writes it there when its own meta entry changes, so a header needs no `meta get`.
+fn graph_of(target: &Target) -> Option<serde_json::Value> {
+    let state = state_document::read(&target.path)?;
+    let tasks_file = state.get("tasks_file")?.as_str()?;
+    let tasks = state_document::read(Path::new(tasks_file))?;
+    tasks.get("graph").cloned()
 }
 
 fn is_ready(target: &Target) -> bool {
@@ -1042,26 +1050,5 @@ mod tests {
             session_anchor(Some(u32::MAX), None).is_err(),
             "a pid with no live process names no session"
         );
-    }
-
-    #[test]
-    fn the_start_of_a_daemon_is_the_time_it_wrote_its_lock_record() {
-        let base = scratch("started-at");
-        let lock = base.join("locks").join("member.lock");
-        let file = std::fs::File::create(&lock).expect("the scratch dir is writable");
-        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_234_567);
-        file.set_modified(written)
-            .expect("the scratch file takes a modification time");
-        assert_eq!(
-            super::started_at_ms(&lock),
-            Some(1_234_567),
-            "the lock's modification time is when the daemon started"
-        );
-        assert_eq!(
-            super::started_at_ms(&base.join("locks").join("absent.lock")),
-            None,
-            "a member with no lock file has no start to compare with the session start"
-        );
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

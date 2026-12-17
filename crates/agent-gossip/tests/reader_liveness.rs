@@ -105,19 +105,15 @@ fn a_long_poll_alone_sends_no_read_receipt() {
     let rang: Vec<serde_json::Value> =
         serde_json::from_str(&common::wait_bell_output(&mut bell)).expect("bell prints JSON");
     let ping_event = rang.iter().find(|event| event["id"] == id.as_str());
-    let ping_seq: String = ping_event
-        .and_then(|event| event["seq"].as_u64())
-        .expect("the bell served the ping")
-        .to_string();
-
-    // Barrier: a msg read past the ping. Its read receipt is sent after any
-    // receipt the bell could have caused.
-    let barrier = msg_id(&mesh, &alice.nickname, &bob.nickname, "barrier");
-    poll_until_served(&mesh, &bob.nickname, Some(&ping_seq), "barrier");
     assert!(
-        wait_for_read_receipt(&mesh, &alice.nickname, &barrier),
-        "the barrier message gets its read receipt"
+        ping_event.is_some(),
+        "the directed msg rings the bell, so the bell served it"
     );
+
+    // Barrier: a msg bob sends after the bell rang. It reaches alice after any read receipt the bell
+    // could have caused, since bob would have sent that receipt first.
+    let _barrier = msg_id(&mesh, &bob.nickname, &alice.nickname, "barrier");
+    poll_until_served(&mesh, &alice.nickname, None, "barrier");
 
     assert_eq!(
         reads_of(&mesh, &alice.nickname, &id),

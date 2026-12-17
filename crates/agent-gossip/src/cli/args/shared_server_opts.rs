@@ -47,7 +47,7 @@ pub(crate) struct SharedServerOpts {
     /// log); pass this to write elsewhere instead. `leave` and `session` find
     /// the daemon through its record in the registry, which names this file.
     /// If the daemon dies without cleaning up (SIGKILL, power loss), the stale
-    /// state file is swept by the next `leave`, `session`, or daemon startup
+    /// state file is swept by the next `leave`, directory browse, or daemon startup
     /// (while `.key` and `.run` stay for crash-restart); an explicit `leave`
     /// removes `.key` and `.run` once the daemon stops.
     #[arg(long)]

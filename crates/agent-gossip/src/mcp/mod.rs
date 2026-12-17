@@ -40,7 +40,6 @@ mod bell_command;
 mod blank_is_absent;
 mod create_mesh_args;
 mod daemon_bridge;
-mod daemon_cursor;
 mod default_a2a_timeout_secs;
 mod delivery;
 mod discover_meshes_args;

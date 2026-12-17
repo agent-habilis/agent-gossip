@@ -18,6 +18,8 @@ use crate::api::{Directory, DirectoryEvent};
 /// interrupted (SIGINT or SIGTERM) or, with `--window-secs`, until the window
 /// closes.
 pub(super) async fn discover(options: DiscoverOpts) -> Result<()> {
+    // A browse joins the directory under the runtime base too: it cleans up after killed members.
+    super::session::sweep_leftovers();
     // Reach the directory over the chosen lookups (default all-on). Must
     // match the lookups the advertiser used — an mDNS-only advertiser is
     // found only by an mDNS-only `discover`.

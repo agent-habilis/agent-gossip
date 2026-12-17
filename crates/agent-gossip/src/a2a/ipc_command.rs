@@ -56,6 +56,11 @@ pub(crate) enum IpcCommand {
         #[serde(flatten)]
         read: PollRead,
     },
+    /// Confirm that the session read every event up to `through`: a plugin delivered the turn of a
+    /// watch batch, or read its gap. The daemon moves its read cursor forward only, never past its
+    /// newest event, owes the read receipts of what it passes, and answers where the cursor stands.
+    #[serde(rename = "ack")]
+    Ack { mesh: MeshId, through: u64 },
     /// Arm an RTT round: the daemon broadcasts a ping probe, collects
     /// pongs for a fixed window, and emits a `ping_report` on its
     /// `--output json` stream. When `wait` is false (default), the ack is
@@ -160,6 +165,7 @@ impl Addressed for IpcCommand {
             IpcCommand::Broadcast { mesh, .. }
             | IpcCommand::Msg { mesh, .. }
             | IpcCommand::Poll { mesh, .. }
+            | IpcCommand::Ack { mesh, .. }
             | IpcCommand::Ping { mesh, .. }
             | IpcCommand::A2aStatus { mesh, .. }
             | IpcCommand::A2aArtifact { mesh, .. }
@@ -381,6 +387,21 @@ impl IpcRequest<'_> {
         false
     }
 
+    async fn ack(self, through: u64) -> bool {
+        let Self {
+            resp_tx,
+            state,
+            app,
+            context,
+            ..
+        } = self;
+        let read_through = app.surfaced.ack(through, tokio::time::Instant::now());
+        receipt::send_read_receipts(app, state, context).await;
+        let _ = resp_tx
+            .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());
+        false
+    }
+
     async fn ping(self, wait: bool) -> bool {
         let Self {
             resp_tx,
@@ -496,6 +517,7 @@ impl IpcRequest<'_> {
             resp_tx,
             output,
             state,
+            app,
             context,
             ..
         } = self;
@@ -511,6 +533,10 @@ impl IpcRequest<'_> {
         )
         .await;
         let (response, broadcast) = state_merge_response(outcome.map_err(anyhow::Error::from));
+        // Only this agent writes its own meta entry: through this IPC merge, or the localhost A2A one.
+        if channel == Channel::Meta {
+            app.sync_graph_role(state);
+        }
         let _ = resp_tx.send(response);
         broadcast
     }
@@ -621,6 +647,7 @@ pub(crate) async fn handle_ipc_command(
             request.direct_message(to, body).await
         }
         IpcCommand::Poll { mesh: _, read } => request.poll(read).await,
+        IpcCommand::Ack { mesh: _, through } => request.ack(through).await,
         IpcCommand::Ping { mesh: _, wait } => request.ping(wait).await,
         IpcCommand::A2aStatus {
             mesh: _,
@@ -1190,7 +1217,7 @@ mod tests {
     fn ipc_command_poll_no_after_skips_field() {
         let command = IpcCommand::Poll {
             mesh: MeshId::from("test"),
-            read: PollRead::Drain,
+            read: PollRead::Drain { long: false },
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(

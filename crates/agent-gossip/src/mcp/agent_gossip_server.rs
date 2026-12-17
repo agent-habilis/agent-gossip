@@ -22,7 +22,6 @@ use super::bell_command::{self, TOPIC_SETTLE_SECS};
 use super::daemon_bridge::{
     DaemonBridge, DaemonLaunch, DaemonTuning, ResolvedDaemon, session_refusal, terminal_join_error,
 };
-use super::daemon_cursor::DaemonCursor;
 use super::joined_gossip::JoinedGossip;
 use super::joined_room::JoinedRoom;
 use super::mcp_task_registry::McpTaskRegistry;
@@ -43,6 +42,7 @@ use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
+use crate::cli::session;
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
@@ -432,22 +432,26 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Return buffered events from your gossip. The server auto-tracks a `seq` cursor so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching."
+        description = "Return buffered events from your gossip. The daemon tracks what this session read, events a plugin already delivered included, so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching."
     )]
     async fn fetch_messages(
         &self,
         Parameters(args): Parameters<FetchMessagesArgs>,
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve().await?;
-        let tracked = DaemonCursor::of_process(daemon.process);
-        let cursor = args.after.unwrap_or_else(|| tracked.read());
+        // Only the agent's own cursor-less read moves the daemon's read cursor: a replay or a peek
+        // must not confirm a batch that a plugin still has to deliver.
+        let read = match (args.after, args.peek) {
+            (None, false) => PollRead::Drain { long: args.long },
+            (after, peek) => PollRead::new(after, args.long, peek),
+        };
         let raw = self
             .bridge
             .send_ipc(
                 &daemon,
                 &IpcCommand::Poll {
                     mesh: daemon.mesh.clone(),
-                    read: PollRead::new(Some(cursor), args.long, args.peek),
+                    read,
                 },
             )
             .await?;
@@ -458,7 +462,6 @@ impl AgentGossipServer {
                 missed_before: None,
                 lost_to_bytes: None,
                 lost_bytes: None,
-                cursor_error: None,
             });
         }
         // The poll answers its entries as an array, or a refusal as an object: only the refusal is read
@@ -493,21 +496,12 @@ impl AgentGossipServer {
             .as_ref()
             .and_then(|value| value.get("seq"))
             .and_then(serde_json::Value::as_u64);
-        let mut cursor_error = None;
-        if args.after.is_none()
-            && !args.peek
-            && let Some(seq) = current_seq
-            && let Err(error) = self.bridge.save_cursor(&tracked, seq).await
-        {
-            cursor_error = Some(format!("save the fetch cursor: {error}"));
-        }
         ok_json(FetchMessagesResult {
             messages: entries,
             current_seq,
             missed_before,
             lost_to_bytes,
             lost_bytes,
-            cursor_error,
         })
     }
 
@@ -1009,6 +1003,8 @@ async fn run_discover_gossips(args: DiscoverMeshesArgs) -> Result<CallToolResult
     const GRACE: Duration = Duration::from_millis(1500);
     const MAX: Duration = Duration::from_secs(8);
 
+    // A browse joins the directory under the runtime base too: it cleans up after killed members.
+    session::sweep_leftovers();
     let mut directory = Directory::open(args.directory.as_deref(), LookupSet::default())
         .await
         .map_err(|error| match error {

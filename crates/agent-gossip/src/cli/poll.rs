@@ -16,6 +16,7 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     let PollOpts {
         after,
         long,
+        watch,
         settle_secs,
         max_secs,
         ..
@@ -45,6 +46,9 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
         }
         PollIdentity::Session { gossip, nickname } => (gossip, nickname),
     };
+    if watch {
+        return watch_once(mesh, &nickname).await;
+    }
     let bell_mesh = mesh.to_string();
     let mut bell_lock = None;
     let mut settle = settle_secs.map(std::time::Duration::from_secs);
@@ -107,4 +111,23 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
             tokio::time::sleep(remaining).await;
         }
     }
+}
+
+/// One watch request: the daemon answers at once when the session has news, else parks it. Every
+/// answer is printed as it came, the shutdown marker included, so the plugin tells a stopped daemon
+/// from a quiet park. The bell lock is held meanwhile: a watching plugin is the reader `peers`
+/// reports.
+async fn watch_once(mesh: MeshId, nickname: &Nickname) -> Result<()> {
+    let _bell_lock = super::bell::acquire(mesh.as_ref(), nickname.as_str()).await;
+    let command = IpcCommand::Poll {
+        mesh,
+        read: PollRead::Watch,
+    };
+    let response = super::send::send(&command, nickname).await?;
+    anyhow::ensure!(
+        !response.is_empty(),
+        "gossip daemon closed the connection without a response (shutting down?)"
+    );
+    println!("{response}");
+    Ok(())
 }

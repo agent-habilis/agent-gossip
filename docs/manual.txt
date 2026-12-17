@@ -270,8 +270,8 @@ COMMANDS
                      is the daemon's own process id. `leave` and `session`
                      read the registry of the daemons, not this file, to find
                      a running daemon. A stale file whose pid is gone (SIGKILL,
-                     power loss) is swept by the next `leave`, `session`, or
-                     daemon startup while `.key` and `.run` stay for
+                     power loss) is swept by the next `leave`, directory
+                     browse, or daemon startup while `.key` and `.run` stay for
                      crash-restart; an explicit `leave` removes `.key` and
                      `.run` once the daemon stops (see `leave`). Gate on the
                      `ready` flag with `agent-gossip ready` (see "READINESS AND
@@ -1004,14 +1004,16 @@ COMMANDS
               is true when it got it: the daemon has ended. A daemon that
               ended on that SIGTERM has removed its files. A daemon that
               was killed (SIGKILL) while leave waited also frees the lock,
-              and its files stay until a later leave or session removes
-              them, as the next paragraph says.
+              and its files stay until a later leave, browse or daemon start
+              removes them, as the next paragraph says.
 
-              leave and session remove one more thing: a `<nick>.tracing.log`
+              leave, a directory browse (discover, a2a discover, the MCP
+              discover_gossips) and daemon startup remove one more thing: a
+              `<nick>.tracing.log`
               that has no socket beside it and is 7 days old, and the
               folder that this removal empties. A daemon that dies by
               SIGKILL (or power loss) leaves its socket, its chunk folder
-              and its state file. leave, session, and daemon startup remove
+              and its state file. leave, a browse, and daemon startup remove
               the socket, the chunk folder, and the stale state file of each
               such member of any gossip in the runtime folder: the record in
               its lock file names a process that is gone (or a process with
@@ -1097,13 +1099,14 @@ COMMANDS
               "pubkey" is the author key of the daemon in hex, the slot of
               its meta entry. "member" is the stable member key of the daemon
               in hex, or null. "bell" is true while a `poll --long` bell for that session
-              is running. "started_at_ms" is the time the daemon took its
-              member lock, in milliseconds since the epoch. prints:
+              is running. "graph" is the graph node the agent holds
+              ({"node","instance"}), which the daemon records from its own
+              meta entry; it is left out when the agent holds none. prints:
 
                 {"ok":true,
                  "sessions":[{"gossip":"<hash>","name":"cool-team",
                               "nickname":"swift-cedar","pubkey":"<hex>",
-                              "pid":34299,"started_at_ms":1765400000000,
+                              "pid":34299,"graph":{"node":"worker"},
                               "bell":true}],
                  "other_sessions":0}
 
@@ -2038,8 +2041,10 @@ MCP SERVER
          {"unread":{"gossip","name","count"},"note"} while messages that no
          read has served wait, so any call tells the agent to fetch.
 
-       The server tracks an implicit cursor, so a bare fetch_messages()
-       returns only new traffic.
+       The daemon tracks what the session read, so a bare fetch_messages()
+       returns only new traffic, and nothing a plugin already delivered: a
+       plugin confirms each turn it delivers, and a fetch with after or peek
+       marks nothing read.
 
        PROMPTS
               The workflow playbooks are MCP prompts: orchestrate (argument

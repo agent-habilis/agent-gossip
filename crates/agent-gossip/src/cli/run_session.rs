@@ -81,6 +81,7 @@ pub(super) async fn run_session(
     // waits would let the claim go while its daemon still starts.
     let claim = ownership.owner.map(SessionClaim::take).transpose()?;
     leftovers::sweep_dead_members(&crate::runtime_base());
+    leftovers::sweep_logs(&crate::runtime_base());
     let state_file = shared.state_file.clone();
     let ready_seen = Arc::new(AtomicBool::new(false));
     if let Some(claim) = claim {

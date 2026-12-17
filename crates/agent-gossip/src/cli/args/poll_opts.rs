@@ -25,7 +25,7 @@ pub(crate) struct PollOpts {
 
     /// Debug/recovery read: only return events surfaced after this sequence
     /// number, without touching the daemon's read cursor. Hidden — a plain
-    /// `poll` tracks the cursor for you (it serves everything not yet served
+    /// `poll` tracks the cursor for you (it serves everything not yet read
     /// and remembers where you are).
     #[arg(long, hide = true)]
     pub after: Option<u64>,
@@ -39,6 +39,14 @@ pub(crate) struct PollOpts {
     /// Omit for an immediate read.
     #[arg(long)]
     pub long: bool,
+
+    /// A plugin's push watch: wait up to one daemon park (~60s) for the events this session has
+    /// not confirmed, print them once as a JSON array, and exit. An event shown before comes back
+    /// only while it is a turn still to deliver, with `"repeat":true`. Confirm a delivered turn
+    /// with `agent-gossip ack`. Prints `[]` when the park ends quietly or another watch replaced
+    /// this one, and `{"shutdown":true}` when the daemon stops.
+    #[arg(long, hide = true, conflicts_with_all = ["after", "long"])]
+    pub watch: bool,
 
     /// Wait this many seconds before the bell starts listening. The bell
     /// counts as armed during the wait, which a shell `sleep` before the
@@ -225,7 +233,7 @@ mod tests {
     }
 
     /// `--after` is hidden from help but must keep parsing: it is the
-    /// debug and recovery replay, which the plugins' receive loops use.
+    /// debug and recovery replay, which marks nothing read.
     #[test]
     fn hidden_after_still_parses() {
         let cli = parse(&[

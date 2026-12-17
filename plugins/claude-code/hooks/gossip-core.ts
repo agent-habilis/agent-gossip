@@ -19,8 +19,8 @@ export interface RoomEntry {
   peer_count?: number;
   pid?: number;
   password?: boolean;
-  /** The wall-clock start of the room's daemon, in milliseconds since the epoch. */
-  started_at_ms?: number;
+  /** This agent's role in a graph, which the daemon records from its own meta entry. */
+  graph?: GraphRole;
 }
 
 export interface PeerEntry {
@@ -64,6 +64,8 @@ export interface SurfacedEvent {
   is_visible?: boolean;
   /** The daemon's verdict: whether this event asks the agent to act. */
   wakes?: boolean;
+  /** A watch showed it before: a turn still to deliver, or a gap already reported. */
+  repeat?: boolean;
   reason?: string;
   peer?: string;
   /** A `task_overdue`: seconds since the worker's last check-in. */
@@ -286,6 +288,69 @@ export function maxSeqOf(events: readonly (SurfacedEvent | null)[], floor: numbe
   return maxSeq;
 }
 
+/** What one `poll --watch` answer asks of a plugin, read the same way by every harness. */
+export interface WatchBatch {
+  /** The daemon stopped: the room ended. */
+  shutdown: boolean;
+  /** A gap the watch reports for the first time, to log. A repeat is left out. */
+  gap: SurfacedEvent | null;
+  /** Any gap, reported before or not: a plugin that delivers it inside its turn, as agy does, needs it. */
+  anyGap: SurfacedEvent | null;
+  /** The events shown for the first time: they go on the task board and in the log. */
+  fresh: SurfacedEvent[];
+  /** The notices among them, to log. They never wake the agent. */
+  notices: SurfacedEvent[];
+  /** The events to deliver as one turn, repeats included: a turn waits until it entered. */
+  waking: SurfacedEvent[];
+  /** The seq to `ack` once the turn entered: the newest event, or the seq before a gap. */
+  through: number;
+  /** A gap is confirmed by an `ack` even with no turn: the daemon moves past notices by itself. */
+  ackWithoutTurn: boolean;
+  /** An event that can change the header: a peer came or went, or a meta document changed. */
+  roomChanged: boolean;
+}
+
+/** Whether an event can change the header: a peer joined, left, timed out or came back, or the agent's own meta changed. */
+function changesRoom(ev: SurfacedEvent, ownNickname: string | undefined): boolean {
+  if (ev.type === 'presence') return ev.subtype === 'joined' || ev.subtype === 'left';
+  if (ev.event === 'peer_timeout' || ev.event === 'peer_return') return true;
+  return ev.event === 'meta' && isOwn(ev, ownNickname);
+}
+
+/** The answer of `poll --watch` as a batch, or `null` when it is not one: an error waits and retries. */
+export function readWatchAnswer(stdout: string | null | undefined, ownNickname: string | undefined): WatchBatch | null {
+  const trimmed = (stdout ?? '').trim();
+  if (trimmed === '{"shutdown":true}') {
+    return { shutdown: true, gap: null, anyGap: null, fresh: [], notices: [], waking: [], through: 0, ackWithoutTurn: false, roomChanged: true };
+  }
+  const answer = parseEventArray(trimmed);
+  if (answer === null) return null;
+  const { gap, events } = splitGap(answer);
+  const fresh = events.filter((ev) => !ev.repeat);
+  const missedBefore = typeof gap?.missed_before === 'number' ? gap.missed_before : 0;
+  return {
+    shutdown: false,
+    gap: gap && !gap.repeat ? gap : null,
+    anyGap: gap,
+    fresh,
+    notices: splitPolledEvents(fresh, ownNickname).notices,
+    waking: splitPolledEvents(events, ownNickname).waking,
+    through: maxSeqOf(events, Math.max(0, missedBefore - 1)),
+    ackWithoutTurn: gap !== null,
+    roomChanged: fresh.some((ev) => changesRoom(ev, ownNickname)),
+  };
+}
+
+/** The argv of one watch of a room's daemon. */
+export function watchArgs(room: { gossip: string; nickname: string }): string[] {
+  return ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--watch'];
+}
+
+/** The argv that confirms the session read a room's events up to `through`. */
+export function ackArgs(room: { gossip: string; nickname: string }, through: number): string[] {
+  return ['ack', '--gossip', room.gossip, '--nickname', room.nickname, '--through', String(through)];
+}
+
 /**
  * The room that `agent-gossip session` reports for the session, or `null` when it is in none or the answer
  * cannot be read. A session is in one room at a time, so the list holds at most one entry.
@@ -303,30 +368,6 @@ export function parseSessionRoom(stdout: string): RoomEntry | null {
 /** One key per joined daemon: a room, the nickname in it, and the daemon's pid. */
 export function watcherKey(room: { gossip: string; nickname?: string; pid?: number }): string {
   return `${room.gossip}:${room.nickname ?? ''}:${room.pid ?? ''}`;
-}
-
-/**
- * This agent's graph role from a gossip meta document. Its own entry is the one keyed by its pubkey;
- * only where the session gave no pubkey is it found by nickname. With a pubkey and no entry yet (just
- * joined), there is no role: another entry with the same nickname is a departed key or a peer's.
- * `null` when the agent holds no node.
- */
-export function graphRoleOf(document: unknown, room: RoomEntry): GraphRole | null {
-  if (!document || typeof document !== 'object') return null;
-  const entries = document as Record<string, unknown>;
-  const own = room.pubkey
-    ? entries[room.pubkey]
-    : Object.values(entries).find(
-        (entry) =>
-          Boolean(room.nickname) &&
-          typeof entry === 'object' &&
-          entry !== null &&
-          (entry as { nickname?: unknown }).nickname === room.nickname,
-      );
-  if (!own || typeof own !== 'object') return null;
-  const { node, instance } = own as { node?: unknown; instance?: unknown };
-  if (typeof node !== 'string' || !node) return null;
-  return typeof instance === 'string' && instance ? { node, instance } : { node };
 }
 
 const ENDED_TASK_STATES = new Set(['failed', 'rejected', 'canceled']);
@@ -859,13 +900,6 @@ export type RunCli = (args: string[]) => Promise<string | null>;
 
 function roomArgs(room: RoomEntry & { nickname: string }): string[] {
   return ['--gossip', room.gossip, '--nickname', room.nickname];
-}
-
-/** The graph node this session holds in its room, from the room's meta. */
-export async function readGraphRole(run: RunCli, room: RoomEntry | null): Promise<GraphRole | null> {
-  if (!room?.nickname) return null;
-  const out = await run(['meta', 'get', ...roomArgs({ ...room, nickname: room.nickname })]);
-  return out ? graphRoleOf(parseMetaDocument(out), room) : null;
 }
 
 /** The `/gossip-status` report of the session's room, its roster and meta asked at once. */

@@ -17,7 +17,7 @@ import {
   layoutTaskRows,
   formatTaskSummaryHeader,
   formatToolSummary,
-  graphRoleOf,
+  readWatchAnswer,
   isHiddenByEnv,
   isWorkingTask,
   parseSessionRoom,
@@ -180,25 +180,28 @@ test('the header names the graph role and instance when the agent holds a node',
   );
 });
 
-test('the graph role is read from the own meta entry, by pubkey or else by nickname', () => {
-  const document = {
-    k1: { nickname: 'foam-stair', node: 'leader', instance: '1df4656', leader: true },
-    k2: { node: 'worker', instance: '1df4656' },
-    k3: { nickname: 'loner' },
-  };
-  expect(graphRoleOf(document, { gossip: 'g', nickname: 'x', pubkey: 'k2' })).toEqual({
-    node: 'worker',
-    instance: '1df4656',
-  });
-  expect(graphRoleOf(document, { gossip: 'g', nickname: 'foam-stair' })).toEqual({
-    node: 'leader',
-    instance: '1df4656',
-  });
-  expect(graphRoleOf(document, { gossip: 'g', nickname: 'loner' })).toBeNull();
-  expect(
-    graphRoleOf(document, { gossip: 'g', nickname: 'foam-stair', pubkey: 'k-new' }),
-  ).toBeNull();
-  expect(graphRoleOf(null, { gossip: 'g', nickname: 'loner' })).toBeNull();
+test('a watch answer is read once for every harness: repeats, gaps, notices and the seq to ack', () => {
+  const answer = JSON.stringify([
+    { event: 'gap', missed_before: 10 },
+    { seq: 11, event: 'message', type: 'presence', subtype: 'joined', author: 'bob', display: '💬 <bob> has joined' },
+    { seq: 12, event: 'message', type: 'msg', author: 'bob', to: 'alice', display: '💬 <bob> → <alice>: hi', wakes: true, repeat: true },
+  ]);
+  const batch = readWatchAnswer(answer, 'alice');
+  expect(batch?.gap?.missed_before, 'a gap reported for the first time is logged').toBe(10);
+  expect(batch?.fresh.map((ev) => ev.seq), 'a repeat is not applied or logged again').toEqual([11]);
+  expect(batch?.waking.map((ev) => ev.seq), 'a turn still to deliver stays in the turn').toEqual([12]);
+  expect(batch?.through, 'the ack covers the batch').toBe(12);
+  expect(batch?.roomChanged, 'a join changes the header').toBe(true);
+
+  const gapOnly = readWatchAnswer(JSON.stringify([{ event: 'gap', missed_before: 40 }]), 'alice');
+  expect(gapOnly?.through, 'a gap alone is confirmed up to the seq before it').toBe(39);
+  expect(gapOnly?.ackWithoutTurn, 'a gap is confirmed with no turn').toBe(true);
+  const repeatedGap = readWatchAnswer(JSON.stringify([{ event: 'gap', missed_before: 40, repeat: true }]), 'alice');
+  expect(repeatedGap?.gap, 'a gap reported before is not logged again').toBeNull();
+  expect(repeatedGap?.anyGap?.missed_before, 'a harness that posts the gap in its turn still sees it').toBe(40);
+
+  expect(readWatchAnswer('{"shutdown":true}', 'alice')?.shutdown, 'a stopped daemon ends the watch').toBe(true);
+  expect(readWatchAnswer('{"ok":false,"error":"x"}', 'alice'), 'an error is no batch: the loop retries').toBeNull();
 });
 
 test('only 1 and true hide the header', () => {
@@ -757,21 +760,25 @@ function answerGraphRoom(on: On, env: Record<string, string> = {}): void {
       return ran(
         JSON.stringify({
           sessions: [
-            { gossip: 'graphroom01', name: 'dawn-abyss', nickname: 'equal-stoop', pubkey: 'k2', peer_count: 4, pid: 80 },
+            {
+              gossip: 'graphroom01',
+              name: 'dawn-abyss',
+              nickname: 'equal-stoop',
+              pubkey: 'k2',
+              peer_count: 4,
+              pid: 80,
+              graph: { node: 'worker', instance: '1df4656' },
+            },
           ],
         }),
       );
     }
-    if (argv[1] === 'meta') {
-      return ran(JSON.stringify({ ok: true, document: { k2: { node: 'worker', instance: '1df4656' } } }));
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
     return ran('', 1);
   });
   answerSessionLifecycle(on, env);
 }
 
-test('the band header shows the graph role from the room meta', async ($, on) => {
+test('the band header shows the graph role the session reports', async ($, on) => {
   const clock = mock.clock(on);
   answerGraphRoom(on);
 
@@ -814,7 +821,6 @@ test('with the header hidden, a blank row still sits above the task list', async
         JSON.stringify({ sessions: [{ gossip: 'padroom00001', name: 'dawn-abyss', nickname: 'alice', pid: 82 }] }),
       );
     }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
     if (argv[1] === 'poll') {
       longPolls += 1;
       if (longPolls > 1) return ran('', 1);
@@ -942,7 +948,6 @@ for (const hidden of [false, true]) {
           }),
         );
       }
-      if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
       if (argv[1] === 'poll') {
         longPolls += 1;
         if (longPolls === 1) {
@@ -993,119 +998,67 @@ test('two refreshes at once share one run, so a slow one cannot write stale room
   expect(sessionCalls).toBe(1);
 });
 
-test('the long poll starts only after a seed snapshot succeeds', async ($, on) => {
-  const clock = mock.clock(on);
-  let seedAttempts = 0;
-  const longPollAfter: string[] = [];
+/**
+ * A daemon for the watch loop: each `poll --watch` gets the next answer of `answers` (a batch, or a
+ * promise to settle later), then the empty answer of a quiet park; each `ack` is recorded.
+ */
+function answerWatch(
+  on: On,
+  room: Record<string, unknown> | (() => Record<string, unknown> | null),
+  answers: Array<unknown[] | Promise<ReturnType<typeof ran>>>,
+  seen: { watches: number; acks: number[] },
+): void {
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
     const argv = event.argv;
     if (argv[1] === 'session') {
-      return ran(JSON.stringify({ sessions: [{ gossip: 'seedroom0001', nickname: 'alice', pid: 77, started_at_ms: -1 }] }));
+      const current = typeof room === 'function' ? room() : room;
+      return ran(JSON.stringify({ sessions: current ? [current] : [] }));
     }
-    if (argv[1] === 'poll' && !argv.includes('--long')) {
-      seedAttempts += 1;
-      return seedAttempts === 1 ? ran('', 1) : ran(JSON.stringify([{ seq: 7, event: 'message', type: 'msg' }]));
+    if (argv[1] === 'poll' && argv.includes('--watch')) {
+      const answer = answers[seen.watches];
+      seen.watches += 1;
+      if (answer instanceof Promise) return answer;
+      return ran(JSON.stringify(answer ?? []));
     }
-    if (argv[1] === 'poll') {
-      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
-      return ran('', 1);
+    if (argv[1] === 'ack') {
+      seen.acks.push(Number(argv[argv.indexOf('--through') + 1]));
+      return ran('{"ok":true}');
     }
     return ran('');
   });
-  answerSessionLifecycle(on);
+}
 
-  await $.session.start({ cwd: '/tmp' } as never);
-  await clock.settle();
-  expect(seedAttempts).toBe(1);
-  expect(longPollAfter).toEqual([]);
-
-  await clock.advance(1000);
-  await $.session.end({ sessionId: 'seed' } as never);
-
-  expect(seedAttempts).toBe(2);
-  expect(longPollAfter[0]).toBe('7');
-});
-
-test('a room joined mid-session is not seeded, so a brief in its first seconds wakes Claude', async ($, on) => {
+test('a room joined mid-session delivers its first brief, with no seed to swallow it', async ($, on) => {
   const clock = mock.clock(on);
   let joined = false;
-  let seedPolls = 0;
-  const longPollAfter: string[] = [];
+  const seen = { watches: 0, acks: [] as number[] };
   const submitted: string[] = [];
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      const sessions = joined ? [{ gossip: 'lateroom0001', nickname: 'alice', pid: 79 }] : [];
-      return ran(JSON.stringify({ sessions }));
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) {
-      seedPolls += 1;
-      return ran('[]');
-    }
-    if (argv[1] === 'poll') {
-      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
-      if (longPollAfter.length === 1) {
-        return ran(
-          JSON.stringify([
-            {
-              seq: 2,
-              event: 'message',
-              type: 'msg',
-              author: 'lead',
-              display: '💬 <lead> → <alice>: your part',
-              wakes: true,
-            },
-          ]),
-        );
-      }
-      return ran('', 1);
-    }
-    return ran('');
-  });
+  const brief = { seq: 2, event: 'message', type: 'msg', author: 'lead', display: '💬 <lead> → <alice>: your part', wakes: true };
+  answerWatch(on, () => (joined ? { gossip: 'lateroom0001', nickname: 'alice', pid: 79 } : null), [[brief]], seen);
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
-    return { drop: 'recorded by the test' };
+    return { text: event.text };
   });
   answerSessionLifecycle(on);
 
   await $.session.start({ cwd: '/tmp' } as never);
   await clock.settle();
   joined = true;
-  await clock.advance(5000);
+  await clock.advance(15000);
   await $.session.end({ sessionId: 'late' } as never);
 
-  expect(seedPolls).toBe(0);
-  expect(longPollAfter[0]).toBe('0');
   expect(submitted).toHaveLength(1);
   expect(submitted[0]).toContain('your part');
+  expect(seen.acks, 'the delivered turn is confirmed').toEqual([2]);
 });
 
-test('a waking batch that Claude Code drops stays pending', async ($, on) => {
+test('a waking batch that Claude Code drops is not confirmed', async ($, on) => {
   const clock = mock.clock(on);
-  const longPollAfter: string[] = [];
+  const seen = { watches: 0, acks: [] as number[] };
   const submitted: string[] = [];
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      return ran(JSON.stringify({ sessions: [{ gossip: 'droproom0001', nickname: 'alice', pid: 78 }] }));
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
-    if (argv[1] === 'poll') {
-      longPollAfter.push(argv[argv.indexOf('--after') + 1] ?? '');
-      if (longPollAfter.length === 1) {
-        return ran(
-          JSON.stringify([
-            { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true },
-          ]),
-        );
-      }
-      return ran('', 1);
-    }
-    return ran('');
-  });
+  const hi = { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true };
+  answerWatch(on, { gossip: 'droproom0001', nickname: 'alice', pid: 78 }, [[hi]], seen);
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
     return { drop: 'a Stop stands' };
@@ -1118,7 +1071,8 @@ test('a waking batch that Claude Code drops stays pending', async ($, on) => {
   await $.session.end({ sessionId: 'drop' } as never);
 
   expect(submitted).toHaveLength(1);
-  expect(longPollAfter[1]).toBe('0');
+  expect(seen.acks, 'a turn that never entered stays pending in the daemon').toEqual([]);
+  expect(seen.watches, 'the loop watches again for the pending turn').toBeGreaterThan(1);
 });
 
 test('a task that a peer ends as completed, failed, rejected or canceled wakes Claude', () => {
@@ -1345,46 +1299,6 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-test('a failed startup lookup still seeds a preexisting room', async ($, on) => {
-  const clock = mock.clock(on);
-  let sessionCalls = 0;
-  let seedPolls = 0;
-  const submitted: string[] = [];
-  const retained = JSON.stringify([
-    { seq: 4, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: old brief' },
-  ]);
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      sessionCalls += 1;
-      if (sessionCalls === 1) return ran('', 1);
-      return ran(JSON.stringify({ sessions: [{ gossip: 'oldroom00001', nickname: 'alice', pid: 90, started_at_ms: -1 }] }));
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) {
-      seedPolls += 1;
-      return ran(retained);
-    }
-    if (argv[1] === 'poll') {
-      return argv[argv.indexOf('--after') + 1] === '0' ? ran(retained) : ran('', 1);
-    }
-    return ran('');
-  });
-  on('prompt.submit', (_$, event) => {
-    submitted.push(event.text);
-    return { text: event.text };
-  });
-  answerSessionLifecycle(on);
-
-  await $.session.start({ cwd: '/tmp' } as never);
-  await clock.settle();
-  await clock.advance(3000);
-  await $.session.end({ sessionId: 'seed-after-failure' } as never);
-
-  expect(seedPolls).toBe(1);
-  expect(submitted).toEqual([]);
-});
-
 test('a poll that answers an error object waits before the next poll', async ($, on) => {
   const clock = mock.clock(on);
   let longPolls = 0;
@@ -1394,7 +1308,6 @@ test('a poll that answers an error object waits before the next poll', async ($,
     if (argv[1] === 'session') {
       return ran(JSON.stringify({ sessions: [{ gossip: 'errroom00001', nickname: 'alice', pid: 91 }] }));
     }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
     if (argv[1] === 'poll') {
       longPolls += 1;
       // The bound ends a loop that never waits, so the test fails and does not hang.
@@ -1425,7 +1338,6 @@ test('a watcher whose room left and came back stops, and leaves its successor ru
       const sessions = inRoom ? [{ gossip: 'backroom0001', nickname: 'alice', pid: 92 }] : [];
       return ran(JSON.stringify({ sessions }));
     }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
     if (argv[1] === 'poll') {
       longPolls += 1;
       return longPolls === 1 ? firstLongPoll.promise : ran('', 1);
@@ -1447,7 +1359,7 @@ test('a watcher whose room left and came back stops, and leaves its successor ru
   await $.command.run(status);
   await clock.settle();
   firstLongPoll.resolve(
-    ran(JSON.stringify([{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi' }])),
+    ran(JSON.stringify([{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true }])),
   );
   await clock.settle();
   const pollsBeforeRetry = longPolls;
@@ -1459,31 +1371,23 @@ test('a watcher whose room left and came back stops, and leaves its successor ru
   expect(successorPolled).toBe(true);
 });
 
-test('a gap marker logs the loss and is not an event', async ($, on) => {
+test('a gap marker logs the loss, is not an event, and is confirmed with no turn', async ($, on) => {
   const clock = mock.clock(on);
-  let longPolls = 0;
+  const seen = { watches: 0, acks: [] as number[] };
   const logged: string[] = [];
   const appended: string[] = [];
   const submitted: string[] = [];
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      return ran(JSON.stringify({ sessions: [{ gossip: 'gaproom00001', nickname: 'alice', pid: 93 }] }));
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran(JSON.stringify([{ seq: 3, event: 'info' }]));
-    if (argv[1] === 'poll') {
-      longPolls += 1;
-      if (longPolls > 1) return ran('', 1);
-      return ran(
-        JSON.stringify([
-          { event: 'gap', missed_before: 40, lost_to_bytes: 2, lost_bytes: 900 },
-          { seq: 40, event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
-        ]),
-      );
-    }
-    return ran('');
-  });
+  answerWatch(
+    on,
+    { gossip: 'gaproom00001', nickname: 'alice', pid: 93 },
+    [
+      [
+        { event: 'gap', missed_before: 40, lost_to_bytes: 2, lost_bytes: 900 },
+        { seq: 40, event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
+      ],
+    ],
+    seen,
+  );
   on('ui.log', (_$, event) => {
     logged.push(String((event as { text?: unknown }).text ?? JSON.stringify(event)));
     return { value: undefined };
@@ -1510,32 +1414,17 @@ test('a gap marker logs the loss and is not an event', async ($, on) => {
   expect(gapLine).toContain('900 bytes');
   expect(submitted).toEqual([]);
   expect(appended).toEqual([gapLine, '💬 <bob> has joined in #gaproom00001']);
+  expect(seen.acks, 'the gap is confirmed through the batch, so the daemon stops reporting it').toEqual([40]);
 });
 
-test('a dropped batch is submitted again and the cursor moves once Claude takes it', async ($, on) => {
+test('a dropped batch is submitted again and confirmed once Claude takes it', async ($, on) => {
   const clock = mock.clock(on);
-  const longPollAfter: string[] = [];
+  const seen = { watches: 0, acks: [] as number[] };
   const submitted: string[] = [];
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      return ran(JSON.stringify({ sessions: [{ gossip: 'takeroom0001', nickname: 'alice', pid: 94 }] }));
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
-    if (argv[1] === 'poll') {
-      const after = argv[argv.indexOf('--after') + 1] ?? '';
-      longPollAfter.push(after);
-      // The bound ends a cursor that never moves, so the test fails and does not hang.
-      if (after !== '0' || longPollAfter.length > 3) return ran('', 1);
-      return ran(
-        JSON.stringify([
-          { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true },
-        ]),
-      );
-    }
-    return ran('');
+  const hi = (repeat: boolean) => ({
+    seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true, ...(repeat ? { repeat } : {}),
   });
+  answerWatch(on, { gossip: 'takeroom0001', nickname: 'alice', pid: 94 }, [[hi(false)], [hi(true)]], seen);
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
     return submitted.length === 1 ? { drop: 'a Stop stands' } : { text: event.text };
@@ -1547,8 +1436,8 @@ test('a dropped batch is submitted again and the cursor moves once Claude takes 
   await clock.advance(1000);
   await $.session.end({ sessionId: 'take' } as never);
 
-  expect(submitted).toHaveLength(2);
-  expect(longPollAfter.slice(0, 3)).toEqual(['0', '0', '3']);
+  expect(submitted, 'the repeat of the dropped turn is delivered').toHaveLength(2);
+  expect(seen.acks, 'only the turn that entered is confirmed').toEqual([3]);
 });
 
 test('a watcher logs presence and events_lost lines and does not wake Claude', async ($, on) => {
@@ -1563,7 +1452,6 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
     if (argv[1] === 'session') {
       return ran(JSON.stringify({ sessions: [{ gossip: 'logroom00001', nickname: 'alice', pid: 95 }] }));
     }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
     if (argv[1] === 'poll') {
       longPolls += 1;
       if (longPolls > 1) return ran('', 1);
@@ -1603,31 +1491,22 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
 
 test('a gap notice is logged once while its waking batch waits for Claude', async ($, on) => {
   const clock = mock.clock(on);
-  const longPollAfter: string[] = [];
+  const seen = { watches: 0, acks: [] as number[] };
   const logged: string[] = [];
   const appended: string[] = [];
   const submitted: string[] = [];
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      return ran(JSON.stringify({ sessions: [{ gossip: 'gapretry0001', nickname: 'alice', pid: 96 }] }));
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
-    if (argv[1] === 'poll') {
-      const after = argv[argv.indexOf('--after') + 1] ?? '';
-      longPollAfter.push(after);
-      // The bound ends a cursor that never moves, so the test fails and does not hang.
-      if (after !== '0' || longPollAfter.length > 3) return ran('', 1);
-      return ran(
-        JSON.stringify([
-          { event: 'gap', missed_before: 40 },
-          { seq: 40, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true },
-        ]),
-      );
-    }
-    return ran('');
+  const hi = (repeat: boolean) => ({
+    seq: 40, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true, ...(repeat ? { repeat } : {}),
   });
+  answerWatch(
+    on,
+    { gossip: 'gapretry0001', nickname: 'alice', pid: 96 },
+    [
+      [{ event: 'gap', missed_before: 40 }, hi(false)],
+      [{ event: 'gap', missed_before: 40, repeat: true }, hi(true)],
+    ],
+    seen,
+  );
   on('ui.log', (_$, event) => {
     logged.push(String((event as { text?: unknown }).text ?? JSON.stringify(event)));
     return { value: undefined };
@@ -1651,184 +1530,60 @@ test('a gap notice is logged once while its waking batch waits for Claude', asyn
   expect(submitted).toHaveLength(2);
   expect(logged.filter((line) => line.includes('before seq 40'))).toHaveLength(1);
   expect(appended.filter((line) => line.includes('before seq 40')), 'the transcript gets the notice once too').toHaveLength(1);
+  expect(seen.acks).toEqual([40]);
 });
 
-function answerLateDaemon(on: On, startedAtMs: number, seen: { seedPolls: number; submitted: string[] }): void {
-  let sessionCalls = 0;
-  const brief = JSON.stringify([
-    { seq: 1, event: 'message', type: 'msg', author: 'lead', display: '💬 <lead> → <alice>: your part', wakes: true },
-  ]);
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      sessionCalls += 1;
-      if (sessionCalls === 1) return ran('', 1);
-      return ran(
-        JSON.stringify({
-          sessions: [{ gossip: 'lateroom0002', nickname: 'alice', pid: 98, started_at_ms: startedAtMs }],
-        }),
-      );
-    }
-    if (argv[1] === 'poll' && !argv.includes('--long')) {
-      seen.seedPolls += 1;
-      return ran(brief);
-    }
-    if (argv[1] === 'poll') {
-      return argv[argv.indexOf('--after') + 1] === '0' ? ran(brief) : ran('', 1);
-    }
-    return ran('');
-  });
-  on('prompt.submit', (_$, event) => {
-    seen.submitted.push(event.text);
-    return { text: event.text };
-  });
-  answerSessionLifecycle(on);
-}
-
-test('after a failed startup lookup, a room whose daemon started after session start is not seeded', async ($, on) => {
-  const sessionStart = 1_000_000;
-  const clock = mock.clock(on, { now: sessionStart });
-  const seen = { seedPolls: 0, submitted: [] as string[] };
-  answerLateDaemon(on, sessionStart + 500, seen);
-
-  await $.session.start({ cwd: '/tmp' } as never);
-  await clock.settle();
-  await clock.advance(3000);
-  await $.session.end({ sessionId: 'late-after-failure' } as never);
-
-  expect(seen.seedPolls).toBe(0);
-  expect(seen.submitted).toHaveLength(1);
-  expect(seen.submitted[0]).toContain('your part');
-});
-
-test('after a failed startup lookup, a room whose daemon started before session start is seeded', async ($, on) => {
-  const sessionStart = 1_000_000;
-  const clock = mock.clock(on, { now: sessionStart });
-  const seen = { seedPolls: 0, submitted: [] as string[] };
-  answerLateDaemon(on, sessionStart - 500, seen);
-
-  await $.session.start({ cwd: '/tmp' } as never);
-  await clock.settle();
-  await clock.advance(3000);
-  await $.session.end({ sessionId: 'old-after-failure' } as never);
-
-  expect(seen.seedPolls).toBe(1);
-  expect(seen.submitted).toEqual([]);
-});
-
-function answerRoomSwitch(
-  on: On,
-  state: { room: 'a' | 'b' },
-  replies: { longPollA: Promise<ReturnType<typeof ran>>; metaB: Promise<ReturnType<typeof ran>> },
-  submitted: string[],
-): void {
-  let longPollsA = 0;
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      const sessions =
-        state.room === 'a'
-          ? [{ gossip: 'roomaaaa0001', name: 'room-a', nickname: 'alice', pubkey: 'k2', pid: 99 }]
-          : [{ gossip: 'roombbbb0001', name: 'room-b', nickname: 'alice', pubkey: 'k2', pid: 100 }];
-      return ran(JSON.stringify({ sessions }));
-    }
-    if (argv[1] === 'meta') {
-      if (argv.includes('roombbbb0001')) return replies.metaB;
-      return ran(JSON.stringify({ ok: true, document: { k2: { node: 'worker', instance: '1df4656' } } }));
-    }
-    if (argv[1] === 'peers') return ran(JSON.stringify({ peers: [] }));
-    if (argv[1] === 'poll' && !argv.includes('--long')) return ran('[]');
-    if (argv[1] === 'poll') {
-      if (argv.includes('roomaaaa0001')) {
-        longPollsA += 1;
-        if (longPollsA === 1) return replies.longPollA;
-      }
-      return ran('', 1);
-    }
-    return ran('');
-  });
+test('a watcher of a room that left delivers nothing when its watch answers late', async ($, on) => {
+  const clock = mock.clock(on);
+  let room: 'a' | 'b' = 'a';
+  const lateA = deferred<ReturnType<typeof ran>>();
+  const seen = { watches: 0, acks: [] as number[] };
+  const submitted: string[] = [];
+  answerWatch(
+    on,
+    () =>
+      room === 'a'
+        ? { gossip: 'roomaaaa0001', name: 'room-a', nickname: 'alice', pid: 99 }
+        : { gossip: 'roombbbb0001', name: 'room-b', nickname: 'alice', pid: 100 },
+    [lateA.promise],
+    seen,
+  );
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
     return { text: event.text };
   });
   answerSessionLifecycle(on);
-}
-
-test('a refresh revokes the watcher of a removed room before it reads the graph role of the new room', async ($, on) => {
-  const clock = mock.clock(on);
-  const state = { room: 'a' as 'a' | 'b' };
-  const longPollA = deferred<ReturnType<typeof ran>>();
-  const metaB = deferred<ReturnType<typeof ran>>();
-  const submitted: string[] = [];
-  answerRoomSwitch(on, state, { longPollA: longPollA.promise, metaB: metaB.promise }, submitted);
   const status = { command: 'gossip-status', args: '', origin: 'user', presentation: 'command' } as never;
 
   await $.session.start({ cwd: '/tmp' } as never);
   await clock.settle();
-  state.room = 'b';
-  const refresh = $.command.run(status);
+  room = 'b';
+  await $.command.run(status);
   await clock.settle();
-  longPollA.resolve(
-    ran(JSON.stringify([{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: late' }])),
+  lateA.resolve(
+    ran(JSON.stringify([{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: late', wakes: true }])),
   );
   await clock.settle();
-  metaB.resolve(ran(JSON.stringify({ ok: true, document: {} })));
-  await refresh;
   await $.session.end({ sessionId: 'revoke-first' } as never);
 
   expect(submitted).toEqual([]);
+  expect(seen.acks).toEqual([]);
 });
 
-test('the header never pairs a new room with the graph role of the old room', async ($, on) => {
+test('a dropped batch that comes back as a repeat is submitted, not applied to the task list a second time', async ($, on) => {
   const clock = mock.clock(on);
-  const state = { room: 'a' as 'a' | 'b' };
-  const longPollA = deferred<ReturnType<typeof ran>>();
-  const metaB = deferred<ReturnType<typeof ran>>();
-  answerRoomSwitch(on, state, { longPollA: longPollA.promise, metaB: metaB.promise }, []);
-  const status = { command: 'gossip-status', args: '', origin: 'user', presentation: 'command' } as never;
-
-  await $.session.start({ cwd: '/tmp' } as never);
-  await clock.settle();
-  state.room = 'b';
-  const refresh = $.command.run(status);
-  await clock.settle();
-  const during = await mountBand($);
-  const drawnDuring = JSON.stringify(await during.drawn());
-  during.unmount();
-  metaB.resolve(ran(JSON.stringify({ ok: true, document: {} })));
-  await refresh;
-  const after = await mountBand($);
-  const drawnAfter = JSON.stringify(await after.drawn());
-  after.unmount();
-  await $.session.end({ sessionId: 'header-snapshot' } as never);
-
-  expect(drawnDuring).toContain('#room-a');
-  expect(drawnDuring).toContain('"worker"');
-  expect(drawnDuring).not.toContain('#room-b');
-  expect(drawnAfter).toContain('#room-b');
-  expect(drawnAfter).not.toContain('"worker"');
-});
-
-test('a dropped batch that comes back is submitted, not applied to the task list a second time', async ($, on) => {
-  const clock = mock.clock(on);
-  let polls = 0;
-  const brief = (seq: number, taskId: string, label: string) =>
-    ({ seq, event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true });
-  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
-  on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      return ran(JSON.stringify({ sessions: [{ gossip: 'retryroom001', nickname: 'alice', pid: 101 }] }));
-    }
-    if (argv[1] !== 'poll' || !argv.includes('--long')) return ran('[]');
-    polls += 1;
-    // The second answer brings alpha back alone: applied again, it would rank above gamma.
-    if (polls === 1) return ran(JSON.stringify([brief(1, 't-alpha', 'alpha'), brief(2, 't-gamma', 'gamma')]));
-    if (polls === 2) return ran(JSON.stringify([brief(1, 't-alpha', 'alpha')]));
-    return ran('', 1);
+  const seen = { watches: 0, acks: [] as number[] };
+  const brief = (seq: number, taskId: string, label: string, repeat = false) => ({
+    seq, event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true,
+    ...(repeat ? { repeat } : {}),
   });
+  // The second answer brings alpha back alone, as a repeat: applied again, it would rank above gamma.
+  answerWatch(
+    on,
+    { gossip: 'retryroom001', nickname: 'alice', pid: 101 },
+    [[brief(1, 't-alpha', 'alpha'), brief(2, 't-gamma', 'gamma')], [brief(1, 't-alpha', 'alpha', true)]],
+    seen,
+  );
   let alphaDrops = 0;
   on('prompt.submit', (_$, event) => {
     if (event.text.includes('alpha') && alphaDrops === 0) {
@@ -1847,21 +1602,24 @@ test('a dropped batch that comes back is submitted, not applied to the task list
   band.unmount();
   await $.session.end({ sessionId: 'no-reapply' } as never);
 
-  expect(polls, 'the dropped batch came back').toBeGreaterThanOrEqual(2);
+  expect(seen.watches, 'the dropped batch came back').toBeGreaterThanOrEqual(2);
   expect(drawn.indexOf('gamma'), 'gamma came after alpha, so it stays the newest row').toBeLessThan(drawn.indexOf('alpha'));
 });
 
 test('a new session starts with no task of the last one, even when its first lookup fails', async ($, on) => {
   const clock = mock.clock(on);
   let sessionFails = false;
+  let staleServed = false;
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
     const argv = event.argv;
     if (argv[1] === 'session') {
       return sessionFails ? ran('', 1) : ran(JSON.stringify({ sessions: [{ gossip: 'endroom00001', nickname: 'alice', pid: 103 }] }));
     }
-    const first = argv[argv.indexOf('--after') + 1] === '0';
-    if (argv[1] === 'poll' && argv.includes('--long') && first && !sessionFails) {
+    // The daemon serves the stale brief once: a watch never shows a quiet event twice.
+    const first = !sessionFails && !staleServed;
+    if (argv[1] === 'poll' && argv.includes('--watch') && first) {
+      staleServed = true;
       return ran(JSON.stringify([{ seq: 1, event: 'task', task_id: 't-old', author: 'bob', to: 'alice', kind: 'message', label: 'stale', self: false }]));
     }
     return ran('', 1);

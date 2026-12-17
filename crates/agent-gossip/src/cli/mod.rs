@@ -11,6 +11,7 @@ mod a2a;
 pub(crate) mod a2a_call_request;
 pub(crate) mod a2a_call_sugar;
 mod a2a_discover;
+mod ack;
 mod advertised_file_name;
 pub(crate) mod agent;
 mod agy_grants;

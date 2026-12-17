@@ -218,8 +218,9 @@ fn plant_dead_member(base: &Path) -> (PathBuf, PathBuf) {
     (socket, chunks)
 }
 
-/// The commands that sweep the dead members of their base.
-const SWEEPS: [&[&str]; 2] = [&["session"], &["leave"]];
+/// The command that sweeps the dead members of its base without starting a daemon. A daemon start
+/// sweeps too; `session` does not, since the plugins ask it every few seconds.
+const SWEEPS: [&[&str]; 1] = [&["leave"]];
 
 /// The files of the planted member that no longer exist, as `command path` lines.
 fn files_gone_after(base: &Path, args: &[&str], planted: &(PathBuf, PathBuf)) -> Vec<String> {
@@ -270,7 +271,7 @@ fn an_own_private_base_sweeps_the_files_of_a_dead_member() {
     }
     assert!(
         kept.is_empty(),
-        "a dead member of a private base is swept by session and by leave, socket and chunk folder: {kept:#?}"
+        "a dead member of a private base is swept by leave, socket and chunk folder: {kept:#?}"
     );
 }
 

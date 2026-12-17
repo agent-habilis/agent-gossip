@@ -1,6 +1,7 @@
 use clap::Subcommand;
 
 use super::a2a_action::A2aAction;
+use super::ack_opts::AckOpts;
 use super::bell_check_opts::BellCheckOpts;
 use super::create_opts::CreateOpts;
 use super::discover_opts::DiscoverOpts;
@@ -82,6 +83,16 @@ pub(crate) enum Commands {
     Poll {
         #[command(flatten)]
         options: PollOpts,
+    },
+
+    /// Confirm that the session read every event up to a seq.
+    ///
+    /// A plugin that pushes a `poll --watch` batch to its agent calls it once the turn entered,
+    /// so the daemon marks those events read and tells their senders.
+    #[command(hide = true)]
+    Ack {
+        #[command(flatten)]
+        options: AckOpts,
     },
 
     /// Ping all peers and have the daemon measure RTT.

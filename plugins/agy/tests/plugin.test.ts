@@ -11,7 +11,6 @@ import { formatPush } from '../lib/events.ts';
 import { agentGossipBin, maxSeqOf, splitPolledEvents } from '../lib/gossip-core.ts';
 import { Pusher } from '../push.ts';
 import {
-  cursorDir,
   findAgyPid,
   isAgyCommand,
   isMainModule,
@@ -161,15 +160,13 @@ test('a new pusher does not stop a process that took the pid of the old one', as
   }
 });
 
-test('the records and cursors of gone agy processes are pruned, and a live one keeps its own', () => {
+test('the records of gone agy processes are pruned, and a live one keeps its own', () => {
   const dir = tempDir();
   for (const pid of [101, 202]) {
     writeJsonAtomic(pusherFile(dir, pid), { pid: 1, conversationId: 'c', started: 0 });
-    writeJsonAtomic(path.join(cursorDir(dir, pid), 'room.seq'), 3);
   }
   pruneGoneAgyState(dir, (pid) => pid === 202);
   expect(fs.readdirSync(path.join(dir, 'pushers'))).toEqual(['202.json']);
-  expect(fs.readdirSync(path.join(dir, 'cursors'))).toEqual(['202']);
 });
 
 test('a failed session lookup is no answer, so the pusher keeps its watcher', async () => {
@@ -230,14 +227,23 @@ const parkedPoll = (signal: AbortSignal | undefined) =>
     signal?.addEventListener('abort', () => resolve({ ok: false, stdout: '' }), { once: true }),
   );
 
-test('a brief sent before the pusher started is posted, not skipped as history', async () => {
-  const joined = { gossip: 'earlyroom001', name: 'early', nickname: 'me', pid: 7, started_at_ms: Date.now() - 60_000 };
+test('a brief sent before the pusher started is posted and confirmed once the post landed', async () => {
+  const joined = { gossip: 'earlyroom001', name: 'early', nickname: 'me', pid: 7 };
+  let watches = 0;
+  const acks: string[] = [];
   const { pusher, sent } = testPusher(async (args, signal) => {
     if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: [joined] }) };
-    if (args.includes('--long') && args[args.indexOf('--after') + 1] === '0') {
-      return { ok: true, stdout: JSON.stringify([{ seq: 4, event: 'message', author: 'lead', body: 'start', wakes: true }]) };
+    if (args[0] === 'ack') {
+      acks.push(args[args.indexOf('--through') + 1] ?? '');
+      return { ok: true, stdout: '{"ok":true}' };
     }
-    if (args.includes('--long')) return parkedPoll(signal);
+    if (args.includes('--watch')) {
+      watches += 1;
+      if (watches === 1) {
+        return { ok: true, stdout: JSON.stringify([{ seq: 4, event: 'message', author: 'lead', body: 'start', wakes: true }]) };
+      }
+      return parkedPoll(signal);
+    }
     return { ok: true, stdout: '[]' };
   });
   void pusher.run();
@@ -245,9 +251,24 @@ test('a brief sent before the pusher started is posted, not skipped as history',
   pusher.stop();
   expect(sent, 'the early brief reaches the conversation').toHaveLength(1);
   expect(sent[0]).toMatch(/<lead>: start/);
+  expect(acks, 'the daemon marks it read once the post landed').toEqual(['4']);
 });
 
-test('stopping the pusher aborts the long poll, so no poll child outlives it', async () => {
+test('the pusher outlives the daemon of its room, to watch the room the agy process joins next', async () => {
+  const joined = { gossip: 'goneroom0001', nickname: 'me', pid: 8 };
+  const { pusher } = testPusher(async (args) => {
+    if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: [joined] }) };
+    if (args.includes('--watch')) return { ok: true, stdout: '{"shutdown":true}' };
+    return { ok: true, stdout: '[]' };
+  });
+  void pusher.run();
+  await settle();
+  expect(pusher.running, 'the hook asks for a pusher once per window, so this one stays').toBe(true);
+  expect(pusher.watcher, 'the watch of the room that ended is gone').toBeNull();
+  pusher.stop();
+});
+
+test('stopping the pusher aborts the watch, so no poll child outlives it', async () => {
   const joined = { gossip: 'stoproom0001', nickname: 'me', pid: 1 };
   const { pusher, signals } = testPusher(async (args, signal) => {
     if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: [joined] }) };
@@ -255,7 +276,7 @@ test('stopping the pusher aborts the long poll, so no poll child outlives it', a
   });
   void pusher.run();
   await settle();
-  expect(signals, 'one long poll for the one room').toHaveLength(1);
+  expect(signals, 'one watch for the one room').toHaveLength(1);
   pusher.stop();
   expect(signals.every((signal) => signal.aborted), 'the poll is told to end').toBe(true);
 });

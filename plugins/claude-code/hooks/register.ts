@@ -24,32 +24,34 @@ import {
   waveBand,
   hideClosedTaskList,
   isHiddenByEnv,
-  maxSeqOf,
-  parseEventArray,
   parseSessionRoom,
   pruneTasks,
   selectVisibleTasks,
   shouldHideCompletedTasks,
-  splitGap,
   splitShimmerSegments,
-  splitPolledEvents,
   syncRefreshed,
   watcherKey,
+  ackArgs,
+  readWatchAnswer,
   type RunCli,
-  readGraphRole,
+  watchArgs,
   statusReport,
 } from './gossip-core';
 
 const PLAIN_PAINT = { ref: (text: string) => text, code: (text: string) => text };
 
-const ROOM_SYNC_INTERVAL_MS = 3000;
+// While the session is in no room, a slow check finds one joined from outside the agent's tools (the
+// terminal command of a protected join, a CLI join). A watched room needs no timer: its watch answers.
+const ROOM_CHECK_INTERVAL_MS = 15000;
 // The theme key Claude Code draws inline code in, so a room or nickname above the prompt
 // has the same color as the one the model prints in its reply.
 const INLINE_CODE_COLOR = 'permission';
 const CLI_TIMEOUT_MS = 8000;
-const LONG_POLL_MAX_SECS = 55;
+// A watch parks up to one daemon park (~60 s); past this the call is stuck, and the loop retries.
 const LONG_POLL_TIMEOUT_MS = 70000;
 const LONG_POLL_RETRY_DELAY_MS = 1000;
+/** The gossip tools whose result changes the room or the agent's role. */
+const ROOM_TOOLS = new Set(['create_gossip', 'join_gossip', 'topic_gossip', 'leave_gossip', 'apply_meta_merge']);
 // Claude Code names a plugin's MCP tool `mcp__plugin_<plugin>_<server>__<tool>`: `.mcp.json` names the server `mcp`.
 const GOSSIP_TOOL_PREFIX = 'mcp__plugin_gossip_mcp__';
 
@@ -67,8 +69,6 @@ interface RuntimeState extends TaskBoard {
   stopTick: (() => void) | null;
   tick: number;
   sessionAlive: boolean;
-  /** The last seq the room's watcher handed on, by its watcher key: a new daemon or room starts at 0. */
-  cursor: { key: string; seq: number } | null;
   /**
    * The watcher of the room's daemon, by its key and token. A watcher whose token is no longer here stops: a
    * leave and a join (or a new daemon of the room) replace it, and its pending poll must not outlive it.
@@ -81,13 +81,11 @@ interface RuntimeState extends TaskBoard {
   /** What the header shows. A refresh replaces it whole, so the header never pairs one room with another room's role. */
   header: HeaderSnapshot;
   refreshing: Promise<void> | null;
-  /** The time of session start, in `$.clock.now()` milliseconds: a daemon that started before it holds old events to skip. */
-  sessionStartedAt: number;
 }
 
 interface HeaderSnapshot {
   room: RoomEntry | null;
-  /** This agent's role in a graph, from the meta of the room. */
+  /** This agent's role in a graph, as the daemon records it. */
   graph: GraphRole | null;
 }
 
@@ -98,15 +96,12 @@ const runtime: RuntimeState = {
   stopTick: null,
   tick: 0,
   sessionAlive: false,
-  cursor: null,
   watcher: null,
   ...emptyTaskBoard(),
   hideHeader: false,
   hideTaskList: false,
   header: { room: null, graph: null },
   refreshing: null,
-  // No watcher starts before `session.start` sets the real value.
-  sessionStartedAt: 0,
 };
 
 // After a binary upgrade, the installed plugin still holds the old binary's copy until the binary
@@ -145,14 +140,6 @@ async function runCli(
       error: stderr || message || String(error),
     };
   }
-}
-
-function setRoomCursor(key: string, seq: number): void {
-  runtime.cursor = { key, seq };
-}
-
-function roomCursor(key: string): number | undefined {
-  return runtime.cursor?.key === key ? runtime.cursor.seq : undefined;
 }
 
 function toStopFn(handle: unknown): (() => void) | null {
@@ -194,118 +181,63 @@ function syncTaskTick($: EngineInterface): void {
   }
 }
 
-async function watchRoom(
-  $: EngineInterface,
-  key: string,
-  gossip: string,
-  nickname: string,
-  seedHistoryOnly: boolean,
-): Promise<void> {
+async function watchRoom($: EngineInterface, key: string, gossip: string, nickname: string): Promise<void> {
   const token = Symbol(key);
   runtime.watcher = { key, token };
   // Each await can outlive the room: a refresh can remove it, or start a successor under the same key.
   const owns = () => runtime.sessionAlive && runtime.watcher?.token === token;
-  // The events up to this seq are on the task board and in the log: a dropped prompt keeps the cursor,
-  // and the next poll answers them again, to submit, not to apply or log a second time.
-  let seenThrough = 0;
-  // A dropped prompt keeps the cursor, so the next poll answers the same gap marker again.
-  let lastGapLine = '';
+  const target = { gossip, nickname };
   try {
-    if (seedHistoryOnly && roomCursor(key) === undefined) {
-      // A daemon that started before this session holds events that the agent saw or does not need
-      // pushed: so they seed the cursor, and the seed repeats until the daemon gives a snapshot. A
-      // daemon that started later is not seeded: it keeps no event from before it joined, so all it
-      // holds is new, and a seed would swallow a brief sent in the first seconds.
-      let snapshot: SurfacedEvent[] | null = null;
-      while (snapshot === null) {
-        const seed = await runCli($, [
-          'poll',
-          '--gossip',
-          gossip,
-          '--nickname',
-          nickname,
-          '--after',
-          '0',
-        ]);
-        if (!owns()) return;
-        snapshot = seed.ok ? parseEventArray(seed.stdout) : null;
-        if (snapshot === null) {
-          await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
-          if (!owns()) return;
-        }
-      }
-      const maxSeq = maxSeqOf(snapshot, 0);
-      const taskChanged = applyTaskEvents(runtime, snapshot, gossip, nickname);
-      setRoomCursor(key, maxSeq);
-      seenThrough = maxSeq;
-      if (taskChanged) {
-        syncTaskTick($);
-        await $.ui.invalidate('ui.render');
-        if (!owns()) return;
-      }
-    }
+    // The daemon keeps what this session read: a watch serves what it has not confirmed, each shown event
+    // once unless it is a turn still to deliver, so the loop holds no cursor of its own.
     while (owns()) {
-      const cursor = roomCursor(key) ?? 0;
-      const res = await runCli(
-        $,
-        [
-          'poll',
-          '--gossip',
-          gossip,
-          '--nickname',
-          nickname,
-          '--long',
-          '--after',
-          String(cursor),
-          '--max-secs',
-          String(LONG_POLL_MAX_SECS),
-        ],
-        LONG_POLL_TIMEOUT_MS,
-      );
+      const res = await runCli($, watchArgs(target), LONG_POLL_TIMEOUT_MS);
       if (!owns()) break;
-      // An error object, such as a mesh that ended, is not an event array: wait as for a failed poll.
-      const answer = res.ok ? parseEventArray(res.stdout) : null;
-      if (answer === null) {
+      const batch = res.ok ? readWatchAnswer(res.stdout, nickname) : null;
+      if (batch === null) {
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
         continue;
+      }
+      if (batch.shutdown) {
+        // The room ended: the refresh finds no room, and the slow check takes over.
+        void refreshRoom($);
+        break;
       }
       const current = runtime.room;
       const room =
         current && current.gossip === gossip && current.nickname === nickname ? current : { gossip, nickname };
-      const { gap, events: parsed } = splitGap(answer);
-      const gapLine = gap ? formatGapLine(room, gap) : '';
-      if (gapLine && gapLine !== lastGapLine) {
-        await logLine($, gapLine, owns);
+      if (batch.gap) {
+        await logLine($, formatGapLine(room, batch.gap), owns);
         if (!owns()) break;
-        lastGapLine = gapLine;
       }
-      if (parsed.length === 0) continue;
-
-      const maxSeq = maxSeqOf(parsed, cursor);
-      const fresh = parsed.filter((ev) => typeof ev.seq !== 'number' || ev.seq > seenThrough);
-      if (applyTaskEvents(runtime, fresh, gossip, nickname)) {
+      if (applyTaskEvents(runtime, batch.fresh, gossip, nickname)) {
         syncTaskTick($);
         await $.ui.invalidate('ui.render');
         if (!owns()) break;
       }
-
-      const { waking } = splitPolledEvents(parsed, nickname);
-      for (const ev of splitPolledEvents(fresh, nickname).notices) {
+      for (const ev of batch.notices) {
         // A transcript row is plain text: the line is built from the event's fields, so no
         // markdown backtick of the daemon's `display` shows.
         await logLine($, paintSegments(noticeSegments(ev, room), PLAIN_PAINT), owns);
         if (!owns()) return;
       }
-      seenThrough = Math.max(seenThrough, maxSeq);
-      const text = formatPushPrompt(room, waking);
+      if (batch.roomChanged) void refreshRoom($);
+      if (!batch.gap && batch.fresh.length === 0 && batch.waking.length === 0) {
+        // A quiet park, or a watch another one replaced. The refresh keeps the header and the closing
+        // task list current; the pause keeps a daemon that answers at once from spinning the loop.
+        void refreshRoom($);
+        await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
+        continue;
+      }
+      const text = formatPushPrompt(room, batch.waking);
       if (!text) {
-        setRoomCursor(key, maxSeq);
+        if (batch.ackWithoutTurn) await runCli($, ackArgs(target, batch.through));
         continue;
       }
       await $.ui.invalidate('ui.render');
       if (!owns()) break;
-      // The cursor moves only when the prompt entered: a dropped or failed submit keeps the batch
-      // pending, and the next poll answers it again.
+      // The daemon marks the batch read only on the ack: a dropped or failed submit leaves it pending,
+      // and the next watch serves it again.
       let entered = false;
       try {
         const result = await $.prompt.submit({ text });
@@ -315,7 +247,7 @@ async function watchRoom(
       }
       if (!owns()) break;
       if (entered) {
-        setRoomCursor(key, maxSeq);
+        await runCli($, ackArgs(target, batch.through));
       } else {
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
       }
@@ -340,28 +272,17 @@ async function logLine($: EngineInterface, line: string, owns: () => boolean): P
   });
 }
 
-/**
- * Whether the daemon of a room started before this session, so its events are old. A record with no start
- * time compares as false: the room is not seeded, and a brief in it still wakes Claude.
- */
-function startedBeforeSession(room: RoomEntry): boolean {
-  return typeof room.started_at_ms === 'number' && room.started_at_ms < runtime.sessionStartedAt;
-}
-
 function syncRoomWatcher($: EngineInterface): void {
   const room = runtime.room;
   const activeKey = room?.gossip && room.nickname ? watcherKey(room) : null;
   if (runtime.watcher && runtime.watcher.key !== activeKey) {
     runtime.watcher = null;
   }
-  if (runtime.cursor && runtime.cursor.key !== activeKey) {
-    runtime.cursor = null;
-  }
   pruneTasks(runtime, new Set(room ? [room.gossip] : []));
   syncTaskTick($);
   if (!runtime.sessionAlive || !room?.nickname || activeKey === null || runtime.watcher) return;
   // An unload of the plugin aborts the pending `$` call of a watcher, and the watcher ends with it.
-  watchRoom($, activeKey, room.gossip, room.nickname, startedBeforeSession(room)).catch(() => undefined);
+  watchRoom($, activeKey, room.gossip, room.nickname).catch(() => undefined);
 }
 
 /**
@@ -400,9 +321,8 @@ async function refreshRoomOnce($: EngineInterface): Promise<void> {
   }
   const room = parseSessionRoom(res.stdout ?? '');
   runtime.room = room;
-  // Before the meta lookup: a watcher of a room that left must not wake Claude while the lookup runs.
   syncRoomWatcher($);
-  const graph = runtime.hideHeader ? null : await readGraphRole(cliRunner($), room);
+  const graph = runtime.hideHeader ? null : (room?.graph ?? null);
   runtime.header = { room, graph };
   const fp = JSON.stringify([room && [room.gossip, room.name, room.peer_count, room.nickname], graph]);
   if (fp !== runtime.lastFingerprint) {
@@ -492,10 +412,10 @@ export function register(on: On): void {
       runtime.hideTaskList = false;
     }
     syncInstall($).catch(() => undefined);
-    runtime.sessionStartedAt = await $.clock.now();
     await refreshRoom($);
     if (!runtime.stopPolling) {
-      const stop = $.clock.every(ROOM_SYNC_INTERVAL_MS, () => {
+      const stop = $.clock.every(ROOM_CHECK_INTERVAL_MS, () => {
+        if (runtime.watcher) return;
         refreshRoom($).catch(() => undefined);
       });
       runtime.stopPolling = toStopFn(stop);
@@ -513,7 +433,6 @@ export function register(on: On): void {
     runtime.room = null;
     runtime.header = { room: null, graph: null };
     runtime.lastFingerprint = '';
-    runtime.cursor = null;
     if (runtime.stopPolling) {
       runtime.stopPolling();
       runtime.stopPolling = null;
@@ -525,6 +444,16 @@ export function register(on: On): void {
     runtime.tick = 0;
     runtime.phase = { kind: 'open' };
     return next(event);
+  });
+
+  // A gossip tool that joins, leaves or changes the agent's meta changes the header: refresh it now, not
+  // at the next slow check.
+  on('tool.call', async ($, event, next) => {
+    const result = await next(event);
+    if (isGossipToolName(event.tool) && ROOM_TOOLS.has(shortToolName(event.tool))) {
+      refreshRoom($).catch(() => undefined);
+    }
+    return result;
   });
 
   on('command.run', { command: 'gossip-status' }, async ($) => {

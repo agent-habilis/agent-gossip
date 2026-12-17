@@ -6,6 +6,7 @@
 //! imperative per-command logic lives in the parent [`super`] module.
 
 pub(crate) use self::a2a_action::A2aAction;
+pub(crate) use self::ack_opts::AckOpts;
 pub(crate) use self::artifact_args::ArtifactArgs;
 pub(crate) use self::bell_check_opts::BellCheckOpts;
 pub(crate) use self::call_args::CallArgs;
@@ -34,6 +35,7 @@ pub(crate) use self::topic_opts::TopicOpts;
 pub(crate) use self::topology_opts::TopologyOpts;
 
 mod a2a_action;
+mod ack_opts;
 mod artifact_args;
 mod bell_check_opts;
 mod call_args;

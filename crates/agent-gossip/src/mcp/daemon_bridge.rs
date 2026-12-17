@@ -7,7 +7,6 @@ use habilis_network::util::tuning::PING_WINDOW;
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
-use super::daemon_cursor::{self, CursorWrites, DaemonCursor};
 use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
@@ -24,9 +23,6 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) nickname: Nickname,
     pub(crate) pubkey: Option<String>,
     pub(crate) peer_count: usize,
-    /// The daemon as one process instance: its fetch cursor is named by the pid and the start, and
-    /// a pid read again later could name a later process.
-    pub(crate) process: ProcessRef,
 }
 
 /// What a daemon may take beyond the wait a command asks for. It answers a command in one turn of
@@ -40,11 +36,10 @@ pub(crate) struct DaemonTuning {
     pub(crate) longpoll_max_ms: u64,
 }
 
-/// A daemon of this session that answered `Info`, with the process its registry record names and the
-/// author key discovery read from its state file.
+/// A daemon of this session that answered `Info`, with the author key discovery read from its state
+/// file.
 struct SessionDaemon {
     info: InfoResponse,
-    process: ProcessRef,
     pubkey: Option<String>,
 }
 
@@ -61,7 +56,6 @@ pub(crate) struct DaemonLaunch<'args> {
 
 pub(crate) struct DaemonBridge {
     tuning: DaemonTuning,
-    cursor_writes: CursorWrites,
     /// Held across the check and the spawn of a create or a join, so 2 calls at once cannot both
     /// start a daemon in 1 gossip.
     membership: tokio::sync::Mutex<()>,
@@ -69,10 +63,8 @@ pub(crate) struct DaemonBridge {
 
 impl DaemonBridge {
     pub(crate) fn new(tuning: DaemonTuning) -> Self {
-        daemon_cursor::prune_stale(&crate::runtime_base());
         Self {
             tuning,
-            cursor_writes: CursorWrites::new(),
             membership: tokio::sync::Mutex::new(()),
         }
     }
@@ -98,7 +90,6 @@ impl DaemonBridge {
         let runs = daemon.process.life() != ProcessLife::Ended;
         Ok(info.filter(|_| runs).map(|info| SessionDaemon {
             info,
-            process: daemon.process,
             pubkey: daemon.pubkey,
         }))
     }
@@ -270,19 +261,12 @@ impl DaemonBridge {
         });
         let mut unconfirmed = Vec::new();
         for (daemon, stopped) in futures_util::future::join_all(stops).await {
-            // An unconfirmed stop keeps the cursor: the daemon can still run, and a second leave or a
-            // fetch picks up from it.
             if !stopped {
                 unconfirmed.push(format!("{} (pid {})", daemon.gossip, daemon.process.pid));
-                continue;
             }
-            let cursor = DaemonCursor::of_process(daemon.process);
-            // The daemon has ended, so a cursor left behind is only a file that the next prune takes.
-            let _ = self.cursor_writes.remove(&cursor).await;
         }
-        // A server runs as long as its harness, so the cursors of daemons that ended any other way are
-        // swept here too, not only when the server starts.
-        daemon_cursor::prune_stale(&crate::runtime_base());
+        // As the CLI `leave` does: a daemon killed before this leave left its files behind.
+        session::sweep_leftovers();
         if unconfirmed.is_empty() {
             return Ok(LeaveResult::left());
         }
@@ -315,10 +299,6 @@ impl DaemonBridge {
             )),
         }
     }
-
-    pub(crate) async fn save_cursor(&self, cursor: &DaemonCursor, seq: u64) -> std::io::Result<()> {
-        self.cursor_writes.advance(cursor, seq).await
-    }
 }
 
 /// How long the reply to `command` may take: the wait the command asks the daemon for, plus
@@ -334,6 +314,7 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
         }
         IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
         IpcCommand::Poll { .. }
+        | IpcCommand::Ack { .. }
         | IpcCommand::Ping { .. }
         | IpcCommand::Broadcast { .. }
         | IpcCommand::Msg { .. }
@@ -446,11 +427,7 @@ fn owned_daemons() -> Result<Vec<OwnedDaemon>, McpError> {
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {
-    let SessionDaemon {
-        info,
-        process,
-        pubkey,
-    } = daemon;
+    let SessionDaemon { info, pubkey } = daemon;
     let mesh: MeshId = info.gossip.parse().map_err(|error| {
         McpError::internal_error(format!("invalid daemon gossip id: {error}"), None)
     })?;
@@ -463,7 +440,6 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
         nickname,
         pubkey,
         peer_count: info.peer_count,
-        process,
     })
 }
 

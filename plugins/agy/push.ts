@@ -4,19 +4,10 @@ import path from 'node:path';
 
 import { DETACH_FLAG, launch } from './lib/detach.ts';
 import { formatPush } from './lib/events.ts';
-import {
-  agentGossipBin,
-  formatGapLine,
-  maxSeqOf,
-  parseEventArray,
-  splitGap,
-  splitPolledEvents,
-  watcherKey,
-} from './lib/gossip-core.ts';
+import { ackArgs, agentGossipBin, readWatchAnswer, watchArgs, watcherKey } from './lib/gossip-core.ts';
 import type { Room } from './lib/host.ts';
 import {
   commandLineOf,
-  cursorDir,
   dataDir,
   findAgyPid,
   isAlive,
@@ -30,10 +21,13 @@ import {
   writeJsonAtomic,
 } from './lib/host.ts';
 
-const ROOMS_EVERY_MS = 5_000;
+// While the agy process is in no room, the pusher looks for one this often: a leave and a join keep the
+// same pusher, so the hook need not start another. A watched room needs no lookup.
+const ROOMS_EVERY_MS = 15_000;
 const RETRY_MS = 3_000;
-// The daemon parks a long poll ~60s; the CLI re-issues on an empty window until this cap.
-const LONG_POLL_MAX_SECS = 300;
+// A watch parks up to one daemon park (~60 s); past this the call is stuck, and the loop retries.
+const WATCH_TIMEOUT_MS = 90_000;
+const ACK_TIMEOUT_MS = 8_000;
 
 function argValue(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -56,11 +50,6 @@ function sendMessage(conversationId: string, text: string): Promise<boolean> {
       }
     });
   });
-}
-
-/** The daemon's watcher key, safe as a file name. */
-function roomKey(room: Room): string {
-  return watcherKey(room).replaceAll(/[^A-Za-z0-9_-]/g, '_');
 }
 
 interface PusherOptions {
@@ -100,19 +89,6 @@ export class Pusher {
     this.deps = deps;
   }
 
-  cursorFile(key: string): string {
-    return path.join(cursorDir(this.dir, this.agyPid), `${key}.seq`);
-  }
-
-  readCursor(key: string): number | null {
-    try {
-      const value = Number(fs.readFileSync(this.cursorFile(key), 'utf8'));
-      return Number.isFinite(value) ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
   get running(): boolean {
     if (this.controller.signal.aborted) return false;
     if (!isAlive(this.agyPid)) return false;
@@ -144,7 +120,7 @@ export class Pusher {
     }
   }
 
-  /** Stop at once: abort every long poll, so no `poll --long` child outlives the pusher. */
+  /** Stop at once: abort every watch, so no `poll --watch` child outlives the pusher. */
   stop(): void {
     this.controller.abort();
     this.watcher?.controller.abort();
@@ -155,21 +131,22 @@ export class Pusher {
   async run(): Promise<void> {
     this.claim();
     while (this.running) {
+      // A watched room needs no lookup: its watch answers, and ends when the room ends.
+      if (this.watcher) {
+        await sleep(ROOMS_EVERY_MS);
+        continue;
+      }
       const found = await roomOf(this.bin, this.agyPid, this.deps.cli);
       if (found === null) {
         await sleep(ROOMS_EVERY_MS);
         continue;
       }
       const { room } = found;
-      const key = room ? roomKey(room) : null;
-      if (this.watcher && this.watcher.key !== key) {
-        this.watcher.controller.abort();
-        this.watcher = null;
-      }
-      if (room && key !== null && !this.watcher) {
+      const key = room ? watcherKey(room) : null;
+      if (room && key !== null) {
         const controller = new AbortController();
         this.watcher = { key, controller };
-        this.watch(room, key, controller.signal)
+        this.watch(room, controller.signal)
           .catch(() => undefined)
           .finally(() => {
             if (this.watcher?.controller === controller) this.watcher = null;
@@ -180,38 +157,38 @@ export class Pusher {
     this.stop();
   }
 
-  // No room is seeded. Its daemon belongs to this agy process, which started it after agy did, and
-  // nothing but a pusher posts its events into a conversation: a room with no saved cursor (joined
-  // before this pusher started, or while none ran) holds only events the conversation was never given,
-  // a brief sent before the hook got the pusher started among them. A pusher that took over from another
-  // goes on from that one's cursors.
-  async watch(room: Room, key: string, signal: AbortSignal): Promise<void> {
-    let cursor = this.readCursor(key) ?? 0;
-    let reportedGap = '';
+  // The daemon keeps what this session read: a watch serves what it has not confirmed, each shown
+  // event once unless it is a turn still to deliver, so the pusher keeps no cursor, and one that takes
+  // over from another goes on from where the daemon stands.
+  async watch(room: Room, signal: AbortSignal): Promise<void> {
+    const target = { gossip: room.gossip, nickname: room.nickname };
     while (this.running && !signal.aborted) {
-      const args = ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--long'];
-      args.push('--after', String(cursor), '--max-secs', String(LONG_POLL_MAX_SECS));
-      const res = await this.deps.cli(this.bin, args, (LONG_POLL_MAX_SECS + 90) * 1000, signal);
+      const res = await this.deps.cli(this.bin, watchArgs(target), WATCH_TIMEOUT_MS, signal);
       if (!this.running || signal.aborted) return;
-      const batch = res.ok ? parseEventArray(res.stdout) : null;
+      const batch = res.ok ? readWatchAnswer(res.stdout, room.nickname) : null;
       if (!batch) {
         await sleep(RETRY_MS);
         continue;
       }
-      const { gap, events } = splitGap(batch);
-      // The cursor stays below a gap until events past it come, so the next poll can answer the same marker.
-      const gapLine = gap ? formatGapLine(room, gap) : '';
-      const newGap = gapLine !== '' && gapLine !== reportedGap ? gap : null;
-      const { waking } = splitPolledEvents(events, room.nickname);
-      const nothingToPost = waking.length === 0 && newGap === null;
-      if (!nothingToPost && !(await this.deps.send(this.conversationId, formatPush(room, waking, newGap)))) {
-        // Not delivered: keep the cursor, so the next poll answers the same batch again.
+      if (batch.shutdown) {
+        // The room ended. The pusher stays, and looks for the room the agy process joins next: the
+        // PreInvocation hook asks for a pusher once per window, so a new one could come too late.
+        return;
+      }
+      // agy posts the gap inside the turn, so a gap stays in the post until a post confirms it.
+      const gap = batch.anyGap;
+      if (batch.waking.length === 0 && gap === null) {
+        // Notices only, or a quiet park: the daemon moved past the notices by itself.
+        if (batch.fresh.length === 0) await sleep(RETRY_MS);
+        continue;
+      }
+      if (!(await this.deps.send(this.conversationId, formatPush(room, batch.waking, gap)))) {
+        // Not delivered: nothing is confirmed, so the next watch serves the same turn again. A gap with
+        // no turn is reported once, so its post waits for the next event, which carries the gap again.
         await sleep(RETRY_MS);
         continue;
       }
-      if (newGap) reportedGap = gapLine;
-      cursor = maxSeqOf(events, cursor);
-      writeJsonAtomic(this.cursorFile(key), cursor);
+      await this.deps.cli(this.bin, ackArgs(target, batch.through), ACK_TIMEOUT_MS, signal);
     }
   }
 }

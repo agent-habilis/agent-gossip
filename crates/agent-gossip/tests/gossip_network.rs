@@ -4543,26 +4543,26 @@ fn leave_removes_the_socket_and_chunks_of_a_killed_member() {
     assert_files_removed(&member, "after leave");
 }
 
-/// `session` reads the same registry as `leave` and removes the same leftovers, and a member that
-/// runs keeps both files through the `leave` of another member.
+/// `session` reads the registry and removes nothing: the plugins ask it every few seconds. `leave`
+/// removes the leftovers of a killed member, and a member that runs keeps both files through it.
 #[test]
-fn a_live_member_keeps_its_files_while_leave_and_session_sweep_a_killed_one() {
+fn a_live_member_keeps_its_files_while_leave_sweeps_a_killed_one() {
     // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
     let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
     let live = launch_detached_daemon("kept-by-sweep");
     wait_ready(&live.state_file);
     let live_files = member_files(&live.owner.id().to_string());
-    let dead = launch_detached_daemon("swept-by-session");
+    let dead = launch_detached_daemon("swept-by-leave");
     wait_ready(&dead.state_file);
     let dead_owner = dead.owner.id().to_string();
     let dead_files = member_files(&dead_owner);
     kill_member(&dead_files);
 
     session_report(&dead_owner);
-    assert_files_removed(&dead_files, "after session");
-    assert_files_exist(&live_files, "after the sweep of another member");
+    assert_files_exist(&dead_files, "after session, which sweeps nothing");
     leave_by_owner(&dead_owner);
+    assert_files_removed(&dead_files, "after leave");
     assert_files_exist(&live_files, "after leave of another member");
 }
 
@@ -5079,10 +5079,10 @@ fn a_state_file_that_the_user_chose_keeps_its_member_under_another_parent() {
 }
 
 /// The member key and the run counter are the identity of a node across a crash restart.
-/// `session` and `leave` sweep the stale state file of a `SIGKILL`ed daemon (Item #9) while
+/// `leave` sweeps the stale state file of a `SIGKILL`ed daemon (Item #9) while
 /// keeping its `.key` and `.run` files byte-for-byte so a restart keeps its member identity.
 #[test]
-fn session_and_leave_keep_the_member_key_of_a_crashed_daemon() {
+fn leave_keeps_the_member_key_of_a_crashed_daemon() {
     // A base of its own: a daemon start or a `leave` of another test sweeps the dead members of a shared one.
     let _base = common::isolated_runtime_base();
     let _serial = serial_guard();
@@ -5116,7 +5116,6 @@ fn session_and_leave_keep_the_member_key_of_a_crashed_daemon() {
         daemon.state_file.exists(),
         "right after SIGKILL, the stale state file is still on disk until a sweep runs"
     );
-    session_report(&owner_pid);
     leave_by_owner(&owner_pid);
 
     assert!(

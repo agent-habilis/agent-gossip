@@ -90,6 +90,8 @@ function fakePi(answer: Answer) {
     execs,
     renderers,
     start: () => handlers.get('session_start')?.({}, ctx),
+    /** pi reports the result of a gossip tool, by the server's own name of the tool. */
+    toolResult: (tool: string) => handlers.get('tool_result')?.({ toolName: `mcp__agent_gossip__${tool}` }, ctx),
     stop: () => handlers.get('session_shutdown')?.({}, ctx),
     /** The widget's rows as pi draws them at `width`. */
     rows: (width: number) =>
@@ -116,7 +118,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-const isLongPoll = (args: string[]) => args[0] === 'poll' && args.includes('--long');
+const isWatch = (args: string[]) => args[0] === 'poll' && args.includes('--watch');
 const parked = (signal: AbortSignal | undefined) =>
   new Promise<ExecResult>((resolve) => signal?.addEventListener('abort', () => resolve(failed), { once: true }));
 
@@ -136,16 +138,16 @@ test('a pushed event draws a summary with the expand hint, and in full when expa
 test('a task row as wide as the pane is drawn whole after the 1-cell margin', async () => {
   const columns = process.stdout.columns;
   process.stdout.columns = 40;
-  const room = { gossip: 'widegossip01', name: 'wide', nickname: 'me', pid: 1, started_at_ms: Date.now() + 60_000 };
+  const room = { gossip: 'widegossip01', name: 'wide', nickname: 'me', pid: 1 };
   let polled = false;
   const harness = fakePi((args, signal) => {
     if (args[0] === 'session') return ok({ sessions: [room] });
-    if (isLongPoll(args) && !polled) {
+    if (isWatch(args) && !polled) {
       polled = true;
       const brief = { seq: 1, event: 'task', task_id: 't', kind: 'message', author: 'peer', label: 'x'.repeat(80) };
       return ok([brief]);
     }
-    if (isLongPoll(args)) return parked(signal);
+    if (isWatch(args)) return parked(signal);
     return ok(args[0] === 'poll' ? [] : {});
   });
   try {
@@ -162,15 +164,22 @@ test('a task row as wide as the pane is drawn whole after the 1-cell margin', as
 });
 
 test('a gap marker is logged once in the transcript, and is no event', async () => {
-  const room = { gossip: 'gapgossip001', name: 'gap', nickname: 'me', pid: 2, started_at_ms: Date.now() + 60_000 };
+  const room = { gossip: 'gapgossip001', name: 'gap', nickname: 'me', pid: 2 };
   let longPolls = 0;
+  const acks: string[] = [];
   const harness = fakePi((args, signal) => {
     if (args[0] === 'session') return ok({ sessions: [room] });
-    if (!isLongPoll(args)) return ok(args[0] === 'poll' ? [] : {});
+    if (args[0] === 'ack') {
+      acks.push(args[args.indexOf('--through') + 1] ?? '');
+      return ok({ ok: true });
+    }
+    if (!isWatch(args)) return ok({});
     longPolls += 1;
-    const gap = { event: 'gap', missed_before: 9 };
-    if (longPolls <= 2) return ok([gap]);
-    if (longPolls === 3) return ok([gap, { seq: 9, event: 'message', author: 'p', body: 'hi', wakes: true }]);
+    // The daemon shows the gap once; the next watch marks it as a repeat.
+    if (longPolls === 1) return ok([{ event: 'gap', missed_before: 9 }]);
+    if (longPolls === 2) {
+      return ok([{ event: 'gap', missed_before: 9, repeat: true }, { seq: 9, event: 'message', author: 'p', body: 'hi', wakes: true }]);
+    }
     return parked(signal);
   });
   try {
@@ -182,6 +191,7 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
       harness.sent.map((message) => message.content),
       'the event after the gap still wakes the agent',
     ).toEqual(['💬 in #gap, <p>: hi']);
+    expect(acks, 'the gap alone is confirmed up to the seq before it, then the turn').toEqual(['8', '9']);
   } finally {
     await harness.stop();
   }
@@ -205,7 +215,7 @@ test('a watcher that retries for long leaves no abort listener behind per retry'
   } as typeof remove;
   const harness = fakePi((args) => {
     if (args[0] === 'session') return ok({ sessions: [room] });
-    if (isLongPoll(args)) longPolls += 1;
+    if (isWatch(args)) longPolls += 1;
     return failed;
   });
   try {
@@ -228,7 +238,7 @@ test('a watcher whose room left and came back stops, and leaves its successor th
   const answers: Array<(result: ExecResult) => void> = [];
   const harness = fakePi((args) => {
     if (args[0] === 'session') return ok({ sessions: inRoom ? [room] : [] });
-    if (!isLongPoll(args)) return ok({});
+    if (!isWatch(args)) return ok({});
     // The poll ignores the abort, as a child that is slow to die does.
     return new Promise<ExecResult>((resolve) => answers.push(resolve));
   });
@@ -236,9 +246,11 @@ test('a watcher whose room left and came back stops, and leaves its successor th
     await harness.start();
     await advance(0);
     inRoom = false;
-    await advance(3000);
+    await harness.toolResult('leave_gossip');
+    await advance(0);
     inRoom = true;
-    await advance(3000);
+    await harness.toolResult('join_gossip');
+    await advance(0);
     expect(answers, 'the successor is polling next to the old poll').toHaveLength(2);
     const message = ok([{ seq: 1, event: 'message', author: 'p', body: 'hi', wakes: true }]);
     for (const answer of answers.splice(0)) answer(message);
@@ -250,47 +262,41 @@ test('a watcher whose room left and came back stops, and leaves its successor th
   }
 });
 
-for (const [label, started, pushed, polledAfter] of [
-  ['before', -60_000, [], 'oldgossip001@5'],
-  ['after', 60_000, ['💬 in #oldgossip001, <q>: brief'], 'oldgossip001@1'],
-] as const) {
-  test(`a daemon that started ${label} the session is ${started < 0 ? '' : 'not '}seeded, even when the first lookup failed`, async () => {
-    const room = { gossip: 'oldgossip001', nickname: 'me', pid: 5, started_at_ms: Date.now() + started };
-    let lookups = 0;
-    const longPollAfter: string[] = [];
-    const harness = fakePi((args, signal) => {
-      if (args[0] === 'session') {
-        lookups += 1;
-        return lookups === 1 ? failed : ok({ sessions: [room] });
-      }
-      if (args[0] === 'poll' && !isLongPoll(args)) {
-        return ok([{ seq: 5, event: 'message', author: 'p', body: 'seen before', wakes: true }]);
-      }
-      if (isLongPoll(args)) {
-        const after = args[args.indexOf('--after') + 1] ?? '';
-        longPollAfter.push(`${room.gossip}@${after}`);
-        if (after === '0') return ok([{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }]);
-        return parked(signal);
-      }
-      return ok({});
-    });
-    try {
-      await harness.start();
-      await advance(3000);
-      expect(harness.sent.map((message) => message.content), 'a seeded daemon pushes no history').toEqual([...pushed]);
-      expect(longPollAfter, 'the poll goes on past what the daemon held').toContain(polledAfter);
-    } finally {
-      await harness.stop();
+test('a brief is pushed with no seed and confirmed once pi took it', async () => {
+  const room = { gossip: 'newgossip001', nickname: 'me', pid: 5 };
+  let watches = 0;
+  const acks: string[] = [];
+  const harness = fakePi((args, signal) => {
+    if (args[0] === 'session') return ok({ sessions: [room] });
+    if (args[0] === 'ack') {
+      acks.push(args[args.indexOf('--through') + 1] ?? '');
+      return ok({ ok: true });
     }
+    if (isWatch(args)) {
+      watches += 1;
+      if (watches === 1) return ok([{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }]);
+      return parked(signal);
+    }
+    return ok({});
   });
-}
+  try {
+    await harness.start();
+    await advance(0);
+    expect(harness.sent.map((message) => message.content), 'the first brief reaches the agent').toEqual([
+      '💬 in #newgossip001, <q>: brief',
+    ]);
+    expect(acks, 'the daemon marks it read once pi queued the turn').toEqual(['1']);
+  } finally {
+    await harness.stop();
+  }
+});
 
 test('one watcher runs for the room, and a room that a leave and a join replaced gets its own', async () => {
   let room = { gossip: 'firstroom001', nickname: 'me', pid: 1001 };
   const polled: string[] = [];
   const harness = fakePi((args, signal) => {
     if (args[0] === 'session') return ok({ sessions: [room] });
-    if (!isLongPoll(args)) return ok({});
+    if (!isWatch(args)) return ok({});
     polled.push(args[args.indexOf('--gossip') + 1] ?? '');
     return parked(signal);
   });
@@ -299,7 +305,8 @@ test('one watcher runs for the room, and a room that a leave and a join replaced
     await advance(3000);
     expect(polled, 'one long poll, of the one room').toEqual(['firstroom001']);
     room = { gossip: 'nextroom0001', nickname: 'me', pid: 1002 };
-    await advance(6000);
+    await harness.toolResult('join_gossip');
+    await advance(0);
     expect(polled, 'the next room gets its own watcher').toEqual(['firstroom001', 'nextroom0001']);
   } finally {
     await harness.stop();

@@ -26,7 +26,6 @@ import {
   RESULT_CUE,
   WORKER_TASK_CUE,
   formatStatusSection,
-  graphRoleOf,
   pruneTasks,
   splitPolledEvents,
   splitShimmerSegments,
@@ -242,16 +241,6 @@ describe('task board', () => {
     applyTaskEvents(board, [{ event: 'task', task_id: 't', kind: 'message', author: 'p' }], 'g1', 'me');
     pruneTasks(board, new Set());
     expect(board.tasks.size).toBe(0);
-  });
-});
-
-describe('graphRoleOf', () => {
-  test("the agent's own entry is the one under its pubkey", () => {
-    const doc = { 'pk-me': { nickname: 'me', node: 'leader', instance: 'hive' }, other: { nickname: 'me', node: 'x' } };
-    expect(graphRoleOf(doc, room)).toEqual({ node: 'leader', instance: 'hive' });
-  });
-  test('with a pubkey and no entry, a same-nickname entry is not ours', () => {
-    expect(graphRoleOf({ other: { nickname: 'me', node: 'x' } }, room)).toBeNull();
   });
 });
 

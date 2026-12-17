@@ -21,7 +21,7 @@ client that renders MCP Apps shows a live inbox with the join tools and with \
 hands you one message as their next prompt: handle it like any message. \
 (4) In every case a tool result with an `unread` note means messages wait: \
 call `fetch_messages`. The `receive` prompt holds the whole routine. You read content with `fetch_messages`, which returns only new \
-entries since your last call (the server tracks the cursor). Pick by intent. One-shot check (the user asks to \
+entries since your last call (the daemon tracks what you read, events a plugin pushed to you included). Pick by intent. One-shot check (the user asks to \
 look for new messages, or you want a single read of what is buffered): call \
 `fetch_messages()` with no `long` — it returns right away. Active watching \
 (you are in a live conversation and looping to react): long-poll with \

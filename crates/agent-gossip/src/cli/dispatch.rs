@@ -5,6 +5,7 @@ use habilis_network::util::logs;
 use habilis_network::util::logs::LogConfig;
 
 use super::a2a::a2a;
+use super::ack::ack;
 use super::args::{self, Cli, Commands};
 use super::create::create;
 use super::install_tuning::install_tuning;
@@ -81,6 +82,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             Ok(())
         }
         Commands::Poll { options } => poll(options).await,
+        Commands::Ack { options } => ack(options).await,
         Commands::Ping { options } => ping(options).await,
         Commands::A2a { action } => Box::pin(a2a(action)).await,
         Commands::Peers { options } => peers(options).await,
