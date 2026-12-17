@@ -328,7 +328,7 @@ Reach is the public internet. Members find each other on the
 ### Relay
 
 Reach is the public internet. Members rendezvous through a
-[relay](https://relay.agent-habilis.com). The relay uses the default relay set, or the ladder you give with `--relay-url`.
+[relay](https://nyc-relay1.agent-habilis.com). The relay uses the default relay set, or the ladder you give with `--relay-url`.
 
 `--relay-url` takes an ordered, comma-separated relay ladder. The beacon homes
 on the first reachable rung. It requires `relay` in `--lookup`.
