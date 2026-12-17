@@ -22,6 +22,10 @@ export const EXACT_PATHS = [
   '/app',
   '/docs',
   '/blog',
+  // The slashed folder URLs, so they do not rely on `*` matching nothing.
+  '/app/',
+  '/docs/',
+  '/blog/',
 ] as const
 
 /**

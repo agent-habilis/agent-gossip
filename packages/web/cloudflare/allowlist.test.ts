@@ -29,12 +29,24 @@ async function files(dir: string, prefix = ''): Promise<string[]> {
   return found
 }
 
+// What server.test.ts writes into out/ and removes afterwards; a run that was
+// killed leaves them behind, and they are not something the build writes.
+const TEST_FIXTURES = ['__server-test__', '_next/static/__server-test__.js']
+
+// A build is minutes (Next plus the wasm), so a missing out/ skips the tests
+// that read it instead of failing every fresh checkout. CI sets REQUIRE_OUT=1
+// so that it cannot pass without them.
+const hasOut = existsSync(OUT)
+if (!hasOut && process.env['REQUIRE_OUT'] === '1') {
+  throw new Error(`${OUT} is missing and REQUIRE_OUT=1: run \`bun run build\` in packages/ first`)
+}
+if (!hasOut) console.warn(`skipping the out/ tests: build first with \`bun run build\` in packages/`)
+const whenBuilt = hasOut ? test : test.skip
+
 let built: string[] = []
 beforeAll(async () => {
-  // A build is minutes (Next plus the wasm), so the test reads an existing
-  // out/ rather than making every `bun test` pay for one.
-  if (!existsSync(OUT)) throw new Error(`${OUT} is missing: run \`bun run build\` in packages/web first`)
-  built = await files(OUT)
+  if (!hasOut) return
+  built = (await files(OUT)).filter((file) => !TEST_FIXTURES.some((fixture) => file.startsWith(fixture)))
 })
 
 describe('the allowlist matcher', () => {
@@ -47,11 +59,11 @@ describe('the allowlist matcher', () => {
 })
 
 describe('what the build writes', () => {
-  test('out/ has files', () => {
+  whenBuilt('out/ has files', () => {
     expect(built.length).toBeGreaterThan(0)
   })
 
-  test('every file is an allowed URL', () => {
+  whenBuilt('every file is an allowed URL', () => {
     const blocked: string[] = []
     for (const file of built) {
       const urls = [`/${file}`]
@@ -75,6 +87,10 @@ describe('urls', () => {
     expect(allowed('/docs/changelog/')).toBe(true)
     expect(allowed('/_pagefind/pagefind.js')).toBe(true)
     expect(allowed('/cdn-cgi/trace')).toBe(true)
+  })
+
+  test('the slashed folder URLs are listed whole', () => {
+    for (const url of ['/app/', '/docs/', '/blog/']) expect(EXACT_PATHS).toContain(url)
   })
 
   test('robots.txt passes, as the edge serves it', () => {
