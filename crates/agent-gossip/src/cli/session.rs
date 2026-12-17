@@ -404,8 +404,12 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
             if let Some(peer_count) = target.peer_count {
                 json["peer_count"] = peer_count.into();
             }
-            if let Some(graph) = graph_of(target) {
-                json["graph"] = graph;
+            if let Some(list) = task_list_of(target) {
+                for key in ["graph", "tasks"] {
+                    if let Some(value) = list.get(key) {
+                        json[key] = value.clone();
+                    }
+                }
             }
             json
         })
@@ -447,13 +451,13 @@ fn unarmed(
     deaf.map(|target| target.nickname.as_str()).collect()
 }
 
-/// The graph node the daemon's agent holds, from its task list file, which the state file names. The
-/// daemon writes it there when its own meta entry changes, so a header needs no `meta get`.
-fn graph_of(target: &Target) -> Option<serde_json::Value> {
+/// The daemon's task list file, which the state file names: its tasks, which a plugin draws, and the
+/// graph node its agent holds, which the daemon writes there when its own meta entry changes, so a
+/// header needs no `meta get`.
+fn task_list_of(target: &Target) -> Option<serde_json::Value> {
     let state = state_document::read(&target.path)?;
     let tasks_file = state.get("tasks_file")?.as_str()?;
-    let tasks = state_document::read(Path::new(tasks_file))?;
-    tasks.get("graph").cloned()
+    state_document::read(Path::new(tasks_file))
 }
 
 fn is_ready(target: &Target) -> bool {

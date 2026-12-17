@@ -1072,6 +1072,18 @@ pub(crate) struct TaskStatusParams<'caller> {
     pub(crate) app: &'caller mut A2aApp,
 }
 
+/// Why no leg can go out on `task_id`. A task that ended and was reaped says how it ended, so an
+/// agent that sends its end again learns the task is closed and stops retrying.
+fn no_record(app: &A2aApp, task_id: &crate::a2a::TaskId) -> anyhow::Error {
+    match app.closed_tasks.get(task_id) {
+        Some(closed) => anyhow::anyhow!(
+            "task '{task_id}' already ended as {}: nothing more can be sent on it",
+            closed.state.friendly_name()
+        ),
+        None => anyhow::anyhow!("unknown task '{task_id}'"),
+    }
+}
+
 /// Worker-emit a `TaskStatusUpdate` for a task we're serving: resolve the other
 /// party from the task record and push the status to it.
 ///
@@ -1080,8 +1092,8 @@ pub(crate) struct TaskStatusParams<'caller> {
 /// daemon, and the receiving side drops a `working` leg that breaks it.
 ///
 /// # Errors
-/// `unknown task` if we hold no record for `task_id`; otherwise a serialize/broadcast
-/// failure.
+/// `unknown task` if we hold no record for `task_id`, or how it ended if we reaped it; otherwise a
+/// serialize/broadcast failure.
 pub(crate) async fn emit_task_status(
     params: TaskStatusParams<'_>,
     state: &mut EventLoopState,
@@ -1097,7 +1109,7 @@ pub(crate) async fn emit_task_status(
         app,
     } = params;
     let Some(to) = app.tasks.get(task_id).map(|rec| rec.peer_key) else {
-        return Err(anyhow::anyhow!("unknown task '{task_id}'"));
+        return Err(no_record(app, task_id));
     };
     let seq = task_record::next_seq(&app.tasks, task_id)
         .ok_or_else(|| anyhow::anyhow!("task '{task_id}' is unknown or has used every seq"))?;
@@ -1159,8 +1171,8 @@ pub(crate) struct TaskArtifactEmitParams<'caller> {
 ///
 /// # Errors
 /// An artifact with no text and no file, which would park the task for review
-/// with nothing to review; `unknown task` if we hold no record for `task_id`;
-/// otherwise a serialize/broadcast failure.
+/// with nothing to review; `unknown task` if we hold no record for `task_id`, or how it
+/// ended if we reaped it; otherwise a serialize/broadcast failure.
 pub(crate) async fn emit_task_artifact(
     params: TaskArtifactEmitParams<'_>,
     state: &mut EventLoopState,
@@ -1179,7 +1191,7 @@ pub(crate) async fn emit_task_artifact(
         anyhow::bail!("an artifact needs a text or a file");
     }
     let Some(to) = app.tasks.get(task_id).map(|rec| rec.peer_key) else {
-        return Err(anyhow::anyhow!("unknown task '{task_id}'"));
+        return Err(no_record(app, task_id));
     };
     // Before the offload: a refused artifact must not copy its file into the blob store for nothing.
     app.admit_own_leg(own_leg_bytes(text))?;
@@ -3804,6 +3816,38 @@ mod stamp_tests {
             over["message"]["taskId"].is_null(),
             "the refused message is not stamped"
         );
+    }
+}
+
+#[cfg(test)]
+mod no_record_tests {
+    use habilis_network::protocol::{AuthorKey, Nickname};
+
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::task_record::ClosedTask;
+    use crate::a2a::{TaskId, TaskState};
+
+    /// A worker that sends the end of a task its daemon already reaped learns that the task is
+    /// over, not that it never existed, so it does not escalate a finished task to its user.
+    #[test]
+    fn a_reaped_task_says_how_it_ended() {
+        let mut app = A2aApp::new();
+        let reaped = TaskId::random();
+        app.closed_tasks.insert(
+            reaped.clone(),
+            ClosedTask {
+                peer_key: AuthorKey::from([0xb0; 32]),
+                peer: Nickname::from("bob"),
+                state: TaskState::Completed,
+                seq: 3,
+                owes_end: false,
+                cancel_unconfirmed: false,
+            },
+        );
+        let ended = super::no_record(&app, &reaped).to_string();
+        assert!(ended.contains("already ended as completed"), "{ended}");
+        let never = super::no_record(&app, &TaskId::random()).to_string();
+        assert!(never.starts_with("unknown task"), "{never}");
     }
 }
 

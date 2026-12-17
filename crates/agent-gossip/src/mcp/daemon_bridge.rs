@@ -315,6 +315,7 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
         IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
         IpcCommand::Poll { .. }
         | IpcCommand::Ack { .. }
+        | IpcCommand::TaskList { .. }
         | IpcCommand::Ping { .. }
         | IpcCommand::Broadcast { .. }
         | IpcCommand::Msg { .. }

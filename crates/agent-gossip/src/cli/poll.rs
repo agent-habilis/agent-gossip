@@ -113,14 +113,15 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     }
 }
 
-/// One watch request: the daemon answers at once when the session has news, else parks it. Every
-/// answer is printed as it came, the shutdown marker included, so the plugin tells a stopped daemon
-/// from a quiet park. The bell lock is held meanwhile: a watching plugin is the reader `peers`
-/// reports.
+/// One watch request: the daemon answers at once when the session has news, else parks it. A batch
+/// is printed with the daemon's task list read after it, so the list holds every task leg of the
+/// batch. The shutdown marker and an error are printed as they came, so the plugin tells a stopped
+/// daemon from a quiet park. The bell lock is held meanwhile: a watching plugin is the reader
+/// `peers` reports.
 async fn watch_once(mesh: MeshId, nickname: &Nickname) -> Result<()> {
     let _bell_lock = super::bell::acquire(mesh.as_ref(), nickname.as_str()).await;
     let command = IpcCommand::Poll {
-        mesh,
+        mesh: mesh.clone(),
         read: PollRead::Watch,
     };
     let response = super::send::send(&command, nickname).await?;
@@ -128,6 +129,25 @@ async fn watch_once(mesh: MeshId, nickname: &Nickname) -> Result<()> {
         !response.is_empty(),
         "gossip daemon closed the connection without a response (shutting down?)"
     );
-    println!("{response}");
+    if !response.starts_with('[') {
+        println!("{response}");
+        return Ok(());
+    }
+    // Without a list, the plugin keeps the rows it has: an empty one would read as no tasks.
+    match task_rows(mesh, nickname).await {
+        Some(tasks) => println!(r#"{{"events":{response},"tasks":{tasks}}}"#),
+        None => println!(r#"{{"events":{response}}}"#),
+    }
     Ok(())
+}
+
+/// The rows of the daemon's task list, as JSON. `None` when the daemon keeps no list or did not
+/// answer.
+async fn task_rows(mesh: MeshId, nickname: &Nickname) -> Option<String> {
+    let response = super::send::send(&IpcCommand::TaskList { mesh }, nickname)
+        .await
+        .ok()?;
+    let list: serde_json::Value = serde_json::from_str(&response).ok()?;
+    let rows = list.get("tasks")?;
+    rows.is_array().then(|| rows.to_string())
 }

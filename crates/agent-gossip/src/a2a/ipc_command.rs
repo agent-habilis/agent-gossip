@@ -61,6 +61,10 @@ pub(crate) enum IpcCommand {
     /// newest event, owes the read receipts of what it passes, and answers where the cursor stands.
     #[serde(rename = "ack")]
     Ack { mesh: MeshId, through: u64 },
+    /// The task list a plugin draws, as the task list file holds it, brought up to the task table
+    /// first. `poll --watch` adds it to each answer, so a plugin never keeps task state of its own.
+    #[serde(rename = "task_list")]
+    TaskList { mesh: MeshId },
     /// Arm an RTT round: the daemon broadcasts a ping probe, collects
     /// pongs for a fixed window, and emits a `ping_report` on its
     /// `--output json` stream. When `wait` is false (default), the ack is
@@ -166,6 +170,7 @@ impl Addressed for IpcCommand {
             | IpcCommand::Msg { mesh, .. }
             | IpcCommand::Poll { mesh, .. }
             | IpcCommand::Ack { mesh, .. }
+            | IpcCommand::TaskList { mesh }
             | IpcCommand::Ping { mesh, .. }
             | IpcCommand::A2aStatus { mesh, .. }
             | IpcCommand::A2aArtifact { mesh, .. }
@@ -384,6 +389,15 @@ impl IpcRequest<'_> {
             responder: PollResponder::Json(resp_tx),
         });
         receipt::send_read_receipts(app, state, context).await;
+        false
+    }
+
+    fn task_list(self) -> bool {
+        let response = self.app.task_list_document().unwrap_or_else(|| {
+            serde_json::json!({ "ok": false, "error": "this daemon keeps no task list" })
+                .to_string()
+        });
+        let _ = self.resp_tx.send(response);
         false
     }
 
@@ -648,6 +662,7 @@ pub(crate) async fn handle_ipc_command(
         }
         IpcCommand::Poll { mesh: _, read } => request.poll(read).await,
         IpcCommand::Ack { mesh: _, through } => request.ack(through).await,
+        IpcCommand::TaskList { mesh: _ } => request.task_list(),
         IpcCommand::Ping { mesh: _, wait } => request.ping(wait).await,
         IpcCommand::A2aStatus {
             mesh: _,

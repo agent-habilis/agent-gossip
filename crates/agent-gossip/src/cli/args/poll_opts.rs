@@ -41,10 +41,11 @@ pub(crate) struct PollOpts {
     pub long: bool,
 
     /// A plugin's push watch: wait up to one daemon park (~60s) for the events this session has
-    /// not confirmed, print them once as a JSON array, and exit. An event shown before comes back
-    /// only while it is a turn still to deliver, with `"repeat":true`. Confirm a delivered turn
-    /// with `agent-gossip ack`. Prints `[]` when the park ends quietly or another watch replaced
-    /// this one, and `{"shutdown":true}` when the daemon stops.
+    /// not confirmed, print them once as `{"events":[...],"tasks":[...]}`, and exit. `tasks` is the
+    /// daemon's task list, which a plugin draws as it is. An event shown before comes back only
+    /// while it is a turn still to deliver, with `"repeat":true`. Confirm a delivered turn with
+    /// `agent-gossip ack`. `events` is empty when the park ends quietly or another watch replaced
+    /// this one. Prints `{"shutdown":true}` when the daemon stops.
     #[arg(long, hide = true, conflicts_with_all = ["after", "long"])]
     pub watch: bool,
 

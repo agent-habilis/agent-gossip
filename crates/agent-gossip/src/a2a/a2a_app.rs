@@ -533,6 +533,13 @@ impl A2aApp {
         }
     }
 
+    /// The task list a plugin draws, brought up to the task table first. `None` for a daemon with
+    /// no state file, which keeps no list.
+    pub(crate) fn task_list_document(&mut self) -> Option<String> {
+        self.refresh_task_list();
+        self.task_list.as_ref().map(TaskListFile::document)
+    }
+
     /// Record this agent's graph role from its own entry of the meta document, and write it to the
     /// task list file at once, before the merge that changed it answers: a `session` run right after
     /// the merge reads the file.

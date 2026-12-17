@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -8,10 +9,10 @@ use crate::a2a::status_update_params::Progress;
 use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
 use crate::a2a::{TaskId, Waiting};
 
-/// The most tasks the file lists, newest first. A status line has room for a few rows, and the
-/// task table holds terminal records for two minutes after they close (the plugins' window for a
-/// finished task too), so open tasks past this many are left out, oldest first.
-pub(crate) const TASK_LIST_CAP: usize = 16;
+/// The most tasks the file lists, newest first, ended ones included: the plugins draw their task
+/// list from it and count the tasks of a session's work in it. Past this many the oldest rows are
+/// left out.
+pub(crate) const TASK_LIST_CAP: usize = 64;
 
 /// The task list of a daemon, kept for a status line beside the state file and named in it as
 /// `tasks_file`. The engine writes the state file on its own schedule and takes the app's fields
@@ -29,6 +30,10 @@ pub(crate) struct TaskListFile {
     /// header shows it, and `session` reads it here: the engine rewrites the state file from what
     /// it took at start.
     graph: Option<GraphRole>,
+    /// The rows of the last refresh. An ended task leaves the task table two minutes after it
+    /// closes, but its row stays here until newer rows push it past [`TASK_LIST_CAP`]: a plugin
+    /// draws the list from this file, and a finished task must still count as done.
+    rows: Vec<Row>,
 }
 
 /// The node of an agent graph that this agent holds, and the instance of the graph.
@@ -54,24 +59,55 @@ impl GraphRole {
     }
 }
 
-#[derive(Serialize, Hash)]
-struct Row<'record> {
-    id: &'record str,
+#[derive(Serialize, Hash, Clone)]
+struct Row {
+    id: TaskId,
     peer: String,
     direction: Direction,
-    label: Option<&'record str>,
+    label: Option<String>,
     state: &'static str,
     /// Whether an `input-required` task waits on the sender's review of an artifact rather than
     /// on an answer to a question. The plugins show the two differently.
     review: bool,
+    /// Whether the initiator's alarm went off for this task and no leg of the worker came since.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    overdue: bool,
     /// Whom a working task waits on: `"user"` or `"initiator"` (parked). Absent when nobody.
     #[serde(skip_serializing_if = "Waiting::is_nobody")]
     waiting: Waiting,
     progress: Option<u8>,
     updated: i64,
+    /// When the last leg came, on the monotonic clock: the order of the rows.
+    #[serde(skip)]
+    at: Instant,
+    #[serde(skip)]
+    ended: bool,
 }
 
-#[derive(Serialize, Hash)]
+impl Row {
+    fn of(id: &TaskId, record: &TaskRecord) -> Self {
+        let ended = record.state.is_terminal();
+        Self {
+            id: id.clone(),
+            peer: record.peer.to_string(),
+            direction: match record.role {
+                TaskRole::Initiator => Direction::Sent,
+                TaskRole::Receiver => Direction::Received,
+            },
+            label: record.label.clone(),
+            state: record.state.friendly_name(),
+            review: record.review == Review::Awaiting,
+            overdue: !ended && record.overdue_alarms > 0,
+            waiting: record.waiting,
+            progress: record.shown_progress.map(Progress::percent),
+            updated: record.last_skill_unix.as_secs(),
+            at: record.last_skill_activity,
+            ended,
+        }
+    }
+}
+
+#[derive(Serialize, Hash, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Direction {
     Sent,
@@ -85,6 +121,7 @@ impl TaskListFile {
             written: None,
             seen: None,
             graph: None,
+            rows: Vec::new(),
         }
     }
 
@@ -120,7 +157,8 @@ impl TaskListFile {
         if self.seen == Some(digest) {
             return;
         }
-        let document = Self::render(tasks, self.graph.as_ref());
+        self.rows = Self::rows(tasks, &self.rows);
+        let document = self.document();
         if self.written.as_deref() != Some(document.as_str()) {
             // Task labels are the user's words, so the file is private, as the state file is.
             if crate::private_file::write(&self.path, &document).is_err() {
@@ -136,57 +174,50 @@ impl TaskListFile {
         let _ = std::fs::remove_file(&self.path);
     }
 
-    fn render(tasks: &HashMap<TaskId, TaskRecord>, graph: Option<&GraphRole>) -> String {
-        let mut records: Vec<(&TaskId, &TaskRecord)> = tasks.iter().collect();
-        // Newest first, the id breaking a tie so the order never follows the map's.
-        records.sort_by(|(left_id, left), (right_id, right)| {
-            let newer = right.last_skill_activity.cmp(&left.last_skill_activity);
-            newer.then_with(|| left_id.as_str().cmp(right_id.as_str()))
-        });
-        records.truncate(TASK_LIST_CAP);
-        let rows: Vec<Row<'_>> = records
-            .into_iter()
-            .map(|(id, record)| Self::row(id, record))
-            .collect();
-        match graph {
-            Some(graph) => serde_json::json!({ "tasks": rows, "graph": graph }).to_string(),
-            None => serde_json::json!({ "tasks": rows }).to_string(),
+    /// The list as the file holds it, from the last refresh.
+    pub(crate) fn document(&self) -> String {
+        match self.graph.as_ref() {
+            Some(graph) => serde_json::json!({ "tasks": self.rows, "graph": graph }).to_string(),
+            None => serde_json::json!({ "tasks": self.rows }).to_string(),
         }
     }
 
-    /// A digest of every row, the same whatever the map's order. Hashed from [`Self::row`], so a
+    /// The rows of the task table, and the ended rows of `before` whose task left it, newest
+    /// first up to the cap.
+    fn rows(tasks: &HashMap<TaskId, TaskRecord>, before: &[Row]) -> Vec<Row> {
+        let left = before
+            .iter()
+            .filter(|row| row.ended && !tasks.contains_key(&row.id));
+        let mut rows: Vec<Row> = tasks
+            .iter()
+            .map(|(id, record)| Row::of(id, record))
+            .chain(left.cloned())
+            .collect();
+        // Newest first, the id breaking a tie so the order never follows the map's.
+        rows.sort_by(|left, right| {
+            let newer = right.at.cmp(&left.at);
+            newer.then_with(|| left.id.as_str().cmp(right.id.as_str()))
+        });
+        rows.truncate(TASK_LIST_CAP);
+        rows
+    }
+
+    /// A digest of every row, the same whatever the map's order. Hashed from [`Row::of`], so a
     /// field a row gains cannot be missed here.
     fn digest(tasks: &HashMap<TaskId, TaskRecord>) -> u64 {
         let rows = tasks.iter().map(|(id, record)| {
             let mut hasher = DefaultHasher::new();
-            Self::row(id, record).hash(&mut hasher);
+            Row::of(id, record).hash(&mut hasher);
             hasher.finish()
         });
         rows.fold(tasks.len() as u64, u64::wrapping_add)
-    }
-
-    fn row<'record>(id: &'record TaskId, record: &'record TaskRecord) -> Row<'record> {
-        Row {
-            id: id.as_str(),
-            peer: record.peer.to_string(),
-            direction: match record.role {
-                TaskRole::Initiator => Direction::Sent,
-                TaskRole::Receiver => Direction::Received,
-            },
-            label: record.label.as_deref(),
-            state: record.state.friendly_name(),
-            review: record.review == Review::Awaiting,
-            waiting: record.waiting,
-            progress: record.shown_progress.map(Progress::percent),
-            updated: record.last_skill_unix.as_secs(),
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use habilis_network::protocol::{Identity, Nickname};
@@ -206,7 +237,9 @@ mod tests {
     }
 
     fn list_of(tasks: &HashMap<TaskId, TaskRecord>) -> serde_json::Value {
-        serde_json::from_str(&TaskListFile::render(tasks, None)).expect("the list renders as JSON")
+        let mut file = TaskListFile::new(PathBuf::new());
+        file.rows = TaskListFile::rows(tasks, &file.rows);
+        serde_json::from_str(&file.document()).expect("the list renders as JSON")
     }
 
     #[test]
@@ -270,6 +303,57 @@ mod tests {
                 "a status line tells a parked task, and one on its user, from one at work"
             );
         }
+    }
+
+    #[test]
+    fn a_row_says_when_the_initiator_s_alarm_went_off() {
+        let mut tasks = HashMap::new();
+        let mut late = record(
+            TaskRole::Initiator,
+            TaskState::Working,
+            "slow",
+            Instant::now(),
+        );
+        late.overdue_alarms = 1;
+        tasks.insert(TaskId::random(), late);
+        assert_eq!(
+            list_of(&tasks)["tasks"][0]["overdue"],
+            true,
+            "a plugin shows an overdue task apart"
+        );
+    }
+
+    /// A plugin draws its task list from the file: a finished task must stay done in it after
+    /// the task table reaps the record, and a task dropped while open must leave it.
+    #[test]
+    fn an_ended_row_outlives_its_record_and_an_open_one_does_not() {
+        let mut file = TaskListFile::new(PathBuf::new());
+        let now = Instant::now();
+        let done = TaskId::random();
+        let dropped = TaskId::random();
+        let mut tasks = HashMap::new();
+        tasks.insert(
+            done.clone(),
+            record(TaskRole::Receiver, TaskState::Completed, "done", now),
+        );
+        tasks.insert(
+            dropped.clone(),
+            record(TaskRole::Initiator, TaskState::Submitted, "dropped", now),
+        );
+        file.rows = TaskListFile::rows(&tasks, &file.rows);
+        tasks.clear();
+        file.rows = TaskListFile::rows(&tasks, &file.rows);
+
+        let list: serde_json::Value =
+            serde_json::from_str(&file.document()).expect("the list renders as JSON");
+        let rows = list["tasks"].as_array().expect("tasks is an array");
+        assert_eq!(rows.len(), 1, "only the ended row stays");
+        assert_eq!(
+            rows[0]["id"],
+            done.as_str(),
+            "the reaped task is still done"
+        );
+        assert_eq!(rows[0]["state"], "completed", "the row keeps its end");
     }
 
     #[test]
