@@ -106,6 +106,14 @@ describe('server', () => {
     [`/video/..%2f${CHUNK}%2f..%2f..%2f..%2f${FIXTURE}/page/`, 404],
     ['/docs//a/', 404],
     ['/docs/%2e%2e%2fx', 404],
+    // The encoded separator is a second cache key for the same file.
+    ['/docs/x%2findex.html', 404],
+    ['/docs/x%2Findex.html', 404],
+    ['/docs%5cx', 404],
+    ['/docs%5Cx', 404],
+    ['/index.html%2f', 404],
+    ['/docs/nope.js', 404],
+    ['/docs%5c..%5cx', 404],
     ['/app/%ff', 400],
     ['/_next/x%00', 400],
     ['/%E0%A4%A', 400],
@@ -158,9 +166,31 @@ describe('server', () => {
 
   // A shared cache must not hold a miss: the file it is missing is usually one
   // the next deploy adds.
-  test('does not let a shared cache pin a 404', async () => {
-    const res = await get(`/${FIXTURE}/nope`)
-    expect(res.status).toBe(404)
-    expect(res.headers.get('cache-control') ?? '').not.toContain('s-maxage=31536000')
+  test('lets no cache hold a 404, with or without the 404 page', async () => {
+    for (const path of [`/${FIXTURE}/nope`, '/docs/nope.js', '/room']) {
+      const res = await get(path)
+      expect({ path, status: res.status }).toEqual({ path, status: 404 })
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    }
+  })
+
+  test('lets no cache hold a refused range', async () => {
+    for (const range of ['bytes=14-', 'items=0-3']) {
+      const res = await get(`/${FIXTURE}/page/`, { Range: range })
+      expect(res.status).toBe(416)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    }
+  })
+
+  // A redirect is cached by the same rules as what it points at.
+  test('gives the trailing-slash redirect the page policy', async () => {
+    const res = await get(`/${FIXTURE}/page`)
+    expect(res.status).toBe(308)
+    expect(res.headers.get('cache-control')).toBe('public, max-age=60, s-maxage=60')
+  })
+
+  test('lets the changelog redirect be cached for an hour', async () => {
+    const res = await get('/docs/changelog')
+    expect(res.headers.get('cache-control')).toBe('public, max-age=3600')
   })
 })
