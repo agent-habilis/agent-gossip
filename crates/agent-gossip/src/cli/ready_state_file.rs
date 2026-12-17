@@ -6,6 +6,7 @@ use super::args::ReadyOpts;
 use super::print_ready_identity::print_ready_identity;
 use super::read_member::read_member;
 use super::start_failure;
+use crate::update_check::check_for_update;
 
 /// A state file that `wait_for_ready` saw report a fresh `ready: true`. Only
 /// `wait_for_ready` builds one, so an identity read through it follows a passed
@@ -118,8 +119,18 @@ pub(super) async fn ready(options: ReadyOpts) -> Result<()> {
         state_file,
         timeout_secs,
     } = options;
-    let ready = wait_for_ready(&state_file, timeout_secs).await?;
-    print_ready_identity(&ready);
+    // Beside the wait, so the check adds nothing to a start that takes longer than its budget. A
+    // start that fails abandons it, so a failure does not also wait for the check.
+    let check = tokio::spawn(check_for_update());
+    let ready = match wait_for_ready(&state_file, timeout_secs).await {
+        Ok(ready) => ready,
+        Err(error) => {
+            check.abort();
+            return Err(error);
+        }
+    };
+    let update = check.await.ok().flatten();
+    print_ready_identity(&ready, update.as_ref());
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use super::commands::Commands;
     name = "agent-gossip",
     about = "mesh network for agents",
     version = crate::version(),
-    after_help = "a tool by agent-habilis █🫈"
+    after_help = "Environment:\n  AGENT_GOSSIP_NO_UPDATE_CHECK=1  skip the version check after create, join and topic\n                                  (DO_NOT_TRACK=1 and CI=1 skip it too)\n\na tool by agent-habilis █🫈"
 )]
 pub(crate) struct Cli {
     /// Per-member log directory (default: the per-user runtime base, see
