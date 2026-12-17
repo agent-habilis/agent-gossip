@@ -314,7 +314,7 @@ export function cleanupAllRuns(): string {
     `find ${RUNTIME_DIRS} -maxdepth 3 ${namedFor(`${RUN_ID_GLOB}-`)} 2>/dev/null | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
     `if ${ROOT_OK}; then`,
     `  for d in ${RUNS_ROOT}/r*; do [ -d "$d" ] && { ${removeDir(`"$d"`)}; }; done`,
-    `  rmdir ${RUNS_ROOT}/.claim 2>/dev/null`,
+    `  rm -f ${RUNS_ROOT}/.claim`,
     // Only the suite uses it, so an empty one goes too.
     `  rmdir ${RUNS_ROOT} 2>/dev/null`,
     `elif [ -e ${RUNS_ROOT} ] || [ -L ${RUNS_ROOT} ]; then echo "NOTOWN ${RUNS_ROOT}"; fi`,
@@ -350,17 +350,20 @@ export function findTools(): string {
 
 // Take the host for one run: check that no other run is on it, and make the run's folders, as one
 // step. The check and the mkdir alone let two runs that start together both find the host free.
-// mkdir of .claim is atomic, so it is the lock around them, held for a few ms. With `force`, a run
+// The lock around them is the file .claim, made by the shell with noclobber (set -C), which opens
+// it O_EXCL: the shell does it, so it holds whatever coreutils the host has. (mkdir was the lock,
+// and the Rust coreutils of Ubuntu 26.04 let two racing mkdirs of one folder both succeed.) Held for
+// a few ms. With `force`, a run
 // takes a host that another run uses. Prints `CLAIM ok`, `CLAIM busy <runs>`, `CLAIM bad` (the
 // parent is a link or another user's) or `CLAIM locked` (a claim that never let go: cleanup removes it).
 export function claimHost(runId: SafeId, force: boolean): string {
   const lock = `${RUNS_ROOT}/.claim`;
   return [
     `mkdir -m 700 ${RUNS_ROOT} 2>/dev/null; ${ROOT_OK} || { echo "CLAIM bad"; exit 0; }`,
-    `i=0; until mkdir ${lock} 2>/dev/null; do i=$((i+1)); [ $i -ge 10 ] && { echo "CLAIM locked"; exit 0; }; sleep 1; done`,
+    `i=0; until ( set -C; : > ${lock} ) 2>/dev/null; do i=$((i+1)); [ $i -ge 10 ] && { echo "CLAIM locked"; exit 0; }; sleep 1; done`,
     `busy=$( { ls -d ${RUNS_ROOT}/r* /tmp/mx 2>/dev/null; } | tr '\\n' ' ')`,
     `if ${force ? "true" : `[ -z "$busy" ]`}; then ${mkRunDir(runId)} && echo "CLAIM ok"; else echo "CLAIM busy $busy"; fi`,
-    `rmdir ${lock}`,
+    `rm -f ${lock}`,
   ].join("\n");
 }
 

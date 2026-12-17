@@ -329,17 +329,21 @@ describe("claimHost", () => {
     }
   });
   test("two claims at once: one takes the host, the other finds it busy", async () => {
+    // Repeated: a lock that races (mkdir under the Rust coreutils) passed this now and then.
     const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-claim2-`);
     const root = `${dir}/root`;
     try {
       const run = (id: string) =>
         new Response(Bun.spawn(["sh", "-c", S.claimHost(safeId(id), false).replaceAll(R, root)]).stdout).text();
-      const answers = (await Promise.all([run("r200101000000-cccc"), run("r200101000000-dddd")])).map((a) => a.trim().split(" ")[1]);
-      expect(answers.sort()).toEqual(["busy", "ok"]);
+      for (let round = 0; round < 6; round++) {
+        fs.rmSync(root, { recursive: true, force: true });
+        const answers = (await Promise.all([run("r200101000000-cccc"), run("r200101000000-dddd")])).map((a) => a.trim().split(" ")[1]);
+        expect(answers.sort()).toEqual(["busy", "ok"]);
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
   test("refuses a parent folder that is a link", () => {
     const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-claim3-`);
     fs.mkdirSync(`${dir}/victim`);
