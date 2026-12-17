@@ -20,7 +20,7 @@ export interface Zone {
   /** Tiered cache has its own API, so it is not one of `settings`. */
   smartTieredCache?: boolean
   /** The zone's URL normalization, its own API as well. */
-  urlNormalization?: { scope: string; type: string }
+  urlNormalization?: { scope: 'incoming' | 'both' | 'none'; type: 'cloudflare' | 'rfc3986' }
 }
 
 const quote = (value: string): string => `"${value}"`
@@ -57,9 +57,10 @@ export const ZONES: Record<string, Zone> = {
         {
           ref: 'other-hosts',
           description: 'Block every host that is not served here',
-          // The zone has one proxied name, the apex. The trailing-dot form is
-          // a Host header some clients send.
-          expression: `not http.host in ${set([HOST, `${HOST}.`])}`,
+          // The zone has one proxied name, the apex. Not its dotted form: the
+          // edge strips the trailing dot from http.host, and allowing it here
+          // would let a dotted Host skip every site rule.
+          expression: `not http.host in ${set([HOST])}`,
           action: 'block',
           enabled: true,
         },

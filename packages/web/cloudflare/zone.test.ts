@@ -48,13 +48,39 @@ test('refs are unique per phase', () => {
   }
 })
 
+// The words of an expression that are not fields: operators, keywords and
+// literals. A function name is followed by "(", which the match below skips.
+const NOT_FIELDS = new Set([
+  'and', 'or', 'not', 'in', 'eq', 'ne', 'lt', 'le', 'gt', 'ge', 'contains', 'wildcard',
+  'strict', 'matches', 'xor', 'true', 'false',
+])
+const ALLOWED_RATELIMIT_FIELDS = ['http.request.uri.path', 'cf.bot_management.verified_bot']
+
+// Every identifier outside string literals that is neither a keyword nor a
+// function call, so a bare one-word field such as `ssl` is found too.
+function fieldsOf(expression: string): string[] {
+  const outsideStrings = expression.replace(/"[^"]*"/g, '""')
+  const identifiers = outsideStrings.match(/[a-z_][a-z_0-9]*(?:\.[a-z_][a-z_0-9]*)*(?![a-z_0-9]|\s*\()/g) ?? []
+  return identifiers.filter((identifier) => !NOT_FIELDS.has(identifier))
+}
+
+test('fieldsOf finds a bare field and a dotted one', () => {
+  expect(fieldsOf('ssl and http.request.uri.path ne ""')).toEqual(['ssl', 'http.request.uri.path'])
+  expect(fieldsOf('not starts_with(http.request.uri.path, "/app")')).toEqual(['http.request.uri.path'])
+})
+
 test('a rate-limit expression references only the fields the Free plan allows', () => {
   for (const rule of zone.phases['http_ratelimit'] ?? []) {
-    const outsideStrings = rule.expression.replace(/"[^"]*"/g, '""')
-    const fields = outsideStrings.match(/\b[a-z_]+(\.[a-z_]+)+\b/g) ?? []
+    const fields = fieldsOf(rule.expression)
     expect(fields.length).toBeGreaterThan(0)
-    for (const field of fields) expect(['http.request.uri.path', 'cf.bot_management.verified_bot']).toContain(field)
+    for (const field of fields) expect(ALLOWED_RATELIMIT_FIELDS).toContain(field)
   }
+})
+
+test('a rate-limit expression with a bare field fails the check', () => {
+  expect(fieldsOf('ssl and http.request.uri.path ne ""').every((field) => ALLOWED_RATELIMIT_FIELDS.includes(field))).toBe(
+    false,
+  )
 })
 
 test('every rule is enabled', () => {
@@ -69,14 +95,12 @@ test('the firewall rules are in order', () => {
   ])
 })
 
-test('the site host is dotted in other-hosts only', () => {
-  expect(expressionOf('http_request_firewall_custom', 'other-hosts')).toBe(
-    'not http.host in {"agent-gossip.com" "agent-gossip.com."}',
-  )
-  for (const ref of ['site-paths', 'site-methods']) {
-    const expression = expressionOf('http_request_firewall_custom', ref)
-    expect(expression).toContain('"agent-gossip.com"')
-    expect(expression).not.toContain('"agent-gossip.com."')
+// The edge strips the trailing dot from http.host, so no rule lists it: one
+// that did would let a dotted Host skip the site rules.
+test('no rule names the dotted host', () => {
+  expect(expressionOf('http_request_firewall_custom', 'other-hosts')).toBe('not http.host in {"agent-gossip.com"}')
+  for (const rules of Object.values(zone.phases)) {
+    for (const rule of rules) expect(rule.expression).not.toContain('"agent-gossip.com."')
   }
 })
 
