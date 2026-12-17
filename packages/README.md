@@ -212,13 +212,16 @@ so if the name does not load there, `bunx portless hosts sync`.
 bun run cf:plan                                   # read-only: what differs from Cloudflare
 bun run cf:apply --zone agent-gossip.com          # prints the plan and stops
 bun run cf:apply --zone agent-gossip.com --yes    # applies it
+bun run cf:smoke --zone agent-gossip.com          # the smoke checks alone, no write
 ```
 
-Both need the `cf` CLI signed in. `cf:plan` exits 0 when nothing differs, 1 when something does and 2 on an error. `cf:apply` exits 0 when it applied clean, 1 when something still differs, 2 on an error and 3 when the smoke test failed after a write. Every `cf` call gets 60 s before it is killed.
+Both `cf:plan` and `cf:apply` need the `cf` CLI signed in. `cf:plan` exits 0 when nothing differs, 1 when something does and 2 on an error. `cf:apply` exits 0 when it applied clean, 1 when something still differs, 2 on an error and 3 when the smoke test failed after a write. `cf:smoke` exits 0 when every check passes and 3 when one fails. Every `cf` call gets 60 s before it is killed.
 
-`cf:apply` works on one zone per run, so `--zone` is required, and `--yes` goes with `apply` only. Before it writes anything it runs `REQUIRE_OUT=1 bun test cloudflare`, so the allowlist has to match a fresh build (`bun run build` in `packages/`); if that fails it stops with exit 2. With `--yes` it then validates every differing phase before it writes any, saves the live rules of each phase to `web/cloudflare/backups/<zone>/<phase>.<UTC timestamp>.json` (not committed), replaces the phases, edits the settings, and then smoke-tests the zone. Once the first write has happened the smoke test runs even if a later step fails. The smoke test waits up to 120 s of wall-clock time, from its first try, for a blocked request (`/.env`) to be refused, which shows the rules have spread. Whatever that says, it then checks that `/`, `/docs/`, `/app/?mesh=abc` and `/cdn-cgi/trace` still answer 200. If the firewall was replaced over live rules, the canary is already 403 from the old ones, so the allow checks are also repeated every 10 s for 60 s and every round must pass. After a failed test it prints the firewall restore command if this run wrote that phase, else what the run changed, and exits 3. The restore path is absolute, and a restore from a backup needs `jq`; it says so when `jq` is missing.
+`cf:apply` works on one zone per run, so `--zone` is required, and `--yes` goes with `apply` only. It prints the plan first. Only with `--yes`, and after the plan, it runs `REQUIRE_OUT=1 bun test cloudflare` (killed after 120 s) before it writes anything: the allowlist has to match the `out/` on disk (`bun run build` in `packages/`), which says nothing about what is deployed. If that test fails or times out it stops with exit 2. Then it validates every differing phase before it writes any, saves the live rules of each phase to `web/cloudflare/backups/<zone>/<phase>.<UTC timestamp>.json` (not committed), replaces the phases, edits the settings, and smoke-tests the zone. Once the first write has happened the smoke test runs even if a later step fails.
 
-The first apply of a phase has no backup, because no entrypoint exists yet. To roll the firewall back to nothing:
+The smoke test waits up to 120 s of wall-clock time, from its first try, for a blocked request (`/.env`) to be refused, which shows the rules have spread. Whatever that says, it checks that these still answer: `/`, `/docs/`, `/app/?mesh=abc` and `/cdn-cgi/trace` (200); three built files read from the `out/` on disk, one under `/_next/static/`, `/app/main.js` and one under `/_pagefind/` (200, so they have to be deployed; a kind `out/` has none of is skipped with a note); `https://agent-gossip.com/app?mesh=abc` (308 to `/app/?mesh=abc`); and `http://agent-gossip.com/app?mesh=abc` (301 to `https://agent-gossip.com/app?mesh=abc`). When a run wrote anything, a phase or a setting, the allow checks are also repeated every 10 s for 60 s and every round must pass. `cf:smoke` tries each check once, with no wait for the canary. After a failed test `cf:apply` prints the restore of the firewall if this run wrote that phase and of every other phase it backed up, else what the run changed, and exits 3. The restore paths are absolute, and a restore from a backup needs `jq`; it says so when `jq` is missing.
+
+The first apply of a phase has no backup, because no entrypoint exists yet. To roll a phase back to nothing, here the firewall:
 
 ```sh
 cf rulesets entrypoint replace http_request_firewall_custom --zone agent-gossip.com --body '{"rules":[]}'
@@ -226,11 +229,11 @@ cf rulesets entrypoint replace http_request_firewall_custom --zone agent-gossip.
 
 Settings (and URL normalization) have no backup file: before it writes any, `cf:apply` prints the command that puts each changing one back to its live value, and those printed commands are the rollback. URL normalization is written first, then the phases, then the other settings.
 
-To restore a phase from its backup, run this from `web/`; it strips the fields the API sets itself:
+To restore a phase from its backup, run this from `web/`; it strips the fields the API sets itself. On the first apply the cache phase is the one with a backup, since it has the live "Cache HTML" rule:
 
 ```sh
-cf rulesets entrypoint replace http_ratelimit --zone agent-gossip.com \
-  --body "$(jq -c '{rules: [(.rules // [])[] | del(.id, .version, .last_updated)]}' cloudflare/backups/agent-gossip.com/http_ratelimit.<timestamp>.json)"
+cf rulesets entrypoint replace http_request_cache_settings --zone agent-gossip.com \
+  --body "$(jq -c '{rules: [(.rules // [])[] | del(.id, .version, .last_updated)]}' cloudflare/backups/agent-gossip.com/http_request_cache_settings.<timestamp>.json)"
 ```
 
 `cf:plan` compares `action_parameters` and `ratelimit` as a subset, so that the defaults the API fills in do not show as a diff. The limit: removing a field inside them from `zone.ts` does not show in `cf:plan`. Change another field of the rule, or replace the phase by hand.
