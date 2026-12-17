@@ -1,0 +1,520 @@
+// `bun scripts/cloudflare.ts plan [--zone <name>]`
+// `bun scripts/cloudflare.ts apply --zone <name> [--yes]`
+//
+// Compares cloudflare/zone.ts with what Cloudflare has, through the `cf` CLI.
+// `plan` only reads. `apply` works on one zone per run: it prints the plan,
+// and with --yes validates every differing phase, saves the live rules, replaces
+// each phase, edits each differing setting, and then smoke-tests the zone. Before
+// any write it runs the allowlist test against a fresh build. Only
+// the phases and settings that zone.ts lists are touched.
+//
+// Exit codes: 0 nothing differs (or applied clean), 1 it differs, 2 an error,
+// 3 a smoke check failed after a write.
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { diffPhase, diffSettings, type RuleChange, type SettingChange } from '../cloudflare/diff.ts'
+import { ZONES, type Zone } from '../cloudflare/zone.ts'
+
+export const USAGE = `usage: bun scripts/cloudflare.ts plan [--zone <name>]
+       bun scripts/cloudflare.ts apply --zone <name> [--yes]`
+
+export type Args = { command: 'plan' | 'apply'; zone: string | undefined; yes: boolean }
+
+export function parseArgs(argv: readonly string[]): { ok: true; args: Args } | { ok: false; error: string } {
+  const [command, ...rest] = argv
+  if (command !== 'plan' && command !== 'apply') {
+    return { ok: false, error: command === undefined ? 'missing command' : `unknown command: ${command}` }
+  }
+  let zone: string | undefined
+  let yes = false
+  let zoneSeen = false
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!
+    if (arg === '--yes') yes = true
+    else if (arg === '--zone') {
+      if (zoneSeen) return { ok: false, error: '--zone given twice' }
+      zoneSeen = true
+      const value = rest[i + 1]
+      if (value === undefined || value.startsWith('--')) return { ok: false, error: '--zone needs a value' }
+      zone = value
+      i++
+    } else if (arg.startsWith('--')) return { ok: false, error: `unknown flag: ${arg}` }
+    else return { ok: false, error: `unexpected argument: ${arg}` }
+  }
+  if (command === 'plan' && yes) return { ok: false, error: '--yes only goes with apply' }
+  if (command === 'apply' && zone === undefined) {
+    return { ok: false, error: 'apply needs --zone <name>: one zone per run' }
+  }
+  return { ok: true, args: { command, zone, yes } }
+}
+
+// The order the phases are written in. The blocking rules go last, so that
+// the rest of the zone is in place by the time they start to refuse requests.
+export const APPLY_ORDER = [
+  'http_request_transform',
+  'http_request_dynamic_redirect',
+  'http_response_headers_transform',
+  'http_request_cache_settings',
+  'http_ratelimit',
+  'http_request_firewall_custom',
+]
+
+// The allowlist has to match a fresh build before the firewall goes live, or
+// it blocks a page the site serves. REQUIRE_OUT makes a missing out/ fail the
+// test instead of skipping it.
+export const ALLOWLIST_TEST = ['bun', 'test', 'cloudflare'] as const
+
+async function allowlistMatchesBuild(): Promise<boolean> {
+  console.log(`running REQUIRE_OUT=1 ${ALLOWLIST_TEST.join(' ')} before any write`)
+  const proc = Bun.spawn([...ALLOWLIST_TEST], {
+    cwd: REPO,
+    env: { ...process.env, REQUIRE_OUT: '1' },
+    stdout: 'inherit',
+    stderr: 'inherit',
+  })
+  return (await proc.exited) === 0
+}
+
+/** The phases in the order they are applied: the known ones first, then the others in the order given. */
+export function orderPhases(phases: readonly string[]): string[] {
+  const rank = (phase: string): number => {
+    const i = APPLY_ORDER.indexOf(phase)
+    return i < 0 ? APPLY_ORDER.length : i
+  }
+  return phases.map((phase, i) => ({ phase, i })).sort((a, b) => rank(a.phase) - rank(b.phase) || a.i - b.i).map((x) => x.phase)
+}
+
+/** Only the error of a phase that has no entrypoint ruleset yet: any other failure is a real one. */
+export function isMissingEntrypoint(stderr: string): boolean {
+  return /\[10003\]/.test(stderr) && /could not find entrypoint ruleset/i.test(stderr)
+}
+
+// Backups are written under the repo, wherever the script is run from.
+const REPO = join(import.meta.dir, '..')
+
+/** `cloudflare/backups/<zone>/<phase>.<UTC timestamp>.json`, the timestamp safe in a file name. */
+export function backupPath(zone: string, phase: string, now: Date): string {
+  const stamp = now.toISOString().replace(/\.\d+Z$/, 'Z').replace(/:/g, '-')
+  return `cloudflare/backups/${zone}/${phase}.${stamp}.json`
+}
+
+export type Check = {
+  url: string
+  /** The status it must have. */
+  status: number
+}
+
+export type SmokePlan = {
+  /** Set when there is nothing to check where there should be: that is a failure. */
+  error: string | null
+  /** Blocked requests: once these are refused the rules have propagated. */
+  canary: Check[]
+  /** Requests that must still go through. */
+  allow: Check[]
+}
+
+const SITE_URL = 'https://agent-gossip.com'
+
+export function smokeChecks(zone: string): SmokePlan {
+  const plan: SmokePlan = { error: null, canary: [], allow: [] }
+  if (zone === 'agent-gossip.com') {
+    plan.canary.push({ url: `${SITE_URL}/.env`, status: 403 })
+    // /app/?mesh=abc is a room, and /cdn-cgi/trace is Cloudflare's own endpoint.
+    for (const path of ['/', '/docs/', '/app/?mesh=abc', '/cdn-cgi/trace']) plan.allow.push({ url: `${SITE_URL}${path}`, status: 200 })
+  }
+  if (plan.canary.length === 0 || plan.allow.length === 0) plan.error = `nothing to check on ${zone}`
+  return plan
+}
+
+export async function runCheck(check: Check, fetcher: typeof fetch = fetch): Promise<string | null> {
+  try {
+    const res = await fetcher(check.url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) })
+    if (res.status !== check.status) return `${check.url}: got ${res.status}, expected ${check.status}`
+    return null
+  } catch (error) {
+    return `${check.url}: ${error instanceof Error ? error.message : String(error)}`
+  }
+}
+
+type Clock = { sleep: (ms: number) => Promise<void>; now: () => number }
+
+const failuresOf = async (checks: readonly Check[], run: (check: Check) => Promise<string | null>): Promise<string[]> =>
+  (await Promise.all(checks.map(run))).filter((f): f is string => f !== null)
+
+/** Runs the checks every `intervalMs` until all pass or `limitMs` of wall-clock time has gone by; returns the failures of the last run. */
+export async function pollChecks(
+  checks: readonly Check[],
+  run: (check: Check) => Promise<string | null>,
+  clock: Clock,
+  intervalMs = 5_000,
+  limitMs = 120_000,
+): Promise<string[]> {
+  const start = clock.now()
+  for (;;) {
+    const failures = await failuresOf(checks, run)
+    if (failures.length === 0 || clock.now() - start >= limitMs) return failures
+    await clock.sleep(intervalMs)
+  }
+}
+
+/**
+ * The smoke test of a plan: waits for the canaries, runs the allow checks
+ * whatever the canaries said, and, when asked and the canaries passed, repeats
+ * the allow checks every 10 s for 60 s (a firewall replaced over live rules is
+ * already blocking the canary, so it proves nothing about the new rules).
+ */
+export async function runSmoke(
+  plan: SmokePlan,
+  run: (check: Check) => Promise<string | null>,
+  clock: Clock,
+  repeatAllow: boolean,
+): Promise<string[]> {
+  if (plan.error !== null) return [plan.error]
+  const canary = await pollChecks(plan.canary, run, clock)
+  const failures = [...canary, ...(await failuresOf(plan.allow, run))]
+  if (repeatAllow && canary.length === 0) {
+    for (let round = 0; round < 6; round++) {
+      await clock.sleep(10_000)
+      for (const failure of await failuresOf(plan.allow, run)) if (!failures.includes(failure)) failures.push(failure)
+    }
+  }
+  return failures
+}
+
+/** The lines that put the firewall phase of a zone back: from its backup (an absolute path) if there is one, else empty. */
+export function restoreLines(zone: string, backup: string | undefined, hasJq: boolean): string[] {
+  const base = `cf rulesets entrypoint replace http_request_firewall_custom --zone ${zone}`
+  const empty = `${base} --body '{"rules":[]}'`
+  if (backup === undefined) return [empty]
+  if (!hasJq) {
+    return [`restoring from ${backup} needs jq, which is not installed (brew install jq); or empty the phase:`, empty]
+  }
+  return [`${base} --body "$(jq -c '{rules: [(.rules // [])[] | del(.id, .version, .last_updated)]}' ${backup})"`]
+}
+
+type Plan = {
+  zone: string
+  phases: { phase: string; changes: RuleChange[]; live: unknown }[]
+  settings: SettingChange[]
+}
+
+const CF_TIMEOUT_MS = 60_000
+
+async function cf(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(['cf', ...args, '-q'], { stdout: 'pipe', stderr: 'pipe' })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    proc.kill()
+  }, CF_TIMEOUT_MS)
+  try {
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    const code = await proc.exited
+    if (timedOut) return { ok: false, stdout: stdout.trim(), stderr: `timed out after ${CF_TIMEOUT_MS / 1000} s and was killed` }
+    return { ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// Only stdout is parsed: stderr is for the error message. A leading non-JSON
+// line is tolerated: parsing starts at the first line that opens an object or
+// an array.
+function parse(stdout: string): any {
+  const lines = stdout.split('\n')
+  const start = lines.findIndex((l) => /^[{[]/.test(l))
+  if (start < 0) throw new Error(`no JSON in the output of cf: ${stdout.slice(0, 300)}`)
+  return JSON.parse(lines.slice(start).join('\n'))
+}
+
+function fail(args: string[], res: { stdout: string; stderr: string }): Error {
+  return new Error(`cf ${args.join(' ')}\n${res.stderr || res.stdout}`)
+}
+
+async function liveRuleset(zone: string, phase: string): Promise<any | null> {
+  const args = ['rulesets', 'entrypoint', 'get', phase, '--zone', zone]
+  const res = await cf(args)
+  if (!res.ok) {
+    // A phase nobody has configured has no entrypoint yet.
+    if (isMissingEntrypoint(res.stderr)) return null
+    throw fail(args, res)
+  }
+  const data = parse(res.stdout)
+  return data.result ?? data
+}
+
+async function liveSetting(zone: string, key: string): Promise<unknown> {
+  const args = ['zones', 'settings', 'get', key, '--zone', zone]
+  const res = await cf(args)
+  if (!res.ok) throw fail(args, res)
+  const data = parse(res.stdout)
+  return (data.result ?? data).value
+}
+
+async function liveSmartTieredCache(zone: string): Promise<boolean> {
+  const args = ['cache', 'settings', 'smart-tiered-cache', 'get', '--zone', zone]
+  const res = await cf(args)
+  if (!res.ok) throw fail(args, res)
+  const data = parse(res.stdout)
+  return (data.result ?? data).value === 'on'
+}
+
+async function planZone(name: string, zone: Zone): Promise<Plan> {
+  const phases: Plan['phases'] = []
+  for (const [phase, rules] of Object.entries(zone.phases)) {
+    const live = await liveRuleset(name, phase)
+    phases.push({ phase, changes: diffPhase(rules.map((r) => ({ ...r })), live?.rules ?? []), live })
+  }
+
+  const live: Record<string, unknown> = {}
+  for (const key of Object.keys(zone.settings)) live[key] = await liveSetting(name, key)
+  const desired: Record<string, unknown> = { ...zone.settings }
+  if (zone.smartTieredCache !== undefined) {
+    desired['smartTieredCache'] = zone.smartTieredCache
+    live['smartTieredCache'] = await liveSmartTieredCache(name)
+  }
+  if (zone.urlNormalization !== undefined) {
+    desired['urlNormalization'] = zone.urlNormalization
+    live['urlNormalization'] = await liveUrlNormalization(name)
+  }
+  return { zone: name, phases, settings: diffSettings(desired, live) }
+}
+
+async function liveUrlNormalization(zone: string): Promise<unknown> {
+  const args = ['url-normalization', 'get', '--zone', zone]
+  const res = await cf(args)
+  if (!res.ok) throw fail(args, res)
+  const data = parse(res.stdout)
+  const { scope, type } = data.result ?? data
+  return { scope, type }
+}
+
+const show = (value: unknown): string => (value === undefined ? '(none)' : JSON.stringify(value))
+
+function print(plans: Plan[]): void {
+  for (const plan of plans) {
+    console.log(`\n${plan.zone}`)
+    for (const { phase, changes } of plan.phases) {
+      if (changes.length === 0) {
+        console.log(`  ${phase}: no changes`)
+        continue
+      }
+      console.log(`  ${phase}:`)
+      for (const change of changes) {
+        if (change.kind === 'changed') {
+          console.log(`    ~ ${change.ref}`)
+          for (const f of change.fields) console.log(`        ${f.field}: ${show(f.live)} -> ${show(f.desired)}`)
+        } else {
+          const sign = change.kind === 'added' ? '+' : change.kind === 'removed' ? '-' : '↕'
+          console.log(`    ${sign} ${change.ref}${change.kind === 'reordered' ? ' (order)' : ''}`)
+        }
+      }
+    }
+    if (plan.settings.length === 0) console.log('  settings: no changes')
+    else {
+      console.log('  settings:')
+      for (const s of plan.settings) console.log(`    ${s.key}: ${show(s.live)} -> ${show(s.desired)}`)
+    }
+  }
+}
+
+const differs = (plans: Plan[]): boolean =>
+  plans.some((p) => p.settings.length > 0 || p.phases.some((ph) => ph.changes.length > 0))
+
+async function planAll(zones: [string, Zone][]): Promise<Plan[]> {
+  const plans: Plan[] = []
+  for (const [name, zone] of zones) plans.push(await planZone(name, zone))
+  return plans
+}
+
+async function write(args: string[]): Promise<void> {
+  const res = await cf(args)
+  if (!res.ok) throw fail(args, res)
+}
+
+/** The `cf` arguments that set one setting of a zone. */
+export function settingArgs(zone: string, key: string, value: unknown): string[] {
+  if (key === 'smartTieredCache') {
+    return ['cache', 'settings', 'smart-tiered-cache', 'edit', '--zone', zone, '--body', JSON.stringify({ value: value ? 'on' : 'off' })]
+  }
+  if (key === 'urlNormalization') return ['url-normalization', 'update', '--zone', zone, '--body', JSON.stringify(value)]
+  return ['zones', 'settings', 'edit', key, '--zone', zone, '--body', JSON.stringify({ value })]
+}
+
+/** The command that sets a setting back to its live value; settings have no backup file. */
+export function restoreSettingCommand(zone: string, key: string, live: unknown): string {
+  const args = settingArgs(zone, key, live)
+  return `cf ${args.slice(0, -2).join(' ')} --body '${args.at(-1)}'`
+}
+
+const FIREWALL = 'http_request_firewall_custom'
+
+export type ApplyState = {
+  /** Set right before the first write is attempted. */
+  wrote: boolean
+  /** The phases and settings this run tried to write. */
+  phases: string[]
+  settings: SettingChange[]
+  /** The absolute path of the backup of each phase that had a live ruleset. */
+  backups: Map<string, string>
+}
+
+export const newState = (): ApplyState => ({ wrote: false, phases: [], settings: [], backups: new Map() })
+
+async function applyPlan(plan: Plan, state: ApplyState): Promise<void> {
+  const zone = ZONES[plan.zone]!
+  const differing = plan.phases.filter((p) => p.changes.length > 0)
+  const ordered = orderPhases(differing.map((p) => p.phase)).map((phase) => differing.find((p) => p.phase === phase)!)
+  const body = (phase: string): string => JSON.stringify({ rules: zone.phases[phase] })
+
+  // Nothing is written until every phase has passed validation.
+  for (const { phase } of ordered) {
+    console.log(`validating ${phase} on ${plan.zone}`)
+    await write(['rulesets', 'entrypoint', 'replace', phase, '--zone', plan.zone, '--body', body(phase), '--validate-only'])
+  }
+
+  // The allowlist is only safe with URL normalization on, so that goes first,
+  // then the phases, then the other settings.
+  const urlNormalization = plan.settings.filter((x) => x.key === 'urlNormalization')
+  const otherSettings = plan.settings.filter((x) => x.key !== 'urlNormalization')
+
+  if (plan.settings.length > 0) {
+    console.log(`\nsettings have no backup file: to put them back, run`)
+    for (const x of plan.settings) {
+      console.log(x.live === undefined ? `  # ${x.key}: no live value known` : `  ${restoreSettingCommand(plan.zone, x.key, x.live)}`)
+    }
+    console.log('')
+  }
+
+  const setting = async (x: SettingChange): Promise<void> => {
+    state.wrote = true
+    state.settings.push(x)
+    console.log(`setting ${x.key} on ${plan.zone}`)
+    await write(settingArgs(plan.zone, x.key, x.desired))
+  }
+
+  for (const x of urlNormalization) await setting(x)
+
+  for (const { phase, live } of ordered) {
+    if (live === null) console.log(`${phase} has no live ruleset: nothing to back up`)
+    else {
+      const path = join(REPO, backupPath(plan.zone, phase, new Date()))
+      await mkdir(join(path, '..'), { recursive: true })
+      await Bun.write(path, `${JSON.stringify(live, null, 2)}\n`)
+      state.backups.set(phase, path)
+      console.log(`saved the live ${phase} to ${path}`)
+    }
+    state.wrote = true
+    state.phases.push(phase)
+    console.log(`replacing ${phase} on ${plan.zone}`)
+    await write(['rulesets', 'entrypoint', 'replace', phase, '--zone', plan.zone, '--body', body(phase)])
+  }
+
+  for (const x of otherSettings) await setting(x)
+}
+
+/** What to tell the user to run after a failed smoke test: the firewall restore if this run wrote that phase, else what it changed. */
+export function rollbackLines(zone: string, state: ApplyState, hasJq: boolean): string[] {
+  if (state.phases.includes(FIREWALL)) {
+    return ['to put the firewall rules back:', ...restoreLines(zone, state.backups.get(FIREWALL), hasJq).map((l) => `  ${l}`)]
+  }
+  const lines = ['this run did not write the firewall rules; it changed:']
+  for (const phase of state.phases) {
+    const backup = state.backups.get(phase)
+    lines.push(`  phase ${phase}${backup === undefined ? ' (no backup: it had no live ruleset)' : ` (backup: ${backup})`}`)
+  }
+  for (const x of state.settings) {
+    lines.push(
+      x.live === undefined ? `  setting ${x.key} (no live value known)` : `  setting ${x.key}: ${restoreSettingCommand(zone, x.key, x.live)}`,
+    )
+  }
+  if (state.phases.length === 0 && state.settings.length === 0) lines.push('  nothing yet')
+  return lines
+}
+
+const clock: Clock = { sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now: () => Date.now() }
+
+async function smoke(zone: string, repeatAllow: boolean): Promise<string[]> {
+  const plan = smokeChecks(zone)
+
+  console.log(`waiting up to 120 s (wall clock) for the block rules of ${zone} to take effect`)
+  if (repeatAllow) console.log('the firewall had live rules, so the allow checks also repeat every 10 s for 60 s')
+  const failures = await runSmoke(plan, runCheck, clock, repeatAllow)
+  const total = plan.canary.length + plan.allow.length
+  if (failures.length === 0) console.log(`smoke checks on ${zone}: ${total}/${total} passed`)
+  return failures
+}
+
+async function main(): Promise<number> {
+  const parsed = parseArgs(process.argv.slice(2))
+  if (!parsed.ok) {
+    console.error(`${parsed.error}\n${USAGE}`)
+    return 2
+  }
+  const { command, zone: only, yes } = parsed.args
+
+  const zones = Object.entries(ZONES).filter(([name]) => only === undefined || name === only)
+  if (zones.length === 0) {
+    console.error(`unknown zone: ${only}. Known: ${Object.keys(ZONES).join(', ')}`)
+    return 2
+  }
+
+  const plans = await planAll(zones)
+  print(plans)
+  if (!differs(plans)) {
+    console.log('\nno changes')
+    return 0
+  }
+  if (command === 'plan') return 1
+  if (!yes) {
+    console.log('\nre-run with --yes to apply')
+    return 1
+  }
+
+  if (!(await allowlistMatchesBuild())) {
+    console.error('the allowlist test failed: build the site (bun run build in packages/) and fix cloudflare/allowlist.ts first')
+    return 2
+  }
+
+  const [name, zone] = zones[0]!
+  const state = newState()
+  let code = 0
+  try {
+    await applyPlan(plans[0]!, state)
+    const after = await planAll([[name, zone]])
+    if (differs(after)) {
+      console.error('\nstill differs after apply:')
+      print(after)
+      code = 1
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    code = 2
+  } finally {
+    // Once something has been written, the zone is checked whatever went wrong.
+    if (state.wrote) {
+      let failures: string[]
+      try {
+        failures = await smoke(name, state.backups.has(FIREWALL))
+      } catch (error) {
+        failures = [error instanceof Error ? error.message : String(error)]
+      }
+      if (failures.length > 0) {
+        console.error(`\nsmoke checks failed:\n${failures.map((f) => `  ${f}`).join('\n')}\n`)
+        console.error(rollbackLines(name, state, Bun.which('jq') !== null).join('\n'))
+        code = 3
+      }
+    }
+  }
+  if (code === 0) console.log('\napplied, no changes left')
+  return code
+}
+
+if (import.meta.main) {
+  try {
+    process.exit(await main())
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(2)
+  }
+}
