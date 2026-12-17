@@ -14,6 +14,9 @@ export const EXACT_PATHS = [
   '/favicon.svg',
   '/og.svg',
   '/og-v2.png',
+  // Not in out/: the deployed build's og:image and twitter:image are this file.
+  // Keep it while any deployed build still references it.
+  '/og.png',
   // Not in out/: Cloudflare's managed robots.txt is served by the edge, and a
   // block here would stop it.
   '/robots.txt',

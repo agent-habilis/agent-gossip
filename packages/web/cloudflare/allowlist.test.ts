@@ -93,6 +93,10 @@ describe('urls', () => {
     for (const url of ['/app/', '/docs/', '/blog/']) expect(EXACT_PATHS as readonly string[]).toContain(url)
   })
 
+  test('og.png passes, as the deployed build links it', () => {
+    expect(allowed('/og.png')).toBe(true)
+  })
+
   test('robots.txt passes, as the edge serves it', () => {
     expect(allowed('/robots.txt')).toBe(true)
   })
