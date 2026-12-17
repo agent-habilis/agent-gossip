@@ -30,8 +30,9 @@ async function files(dir: string, prefix = ''): Promise<string[]> {
 }
 
 // What server.test.ts writes into out/ and removes afterwards; a run that was
-// killed leaves them behind, and they are not something the build writes.
-const TEST_FIXTURES = ['__server-test__', '_next/static/__server-test__.js']
+// killed leaves them behind, and they are not something the build writes. Exact
+// files: a prefix would also hide a real file with a similar name.
+const TEST_FIXTURES = ['__server-test__/page/index.html', '_next/static/__server-test__.js']
 
 // A build is minutes (Next plus the wasm), so a missing out/ skips the tests
 // that read it instead of failing every fresh checkout. The deploy step runs this
@@ -46,7 +47,7 @@ const whenBuilt = hasOut ? test : test.skip
 let built: string[] = []
 beforeAll(async () => {
   if (!hasOut) return
-  built = (await files(OUT)).filter((file) => !TEST_FIXTURES.some((fixture) => file.startsWith(fixture)))
+  built = (await files(OUT)).filter((file) => !TEST_FIXTURES.includes(file))
 })
 
 describe('the allowlist matcher', () => {
