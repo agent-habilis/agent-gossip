@@ -8,6 +8,7 @@ import {
   isMissingEntrypoint,
   orderPhases,
   parseArgs,
+  homeFindings,
   homePageWithRetry,
   linkedImages,
   liveAssets,
@@ -173,16 +174,45 @@ describe('linkedImages', () => {
   </head>`
 
   test('og:image, twitter:image and icons on the host, once each, as paths', () => {
-    expect(linkedImages(html, 'agent-gossip.com')).toEqual(['/favicon.svg', '/fav.ico?v=2', '/og.png'])
+    expect(linkedImages(html, 'agent-gossip.com')).toEqual({ paths: ['/favicon.svg', '/fav.ico?v=2', '/og.png'], notes: [] })
   })
 
   test('another host, other tags and the size metas are left out', () => {
-    expect(linkedImages(html, 'agent-gossip.com')).not.toContain('/x.png')
-    expect(linkedImages('<meta property="og:image:width" content="1200"/>', 'agent-gossip.com')).toEqual([])
+    expect(linkedImages(html, 'agent-gossip.com').paths).not.toContain('/x.png')
+    expect(linkedImages('<meta property="og:image:width" content="1200"/>', 'agent-gossip.com').paths).toEqual([])
   })
 
-  test('a page with none gives none', () => {
-    expect(linkedImages('<p>hi</p>', 'agent-gossip.com')).toEqual([])
+  test('a malformed value is skipped with a note, not thrown', () => {
+    const { paths, notes } = linkedImages(
+      '<meta property="og:image" content="http://[bad"/><meta name="twitter:image" content="/t.png"/><link rel="icon" href="/i.svg"/>',
+      'agent-gossip.com',
+    )
+    expect(paths).toEqual(['/t.png', '/i.svg'])
+    expect(notes).toEqual(['skipped a malformed og:image: http://[bad'])
+  })
+
+  test('a page with none says so, once for each kind', () => {
+    expect(linkedImages('<p>hi</p>', 'agent-gossip.com')).toEqual({
+      paths: [],
+      notes: ['the home page has no og:image', 'the home page has no twitter:image', 'the home page has no icon'],
+    })
+  })
+})
+
+describe('homeFindings', () => {
+  const page = '<script src="/_next/static/a.js"></script><link rel="icon" href="/i.svg"/>'
+
+  test('a page that reads gives its files, the linked images and the notes', () => {
+    const found = homeFindings({ html: page, problem: null }, 'agent-gossip.com')
+    expect(found.paths).toEqual(['/_next/static/a.js', '/app/main.js', '/_pagefind/pagefind.js', '/i.svg'])
+    expect(found.problems).toEqual([])
+    expect(found.notes).toEqual(['the home page has no og:image', 'the home page has no twitter:image'])
+  })
+
+  test('a page that cannot be read is one problem, with no second one and no notes', () => {
+    const found = homeFindings({ html: '', problem: 'https://z.com/: got 503, expected 200' }, 'agent-gossip.com')
+    expect(found.problems).toEqual(['https://z.com/: got 503, expected 200'])
+    expect(found.notes).toEqual([])
   })
 })
 
@@ -505,14 +535,18 @@ describe('rollbackLines', () => {
     state.settings.push(change)
     const lines = rollbackLines('z.com', state, true)
     const text = lines.join('\n')
-    expect(lines.indexOf('to put the firewall rules back:')).toBeLessThan(lines.findIndex((line) => line.includes('http_request_cache_settings')))
+    const at = (needle: string): number => lines.findIndex((line) => line.includes(needle))
+    // The settings come first, then the firewall, then the other phases.
+    expect(at('settings (a 5xx')).toBeLessThan(at('to put the firewall rules back:'))
+    expect(at('to put the firewall rules back:')).toBeLessThan(at('to put http_request_cache_settings back'))
+    expect(text).toContain('most likely ssl')
     expect(text).toContain('replace http_request_cache_settings --zone z.com')
     expect(text).toContain(`replace http_ratelimit --zone z.com --body '{"rules":[]}'`)
     expect(text).toContain(`cf zones settings edit ssl --zone z.com --body '{"value":"full"}'`)
   })
 
   test('nothing written yet', () => {
-    expect(rollbackLines('z.com', newState(), true).join('\n')).toContain('nothing yet')
+    expect(rollbackLines('z.com', newState(), true).join('\n')).toContain('nothing was written yet')
   })
 })
 

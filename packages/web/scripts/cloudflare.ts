@@ -150,27 +150,55 @@ export function liveAssets(html: string): { paths: string[]; problems: string[] 
 /**
  * The URLs on `host` that the head of the page links as an image or an icon:
  * `og:image`, `twitter:image` and `<link rel="icon">`, as paths with their query.
- * A URL on another host is not ours to check.
+ * A URL on another host is not ours to check. A value that is not a URL is
+ * skipped with a note, and so is a kind that the page does not have.
  */
-export function linkedImages(html: string, host: string): string[] {
+export function linkedImages(html: string, host: string): { paths: string[]; notes: string[] } {
   const attributes = (tag: string): Record<string, string> =>
     Object.fromEntries([...tag.matchAll(/([a-zA-Z:-]+)=["']([^"']*)["']/g)].map((match) => [match[1]!.toLowerCase(), match[2]!]))
-  const found: string[] = []
+  const paths: string[] = []
+  const notes: string[] = []
+  const seen = new Set<string>()
   for (const [tag, name] of html.matchAll(/<(meta|link)\b[^>]*>/gi)) {
     const attrs = attributes(tag)
-    const value =
+    const meta = (attrs['property'] ?? attrs['name'] ?? '').toLowerCase()
+    const kind =
       name.toLowerCase() === 'meta'
-        ? ['og:image', 'twitter:image'].includes((attrs['property'] ?? attrs['name'] ?? '').toLowerCase())
-          ? attrs['content']
+        ? ['og:image', 'twitter:image'].includes(meta)
+          ? meta
           : undefined
         : (attrs['rel'] ?? '').toLowerCase().split(/\s+/).includes('icon')
-          ? attrs['href']
+          ? 'icon'
           : undefined
-    if (value === undefined) continue
-    const url = new URL(value, `https://${host}/`)
-    if (url.host === host) found.push(`${url.pathname}${url.search}`)
+    if (kind === undefined) continue
+    seen.add(kind)
+    const value = kind === 'icon' ? attrs['href'] : attrs['content']
+    try {
+      const url = new URL(value ?? '', `https://${host}/`)
+      if (url.host === host) paths.push(`${url.pathname}${url.search}`)
+    } catch {
+      notes.push(`skipped a malformed ${kind}: ${value}`)
+    }
   }
-  return [...new Set(found)]
+  for (const kind of ['og:image', 'twitter:image', 'icon']) {
+    if (!seen.has(kind)) notes.push(`the home page has no ${kind}`)
+  }
+  return { paths: [...new Set(paths)], notes }
+}
+
+/**
+ * What the home page gives the smoke test: the files to check, the problems
+ * (each a failed check) and the notes. A page that cannot be read is one
+ * problem and nothing more, since what it would have linked is not known.
+ */
+export function homeFindings(
+  home: { html: string; problem: string | null },
+  host: string,
+): { paths: string[]; problems: string[]; notes: string[] } {
+  const assets = liveAssets(home.html)
+  if (home.problem !== null) return { paths: assets.paths, problems: [home.problem], notes: [] }
+  const linked = linkedImages(home.html, host)
+  return { paths: [...new Set([...assets.paths, ...linked.paths])], problems: assets.problems, notes: linked.notes }
 }
 
 export function smokeChecks(zone: string, assetPaths: readonly string[] = []): SmokePlan {
@@ -494,10 +522,11 @@ async function applyPlan(plan: Plan, state: ApplyState): Promise<void> {
 }
 
 /**
- * What to tell the user to run after a failed smoke test: the firewall restore
- * first if this run wrote that phase, then the restore of every other phase it
- * wrote (from its backup, or empty when it had none), then each setting, each with
- * its restore command. It starts with the advice to look again.
+ * What to tell the user to run after a failed smoke test, each with its restore
+ * command: the settings first (a 5xx on the home page points at one of them,
+ * most likely ssl), then the firewall if this run wrote that phase, then every
+ * other phase it wrote (from its backup, or empty when it had none). It starts
+ * with the advice to look again.
  */
 export function rollbackLines(zone: string, state: ApplyState, hasJq: boolean): string[] {
   // One slow answer can fail a round, so look again before restoring.
@@ -505,20 +534,23 @@ export function rollbackLines(zone: string, state: ApplyState, hasJq: boolean): 
     `one slow answer can fail a round: run \`bun run cf:smoke --zone ${zone}\` again before restoring anything`,
   ]
   const restore = (phase: string): string[] => restoreLines(zone, phase, state.backups.get(phase), hasJq).map((line) => `  ${line}`)
+  if (state.settings.length > 0) {
+    lines.push('settings (a 5xx on the home page points at one of these, most likely ssl):')
+    for (const x of state.settings) {
+      lines.push(
+        x.live === undefined ? `  ${x.key}: no live value known` : `  ${x.key}: ${restoreSettingCommand(zone, x.key, x.live)}`,
+      )
+    }
+  }
   if (state.phases.includes(FIREWALL)) lines.push('to put the firewall rules back:', ...restore(FIREWALL))
-  else lines.push('this run did not write the firewall rules; it changed:')
+  else lines.push('this run did not write the firewall rules')
   for (const phase of state.phases.filter((candidate) => candidate !== FIREWALL)) {
     lines.push(
       state.backups.has(phase) ? `to put ${phase} back:` : `to put ${phase} back (it had no live ruleset, so this empties it):`,
       ...restore(phase),
     )
   }
-  for (const x of state.settings) {
-    lines.push(
-      x.live === undefined ? `  setting ${x.key} (no live value known)` : `  setting ${x.key}: ${restoreSettingCommand(zone, x.key, x.live)}`,
-    )
-  }
-  if (state.phases.length === 0 && state.settings.length === 0) lines.push('  nothing yet')
+  if (state.phases.length === 0 && state.settings.length === 0) lines.push('nothing was written yet')
   return lines
 }
 
@@ -586,9 +618,9 @@ export function smokeReport(
 /** `wrote` is whether this run wrote anything: only then are the canaries waited for and the allow checks repeated. */
 async function smoke(zone: string, wrote: boolean): Promise<string[]> {
   const home = await homePageWithRetry(() => homePage(zone), clock)
-  const { paths, problems } = liveAssets(home.html)
-  if (home.problem !== null) problems.unshift(home.problem)
-  const plan = smokeChecks(zone, [...new Set([...paths, ...linkedImages(home.html, zone)])])
+  const { paths, problems, notes } = homeFindings(home, zone)
+  for (const note of notes) console.log(`note: ${note}`)
+  const plan = smokeChecks(zone, paths)
 
   if (wrote) {
     console.log(`waiting up to 120 s (wall clock) for the block rules of ${zone} to take effect`)
