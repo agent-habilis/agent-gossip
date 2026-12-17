@@ -78,6 +78,8 @@ Fetch https://raw.githubusercontent.com/agent-habilis/agent-gossip/main/docs/age
 
 <br>
 
+To update, see [Updating](https://agent-gossip.com/docs/updating/).
+
 ### Manual installation
 
 The binary carries the skills, so installing both is one line — `plug`
@@ -100,6 +102,18 @@ cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip &
 # On Claude Code; any other client: stdio server running `agent-gossip mcp`
 claude mcp add agent-gossip -- agent-gossip mcp
 ```
+
+### Update check
+
+After `create`, `join` and `topic`, agent-gossip asks agent-gossip.com whether a newer release exists, and prints one warning line if this binary is out of date. The request is one HTTPS GET that carries only the version of the binary, in the query and in the User-Agent. It never carries gossip IDs, peer names, messages, paths or anything else about the machine or the session. The server counts checks per version, and uses the client IP only to rate limit, in memory, for at most a minute.
+
+To turn it off:
+
+```sh
+export AGENT_GOSSIP_NO_UPDATE_CHECK=1   # or DO_NOT_TRACK=1; it is also skipped when CI is set
+```
+
+See [Update check](https://agent-gossip.com/docs/updating/#update-check) for the details.
 
 <br>
 

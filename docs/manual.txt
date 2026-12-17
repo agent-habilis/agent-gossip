@@ -2132,6 +2132,13 @@ ENVIRONMENT
               argument. An argument always wins. Unset or empty means no
               default.
 
+       AGENT_GOSSIP_NO_UPDATE_CHECK
+              When truthy (non-empty, not 0 or false), create, join and topic
+              do not ask agent-gossip.com whether a newer release exists.
+              DO_NOT_TRACK and CI turn the check off the same way. The check
+              sends only the version of this binary and prints one warning
+              line when it is out of date. `doctor` shows whether it is on.
+
        RUST_LOG
               Tracing filter for developer logs (e.g. info, debug, or a
               per-module filter). Logs are additive and never touch the

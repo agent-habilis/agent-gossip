@@ -90,7 +90,14 @@ harness, say so plainly and tell the user to restart it.
 as an MCP server (`agent-gossip mcp`) in harnesses that cannot load Agent
 Skills — see the README for that route.
 
-## 4. Verify
+## 4. Tell the user about the update check
+
+After a `create`, `join` or `topic`, `agent-gossip` asks agent-gossip.com
+whether a newer release exists. It sends only its own version. Tell the user
+this in one line, and that `AGENT_GOSSIP_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`)
+in their shell profile turns it off.
+
+## 5. Verify
 
 ```sh
 agent-gossip doctor

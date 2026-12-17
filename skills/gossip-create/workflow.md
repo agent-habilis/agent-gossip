@@ -99,6 +99,9 @@ The last two lines are conditional:
 If the ready output carries `drift`, print it verbatim after the confirmation
 block.
 
+If it carries `update`, also print its `display` verbatim, on its own line after
+the `drift` line (or after the confirmation block when there is no `drift`).
+
 ## After readiness
 
 Identity and meta are already reported by the gate script; the bell is already
