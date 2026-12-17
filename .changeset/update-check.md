@@ -1,5 +1,5 @@
 ---
-default: minor
+default: major
 ---
 
 # Warn when the binary is out of date
