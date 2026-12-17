@@ -14,6 +14,9 @@ export const EXACT_PATHS = [
   '/favicon.svg',
   '/og.svg',
   '/og-v2.png',
+  // Not in out/: Cloudflare's managed robots.txt is served by the edge, and a
+  // block here would stop it.
+  '/robots.txt',
   // The pages, unslashed: server.ts 308s each to its slashed URL.
   '/_not-found',
   '/app',

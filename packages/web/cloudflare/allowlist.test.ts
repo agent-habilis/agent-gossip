@@ -76,6 +76,10 @@ describe('urls', () => {
     expect(allowed('/_pagefind/pagefind.js')).toBe(true)
   })
 
+  test('robots.txt passes, as the edge serves it', () => {
+    expect(allowed('/robots.txt')).toBe(true)
+  })
+
   test.each([
     '/.env',
     '/.git/config',
