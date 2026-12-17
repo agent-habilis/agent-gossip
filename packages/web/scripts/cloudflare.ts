@@ -147,6 +147,32 @@ export function liveAssets(html: string): { paths: string[]; problems: string[] 
   return { paths, problems }
 }
 
+/**
+ * The URLs on `host` that the head of the page links as an image or an icon:
+ * `og:image`, `twitter:image` and `<link rel="icon">`, as paths with their query.
+ * A URL on another host is not ours to check.
+ */
+export function linkedImages(html: string, host: string): string[] {
+  const attributes = (tag: string): Record<string, string> =>
+    Object.fromEntries([...tag.matchAll(/([a-zA-Z:-]+)=["']([^"']*)["']/g)].map((match) => [match[1]!.toLowerCase(), match[2]!]))
+  const found: string[] = []
+  for (const [tag, name] of html.matchAll(/<(meta|link)\b[^>]*>/gi)) {
+    const attrs = attributes(tag)
+    const value =
+      name.toLowerCase() === 'meta'
+        ? ['og:image', 'twitter:image'].includes((attrs['property'] ?? attrs['name'] ?? '').toLowerCase())
+          ? attrs['content']
+          : undefined
+        : (attrs['rel'] ?? '').toLowerCase().split(/\s+/).includes('icon')
+          ? attrs['href']
+          : undefined
+    if (value === undefined) continue
+    const url = new URL(value, `https://${host}/`)
+    if (url.host === host) found.push(`${url.pathname}${url.search}`)
+  }
+  return [...new Set(found)]
+}
+
 export function smokeChecks(zone: string, assetPaths: readonly string[] = []): SmokePlan {
   const plan: SmokePlan = { error: null, canary: [], allow: [] }
   if (zone === 'agent-gossip.com') {
@@ -220,16 +246,20 @@ export async function runSmoke(
   canaryLimitMs = 120_000,
 ): Promise<string[]> {
   if (plan.error !== null) return [plan.error]
-  const canary = await pollChecks(plan.canary, run, clock, 5_000, canaryLimitMs)
-  const failures = [...canary, ...(await failuresOf(plan.allow, run))]
+  const rounds = repeatAllow ? 1 + REPEAT_ROUNDS : 1
+  const label = (round: number): string => (repeatAllow ? `round ${round}/${rounds}: ` : '')
+  const canary = (await pollChecks(plan.canary, run, clock, 5_000, canaryLimitMs)).map((failure) => `canary: ${failure}`)
+  const failures = [...canary, ...(await failuresOf(plan.allow, run)).map((failure) => `${label(1)}${failure}`)]
   if (repeatAllow && canary.length === 0) {
-    for (let round = 0; round < 6; round++) {
+    for (let round = 2; round <= rounds; round++) {
       await clock.sleep(10_000)
-      for (const failure of await failuresOf(plan.allow, run)) if (!failures.includes(failure)) failures.push(failure)
+      failures.push(...(await failuresOf(plan.allow, run)).map((failure) => `${label(round)}${failure}`))
     }
   }
   return failures
 }
+
+const REPEAT_ROUNDS = 6
 
 /** The lines that put a phase of a zone back: from its backup (an absolute path) if there is one, else empty. */
 export function restoreLines(zone: string, phase: string, backup: string | undefined, hasJq: boolean): string[] {
@@ -466,10 +496,14 @@ async function applyPlan(plan: Plan, state: ApplyState): Promise<void> {
 /**
  * What to tell the user to run after a failed smoke test: the firewall restore
  * first if this run wrote that phase, then the restore of every other phase it
- * wrote (from its backup, or empty when it had none), then each setting.
+ * wrote (from its backup, or empty when it had none), then each setting, each with
+ * its restore command. It starts with the advice to look again.
  */
 export function rollbackLines(zone: string, state: ApplyState, hasJq: boolean): string[] {
-  const lines: string[] = []
+  // One slow answer can fail a round, so look again before restoring.
+  const lines: string[] = [
+    `one slow answer can fail a round: run \`bun run cf:smoke --zone ${zone}\` again before restoring anything`,
+  ]
   const restore = (phase: string): string[] => restoreLines(zone, phase, state.backups.get(phase), hasJq).map((line) => `  ${line}`)
   if (state.phases.includes(FIREWALL)) lines.push('to put the firewall rules back:', ...restore(FIREWALL))
   else lines.push('this run did not write the firewall rules; it changed:')
@@ -518,15 +552,35 @@ export async function homePageWithRetry(
   return home
 }
 
-/** The lines that tell how each check went, and how many passed: a check that failed in any round counts as failed. */
-export function smokeReport(plan: SmokePlan, results: ReadonlyMap<string, string | null>): { lines: string[]; passed: number; total: number } {
+/**
+ * Keeps what a check came to, for the report. A canary keeps its last result:
+ * it fails until the rules have spread, and passing later is what counts. An
+ * allow check keeps any failure, even when a later round passes.
+ */
+export function record(plan: SmokePlan, results: Map<string, string | null>, check: Check, failure: string | null): void {
+  const isCanary = plan.canary.some((candidate) => candidate.url === check.url)
+  if (isCanary || results.get(check.url) === undefined || failure !== null) results.set(check.url, failure)
+}
+
+/**
+ * The lines that tell how each check went, and how many passed. A check with no
+ * result says it did not run, and a problem reading the home page counts as a
+ * failed check.
+ */
+export function smokeReport(
+  plan: SmokePlan,
+  results: ReadonlyMap<string, string | null>,
+  problems: readonly string[] = [],
+): { lines: string[]; passed: number; total: number } {
   const checks = [...plan.canary, ...plan.allow]
   const lines = checks.map((check) => {
     const failure = results.get(check.url)
-    return failure === null || failure === undefined ? `  ok    ${check.status} ${check.url}` : `  FAIL  ${failure}`
+    if (failure === undefined) return `  not run  ${check.url}`
+    return failure === null ? `  ok    ${check.status} ${check.url}` : `  FAIL  ${failure}`
   })
+  lines.push(...problems.map((problem) => `  FAIL  ${problem}`))
   const passed = checks.filter((check) => results.get(check.url) === null).length
-  return { lines, passed, total: checks.length }
+  return { lines, passed, total: checks.length + problems.length }
 }
 
 /** `wrote` is whether this run wrote anything: only then are the canaries waited for and the allow checks repeated. */
@@ -534,25 +588,22 @@ async function smoke(zone: string, wrote: boolean): Promise<string[]> {
   const home = await homePageWithRetry(() => homePage(zone), clock)
   const { paths, problems } = liveAssets(home.html)
   if (home.problem !== null) problems.unshift(home.problem)
-  const plan = smokeChecks(zone, paths)
+  const plan = smokeChecks(zone, [...new Set([...paths, ...linkedImages(home.html, zone)])])
 
   if (wrote) {
     console.log(`waiting up to 120 s (wall clock) for the block rules of ${zone} to take effect`)
     console.log('this run wrote, so the allow checks also repeat every 10 s for 60 s')
   }
-  // The result of each URL, kept for the report. A failure stays, so a check
-  // that failed once and then passed in a later round is still shown as failed.
   const results = new Map<string, string | null>()
   const recording = async (check: Check): Promise<string | null> => {
     const failure = await runCheck(check)
-    if (results.get(check.url) === undefined || failure !== null) results.set(check.url, failure)
+    record(plan, results, check, failure)
     return failure
   }
   const failures = [...problems, ...(await runSmoke(plan, recording, clock, wrote, wrote ? 120_000 : 0))]
-  const report = smokeReport(plan, results)
+  const report = smokeReport(plan, results, problems)
   console.log(`smoke checks on ${zone}:`)
   for (const line of report.lines) console.log(line)
-  for (const problem of problems) console.log(`  FAIL  ${problem}`)
   console.log(`${report.passed}/${report.total} passed`)
   return failures
 }

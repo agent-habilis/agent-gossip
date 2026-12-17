@@ -9,11 +9,13 @@ import {
   orderPhases,
   parseArgs,
   homePageWithRetry,
+  linkedImages,
   liveAssets,
   pollChecks,
   newState,
   restoreLines,
   rollbackLines,
+  record,
   runSmoke,
   smokeReport,
   restoreSettingCommand,
@@ -158,6 +160,32 @@ describe('liveAssets', () => {
   })
 })
 
+describe('linkedImages', () => {
+  const html = `<head>
+    <link rel="icon" href="/favicon.svg"/>
+    <link rel="stylesheet" href="/_next/static/a.css"/>
+    <link rel="shortcut icon" href="https://agent-gossip.com/fav.ico?v=2">
+    <meta property="og:image" content="https://agent-gossip.com/og.png"/>
+    <meta property="og:image:width" content="1200"/>
+    <meta name="twitter:image" content="https://agent-gossip.com/og.png"/>
+    <meta content="https://elsewhere.example/x.png" property="og:image"/>
+    <meta name="twitter:card" content="summary_large_image"/>
+  </head>`
+
+  test('og:image, twitter:image and icons on the host, once each, as paths', () => {
+    expect(linkedImages(html, 'agent-gossip.com')).toEqual(['/favicon.svg', '/fav.ico?v=2', '/og.png'])
+  })
+
+  test('another host, other tags and the size metas are left out', () => {
+    expect(linkedImages(html, 'agent-gossip.com')).not.toContain('/x.png')
+    expect(linkedImages('<meta property="og:image:width" content="1200"/>', 'agent-gossip.com')).toEqual([])
+  })
+
+  test('a page with none gives none', () => {
+    expect(linkedImages('<p>hi</p>', 'agent-gossip.com')).toEqual([])
+  })
+})
+
 describe('runCheck', () => {
   const answer = (status: number): typeof fetch => (async () => new Response(null, { status })) as unknown as typeof fetch
 
@@ -267,8 +295,40 @@ describe('smokeReport', () => {
     })
   })
 
-  test('a check that never ran does not count as passed', () => {
-    expect(smokeReport(plan, new Map()).passed).toBe(0)
+  test('a check that never ran says so and does not count as passed', () => {
+    const report = smokeReport(plan, new Map())
+    expect(report.passed).toBe(0)
+    expect(report.lines[0]).toBe('  not run  https://z.com/.env')
+  })
+
+  test('a home page problem is a failed check in the total', () => {
+    const results = new Map<string, string | null>([
+      ['https://z.com/.env', null],
+      ['https://z.com/', null],
+      ['https://z.com/docs/', null],
+    ])
+    const report = smokeReport(plan, results, ['https://z.com/: got 503, expected 200'])
+    expect(report.lines.at(-1)).toBe('  FAIL  https://z.com/: got 503, expected 200')
+    expect([report.passed, report.total]).toEqual([3, 4])
+  })
+})
+
+describe('record', () => {
+  const plan = { error: null, canary: [{ url: 'canary', status: 403 }], allow: [{ url: 'allow', status: 200 }] }
+
+  test('a canary keeps its last result: it may fail until the rules have spread', () => {
+    const results = new Map<string, string | null>()
+    record(plan, results, plan.canary[0]!, 'canary: not yet')
+    record(plan, results, plan.canary[0]!, null)
+    expect(results.get('canary')).toBeNull()
+  })
+
+  test('an allow check keeps any failure, even when a later round passes', () => {
+    const results = new Map<string, string | null>()
+    record(plan, results, plan.allow[0]!, null)
+    record(plan, results, plan.allow[0]!, 'allow: 530')
+    record(plan, results, plan.allow[0]!, null)
+    expect(results.get('allow')).toBe('allow: 530')
   })
 })
 
@@ -312,7 +372,7 @@ describe('runSmoke', () => {
 
   test('the allow checks run and are reported even when the canary never turns 403', async () => {
     const failures = await runSmoke(plan, runWith(['canary', 'allow-b']), fakeClock().clock, true)
-    expect(failures).toEqual(['canary bad', 'allow-b bad'])
+    expect(failures).toEqual(['canary: canary bad', 'round 1/7: allow-b bad'])
   })
 
   test('with live firewall rules the allow checks repeat 6 times, 10 s apart, once the canary passes', async () => {
@@ -323,7 +383,7 @@ describe('runSmoke', () => {
       // allow-a breaks on the fourth round.
       return check.url === 'allow-a' && rounds === 4 ? 'allow-a went bad' : null
     }
-    expect(await runSmoke(plan, run, clock, true)).toEqual(['allow-a went bad'])
+    expect(await runSmoke(plan, run, clock, true)).toEqual(['round 4/7: allow-a went bad'])
     expect(rounds).toBe(7)
     expect(time()).toBe(60_000)
   })
@@ -335,7 +395,7 @@ describe('runSmoke', () => {
       if (check.url === 'canary') tries++
       return check.url === 'canary' ? 'canary bad' : null
     }
-    expect(await runSmoke(plan, run, clock, false, 0)).toEqual(['canary bad'])
+    expect(await runSmoke(plan, run, clock, false, 0)).toEqual(['canary: canary bad'])
     expect(tries).toBe(1)
     expect(time()).toBe(0)
   })
@@ -428,6 +488,27 @@ describe('rollbackLines', () => {
     state.phases.push(firewall)
     state.backups.set(firewall, '/repo/fw.json')
     expect(rollbackLines('z.com', state, true).join('\n')).toContain('/repo/fw.json')
+  })
+
+  test('it starts with the advice to look again before restoring', () => {
+    const state = newState()
+    state.phases.push(firewall)
+    expect(rollbackLines('z.com', state, true)[0]).toBe(
+      'one slow answer can fail a round: run `bun run cf:smoke --zone z.com` again before restoring anything',
+    )
+  })
+
+  test('every written phase and setting is listed under the firewall line, each with its restore', () => {
+    const state = newState()
+    state.phases.push('http_request_cache_settings', 'http_ratelimit', firewall)
+    state.backups.set('http_request_cache_settings', '/repo/cache.json')
+    state.settings.push(change)
+    const lines = rollbackLines('z.com', state, true)
+    const text = lines.join('\n')
+    expect(lines.indexOf('to put the firewall rules back:')).toBeLessThan(lines.findIndex((line) => line.includes('http_request_cache_settings')))
+    expect(text).toContain('replace http_request_cache_settings --zone z.com')
+    expect(text).toContain(`replace http_ratelimit --zone z.com --body '{"rules":[]}'`)
+    expect(text).toContain(`cf zones settings edit ssl --zone z.com --body '{"value":"full"}'`)
   })
 
   test('nothing written yet', () => {
