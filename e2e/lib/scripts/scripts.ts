@@ -154,11 +154,14 @@ const CONFIRM_MS = 500;
 // A `case` arm that skips a supervisor, whose command line also holds the pattern.
 const SUPERVISOR = `*"host.ts supervise "*`;
 
+// `ready` runs the update check, and the suite reaches nothing outside the hosts it runs on.
+const OFFLINE = "AGENT_GOSSIP_NO_UPDATE_CHECK=1";
+
 // Print `READY <nick> <ready json>` or `NOTREADY <nick> <tail of stderr>`.
 export function readyNode(bin: string, runId: SafeId, nick: SafeId): string {
   const dir = runDir(runId);
   return (
-    `if out=$(${shellPath(bin)} ready --state-file ${stateFile(runId, nick)} 2>&1); then ` +
+    `if out=$(${OFFLINE} ${shellPath(bin)} ready --state-file ${stateFile(runId, nick)} 2>&1); then ` +
     `printf 'READY %s %s\\n' ${nick} "$(printf '%s' "$out" | tail -n 1)"; ` +
     `else printf 'NOTREADY %s %s\\n' ${nick} "$(tail -c 300 ${dir}/${nick}.err 2>/dev/null | tr '\\n' ' ')"; fi`
   );

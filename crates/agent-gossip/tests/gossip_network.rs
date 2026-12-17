@@ -2384,6 +2384,7 @@ fn test_orphaned_daemon_self_terminates() {
     let mut parent_cmd = Command::new("sh");
     parent_cmd
         .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
+        .env("AGENT_GOSSIP_NO_UPDATE_CHECK", "1")
         .arg("-c")
         .arg(&script);
     let mut parent = KillOnDrop::new(
@@ -3536,6 +3537,7 @@ fn spawn_decoy(name: &str) -> (Child, String, String, String, PathBuf) {
     let mut decoy_cmd = Command::new("sh");
     decoy_cmd
         .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
+        .env("AGENT_GOSSIP_NO_UPDATE_CHECK", "1")
         .arg("-c")
         .arg(script);
     let decoy: Child = decoy_cmd.spawn().expect("failed to spawn decoy shell");
@@ -4908,6 +4910,7 @@ fn start_keyed_node(
         // The paths are arguments of the shell, and not words of its program: a path with a space is one word.
         let mut command = Command::new("sh");
         command.env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base());
+        command.env("AGENT_GOSSIP_NO_UPDATE_CHECK", "1");
         command.args([
             "-c",
             r#""$1" --log-dir "$2" join "$3" --nickname "$4" --state-file "$5"; true"#,

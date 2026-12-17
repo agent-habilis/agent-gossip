@@ -49,6 +49,7 @@ fn the_skill_launch_line_under_umask_002_leaves_a_base_the_next_call_accepts() {
         )
         .env("BIN", bin())
         .env("AGENT_GOSSIP_RUNTIME_DIR", &base);
+    launch.env("AGENT_GOSSIP_NO_UPDATE_CHECK", "1");
     let output = launch.output().expect("sh is on PATH on every unix host");
 
     assert!(
