@@ -83,11 +83,14 @@ export const ZONES: Record<string, Zone> = {
         {
           ref: 'site-strip-query',
           description: 'Drop the query string, so a random one cannot bypass the cache',
-          // Not on /app: a room is /app/?mesh=<id>, and the page reads the id
-          // from the query in the browser, so stripping it would drop the room.
-          // The prefix also spares /app/*, the bundle beside the page; a cache
-          // buster there is harmless because the files are content-addressed.
-          expression: `(${SITE} and http.request.uri.query ne "" and not starts_with(http.request.uri.path, "/app"))`,
+          // A rewrite is server-side, so the browser URL keeps its query and
+          // the page still reads `mesh` from /app/?mesh=<id>. Only the unslashed
+          // /app keeps its query at the origin: server.ts copies it into the
+          // 308 to /app/?mesh=<id>. /cdn-cgi/ is Cloudflare's own endpoint and
+          // is left alone.
+          expression:
+            `(${SITE} and http.request.uri.query ne "" and http.request.uri.path ne "/app" ` +
+            'and not starts_with(http.request.uri.path, "/cdn-cgi/"))',
           action: 'rewrite',
           // No other route reads a query string. A future dynamic route that
           // needs its query must be excluded in this expression.

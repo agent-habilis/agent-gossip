@@ -135,27 +135,24 @@ test('HSTS has no includeSubDomains', () => {
   expect(JSON.stringify(rule?.action_parameters)).not.toContain('includeSubDomains')
 })
 
-// A tiny evaluator of the one expression that decides it: the strip rule
-// matches a request when the query is not empty and the path does not start
-// with "/app".
 describe('the query strip', () => {
-  const expression = expressionOf('http_request_transform', 'site-strip-query')
-  const matches = (path: string, query: string): boolean => query !== '' && !path.startsWith('/app')
-
   test('is written as the rule says', () => {
-    expect(expression).toBe(
-      '(http.host eq "agent-gossip.com" and http.request.uri.query ne "" and not starts_with(http.request.uri.path, "/app"))',
+    expect(expressionOf('http_request_transform', 'site-strip-query')).toBe(
+      '(http.host eq "agent-gossip.com" and http.request.uri.query ne "" and http.request.uri.path ne "/app" ' +
+        'and not starts_with(http.request.uri.path, "/cdn-cgi/"))',
     )
   })
 
-  test('never matches a room', () => {
-    expect(matches('/app/', 'mesh=abc')).toBe(false)
-    expect(matches('/app', 'mesh=abc')).toBe(false)
-    expect(matches('/app/app.js', 'v=1')).toBe(false)
-  })
-
-  test('matches a cache buster on a page', () => {
-    expect(matches('/docs/', 'x=1')).toBe(true)
-    expect(matches('/', 'x=1')).toBe(true)
+  // The intent, case by case, for the reader of the expression above:
+  // - /app?mesh=abc keeps its query, because server.ts copies it into the 308.
+  // - /app/?mesh=abc is stripped at the edge (a rewrite: the browser URL keeps
+  //   the query, and the page reads `mesh` there).
+  // - /app/x.wasm?x=1 is stripped, so a random query cannot bypass the cache.
+  // - /cdn-cgi/trace?x is Cloudflare's own endpoint and is left alone.
+  test('exempts exactly /app and /cdn-cgi/', () => {
+    const expression = expressionOf('http_request_transform', 'site-strip-query')
+    expect(expression).toContain('http.request.uri.path ne "/app"')
+    expect(expression).not.toContain('starts_with(http.request.uri.path, "/app")')
+    expect(expression).toContain('not starts_with(http.request.uri.path, "/cdn-cgi/")')
   })
 })
