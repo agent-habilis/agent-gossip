@@ -90,7 +90,7 @@ describe('urls', () => {
   })
 
   test('the slashed folder URLs are listed whole', () => {
-    for (const url of ['/app/', '/docs/', '/blog/']) expect(EXACT_PATHS).toContain(url)
+    for (const url of ['/app/', '/docs/', '/blog/']) expect(EXACT_PATHS as readonly string[]).toContain(url)
   })
 
   test('robots.txt passes, as the edge serves it', () => {
