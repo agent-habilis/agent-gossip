@@ -8,12 +8,14 @@ import {
   isMissingEntrypoint,
   orderPhases,
   parseArgs,
+  homePageWithRetry,
   liveAssets,
   pollChecks,
   newState,
   restoreLines,
   rollbackLines,
   runSmoke,
+  smokeReport,
   restoreSettingCommand,
   settingArgs,
   runCheck,
@@ -139,26 +141,19 @@ describe('liveAssets', () => {
   const html = `<!DOCTYPE html><html><head>
     <link rel="stylesheet" href="/_next/static/chunks/aaa.css"/>
     <script src="/_next/static/chunks/bbb.js?v=1" async=""></script>
-    <link rel="stylesheet" href="/_pagefind/pagefind-component-ui.css">
     <a href="/docs/">docs</a><img src="/video/x.png">
   </head></html>`
 
-  test('the first _next/static and _pagefind URL of the page, and the app entry', () => {
+  test('the first _next/static URL of the page, the app entry and pagefind', () => {
     expect(liveAssets(html)).toEqual({
-      paths: ['/_next/static/chunks/aaa.css', '/app/main.js', '/_pagefind/pagefind-component-ui.css'],
+      paths: ['/_next/static/chunks/aaa.css', '/app/main.js', '/_pagefind/pagefind.js'],
       problems: [],
     })
   })
 
-  test('a page with no pagefind URL still checks the rest', () => {
-    const { paths, problems } = liveAssets('<script src=\'/_next/static/a.js\'></script>')
-    expect(paths).toEqual(['/_next/static/a.js', '/app/main.js'])
-    expect(problems).toEqual([])
-  })
-
-  test('a page with no _next/static URL is a problem', () => {
+  test('a page with no _next/static URL is a problem, the fixed files are still checked', () => {
     const { paths, problems } = liveAssets('<a href="/docs/">docs</a><p>/_next/static/x.js</p>')
-    expect(paths).toEqual(['/app/main.js'])
+    expect(paths).toEqual(['/app/main.js', '/_pagefind/pagefind.js'])
     expect(problems).toEqual(['the home page references no /_next/static/ file to check'])
   })
 })
@@ -223,6 +218,57 @@ describe('failuresOf through pollChecks', () => {
     }
     await pollChecks([{ url: 'a', status: 200 }, { url: 'b', status: 200 }], run, fakeClock().clock)
     expect(seen.map((args) => args.length)).toEqual([1, 1])
+  })
+})
+
+describe('homePageWithRetry', () => {
+  const bad = { html: '', problem: 'unreadable' }
+  const good = { html: '<p>ok</p>', problem: null }
+
+  test('returns the first good read without waiting', async () => {
+    const { clock, time } = fakeClock()
+    expect(await homePageWithRetry(async () => good, clock)).toEqual(good)
+    expect(time()).toBe(0)
+  })
+
+  test('tries again, 5 s apart, and gives up after 3 retries', async () => {
+    const { clock, time } = fakeClock()
+    let reads = 0
+    expect(await homePageWithRetry(async () => (++reads, bad), clock)).toEqual(bad)
+    expect(reads).toBe(4)
+    expect(time()).toBe(15_000)
+  })
+
+  test('stops at the first good read', async () => {
+    const { clock, time } = fakeClock()
+    let reads = 0
+    expect(await homePageWithRetry(async () => (++reads < 3 ? bad : good), clock)).toEqual(good)
+    expect(time()).toBe(10_000)
+  })
+})
+
+describe('smokeReport', () => {
+  const plan = {
+    error: null,
+    canary: [{ url: 'https://z.com/.env', status: 403 }],
+    allow: [{ url: 'https://z.com/', status: 200 }, { url: 'https://z.com/docs/', status: 200 }],
+  }
+
+  test('every check is listed, with its status or its failure, and the totals', () => {
+    const results = new Map<string, string | null>([
+      ['https://z.com/.env', null],
+      ['https://z.com/', 'https://z.com/: got 500, expected 200'],
+      ['https://z.com/docs/', null],
+    ])
+    expect(smokeReport(plan, results)).toEqual({
+      lines: ['  ok    403 https://z.com/.env', '  FAIL  https://z.com/: got 500, expected 200', '  ok    200 https://z.com/docs/'],
+      passed: 2,
+      total: 3,
+    })
+  })
+
+  test('a check that never ran does not count as passed', () => {
+    expect(smokeReport(plan, new Map()).passed).toBe(0)
   })
 })
 

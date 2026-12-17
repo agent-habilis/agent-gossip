@@ -134,18 +134,15 @@ export type SmokePlan = {
 const SITE_URL = 'https://agent-gossip.com'
 
 /**
- * The built files to check on the live site, from the HTML of its home page: the
- * first `/_next/static/` URL in a `src` or `href`, and the first `/_pagefind/`
- * one if the page has any, plus the app's entry script. They come from the live
- * page and not from out/ because the edge rules are applied before a deploy, and
- * the build on disk may not be the one that is live.
+ * The built files to check on the live site: the first `/_next/static/` URL in
+ * a `src` or `href` of the home page, plus the app's entry script and pagefind's
+ * (no page references it: it is loaded by a script). The first comes from the
+ * live page and not from out/ because the edge rules are applied before a
+ * deploy, and the build on disk may not be the one that is live.
  */
 export function liveAssets(html: string): { paths: string[]; problems: string[] } {
-  const first = (prefix: string): string | undefined =>
-    new RegExp(`(?:src|href)=["'](${prefix}[^"'?#]+)`).exec(html)?.[1]
-  const next = first('/_next/static/')
-  const pagefind = first('/_pagefind/')
-  const paths = [...(next === undefined ? [] : [next]), '/app/main.js', ...(pagefind === undefined ? [] : [pagefind])]
+  const next = /(?:src|href)=["'](\/_next\/static\/[^"'?#]+)/.exec(html)?.[1]
+  const paths = [...(next === undefined ? [] : [next]), '/app/main.js', '/_pagefind/pagefind.js']
   const problems = next === undefined ? ['the home page references no /_next/static/ file to check'] : []
   return { paths, problems }
 }
@@ -506,9 +503,35 @@ async function homePage(zone: string): Promise<{ html: string; problem: string |
   }
 }
 
+/** Reads the home page, trying again `retries` times, `delayMs` apart, while it cannot be read. */
+export async function homePageWithRetry(
+  read: () => Promise<{ html: string; problem: string | null }>,
+  clock: Clock,
+  retries = 3,
+  delayMs = 5_000,
+): Promise<{ html: string; problem: string | null }> {
+  let home = await read()
+  for (let retry = 0; retry < retries && home.problem !== null; retry++) {
+    await clock.sleep(delayMs)
+    home = await read()
+  }
+  return home
+}
+
+/** The lines that tell how each check went, and how many passed: a check that failed in any round counts as failed. */
+export function smokeReport(plan: SmokePlan, results: ReadonlyMap<string, string | null>): { lines: string[]; passed: number; total: number } {
+  const checks = [...plan.canary, ...plan.allow]
+  const lines = checks.map((check) => {
+    const failure = results.get(check.url)
+    return failure === null || failure === undefined ? `  ok    ${check.status} ${check.url}` : `  FAIL  ${failure}`
+  })
+  const passed = checks.filter((check) => results.get(check.url) === null).length
+  return { lines, passed, total: checks.length }
+}
+
 /** `wrote` is whether this run wrote anything: only then are the canaries waited for and the allow checks repeated. */
 async function smoke(zone: string, wrote: boolean): Promise<string[]> {
-  const home = await homePage(zone)
+  const home = await homePageWithRetry(() => homePage(zone), clock)
   const { paths, problems } = liveAssets(home.html)
   if (home.problem !== null) problems.unshift(home.problem)
   const plan = smokeChecks(zone, paths)
@@ -517,9 +540,20 @@ async function smoke(zone: string, wrote: boolean): Promise<string[]> {
     console.log(`waiting up to 120 s (wall clock) for the block rules of ${zone} to take effect`)
     console.log('this run wrote, so the allow checks also repeat every 10 s for 60 s')
   }
-  const failures = [...problems, ...(await runSmoke(plan, runCheck, clock, wrote, wrote ? 120_000 : 0))]
-  const total = plan.canary.length + plan.allow.length
-  if (failures.length === 0) console.log(`smoke checks on ${zone}: ${total}/${total} passed`)
+  // The result of each URL, kept for the report. A failure stays, so a check
+  // that failed once and then passed in a later round is still shown as failed.
+  const results = new Map<string, string | null>()
+  const recording = async (check: Check): Promise<string | null> => {
+    const failure = await runCheck(check)
+    if (results.get(check.url) === undefined || failure !== null) results.set(check.url, failure)
+    return failure
+  }
+  const failures = [...problems, ...(await runSmoke(plan, recording, clock, wrote, wrote ? 120_000 : 0))]
+  const report = smokeReport(plan, results)
+  console.log(`smoke checks on ${zone}:`)
+  for (const line of report.lines) console.log(line)
+  for (const problem of problems) console.log(`  FAIL  ${problem}`)
+  console.log(`${report.passed}/${report.total} passed`)
   return failures
 }
 
