@@ -1,4 +1,4 @@
-import { join, relative } from 'node:path'
+import { join, normalize, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // An answer to a path no page can have. Not cacheable anywhere: the same URL
@@ -16,8 +16,8 @@ const encodePath = (path: string) => path.split('/').map(encodeURIComponent).joi
 
 // The document root, and deliberately not the directory this file sits in:
 // everything reachable over HTTP is exported into out/, so server.ts, the
-// webapp sources, package.json and .env all stay outside it: a path cannot
-// climb out of it, because a decoded `..` segment is refused before it is joined.
+// webapp sources, package.json and .env all stay outside it: a decoded `..`
+// segment is refused before it is joined, and the joined path is checked again.
 //
 // out/ is produced by `bun run build`: the Next static export, which already
 // carries public/ — media, icons and the bundled webapp — inside it. It is
@@ -112,7 +112,10 @@ Bun.serve({
     }
     if (pathname.endsWith('/')) pathname += 'index.html'
 
-    const filePath = join(ROOT, pathname)
+    const filePath = normalize(join(ROOT, pathname))
+    // Unreachable while the segment check above holds. It stays as the second
+    // line: the one thing that must never happen is a read outside the root.
+    if (!filePath.startsWith(ROOT)) return refuse(req, 404, raw)
 
     // The one path every branch below reads: derived from disk after
     // normalization, never echoed from the request. Three readers of three
