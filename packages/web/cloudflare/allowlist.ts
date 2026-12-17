@@ -1,0 +1,58 @@
+// The edge blocks every path that is not listed here, before it reaches the
+// origin. allowlist.test.ts checks the list against everything `bun run build`
+// writes to out/, so a new kind of file fails the test until it is listed.
+
+export const HOST = 'agent-gossip.com'
+
+/** Paths matched as a whole, with `in {...}`. */
+export const EXACT_PATHS = [
+  '/',
+  '/index.html',
+  '/index.txt',
+  '/404',
+  '/404.html',
+  '/favicon.svg',
+  '/og.svg',
+  '/og-v2.png',
+  // The pages, unslashed: server.ts 308s each to its slashed URL.
+  '/_not-found',
+  '/app',
+  '/docs',
+  '/blog',
+] as const
+
+/**
+ * Patterns for `strict wildcard`, which is case-sensitive. `*` matches any
+ * run of characters, "/" included. Never `**`: Cloudflare has no such token.
+ */
+export const WILDCARD_PATHS = [
+  // The RSC payloads Next writes beside index.html.
+  '/__next.*.txt',
+  '/_next/*',
+  '/_not-found/*',
+  '/404/*',
+  // Pagefind's search index and its scripts, from the postbuild step.
+  '/_pagefind/*',
+  '/app/*',
+  // Includes /docs/changelog, which server.ts 308s to the GitHub releases.
+  '/docs/*',
+  '/blog/*',
+  '/video/*',
+] as const
+
+/** The methods the site answers: it is read-only. */
+export const METHODS = ['GET', 'HEAD'] as const
+
+const quote = (value: string): string => `"${value}"`
+
+/** The expression of the rule that blocks every path that is not listed. */
+export function pathExpression(): string {
+  const exact = `http.request.uri.path in {${EXACT_PATHS.map(quote).join(' ')}}`
+  const wildcards = WILDCARD_PATHS.map((pattern) => `http.request.uri.path strict wildcard ${quote(pattern)}`)
+  return `(http.host eq ${quote(HOST)} and not (${[exact, ...wildcards].join(' or ')}))`
+}
+
+/** The expression of the rule that blocks every method but GET and HEAD. */
+export function methodExpression(): string {
+  return `http.host eq ${quote(HOST)} and not http.request.method in {${METHODS.map(quote).join(' ')}}`
+}
