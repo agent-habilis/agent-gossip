@@ -14,13 +14,14 @@ const READY_POLL: Duration = Duration::from_millis(50);
 /// process ends and takes this task with it. A write error is dropped; a
 /// closed stderr must not panic the daemon.
 pub(crate) async fn print_when_ready(ready_seen: Arc<AtomicBool>) {
+    // In scope here, where the one macro that needs it is called.
+    use std::io::Write as _;
+
     let Some(notice) = check_for_update().await else {
         return;
     };
     while !ready_seen.load(Ordering::Acquire) {
         tokio::time::sleep(READY_POLL).await;
     }
-    // In scope here, where the one macro that needs it is called.
-    use std::io::Write as _;
     let _ = writeln!(std::io::stderr(), "{}", notice.display());
 }
