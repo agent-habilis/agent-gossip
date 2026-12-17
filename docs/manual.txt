@@ -2139,6 +2139,11 @@ ENVIRONMENT
               sends only the version of this binary and prints one warning
               line when it is out of date. `doctor` shows whether it is on.
 
+       DO_NOT_TRACK
+              When truthy, the name and version of this binary are not sent
+              to our own relays. They are sent to no other relay. CI and
+              AGENT_GOSSIP_NO_UPDATE_CHECK do not affect this.
+
        RUST_LOG
               Tracing filter for developer logs (e.g. info, debug, or a
               per-module filter). Logs are additive and never touch the

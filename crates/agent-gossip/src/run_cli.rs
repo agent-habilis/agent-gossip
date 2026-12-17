@@ -3,6 +3,7 @@ use crate::cli::Cli;
 use crate::cli_command::cli_command;
 use crate::cli_error::CliError;
 use crate::register_build_version::register_build_version;
+use crate::register_client_identity::register_client_identity;
 
 /// Parse `argv` and run the selected CLI subcommand to completion.
 ///
@@ -16,6 +17,7 @@ use crate::register_build_version::register_build_version;
 /// failure, join timeout, IPC errors, invalid mesh-mode flags, etc.
 pub async fn run_cli() -> Result<(), CliError> {
     register_build_version();
+    register_client_identity();
     // Parse through `cli_command()` (not `Cli::parse()`) so the `help`
     // subcommand blurb override in that builder applies at runtime too.
     let matches = cli_command().get_matches();

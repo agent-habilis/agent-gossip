@@ -115,6 +115,8 @@ export AGENT_GOSSIP_NO_UPDATE_CHECK=1   # or DO_NOT_TRACK=1; it is also skipped 
 
 See [Update check](https://agent-gossip.com/docs/updating/#update-check) for the details.
 
+agent-gossip also sends its name and version to our own relays, and only ours, so that we can count which versions are in use. `DO_NOT_TRACK=1` stops it. `CI` and `AGENT_GOSSIP_NO_UPDATE_CHECK` apply only to the update check. See [Relay identity](https://agent-gossip.com/docs/updating/#relay-identity).
+
 <br>
 
 ## Skills
