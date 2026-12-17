@@ -356,3 +356,52 @@ describe("claimHost", () => {
     }
   });
 });
+
+describe("claim lock and work scripts", () => {
+  const fs = require("node:fs") as typeof import("node:fs");
+  const inRoot = (script: string, root: string) => Bun.spawnSync(["sh", "-c", script.replaceAll(R, root)]).stdout.toString().trim();
+  test("a lock older than a minute, from a killed claim, is taken over", () => {
+    const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-stale-`);
+    const root = `${dir}/root`;
+    fs.mkdirSync(root, { mode: 0o700 });
+    fs.writeFileSync(`${root}/.claim`, "r200101000000-0000\n");
+    const old = new Date(Date.now() - 5 * 60_000);
+    fs.utimesSync(`${root}/.claim`, old, old);
+    try {
+      expect(inRoot(S.claimHost(safeId("r200101000000-ffff"), false), root)).toBe("CLAIM ok");
+      expect(fs.existsSync(`${root}/.claim`)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("the cleanup removes its own claim lock, and not another run's", () => {
+    const dir = fs.mkdtempSync(`${require("node:os").tmpdir()}/e2e-drop-`);
+    const root = `${dir}/root`;
+    fs.mkdirSync(root, { mode: 0o700 });
+    try {
+      fs.writeFileSync(`${root}/.claim`, `r200101000000-9999\n`);
+      inRoot(S.cleanupRun(run, FOUND), root);
+      expect(fs.existsSync(`${root}/.claim`)).toBe(true);
+      fs.writeFileSync(`${root}/.claim`, `${run}\n`);
+      expect(inRoot(S.leftovers(run, FOUND), root)).toContain(`${root}/.claim`);
+      inRoot(S.cleanupRun(run, FOUND), root);
+      expect(fs.existsSync(`${root}/.claim`)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("a work script still at work on the host is counted and stopped by the cleanup", async () => {
+    const id = safeId("r200101000000-cafe");
+    // What an aborted ssh call leaves: the host's sh, its command line `sh -s <marker>` here.
+    const work = Bun.spawn(["sh", "-c", "sleep 30; true", S.workMarker(id)], { stdio: ["ignore", "ignore", "ignore"] });
+    try {
+      await Bun.sleep(200);
+      const count = (script: string) => /LEFT procs=(\d+)/.exec(Bun.spawnSync(["sh", "-c", script]).stdout.toString())?.[1];
+      expect(count(S.leftovers(id, FOUND))).toBe("1");
+      Bun.spawnSync(["sh", "-c", S.cleanupRun(id, FOUND)]);
+      expect(await Promise.race([work.exited.then(() => "ended"), Bun.sleep(3_000).then(() => "running")])).toBe("ended");
+    } finally {
+      work.kill("SIGKILL");
+    }
+  }, 30_000);
+});

@@ -186,7 +186,8 @@ async function runOne(s: Scenario, hosts: ResolvedHost[], args: Args, bins: Bina
       : String(err instanceof Error ? (err.stack ?? err.message) : err);
   } finally {
     try {
-      await cluster.collectErrors();
+      // A stopping run skips it: the signal's cleanup is removing those files meanwhile.
+      if (!cluster.isStopping) await cluster.collectErrors();
     } catch (err) {
       error ??= `collecting node errors failed: ${err}`;
     } finally {

@@ -10,14 +10,22 @@ export class HostUnreachable extends Error {}
 
 export interface Transport {
   readonly host: HostEntry;
-  run(script: string, timeoutMs?: number): Promise<RunResult>;
+  // `marker`: an argument of the host's sh, so that the host's ps shows whose work it is (workMarker).
+  run(script: string, timeoutMs?: number, marker?: string): Promise<RunResult>;
   // Send a local file, gzipped, to the stdin of `script` on the host (receiveBinary). gzip -1
   // takes a debug build from 83 MB to 24 MB in about 1 s.
-  send(localFile: string, script: string, timeoutMs?: number): Promise<RunResult>;
+  send(localFile: string, script: string, timeoutMs?: number, marker?: string): Promise<RunResult>;
   // End every call in flight now, as a timeout does. The cleanup of a stopping run calls this first,
   // so that no call still at work starts a node behind it.
   abort(): void;
   close(): Promise<void>;
+}
+
+// A marker goes unquoted onto the command line of ssh and of the host's sh.
+function markerArgs(marker: string | undefined): string[] {
+  if (marker === undefined) return [];
+  if (!/^[a-z0-9-]+$/.test(marker)) throw new Error(`unsafe marker ${JSON.stringify(marker)}`);
+  return [marker];
 }
 
 // How long a call that hit its deadline, or was aborted, may still take to hand back what it read.
@@ -78,11 +86,12 @@ export class LocalTransport implements Transport {
   private readonly calls = new Calls();
   // binDir: see withBun. A transport of the run has one; the one that asks a host for its tools does not.
   constructor(readonly host: HostEntry, private readonly binDir?: string) {}
-  run(script: string, timeoutMs = 120_000) {
-    return spawnScript(["sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs, this.calls);
+  run(script: string, timeoutMs = 120_000, marker?: string) {
+    return spawnScript(["sh", "-s", ...markerArgs(marker)], prelude(this.host, script, this.binDir), timeoutMs, this.calls);
   }
-  send(localFile: string, script: string, timeoutMs = 600_000) {
-    return spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | sh -c ${q(script)}`], "", timeoutMs, this.calls);
+  send(localFile: string, script: string, timeoutMs = 600_000, marker?: string) {
+    const as = markerArgs(marker).join(" ");
+    return spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | sh -c ${q(script)} ${as}`], "", timeoutMs, this.calls);
   }
   abort() {
     this.calls.stopAll();
@@ -112,19 +121,19 @@ export class SshTransport implements Transport {
       "-o", "ControlPersist=120",
     ];
   }
-  async run(script: string, timeoutMs = 120_000) {
+  async run(script: string, timeoutMs = 120_000, marker?: string) {
     // `--`: the host name is never read as an ssh option.
-    const r = await spawnScript(["ssh", ...this.opts(), "--", this.host.name, "sh", "-s"], prelude(this.host, script, this.binDir), timeoutMs, this.calls);
+    const r = await spawnScript(["ssh", ...this.opts(), "--", this.host.name, "sh", "-s", ...markerArgs(marker)], prelude(this.host, script, this.binDir), timeoutMs, this.calls);
     // ssh exits 255 on its own errors (no route, auth, timeout).
     if (r.code === 255 && !r.timedOut) {
       throw new HostUnreachable(`${this.host.name}: ssh failed: ${r.stderr.trim().split("\n").pop()}`);
     }
     return r;
   }
-  async send(localFile: string, script: string, timeoutMs = 600_000) {
+  async send(localFile: string, script: string, timeoutMs = 600_000, marker?: string) {
     // ssh hands its command to the login shell of the host, which may not be sh: name sh, so that
     // the login shell has only one quoted word to read.
-    const remote = `sh -c ${q(prelude(this.host, script, this.binDir))}`;
+    const remote = [`sh -c ${q(prelude(this.host, script, this.binDir))}`, ...markerArgs(marker)].join(" ");
     const ssh = ["ssh", ...this.opts(), "--", this.host.name, remote].map(q).join(" ");
     const r = await spawnScript(["sh", "-c", `gzip -1 -c ${q(localFile)} | ${ssh}`], "", timeoutMs, this.calls);
     if (r.code === 255 && !r.timedOut) {

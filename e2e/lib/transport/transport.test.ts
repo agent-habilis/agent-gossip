@@ -49,3 +49,16 @@ describe("deadline", () => {
     expect(r).toEqual({ code: 3, stdout: "out\n", stderr: "err\n", timedOut: false });
   });
 });
+
+describe("marker", () => {
+  test("the host's sh carries the marker on its command line", async () => {
+    const t = new LocalTransport({ name: "local", tag: "loc", site: "local" });
+    const marker = `agt-work-r200101000000-${(process.pid % 0xffff).toString(16).padStart(4, "0")}`;
+    const r = await t.run(`ps -o args= -p $$`, 10_000, marker);
+    expect(r.stdout).toContain(marker);
+  });
+  test("a marker with a shell character is refused", () => {
+    const t = new LocalTransport({ name: "local", tag: "loc", site: "local" });
+    expect(() => t.run("true", 1_000, "x; reboot")).toThrow();
+  });
+});

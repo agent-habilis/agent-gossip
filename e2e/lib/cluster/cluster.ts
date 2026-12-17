@@ -6,7 +6,7 @@ import type { Host, ResolvedHost } from "../hosts/hosts.ts";
 import { gossipId, safeId, type GossipId, type SafeId } from "../ids/ids.ts";
 import type { Results } from "../results/results.ts";
 import * as S from "../scripts/scripts.ts";
-import { LocalTransport, SshTransport, type Transport } from "../transport/transport.ts";
+import { LocalTransport, SshTransport, type RunResult, type Transport } from "../transport/transport.ts";
 
 export type Node = { host: Host; nick: SafeId };
 
@@ -88,18 +88,30 @@ export class Cluster {
 
   // The transport of a host for the work of the scenario: refused once the run stops, and tracked,
   // so that shutdown can wait for what is in flight.
-  private t(host: Host): Pick<Transport, "run" | "send"> {
+  // A call that shutdown aborted throws RunStopping, not a timed-out result: the scenario must stop,
+  // not go on to a verdict from half-read answers. Each script runs under the run's work marker, so
+  // that the cleanup can stop it on the host too.
+  private t(host: Host): { run: (script: string, timeoutMs?: number) => Promise<RunResult>; send: (file: string, script: string, timeoutMs?: number) => Promise<RunResult> } {
     if (this.stopping) throw new RunStopping(`${host.name}: the run is stopping`);
     const transport = this.tc(host);
-    const track = <T>(call: Promise<T>): Promise<T> => {
-      this.inflight.add(call);
-      void call.finally(() => this.inflight.delete(call)).catch(() => {});
-      return call;
+    const marker = S.workMarker(this.runId);
+    const track = (call: Promise<RunResult>): Promise<RunResult> => {
+      const checked = call.then((r) => {
+        if (this.stopping) throw new RunStopping(`${host.name}: the run is stopping`);
+        return r;
+      });
+      this.inflight.add(checked);
+      void checked.finally(() => this.inflight.delete(checked)).catch(() => {});
+      return checked;
     };
     return {
-      run: (script, timeoutMs) => track(transport.run(script, timeoutMs)),
-      send: (file, script, timeoutMs) => track(transport.send(file, script, timeoutMs)),
+      run: (script, timeoutMs) => track(transport.run(script, timeoutMs, marker)),
+      send: (file, script, timeoutMs) => track(transport.send(file, script, timeoutMs, marker)),
     };
+  }
+
+  get isStopping(): boolean {
+    return this.stopping;
   }
 
   // The transport for the cleanup, which must run after shutdown too.
@@ -111,6 +123,7 @@ export class Cluster {
   // them to settle. A call still at work could start a node after the cleanup checked its host.
   async shutdown() {
     this.stopping = true;
+    this.stopBeat();
     for (const transport of this.transports.values()) transport.abort();
     await Promise.allSettled([...this.inflight]);
   }

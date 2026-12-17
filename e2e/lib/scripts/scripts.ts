@@ -46,6 +46,13 @@ export function runPattern(runId: SafeId): string {
 
 export const ANY_RUN_PATTERN = `${ROOT_PATTERN}/r[0-9a-z-]*/`;
 
+// The argument every script of the scenario's work runs under (sh -s <marker>), so that it shows in
+// ps. Aborting a call over ssh ends only the ssh client here: the host's sh may have read the whole
+// script and go on, starting nodes behind the cleanup. Its command line is otherwise only `sh -s`.
+// The cleanup scripts run without it, so they never match themselves.
+export const workMarker = (runId: SafeId) => `agt-work-${runId}`;
+const workPattern = (runId: SafeId) => `[a]gt-work-${runId}`;
+
 // Every script starts with this, so the builders below can call the host's bun. Exported: the
 // warden and sampler files run in a child sh, and the supervisor runs them.
 // A path as one word of a host script: quoted, so that a space in it (a
@@ -232,6 +239,8 @@ const RUN_ID_GLOB = `r${"[0-9]".repeat(12)}-${"[0-9a-f]".repeat(4)}`;
 export function cleanupRun(runId: SafeId, found: Found | null): string {
   return [
     runPids(runId, found !== null),
+    // The work scripts first: one still at work (its call was aborted) could start a node behind this.
+    `pkill -9 -f ${q(workPattern(runId))} 2>/dev/null`,
     `kill -TERM $(run_pids) 2>/dev/null`,
     `i=0; while [ -n "$(run_pids)" ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done`,
     `kill -9 $(run_pids) 2>/dev/null; sleep 1`,
@@ -240,6 +249,7 @@ export function cleanupRun(runId: SafeId, found: Found | null): string {
     `if ${ROOT_OK}; then`,
     `  ${removeDir(runDir(runId))}`,
     ...(found ? [`  ${removeDir(keepDir(runId))}`] : []),
+    `  ${dropClaim(runId)}`,
     `fi`,
     ...(found ? [restoreHost(found)] : []),
     `true`,
@@ -256,7 +266,7 @@ function runPids(runId: SafeId, withWarden: boolean): string {
   const warden = withWarden
     ? `w=`
     : `w=$(for p in $(pgrep -f ${q(`${ROOT_PATTERN}/${runId}-bin/warden[.]sh`)}); do ${pgid}; done)`;
-  return `run_pids() { ${warden}; for p in $(pgrep -f ${pat}); do g=$(${pgid}); [ -n "$g" ] || continue; [ -n "$w" ] && printf '%s\\n' "$w" | grep -qx "$g" && continue; echo "$p"; done; }`;
+  return `run_pids() { ${warden}; for p in $(pgrep -f ${pat}; pgrep -f ${q(workPattern(runId))}); do g=$(${pgid}); [ -n "$g" ] || continue; [ -n "$w" ] && printf '%s\\n' "$w" | grep -qx "$g" && continue; echo "$p"; done; }`;
 }
 
 // Print `LEFT procs=<n> files=<n>` and the names of what is left. With
@@ -268,6 +278,7 @@ export function leftovers(runId: SafeId, found: Found | null): string {
     ...(found
       ? [
           `[ -e ${keepDir(runId)} ] && echo ${keepDir(runId)}`,
+          `[ "$(cat ${claimFile} 2>/dev/null)" = ${runId} ] && echo ${claimFile}`,
           found.root ? "" : `dirs_only ${RUNS_ROOT}`,
           found.base ? "" : `dirs_only ${BASE}`,
         ]
@@ -348,19 +359,27 @@ export function findTools(): string {
   ].join("\n");
 }
 
+const claimFile = `${RUNS_ROOT}/.claim`;
+
+// A claim killed while it held the lock leaves it: the run removes its own, by the run id in it.
+const dropClaim = (runId: SafeId) => `[ "$(cat ${claimFile} 2>/dev/null)" = ${runId} ] && rm -f ${claimFile}`;
+
 // Take the host for one run: check that no other run is on it, and make the run's folders, as one
 // step. The check and the mkdir alone let two runs that start together both find the host free.
 // The lock around them is the file .claim, made by the shell with noclobber (set -C), which opens
 // it O_EXCL: the shell does it, so it holds whatever coreutils the host has. (mkdir was the lock,
 // and the Rust coreutils of Ubuntu 26.04 let two racing mkdirs of one folder both succeed.) Held for
-// a few ms. With `force`, a run
-// takes a host that another run uses. Prints `CLAIM ok`, `CLAIM busy <runs>`, `CLAIM bad` (the
-// parent is a link or another user's) or `CLAIM locked` (a claim that never let go: cleanup removes it).
+// a few ms, so a lock older than a minute is from a claim that was killed, and the next claim takes it
+// over. With `force`, a run takes a host that another run uses. Prints `CLAIM ok`, `CLAIM busy
+// <runs>`, `CLAIM bad` (the parent is a link or another user's) or `CLAIM locked`.
 export function claimHost(runId: SafeId, force: boolean): string {
-  const lock = `${RUNS_ROOT}/.claim`;
+  const lock = claimFile;
   return [
     `mkdir -m 700 ${RUNS_ROOT} 2>/dev/null; ${ROOT_OK} || { echo "CLAIM bad"; exit 0; }`,
-    `i=0; until ( set -C; : > ${lock} ) 2>/dev/null; do i=$((i+1)); [ $i -ge 10 ] && { echo "CLAIM locked"; exit 0; }; sleep 1; done`,
+    `i=0; until ( set -C; printf '%s\\n' ${runId} > ${lock} ) 2>/dev/null; do`,
+    `  [ -n "$(find ${lock} -mmin +1 2>/dev/null)" ] && rm -f ${lock} && continue`,
+    `  i=$((i+1)); [ $i -ge 10 ] && { echo "CLAIM locked"; exit 0; }; sleep 1`,
+    `done`,
     `busy=$( { ls -d ${RUNS_ROOT}/r* /tmp/mx 2>/dev/null; } | tr '\\n' ' ')`,
     `if ${force ? "true" : `[ -z "$busy" ]`}; then ${mkRunDir(runId)} && echo "CLAIM ok"; else echo "CLAIM busy $busy"; fi`,
     `rm -f ${lock}`,
@@ -459,12 +478,14 @@ export function wardenScript(runId: SafeId, staleSecs: number, found: Found, che
     `  sleep ${checkSecs}`,
     `  age=$(${host(runId)} age ${hb})`,
     `  [ "$age" -gt ${staleSecs} ] || continue`,
+    // The work scripts first: one still at work could start a node after this loop.
+    `  pkill -9 -f ${q(workPattern(runId))} 2>/dev/null`,
     `  for p in $(pgrep -f ${pat}); do [ "$p" = "$$" ] || [ "$p" = "$PPID" ] || kill -TERM "$p" 2>/dev/null; done`,
     `  sleep 10`,
     `  for p in $(pgrep -f ${pat}); do [ "$p" = "$$" ] || [ "$p" = "$PPID" ] || kill -9 "$p" 2>/dev/null; done`,
     `  sleep 1`,
     `  ${leftoverFind(runId)} | while IFS= read -r f; do rm -rf "$f"; rmdir "$(dirname "$f")" 2>/dev/null; done`,
-    `  if ${ROOT_OK}; then ${removeDir(runDir(runId))}; ${removeDir(keepDir(runId))}; fi`,
+    `  if ${ROOT_OK}; then ${removeDir(runDir(runId))}; ${removeDir(keepDir(runId))}; ${dropClaim(runId)}; fi`,
     `  ${restoreHost(found).split("\n").join("\n  ")}`,
     `  exit 0`,
     `done`,
