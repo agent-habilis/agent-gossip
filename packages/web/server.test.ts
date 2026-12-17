@@ -124,11 +124,25 @@ describe('server', () => {
   })
 
   // Bun folds a literal dot segment before the handler runs (as does the edge),
-  // so `/./index.html` reaches it as `/index.html` and is the same page.
+  // so `/x/./page/` reaches it as `/x/page/` and is the same page. The fixture
+  // page is used, not out/index.html, which only a build writes.
   test('serves a literal dot segment as the page it folds into', async () => {
-    const res = await get('/./index.html')
-    expect(res.status).toBe((await get('/index.html')).status)
-    expect(res.headers.get('cache-control')).not.toBe('no-store')
+    const folded = await get(`/${FIXTURE}/./page/`)
+    const plain = await get(`/${FIXTURE}/page/`)
+    expect(plain.status).toBe(200)
+    expect(folded.status).toBe(200)
+    expect(folded.headers.get('cache-control')).toBe(plain.headers.get('cache-control'))
+    expect(folded.headers.get('cache-control')).not.toBe('no-store')
+  })
+
+  // Pages deployed before the rename link /og.png, and a clean build has no
+  // such file.
+  test('redirects the legacy og.png to the current image', async () => {
+    const res = await get('/og.png')
+    expect(res.status).toBe(301)
+    expect(res.headers.get('location')).toBe('/og-v2.png')
+    expect(res.headers.get('cache-control')).toBe('public, max-age=60, s-maxage=60')
+    expect((await get('/og.png/')).headers.get('location')).toBeNull()
   })
 
   // A page keeps its URL across deploys, so a shared cache that held it for

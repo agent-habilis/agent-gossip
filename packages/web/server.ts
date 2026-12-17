@@ -29,6 +29,9 @@ const PORT = Number(process.env['PORT']) || 3000
 const CHANGELOG_PATHS = new Set(['/docs/changelog', '/docs/changelog/index.html'])
 const RELEASES = 'https://github.com/agent-habilis/agent-gossip/releases'
 
+const LEGACY_OG = '/og.png'
+const OG = '/og-v2.png'
+
 const RANGE = /^bytes=(\d*)-(\d*)$/
 
 // Content-addressed or content-stable and referenced by name.
@@ -127,6 +130,13 @@ Bun.serve({
     // slightly different strings is what let `/video/..%2findex.html` be cached
     // as immutable and `/%5Cevil.com%2f..%2fdocs` redirect off-site.
     const canonical = `/${relative(ROOT, filePath)}`
+
+    // Pages deployed before the image was renamed link /og.png, and links
+    // shared since keep pointing at it; a clean build has no such file.
+    if (canonical === LEGACY_OG) {
+      console.log(`301 ${req.method} ${canonical}`)
+      return new Response(null, { headers: { 'Cache-Control': CACHE_REVALIDATE, Location: OG }, status: 301 })
+    }
 
     if (CHANGELOG_PATHS.has(canonical)) {
       console.log(`308 ${req.method} ${canonical}`)
