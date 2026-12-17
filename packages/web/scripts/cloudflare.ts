@@ -12,7 +12,6 @@
 //
 // Exit codes: 0 nothing differs (or applied clean, or the smoke test passed),
 // 1 it differs, 2 an error, 3 a smoke check failed.
-import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { diffPhase, diffSettings, type RuleChange, type SettingChange } from '../cloudflare/diff.ts'
@@ -135,24 +134,20 @@ export type SmokePlan = {
 const SITE_URL = 'https://agent-gossip.com'
 
 /**
- * The built files to fetch from the live site, from the paths under out/: one
- * under /_next/static/, the app's entry script and one under /_pagefind/. A
- * kind that out/ has none of is left out, with a note.
+ * The built files to check on the live site, from the HTML of its home page: the
+ * first `/_next/static/` URL in a `src` or `href`, and the first `/_pagefind/`
+ * one if the page has any, plus the app's entry script. They come from the live
+ * page and not from out/ because the edge rules are applied before a deploy, and
+ * the build on disk may not be the one that is live.
  */
-export function pickAssets(files: readonly string[]): { paths: string[]; notes: string[] } {
-  const sorted = [...files].sort()
-  const paths: string[] = []
-  const notes: string[] = []
-  const kinds: [string, string | undefined][] = [
-    ['/_next/static/', sorted.find((file) => file.startsWith('_next/static/'))],
-    ['/app/main.js', sorted.find((file) => file === 'app/main.js')],
-    ['/_pagefind/', sorted.find((file) => /^_pagefind\/[^/]+$/.test(file))],
-  ]
-  for (const [kind, file] of kinds) {
-    if (file === undefined) notes.push(`out/ has no file under ${kind}: not checked`)
-    else paths.push(`/${file}`)
-  }
-  return { paths, notes }
+export function liveAssets(html: string): { paths: string[]; problems: string[] } {
+  const first = (prefix: string): string | undefined =>
+    new RegExp(`(?:src|href)=["'](${prefix}[^"'?#]+)`).exec(html)?.[1]
+  const next = first('/_next/static/')
+  const pagefind = first('/_pagefind/')
+  const paths = [...(next === undefined ? [] : [next]), '/app/main.js', ...(pagefind === undefined ? [] : [pagefind])]
+  const problems = next === undefined ? ['the home page references no /_next/static/ file to check'] : []
+  return { paths, problems }
 }
 
 export function smokeChecks(zone: string, assetPaths: readonly string[] = []): SmokePlan {
@@ -498,28 +493,31 @@ export function rollbackLines(zone: string, state: ApplyState, hasJq: boolean): 
 
 const clock: Clock = { sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now: () => Date.now() }
 
-// The files out/ holds, as paths under it; none when it has not been built.
-async function builtFiles(): Promise<string[]> {
-  const out = join(REPO, 'out')
-  if (!existsSync(out)) return []
-  // One glob per kind: Bun's matcher finds nothing for a brace set holding `**`.
-  const found = await Promise.all(
-    ['_next/static/**', 'app/main.js', '_pagefind/*'].map((pattern) => Array.fromAsync(new Bun.Glob(pattern).scan({ cwd: out }))),
-  )
-  return found.flat()
+// The home page of the zone, for the files it references. A failure to read it
+// is a failed check, not a throw.
+async function homePage(zone: string): Promise<{ html: string; problem: string | null }> {
+  const url = `https://${zone}/`
+  try {
+    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) })
+    if (res.status !== 200) return { html: '', problem: `${url}: got ${res.status}, expected 200` }
+    return { html: await res.text(), problem: null }
+  } catch (error) {
+    return { html: '', problem: `${url}: ${error instanceof Error ? error.message : String(error)}` }
+  }
 }
 
 /** `wrote` is whether this run wrote anything: only then are the canaries waited for and the allow checks repeated. */
 async function smoke(zone: string, wrote: boolean): Promise<string[]> {
-  const { paths, notes } = pickAssets(await builtFiles())
-  for (const note of notes) console.log(note)
+  const home = await homePage(zone)
+  const { paths, problems } = liveAssets(home.html)
+  if (home.problem !== null) problems.unshift(home.problem)
   const plan = smokeChecks(zone, paths)
 
   if (wrote) {
     console.log(`waiting up to 120 s (wall clock) for the block rules of ${zone} to take effect`)
     console.log('this run wrote, so the allow checks also repeat every 10 s for 60 s')
   }
-  const failures = await runSmoke(plan, runCheck, clock, wrote, wrote ? 120_000 : 0)
+  const failures = [...problems, ...(await runSmoke(plan, runCheck, clock, wrote, wrote ? 120_000 : 0))]
   const total = plan.canary.length + plan.allow.length
   if (failures.length === 0) console.log(`smoke checks on ${zone}: ${total}/${total} passed`)
   return failures

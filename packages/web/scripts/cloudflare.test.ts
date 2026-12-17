@@ -8,7 +8,7 @@ import {
   isMissingEntrypoint,
   orderPhases,
   parseArgs,
-  pickAssets,
+  liveAssets,
   pollChecks,
   newState,
   restoreLines,
@@ -135,18 +135,31 @@ describe('smoke checks', () => {
   })
 })
 
-describe('pickAssets', () => {
-  test('one file of each kind out/ has', () => {
-    expect(
-      pickAssets(['index.html', '_next/static/chunks/b.js', '_next/static/chunks/a.js', 'app/main.js', 'app/main.css', '_pagefind/pagefind.js', '_pagefind/index/x.pf']),
-    ).toEqual({ paths: ['/_next/static/chunks/a.js', '/app/main.js', '/_pagefind/pagefind.js'], notes: [] })
+describe('liveAssets', () => {
+  const html = `<!DOCTYPE html><html><head>
+    <link rel="stylesheet" href="/_next/static/chunks/aaa.css"/>
+    <script src="/_next/static/chunks/bbb.js?v=1" async=""></script>
+    <link rel="stylesheet" href="/_pagefind/pagefind-component-ui.css">
+    <a href="/docs/">docs</a><img src="/video/x.png">
+  </head></html>`
+
+  test('the first _next/static and _pagefind URL of the page, and the app entry', () => {
+    expect(liveAssets(html)).toEqual({
+      paths: ['/_next/static/chunks/aaa.css', '/app/main.js', '/_pagefind/pagefind-component-ui.css'],
+      problems: [],
+    })
   })
 
-  test('a kind out/ has none of is left out, with a note', () => {
-    const { paths, notes } = pickAssets(['index.html'])
-    expect(paths).toEqual([])
-    expect(notes).toHaveLength(3)
-    expect(notes[1]).toContain('/app/main.js')
+  test('a page with no pagefind URL still checks the rest', () => {
+    const { paths, problems } = liveAssets('<script src=\'/_next/static/a.js\'></script>')
+    expect(paths).toEqual(['/_next/static/a.js', '/app/main.js'])
+    expect(problems).toEqual([])
+  })
+
+  test('a page with no _next/static URL is a problem', () => {
+    const { paths, problems } = liveAssets('<a href="/docs/">docs</a><p>/_next/static/x.js</p>')
+    expect(paths).toEqual(['/app/main.js'])
+    expect(problems).toEqual(['the home page references no /_next/static/ file to check'])
   })
 })
 
