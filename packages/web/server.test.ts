@@ -97,19 +97,52 @@ describe('server', () => {
     expect((await get('/docs%00')).status).toBe(400)
   })
 
-  // The guard is on the resolved file, so an encoded traversal cannot reach
-  // outside the document root whatever it spells.
-  test('keeps an encoded traversal inside the document root', async () => {
-    expect((await get('/..%2fserver.ts')).status).toBe(403)
-    expect((await get('/../server.ts')).status).toBe(404)
+  // The edge matches the raw path, so an encoded slash or dot segment passes
+  // its prefix rule and only decodes into another file here. None of these is
+  // a page, and none may be cached.
+  test.each([
+    ['/docs/..%2f..%2findex.txt', 404],
+    ['/..%2fserver.ts', 404],
+    [`/video/..%2f${CHUNK}%2f..%2f..%2f..%2f${FIXTURE}/page/`, 404],
+    ['/docs//a/', 404],
+    ['/docs/%2e%2e%2fx', 404],
+    // The encoded separator is a second cache key for the same file.
+    ['/docs/x%2findex.html', 404],
+    ['/docs/x%2Findex.html', 404],
+    ['/docs%5cx', 404],
+    ['/docs%5Cx', 404],
+    ['/index.html%2f', 404],
+    ['/docs/nope.js', 404],
+    ['/docs%5c..%5cx', 404],
+    ['/app/%ff', 400],
+    ['/_next/x%00', 400],
+    ['/%E0%A4%A', 400],
+  ])('refuses %s with %d and no-store', async (path, status) => {
+    const res = await get(path)
+    expect(res.status).toBe(status)
+    expect(res.headers.get('cache-control')).toBe('no-store')
   })
 
-  // The policy has to read the resolved path, not the requested one, or a
-  // traversal back out of /video/ borrows its year-long immutable header.
-  test('decides the cache policy on the resolved path', async () => {
-    const res = await get(`/video/..%2f${CHUNK}%2f..%2f..%2f..%2f${FIXTURE}/page/`)
-    expect(res.status).toBe(200)
-    expect(res.headers.get('cache-control')).not.toContain('immutable')
+  // Bun folds a literal dot segment before the handler runs (as does the edge),
+  // so `/x/./page/` reaches it as `/x/page/` and is the same page. The fixture
+  // page is used, not out/index.html, which only a build writes.
+  test('serves a literal dot segment as the page it folds into', async () => {
+    const folded = await get(`/${FIXTURE}/./page/`)
+    const plain = await get(`/${FIXTURE}/page/`)
+    expect(plain.status).toBe(200)
+    expect(folded.status).toBe(200)
+    expect(folded.headers.get('cache-control')).toBe(plain.headers.get('cache-control'))
+    expect(folded.headers.get('cache-control')).not.toBe('no-store')
+  })
+
+  // Pages deployed before the rename link /og.png, and a clean build has no
+  // such file.
+  test('redirects the legacy og.png to the current image', async () => {
+    const res = await get('/og.png')
+    expect(res.status).toBe(301)
+    expect(res.headers.get('location')).toBe('/og-v2.png')
+    expect(res.headers.get('cache-control')).toBe('public, max-age=60, s-maxage=60')
+    expect((await get('/og.png/')).headers.get('location')).toBeNull()
   })
 
   // A page keeps its URL across deploys, so a shared cache that held it for
@@ -147,9 +180,31 @@ describe('server', () => {
 
   // A shared cache must not hold a miss: the file it is missing is usually one
   // the next deploy adds.
-  test('does not let a shared cache pin a 404', async () => {
-    const res = await get(`/${FIXTURE}/nope`)
-    expect(res.status).toBe(404)
-    expect(res.headers.get('cache-control') ?? '').not.toContain('s-maxage=31536000')
+  test('lets no cache hold a 404, with or without the 404 page', async () => {
+    for (const path of [`/${FIXTURE}/nope`, '/docs/nope.js', '/room']) {
+      const res = await get(path)
+      expect({ path, status: res.status }).toEqual({ path, status: 404 })
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    }
+  })
+
+  test('lets no cache hold a refused range', async () => {
+    for (const range of ['bytes=14-', 'items=0-3']) {
+      const res = await get(`/${FIXTURE}/page/`, { Range: range })
+      expect(res.status).toBe(416)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    }
+  })
+
+  // A redirect is cached by the same rules as what it points at.
+  test('gives the trailing-slash redirect the page policy', async () => {
+    const res = await get(`/${FIXTURE}/page`)
+    expect(res.status).toBe(308)
+    expect(res.headers.get('cache-control')).toBe('public, max-age=60, s-maxage=60')
+  })
+
+  test('lets the changelog redirect be cached for an hour', async () => {
+    const res = await get('/docs/changelog')
+    expect(res.headers.get('cache-control')).toBe('public, max-age=3600')
   })
 })
