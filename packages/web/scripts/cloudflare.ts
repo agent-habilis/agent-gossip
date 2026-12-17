@@ -1,28 +1,32 @@
 // `bun scripts/cloudflare.ts plan [--zone <name>]`
 // `bun scripts/cloudflare.ts apply --zone <name> [--yes]`
+// `bun scripts/cloudflare.ts smoke --zone <name>`
 //
 // Compares cloudflare/zone.ts with what Cloudflare has, through the `cf` CLI.
 // `plan` only reads. `apply` works on one zone per run: it prints the plan,
 // and with --yes validates every differing phase, saves the live rules, replaces
 // each phase, edits each differing setting, and then smoke-tests the zone. Before
-// any write it runs the allowlist test against a fresh build. Only
-// the phases and settings that zone.ts lists are touched.
+// any write it runs the allowlist test against the out/ on disk. Only
+// the phases and settings that zone.ts lists are touched. `smoke` runs the same
+// checks without writing.
 //
-// Exit codes: 0 nothing differs (or applied clean), 1 it differs, 2 an error,
-// 3 a smoke check failed after a write.
+// Exit codes: 0 nothing differs (or applied clean, or the smoke test passed),
+// 1 it differs, 2 an error, 3 a smoke check failed.
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { diffPhase, diffSettings, type RuleChange, type SettingChange } from '../cloudflare/diff.ts'
 import { ZONES, type Zone } from '../cloudflare/zone.ts'
 
 export const USAGE = `usage: bun scripts/cloudflare.ts plan [--zone <name>]
-       bun scripts/cloudflare.ts apply --zone <name> [--yes]`
+       bun scripts/cloudflare.ts apply --zone <name> [--yes]
+       bun scripts/cloudflare.ts smoke --zone <name>`
 
-export type Args = { command: 'plan' | 'apply'; zone: string | undefined; yes: boolean }
+export type Args = { command: 'plan' | 'apply' | 'smoke'; zone: string | undefined; yes: boolean }
 
 export function parseArgs(argv: readonly string[]): { ok: true; args: Args } | { ok: false; error: string } {
   const [command, ...rest] = argv
-  if (command !== 'plan' && command !== 'apply') {
+  if (command !== 'plan' && command !== 'apply' && command !== 'smoke') {
     return { ok: false, error: command === undefined ? 'missing command' : `unknown command: ${command}` }
   }
   let zone: string | undefined
@@ -41,9 +45,9 @@ export function parseArgs(argv: readonly string[]): { ok: true; args: Args } | {
     } else if (arg.startsWith('--')) return { ok: false, error: `unknown flag: ${arg}` }
     else return { ok: false, error: `unexpected argument: ${arg}` }
   }
-  if (command === 'plan' && yes) return { ok: false, error: '--yes only goes with apply' }
-  if (command === 'apply' && zone === undefined) {
-    return { ok: false, error: 'apply needs --zone <name>: one zone per run' }
+  if (command !== 'apply' && yes) return { ok: false, error: '--yes only goes with apply' }
+  if (command !== 'plan' && zone === undefined) {
+    return { ok: false, error: `${command} needs --zone <name>: one zone per run` }
   }
   return { ok: true, args: { command, zone, yes } }
 }
@@ -59,10 +63,11 @@ export const APPLY_ORDER = [
   'http_request_firewall_custom',
 ]
 
-// The allowlist has to match a fresh build before the firewall goes live, or
+// The allowlist has to match the out/ on disk before the firewall goes live, or
 // it blocks a page the site serves. REQUIRE_OUT makes a missing out/ fail the
-// test instead of skipping it.
+// test instead of skipping it. It proves nothing about what is deployed.
 export const ALLOWLIST_TEST = ['bun', 'test', 'cloudflare'] as const
+export const ALLOWLIST_TEST_TIMEOUT_MS = 120_000
 
 async function allowlistMatchesBuild(): Promise<boolean> {
   console.log(`running REQUIRE_OUT=1 ${ALLOWLIST_TEST.join(' ')} before any write`)
@@ -72,7 +77,18 @@ async function allowlistMatchesBuild(): Promise<boolean> {
     stdout: 'inherit',
     stderr: 'inherit',
   })
-  return (await proc.exited) === 0
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    proc.kill()
+  }, ALLOWLIST_TEST_TIMEOUT_MS)
+  try {
+    const code = await proc.exited
+    if (timedOut) console.error(`the allowlist test timed out after ${ALLOWLIST_TEST_TIMEOUT_MS / 1000} s and was killed`)
+    return code === 0 && !timedOut
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** The phases in the order they are applied: the known ones first, then the others in the order given. */
@@ -102,6 +118,9 @@ export type Check = {
   url: string
   /** The status it must have. */
   status: number
+  /** A header it must have, and the value it must have if one is given. */
+  header?: string
+  headerValue?: string
 }
 
 export type SmokePlan = {
@@ -115,12 +134,42 @@ export type SmokePlan = {
 
 const SITE_URL = 'https://agent-gossip.com'
 
-export function smokeChecks(zone: string): SmokePlan {
+/**
+ * The built files to fetch from the live site, from the paths under out/: one
+ * under /_next/static/, the app's entry script and one under /_pagefind/. A
+ * kind that out/ has none of is left out, with a note.
+ */
+export function pickAssets(files: readonly string[]): { paths: string[]; notes: string[] } {
+  const sorted = [...files].sort()
+  const paths: string[] = []
+  const notes: string[] = []
+  const kinds: [string, string | undefined][] = [
+    ['/_next/static/', sorted.find((file) => file.startsWith('_next/static/'))],
+    ['/app/main.js', sorted.find((file) => file === 'app/main.js')],
+    ['/_pagefind/', sorted.find((file) => /^_pagefind\/[^/]+$/.test(file))],
+  ]
+  for (const [kind, file] of kinds) {
+    if (file === undefined) notes.push(`out/ has no file under ${kind}: not checked`)
+    else paths.push(`/${file}`)
+  }
+  return { paths, notes }
+}
+
+export function smokeChecks(zone: string, assetPaths: readonly string[] = []): SmokePlan {
   const plan: SmokePlan = { error: null, canary: [], allow: [] }
   if (zone === 'agent-gossip.com') {
     plan.canary.push({ url: `${SITE_URL}/.env`, status: 403 })
     // /app/?mesh=abc is a room, and /cdn-cgi/trace is Cloudflare's own endpoint.
-    for (const path of ['/', '/docs/', '/app/?mesh=abc', '/cdn-cgi/trace']) plan.allow.push({ url: `${SITE_URL}${path}`, status: 200 })
+    for (const path of ['/', '/docs/', '/app/?mesh=abc', '/cdn-cgi/trace', ...assetPaths]) {
+      plan.allow.push({ url: `${SITE_URL}${path}`, status: 200 })
+    }
+    // The unslashed /app is redirected by server.ts, and its query has to
+    // reach it: the strip rule must not touch it. Plain HTTP goes to HTTPS
+    // with the query kept.
+    plan.allow.push(
+      { url: `${SITE_URL}/app?mesh=abc`, status: 308, header: 'location', headerValue: '/app/?mesh=abc' },
+      { url: 'http://agent-gossip.com/app?mesh=abc', status: 301, header: 'location', headerValue: `${SITE_URL}/app?mesh=abc` },
+    )
   }
   if (plan.canary.length === 0 || plan.allow.length === 0) plan.error = `nothing to check on ${zone}`
   return plan
@@ -130,6 +179,13 @@ export async function runCheck(check: Check, fetcher: typeof fetch = fetch): Pro
   try {
     const res = await fetcher(check.url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) })
     if (res.status !== check.status) return `${check.url}: got ${res.status}, expected ${check.status}`
+    if (check.header !== undefined) {
+      const value = res.headers.get(check.header)
+      if (value === null) return `${check.url}: no ${check.header} header`
+      if (check.headerValue !== undefined && value !== check.headerValue) {
+        return `${check.url}: ${check.header} is "${value}", expected "${check.headerValue}"`
+      }
+    }
     return null
   } catch (error) {
     return `${check.url}: ${error instanceof Error ? error.message : String(error)}`
@@ -139,7 +195,8 @@ export async function runCheck(check: Check, fetcher: typeof fetch = fetch): Pro
 type Clock = { sleep: (ms: number) => Promise<void>; now: () => number }
 
 const failuresOf = async (checks: readonly Check[], run: (check: Check) => Promise<string | null>): Promise<string[]> =>
-  (await Promise.all(checks.map(run))).filter((f): f is string => f !== null)
+  // An arrow, not `map(run)`: map's index would arrive as runCheck's `fetcher`.
+  (await Promise.all(checks.map((check) => run(check)))).filter((f): f is string => f !== null)
 
 /** Runs the checks every `intervalMs` until all pass or `limitMs` of wall-clock time has gone by; returns the failures of the last run. */
 export async function pollChecks(
@@ -158,19 +215,20 @@ export async function pollChecks(
 }
 
 /**
- * The smoke test of a plan: waits for the canaries, runs the allow checks
- * whatever the canaries said, and, when asked and the canaries passed, repeats
- * the allow checks every 10 s for 60 s (a firewall replaced over live rules is
- * already blocking the canary, so it proves nothing about the new rules).
+ * The smoke test of a plan: waits up to `canaryLimitMs` for the canaries, runs
+ * the allow checks whatever the canaries said, and, when asked and the canaries
+ * passed, repeats the allow checks every 10 s for 60 s (a rule that was only
+ * replaced can start to refuse a request some seconds after it is written).
  */
 export async function runSmoke(
   plan: SmokePlan,
   run: (check: Check) => Promise<string | null>,
   clock: Clock,
   repeatAllow: boolean,
+  canaryLimitMs = 120_000,
 ): Promise<string[]> {
   if (plan.error !== null) return [plan.error]
-  const canary = await pollChecks(plan.canary, run, clock)
+  const canary = await pollChecks(plan.canary, run, clock, 5_000, canaryLimitMs)
   const failures = [...canary, ...(await failuresOf(plan.allow, run))]
   if (repeatAllow && canary.length === 0) {
     for (let round = 0; round < 6; round++) {
@@ -181,9 +239,9 @@ export async function runSmoke(
   return failures
 }
 
-/** The lines that put the firewall phase of a zone back: from its backup (an absolute path) if there is one, else empty. */
-export function restoreLines(zone: string, backup: string | undefined, hasJq: boolean): string[] {
-  const base = `cf rulesets entrypoint replace http_request_firewall_custom --zone ${zone}`
+/** The lines that put a phase of a zone back: from its backup (an absolute path) if there is one, else empty. */
+export function restoreLines(zone: string, phase: string, backup: string | undefined, hasJq: boolean): string[] {
+  const base = `cf rulesets entrypoint replace ${phase} --zone ${zone}`
   const empty = `${base} --body '{"rules":[]}'`
   if (backup === undefined) return [empty]
   if (!hasJq) {
@@ -413,15 +471,21 @@ async function applyPlan(plan: Plan, state: ApplyState): Promise<void> {
   for (const x of otherSettings) await setting(x)
 }
 
-/** What to tell the user to run after a failed smoke test: the firewall restore if this run wrote that phase, else what it changed. */
+/**
+ * What to tell the user to run after a failed smoke test: the firewall restore
+ * first if this run wrote that phase, then the restore of every other phase it
+ * wrote (from its backup, or empty when it had none), then each setting.
+ */
 export function rollbackLines(zone: string, state: ApplyState, hasJq: boolean): string[] {
-  if (state.phases.includes(FIREWALL)) {
-    return ['to put the firewall rules back:', ...restoreLines(zone, state.backups.get(FIREWALL), hasJq).map((l) => `  ${l}`)]
-  }
-  const lines = ['this run did not write the firewall rules; it changed:']
-  for (const phase of state.phases) {
-    const backup = state.backups.get(phase)
-    lines.push(`  phase ${phase}${backup === undefined ? ' (no backup: it had no live ruleset)' : ` (backup: ${backup})`}`)
+  const lines: string[] = []
+  const restore = (phase: string): string[] => restoreLines(zone, phase, state.backups.get(phase), hasJq).map((line) => `  ${line}`)
+  if (state.phases.includes(FIREWALL)) lines.push('to put the firewall rules back:', ...restore(FIREWALL))
+  else lines.push('this run did not write the firewall rules; it changed:')
+  for (const phase of state.phases.filter((candidate) => candidate !== FIREWALL)) {
+    lines.push(
+      state.backups.has(phase) ? `to put ${phase} back:` : `to put ${phase} back (it had no live ruleset, so this empties it):`,
+      ...restore(phase),
+    )
   }
   for (const x of state.settings) {
     lines.push(
@@ -434,12 +498,28 @@ export function rollbackLines(zone: string, state: ApplyState, hasJq: boolean): 
 
 const clock: Clock = { sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now: () => Date.now() }
 
-async function smoke(zone: string, repeatAllow: boolean): Promise<string[]> {
-  const plan = smokeChecks(zone)
+// The files out/ holds, as paths under it; none when it has not been built.
+async function builtFiles(): Promise<string[]> {
+  const out = join(REPO, 'out')
+  if (!existsSync(out)) return []
+  // One glob per kind: Bun's matcher finds nothing for a brace set holding `**`.
+  const found = await Promise.all(
+    ['_next/static/**', 'app/main.js', '_pagefind/*'].map((pattern) => Array.fromAsync(new Bun.Glob(pattern).scan({ cwd: out }))),
+  )
+  return found.flat()
+}
 
-  console.log(`waiting up to 120 s (wall clock) for the block rules of ${zone} to take effect`)
-  if (repeatAllow) console.log('the firewall had live rules, so the allow checks also repeat every 10 s for 60 s')
-  const failures = await runSmoke(plan, runCheck, clock, repeatAllow)
+/** `wrote` is whether this run wrote anything: only then are the canaries waited for and the allow checks repeated. */
+async function smoke(zone: string, wrote: boolean): Promise<string[]> {
+  const { paths, notes } = pickAssets(await builtFiles())
+  for (const note of notes) console.log(note)
+  const plan = smokeChecks(zone, paths)
+
+  if (wrote) {
+    console.log(`waiting up to 120 s (wall clock) for the block rules of ${zone} to take effect`)
+    console.log('this run wrote, so the allow checks also repeat every 10 s for 60 s')
+  }
+  const failures = await runSmoke(plan, runCheck, clock, wrote, wrote ? 120_000 : 0)
   const total = plan.canary.length + plan.allow.length
   if (failures.length === 0) console.log(`smoke checks on ${zone}: ${total}/${total} passed`)
   return failures
@@ -459,6 +539,13 @@ async function main(): Promise<number> {
     return 2
   }
 
+  if (command === 'smoke') {
+    const failures = await smoke(zones[0]![0], false)
+    if (failures.length === 0) return 0
+    console.error(`\nsmoke checks failed:\n${failures.map((f) => `  ${f}`).join('\n')}`)
+    return 3
+  }
+
   const plans = await planAll(zones)
   print(plans)
   if (!differs(plans)) {
@@ -472,7 +559,7 @@ async function main(): Promise<number> {
   }
 
   if (!(await allowlistMatchesBuild())) {
-    console.error('the allowlist test failed: build the site (bun run build in packages/) and fix cloudflare/allowlist.ts first')
+    console.error('the allowlist test failed or timed out: build the site (bun run build in packages/) and fix cloudflare/allowlist.ts first')
     return 2
   }
 
@@ -495,7 +582,7 @@ async function main(): Promise<number> {
     if (state.wrote) {
       let failures: string[]
       try {
-        failures = await smoke(name, state.backups.has(FIREWALL))
+        failures = await smoke(name, true)
       } catch (error) {
         failures = [error instanceof Error ? error.message : String(error)]
       }

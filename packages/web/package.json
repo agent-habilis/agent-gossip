@@ -14,7 +14,8 @@
     "serve": "bun server.ts",
     "test": "bun test",
     "cf:plan": "bun scripts/cloudflare.ts plan",
-    "cf:apply": "bun scripts/cloudflare.ts apply"
+    "cf:apply": "bun scripts/cloudflare.ts apply",
+    "cf:smoke": "bun scripts/cloudflare.ts smoke"
   },
   "portless": {
     "name": "agent-gossip",

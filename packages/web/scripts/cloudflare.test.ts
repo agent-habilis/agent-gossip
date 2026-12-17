@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { ZONES } from '../cloudflare/zone.ts'
 import {
   ALLOWLIST_TEST,
+  ALLOWLIST_TEST_TIMEOUT_MS,
   APPLY_ORDER,
   backupPath,
   isMissingEntrypoint,
   orderPhases,
   parseArgs,
+  pickAssets,
   pollChecks,
   newState,
   restoreLines,
@@ -18,8 +20,9 @@ import {
   smokeChecks,
 } from './cloudflare.ts'
 
-test('the allowlist test runs with the build required', () => {
+test('the allowlist test runs with the build required, and is killed after 120 s', () => {
   expect([...ALLOWLIST_TEST]).toEqual(['bun', 'test', 'cloudflare'])
+  expect(ALLOWLIST_TEST_TIMEOUT_MS).toBe(120_000)
 })
 
 describe('parseArgs', () => {
@@ -34,6 +37,12 @@ describe('parseArgs', () => {
       ok: true,
       args: { command: 'plan', zone: 'agent-gossip.com', yes: false },
     })
+  })
+
+  test('smoke needs --zone and takes no --yes', () => {
+    expect(parseArgs(['smoke', '--zone', 'a.com'])).toEqual({ ok: true, args: { command: 'smoke', zone: 'a.com', yes: false } })
+    expect(parseArgs(['smoke'])).toMatchObject({ ok: false })
+    expect(parseArgs(['smoke', '--zone', 'a.com', '--yes'])).toEqual({ ok: false, error: '--yes only goes with apply' })
   })
 
   test('apply needs --zone', () => {
@@ -97,7 +106,7 @@ describe('backupPath', () => {
 
 describe('smoke checks', () => {
   test('the checks of agent-gossip.com', () => {
-    const plan = smokeChecks('agent-gossip.com')
+    const plan = smokeChecks('agent-gossip.com', ['/_next/static/a.js'])
     expect(plan.error).toBeNull()
     expect(plan.canary.map((c) => [c.url, c.status])).toEqual([['https://agent-gossip.com/.env', 403]])
     expect(plan.allow.map((c) => [c.url, c.status])).toEqual([
@@ -105,7 +114,16 @@ describe('smoke checks', () => {
       ['https://agent-gossip.com/docs/', 200],
       ['https://agent-gossip.com/app/?mesh=abc', 200],
       ['https://agent-gossip.com/cdn-cgi/trace', 200],
+      ['https://agent-gossip.com/_next/static/a.js', 200],
+      ['https://agent-gossip.com/app?mesh=abc', 308],
+      ['http://agent-gossip.com/app?mesh=abc', 301],
     ])
+  })
+
+  test('the redirects must keep the query', () => {
+    const plan = smokeChecks('agent-gossip.com')
+    expect(plan.allow.at(-2)).toMatchObject({ header: 'location', headerValue: '/app/?mesh=abc' })
+    expect(plan.allow.at(-1)).toMatchObject({ header: 'location', headerValue: 'https://agent-gossip.com/app?mesh=abc' })
   })
 
   test('a zone with nothing to check is an error, not 0/0', () => {
@@ -117,6 +135,21 @@ describe('smoke checks', () => {
   })
 })
 
+describe('pickAssets', () => {
+  test('one file of each kind out/ has', () => {
+    expect(
+      pickAssets(['index.html', '_next/static/chunks/b.js', '_next/static/chunks/a.js', 'app/main.js', 'app/main.css', '_pagefind/pagefind.js', '_pagefind/index/x.pf']),
+    ).toEqual({ paths: ['/_next/static/chunks/a.js', '/app/main.js', '/_pagefind/pagefind.js'], notes: [] })
+  })
+
+  test('a kind out/ has none of is left out, with a note', () => {
+    const { paths, notes } = pickAssets(['index.html'])
+    expect(paths).toEqual([])
+    expect(notes).toHaveLength(3)
+    expect(notes[1]).toContain('/app/main.js')
+  })
+})
+
 describe('runCheck', () => {
   const answer = (status: number): typeof fetch => (async () => new Response(null, { status })) as unknown as typeof fetch
 
@@ -124,6 +157,15 @@ describe('runCheck', () => {
     expect(await runCheck({ url: 'u', status: 200 }, answer(200))).toBeNull()
     expect(await runCheck({ url: 'u', status: 403 }, answer(429))).toContain('got 429')
     expect(await runCheck({ url: 'u', status: 200 }, answer(530))).toContain('got 530')
+  })
+
+  test('the header and its value, when one is expected', async () => {
+    const withHeader = (headers: Record<string, string>): typeof fetch =>
+      (async () => new Response(null, { status: 308, headers })) as unknown as typeof fetch
+    const check = { url: 'u', status: 308, header: 'location', headerValue: '/app/?mesh=abc' }
+    expect(await runCheck(check, withHeader({ location: '/app/?mesh=abc' }))).toBeNull()
+    expect(await runCheck(check, withHeader({}))).toContain('no location header')
+    expect(await runCheck(check, withHeader({ location: '/app/' }))).toContain('expected "/app/?mesh=abc"')
   })
 
   test('a failed fetch is a failure, not a throw', async () => {
@@ -158,6 +200,18 @@ function fakeClock(): { clock: { sleep: (ms: number) => Promise<void>; now: () =
     time: () => t,
   }
 }
+
+describe('failuresOf through pollChecks', () => {
+  test('hands a check to the runner alone, so the index is not its fetcher', async () => {
+    const seen: unknown[][] = []
+    const run = async (...args: unknown[]): Promise<string | null> => {
+      seen.push(args)
+      return null
+    }
+    await pollChecks([{ url: 'a', status: 200 }, { url: 'b', status: 200 }], run, fakeClock().clock)
+    expect(seen.map((args) => args.length)).toEqual([1, 1])
+  })
+})
 
 describe('pollChecks', () => {
   test('stops as soon as the checks pass', async () => {
@@ -215,6 +269,18 @@ describe('runSmoke', () => {
     expect(time()).toBe(60_000)
   })
 
+  test('a canary limit of 0 tries the canary once', async () => {
+    const { clock, time } = fakeClock()
+    let tries = 0
+    const run = async (check: { url: string }): Promise<string | null> => {
+      if (check.url === 'canary') tries++
+      return check.url === 'canary' ? 'canary bad' : null
+    }
+    expect(await runSmoke(plan, run, clock, false, 0)).toEqual(['canary bad'])
+    expect(tries).toBe(1)
+    expect(time()).toBe(0)
+  })
+
   test('without it the allow checks run once', async () => {
     let rounds = 0
     const run = async (check: { url: string }): Promise<string | null> => {
@@ -232,52 +298,81 @@ describe('runSmoke', () => {
 
 describe('restoreLines', () => {
   const base = 'cf rulesets entrypoint replace http_request_firewall_custom --zone agent-gossip.com'
+  const firewall = 'http_request_firewall_custom'
 
   test('without a backup it empties the phase', () => {
-    expect(restoreLines('agent-gossip.com', undefined, true)).toEqual([`${base} --body '{"rules":[]}'`])
+    expect(restoreLines('agent-gossip.com', firewall, undefined, true)).toEqual([`${base} --body '{"rules":[]}'`])
   })
 
   test('with a backup it sends back its rules without the read-only fields', () => {
-    const [line] = restoreLines('agent-gossip.com', '/repo/cloudflare/backups/x.json', true)
+    const [line] = restoreLines('agent-gossip.com', firewall, '/repo/cloudflare/backups/x.json', true)
     expect(line).toContain(base)
     expect(line).toContain('(.rules // [])[] | del(.id, .version, .last_updated)')
     expect(line).toContain('/repo/cloudflare/backups/x.json')
   })
 
   test('without jq it says so and offers the empty form', () => {
-    const lines = restoreLines('agent-gossip.com', '/repo/x.json', false)
+    const lines = restoreLines('agent-gossip.com', firewall, '/repo/x.json', false)
     expect(lines[0]).toContain('needs jq')
     expect(lines[1]).toBe(`${base} --body '{"rules":[]}'`)
+  })
+
+  test('names the phase it restores', () => {
+    expect(restoreLines('z.com', 'http_request_cache_settings', undefined, true)[0]).toContain('replace http_request_cache_settings --zone z.com')
   })
 })
 
 describe('rollbackLines', () => {
   const change = { key: 'ssl', live: 'full', desired: 'strict' }
+  const firewall = 'http_request_firewall_custom'
 
-  test('the firewall restore only when this run wrote the firewall phase', () => {
+  test('the firewall restore when this run wrote the firewall phase', () => {
     const state = newState()
-    state.phases.push('http_request_firewall_custom')
+    state.phases.push(firewall)
     expect(rollbackLines('z.com', state, true).join('\n')).toContain('put the firewall rules back')
     expect(rollbackLines('z.com', state, true).join('\n')).toContain(`'{"rules":[]}'`)
   })
 
-  test('otherwise it lists what the run changed, with the setting restores', () => {
+  test('with the firewall written, every other backup of the run is listed with its restore', () => {
+    const state = newState()
+    state.phases.push('http_request_cache_settings', firewall)
+    state.backups.set('http_request_cache_settings', '/repo/cache.json')
+    const text = rollbackLines('z.com', state, true).join('\n')
+    expect(text).toContain('put the firewall rules back')
+    expect(text).toContain('to put http_request_cache_settings back:')
+    expect(text).toContain('replace http_request_cache_settings --zone z.com --body "$(jq')
+    expect(text).toContain('/repo/cache.json')
+  })
+
+  test('a phase without a backup says that its restore empties it', () => {
+    const state = newState()
+    state.phases.push('http_ratelimit')
+    const text = rollbackLines('z.com', state, true).join('\n')
+    expect(text).toContain('to put http_ratelimit back (it had no live ruleset, so this empties it):')
+    expect(text).toContain(`replace http_ratelimit --zone z.com --body '{"rules":[]}'`)
+  })
+
+  test('without the firewall it lists what the run changed, with the setting restores', () => {
     const state = newState()
     state.phases.push('http_ratelimit')
     state.backups.set('http_ratelimit', '/repo/b.json')
     state.settings.push(change)
     const text = rollbackLines('z.com', state, true).join('\n')
     expect(text).toContain('did not write the firewall rules')
-    expect(text).toContain('phase http_ratelimit (backup: /repo/b.json)')
+    expect(text).toContain('/repo/b.json')
     expect(text).toContain(`cf zones settings edit ssl --zone z.com --body '{"value":"full"}'`)
     expect(text).not.toContain('put the firewall rules back')
   })
 
   test('a backup of the firewall is used', () => {
     const state = newState()
-    state.phases.push('http_request_firewall_custom')
-    state.backups.set('http_request_firewall_custom', '/repo/fw.json')
+    state.phases.push(firewall)
+    state.backups.set(firewall, '/repo/fw.json')
     expect(rollbackLines('z.com', state, true).join('\n')).toContain('/repo/fw.json')
+  })
+
+  test('nothing written yet', () => {
+    expect(rollbackLines('z.com', newState(), true).join('\n')).toContain('nothing yet')
   })
 })
 
