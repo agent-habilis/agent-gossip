@@ -22,6 +22,12 @@ export const paths: Scenario = {
     // "unknown" is the path of a peer reached through the gossip, with no connection of its own, and
     // is normal there; a direct peer always has a known path.
     const unknown = rows.filter((r) => r[2] === "?" || r[3] === "?" || (r[2] === "direct" && r[3] === "unknown")).length;
-    return { pass: f.formed && absent === 0 && unknown === 0, notes: [`${rows.length} pairs, ${absent} absent, ${unknown} without reach or path`] };
+    // Every node holds at least one direct link: it joined through one. A node that reports every peer
+    // as reached through the gossip has lost the label of that link.
+    const noDirect = f.nodes.length > 1 ? f.nodes.filter((n) => !rows.some((r) => r[0] === n.nick && r[2] === "direct")).length : 0;
+    return {
+      pass: f.formed && absent === 0 && unknown === 0 && noDirect === 0,
+      notes: [`${rows.length} pairs, ${absent} absent, ${unknown} without reach or path, ${noDirect} nodes with no direct peer`],
+    };
   },
 };
