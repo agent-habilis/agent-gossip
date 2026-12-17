@@ -93,10 +93,11 @@ impl Inbox {
             };
             buffered.bytes += cost(&message);
             buffered.messages.push_back(message);
-            while buffered.bytes > INBOX_MAX_BYTES && buffered.messages.len() > 1 {
-                if let Some(oldest) = buffered.messages.pop_front() {
-                    buffered.bytes -= cost(&oldest);
-                }
+            while buffered.bytes > INBOX_MAX_BYTES
+                && buffered.messages.len() > 1
+                && let Some(oldest) = buffered.messages.pop_front()
+            {
+                buffered.bytes -= cost(&oldest);
             }
         });
     }
