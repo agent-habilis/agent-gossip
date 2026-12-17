@@ -32,7 +32,11 @@ cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip -
 ```text
 # Give this line to an agent. It reads the guide
 # and does the steps.
-Update agent-gossip: fetch https://raw.githubusercontent.com/agent-habilis/agent-gossip/main/docs/agentic-installation.md and follow it, then restart my gossip
+Update agent-gossip. If it was installed with Homebrew, run
+`brew update && brew upgrade agent-habilis/tap/agent-gossip`. Otherwise run
+`cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip --force`.
+Then run `agent-gossip plug`, leave my gossip and join it again, and restart
+the MCP server or the harness session.
 ```
 
   </Tabs.Tab>

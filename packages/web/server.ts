@@ -186,7 +186,9 @@ const RELEASE_TARGETS = [
   'x86_64-apple-darwin',
 ]
 
-const VERSION_PATTERN = /^\d+\.\d+\.\d+$/
+// No leading zeros, as in semver: 0.020.2 is not a version, and would let one
+// version take several client_version slots.
+const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
 // Longer than any real version; keeps a junk value out of a label.
 const MAX_VERSION_LENGTH = 64
 
@@ -478,7 +480,7 @@ if (import.meta.main) {
     releasesUrl: process.env['GITHUB_RELEASES_URL'] || undefined,
     githubToken: process.env['GITHUB_TOKEN'] || undefined,
   })
-  setInterval(() => versions.sweep(), RATE_WINDOW_MS)
+  setInterval(() => versions.sweep(), RATE_WINDOW_MS).unref()
 
   Bun.serve({
     port: PORT,

@@ -9,9 +9,10 @@ import { createVersionService, rateLimitKey } from './server'
 const DIST = fileURLToPath(new URL('./out/', import.meta.url))
 const FIXTURE = '__server-test__'
 const CHUNK = `_next/static/${FIXTURE}.js`
-const PORT = 20000 + Math.floor(Math.random() * 20000)
+// Below the OS ephemeral range, and apart from each other.
+const PORT = 20000 + Math.floor(Math.random() * 5000)
 // A range of its own, so parallel runs never meet on 9090 or on each other.
-const METRICS_PORT = 40000 + Math.floor(Math.random() * 20000)
+const METRICS_PORT = 25000 + Math.floor(Math.random() * 5000)
 
 const TARGETS = [
   'x86_64-unknown-linux-gnu',
@@ -66,6 +67,7 @@ beforeAll(async () => {
   for (let attempt = 0; ; attempt++) {
     try {
       await get('/')
+      await getMetrics()
       return
     } catch (error) {
       if (attempt > 100) throw error
@@ -314,7 +316,7 @@ function metric(service: ReturnType<typeof createVersionService>, series: string
 describe('version service', () => {
   test('rejects a missing or malformed current and starts no fetch', async () => {
     const { service, calls } = harness()
-    for (const current of ['', 'x', '1.2', '1.2.3.4', 'v1.2.3', '1.2.3-rc1', '1.2.3 ', `1.2.${'9'.repeat(70)}`]) {
+    for (const current of ['', 'x', '1.2', '1.2.3.4', 'v1.2.3', '0.020.2', '01.2.3', '1.2.03', '1.2.3-rc1', '1.2.3 ', `1.2.${'9'.repeat(70)}`]) {
       const res = await service.handle(
         new Request(`http://localhost/api/version?current=${encodeURIComponent(current)}`),
         '203.0.113.7',
@@ -325,7 +327,12 @@ describe('version service', () => {
     const missing = await service.handle(new Request('http://localhost/api/version'), '203.0.113.7')
     expect(missing.status).toBe(400)
     expect(calls).toHaveLength(0)
-    expect(metric(service, 'agent_gossip_version_checks_uncounted_total{reason="bad_version"}')).toBe(9)
+    expect(metric(service, 'agent_gossip_version_checks_uncounted_total{reason="bad_version"}')).toBe(12)
+  })
+
+  test('ignores a release tag with a leading zero', async () => {
+    const { service } = harness(() => Response.json([release('v0.030.0'), release('v0.21.0')]))
+    expect((await (await check(service)).json()).latest).toBe('0.21.0')
   })
 
   test('says outdated only when latest is newer', async () => {
