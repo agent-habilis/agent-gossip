@@ -69,7 +69,6 @@ impl habilis_network::embed::NodeSink for StartupSink {
             nickname,
         } = &event
         {
-            self.startup.ready_seen.store(true, Ordering::Release);
             self.output.ready(crate::emission::ReadyParams {
                 mesh,
                 name,
@@ -77,6 +76,9 @@ impl habilis_network::embed::NodeSink for StartupSink {
                 drift: self.startup.drift.as_deref(),
                 a2a_port: self.startup.a2a_port,
             });
+            // After the line is written: the update warning waits on this flag and goes to stderr,
+            // and it must follow the identity line.
+            self.startup.ready_seen.store(true, Ordering::Release);
             return;
         }
         self.output.emit(event);

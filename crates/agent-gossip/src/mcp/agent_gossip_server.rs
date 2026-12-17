@@ -21,8 +21,8 @@ use super::{
     DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult, JoinMeshArgs,
     JoinedResult, LeaveResult, MCP_INSTRUCTIONS, MeshInfoResult, MeshRef, NoArgs, PingResult,
     SendBroadcastArgs, SendMsgArgs, SendResult, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs,
-    VersionResult, already_in_mesh_error, join_error_to_mcp, not_in_mesh_error, ok_json,
-    parse_nickname, parse_task_id, parse_task_state, rejoin_existing, state_merge_error,
+    VersionResult, already_in_mesh_error, join_error_to_mcp, join_update, not_in_mesh_error,
+    ok_json, parse_nickname, parse_task_id, parse_task_state, rejoin_existing, state_merge_error,
     to_mcp_error, worker_leg_message,
 };
 use crate::a2a::ipc_command::MetaView;
@@ -100,9 +100,12 @@ impl AgentGossipServer {
             .with_directory(directory);
         config.nickname = nickname;
         config.password = args.password;
-        // The check runs beside the join, so it adds nothing past its own 1.5 s budget.
-        let (session, update) = tokio::join!(Session::create(config), check_for_update());
-        let session = session.map_err(|error| match error {
+        // The check runs beside the join, so it adds nothing past its own 1.5 s budget, and a join
+        // that fails does not wait for it.
+        let check = tokio::spawn(check_for_update());
+        let created = Session::create(config).await;
+        let update = join_update(check, created.is_ok()).await;
+        let session = created.map_err(|error| match error {
             CreateError::AdvertiseRequiresReachable(_) => {
                 McpError::invalid_params(error.to_string(), None)
             }
@@ -135,8 +138,10 @@ impl AgentGossipServer {
         let mut config = JoinConfig::new(target);
         config.nickname = parse_nickname(args.nickname)?;
         config.password = args.password;
-        let (session, update) = tokio::join!(Session::join(config), check_for_update());
-        let session = session.map_err(join_error_to_mcp)?;
+        let check = tokio::spawn(check_for_update());
+        let joined = Session::join(config).await;
+        let update = join_update(check, joined.is_ok()).await;
+        let session = joined.map_err(join_error_to_mcp)?;
         let result = JoinedResult {
             mesh: MeshRef::from(&session),
             update,
@@ -161,8 +166,10 @@ impl AgentGossipServer {
         }
         let mut config = TopicConfig::new(args.string);
         config.nickname = parse_nickname(args.nickname)?;
-        let (session, update) = tokio::join!(Session::topic(config), check_for_update());
-        let session = session.map_err(join_error_to_mcp)?;
+        let check = tokio::spawn(check_for_update());
+        let joined = Session::topic(config).await;
+        let update = join_update(check, joined.is_ok()).await;
+        let session = joined.map_err(join_error_to_mcp)?;
         let result = JoinedResult {
             mesh: MeshRef::from(&session),
             update,

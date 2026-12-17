@@ -13,8 +13,10 @@ struct Answer {
     url: String,
 }
 
+/// Digits only, and no leading zero: `020` is no semver number.
 fn is_number(part: &str) -> bool {
-    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+    let leading_zero = part.len() > 1 && part.starts_with('0');
+    !part.is_empty() && !leading_zero && part.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// X.Y.Z of ASCII digits and nothing else.
@@ -23,10 +25,17 @@ fn is_version(text: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|part| is_number(part))
 }
 
-/// An https link on this site made of printable ASCII only: no whitespace, no
-/// control character and so no ANSI escape that could rewrite the terminal.
+/// The characters a link of the docs may hold. Printable ASCII is not enough:
+/// `)`, `[`, `]`, `<`, `>`, a backtick and `*` close or open a Markdown or HTML
+/// link, so an agent that echoes `display` would render an off-site link.
+/// Whitespace and control characters, ANSI escapes included, are out too.
+fn is_url_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~:/?#&=%+".contains(&byte)
+}
+
+/// An https link on this site made only of [`is_url_byte`] characters.
 fn is_docs_url(text: &str) -> bool {
-    text.starts_with(DOCS_PREFIX) && text.bytes().all(|byte| byte.is_ascii_graphic())
+    text.starts_with(DOCS_PREFIX) && text.bytes().all(is_url_byte)
 }
 
 /// The notice an answer carries, or `None` for anything that is not a valid
@@ -95,6 +104,9 @@ mod tests {
             "",
             r"0.21.\u0660",
             "0..1",
+            "0.020.2",
+            "00.1.2",
+            "1.2.03",
         ] {
             let body = answer(latest, true, DOCS);
             assert_eq!(parse_notice("0.20.2", body.as_bytes()), None, "{latest:?}");
@@ -130,5 +142,37 @@ mod tests {
             let body = answer("0.21.0", true, url);
             assert_eq!(parse_notice("0.20.2", body.as_bytes()), None, "{url:?}");
         }
+    }
+
+    #[test]
+    fn a_url_that_could_open_or_close_a_markdown_or_html_link_gives_none() {
+        for url in [
+            "https://agent-gossip.com/x)-[update](https://evil.example)",
+            "https://agent-gossip.com/x<b>",
+            "https://agent-gossip.com/x>",
+            "https://agent-gossip.com/x`y",
+            "https://agent-gossip.com/x*y",
+            "https://agent-gossip.com/x[y",
+            "https://agent-gossip.com/x]y",
+            r#"https://agent-gossip.com/x\"y"#,
+            "https://agent-gossip.com/x'y",
+        ] {
+            let body = answer("0.21.0", true, url);
+            assert_eq!(
+                parse_notice("0.20.2", body.as_bytes()),
+                None,
+                "{url:?} must not reach display"
+            );
+        }
+    }
+
+    #[test]
+    fn the_docs_link_with_a_query_and_a_fragment_passes() {
+        let url = "https://agent-gossip.com/docs/updating/?a=1&b=%20#update-check";
+        let body = answer("0.21.0", true, url);
+        assert!(
+            parse_notice("0.20.2", body.as_bytes()).is_some(),
+            "every character of a plain docs link is allowed"
+        );
     }
 }

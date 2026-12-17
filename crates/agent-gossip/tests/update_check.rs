@@ -1,7 +1,7 @@
-//! Integration tests: the update check after `create`, `join` and `topic`.
-//!
-//! Every test points the binary at a stub on localhost through the hidden
-//! `AGENT_GOSSIP_VERSION_ENDPOINT`, never at agent-gossip.com.
+#![expect(
+    missing_docs,
+    reason = "an integration test crate has no public docs; the module path names it"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -361,7 +361,7 @@ impl Mcp {
         }
     }
 
-    fn call(&mut self, name: &str, arguments: &serde_json::Value) -> serde_json::Value {
+    fn call_response(&mut self, name: &str, arguments: &serde_json::Value) -> serde_json::Value {
         let id = self.next_id;
         self.next_id += 1;
         let request = serde_json::json!({
@@ -369,7 +369,11 @@ impl Mcp {
             "params": { "name": name, "arguments": arguments }
         });
         self.send(&request.to_string());
-        let response = self.read_response(id);
+        self.read_response(id)
+    }
+
+    fn call(&mut self, name: &str, arguments: &serde_json::Value) -> serde_json::Value {
+        let response = self.call_response(name, arguments);
         let text = response["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_else(|| panic!("{name} failed: {response}"));
@@ -425,5 +429,34 @@ fn mcp_create_without_an_answer_has_no_update_field() {
         started.elapsed() < Duration::from_secs(8),
         "{:?}",
         started.elapsed()
+    );
+}
+
+#[test]
+fn a_failed_mcp_join_returns_at_once_without_waiting_for_the_check() {
+    let answering = Stub::start(Behavior::Answer);
+    let mut creator = Mcp::spawn(&answering);
+    let created = creator.call(
+        "create_gossip",
+        &serde_json::json!({ "name": "update-pw", "password": "hunter2", "lookup": ["loopback"] }),
+    );
+    let hanging = Stub::start(Behavior::Hang);
+    let mut joiner = Mcp::spawn(&hanging);
+    let started = Instant::now();
+
+    // No password: the join fails before it reaches the network.
+    let response = joiner.call_response(
+        "join_gossip",
+        &serde_json::json!({ "gossip": created["gossip"] }),
+    );
+
+    let elapsed = started.elapsed();
+    assert!(
+        response["result"]["isError"] == true || response.get("error").is_some(),
+        "a passworded gossip refuses a join with no password: {response}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1400),
+        "a failed join must not wait the 1.5 s of the check: {elapsed:?}"
     );
 }
