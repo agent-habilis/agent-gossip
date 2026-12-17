@@ -34,8 +34,8 @@ async function files(dir: string, prefix = ''): Promise<string[]> {
 const TEST_FIXTURES = ['__server-test__', '_next/static/__server-test__.js']
 
 // A build is minutes (Next plus the wasm), so a missing out/ skips the tests
-// that read it instead of failing every fresh checkout. CI sets REQUIRE_OUT=1
-// so that it cannot pass without them.
+// that read it instead of failing every fresh checkout. The deploy step runs this
+// with REQUIRE_OUT=1 after a build, so a deploy cannot pass without them.
 const hasOut = existsSync(OUT)
 if (!hasOut && process.env['REQUIRE_OUT'] === '1') {
   throw new Error(`${OUT} is missing and REQUIRE_OUT=1: run \`bun run build\` in packages/ first`)
