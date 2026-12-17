@@ -12,7 +12,9 @@
     "build:webapp": "bun scripts/build-webapp.ts",
     "watch:webapp": "NODE_ENV=development bun scripts/build-webapp.ts --watch",
     "serve": "bun server.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "cf:plan": "bun scripts/cloudflare.ts plan",
+    "cf:apply": "bun scripts/cloudflare.ts apply"
   },
   "portless": {
     "name": "agent-gossip",
