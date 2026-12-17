@@ -8,7 +8,6 @@ import {
   type TaskBoard,
   type TrackedTask,
   agentGossipBin,
-  applyTaskEvents,
   emptyTaskBoard,
   noticeSegments,
   paintSegments,
@@ -26,6 +25,7 @@ import {
   isHiddenByEnv,
   parseSessionRoom,
   pruneTasks,
+  syncTaskBoard,
   selectVisibleTasks,
   shouldHideCompletedTasks,
   splitShimmerSegments,
@@ -210,7 +210,7 @@ async function watchRoom($: EngineInterface, key: string, gossip: string, nickna
         await logLine($, formatGapLine(room, batch.gap), owns);
         if (!owns()) break;
       }
-      if (applyTaskEvents(runtime, batch.fresh, gossip, nickname)) {
+      if (batch.tasks && syncTaskBoard(runtime, batch.tasks, gossip)) {
         syncTaskTick($);
         await $.ui.invalidate('ui.render');
         if (!owns()) break;
@@ -278,6 +278,7 @@ function syncRoomWatcher($: EngineInterface): void {
   if (runtime.watcher && runtime.watcher.key !== activeKey) {
     runtime.watcher = null;
   }
+  if (room?.tasks) syncTaskBoard(runtime, room.tasks, room.gossip);
   pruneTasks(runtime, new Set(room ? [room.gossip] : []));
   syncTaskTick($);
   if (!runtime.sessionAlive || !room?.nickname || activeKey === null || runtime.watcher) return;
@@ -324,7 +325,7 @@ async function refreshRoomOnce($: EngineInterface): Promise<void> {
   syncRoomWatcher($);
   const graph = runtime.hideHeader ? null : (room?.graph ?? null);
   runtime.header = { room, graph };
-  const fp = JSON.stringify([room && [room.gossip, room.name, room.peer_count, room.nickname], graph]);
+  const fp = JSON.stringify([room && [room.gossip, room.name, room.peer_count, room.nickname], graph, room?.tasks ?? null]);
   if (fp !== runtime.lastFingerprint) {
     runtime.lastFingerprint = fp;
     await $.ui.invalidate('ui.render');

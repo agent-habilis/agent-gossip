@@ -17,9 +17,8 @@ import {
 } from '../agent-gossip/core';
 import {
   COMPLETED_TASKS_HIDE_MS,
-  MAX_TRACKED_TASKS,
   type TaskBoard,
-  applyTaskEvents,
+  type TaskRow,
   emptyTaskBoard,
   formatPushPrompt,
   INITIATOR_TASK_CUE,
@@ -30,17 +29,20 @@ import {
   splitPolledEvents,
   splitShimmerSegments,
   syncRefreshed,
-  trackTaskEvent,
+  syncTaskBoard,
 } from '../agent-gossip/gossip-core';
 
 const room = { gossip: 'g1', name: 'dagger', nickname: 'me', pubkey: 'pk-me', peer_count: 3 };
 const emptyBoard = (): TaskBoard => emptyTaskBoard();
 const shown = { header: false, taskList: false };
-const boardWithTask = (): TaskBoard => {
+/** A row of the daemon's list: by default a task this agent sent to <p>, at work. */
+const row = (id: string, fields: Partial<TaskRow> = {}): TaskRow => ({ id, peer: 'p', direction: 'sent', state: 'working', ...fields });
+const boardOf = (...rows: TaskRow[]): TaskBoard => {
   const board = emptyBoard();
-  applyTaskEvents(board, [{ event: 'task', task_id: 't', kind: 'message', author: 'p', label: 'fix' }], 'g1', 'me');
+  syncTaskBoard(board, rows, 'g1', 0);
   return board;
 };
+const boardWithTask = (): TaskBoard => boardOf(row('t', { label: 'fix' }));
 
 describe('resolveBin', () => {
   test('the environment wins over the installed path', () => {
@@ -178,67 +180,46 @@ describe('formatPushPrompt', () => {
 });
 
 describe('task board', () => {
-  test(`keeps at most ${MAX_TRACKED_TASKS} tasks when fed 10 times as many`, () => {
-    const tasks = new Map();
-    for (let index = 0; index < MAX_TRACKED_TASKS * 10; index += 1) {
-      trackTaskEvent(tasks, { event: 'task', task_id: `t${index}`, kind: 'message', author: 'p' }, 'g1', 'me');
-    }
-    expect(tasks.size).toBe(MAX_TRACKED_TASKS);
-    expect(tasks.has(`t${MAX_TRACKED_TASKS * 10 - 1}`)).toBe(true);
+  const badgeOf = (fields: Partial<TaskRow>) => boardOf(row('t', fields)).tasks.get('t');
+  test('the board is the daemon list: a row the daemon no longer lists leaves it', () => {
+    const board = boardOf(row('a'), row('b'));
+    expect(syncTaskBoard(board, [row('b')], 'g1', 0)).toBe(true);
+    expect(Array.from(board.tasks.keys())).toEqual(['b']);
+    expect(syncTaskBoard(board, [row('b')], 'g1', 0), 'the same list changes nothing').toBe(false);
+  });
+  test('the newest row of the list ranks first', () => {
+    const board = boardOf(row('new'), row('old'));
+    expect(board.tasks.get('new')!.updatedAt).toBeGreaterThan(board.tasks.get('old')!.updatedAt);
   });
   test('a task that closes starts the hide timer, and the list hides after it', () => {
-    const board = emptyBoard();
-    applyTaskEvents(board, [{ event: 'task', task_id: 't', kind: 'message', author: 'p' }], 'g1', 'me', 0);
-    applyTaskEvents(board, [{ event: 'task', task_id: 't', state: 'completed', author: 'p' }], 'g1', 'me', 10);
+    const board = boardOf(row('t'));
+    syncTaskBoard(board, [row('t', { state: 'completed' })], 'g1', 10);
     expect(board.phase).toEqual({ kind: 'closed', at: 10 });
     expect(widgetLines(null, null, board, shown, 10)).toBeDefined();
     expect(widgetLines(null, null, board, shown, 10 + COMPLETED_TASKS_HIDE_MS)).toBeUndefined();
   });
-  test('an own brief shows the task at once, waiting on the peer, and an own cancel ends it as canceled', () => {
-    const tasks = new Map();
-    const brief = { event: 'task', task_id: 't', kind: 'message', state: 'submitted', author: 'me', to: 'p', label: 'Compute 10!', self: true };
-    expect(trackTaskEvent(tasks, brief, 'g1', 'me')).toBe(true);
-    expect(tasks.get('t')).toMatchObject({ counterparty: 'p', badge: 'waiting', status: 'open', label: 'Compute 10!' });
-    trackTaskEvent(tasks, { ...brief, state: 'canceled' }, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'canceled', status: 'ended' });
-  });
-  test('a park reads parked, and an own follow-up after it waits again', () => {
-    const tasks = new Map();
-    const park = { event: 'task', task_id: 't', kind: 'status-update', state: 'working', waiting: 'initiator', author: 'p', progress: 0 };
-    trackTaskEvent(tasks, park, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'parked', status: 'open' });
-    // A follow-up event carries the state the task has after it: working.
-    const followUp = { event: 'task', task_id: 't', kind: 'message', state: 'working', author: 'me', self: true };
-    trackTaskEvent(tasks, followUp, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'waiting', status: 'open' });
-  });
-  test('an own follow-up on a result waits, and one on a wait for the user keeps that wait', () => {
-    const tasks = new Map();
-    const followUp = { event: 'task', task_id: 't', kind: 'message', state: 'working', author: 'me', self: true };
-    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'artifact-update', state: 'input-required', author: 'p' }, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'result' });
-    trackTaskEvent(tasks, followUp, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'waiting' });
-    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'status-update', state: 'working', waiting: 'user', author: 'p' }, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
-    trackTaskEvent(tasks, followUp, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
-  });
-  test("a peer's follow-up keeps the worker's wait on its user, and otherwise sets the worker working", () => {
-    const tasks = new Map();
-    const inbound = { event: 'task', task_id: 't', kind: 'message', state: 'working', author: 'p' };
-    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'status-update', state: 'working', waiting: 'user', author: 'me', self: true }, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
-    trackTaskEvent(tasks, inbound, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'waiting-user' });
-    trackTaskEvent(tasks, { event: 'task', task_id: 't', kind: 'artifact-update', state: 'input-required', author: 'me', self: true }, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'sent' });
-    trackTaskEvent(tasks, inbound, 'g1', 'me');
-    expect(tasks.get('t')).toMatchObject({ badge: 'working' });
+  test('each state reads as the side that sees it', () => {
+    expect(badgeOf({ state: 'submitted', label: 'Compute 10!' })).toMatchObject({
+      counterparty: 'p',
+      badge: 'waiting',
+      status: 'open',
+      label: 'Compute 10!',
+    });
+    expect(badgeOf({ state: 'submitted', direction: 'received' })).toMatchObject({ badge: 'working' });
+    expect(badgeOf({ state: 'canceled' })).toMatchObject({ badge: 'canceled', status: 'ended' });
+    expect(badgeOf({ state: 'completed' })).toMatchObject({ badge: 'done', status: 'done' });
+    expect(badgeOf({ waiting: 'initiator' })).toMatchObject({ badge: 'parked', status: 'open' });
+    expect(badgeOf({ waiting: 'user' })).toMatchObject({ badge: 'waiting-user' });
+    expect(badgeOf({ overdue: true })).toMatchObject({ badge: 'overdue' });
+    expect(badgeOf({ overdue: true, waiting: 'user' }), 'a wait on the user is no lateness').toMatchObject({ badge: 'waiting-user' });
+    expect(badgeOf({ state: 'input-required', review: true })).toMatchObject({ badge: 'result' });
+    expect(badgeOf({ state: 'input-required', review: true, direction: 'received' })).toMatchObject({ badge: 'sent' });
+    expect(badgeOf({ state: 'input-required' })).toMatchObject({ badge: 'question' });
+    expect(badgeOf({ state: 'input-required', direction: 'received' })).toMatchObject({ badge: 'asked' });
+    expect(badgeOf({ progress: 49.6 })).toMatchObject({ badge: 'working', progress: 50 });
   });
   test('leaving a room drops its tasks', () => {
-    const board = emptyBoard();
-    applyTaskEvents(board, [{ event: 'task', task_id: 't', kind: 'message', author: 'p' }], 'g1', 'me');
+    const board = boardWithTask();
     pruneTasks(board, new Set());
     expect(board.tasks.size).toBe(0);
   });
@@ -251,9 +232,7 @@ describe('widgetLines', () => {
     ]);
   });
   test('a blank line separates the header from the task list', () => {
-    const board = emptyBoard();
-    applyTaskEvents(board, [{ event: 'task', task_id: 't', kind: 'message', author: 'p', label: 'fix' }], 'g1', 'me');
-    const lines = widgetLines(room, null, board, shown, 0) ?? [];
+    const lines = widgetLines(room, null, boardWithTask(), shown, 0) ?? [];
     expect(lines[1]).toBe('');
     expect(lines[2]).toBe('0/1 tasks done · 1 in progress');
     expect(lines[3]).toBe('🔄 <p>  working  fix');
@@ -270,12 +249,11 @@ describe('widgetLines', () => {
     ]);
   });
   test('a closed row is one dim run, with no accented nick that would reset the color inside it', () => {
-    const board = emptyBoard();
-    applyTaskEvents(board, [{ event: 'task', task_id: 'o', kind: 'message', author: 'p', label: 'open' }], 'g1', 'me');
-    applyTaskEvents(board, [{ event: 'task', task_id: 'd', kind: 'message', author: 'q', label: 'done' }], 'g1', 'me');
-    applyTaskEvents(board, [{ event: 'task', task_id: 'd', state: 'completed', author: 'q' }], 'g1', 'me');
-    applyTaskEvents(board, [{ event: 'task', task_id: 'x', kind: 'message', author: 'r', label: 'gone' }], 'g1', 'me');
-    applyTaskEvents(board, [{ event: 'task', task_id: 'x', state: 'canceled', author: 'r' }], 'g1', 'me');
+    const board = boardOf(
+      row('x', { peer: 'r', label: 'gone', state: 'canceled' }),
+      row('d', { peer: 'q', label: 'done', state: 'completed' }),
+      row('o', { label: 'open' }),
+    );
     const paint = {
       accent: (text: string) => `<a>${text}</a>`,
       dim: (text: string) => `<d>${text}</d>`,
@@ -314,25 +292,19 @@ describe('shimmer', () => {
   const rowsOverACycle = (board: ReturnType<typeof emptyBoard>) =>
     Array.from({ length: 30 }, (_, tick) => (widgetLines(room, null, board, shown, 0, 80, paint, tick) ?? []).at(-1) ?? '');
   test('an open task waves a band of the success color', () => {
-    const board = emptyBoard();
-    applyTaskEvents(board, [{ event: 'task', task_id: 'w', kind: 'message', author: 'p', label: 'fix' }], 'g1', 'me');
-    const rows = rowsOverACycle(board);
+    const rows = rowsOverACycle(boardOf(row('w', { label: 'fix' })));
     expect(rows.some((row) => row.includes('<s>'))).toBe(true);
     expect(rows.some((row) => row.includes('<w>'))).toBe(false);
   });
   test('a working task with progress dims the band over its bar', () => {
-    const board = emptyBoard();
-    applyTaskEvents(board, [{ event: 'task', task_id: 'b', kind: 'message', author: 'p', label: 'fix' }], 'g1', 'me');
-    applyTaskEvents(board, [{ event: 'task', task_id: 'b', state: 'working', author: 'p', progress: 50 }], 'g1', 'me');
+    const board = boardOf(row('b', { label: 'fix', progress: 50 }));
     const dimmed = { ...paint, dim: (text: string) => `<d>${text}</d>` };
     const rows = Array.from({ length: 30 }, (_, tick) => (widgetLines(room, null, board, shown, 0, 80, dimmed, tick) ?? []).at(-1) ?? '');
     expect(rows.some((row) => row.includes('<d>■'))).toBe(true);
     expect(rows.some((row) => row.includes('<s>'))).toBe(false);
   });
   test('an overdue task, a wait and a warning, waves a band of the warning color', () => {
-    const board = emptyBoard();
-    applyTaskEvents(board, [{ event: 'task_overdue', task_id: 'o', peer: 'p', label: 'fix' }], 'g1', 'me');
-    const rows = rowsOverACycle(board);
+    const rows = rowsOverACycle(boardOf(row('o', { label: 'fix', overdue: true })));
     expect(rows.some((row) => row.startsWith('⌛️ <p>  ') && row.includes('<w>'))).toBe(true);
     expect(rows.some((row) => row.includes('<s>'))).toBe(false);
   });

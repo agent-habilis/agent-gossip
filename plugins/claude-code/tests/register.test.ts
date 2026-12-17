@@ -2,7 +2,6 @@ import type { On } from 'claude-code';
 import { type Engine, expect, mock, test } from 'claude-code/testing';
 import {
   agentGossipBin,
-  applyTaskEvents,
   cellWidth,
   getTaskIcon,
   taskState,
@@ -26,9 +25,11 @@ import {
   splitPolledEvents,
   splitShimmerSegments,
   syncRefreshed,
-  trackTaskEvent,
+  syncTaskBoard,
+  trackedTaskOf,
   truncate,
   type TaskBoard,
+  type TaskRow,
   type TrackedTask,
   toolResultText,
 } from '../hooks/gossip-core';
@@ -181,27 +182,35 @@ test('the header names the graph role and instance when the agent holds a node',
 });
 
 test('a watch answer is read once for every harness: repeats, gaps, notices and the seq to ack', () => {
-  const answer = JSON.stringify([
-    { event: 'gap', missed_before: 10 },
-    { seq: 11, event: 'message', type: 'presence', subtype: 'joined', author: 'bob', display: '💬 <bob> has joined' },
-    { seq: 12, event: 'message', type: 'msg', author: 'bob', to: 'alice', display: '💬 <bob> → <alice>: hi', wakes: true, repeat: true },
-  ]);
+  const watched = (events: unknown[], tasks?: unknown[]) => JSON.stringify({ events, ...(tasks ? { tasks } : {}) });
+  const row = { id: 't-1', peer: 'bob', direction: 'sent', state: 'working' };
+  const answer = watched(
+    [
+      { event: 'gap', missed_before: 10 },
+      { seq: 11, event: 'message', type: 'presence', subtype: 'joined', author: 'bob', display: '💬 <bob> has joined' },
+      { seq: 12, event: 'message', type: 'msg', author: 'bob', to: 'alice', display: '💬 <bob> → <alice>: hi', wakes: true, repeat: true },
+    ],
+    [row],
+  );
   const batch = readWatchAnswer(answer, 'alice');
+  expect(batch?.tasks, "the daemon's task list comes with the events").toEqual([row]);
   expect(batch?.gap?.missed_before, 'a gap reported for the first time is logged').toBe(10);
   expect(batch?.fresh.map((ev) => ev.seq), 'a repeat is not applied or logged again').toEqual([11]);
   expect(batch?.waking.map((ev) => ev.seq), 'a turn still to deliver stays in the turn').toEqual([12]);
   expect(batch?.through, 'the ack covers the batch').toBe(12);
   expect(batch?.roomChanged, 'a join changes the header').toBe(true);
 
-  const gapOnly = readWatchAnswer(JSON.stringify([{ event: 'gap', missed_before: 40 }]), 'alice');
+  const gapOnly = readWatchAnswer(watched([{ event: 'gap', missed_before: 40 }]), 'alice');
+  expect(gapOnly?.tasks, 'an answer with no list leaves the task list as it is').toBeNull();
   expect(gapOnly?.through, 'a gap alone is confirmed up to the seq before it').toBe(39);
   expect(gapOnly?.ackWithoutTurn, 'a gap is confirmed with no turn').toBe(true);
-  const repeatedGap = readWatchAnswer(JSON.stringify([{ event: 'gap', missed_before: 40, repeat: true }]), 'alice');
+  const repeatedGap = readWatchAnswer(watched([{ event: 'gap', missed_before: 40, repeat: true }]), 'alice');
   expect(repeatedGap?.gap, 'a gap reported before is not logged again').toBeNull();
   expect(repeatedGap?.anyGap?.missed_before, 'a harness that posts the gap in its turn still sees it').toBe(40);
 
   expect(readWatchAnswer('{"shutdown":true}', 'alice')?.shutdown, 'a stopped daemon ends the watch').toBe(true);
   expect(readWatchAnswer('{"ok":false,"error":"x"}', 'alice'), 'an error is no batch: the loop retries').toBeNull();
+  expect(readWatchAnswer('[]', 'alice'), 'a bare event array is no answer of this binary').toBeNull();
 });
 
 test('only 1 and true hide the header', () => {
@@ -303,9 +312,6 @@ test("a peer that took this agent's nickname still wakes it: the daemon's self w
     { seq: 3, event: 'task', author: 'wager-honey', task_id: 't-9', kind: 'message', body: 'brief', self: false, wakes: true },
   ];
   expect(splitPolledEvents(events, 'wager-honey').waking.map((ev) => ev.seq)).toEqual([1, 3]);
-  const tasks = new Map<string, TrackedTask>();
-  trackTaskEvent(tasks, events[2]!, 'g', 'wager-honey');
-  expect(tasks.get('t-9')?.badge, 'a brief from the other key is work for this agent').toBe('working');
 });
 
 test('presence is a notice for the transcript even when the daemon marks it as waking', () => {
@@ -485,107 +491,25 @@ test('the summaries cover the task, call and merge tools', () => {
   expect(toolResultText({ content: [] }), 'an envelope with no text block has none').toBe('');
 });
 
-test('tracks open and done tasks from task events and formats rows like native todo', () => {
-  const tasks = new Map<string, TrackedTask>();
-  expect(
-    trackTaskEvent(
-      tasks,
-      {
-        event: 'task',
-        task_id: 't-1',
-        author: 'alice',
-        to: 'stack-mast',
-        kind: 'message',
-        label: 'calculate 10!',
-        self: true,
-      },
-      'room-1',
-      'alice',
-    ),
-  ).toBe(true);
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast>  waiting  calculate 10!');
+test("draws the daemon's rows like native todo", () => {
+  const live = emptyTaskBoard();
+  const brief = { id: 't-1', peer: 'stack-mast', direction: 'sent', label: 'calculate 10!' } as const;
+  const drawn = (row: Partial<TaskRow>) => {
+    syncTaskBoard(live, [{ ...brief, state: 'working', ...row }], 'room-1');
+    return formatTaskRow(live.tasks.get('t-1')!);
+  };
+  expect(drawn({ state: 'submitted' })).toBe('⏳ <stack-mast>  waiting  calculate 10!');
+  expect(drawn({ progress: 50 })).toBe('🔄 <stack-mast>  ■■■■■□□□□□  calculate 10!');
+  expect(drawn({ state: 'input-required', review: true, progress: 75 })).toBe('⏳ <stack-mast>  result  calculate 10!');
+  expect(drawn({ state: 'completed' })).toBe('✅ <stack-mast>  done  calculate 10!');
 
-  trackTaskEvent(
-    tasks,
-    {
-      event: 'task',
-      task_id: 't-1',
-      author: 'stack-mast',
-      to: 'alice',
-      kind: 'status-update',
-      state: 'working',
-      progress: 50,
-      self: false,
-    },
-    'room-1',
-    'alice',
-  );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast>  ■■■■■□□□□□  calculate 10!');
-
-  trackTaskEvent(
-    tasks,
-    {
-      event: 'task_progress',
-      task_id: 't-1',
-      author: 'stack-mast',
-      to: 'alice',
-      progress: 75,
-      self: false,
-    },
-    'room-1',
-    'alice',
-  );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('🔄 <stack-mast>  ■■■■■■■■□□  calculate 10!');
-
-  trackTaskEvent(
-    tasks,
-    {
-      event: 'task',
-      task_id: 't-1',
-      author: 'stack-mast',
-      to: 'alice',
-      kind: 'artifact-update',
-      state: 'input-required',
-      self: false,
-    },
-    'room-1',
-    'alice',
-  );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('⏳ <stack-mast>  result  calculate 10!');
-
-  trackTaskEvent(
-    tasks,
-    {
-      event: 'task',
-      task_id: 't-1',
-      author: 'stack-mast',
-      to: 'alice',
-      kind: 'status-update',
-      state: 'completed',
-      self: false,
-    },
-    'room-1',
-    'alice',
-  );
-  expect(formatTaskRow(tasks.get('t-1')!)).toBe('✅ <stack-mast>  done  calculate 10!');
-
-  for (let idx = 2; idx <= 7; idx += 1) {
-    trackTaskEvent(
-      tasks,
-      {
-        event: 'task',
-        task_id: `t-${idx}`,
-        author: 'stack-mast',
-        to: 'alice',
-        kind: 'status-update',
-        state: idx === 7 ? 'working' : 'completed',
-        label: `task ${idx}`,
-        self: false,
-      },
-      'room-1',
-      'alice',
-    );
+  const rows: TaskRow[] = [{ id: 't-7', peer: 'stack-mast', direction: 'sent', state: 'working', label: 'task 7' }];
+  for (let idx = 6; idx >= 2; idx -= 1) {
+    rows.push({ id: `t-${idx}`, peer: 'stack-mast', direction: 'sent', state: 'completed', label: `task ${idx}` });
   }
+  rows.push({ ...brief, state: 'completed' });
+  syncTaskBoard(live, rows, 'room-1');
+  const tasks = live.tasks;
   const all = Array.from(tasks.values());
   expect(formatTaskSummaryHeader(all)).toBe('6/7 tasks done · 1 in progress');
   const { visible, overflowFooter } = selectVisibleTasks(all);
@@ -618,29 +542,18 @@ test('tracks open and done tasks from task events and formats rows like native t
   expect(shouldHideCompletedTasks(closed, 1000 + 2 * COMPLETED_TASKS_HIDE_MS)).toBe(true);
 });
 
-test('a task that opens and completes in one batch restarts the hide timer', () => {
+test('a task that opens and completes between two lists restarts the hide timer', () => {
   const longAgo = 0;
   const now = longAgo + 10 * COMPLETED_TASKS_HIDE_MS;
   const board = emptyTaskBoard();
-  applyTaskEvents(
-    board,
-    [{ event: 'task', task_id: 'old', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' }],
-    'room-1',
-    'alice',
-    longAgo,
-  );
+  const old: TaskRow = { id: 'old', peer: 'bob', direction: 'sent', state: 'completed' };
+  syncTaskBoard(board, [old], 'room-1', longAgo);
   expect(board.phase).toEqual({ kind: 'closed', at: longAgo });
 
-  applyTaskEvents(
-    board,
-    [
-      { event: 'task', task_id: 'new', author: 'alice', to: 'bob', kind: 'message', label: 'sum 2+2', self: true },
-      { event: 'task', task_id: 'new', author: 'bob', to: 'alice', kind: 'status-update', state: 'completed' },
-    ],
-    'room-1',
-    'alice',
-    now,
-  );
+  syncTaskBoard(board, [old], 'room-1', now);
+  expect(board.phase, 'the same list keeps the timer').toEqual({ kind: 'closed', at: longAgo });
+
+  syncTaskBoard(board, [{ id: 'new', peer: 'bob', direction: 'sent', state: 'completed', label: 'sum 2+2' }, old], 'room-1', now);
   expect(board.phase).toEqual({ kind: 'closed', at: now });
   expect(shouldHideCompletedTasks(board, now)).toBe(false);
 });
@@ -825,9 +738,10 @@ test('with the header hidden, a blank row still sits above the task list', async
       longPolls += 1;
       if (longPolls > 1) return ran('', 1);
       return ran(
-        JSON.stringify([
-          { seq: 1, event: 'task', task_id: 't-8', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false },
-        ]),
+        JSON.stringify({
+          events: [{ seq: 1, event: 'task', task_id: 't-8', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false }],
+          tasks: [{ id: 't-8', peer: 'lead', direction: 'received', state: 'submitted', label: 'count files' }],
+        }),
       );
     }
     return ran('');
@@ -952,9 +866,10 @@ for (const hidden of [false, true]) {
         longPolls += 1;
         if (longPolls === 1) {
           return ran(
-            JSON.stringify([
-              { seq: 1, event: 'task', task_id: 't-9', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false },
-            ]),
+            JSON.stringify({
+              events: [{ seq: 1, event: 'task', task_id: 't-9', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false }],
+              tasks: [{ id: 't-9', peer: 'lead', direction: 'received', state: 'submitted', label: 'count files' }],
+            }),
           );
         }
         return ran('', 1);
@@ -1005,7 +920,7 @@ test('two refreshes at once share one run, so a slow one cannot write stale room
 function answerWatch(
   on: On,
   room: Record<string, unknown> | (() => Record<string, unknown> | null),
-  answers: Array<unknown[] | Promise<ReturnType<typeof ran>>>,
+  answers: Array<unknown[] | { events: unknown[]; tasks?: TaskRow[] } | Promise<ReturnType<typeof ran>>>,
   seen: { watches: number; acks: number[] },
 ): void {
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
@@ -1019,7 +934,7 @@ function answerWatch(
       const answer = answers[seen.watches];
       seen.watches += 1;
       if (answer instanceof Promise) return answer;
-      return ran(JSON.stringify(answer ?? []));
+      return ran(JSON.stringify(Array.isArray(answer) ? { events: answer } : (answer ?? { events: [] })));
     }
     if (argv[1] === 'ack') {
       seen.acks.push(Number(argv[argv.indexOf('--through') + 1]));
@@ -1163,13 +1078,6 @@ test('a waking task_overdue asks Claude to act, and a quiet one stays a transcri
     '💬 task overdue in #cairn-trace (task_id=t-2, alarm 3): no check-in from <bob-ray> for 30 min [last automatic nudge: tell the user, and cancel only if they ask]',
     "💬 task overdue in #cairn-trace (task_id=t-3, alarm 1): no check-in from <bob-ray> for 10 min, not picked up [send a follow-up on this task_id with the brief's key ask; never start a new task]",
   ]);
-
-  const tasks = new Map<string, TrackedTask>();
-  for (const ev of events) trackTaskEvent(tasks, ev, 'room-1', 'alice');
-  expect(
-    [1, 2, 3, 4].map((seq) => tasks.get(`t-${seq}`)?.badge),
-    'every alarm draws the hourglass, pushed or not',
-  ).toEqual(['overdue', 'overdue', 'overdue', 'overdue']);
 });
 
 test('nickname_held wakes Claude and events_lost is logged', () => {
@@ -1198,59 +1106,10 @@ test('nickname_held wakes Claude and events_lost is logged', () => {
   expect(notices.map((ev) => ev.event)).toEqual(['events_lost']);
 });
 
-test('a task_gap moves the task to the state the worker reported, and names the worker', () => {
-  const tasks = new Map<string, TrackedTask>();
-  const brief = { event: 'task', task_id: 't-1', author: 'alice', to: 'bob-ray', kind: 'message', label: 'sum', self: true };
-  trackTaskEvent(tasks, brief, 'room-1', 'alice');
-  trackTaskEvent(tasks, { event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'input-required', review: true }, 'room-1', 'alice');
-  expect(tasks.get('t-1'), 'a lost result waits for review').toMatchObject({ status: 'open', badge: 'result' });
-  trackTaskEvent(tasks, { event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'completed' }, 'room-1', 'alice');
-  expect(tasks.get('t-1'), 'a lost completion closes the task, so it stops shimmering').toMatchObject({ status: 'done', badge: 'done' });
-
-  trackTaskEvent(tasks, { event: 'task_gap', task_id: 't-2', peer: 'carol', state: 'input-required' }, 'room-1', 'alice');
-  expect(tasks.get('t-2'), 'a task first seen in a notice names its worker').toMatchObject({
-    counterparty: 'carol',
-    badge: 'question',
-  });
-  trackTaskEvent(tasks, { event: 'task_overdue', task_id: 't-3', peer: 'dave', label: 'slow' }, 'room-1', 'alice');
-  expect(tasks.get('t-3')?.counterparty).toBe('dave');
-});
-
-test('an approved task_gap ends the row and takes no turn', () => {
-  const tasks = new Map<string, TrackedTask>();
+test('an approved task_gap takes no turn', () => {
   const gap = { seq: 1, event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'completed', approved: true, is_visible: false, wakes: false };
   const { notices, waking } = splitPolledEvents([gap] as never, 'alice');
   expect([notices.length, waking.length], 'the agent sent the approval, so the end is no news').toEqual([0, 0]);
-  trackTaskEvent(tasks, gap as never, 'room-1', 'alice');
-  expect(tasks.get('t-1')).toMatchObject({ status: 'done', badge: 'done' });
-});
-
-test('a task_progress beat keeps the badge and updates the progress', () => {
-  const tasks = new Map<string, TrackedTask>();
-  trackTaskEvent(
-    tasks,
-    {
-      event: 'task',
-      task_id: 't-1',
-      author: 'bob-ray',
-      to: 'alice',
-      kind: 'status-update',
-      state: 'input-required',
-      label: 'calculate 10!',
-    },
-    'room-1',
-    'alice',
-  );
-  expect(tasks.get('t-1')?.badge).toBe('question');
-
-  trackTaskEvent(
-    tasks,
-    { event: 'task_progress', task_id: 't-1', author: 'bob-ray', to: 'alice', progress: 40 },
-    'room-1',
-    'alice',
-  );
-  expect(tasks.get('t-1')?.badge).toBe('question');
-  expect(tasks.get('t-1')?.progress).toBe(40);
 });
 
 test('/gossip-status keeps nicknames in code spans and peer meta inside its cell', async ($, on) => {
@@ -1359,7 +1218,7 @@ test('a watcher whose room left and came back stops, and leaves its successor ru
   await $.command.run(status);
   await clock.settle();
   firstLongPoll.resolve(
-    ran(JSON.stringify([{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true }])),
+    ran(JSON.stringify({ events: [{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true }] })),
   );
   await clock.settle();
   const pollsBeforeRetry = longPolls;
@@ -1456,10 +1315,12 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
       longPolls += 1;
       if (longPolls > 1) return ran('', 1);
       return ran(
-        JSON.stringify([
-          { seq: 1, event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
-          { seq: 2, event: 'events_lost', lost: 9, display: '💬️ 9 events were lost before the poll history' },
-        ]),
+        JSON.stringify({
+          events: [
+            { seq: 1, event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
+            { seq: 2, event: 'events_lost', lost: 9, display: '💬️ 9 events were lost before the poll history' },
+          ],
+        }),
       );
     }
     return ran('');
@@ -1561,7 +1422,7 @@ test('a watcher of a room that left delivers nothing when its watch answers late
   await $.command.run(status);
   await clock.settle();
   lateA.resolve(
-    ran(JSON.stringify([{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: late', wakes: true }])),
+    ran(JSON.stringify({ events: [{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: late', wakes: true }] })),
   );
   await clock.settle();
   await $.session.end({ sessionId: 'revoke-first' } as never);
@@ -1570,18 +1431,25 @@ test('a watcher of a room that left delivers nothing when its watch answers late
   expect(seen.acks).toEqual([]);
 });
 
-test('a dropped batch that comes back as a repeat is submitted, not applied to the task list a second time', async ($, on) => {
+test("a dropped batch that comes back as a repeat is submitted, and the task list keeps the daemon's order", async ($, on) => {
   const clock = mock.clock(on);
   const seen = { watches: 0, acks: [] as number[] };
   const brief = (seq: number, taskId: string, label: string, repeat = false) => ({
     seq, event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true,
     ...(repeat ? { repeat } : {}),
   });
-  // The second answer brings alpha back alone, as a repeat: applied again, it would rank above gamma.
+  // The second answer brings alpha back alone, as a repeat: the list still ranks gamma, the newer, first.
+  const list: TaskRow[] = [
+    { id: 't-gamma', peer: 'bob', direction: 'received', state: 'working', label: 'gamma' },
+    { id: 't-alpha', peer: 'bob', direction: 'received', state: 'working', label: 'alpha' },
+  ];
   answerWatch(
     on,
     { gossip: 'retryroom001', nickname: 'alice', pid: 101 },
-    [[brief(1, 't-alpha', 'alpha'), brief(2, 't-gamma', 'gamma')], [brief(1, 't-alpha', 'alpha', true)]],
+    [
+      { events: [brief(1, 't-alpha', 'alpha'), brief(2, 't-gamma', 'gamma')], tasks: list },
+      { events: [brief(1, 't-alpha', 'alpha', true)], tasks: list },
+    ],
     seen,
   );
   let alphaDrops = 0;
@@ -1620,7 +1488,8 @@ test('a new session starts with no task of the last one, even when its first loo
     const first = !sessionFails && !staleServed;
     if (argv[1] === 'poll' && argv.includes('--watch') && first) {
       staleServed = true;
-      return ran(JSON.stringify([{ seq: 1, event: 'task', task_id: 't-old', author: 'bob', to: 'alice', kind: 'message', label: 'stale', self: false }]));
+      const stale = { id: 't-old', peer: 'bob', direction: 'received', state: 'working', label: 'stale' };
+      return ran(JSON.stringify({ events: [], tasks: [stale] }));
     }
     return ran('', 1);
   });
@@ -1661,8 +1530,8 @@ test('every waiting state draws ⏳, whoever it waits on, and an overdue one ⌛
 test('the overflow footer counts an ended task by how it ended', () => {
   const task = (badge: string, status: TrackedTask['status'], updatedAt: number) => ({ badge, status, updatedAt }) as TrackedTask;
   const shown = Array.from({ length: 5 }, (_, index) => task('working', 'open', 100 + index));
-  const hidden = [task('canceled', 'ended', 1), task('done', 'done', 2), task('canceled', 'ended', 3), task('timed out', 'ended', 4)];
-  expect(selectVisibleTasks([...shown, ...hidden]).overflowFooter).toBe('… +4 tasks (1 done, 2 canceled, 1 timed out)');
+  const hidden = [task('canceled', 'ended', 1), task('done', 'done', 2), task('canceled', 'ended', 3), task('failed', 'ended', 4)];
+  expect(selectVisibleTasks([...shown, ...hidden]).overflowFooter).toBe('… +4 tasks (1 done, 1 failed, 2 canceled)');
 });
 
 test('the wave runs over every open state\'s name, and only open rows keep the tick running', () => {
@@ -1672,7 +1541,7 @@ test('the wave runs over every open state\'s name, and only open rows keep the t
   expect(taskState(task('overdue'))).toEqual({ shimmer: 'overdue', rest: '' });
   expect(taskState(task('parked')), 'a parked row owes nothing, so it does not wave').toEqual({ shimmer: '', rest: 'parked' });
   expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
-  expect(taskState(task('timed out', 'ended')), 'an ended row says how it ended').toEqual({ shimmer: '', rest: 'timed out' });
+  expect(taskState(task('rejected', 'ended')), 'an ended row says how it ended').toEqual({ shimmer: '', rest: 'rejected' });
   const board = (...tasks: TrackedTask[]) => ({ tasks: new Map(tasks.map((one, index) => [String(index), one])) }) as TaskBoard;
   expect(hasAnimatedTasks(board(task('asked')))).toBe(true);
   expect(hasAnimatedTasks(board(task('working')))).toBe(true);
@@ -1699,15 +1568,9 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   expect(formatPushPrompt(room, waking).split('\n')).toEqual([
     '💬 task parked from <bob-ray> in #cairn-trace (task_id=t-1): standing by [parked: nothing is owed — do not answer; send a leg only when you have work for it]',
   ]);
-  const tasks = new Map<string, TrackedTask>();
-  trackTaskEvent(tasks, parked, 'room-1', 'alice');
-  expect(tasks.get('t-1')?.badge).toBe('parked');
-
-  const followUp = { event: 'task', seq: 2, task_id: 't-1', author: 'alice', kind: 'message', state: 'working', self: true } as never;
-  trackTaskEvent(tasks, followUp, 'room-1', 'alice');
-  const row = tasks.get('t-1') as TrackedTask;
-  expect(row.badge, 'an own follow-up ends the park, so the row waits again').toBe('waiting');
-  expect(hasAnimatedTasks({ tasks: new Map([['t-1', row]]) } as TaskBoard), 'and it waves again').toBe(true);
+  const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', waiting: 'initiator' }, 'room-1', 1);
+  expect(row.badge).toBe('parked');
+  expect(hasAnimatedTasks({ tasks: new Map([['t-1', row]]) } as TaskBoard), 'a parked row does not wave').toBe(false);
 });
 
 test('each row runs the tick at its own fixed offset, so rows do not wave in step', () => {

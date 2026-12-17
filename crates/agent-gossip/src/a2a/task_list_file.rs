@@ -185,14 +185,11 @@ impl TaskListFile {
     /// The rows of the task table, and the ended rows of `before` whose task left it, newest
     /// first up to the cap.
     fn rows(tasks: &HashMap<TaskId, TaskRecord>, before: &[Row]) -> Vec<Row> {
-        let left = before
+        let forgotten = before
             .iter()
             .filter(|row| row.ended && !tasks.contains_key(&row.id));
-        let mut rows: Vec<Row> = tasks
-            .iter()
-            .map(|(id, record)| Row::of(id, record))
-            .chain(left.cloned())
-            .collect();
+        let live = tasks.iter().map(|(id, record)| Row::of(id, record));
+        let mut rows: Vec<Row> = live.chain(forgotten.cloned()).collect();
         // Newest first, the id breaking a tie so the order never follows the map's.
         rows.sort_by(|left, right| {
             let newer = right.at.cmp(&left.at);
@@ -330,14 +327,13 @@ mod tests {
         let mut file = TaskListFile::new(PathBuf::new());
         let now = Instant::now();
         let done = TaskId::random();
-        let dropped = TaskId::random();
         let mut tasks = HashMap::new();
         tasks.insert(
             done.clone(),
             record(TaskRole::Receiver, TaskState::Completed, "done", now),
         );
         tasks.insert(
-            dropped.clone(),
+            TaskId::random(),
             record(TaskRole::Initiator, TaskState::Submitted, "dropped", now),
         );
         file.rows = TaskListFile::rows(&tasks, &file.rows);

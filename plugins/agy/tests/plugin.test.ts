@@ -240,7 +240,7 @@ test('a brief sent before the pusher started is posted and confirmed once the po
     if (args.includes('--watch')) {
       watches += 1;
       if (watches === 1) {
-        return { ok: true, stdout: JSON.stringify([{ seq: 4, event: 'message', author: 'lead', body: 'start', wakes: true }]) };
+        return { ok: true, stdout: JSON.stringify({ events: [{ seq: 4, event: 'message', author: 'lead', body: 'start', wakes: true }] }) };
       }
       return parkedPoll(signal);
     }

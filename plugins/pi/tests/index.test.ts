@@ -147,8 +147,8 @@ test('a task row as wide as the pane is drawn whole after the 1-cell margin', as
     if (args[0] === 'session') return ok({ sessions: [room] });
     if (isWatch(args) && !polled) {
       polled = true;
-      const brief = { seq: 1, event: 'task', task_id: 't', kind: 'message', author: 'peer', label: 'x'.repeat(80) };
-      return ok([brief]);
+      const row = { id: 't', peer: 'peer', direction: 'received', label: 'x'.repeat(80), state: 'working' };
+      return ok({ events: [], tasks: [row] });
     }
     if (isWatch(args)) return parked(signal);
     return ok(args[0] === 'poll' ? [] : {});
@@ -179,9 +179,9 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
     if (!isWatch(args)) return ok({});
     longPolls += 1;
     // The daemon shows the gap once; the next watch marks it as a repeat.
-    if (longPolls === 1) return ok([{ event: 'gap', missed_before: 9 }]);
+    if (longPolls === 1) return ok({ events: [{ event: 'gap', missed_before: 9 }] });
     if (longPolls === 2) {
-      return ok([{ event: 'gap', missed_before: 9, repeat: true }, { seq: 9, event: 'message', author: 'p', body: 'hi', wakes: true }]);
+      return ok({ events: [{ event: 'gap', missed_before: 9, repeat: true }, { seq: 9, event: 'message', author: 'p', body: 'hi', wakes: true }] });
     }
     return parked(signal);
   });
@@ -255,7 +255,7 @@ test('a watcher whose room left and came back stops, and leaves its successor th
     await harness.toolResult('join_gossip');
     await advance(0);
     expect(answers, 'the successor is polling next to the old poll').toHaveLength(2);
-    const message = ok([{ seq: 1, event: 'message', author: 'p', body: 'hi', wakes: true }]);
+    const message = ok({ events: [{ seq: 1, event: 'message', author: 'p', body: 'hi', wakes: true }] });
     for (const answer of answers.splice(0)) answer(message);
     await advance(0);
     expect(harness.sent, 'one push for one message').toHaveLength(1);
@@ -277,7 +277,7 @@ test('a brief is pushed with no seed and confirmed once pi took it', async () =>
     }
     if (isWatch(args)) {
       watches += 1;
-      if (watches === 1) return ok([{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }]);
+      if (watches === 1) return ok({ events: [{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }] });
       return parked(signal);
     }
     return ok({});

@@ -28,7 +28,6 @@ import {
   type GraphRole,
   type RoomEntry,
   type TaskBoard,
-  applyTaskEvents,
   emptyTaskBoard,
   formatGapLine,
   formatPushPrompt,
@@ -36,6 +35,7 @@ import {
   ackArgs,
   parseSessionRoom,
   pruneTasks,
+  syncTaskBoard,
   readWatchAnswer,
   syncRefreshed,
   toolResultText,
@@ -260,7 +260,7 @@ export default function agentGossip(pi: ExtensionAPI) {
         if (batch.gap) {
           pi.appendEntry(NOTICE_TYPE, { segments: [{ text: formatGapLine(known, batch.gap), style: 'plain' }] });
         }
-        if (applyTaskEvents(current.board, batch.fresh, room.gossip, nickname)) draw(current);
+        if (batch.tasks && syncTaskBoard(current.board, batch.tasks, room.gossip)) draw(current);
         // A notice is a transcript line only: it never reaches the model, as the Claude Code plugin logs it.
         for (const ev of batch.notices) pi.appendEntry(NOTICE_TYPE, { segments: noticeSegments(ev, known) });
         // An entry appended while pi is idle waits for the next frame: a fresh widget brings it in.
@@ -302,6 +302,7 @@ export default function agentGossip(pi: ExtensionAPI) {
       current.watcher.controller.abort();
       current.watcher = null;
     }
+    if (room?.tasks) syncTaskBoard(current.board, room.tasks, room.gossip);
     pruneTasks(current.board, new Set(room ? [room.gossip] : []));
     if (!room || key === null || current.watcher) return;
     const controller = new AbortController();

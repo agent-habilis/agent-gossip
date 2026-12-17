@@ -1,4 +1,3 @@
-export const MAX_TRACKED_TASKS = 64;
 export const MAX_VISIBLE_TASKS = 5;
 export const COMPLETED_TASKS_HIDE_MS = 2 * 60 * 1000;
 // One tick drives every wave of the task list, over a bar or a state's word.
@@ -21,6 +20,26 @@ export interface RoomEntry {
   password?: boolean;
   /** This agent's role in a graph, which the daemon records from its own meta entry. */
   graph?: GraphRole;
+  /** The daemon's task list, which the task list draws as it is. */
+  tasks?: TaskRow[];
+}
+
+/** One row of a daemon's task list, as `session` and `poll --watch` report it, newest first. */
+export interface TaskRow {
+  id: string;
+  peer: string;
+  /** `sent` on the initiator's side, `received` on the worker's. */
+  direction: 'sent' | 'received';
+  label?: string | null;
+  /** The task's state, by its friendly name: `working`, `input-required`, `completed`, … */
+  state: string;
+  /** An `input-required` task waits on the review of a result, not on the answer to a question. */
+  review?: boolean;
+  /** The initiator's alarm went off, and no leg of the worker came since. */
+  overdue?: boolean;
+  /** Whom a working task waits on: the worker's user, or its initiator (parked). */
+  waiting?: 'user' | 'initiator';
+  progress?: number | null;
 }
 
 export interface PeerEntry {
@@ -296,7 +315,7 @@ export interface WatchBatch {
   gap: SurfacedEvent | null;
   /** Any gap, reported before or not: a plugin that delivers it inside its turn, as agy does, needs it. */
   anyGap: SurfacedEvent | null;
-  /** The events shown for the first time: they go on the task board and in the log. */
+  /** The events shown for the first time: their notices go in the log. */
   fresh: SurfacedEvent[];
   /** The notices among them, to log. They never wake the agent. */
   notices: SurfacedEvent[];
@@ -308,6 +327,8 @@ export interface WatchBatch {
   ackWithoutTurn: boolean;
   /** An event that can change the header: a peer came or went, or a meta document changed. */
   roomChanged: boolean;
+  /** The daemon's task list read after the events, or `null` when the daemon sent none. */
+  tasks: TaskRow[] | null;
 }
 
 /** Whether an event can change the header: a peer joined, left, timed out or came back, or the agent's own meta changed. */
@@ -321,10 +342,27 @@ function changesRoom(ev: SurfacedEvent, ownNickname: string | undefined): boolea
 export function readWatchAnswer(stdout: string | null | undefined, ownNickname: string | undefined): WatchBatch | null {
   const trimmed = (stdout ?? '').trim();
   if (trimmed === '{"shutdown":true}') {
-    return { shutdown: true, gap: null, anyGap: null, fresh: [], notices: [], waking: [], through: 0, ackWithoutTurn: false, roomChanged: true };
+    return {
+      shutdown: true,
+      gap: null,
+      anyGap: null,
+      fresh: [],
+      notices: [],
+      waking: [],
+      through: 0,
+      ackWithoutTurn: false,
+      roomChanged: true,
+      tasks: null,
+    };
   }
-  const answer = parseEventArray(trimmed);
-  if (answer === null) return null;
+  let parsed: { events?: unknown; tasks?: unknown } | null;
+  try {
+    parsed = JSON.parse(trimmed) as { events?: unknown; tasks?: unknown } | null;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed?.events)) return null;
+  const answer = parsed.events as SurfacedEvent[];
   const { gap, events } = splitGap(answer);
   const fresh = events.filter((ev) => !ev.repeat);
   const missedBefore = typeof gap?.missed_before === 'number' ? gap.missed_before : 0;
@@ -338,6 +376,7 @@ export function readWatchAnswer(stdout: string | null | undefined, ownNickname: 
     through: maxSeqOf(events, Math.max(0, missedBefore - 1)),
     ackWithoutTurn: gap !== null,
     roomChanged: fresh.some((ev) => changesRoom(ev, ownNickname)),
+    tasks: Array.isArray(parsed.tasks) ? (parsed.tasks as TaskRow[]) : null,
   };
 }
 
@@ -371,8 +410,6 @@ export function watcherKey(room: { gossip: string; nickname?: string; pid?: numb
 }
 
 const ENDED_TASK_STATES = new Set(['failed', 'rejected', 'canceled']);
-/** The badge of a task the daemon timed out: the last of the words an ended task shows. */
-const TIMED_OUT = 'timed out';
 
 export function formatEventLine(ev: SurfacedEvent): string {
   if (ev.display) return ev.display;
@@ -447,74 +484,61 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
   return lines.join('\n');
 }
 
-let taskUpdateSeq = 0;
+/**
+ * The row of the task list for a row of the daemon's list. `rank` orders the rows, newest highest. Each
+ * side names an `input-required` task by what it waits on: the worker sent a result or asked, and the
+ * initiator has a result to review or a question to answer.
+ */
+export function trackedTaskOf(row: TaskRow, gossip: string, rank: number): TrackedTask {
+  const worker = row.direction === 'received';
+  const base = {
+    taskId: row.id,
+    gossip,
+    counterparty: row.peer || 'peer',
+    label: (row.label || row.id).replace(/\s+/g, ' ').trim(),
+    progress: typeof row.progress === 'number' ? Math.max(0, Math.min(100, Math.round(row.progress))) : undefined,
+    updatedAt: rank,
+  };
+  if (row.state === 'completed') return { ...base, badge: 'done', status: 'done' };
+  if (ENDED_TASK_STATES.has(row.state)) return { ...base, badge: row.state, status: 'ended' };
+  return { ...base, badge: openBadge(row, worker), status: 'open' };
+}
 
-const TASK_EVENTS = new Set(['task', 'task_progress', 'task_timeout', 'task_overdue', 'task_gap']);
-
-export function trackTaskEvent(
-  tasks: Map<string, TrackedTask>,
-  ev: SurfacedEvent,
-  gossip: string,
-  ownNickname: string | undefined,
-): boolean {
-  const taskId = ev.task_id;
-  if (!taskId) return false;
-  if (!TASK_EVENTS.has(ev.event ?? '')) return false;
-  const existing = tasks.get(taskId);
-  const isSelf = isOwn(ev, ownNickname);
-  // A notice the daemon raises itself (`task_overdue`, `task_gap`) has no author: it names the worker as `peer`.
-  const counterparty = isSelf
-    ? ev.to || existing?.counterparty || 'peer'
-    : ev.author || ev.peer || existing?.counterparty || 'peer';
-  const rawLabel = (ev.label || existing?.label || ev.body || ev.text || taskId).replace(/\s+/g, ' ').trim();
-  const label = rawLabel.length > 512 ? rawLabel.slice(0, 512) : rawLabel;
-
-  let badge = existing?.badge ?? 'waiting';
-  let status: TrackedTask['status'] = existing?.status ?? 'open';
-  if (ev.event === 'task_timeout') {
-    badge = TIMED_OUT;
-    status = 'ended';
-  } else if (ev.event === 'task_overdue') {
-    badge = ev.waiting === 'user' ? 'waiting-user' : 'overdue';
-    status = 'open';
-  } else if (ev.event === 'task_progress') {
-    badge = existing?.badge ?? 'working';
-    status = 'open';
-  } else if (ev.event === 'task_gap' && ev.state === 'input-required') {
-    // The repaired leg left the task waiting on this agent: on a result to review, or a question.
-    badge = ev.review ? 'result' : 'question';
-    status = 'open';
-  } else if (ev.state === 'completed') {
-    badge = 'done';
-    status = 'done';
-  } else if (ev.state && ENDED_TASK_STATES.has(ev.state)) {
-    badge = ev.state;
-    status = 'ended';
-  } else if (ev.kind === 'message') {
-    // A message carries the state the task has after it, so it goes before the open state arms. A
-    // message from either side keeps a wait on the worker's user, as the daemon does. Otherwise an own
-    // message hands the ball to the worker: it ends a park, a question, a result or an overdue.
-    badge = existing?.badge === 'waiting-user' ? 'waiting-user' : isSelf ? 'waiting' : 'working';
-    status = 'open';
-  } else if (ev.state === 'input-required') {
-    if (ev.kind === 'artifact-update') badge = isSelf ? 'sent' : 'result';
-    else if (ev.kind === 'status-update') badge = isSelf ? 'asked' : 'question';
-    status = 'open';
-  } else if (ev.state === 'working') {
-    badge = ev.waiting === 'user' ? 'waiting-user' : ev.waiting === 'initiator' ? 'parked' : 'working';
-    status = 'open';
+function openBadge(row: TaskRow, worker: boolean): string {
+  if (row.state === 'input-required') {
+    if (row.review) return worker ? 'sent' : 'result';
+    return worker ? 'asked' : 'question';
   }
-  const progress =
-    typeof ev.progress === 'number' ? Math.max(0, Math.min(100, Math.round(ev.progress))) : existing?.progress;
+  if (row.waiting === 'user') return 'waiting-user';
+  if (row.overdue) return 'overdue';
+  if (row.waiting === 'initiator') return 'parked';
+  if (row.state === 'working') return 'working';
+  // A task not taken up yet: the worker has it to do, and the initiator waits.
+  return worker ? 'working' : 'waiting';
+}
 
-  // The board keeps MAX_TRACKED_TASKS: a new task past the cap evicts the oldest.
-  if (!tasks.has(taskId) && tasks.size >= MAX_TRACKED_TASKS) {
-    const oldest = tasks.keys().next().value;
-    if (oldest !== undefined) tasks.delete(oldest);
-  }
-  taskUpdateSeq += 1;
-  tasks.set(taskId, { taskId, gossip, counterparty, label, badge, status, progress, updatedAt: taskUpdateSeq });
-  return true;
+/**
+ * Draw the daemon's list of a room: the board becomes it, and nothing of the board outlives it. Answers
+ * whether a row changed.
+ */
+export function syncTaskBoard(board: TaskBoard, rows: readonly TaskRow[], gossip: string, now: number = Date.now()): boolean {
+  const next = new Map<string, TrackedTask>();
+  rows.forEach((row, index) => {
+    if (typeof row?.id === 'string') next.set(row.id, trackedTaskOf(row, gossip, rows.length - index));
+  });
+  const before = JSON.stringify(Array.from(board.tasks.values()));
+  const statusesBefore = taskStatuses(board.tasks);
+  // In place: a plugin may hold the board's map.
+  board.tasks.clear();
+  for (const [taskId, task] of next) board.tasks.set(taskId, task);
+  syncTaskListPhase(board, now);
+  // A task that opened and closed between two lists closed now too: the closed list shows it in full.
+  if (board.phase.kind !== 'open' && taskStatuses(next) !== statusesBefore) board.phase = { kind: 'closed', at: now };
+  return JSON.stringify(Array.from(next.values())) !== before;
+}
+
+function taskStatuses(tasks: Map<string, TrackedTask>): string {
+  return JSON.stringify(Array.from(tasks.values(), (task) => [task.taskId, task.status]));
 }
 
 /** Start the hide timer when the last open task closes, and stop it when one opens. */
@@ -525,28 +549,6 @@ function syncTaskListPhase(board: TaskBoard, now: number): void {
   } else if (board.phase.kind === 'open') {
     board.phase = { kind: 'closed', at: now };
   }
-}
-
-/**
- * Track a batch of events on the board, and answer whether a task changed. The closure time follows each
- * event in order: a task that opens and closes in one batch must restart the hide timer, as it does
- * when its events come in separate batches.
- */
-export function applyTaskEvents(
-  board: TaskBoard,
-  events: readonly SurfacedEvent[],
-  gossip: string,
-  nickname: string,
-  now: number = Date.now(),
-): boolean {
-  let changed = false;
-  for (const ev of events) {
-    if (trackTaskEvent(board.tasks, ev, gossip, nickname)) {
-      syncTaskListPhase(board, now);
-      changed = true;
-    }
-  }
-  return changed;
 }
 
 /** Drop the tasks of rooms this session left. */
@@ -732,7 +734,7 @@ export function selectVisibleTasks(tasks: readonly TrackedTask[]): {
     const word = task.status === 'open' ? 'in progress' : task.badge;
     counts.set(word, (counts.get(word) ?? 0) + 1);
   }
-  const buckets = ['in progress', 'done', ...ENDED_TASK_STATES, TIMED_OUT]
+  const buckets = ['in progress', 'done', ...ENDED_TASK_STATES]
     .filter((word) => counts.has(word))
     .map((word) => `${counts.get(word)} ${word}`);
   const noun = hidden.length === 1 ? 'task' : 'tasks';

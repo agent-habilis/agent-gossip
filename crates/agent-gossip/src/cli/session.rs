@@ -404,11 +404,10 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
             if let Some(peer_count) = target.peer_count {
                 json["peer_count"] = peer_count.into();
             }
-            if let Some(list) = task_list_of(target) {
-                for key in ["graph", "tasks"] {
-                    if let Some(value) = list.get(key) {
-                        json[key] = value.clone();
-                    }
+            let list = task_list_of(target);
+            for key in ["graph", "tasks"] {
+                if let Some(value) = list.as_ref().and_then(|list| list.get(key)) {
+                    json[key] = value.clone();
                 }
             }
             json
