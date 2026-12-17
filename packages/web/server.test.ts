@@ -97,19 +97,30 @@ describe('server', () => {
     expect((await get('/docs%00')).status).toBe(400)
   })
 
-  // The guard is on the resolved file, so an encoded traversal cannot reach
-  // outside the document root whatever it spells.
-  test('keeps an encoded traversal inside the document root', async () => {
-    expect((await get('/..%2fserver.ts')).status).toBe(403)
-    expect((await get('/../server.ts')).status).toBe(404)
+  // The edge matches the raw path, so an encoded slash or dot segment passes
+  // its prefix rule and only decodes into another file here. None of these is
+  // a page, and none may be cached.
+  test.each([
+    ['/docs/..%2f..%2findex.txt', 404],
+    ['/..%2fserver.ts', 404],
+    [`/video/..%2f${CHUNK}%2f..%2f..%2f..%2f${FIXTURE}/page/`, 404],
+    ['/docs//a/', 404],
+    ['/docs/%2e%2e%2fx', 404],
+    ['/app/%ff', 400],
+    ['/_next/x%00', 400],
+    ['/%E0%A4%A', 400],
+  ])('refuses %s with %d and no-store', async (path, status) => {
+    const res = await get(path)
+    expect(res.status).toBe(status)
+    expect(res.headers.get('cache-control')).toBe('no-store')
   })
 
-  // The policy has to read the resolved path, not the requested one, or a
-  // traversal back out of /video/ borrows its year-long immutable header.
-  test('decides the cache policy on the resolved path', async () => {
-    const res = await get(`/video/..%2f${CHUNK}%2f..%2f..%2f..%2f${FIXTURE}/page/`)
-    expect(res.status).toBe(200)
-    expect(res.headers.get('cache-control')).not.toContain('immutable')
+  // Bun folds a literal dot segment before the handler runs (as does the edge),
+  // so `/./index.html` reaches it as `/index.html` and is the same page.
+  test('serves a literal dot segment as the page it folds into', async () => {
+    const res = await get('/./index.html')
+    expect(res.status).toBe((await get('/index.html')).status)
+    expect(res.headers.get('cache-control')).not.toBe('no-store')
   })
 
   // A page keeps its URL across deploys, so a shared cache that held it for

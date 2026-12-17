@@ -1,13 +1,23 @@
-import { join, normalize, relative } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// An answer to a path no page can have. Not cacheable anywhere: the same URL
+// is never one a deploy adds.
+function refuse(req: Request, status: 400 | 404, path: string): Response {
+  console.log(`${status} ${req.method} ${path}`)
+  return new Response(status === 400 ? 'Bad Request' : 'Not Found', {
+    headers: { 'Cache-Control': 'no-store' },
+    status,
+  })
+}
 
 /** A path built from disk, made safe to put in a Location header. */
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
 // The document root, and deliberately not the directory this file sits in:
 // everything reachable over HTTP is exported into out/, so server.ts, the
-// webapp sources, package.json and .env all stay outside it and the guard below
-// turns them into a 403.
+// webapp sources, package.json and .env all stay outside it: a path cannot
+// climb out of it, because a decoded `..` segment is refused before it is joined.
 //
 // out/ is produced by `bun run build`: the Next static export, which already
 // carries public/ — media, icons and the bundled webapp — inside it. It is
@@ -87,22 +97,22 @@ Bun.serve({
       // a 500 and a stack trace for anything a scanner cares to send.
       pathname = decodeURIComponent(raw)
     } catch {
-      console.log(`400 ${req.method} ${raw}`)
-      return new Response('Bad Request', { status: 400 })
+      return refuse(req, 400, raw)
     }
     // A NUL cannot appear in a path on disk, and node's path functions silently
     // accept it.
-    if (pathname.includes('\0')) {
-      console.log(`400 ${req.method} ${raw}`)
-      return new Response('Bad Request', { status: 400 })
+    if (pathname.includes('\0')) return refuse(req, 400, raw)
+    // The edge matches the raw path, so `/docs/..%2f..%2findex.txt` passes its
+    // `/docs/*` rule and only decodes into another file here. Every URL the
+    // export writes is plain segments, so a decoded dot segment or empty
+    // segment is never a page. (Bun and the edge already fold a literal `/./`
+    // or `/../` before this code sees the URL; only an encoded one gets here.)
+    if (pathname.includes('//') || pathname.split('/').some((segment) => segment === '.' || segment === '..')) {
+      return refuse(req, 404, raw)
     }
     if (pathname.endsWith('/')) pathname += 'index.html'
 
-    const filePath = normalize(join(ROOT, pathname))
-    if (!filePath.startsWith(ROOT)) {
-      console.log(`403 ${req.method} ${pathname}`)
-      return new Response('Forbidden', { status: 403 })
-    }
+    const filePath = join(ROOT, pathname)
 
     // The one path every branch below reads: derived from disk after
     // normalization, never echoed from the request. Three readers of three
