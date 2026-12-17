@@ -783,7 +783,6 @@ async fn broadcast_directed_frame(
     }
     if fits_one_frame(single.wire_len()) {
         let bytes = single.serialize()?;
-        let id = single.id.clone();
         // The wire frame's directed body is sealed to the addressee, which we
         // cannot decrypt; surface *and ingest* the self-echo from a plaintext
         // twin instead (same id, never signed or sent).
@@ -809,8 +808,7 @@ async fn broadcast_directed_frame(
             addressee: addressee_name(state, &echo),
         };
         let decided = decide_single_leg(raw, out, own_echo);
-        let pending = ingest_own_leg_when_sent(app, OwnLeg { echo, task_id }, decided);
-        return Ok((id, single.authored(), pending));
+        return Ok(ingest_and_answer(app, echo, task_id, decided));
     }
     // Only content legs are ever large enough to split; the beat is a tiny
     // liveness widget and is never retained/reassembled.
@@ -862,7 +860,6 @@ async fn broadcast_directed_frame(
         frames.push(message);
     }
     let cache = (!cache_frames.is_empty()).then(|| (series.group.clone(), cache_frames));
-    let logical = reassembly::synthesize_from(&frames[0], payload_body, &series.group);
     let echo = reassembly::synthesize_from(&frames[0], echo_body, &series.group);
     let pending = queue_sharded_leg(app, frames, cache, shard_pending);
     // Echo + ingest the logical leg once; the echo is the plaintext twin
@@ -874,8 +871,23 @@ async fn broadcast_directed_frame(
         addressee,
     };
     let pending = echo_when_sent(out, own_echo, pending);
-    let pending = ingest_own_leg_when_sent(app, OwnLeg { echo, task_id }, pending);
-    Ok((logical.id.clone(), logical, pending))
+    Ok(ingest_and_answer(app, echo, task_id, pending))
+}
+
+/// The answer of a directed send is the plaintext twin, because the sender cannot open the sealed
+/// frame.
+fn ingest_and_answer(
+    app: &mut A2aApp,
+    echo: Authored,
+    task_id: Option<&crate::a2a::TaskId>,
+    pending: Vec<Decided>,
+) -> (MessageId, Authored, Vec<Decided>) {
+    let own_leg = OwnLeg {
+        echo: echo.clone(),
+        task_id,
+    };
+    let pending = ingest_own_leg_when_sent(app, own_leg, pending);
+    (echo.id.clone(), echo, pending)
 }
 
 /// The key that a send by nickname goes to: the one live key of `peer`, else the one quiet key.
