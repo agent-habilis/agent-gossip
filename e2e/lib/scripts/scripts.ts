@@ -64,12 +64,16 @@ export function shellPath(p: string): string {
   return q(p);
 }
 
+// `ready` runs the update check, and the suite reaches nothing outside the hosts it runs on. Every
+// script exports the opt-out, so no agent-gossip a script starts can reach agent-gossip.com.
+const OFFLINE = "AGENT_GOSSIP_NO_UPDATE_CHECK=1; export AGENT_GOSSIP_NO_UPDATE_CHECK\n";
+
 // `binDir` is the folder of the agent-gossip the run tests. It goes first on PATH, so that whatever
 // runs a bare `agent-gossip` during the run (a child, a skill) gets that build, not one the host has
 // installed.
 export function withBun(bun: string, script: string, binDir?: string): string {
   const path = binDir === undefined ? "" : `PATH=${shellPath(binDir)}:"$PATH"; export PATH\n`;
-  return `AGT_BUN=${shellPath(bun)}; export AGT_BUN\n${path}${script}`;
+  return `AGT_BUN=${shellPath(bun)}; export AGT_BUN\n${OFFLINE}${path}${script}`;
 }
 
 const BUN = `"$AGT_BUN"`;

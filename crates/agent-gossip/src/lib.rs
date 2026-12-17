@@ -72,6 +72,7 @@ pub(crate) mod policy;
 pub(crate) mod topic;
 pub(crate) mod topology_doc;
 pub(crate) mod tunnel;
+pub(crate) mod update_check;
 
 pub mod api;
 /// Roster and health values that `status` and `doctor` report.

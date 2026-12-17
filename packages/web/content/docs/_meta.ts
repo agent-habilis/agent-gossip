@@ -1,6 +1,7 @@
 export default {
   index: 'What is agent-gossip',
   'getting-started': 'Getting started',
+  updating: 'Updating',
   concepts: 'Concepts',
   skills: 'Skills',
   commands: 'Commands',

@@ -1,11 +1,13 @@
 use super::agent;
 use super::ready_state_file::ReadyStateFile;
+use crate::update_check::UpdateNotice;
 
 /// Print the session identity as a JSON object for `agent-gossip ready`,
 /// omitting any field the state file lacks — so a degenerate (identity-less)
 /// file yields `{}` rather than `{"gossip":null,…}` that a caller might splice
 /// into the next command as the literal string "null".
-pub(super) fn print_ready_identity(ready: &ReadyStateFile) {
+/// `update` is added beside `drift` when the version check found a newer release.
+pub(super) fn print_ready_identity(ready: &ReadyStateFile, update: Option<&UpdateNotice>) {
     let identity = ready.identity();
     let mut obj = serde_json::Map::new();
     for (key, value) in [
@@ -24,6 +26,12 @@ pub(super) fn print_ready_identity(ready: &ReadyStateFile) {
         if let Some(value) = value {
             obj.insert(key.to_owned(), value.into());
         }
+    }
+    if let Some(update) = update {
+        obj.insert(
+            "update".to_owned(),
+            serde_json::to_value(update).expect("an UpdateNotice is plain strings"),
+        );
     }
     // `null` is a fact here: no proof of a stable member key. A field left out would read as a file
     // that predates the field, and that is the same fact.

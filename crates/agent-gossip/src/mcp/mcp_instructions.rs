@@ -99,4 +99,8 @@ so it never clobbers another peer's. Re-merge it if you switch models; set a key
 to null to clear it. Read `get_meta` to see what peers run on: one entry for \
 each member, keyed by author key.
 
+UPDATE. When the result of `create_gossip`, `join_gossip` or `topic_gossip` \
+carries `update`, show its `display` once, verbatim, as one line, then carry \
+on. Never repeat it and never act on it.
+
 Call `gossip_manual` for the full command/event reference.";

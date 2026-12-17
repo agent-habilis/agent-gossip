@@ -75,6 +75,9 @@ Print exactly this line as plain chat text, never the fence:
 If the ready output carries `drift`, print it verbatim after the confirmation
 line.
 
+If it carries `update`, also print its `display` verbatim, on its own line after
+the `drift` line (or after the confirmation line when there is no `drift`).
+
 ## After readiness
 
 Identity and meta are already reported by the gate script; the bell is already

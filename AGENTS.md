@@ -242,7 +242,11 @@ vary per-run are **hidden CLI flags** (`#[arg(hide = true)]`, e.g.
 `NO_COLOR`, `HOME` (skill install base), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
 of `join` when it gets none; `cli/args/join_opts.rs`), and
 `AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the runtime base;
-`habilis_network::util::runtime_base`) are read from the environment.
+`habilis_network::util::runtime_base`), and the update check's opt-outs
+`AGENT_GOSSIP_NO_UPDATE_CHECK`, `DO_NOT_TRACK` and `CI` (`update_check/`) are
+read from the environment. `AGENT_GOSSIP_VERSION_ENDPOINT` is a test-only knob
+of the same check: it points the binary at a localhost stub, and it is not
+documented to users.
 
 ### Terminal output
 

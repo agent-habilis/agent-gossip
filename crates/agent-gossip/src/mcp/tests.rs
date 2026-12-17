@@ -93,3 +93,13 @@ fn the_module_doc_lists_every_tool() {
         tools.len()
     );
 }
+
+/// An agent shows the update line only if the instructions tell it to, and
+/// only if the join results can carry it.
+#[test]
+fn the_instructions_tell_the_agent_to_show_an_update_display_once() {
+    assert!(
+        MCP_INSTRUCTIONS.contains("carries `update`, show its `display` once, verbatim"),
+        "the update line is missing from the instructions"
+    );
+}

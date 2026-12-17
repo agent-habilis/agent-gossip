@@ -14,6 +14,7 @@ use super::agent::{self, AgentState};
 use super::args::{DoctorOpts, OutputFormat};
 use super::{base_check, info_response};
 use crate::status as output;
+use crate::update_check::disabling_variable;
 
 /// Budget for the machine net-report (build endpoint + first completed report).
 const CAPABILITY_TIMEOUT: Duration = Duration::from_secs(6);
@@ -160,10 +161,20 @@ fn environment_section(base: &Path) -> Section {
         ),
         Check::new("log dir", Verdict::Ok, &output::home_path(&logs::log_dir())),
         runtime_dir_check(base),
+        update_check_row(disabling_variable()),
     ];
     Section {
         title: "Environment".to_owned(),
         checks,
+    }
+}
+
+/// Always `Ok`: turning the check off is a choice, and `doctor` must not warn about it or exit
+/// non-zero for it.
+fn update_check_row(disabled_by: Option<&str>) -> Check {
+    match disabled_by {
+        Some(variable) => Check::new("update check", Verdict::Ok, &format!("off ({variable})")),
+        None => Check::new("update check", Verdict::Ok, "on"),
     }
 }
 
@@ -593,7 +604,7 @@ fn plural(count: usize, singular: &'static str, plural: &'static str) -> &'stati
 mod tests {
     use habilis_network::protocol::{LockedMesh, Mesh, MeshConfig, MeshName, Seed};
 
-    use super::{Verdict, environment_section};
+    use super::{Verdict, environment_section, update_check_row};
     use crate::cli::base_check::fixtures::Bases;
 
     fn runtime_dir_row(base: &std::path::Path) -> (Verdict, String) {
@@ -620,6 +631,23 @@ mod tests {
                 "{what}: the row says why the base is refused, got {detail}"
             );
         }
+    }
+
+    #[test]
+    fn the_update_check_row_is_ok_on_or_off_and_names_the_variable() {
+        let on = update_check_row(None);
+        let off = update_check_row(Some("DO_NOT_TRACK"));
+        assert!(
+            matches!(on.verdict, Verdict::Ok),
+            "an enabled check is no fault"
+        );
+        assert!(matches!(off.verdict, Verdict::Ok), "opting out is no fault");
+        assert_eq!(on.detail.as_deref(), Some("on"), "the row says it is on");
+        assert_eq!(
+            off.detail.as_deref(),
+            Some("off (DO_NOT_TRACK)"),
+            "the row names the variable that turned it off"
+        );
     }
 
     #[test]

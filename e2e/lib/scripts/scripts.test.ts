@@ -53,8 +53,14 @@ describe("scripts", () => {
     expect(s).toContain("host.ts start 60 'agent-gossip'");
   });
   test("every script gets the host's bun, exported for the warden and sampler", () => {
-    expect(S.withBun("$HOME/.bun/bin/bun", "echo hi")).toBe(`AGT_BUN="$HOME"/'.bun/bin/bun'; export AGT_BUN\necho hi`);
+    expect(S.withBun("$HOME/.bun/bin/bun", "echo hi")).toBe(
+      `AGT_BUN="$HOME"/'.bun/bin/bun'; export AGT_BUN\nAGENT_GOSSIP_NO_UPDATE_CHECK=1; export AGENT_GOSSIP_NO_UPDATE_CHECK\necho hi`,
+    );
     expect(S.withBun("/tmp/bun tools/bun", "")).toStartWith(`AGT_BUN='/tmp/bun tools/bun';`);
+  });
+  test("every script exports the update-check opt-out", () => {
+    const out = Bun.spawnSync(["sh", "-c", `${S.withBun("/b/bun", "")}\nenv`]).stdout.toString();
+    expect(out).toContain("AGENT_GOSSIP_NO_UPDATE_CHECK=1");
   });
   test("the folder of the build under test goes first on PATH", () => {
     const s = S.withBun("/b/bun", "command -v agent-gossip", S.keepDir(run));

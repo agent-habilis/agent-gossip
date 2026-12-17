@@ -13,8 +13,8 @@ use super::detach_if_owned::detach_if_owned;
 use super::{agent, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
-use crate::api;
 use crate::emission::{Output, OutputMode};
+use crate::{api, update_check};
 
 /// Validate an operator-supplied `--state-file` path at startup: it must be valid UTF-8 (so the
 /// daemon record and CLI commands can round-trip it) and its parent directory, if named, must
@@ -85,6 +85,11 @@ async fn serve(
     } else {
         None
     };
+    // With a `--state-file`, `agent-gossip ready` runs the check and carries the answer in its JSON,
+    // because a skill sends this daemon's stderr to a file it reads only when `ready` fails.
+    if shared.state_file.is_none() {
+        tokio::spawn(update_check::print_when_ready(Arc::clone(ready_seen)));
+    }
     let out = Output::new(OutputMode::Json, shared.filter_self);
     // Nag once at startup if an installed integration has fallen behind this
     // binary. CLI-only: the in-process paths pass `None` so in-process tests
