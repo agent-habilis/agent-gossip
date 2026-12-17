@@ -24,6 +24,7 @@ mock.module('@earendil-works/pi-tui', () => ({
   Markdown: Text,
   Spacer: class {},
   Text,
+  TruncatedText: Text,
   truncateToWidth: (text: string, width: number) => {
     if (cellWidth(text) <= width) return text;
     paneCuts.push(text);
@@ -124,13 +125,15 @@ const parked = (signal: AbortSignal | undefined) =>
 
 test('a pushed event draws a summary with the expand hint, and in full when expanded', () => {
   const render = fakePi(() => failed).renderers.get('agent-gossip');
-  const content = `💬 task from <x> in #room (task_id=abc): ${'step. '.repeat(40)}[worker: task_status / task_artifact]`;
+  const content = `💬 task from <x> in #room (task_id=abc): ${'step. '.repeat(40)}[worker: task_status / task_artifact]\nmore\nrest`;
   const theme = { fg: (_key: string, text: string) => text };
   const textOf = (expanded: boolean) =>
     (render?.({ content }, { expanded }, theme).children ?? []).map((child) => (child as Text).text).join('\n');
   const collapsed = textOf(false);
-  expect(collapsed.startsWith('💬 task from <x> in #room: step.')).toBe(true);
-  expect(collapsed).toContain('…\n(ctrl+o to expand)');
+  const rows = collapsed.split('\n');
+  expect(rows, 'two rows, each cut at the edge by pi').toHaveLength(2);
+  expect(rows[0]?.startsWith('💬 task from <x> in #room: step.')).toBe(true);
+  expect(rows[1]).toBe('… +2 lines (ctrl+o to expand)');
   expect(collapsed).not.toContain('task_id=abc');
   expect(textOf(true)).toBe(content);
 });

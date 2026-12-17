@@ -436,7 +436,7 @@ describe('the collapsed push prompt', () => {
     const cues = Object.entries(gossipCore).filter(([name]) => name.endsWith('_CUE'));
     expect(cues.length, 'gossip-core still names its cues *_CUE').toBeGreaterThan(0);
     for (const [name, cue] of cues) {
-      expect(compactPushPrompt(`💬 task from <p> in #room (task_id=t-1): body ${cue}`), name).toBe('💬 task from <p> in #room: body');
+      expect(compactPushPrompt(`💬 task from <p> in #room (task_id=t-1): body ${cue}`).first, name).toBe('💬 task from <p> in #room: body');
     }
   });
 });

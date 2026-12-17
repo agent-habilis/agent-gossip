@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getMarkdownTheme, keyHint } from '@earendil-works/pi-coding-agent';
-import { Container, Markdown, Spacer, Text, truncateToWidth } from '@earendil-works/pi-tui';
+import { Container, Markdown, Spacer, Text, TruncatedText, truncateToWidth } from '@earendil-works/pi-tui';
 import type { Component } from '@earendil-works/pi-tui';
 
 import {
@@ -43,7 +43,7 @@ import {
   watcherKey,
   statusReport,
 } from './gossip-core';
-import { compactPushPrompt } from './prompt-summary';
+import { compactPushPrompt, expandHint } from './prompt-summary';
 
 // While the session is in no room, a slow check finds one joined from outside the agent's tools. A
 // watched room needs no timer: its watch answers.
@@ -359,16 +359,20 @@ export default function agentGossip(pi: ExtensionAPI) {
     else startTurn(command.name, args, turn.prompt);
   }
 
-  // A pushed event is how the extension hands a message to the model. Collapsed, its row is a dim
-  // summary with the hint a long tool result carries; expanded, it shows the event as the model read it.
+  // A pushed event is how the extension hands a message to the model. Collapsed, it takes two dim
+  // rows, its first line cut at the edge and the hint a long tool result carries; expanded, it shows
+  // the event as the model read it.
   pi.registerMessageRenderer(MESSAGE_TYPE, (message, { expanded }, theme) => {
     const box = new Container();
     const content = String(message.content);
     if (expanded) {
       box.addChild(new Text(theme.fg('dim', content), 0, 0));
     } else {
-      const hint = `${theme.fg('muted', '(')}${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`;
-      box.addChild(new Text(`${theme.fg('dim', compactPushPrompt(content))}\n${hint}`, 0, 0));
+      const summary = compactPushPrompt(content);
+      const expand = `${theme.fg('muted', '(')}${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`;
+      box.addChild(new TruncatedText(theme.fg('dim', summary.first), 0, 0));
+      const hidden = expandHint(summary, '');
+      box.addChild(new TruncatedText(hidden ? `${theme.fg('dim', hidden)}${expand}` : expand, 0, 0));
     }
     return box;
   });
