@@ -89,6 +89,16 @@ uuid = { version = "1", features = ["v4"] }
 # E0308 between types that look identical, and it would put this repo back in
 # the business of tracking revs it has no reason to know.
 bs58 = "0.5"
+# The update check's HTTP client. Already in the graph through habilis-network
+# and iroh, with exactly these features, so the lockfile gains no package. A
+# caret requirement, not `=`: an exact pin would stop the engine moving to a
+# later 0.13.x. `rustls-no-provider` brings no crypto provider; the check
+# supplies `ring`, which the graph already compiles, and the platform verifier.
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider"] }
+# `default-features = false` because rustls's defaults turn on `aws_lc_rs` and
+# `prefer-post-quantum`, which the graph does not enable today.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = { version = "0.7.0", default-features = false }
 sha2 = "0.11"
 rand = "0.9"
 # Shared dev-deps (unit + integration tests, benches).

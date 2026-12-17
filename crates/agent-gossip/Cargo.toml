@@ -74,6 +74,10 @@ rustix = { version = "1", default-features = false, features = ["fs", "process"]
 uuid.workspace = true
 bytes.workspace = true
 bs58.workspace = true
+# The update check (`src/update_check`); see the root manifest for why these three.
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `doctor`'s human report — the one operator-facing renderer in the binary.
