@@ -291,17 +291,17 @@ describe('shimmer', () => {
   };
   const rowsOverACycle = (board: ReturnType<typeof emptyBoard>) =>
     Array.from({ length: 30 }, (_, tick) => (widgetLines(room, null, board, shown, 0, 80, paint, tick) ?? []).at(-1) ?? '');
-  test('an open task waves a band of the success color', () => {
-    const rows = rowsOverACycle(boardOf(row('w', { label: 'fix' })));
-    expect(rows.some((row) => row.includes('<s>'))).toBe(true);
-    expect(rows.some((row) => row.includes('<w>'))).toBe(false);
-  });
-  test('a working task with progress dims the band over its bar', () => {
-    const board = boardOf(row('b', { label: 'fix', progress: 50 }));
+  test('an open task with no bar waves a dim band', () => {
     const dimmed = { ...paint, dim: (text: string) => `<d>${text}</d>` };
+    const board = boardOf(row('w', { label: 'fix' }));
     const rows = Array.from({ length: 30 }, (_, tick) => (widgetLines(room, null, board, shown, 0, 80, dimmed, tick) ?? []).at(-1) ?? '');
-    expect(rows.some((row) => row.includes('<d>●'))).toBe(true);
-    expect(rows.some((row) => row.includes('<s>'))).toBe(false);
+    expect(rows.some((row) => row.includes('<d>'))).toBe(true);
+    expect(rows.some((row) => row.includes('<s>') || row.includes('<w>'))).toBe(false);
+  });
+  test('a working task with progress waves a band of the success color over its bar', () => {
+    const rows = rowsOverACycle(boardOf(row('b', { label: 'fix', progress: 50 })));
+    expect(rows.some((row) => row.includes('<s>●'))).toBe(true);
+    expect(rows.some((row) => row.includes('<w>'))).toBe(false);
   });
   test('an overdue task, a wait and a warning, waves a band of the warning color', () => {
     const rows = rowsOverACycle(boardOf(row('o', { label: 'fix', overdue: true })));

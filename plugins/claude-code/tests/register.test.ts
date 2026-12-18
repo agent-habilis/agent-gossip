@@ -1570,7 +1570,7 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   ]);
   const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', waiting: 'initiator' }, 'room-1', 1);
   expect(row.badge).toBe('parked');
-  expect(waveBand(row), 'a parked row is open, so it waves green').toBe('success');
+  expect(waveBand(row), 'a parked row waits, so it waves dim').toBe('dim');
 });
 
 test('each row runs the tick at its own fixed offset, so rows do not wave in step', () => {
@@ -1581,11 +1581,12 @@ test('each row runs the tick at its own fixed offset, so rows do not wave in ste
   expect(ticks(5)).toEqual(ticks(0).map((offset) => offset + 5));
 });
 
-test('a bar dims its band, a state lights it green, and an overdue state lights it yellow', () => {
+test('a bar lights its band green, attention yellow, and any other wait dim', () => {
   const task = (badge: string, progress?: number) => ({ badge, status: 'open', progress }) as TrackedTask;
-  expect(waveBand(task('working', 40))).toBe('dim');
-  expect(waveBand(task('working'))).toBe('success');
-  expect(waveBand(task('asked'))).toBe('success');
-  expect(waveBand(task('parked'))).toBe('success');
+  expect(waveBand(task('working', 40))).toBe('success');
   expect(waveBand(task('overdue'))).toBe('warning');
+  for (const badge of ['waiting-user', 'question', 'result']) expect(waveBand(task(badge)), badge).toBe('warning');
+  for (const badge of ['working', 'waiting', 'asked', 'sent', 'parked']) {
+    expect(waveBand(task(badge)), badge).toBe('dim');
+  }
 });

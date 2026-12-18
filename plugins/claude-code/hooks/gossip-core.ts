@@ -608,13 +608,16 @@ export function splitShimmerSegments(text: string, step: number): Array<{ text: 
   return segments;
 }
 
+// The open states that need someone's attention: a late task, a user's answer, or the initiator's answer or review.
+const ATTENTION_BADGES = new Set(['overdue', 'waiting-user', 'question', 'result']);
+
 /**
- * How a row's band draws: it dims the dots of a bar, and lights a state's word green, or yellow when the
- * task is overdue, a wait and a warning.
+ * How a row's band draws: green over a bar, as the worker is reporting work; yellow over a state that needs
+ * attention; dim over any other wait.
  */
 export function waveBand(task: TrackedTask): 'dim' | 'success' | 'warning' {
-  if (task.badge === 'working' && typeof task.progress === 'number') return 'dim';
-  return task.badge === 'overdue' ? 'warning' : 'success';
+  if (task.badge === 'working' && typeof task.progress === 'number') return 'success';
+  return ATTENTION_BADGES.has(task.badge) ? 'warning' : 'dim';
 }
 
 // Every open state but these two waits on someone, so it draws ⏳ whoever that is; a wait past its deadline
