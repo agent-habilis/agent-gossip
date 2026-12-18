@@ -71,7 +71,13 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             Box::pin(topic(options)).await
         }
         Commands::Leave { options } => super::session::leave(options).await,
-        Commands::Session { options } => super::session::session(&options),
+        Commands::Session { options } => {
+            if !super::session::session(&options).await? {
+                std::io::Write::flush(&mut std::io::stdout())?;
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Commands::SessionFile { options } => super::session_file::session_file(&options),
         Commands::BellCheck { options } => {
             if super::session::bell_check(&options).await? {

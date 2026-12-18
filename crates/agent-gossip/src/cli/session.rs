@@ -12,9 +12,10 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
+use super::lost_room::LostRoom;
 use super::read_member::read_member;
 use super::target::Target;
-use super::{bell, leftovers};
+use super::{bell, leftovers, session_file};
 use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to end before reporting it unconfirmed. Outlasts the engine's
@@ -272,7 +273,9 @@ async fn stopped_before(wait: oneshot::Receiver<bool>, deadline: Instant) -> boo
     matches!(tokio::time::timeout_at(deadline, wait).await, Ok(Ok(true)))
 }
 
-pub(crate) fn session(options: &SessionOpts) -> Result<()> {
+/// Prints the rooms of the session. Returns false when it printed a lost room instead, so the caller exits
+/// non-zero.
+pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
     let SessionOpts { session_pid } = options;
     let anchor = session_anchor(*session_pid, process::parent_of(std::process::id()))?;
     let base = runtime_base();
@@ -280,6 +283,13 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
     leftovers::sweep_dead_members(&base);
     leftovers::sweep_logs(&base);
     let (owned, other_sessions) = owned_sessions(live, anchor);
+    // A session with no live process has no session file, and so no room to lose.
+    if let Ok(state_file) = session_file::session_file_path(&base, anchor)
+        && let Some(lost) = LostRoom::find(&base, &state_file, &owned).await
+    {
+        println!("{}", lost.to_response());
+        return Ok(false);
+    }
 
     let sessions: Vec<_> = owned
         .iter()
@@ -295,7 +305,7 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
         "other_sessions": other_sessions,
     });
     println!("{report}");
-    Ok(())
+    Ok(true)
 }
 
 fn owned_sessions(live: Vec<Target>, anchor: u32) -> (Vec<Target>, usize) {

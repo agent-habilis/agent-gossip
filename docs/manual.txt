@@ -1017,6 +1017,16 @@ COMMANDS
                               "pid":34299,"bell":true}],
                  "other_sessions":0}
 
+              If the session file of PID names a room whose daemon answers
+              on its control socket but has no file in the registry (a
+              cleaner of old temp files deleted it), the room is lost:
+              no command finds it, and a new join of its nickname is
+              refused. session then exits 1 and prints:
+
+                {"ok":false,"reason":"room_lost","gossip":"<hash>",
+                 "nickname":"swift-cedar","pid":34299,
+                 "error":"...","hint":"..."}
+
        session-file --session-pid PID
               Print the state file path for the agent session with process
               PID, and nothing else. A session file is named for 1 process
