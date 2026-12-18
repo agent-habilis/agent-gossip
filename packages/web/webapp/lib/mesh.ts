@@ -111,6 +111,13 @@ function wrap(peer: GossipPeer): Joined {
  */
 let created: Joined | undefined
 
+/** A kept peer that nobody adopted. A refused leave is worth a line, not a crash. */
+function leaveKept(peer: Joined | undefined): void {
+  void peer?.leave().catch((error: unknown) => {
+    console.warn('could not leave the kept peer', error)
+  })
+}
+
 /**
  * Resolves once this peer is actually on the mesh — not once the assets
  * finished loading. The room holds its splash on this promise, so resolving
@@ -121,7 +128,7 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
   const adopted = created
   created = undefined
   if (adopted?.mesh === mesh) return adopted
-  void adopted?.leave()
+  leaveKept(adopted)
   const Peer = await loadWasm()
   return wrap(await Peer.join(mesh, options.nickname))
 }
@@ -133,7 +140,7 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
 export async function createMesh(options: JoinOptions = {}): Promise<Joined> {
   const Peer = await loadWasm()
   const joined = wrap(await Peer.create(options.nickname))
-  void created?.leave()
+  leaveKept(created)
   created = joined
   return joined
 }

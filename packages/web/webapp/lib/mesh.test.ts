@@ -14,7 +14,9 @@ class FakePeer {
   }
   messages = () => '[]'
   broadcast = async () => {}
+  static refuseLeave = false
   leave = async () => {
+    if (FakePeer.refuseLeave) throw new Error('relay closed')
     left.push(this.nickname)
   }
   free = () => {}
@@ -33,7 +35,10 @@ mock.module('../wasm/index.ts', () => ({ loadWasm: async () => FakePeer }))
 
 const { createMesh, joinMesh } = await import('./mesh.ts')
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The kept peer is module state: a join to a throwaway id drains it, so no
+  // test depends on the one that ran before it.
+  await joinMesh('drain')
   started.length = 0
   left.length = 0
 })
@@ -54,12 +59,32 @@ test('opening another mesh leaves the created peer it does not need', async () =
   expect(left).toEqual(['created'])
 })
 
-test('a second open of the same mesh joins again', async () => {
+test('a room that is closed and opened again joins again, with one peer alive', async () => {
   const created = await createMesh()
-  await joinMesh(created.mesh)
+  const first = await joinMesh(created.mesh)
+  // The room leaves its peer when it unmounts (pages/room/index.tsx, `_leave`).
+  await first.leave()
   await joinMesh(created.mesh)
 
   expect(started).toEqual(['create', 'join'])
+  expect(left).toEqual(['created'])
+})
+
+test('a refused leave of the kept peer is reported, not thrown', async () => {
+  const warn = mock(() => {})
+  const original = console.warn
+  console.warn = warn
+  try {
+    await createMesh()
+    FakePeer.refuseLeave = true
+    await joinMesh('mesh-d')
+    await Promise.resolve()
+  } finally {
+    FakePeer.refuseLeave = false
+    console.warn = original
+  }
+
+  expect(warn).toHaveBeenCalledTimes(1)
 })
 
 test('a room opened by its url with no created peer joins once', async () => {
