@@ -582,10 +582,10 @@ export function isWorkingTask(task: TrackedTask): boolean {
   return task.status === 'open' && task.badge === 'working';
 }
 
-// Every open row waves, over a working row's bar or the word of any other state, but a parked one: it owes
-// nothing until its initiator's next leg, so it stays still.
+// Every open row waves, over a working row's bar or the word of any other state, parked included: a
+// task in between reads live until it ends.
 export function hasAnimatedTasks(board: TaskBoard): boolean {
-  for (const task of board.tasks.values()) if (task.status === 'open' && task.badge !== 'parked') return true;
+  for (const task of board.tasks.values()) if (task.status === 'open') return true;
   return false;
 }
 
@@ -633,12 +633,11 @@ const PROGRESS_DOTS = 10;
 const COLUMN_GAP = '  ';
 
 /**
- * A task's state cell, in two parts: `shimmer`, the part that waves while the task is live (the whole bar, the
+ * A task's state cell, in two parts: `shimmer`, the part that waves while the task is open (the whole bar, the
  * word `working` before a first percent, or the name of any other open state), and `rest`, which stays still.
  */
 export function taskState(task: TrackedTask): { shimmer: string; rest: string } {
   if (task.status !== 'open') return { shimmer: '', rest: task.badge };
-  if (task.badge === 'parked') return { shimmer: '', rest: 'parked' };
   if (task.badge !== 'working') return { shimmer: task.badge, rest: '' };
   if (typeof task.progress !== 'number') return { shimmer: 'working', rest: '' };
   const percent = Math.min(100, Math.max(0, task.progress));

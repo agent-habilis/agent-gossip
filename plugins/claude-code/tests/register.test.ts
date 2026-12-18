@@ -1539,7 +1539,7 @@ test('the wave runs over every open state\'s name, and only open rows keep the t
   expect(taskState(task('asked'))).toEqual({ shimmer: 'asked', rest: '' });
   expect(taskState(task('waiting-user'))).toEqual({ shimmer: 'waiting-user', rest: '' });
   expect(taskState(task('overdue'))).toEqual({ shimmer: 'overdue', rest: '' });
-  expect(taskState(task('parked')), 'a parked row owes nothing, so it does not wave').toEqual({ shimmer: '', rest: 'parked' });
+  expect(taskState(task('parked'))).toEqual({ shimmer: 'parked', rest: '' });
   expect(taskState(task('done', 'done'))).toEqual({ shimmer: '', rest: 'done' });
   expect(taskState(task('rejected', 'ended')), 'an ended row says how it ended').toEqual({ shimmer: '', rest: 'rejected' });
   const board = (...tasks: TrackedTask[]) => ({ tasks: new Map(tasks.map((one, index) => [String(index), one])) }) as TaskBoard;
@@ -1547,7 +1547,7 @@ test('the wave runs over every open state\'s name, and only open rows keep the t
   expect(hasAnimatedTasks(board(task('working')))).toBe(true);
   expect(hasAnimatedTasks(board(task('overdue')))).toBe(true);
   expect(hasAnimatedTasks(board(task('done', 'done'), task('failed', 'ended')))).toBe(false);
-  expect(hasAnimatedTasks(board(task('parked')))).toBe(false);
+  expect(hasAnimatedTasks(board(task('parked')))).toBe(true);
 });
 
 test('a park is pushed once with a cue that no answer is owed, and the row reads parked', () => {
@@ -1570,7 +1570,7 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   ]);
   const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', waiting: 'initiator' }, 'room-1', 1);
   expect(row.badge).toBe('parked');
-  expect(hasAnimatedTasks({ tasks: new Map([['t-1', row]]) } as TaskBoard), 'a parked row does not wave').toBe(false);
+  expect(waveBand(row), 'a parked row is open, so it waves green').toBe('success');
 });
 
 test('each row runs the tick at its own fixed offset, so rows do not wave in step', () => {
@@ -1586,5 +1586,6 @@ test('a bar dims its band, a state lights it green, and an overdue state lights 
   expect(waveBand(task('working', 40))).toBe('dim');
   expect(waveBand(task('working'))).toBe('success');
   expect(waveBand(task('asked'))).toBe('success');
+  expect(waveBand(task('parked'))).toBe('success');
   expect(waveBand(task('overdue'))).toBe('warning');
 });
