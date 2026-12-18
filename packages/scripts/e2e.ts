@@ -14,6 +14,9 @@ import { GOLDEN_MESH_ID, isMeshId } from '../web/webapp/lib/meshId.ts'
 
 const BASE = Bun.env['E2E_BASE'] ?? 'https://agent-gossip.localhost'
 const CA = `${Bun.env['HOME']}/.portless/ca.pem`
+// A CI runner has no display, and a plain http base has no use for the local CA.
+const HEADLESS = Bun.env['E2E_HEADLESS'] ? ['--headless'] : []
+const CURL_CA = BASE.startsWith('https:') ? ['--cacert', CA] : []
 
 const GOLDEN = GOLDEN_MESH_ID
 
@@ -88,7 +91,7 @@ async function waitFor(folder: string, selector: string, timeoutMs = 20_000): Pr
 
 async function status(path: string): Promise<number> {
   const proc = Bun.spawn(
-    ['curl', '-s', '--cacert', CA, '-o', '/dev/null', '-w', '%{http_code}', `${BASE}${path}`],
+    ['curl', '-s', ...CURL_CA, '-o', '/dev/null', '-w', '%{http_code}', `${BASE}${path}`],
     { stdout: 'pipe' },
   )
   const code = await new Response(proc.stdout).text()
@@ -174,7 +177,7 @@ await test('unknown paths and server source are unreachable', async () => {
 
 console.log('\nbrowser')
 
-await browse(['launch', TAB1, `${BASE}/app/`])
+await browse(['launch', TAB1, `${BASE}/app/`, ...HEADLESS])
 
 await test('the splash shows a spinner and holds for its floor', async () => {
   await navigate(TAB1, '/app/')
@@ -471,7 +474,7 @@ await test('tab 2 opens that URL and both rosters show the other', async () => {
   // agent-browse keys one window per folder, so a second tab means a second
   // folder key — and the directory has to exist before `launch` will take it.
   await Bun.spawn(['mkdir', '-p', TAB2]).exited
-  await browse(['launch', TAB2, `${BASE}/app/?mesh=${roomMesh}&nickname=tabtwo`])
+  await browse(['launch', TAB2, `${BASE}/app/?mesh=${roomMesh}&nickname=tabtwo`, ...HEADLESS])
   tab2Console = watchConsole(TAB2)
   assert(await waitFor(TAB2, '[data-status=ready]', 60_000), 'tab 2 never joined')
   // Both directions, and awaited together: they poll different tabs, so running
@@ -518,6 +521,9 @@ await test('no tab panicked', async () => {
 })
 
 // ---------------------------------------------------------------- summary
+
+// Left open, the two windows outlive the run and hold the folders of the next one.
+for (const folder of [TAB1, TAB2]) await browse(['quit', folder])
 
 const failed = results.filter((r) => !r.ok)
 const pend = results.filter((r) => r.pending)
