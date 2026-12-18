@@ -983,9 +983,11 @@ COMMANDS
               the file. In-process sessions take no lock and write no state
               file, so they are not discoverable. One daemon runs for each
               mesh and nickname on a host. A second start of the same mesh
-              and nickname fails at once with "a daemon of {nick} on mesh
-              {id} runs and answers on its control socket: use it, or leave
-              it before a new start", and the first daemon is not touched. Two
+              and nickname fails at once with "another daemon already runs
+              as {nick} on mesh {id} in this runtime folder (pid {pid}): use
+              it, or leave it before a new start, or use another nickname",
+              and the first daemon is not touched. {pid} is "unknown" when
+              only the control socket of the daemon answers. Two
               daemons on one state path cannot run either: the second fails
               at start with "another daemon still runs on this state file and
               holds the member key {path} (pid {pid}): wait for it to exit and

@@ -4727,7 +4727,7 @@ fn ready_reports_a_second_start_of_one_member_at_once() {
     let message = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success()
-            && message.contains("a daemon of ready-member on mesh")
+            && message.contains("another daemon already runs as ready-member on mesh")
             && waited < Duration::from_secs(10),
         "ready must fail within 10 s with the refusal of the host, and it gave {out:?} after {waited:?}"
     );
@@ -4770,7 +4770,7 @@ fn a_second_start_of_one_member_is_refused_and_the_first_daemon_still_answers() 
         "the second start exits non-zero: {refused:?}"
     );
     assert!(
-        message.contains("a daemon of one-member on mesh"),
+        message.contains("another daemon already runs as one-member on mesh"),
         "the refusal is the message of the host: {message}"
     );
     assert!(
