@@ -149,8 +149,8 @@ await test('/ serves the marketing page', async () => {
 })
 
 await test('static assets still serve', async () => {
-  equal(await status('/og.png'), 200, 'GET /og.png')
-  equal(await status('/video/readme-demo.mp4'), 200, 'GET /video/readme-demo.mp4')
+  equal(await status('/og-v2.png'), 200, 'GET /og-v2.png')
+  equal(await status('/video/readme-adversarial-review.mp4'), 200, 'GET /video/readme-adversarial-review.mp4')
 })
 
 await test('the webapp is one exported page', async () => {
