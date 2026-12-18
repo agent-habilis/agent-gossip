@@ -1,6 +1,6 @@
 /**
- * End-to-end tests against a real Chrome, driven through `agent-browse` over
- * CDP.
+ * End-to-end tests against a real Chrome, driven over the DevTools protocol
+ * (`cdp.ts`).
  *
  * Separate from `bun test` on purpose: these need a built `dist/`, a running
  * server and a browser, and they take seconds rather than milliseconds. Run
@@ -11,17 +11,15 @@
  */
 
 import { GOLDEN_MESH_ID, isMeshId } from '../web/webapp/lib/meshId.ts'
+import { Tab } from './cdp.ts'
 
 const BASE = Bun.env['E2E_BASE'] ?? 'https://agent-gossip.localhost'
 const CA = `${Bun.env['HOME']}/.portless/ca.pem`
 // A CI runner has no display, and a plain http base has no use for the local CA.
-const HEADLESS = Bun.env['E2E_HEADLESS'] ? ['--headless'] : []
 const CURL_CA = BASE.startsWith('https:') ? ['--cacert', CA] : []
 
 const GOLDEN = GOLDEN_MESH_ID
 
-const TAB1 = Bun.env['PWD'] ?? '.'
-const TAB2 = `${TAB1}/.e2e-tab2`
 
 type Result = { ok: boolean; pending?: string }
 const results: Result[] = []
@@ -33,60 +31,40 @@ console.log('building…')
 const build = Bun.spawn(['bun', 'scripts/build.ts'], { stdout: 'inherit', stderr: 'inherit' })
 if ((await build.exited) !== 0) process.exit(1)
 
-async function browse(args: string[]): Promise<string> {
-  return (await run(args)).out
+// Headless only when asked: a person running this locally can watch it.
+const HEADLESS = Boolean(Bun.env['E2E_HEADLESS'])
+
+/** Each tab is a Chrome of its own, as two people on two computers would have. */
+const opened: Tab[] = []
+async function openTab(url: string): Promise<Tab> {
+  const tab = await Tab.open(url, { headless: HEADLESS })
+  opened.push(tab)
+  return tab
 }
 
-async function run(args: string[]): Promise<{ out: string; code: number }> {
-  const proc = Bun.spawn(['agent-browse', ...args], { stdout: 'pipe', stderr: 'pipe' })
-  const out = await new Response(proc.stdout).text()
-  const code = await proc.exited
-  return { out, code }
-}
-
-/** Evaluate in the page and return the value, or throw with the CDP error. */
-async function evaluate(folder: string, expression: string): Promise<unknown> {
-  const raw = await browse([
-    'cdp',
-    '--folder',
-    folder,
-    'Runtime.evaluate',
-    JSON.stringify({ expression, awaitPromise: true, returnByValue: true }),
-  ])
-  const parsed = JSON.parse(raw) as {
-    result?: { value?: unknown; description?: string }
-    exceptionDetails?: unknown
-  }
-  if (parsed.exceptionDetails) throw new Error(parsed.result?.description ?? 'page threw')
-  return parsed.result?.value
-}
+/** Evaluate in the page and return the value. */
+const evaluate = (tab: Tab, expression: string): Promise<unknown> => tab.evaluate(expression)
 
 let visit = 0
 
-async function navigate(folder: string, path: string): Promise<void> {
+async function navigate(tab: Tab, path: string): Promise<void> {
   // Cache-busting via the URL rather than navigate-then-reload: the shell is
   // served with max-age=60, so a plain load can hand back the previous build's
   // chunk and make a green suite mean nothing — but reloading afterwards threw
   // away a complete load, and each one re-fetches 6.6 MB of wasm and pays the
   // 5s splash floor.
   visit += 1
-  const url = `${BASE}${path}${path.includes('?') ? '&' : '?'}v=${visit}`
-  await browse(['cdp', '--folder', folder, 'Page.navigate', JSON.stringify({ url })])
+  await tab.navigate(`${BASE}${path}${path.includes('?') ? '&' : '?'}v=${visit}`)
 }
 
-async function waitFor(folder: string, selector: string, timeoutMs = 20_000): Promise<boolean> {
-  // `wait` exits non-zero on timeout, which is the only reliable signal — it
-  // prints on success too, so testing for output would pass on a timeout.
-  const { code } = await run([
-    'wait',
-    '--folder',
-    folder,
-    '--selector',
-    selector,
-    '--timeout',
-    String(timeoutMs),
-  ])
-  return code === 0
+const waitFor = (tab: Tab, selector: string, timeoutMs = 20_000): Promise<boolean> =>
+  tab.waitFor(selector, timeoutMs)
+
+/** The console lines of the next `ms` milliseconds, from a clean slate. */
+async function consoleFor(tab: Tab, ms: number): Promise<string[]> {
+  tab.console.length = 0
+  await Bun.sleep(ms)
+  return [...tab.console]
 }
 
 async function status(path: string): Promise<number> {
@@ -177,7 +155,7 @@ await test('unknown paths and server source are unreachable', async () => {
 
 console.log('\nbrowser')
 
-await browse(['launch', TAB1, `${BASE}/app/`, ...HEADLESS])
+const TAB1 = await openTab(`${BASE}/app/`)
 
 await test('the splash shows a spinner and holds for its floor', async () => {
   await navigate(TAB1, '/app/')
@@ -316,8 +294,7 @@ await test('a room never paints a composer before it has joined', async () => {
 
 await test('no console errors on the front door', async () => {
   await navigate(TAB1, '/app/')
-  const log = await browse(['watch', '3000', '--folder', TAB1, '--group', 'console'])
-  const errors = [...log.matchAll(/"level":"(error)"/g)]
+  const errors = (await consoleFor(TAB1, 3000)).filter((line) => line.startsWith('error:'))
   assert(errors.length === 0, `${errors.length} console error(s)`)
 })
 
@@ -333,8 +310,8 @@ await test('registration never breaks the page, with or without WebMCP', async (
   // this case a tripwire for the browser's release schedule rather than for our
   // code. What must hold either way is that the page renders and registration
   // is silent.
-  const log = await browse(['watch', '2000', '--folder', TAB1, '--group', 'console'])
-  assert(!log.includes('"level":"error"'), 'registration logged an error')
+  const errors = (await consoleFor(TAB1, 2000)).filter((line) => line.startsWith('error:'))
+  assert(errors.length === 0, 'registration logged an error')
 })
 
 await test('the agent badge is absent until a tool is called', async () => {
@@ -418,18 +395,10 @@ await test('a tool call raises the agent badge', async () => {
  */
 const FIRST_SEND_MS = 12_000
 
-/** A panic shows 24-30 s after the page starts, so the console watch runs 60 s. */
-const PANIC_WATCH_MS = 60_000
-
-/** The console events of one tab, as the JSON that `watch` prints. */
-function watchConsole(folder: string): Promise<string> {
-  return browse(['watch', String(PANIC_WATCH_MS), '--group', 'console', '--folder', folder])
-}
-
-async function sendOnce(from: string, to: string, text: string): Promise<void> {
+async function sendOnce(from: Tab, to: Tab, text: string): Promise<void> {
   // A window behind another one has its timers throttled, which is a delay of
   // the harness and not of the product.
-  await browse(['cdp', '--folder', from, 'Page.bringToFront', '{}'])
+  await from.bringToFront()
   await say(from, text)
   assert(
     await waitFor(to, `[data-text="${text}"]`, FIRST_SEND_MS),
@@ -438,9 +407,9 @@ async function sendOnce(from: string, to: string, text: string): Promise<void> {
 }
 
 /** Type into the composer and press Enter, exactly as a person would. */
-async function say(folder: string, text: string): Promise<void> {
+async function say(tab: Tab, text: string): Promise<void> {
   await evaluate(
-    folder,
+    tab,
     `(() => {
       const field = document.querySelector('[data-field=composer]')
       field.value = ${JSON.stringify(text)}
@@ -455,13 +424,11 @@ async function say(folder: string, text: string): Promise<void> {
 console.log('\ntwo tabs on one gossip')
 
 let roomMesh = ''
-let tab1Console: Promise<string> = Promise.resolve('')
-let tab2Console: Promise<string> = Promise.resolve('')
+let TAB2: Tab
 
 await test('tab 1 creates a gossip and lands on its room URL', async () => {
   await navigate(TAB1, '/app/')
   assert(await waitFor(TAB1, '[data-action=create]'), 'create button never appeared')
-  tab1Console = watchConsole(TAB1)
   await evaluate(TAB1, `document.querySelector('[data-action=create]').click()`)
   assert(await waitFor(TAB1, '[data-status=ready]', 60_000), 'never reached a room')
   const path = String(await evaluate(TAB1, 'location.pathname'))
@@ -471,11 +438,7 @@ await test('tab 1 creates a gossip and lands on its room URL', async () => {
 })
 
 await test('tab 2 opens that URL and both rosters show the other', async () => {
-  // agent-browse keys one window per folder, so a second tab means a second
-  // folder key — and the directory has to exist before `launch` will take it.
-  await Bun.spawn(['mkdir', '-p', TAB2]).exited
-  await browse(['launch', TAB2, `${BASE}/app/?mesh=${roomMesh}&nickname=tabtwo`, ...HEADLESS])
-  tab2Console = watchConsole(TAB2)
+  TAB2 = await openTab(`${BASE}/app/?mesh=${roomMesh}&nickname=tabtwo`)
   assert(await waitFor(TAB2, '[data-status=ready]', 60_000), 'tab 2 never joined')
   // Both directions, and awaited together: they poll different tabs, so running
   // them in series doubled the worst case for no reason.
@@ -500,9 +463,9 @@ await test('tab 2 opens that URL and both rosters show the other', async () => {
 })
 
 await test('each tab runs one engine, so each roster has one entry', async () => {
-  for (const folder of [TAB1, TAB2]) {
-    const roster = await evaluate(folder, `document.querySelector('[data-peers]').dataset.roster`)
-    equal(JSON.parse(String(roster)).length, 1, `roster entries in ${folder === TAB1 ? 'tab 1' : 'tab 2'}`)
+  for (const tab of [TAB1, TAB2]) {
+    const roster = await evaluate(tab, `document.querySelector('[data-peers]').dataset.roster`)
+    equal(JSON.parse(String(roster)).length, 1, `roster entries in ${tab === TAB1 ? 'tab 1' : 'tab 2'}`)
   }
 })
 
@@ -515,15 +478,14 @@ await test('a message typed in tab 2 arrives in tab 1', async () => {
 })
 
 await test('no tab panicked', async () => {
-  const [one, two] = await Promise.all([tab1Console, tab2Console])
-  const panics = [one, two].filter((entries) => entries.includes('panicked at')).length
+  // The console of each tab since it opened, not a window of it: a panic shows 24-30 s in.
+  const panics = [TAB1, TAB2].filter((tab) => tab.console.some((line) => line.includes('panicked at'))).length
   equal(panics, 0, 'tabs that logged a panic')
 })
 
 // ---------------------------------------------------------------- summary
 
-// Left open, the two windows outlive the run and hold the folders of the next one.
-for (const folder of [TAB1, TAB2]) await browse(['quit', folder])
+await Promise.all(opened.map((tab) => tab.close()))
 
 const failed = results.filter((r) => !r.ok)
 const pend = results.filter((r) => r.pending)
