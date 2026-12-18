@@ -225,6 +225,15 @@ Three layers:
   produces; defended cases pass, open-gap `#[should_panic]` tripwires go red
   the moment a gap is closed. `cargo task test`/`ci` enable the feature.
 
+A fourth layer is **`e2e/`**, a Bun suite that runs real binaries on this
+machine or on real hosts over ssh (`e2e/README.md`). `cargo task e2e` builds the
+tree and runs its smoke scenarios on this machine. Run it on real hosts by hand
+only; CI (`e2e.yml`) runs its type check, its unit tests, and its `smoke`
+scenarios with `--local` on one runner. `e2e/hosts.json` and `e2e/results/` name the
+maintainer's machines and are gitignored: never commit them, and never paste
+their contents into an issue, a PR, a commit message, or a gossip. Share a
+result as its verdict and numbers, with host tags, not host names.
+
 **Almost no environment-variable config.** Every knob is a `const` in
 `a2a::tuning` or in the engine `habilis_network::util::consts` (edit + commit to
 experiment). The few the suite must
@@ -476,6 +485,6 @@ Do not write about an old version in a doc or a comment. Describe only the curre
 
 ## Agent Restrictions
 
-- **NEVER** run `git commit` unless the user explicitly asks for it in the
-  current request. Otherwise, the human user makes the commits.
-- **NEVER** run `git push`. All pushes are done by the human user.
+- Commit and push on a feature branch, and open or update its pull request.
+- **NEVER** commit or push to `main`, and **NEVER** merge a pull request. The
+  human user merges.
