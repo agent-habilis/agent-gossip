@@ -483,12 +483,13 @@ await test('tab 2 opens that URL and both rosters show the other', async () => {
   // mesh instantly. That is a discovery problem in the client, not impatience
   // here — do not tune this number hoping it goes away.
   //
-  // The wait is for the roster to HOLD the other tab, not to have exactly one
-  // entry: an extra member would otherwise hide a real link, and a missing one
-  // would be reported under the wrong name. Tab 1 has a random name, so tab 2
-  // only needs a roster that is not empty.
+  // The wait is for each roster to HOLD the other tab by its name, not to have
+  // exactly one entry: an extra member would otherwise hide a real link, and a
+  // missing one would be reported under the wrong name. Tab 1 has a random
+  // name, which its status element shows.
+  const tab1Name = String(await evaluate(TAB1, `document.querySelector('[data-peers]').dataset.nickname`))
   const [two, one] = await Promise.all([
-    waitFor(TAB2, '[data-peers]:not([data-peers="0"])', 90_000),
+    waitFor(TAB2, `[data-roster*="${tab1Name}"]`, 90_000),
     waitFor(TAB1, '[data-roster*="tabtwo"]', 90_000),
   ])
   assert(two, 'tab 2 never saw tab 1')
