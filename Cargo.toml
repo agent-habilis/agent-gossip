@@ -44,7 +44,7 @@ rust-version = "1.100"
 #
 # Bumping this is what carries an engine fix into the app. The wasm client pins
 # it too (crates/agent-gossip-wasm-client/Cargo.toml); no other Rust crate does.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "e73dfd617645cdc0fd55059af1423ebf8ec4359b" }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "4f7ad67e5c455640aefb2824de8c68599ae83c52" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
@@ -77,7 +77,7 @@ tracing-subscriber = { version = "0.3", features = [
   "env-filter",
   "tracing-log",
 ] }
-async-trait = "0.1.89"
+async-trait = "0.1.92"
 # `FuturesUnordered` runs the per-connection futures of an accept loop on the loop's own
 # task, so they borrow the loop's context instead of holding an `Arc` of it.
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

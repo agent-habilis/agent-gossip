@@ -59,6 +59,10 @@ impl StateRefusalReply {
                 "reserved_key",
                 "rename the key: `$chunks` is reserved for the engine",
             ),
+            SliceError::VersionExhausted => (
+                "version_exhausted",
+                "the slice of this run is at its last version: leave the gossip and join again",
+            ),
             _ => ("refused", "write again later"),
         };
         Some(Self {
@@ -145,6 +149,11 @@ mod tests {
                 "blob",
             ),
             (SliceError::Reserved, "reserved_key", "`$chunks`"),
+            (
+                SliceError::VersionExhausted,
+                "version_exhausted",
+                "join again",
+            ),
         ];
         for (refusal, reason, way_out) in cases {
             let text = refusal.to_string();
