@@ -25,13 +25,27 @@ pub(crate) struct Session {
     last_delivered_seq: AtomicU64,
 }
 
-/// Our author key, or the setup failure that a stopped event loop leaves behind. A session
-/// without its key cannot address its meta entry, so there is no session without it.
-fn require_own_key(own_key: Result<AuthorKey, SessionError>) -> Result<AuthorKey> {
-    own_key.map_err(|error| anyhow::anyhow!("the mesh session has no author key: {error}"))
-}
-
 impl Session {
+    /// Wrap `core` once its run has started. A session without its author key cannot address its meta entry, so
+    /// there is no session without it.
+    ///
+    /// A run that ended at start leaves the key unanswered. Its own error is the cause, and `leave` collects it:
+    /// the run claims the daemon lock after the spawn, so the typed refusal of a held lock arrives only that way.
+    async fn started(core: InProcessSession) -> Result<Self> {
+        match core.own_key().await {
+            Ok(own_key) => Ok(Self::wrap(core, own_key)),
+            Err(lost) => Err(match core.leave().await {
+                Err(SessionError::LeaveFailed(ended)) => ended,
+                Ok(())
+                | Err(
+                    SessionError::Stopped | SessionError::DroppedResponse | SessionError::Loop(_),
+                ) => {
+                    anyhow::anyhow!("the mesh session has no author key: {lost}")
+                }
+            }),
+        }
+    }
+
     /// Start a new mesh — poll-only, silent — from an api [`CreateConfig`].
     ///
     /// # Errors
@@ -51,8 +65,7 @@ impl Session {
         base: PathBuf,
     ) -> Result<Self, CreateError> {
         let core = InProcessSession::create_poll_in(config, base).await?;
-        let own_key = require_own_key(core.own_key().await).map_err(CreateError::Setup)?;
-        Ok(Self::wrap(core, own_key))
+        Self::started(core).await.map_err(CreateError::Setup)
     }
 
     /// Join an existing mesh — poll-only, silent — from a [`JoinConfig`]
@@ -70,8 +83,7 @@ impl Session {
     /// The same as [`Self::join`].
     pub(super) async fn join_in(config: JoinConfig, base: PathBuf) -> Result<Self, JoinError> {
         let core = InProcessSession::join_poll_in(config, base).await?;
-        let own_key = require_own_key(core.own_key().await).map_err(JoinError::Setup)?;
-        Ok(Self::wrap(core, own_key))
+        Self::started(core).await.map_err(JoinError::Setup)
     }
 
     /// Join a topic — poll-only, silent — from a [`TopicConfig`]: a public
@@ -81,8 +93,7 @@ impl Session {
     /// [`JoinError`] on setup failure.
     pub(super) async fn topic(config: TopicConfig) -> Result<Self, JoinError> {
         let core = InProcessSession::topic_poll(config).await?;
-        let own_key = require_own_key(core.own_key().await).map_err(JoinError::Setup)?;
-        Ok(Self::wrap(core, own_key))
+        Self::started(core).await.map_err(JoinError::Setup)
     }
 
     fn wrap(core: InProcessSession, own_key: AuthorKey) -> Self {
@@ -138,8 +149,8 @@ mod tests {
     use std::time::Duration;
 
     use habilis_network::protocol::{
-        AuthorKey, JoinTarget, MeshId, MeshName, Message, MessageBody, MessageId, MessageKind,
-        Nickname, PresenceSubtype,
+        JoinTarget, MeshId, MeshName, Message, MessageBody, MessageId, MessageKind, Nickname,
+        PresenceSubtype,
     };
     use serde_json::json;
 
@@ -722,22 +733,33 @@ mod tests {
             .expect("a quiet loopback session closes within the leave bound");
     }
 
-    #[test]
-    fn a_failed_own_key_lookup_is_a_setup_error_not_a_session_without_a_key() {
-        let error = super::require_own_key(Err(crate::api::SessionError::Stopped));
-        assert!(
-            error.is_err(),
-            "a session whose key lookup failed must not be built without its key"
-        );
-    }
+    /// An in-process session binds no control socket, so only its held daemon lock shows that it runs. A second
+    /// join of its nickname in the same runtime base meets that lock inside the run, after the spawn.
+    #[tokio::test]
+    async fn a_join_that_meets_the_held_lock_of_a_session_is_refused_with_its_pid() {
+        let _base = agent_gossip_test_fixtures::isolated_runtime_base();
+        let first = Session::create_in(create_cfg("held", "alice-held"), test_base())
+            .await
+            .expect("a loopback create needs no network and cannot fail");
+        let mesh = first.core.mesh_id().clone();
 
-    #[test]
-    fn an_own_key_that_resolved_passes_through() {
-        let key = AuthorKey::from_bytes([7; 32]);
-        assert_eq!(
-            super::require_own_key(Ok(key)).ok(),
-            Some(key),
-            "a resolved key is handed back unchanged"
+        let second = Session::join_in(join_cfg(&mesh, "alice-held"), test_base()).await;
+
+        let error = crate::mcp::join_error_to_mcp(
+            second
+                .err()
+                .expect("the first session holds the lock of this nickname"),
         );
+        let data = error
+            .data
+            .clone()
+            .unwrap_or_else(|| panic!("a refusal carries data for a script: {error:?}"));
+        assert_eq!(data["reason"], "daemon_runs", "{error:?}");
+        assert_eq!(data["holder"]["kind"], "process", "{error:?}");
+        assert_eq!(data["holder"]["pid"], std::process::id(), "{error:?}");
+        first
+            .leave()
+            .await
+            .expect("a quiet loopback session closes within the leave bound");
     }
 }
