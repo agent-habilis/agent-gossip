@@ -1,7 +1,8 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { eventsOf, taskIdOf, type PollEvent } from "../lib/analysis/analysis.ts";
 import { binFile, runDir } from "../lib/scripts/scripts.ts";
-import type { Scenario } from "./common.ts";
+import { findUrls, type Scenario } from "./common.ts";
 
 // The /tmp cleaner of the host, with 60 s in place of its age limit. macOS runs
 // /usr/libexec/tmp_cleaner each day with a limit of 3 days; systemd-tmpfiles on
@@ -14,8 +15,12 @@ import type { Scenario } from "./common.ts";
 // It does not test the hourly walk of the chunk store: 60 s is too short for
 // it.
 const AGE_SECS = 60;
-// The daemon keeps its files fresh once per tick: 10 s.
+// The daemon keeps its files fresh once per tick: 10 s. It writes the state file each 10 s too; the
+// check gives it half a tick more.
 const REFRESH_MS = 10_000;
+const STATE_FILE_MS = 15_000;
+const EVENT_TIMEOUT_MS = 60_000;
+const BLOB_BYTES = 1 << 20;
 const WAIT_MS = (AGE_SECS + 10) * 1000;
 const MSG_TIMEOUT_MS = 30_000;
 const TWIN_TIMEOUT_MS = 20_000;
@@ -24,6 +29,7 @@ const ANCHOR_SECS = 900;
 type Run = { code: number | null; out: string; err: string };
 type Member = { anchor: Bun.Subprocess; stateFile: string; nick: string; pubkey: string; gossip: string };
 type Check = { name: string; pass: boolean; detail: string };
+type SessionEntry = { nickname?: string; pid?: number; pubkey?: string; gossip?: string; member?: string };
 
 // The cleaner's own rule: a file goes when its access, change and status times
 // are all older than the limit; an empty folder goes when its time is.
@@ -103,7 +109,59 @@ export const tmpCleaner: Scenario = {
       return member;
     }
     const session = async (m: Member) => json(await ag(["session", "--session-pid", String(m.anchor.pid)]), "session");
-    const listed = (report: Record<string, unknown>) => (report.sessions as { nickname?: string; pid?: number; pubkey?: string }[] | undefined) ?? [];
+    const listed = (report: Record<string, unknown>) => (report.sessions as SessionEntry[] | undefined) ?? [];
+    const measures: { name: string; value: string }[] = [];
+    const measure = (name: string, value: string) => {
+      measures.push({ name, value });
+      ctx.cluster.log(`measure ${name}: ${value}`);
+    };
+
+    // poll moves a cursor per member, so every event read here stays in this buffer.
+    const seen = new Map<string, PollEvent[]>();
+    async function waitEvent(m: Member, match: (e: PollEvent) => boolean): Promise<PollEvent | null> {
+      const t0 = Date.now();
+      for (;;) {
+        const hit = (seen.get(m.nick) ?? []).find(match);
+        if (hit) return hit;
+        if (Date.now() - t0 > EVENT_TIMEOUT_MS) return null;
+        const r = await ag(["poll", "--gossip", m.gossip, "--nickname", m.nick]);
+        let fresh: PollEvent[] = [];
+        try {
+          fresh = eventsOf(JSON.parse(r.out || "[]"));
+        } catch {
+          fresh = [];
+        }
+        seen.set(m.nick, [...(seen.get(m.nick) ?? []), ...fresh]);
+        if (!fresh.length) await Bun.sleep(ctx.cluster.opts.periodMs);
+      }
+    }
+
+    // `sender` sends a file as the artifact of a task from `receiver`, which fetches it: the cleaner
+    // took the chunk store folders of both.
+    async function sendFile(receiver: Member, sender: Member): Promise<{ pass: boolean; detail: string }> {
+      const file = path.join(base, "..", "blob.bin");
+      const bytes = crypto.getRandomValues(new Uint8Array(BLOB_BYTES));
+      await Bun.write(file, bytes);
+      const call = await ag(["a2a", "call", "--gossip", receiver.gossip, "--nickname", receiver.nick, "--to", sender.nick,
+        "--method", "SendMessage", "--label", "tmp-cleaner", "--text", "send a file"]);
+      const taskId = call.code === 0 ? taskIdOf(call.out) : "";
+      if (!taskId) return { pass: false, detail: `call exit ${call.code}: ${firstLine(call.err || call.out)}` };
+      if (!(await waitEvent(sender, (e) => e.task_id === taskId))) return { pass: false, detail: "the task did not reach the sender" };
+      const working = await ag(["a2a", "status", "--gossip", sender.gossip, "--nickname", sender.nick, "--task-id", taskId, "--state", "working", "--text", "sending", "--progress", "0"]);
+      if (working.code !== 0) return { pass: false, detail: `status exit ${working.code}: ${firstLine(working.err)}` };
+      const sent = await ag(["a2a", "artifact", "--gossip", sender.gossip, "--nickname", sender.nick, "--task-id", taskId, "--file", file], 120_000);
+      if (sent.code !== 0) return { pass: false, detail: `artifact exit ${sent.code}: ${firstLine(sent.err)}` };
+      const artifact = await waitEvent(receiver, (e) => e.task_id === taskId && e.kind === "artifact-update");
+      const url = artifact ? findUrls(artifact.payload).at(0) : undefined;
+      if (!url) return { pass: false, detail: "no artifact url reached the receiver" };
+      const fetch = Bun.spawn([bin, "a2a", "fetch", url], { cwd: base, env: { ...process.env, ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const timer = setTimeout(() => fetch.kill("SIGKILL"), 120_000);
+      const [got, err, code] = await Promise.all([new Response(fetch.stdout).arrayBuffer(), new Response(fetch.stderr).text(), fetch.exited]);
+      clearTimeout(timer);
+      const digest = (data: ArrayBuffer | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex");
+      const same = got.byteLength === BLOB_BYTES && digest(got) === digest(bytes);
+      return { pass: code === 0 && same, detail: `fetch exit ${code}, ${got.byteLength} bytes, sha256 ${same ? "same" : "differs"}${code === 0 ? "" : `: ${firstLine(err)}`}` };
+    }
 
     try {
       const first = await start(["create", "--name", "cleaner", "--lookup", "loopback"]);
@@ -139,6 +197,8 @@ export const tmpCleaner: Scenario = {
       const refused = twin.code !== 0 && twin.code !== null && twin.err.includes(`another daemon already runs as ${first.nick} on mesh`);
       const why = twin.err.split("\n").find((l) => l.includes("already runs")) ?? firstLine(twin.err || twin.out);
       check("idle: a join with the same nickname is refused", refused, `exit ${twin.code}: ${why.slice(0, 200)}`);
+      const blob = await sendFile(first, second);
+      check("idle: a file from member 2 reaches member 1 whole", blob.pass, blob.detail);
 
       // Case 2: member 1 sleeps past the age limit, as a laptop with its lid shut.
       process.kill(daemonPid, "SIGSTOP");
@@ -150,26 +210,48 @@ export const tmpCleaner: Scenario = {
       }
       const wake = Date.now();
       const prefix = path.basename(first.stateFile, ".json");
-      const needed = [
-        path.join("locks", `${first.gossip.slice(0, 16)}-${first.nick}.lock`),
-        path.join(path.dirname(path.relative(base, first.stateFile)), `${prefix}.key`),
-        path.join(path.dirname(path.relative(base, first.stateFile)), `${prefix}.run`),
-      ];
-      let missing = needed;
-      while (Date.now() - wake < REFRESH_MS + ctx.cluster.opts.periodMs) {
-        missing = (await Promise.all(needed.map(async (f) => ((await Bun.file(path.join(base, f)).exists()) ? null : f)))).filter((f) => f !== null);
-        if (missing.length === 0) break;
+      const sessions = path.dirname(first.stateFile);
+      const meshDir = path.join(base, first.gossip.slice(0, 16));
+      const watched: Record<string, string> = {
+        lock: path.join(base, "locks", `${first.gossip.slice(0, 16)}-${first.nick}.lock`),
+        key: path.join(sessions, `${prefix}.key`),
+        run: path.join(sessions, `${prefix}.run`),
+        state: first.stateFile,
+        log: path.join(meshDir, `${first.nick}.tracing.log`),
+      };
+      // The time after SIGCONT at which each file exists again.
+      const back = new Map<string, number>();
+      while (Date.now() - wake < STATE_FILE_MS + ctx.cluster.opts.periodMs && back.size < Object.keys(watched).length) {
+        for (const [name, file] of Object.entries(watched)) {
+          if (!back.has(name) && (await Bun.file(file).exists())) back.set(name, Date.now() - wake);
+        }
         await Bun.sleep(500);
       }
-      check(`sleep: lock, key and run files back within ${REFRESH_MS / 1000} s`, missing.length === 0, missing.length ? `missing ${missing.join(" ")}` : `${Date.now() - wake} ms`);
-      const after = listed(await session(first))[0]?.pubkey;
-      check("sleep: the pubkey of member 1 is the same", after === first.pubkey, `${first.pubkey.slice(0, 12)} → ${after?.slice(0, 12)}`);
+      const within = (names: string[], limitMs: number) => {
+        const late = names.filter((n) => !((back.get(n) ?? Infinity) <= limitMs + ctx.cluster.opts.periodMs));
+        const times = names.map((n) => `${n} ${back.has(n) ? `${back.get(n)} ms` : "missing"}`).join(", ");
+        return { pass: late.length === 0, detail: times };
+      };
+      const refreshed = within(["lock", "key", "run"], REFRESH_MS);
+      check(`sleep: lock, key and run files back within ${REFRESH_MS / 1000} s`, refreshed.pass, refreshed.detail);
+      const state = within(["state"], STATE_FILE_MS);
+      check(`sleep: the state file is back within ${STATE_FILE_MS / 1000} s`, state.pass, state.detail);
+      const entry = listed(await session(first)).find((s) => s.nickname === first.nick);
+      check("sleep: the pubkey of member 1 is the same", entry?.pubkey === first.pubkey, `${first.pubkey.slice(0, 12)} → ${entry?.pubkey?.slice(0, 12)}`);
+      const fields = entry !== undefined && entry.gossip === first.gossip && entry.pid === daemonPid && typeof entry.member === "string";
+      check("sleep: session lists member 1 with its fields", fields, JSON.stringify(entry ?? null).slice(0, 200));
+      measure(`sleep: tracing log back within ${STATE_FILE_MS / 1000} s`, back.has("log") ? `yes, ${back.get("log")} ms` : "no");
+      const open = await run("lsof", ["+L1", "-a", "-p", String(daemonPid)], base, {});
+      const held = open.out.split("\n").filter((l) => l.includes(".tracing.log"));
+      measure("sleep: daemon holds a deleted tracing log (lsof +L1)", held.length ? `yes: ${held.join(" | ").replace(/\s+/g, " ").slice(0, 200)}` : `no (lsof exit ${open.code})`);
     } finally {
       // The daemons stop with their owner.
       for (const m of members) m.anchor.kill("SIGKILL");
     }
 
     ctx.results.table(["Check", "Result", "Detail"], checks.map((c) => [c.name, c.pass ? "ok" : "FAIL", c.detail]));
+    ctx.results.table(["Measure (no assert)", "Value"], measures.map((m) => [m.name, m.value]));
+    ctx.results.raw("measures", measures);
     ctx.results.line(`Cleaner rule: ${cleanerArgs().map((a) => `find ${a.join(" ")}`).join(" ; ")}. The hourly walk of the chunk store is not tested: ${AGE_SECS} s is too short for it.`);
     ctx.results.line();
     return { pass: checks.every((c) => c.pass), notes: checks.filter((c) => !c.pass).map((c) => `${c.name}: ${c.detail}`) };
