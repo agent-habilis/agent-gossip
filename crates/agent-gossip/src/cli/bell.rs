@@ -1,6 +1,6 @@
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, FileTimes, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use super::base_check;
 use crate::runtime_base;
@@ -45,6 +45,17 @@ async fn acquire_in(base: &Path, mesh: &str, nickname: &str) -> Option<File> {
             Err(_) => return None,
         }
     }
+}
+
+/// Set the atime of a held bell lock.
+///
+/// The macOS /tmp cleaner deletes a file whose atime, mtime and ctime
+/// are all older than 3 days, and a bell never writes its lock, so a live bell would lose it. A read does
+/// not help: APFS updates the atime on a read only when the atime is not newer than the mtime. The mtime
+/// stays as it is (`UTIME_OMIT`), because nothing reads it and the atime alone keeps the file.
+pub(crate) fn keep_fresh(lock: &File) {
+    // A failed refresh costs nothing before the cleaner runs at midnight, and the next cycle tries again.
+    let _ = lock.set_times(FileTimes::new().set_accessed(SystemTime::now()));
 }
 
 /// A shared probe, so parallel probes (duplicate hooks, `session`) never see

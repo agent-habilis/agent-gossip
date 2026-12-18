@@ -50,6 +50,9 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
         if long && bell_lock.is_none() {
             bell_lock = super::bell::acquire(&bell_mesh, nickname.as_str()).await;
         }
+        if let Some(lock) = &bell_lock {
+            super::bell::keep_fresh(lock);
+        }
         // After the lock, so the bell counts as armed while it settles. The
         // wait stops at `--max-secs`, or a long settle would outlast the bound.
         if let Some(wait) = settle.take() {
