@@ -363,3 +363,34 @@ jobs:
       - run: >-
           cargo clippy --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
           --all-targets -- -D warnings
+
+  # The browser suite of `packages/scripts/e2e.ts`: two Chrome tabs on one
+  # gossip, with a gate on a console panic and on a first send over 12 s. The
+  # runner brings Google Chrome; the suite builds the web app itself.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-workspaces: crates/agent-gossip-wasm-client
+      - run: rustup target add wasm32-unknown-unknown
+      # The version of `wasm-bindgen` in the lockfile of the client: the glue
+      # and the crate must match.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.127
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: packages
+      - name: Browser tests
+        working-directory: packages
+        env:
+          E2E_BASE: http://localhost:3000
+          E2E_HEADLESS: "1"
+        run: |
+          bun web/server.ts &
+          bun scripts/e2e.ts
