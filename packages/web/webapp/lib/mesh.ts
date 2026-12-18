@@ -104,12 +104,24 @@ function wrap(peer: GossipPeer): Joined {
 }
 
 /**
+ * The peer that `createMesh` made, held for the room of its mesh. The room
+ * adopts it, so a tab runs one engine for its mesh; a second engine of the same
+ * mesh in one tab is a second member that nobody asked for. At most one peer is
+ * held: a later create or join leaves it.
+ */
+let created: Joined | undefined
+
+/**
  * Resolves once this peer is actually on the mesh — not once the assets
  * finished loading. The room holds its splash on this promise, so resolving
  * early would paint a composer that silently drops what is typed into it.
  */
 export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise<Joined> {
   if (!mesh) throw new Error('no gossip id in the url')
+  const adopted = created
+  created = undefined
+  if (adopted?.mesh === mesh) return adopted
+  void adopted?.leave()
   const Peer = await loadWasm()
   return wrap(await Peer.join(mesh, options.nickname))
 }
@@ -120,5 +132,8 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
  */
 export async function createMesh(options: JoinOptions = {}): Promise<Joined> {
   const Peer = await loadWasm()
-  return wrap(await Peer.create(options.nickname))
+  const joined = wrap(await Peer.create(options.nickname))
+  void created?.leave()
+  created = joined
+  return joined
 }
