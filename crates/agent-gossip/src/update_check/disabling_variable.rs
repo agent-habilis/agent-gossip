@@ -3,7 +3,7 @@ const OPT_OUT_VARIABLES: [&str; 3] = ["AGENT_GOSSIP_NO_UPDATE_CHECK", "DO_NOT_TR
 
 /// A value counts when it is non-empty after trimming and is not `0` or
 /// `false`, so `CI=""` and `CI=false` still check.
-fn is_truthy(value: &str) -> bool {
+pub(crate) fn is_truthy(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
 }
