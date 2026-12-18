@@ -158,7 +158,12 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
         }
         actions={
           <>
-            <Text color="fgSubtle" data-status="ready" data-peers={String(roster.length)}>
+            <Text
+              color="fgSubtle"
+              data-status="ready"
+              data-peers={String(roster.length)}
+              data-roster={JSON.stringify(roster.map((peer) => peer.nickname))}
+            >
               {roster.length === 0 ? 'alone' : `${roster.length} peer${roster.length === 1 ? '' : 's'}`}
             </Text>
             <Button variant="primary" data-action="copy" onclick={() => void copyLink()}>
