@@ -61,3 +61,18 @@ test('a second open of the same mesh joins again', async () => {
 
   expect(started).toEqual(['create', 'join'])
 })
+
+test('a room opened by its url with no created peer joins once', async () => {
+  const room = await joinMesh('mesh-c', { nickname: 'reader' })
+
+  expect(started).toEqual(['join'])
+  expect(room.nickname).toBe('reader')
+})
+
+test('leaving the room leaves the adopted peer', async () => {
+  const created = await createMesh()
+  const room = await joinMesh(created.mesh)
+  await room.leave()
+
+  expect(left).toEqual(['created'])
+})
