@@ -127,6 +127,7 @@ an error or left something on a host.
 | `large-file` | 10 MB and 100 MB as a task artifact (`a2a artifact --file`) to the far node; size, SHA-256, throughput; then the mesh must still deliver |
 | `task-flow` | `a2a call`, working, artifact, approve, completed across hosts; time per step |
 | `soak` | `--hours` (default 8), `--mode idle` or `load`, 4 nodes per host; a sampler per host every `--sample-min` min (default 10) with an RSS kill guard at 2 GiB; RSS slope, CPU, fd, threads, restarts, lost msgs, against the 2026-08-02 baseline |
+| `tmp-cleaner` | `--local` only, in a runtime folder of its own: the /tmp cleaner rule with 60 s in place of 3 days, on 2 idle members, then on 1 member stopped by SIGSTOP; no file deleted, `session` lists both, a msg arrives, a twin join is refused, and the files and the pubkey of the stopped member come back within 10 s. The hourly walk of the chunk store is not tested |
 
 The "far node" is a node on another site than the first host, or the last node.
 

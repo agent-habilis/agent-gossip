@@ -33,9 +33,10 @@ import { largeFile } from "./scenarios/large-file.ts";
 import { taskFlow } from "./scenarios/task-flow.ts";
 import { soak } from "./scenarios/soak.ts";
 import { relayLadder } from "./scenarios/relay-ladder.ts";
+import { tmpCleaner } from "./scenarios/tmp-cleaner.ts";
 
 const CORE: Scenario[] = [formation, lookup, paths, delivery, relayLadder, churn, cap];
-const EXTRA: Scenario[] = [leftovers, beaconChurn, lateJoiner, directedCap, largeFile, taskFlow];
+const EXTRA: Scenario[] = [leftovers, beaconChurn, lateJoiner, directedCap, largeFile, taskFlow, tmpCleaner];
 // `smoke` is what CI runs with --local on every change to the app or the suite:
 // short, and no lookup but loopback.
 const SMOKE: Scenario[] = [formation, delivery, largeFile];
