@@ -10,9 +10,9 @@ pub(crate) fn join_error_to_mcp(error: JoinError) -> McpError {
     match error {
         JoinError::Resolve(error) => McpError::invalid_params(error.to_string(), None),
         JoinError::Setup(error) => match error.downcast_ref::<SetupError>() {
-            Some(refusal @ SetupError::DaemonRuns { .. }) => McpError::invalid_request(
+            Some(refusal @ SetupError::DaemonRuns { pid, .. }) => McpError::invalid_request(
                 refusal.to_string(),
-                Some(serde_json::json!({ "reason": "daemon_runs" })),
+                Some(serde_json::json!({ "reason": "daemon_runs", "pid": pid })),
             ),
             _ => McpError::internal_error(format!("{error:#}"), None),
         },
@@ -34,6 +34,7 @@ mod tests {
         let refused = SetupError::DaemonRuns {
             mesh: MESH.parse().expect("the test mesh id parses"),
             nickname: "lost-room".parse().expect("the test nickname parses"),
+            pid: Some(4242),
         };
         let error = join_error_to_mcp(JoinError::Setup(
             anyhow::Error::from(refused).context("setup_mesh failed"),
@@ -41,5 +42,9 @@ mod tests {
         assert_eq!(error.code, ErrorCode::INVALID_REQUEST, "{error:?}");
         let data = error.data.expect("a refusal carries data for a script");
         assert_eq!(data["reason"], "daemon_runs", "{data}");
+        assert_eq!(
+            data["pid"], 4242,
+            "a held lock names the daemon to stop: {data}"
+        );
     }
 }
