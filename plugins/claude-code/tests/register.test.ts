@@ -499,7 +499,7 @@ test("draws the daemon's rows like native todo", () => {
     return formatTaskRow(live.tasks.get('t-1')!);
   };
   expect(drawn({ state: 'submitted' })).toBe('⏳ <stack-mast>  waiting  calculate 10!');
-  expect(drawn({ progress: 50 })).toBe('🔄 <stack-mast>  ■■■■■□□□□□  calculate 10!');
+  expect(drawn({ progress: 50 })).toBe('🔄 <stack-mast>  ●●●●●○○○○○  calculate 10!');
   expect(drawn({ state: 'input-required', review: true, progress: 75 })).toBe('⏳ <stack-mast>  result  calculate 10!');
   expect(drawn({ state: 'completed' })).toBe('✅ <stack-mast>  done  calculate 10!');
 
@@ -774,7 +774,7 @@ test('the task list lines up its columns and draws progress as dots with no numb
     (row) => `${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`,
   );
   expect(lines).toEqual([
-    '🔄 <kelp-triple>  ■■■■■■■■■□  measure',
+    '🔄 <kelp-triple>  ●●●●●●●●●○  measure',
     '🔄 <keen-hive>    working     assign',
     '✅ <page-hatch>   done        review',
   ]);
@@ -794,7 +794,7 @@ test('the bar is at least 8 cells of label away from the edge, and cuts the labe
   };
   const [row] = layoutTaskRows([task], 40);
   if (!row) throw new Error('one task lays out as one row');
-  expect(row.stateShimmer).toBe('■■■□□□□□□□');
+  expect(row.stateShimmer).toBe('●●●○○○○○○○');
   expect(row.label.endsWith('…')).toBe(true);
   expect(cellWidth(`${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`)).toBeLessThanOrEqual(40);
 });
@@ -806,7 +806,7 @@ test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2
   expect(cellWidth('👩‍💻'), 'a ZWJ sequence is one grapheme').toBe(2);
   expect(cellWidth('💬️'), 'an emoji with its presentation selector is one grapheme').toBe(2);
   expect(cellWidth('é'), 'a combining accent adds no cell').toBe(1);
-  expect(cellWidth('■□◌…✓'), 'the bar, the ellipsis and a check mark are one cell each').toBe(5);
+  expect(cellWidth('●○◌…✓'), 'the bar, the ellipsis and a check mark are one cell each').toBe(5);
 
   const cut = truncate('ab😀cd', 4);
   expect(cut, 'the emoji that would overflow is left out whole').toBe('ab…');
@@ -832,13 +832,13 @@ test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2
 
 test('the wave crosses the whole bar: every dot under the band is lit, its glyph kept', () => {
   const frame = (step: number) =>
-    splitShimmerSegments('■■■■■■■□□□', step)
+    splitShimmerSegments('●●●●●●●○○○', step)
       .map((segment) => (segment.lit ? `[${segment.text}]` : segment.text))
       .join('');
   const frames = Array.from({ length: 14 }, (_, step) => frame(step));
-  expect(frames).toContain('■■■■■[■■□]□□');
-  expect(frames).toContain('■■■■■■■[□□□]');
-  expect(frame(0)).toBe('■■■■■■■□□□');
+  expect(frames).toContain('●●●●●[●●○]○○');
+  expect(frames).toContain('●●●●●●●[○○○]');
+  expect(frame(0)).toBe('●●●●●●●○○○');
   expect(splitShimmerSegments('working', 3).every((segment) => segment.text !== '')).toBe(true);
 });
 

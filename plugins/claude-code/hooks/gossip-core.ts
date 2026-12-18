@@ -627,7 +627,7 @@ export function getTaskIcon(task: TrackedTask): string {
   return '⏳';
 }
 
-/** Squares in a working task's progress bar, filled ■ for work done and hollow □ for the rest: one a tenth. */
+/** Circles in a working task's progress bar, filled ● for work done and hollow ○ for the rest: one a tenth. */
 const PROGRESS_DOTS = 10;
 /** The space between two columns of the task list. */
 const COLUMN_GAP = '  ';
@@ -643,7 +643,7 @@ export function taskState(task: TrackedTask): { shimmer: string; rest: string } 
   if (typeof task.progress !== 'number') return { shimmer: 'working', rest: '' };
   const percent = Math.min(100, Math.max(0, task.progress));
   const filled = Math.round((percent / 100) * PROGRESS_DOTS);
-  return { shimmer: '■'.repeat(filled) + '□'.repeat(PROGRESS_DOTS - filled), rest: '' };
+  return { shimmer: '●'.repeat(filled) + '○'.repeat(PROGRESS_DOTS - filled), rest: '' };
 }
 
 /** One row of the task list, cut into the cells a plugin paints. */
