@@ -152,7 +152,7 @@ fn a_join_of_a_lost_room_is_refused_and_starts_no_twin() {
         "the live daemon holds the nickname, so the engine stops the start: {why}"
     );
     assert!(
-        why.contains("answers on its control socket"),
+        why.contains(&format!("a daemon of {nickname} on mesh")),
         "the refusal says why: {why}"
     );
 
