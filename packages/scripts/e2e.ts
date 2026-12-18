@@ -409,25 +409,29 @@ await test('a tool call raises the agent badge', async () => {
 })
 
 /**
- * Send until the other side sees it, up to `attempts`.
- *
- * Not papering over a flake: gossip offers no delivery guarantee, and a
- * broadcast sent while the link to a just-arrived peer is still forming is
- * genuinely lost — measured here, with the roster already reading 1 on both
- * sides. Retrying is what a chat client would do, and the attempt count is
- * reported so a regression from "1" to "3" is still visible.
+ * The longest a first send may take to reach the other tab. One try, no retry:
+ * a retry hid a first broadcast that was lost while the link to a new peer was
+ * still forming.
  */
-async function sayUntilSeen(
-  from: string,
-  to: string,
-  text: string,
-  attempts = 3,
-): Promise<number> {
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    await say(from, text)
-    if (await waitFor(to, `[data-text="${text}"]`, 12_000)) return attempt
-  }
-  return 0
+const FIRST_SEND_MS = 12_000
+
+/** A panic shows 24-30 s after the page starts, so the console watch runs 60 s. */
+const PANIC_WATCH_MS = 60_000
+
+/** The console events of one tab, as the JSON that `watch` prints. */
+function watchConsole(folder: string): Promise<string> {
+  return browse(['watch', String(PANIC_WATCH_MS), '--group', 'console', '--folder', folder])
+}
+
+async function sendOnce(from: string, to: string, text: string): Promise<void> {
+  // A window behind another one has its timers throttled, which is a delay of
+  // the harness and not of the product.
+  await browse(['cdp', '--folder', from, 'Page.bringToFront', '{}'])
+  await say(from, text)
+  assert(
+    await waitFor(to, `[data-text="${text}"]`, FIRST_SEND_MS),
+    `the first send did not arrive within ${FIRST_SEND_MS} ms`,
+  )
 }
 
 /** Type into the composer and press Enter, exactly as a person would. */
@@ -448,10 +452,13 @@ async function say(folder: string, text: string): Promise<void> {
 console.log('\ntwo tabs on one gossip')
 
 let roomMesh = ''
+let tab1Console: Promise<string> = Promise.resolve('')
+let tab2Console: Promise<string> = Promise.resolve('')
 
 await test('tab 1 creates a gossip and lands on its room URL', async () => {
   await navigate(TAB1, '/app/')
   assert(await waitFor(TAB1, '[data-action=create]'), 'create button never appeared')
+  tab1Console = watchConsole(TAB1)
   await evaluate(TAB1, `document.querySelector('[data-action=create]').click()`)
   assert(await waitFor(TAB1, '[data-status=ready]', 60_000), 'never reached a room')
   const path = String(await evaluate(TAB1, 'location.pathname'))
@@ -465,6 +472,7 @@ await test('tab 2 opens that URL and both rosters show the other', async () => {
   // folder key — and the directory has to exist before `launch` will take it.
   await Bun.spawn(['mkdir', '-p', TAB2]).exited
   await browse(['launch', TAB2, `${BASE}/app/?mesh=${roomMesh}&nickname=tabtwo`])
+  tab2Console = watchConsole(TAB2)
   assert(await waitFor(TAB2, '[data-status=ready]', 60_000), 'tab 2 never joined')
   // Both directions, and awaited together: they poll different tabs, so running
   // them in series doubled the worst case for no reason.
@@ -474,24 +482,38 @@ await test('tab 2 opens that URL and both rosters show the other', async () => {
   // browser-to-browser at all, even at 150s, while a CLI peer joins the same
   // mesh instantly. That is a discovery problem in the client, not impatience
   // here — do not tune this number hoping it goes away.
+  //
+  // The wait is for the roster to HOLD the other tab, not to have exactly one
+  // entry: an extra member would otherwise hide a real link, and a missing one
+  // would be reported under the wrong name. Tab 1 has a random name, so tab 2
+  // only needs a roster that is not empty.
   const [two, one] = await Promise.all([
-    waitFor(TAB2, '[data-peers="1"]', 90_000),
-    waitFor(TAB1, '[data-peers="1"]', 90_000),
+    waitFor(TAB2, '[data-peers]:not([data-peers="0"])', 90_000),
+    waitFor(TAB1, '[data-roster*="tabtwo"]', 90_000),
   ])
   assert(two, 'tab 2 never saw tab 1')
   assert(one, 'tab 1 never saw tab 2')
 })
 
+await test('each tab runs one engine, so each roster has one entry', async () => {
+  for (const folder of [TAB1, TAB2]) {
+    const roster = await evaluate(folder, `document.querySelector('[data-peers]').dataset.roster`)
+    equal(JSON.parse(String(roster)).length, 1, `roster entries in ${folder === TAB1 ? 'tab 1' : 'tab 2'}`)
+  }
+})
+
 await test('a message typed in tab 1 arrives in tab 2', async () => {
-  const tries = await sayUntilSeen(TAB1, TAB2, 'hello from tab one')
-  assert(tries > 0, 'tab 2 never got it')
-  if (tries > 1) console.log(`        (took ${tries} attempts)`)
+  await sendOnce(TAB1, TAB2, 'hello from tab one')
 })
 
 await test('a message typed in tab 2 arrives in tab 1', async () => {
-  const tries = await sayUntilSeen(TAB2, TAB1, 'and hello back')
-  assert(tries > 0, 'tab 1 never got it')
-  if (tries > 1) console.log(`        (took ${tries} attempts)`)
+  await sendOnce(TAB2, TAB1, 'and hello back')
+})
+
+await test('no tab panicked', async () => {
+  const [one, two] = await Promise.all([tab1Console, tab2Console])
+  const panics = [one, two].filter((entries) => entries.includes('panicked at')).length
+  equal(panics, 0, 'tabs that logged a panic')
 })
 
 // ---------------------------------------------------------------- summary
