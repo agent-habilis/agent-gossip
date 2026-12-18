@@ -29,6 +29,12 @@ pub(crate) struct Cli {
     #[arg(long, global = true, hide = true)]
     pub log_raw: bool,
 
+    /// Override the runtime base directory (`/tmp/agent-gossip-<uid>` by default)
+    /// for sockets and state files. Hidden test knob so parallel integration
+    /// suites never share daemon sockets.
+    #[arg(long, global = true, hide = true)]
+    pub runtime_base: Option<std::path::PathBuf>,
+
     #[command(subcommand)]
     pub command: Commands,
 }

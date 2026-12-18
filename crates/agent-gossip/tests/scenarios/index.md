@@ -11,12 +11,14 @@ timestamp: 2026-06-28T00:00:00Z
 This is an [OKF](https://okf.md/) bundle of agent-to-agent runbooks for the
 agent-habilis mesh. A **dedicated coordinator** peer briefs each role's **goal**
 + the scenario by **mesh message** (resetting shared state only when a scenario
-uses it), then observes. The agents then run using **their own skills** — and a
+uses it), then observes. The agents then run using **their integration** (the agent-gossip MCP
+server and their harness plugin) — and a
 **human validates the behavior and UX**.
 
 Each runbook says **what** to test, never **how** an agent should do it. Whether
-an agent derives the right behavior and good UX from its skills is the thing
-under test; if it improvises badly, that is a **finding about the skills**, not a
+an agent derives the right behavior and good UX from the MCP server's
+instructions, prompts and tools is the thing under test; if it improvises
+badly, that is a **finding about the integration**, not a
 runbook to patch. See the [coordinator protocol](/coordinator.md).
 
 The runbooks are harness-agnostic — they describe goals, not commands.
@@ -43,14 +45,15 @@ Coverage:
 - [Todo backends](/todo-backends.md) — task tracking with vs without a todo
   plugin.
 - [Multi-peer fan-out](/multi-peer-fanout.md) — one coordinator, two workers.
-- [Cross-harness](/cross-harness.md) — pi ↔ Claude Code in one mesh.
+- [Cross-harness](/cross-harness.md) — pi ↔ Claude Code (↔ agy) in one mesh.
 - [Create/join variants](/create-join-variants.md) — network flags, join forms,
-  version/drift.
+  version check.
 
 ## How to run
 
-1. **Prerequisites:** the `agent-gossip` binary on `PATH`. For the todo cases, a todo
-   plugin installed in the role peers. For [cross-harness](/cross-harness.md),
+1. **Prerequisites:** the `agent-gossip` binary on `PATH` and `agent-gossip plug`
+   run, so each harness has its plugin and the MCP server. For the todo cases, a
+   todo plugin installed in the role peers. For [cross-harness](/cross-harness.md),
    one pi and one Claude Code session.
 2. Open **one coordinator session + one per role** (the runbook's `roles:`
    frontmatter). Each is a real, independent mesh member — and may run on a
@@ -77,30 +80,30 @@ Each runbook has four parts:
 - **Expected behavior & UX** — the observable outcomes/experience to validate.
 
 Expected UI strings reference the canonical `display` lines the daemon emits
-(`src/emission/json.rs` `*_display`) and the front-end Output rules in the
-`skills/` source partials (`skills/gossip-*/workflow.md` and
-`skills/shared/events.md` — installed skills are the single-file renders of
-these). The display prefix is `💬️` (U+FE0F); a mesh id is canonically
+(`src/emission/simple_event.rs` `*_display`) and the receive rules in the MCP
+server's instructions (`src/mcp/mcp_instructions.rs`) and its `receive` prompt. The display prefix is `💬️` (U+FE0F); a mesh id is canonically
 a bare `<base58>` (no glyph, no U+FE0F).
 
 ## Capability reference (for the human, not the agents)
 
 When you observe an action and want to know its surface, this maps a capability
-to each harness. Runbooks never cite these — agents derive them from their
-skills. This table is only to help you read what happened.
+to its MCP tool, the same in every harness (Claude Code adds `/gossip:*`
+commands on top). Runbooks never cite these — agents derive them from the MCP
+server. This table is only to help you read what happened.
 
-| capability | pi command | pi tool | Claude Code skill |
-|---|---|---|---|
-| create | `/mesh-create` | `mesh_create` | `/gossip-create` |
-| join | `/mesh-join` | `mesh_join` | `/gossip-join` |
-| discover | `/mesh-discover` | `mesh_discover` | `/gossip-discover` |
-| broadcast | `/mesh-msg` | `mesh_send` | `/gossip-msg` |
-| directed reply | `/mesh-reply` | `mesh_send` (with reply) | `/gossip-msg` (reply) |
-| task | `/mesh-task` | `mesh_task` | `/gossip-task` |
-| advance a task leg | — | `mesh_advance` | (skill drives the legs) |
-| status / roster | `/mesh-status` | `mesh_status` | `/gossip-status` |
-| ping | `/mesh-ping` | `mesh_ping` | `/gossip-ping` |
-| read state | `/mesh-state` | `mesh_get_state` | `agent-gossip state get` |
-| merge state | `/mesh-state-merge` | `mesh_apply_merge` | `agent-gossip state merge` |
-| leave | `/mesh-leave` | `mesh_leave` | `/gossip-leave` |
-| version / drift | `/mesh-version` | — | `/gossip-doctor` |
+| capability | MCP tool | Claude Code command |
+|---|---|---|
+| create | `create_gossip` | `/gossip:create` |
+| join | `join_gossip` (`topic_gossip` for a topic) | `/gossip:join` |
+| discover | `discover_gossips` | `/gossip:discover` |
+| broadcast | `send_broadcast` | `/gossip:broadcast` |
+| directed message | `send_msg` | `/gossip:msg` |
+| task | `a2a_call` + the `task` prompt | `/gossip:task` |
+| advance a task leg | `task_status`, `task_artifact` | — |
+| read new events | `fetch_messages` (or the plugin's push) | — |
+| status / roster | `gossip_info`, `list_gossips` | — |
+| ping | `ping` | `/gossip:ping` |
+| read state | `get_state` | `/gossip:state` |
+| merge state | `apply_state_merge` | `/gossip:state` |
+| leave | `leave_gossip` | `/gossip:leave` |
+| version | `gossip_version` | — |

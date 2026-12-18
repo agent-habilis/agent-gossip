@@ -9,5 +9,5 @@ use crate::topic;
 /// the same string joins the same topic on any machine — no id to share.
 pub(super) async fn topic(options: TopicOpts) -> Result<()> {
     let resolved = topic::resolve_topic(options.string, options.nickname)?;
-    Box::pin(run_session(resolved, options.shared)).await
+    Box::pin(run_session(resolved, options.shared, None)).await
 }

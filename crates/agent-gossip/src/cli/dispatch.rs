@@ -5,6 +5,7 @@ use habilis_network::util::logs;
 use habilis_network::util::logs::LogConfig;
 
 use super::a2a::a2a;
+use super::ack::ack;
 use super::args::{self, Cli, Commands};
 use super::create::create;
 use super::install_tuning::install_tuning;
@@ -72,7 +73,6 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
         }
         Commands::Leave { options } => super::session::leave(options).await,
         Commands::Session { options } => super::session::session(&options),
-        Commands::SessionFile { options } => super::session_file::session_file(&options),
         Commands::BellCheck { options } => {
             if super::session::bell_check(&options).await? {
                 // 3, not 1 or 2: clap's usage error is 2, and 1 is any error.
@@ -82,6 +82,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             Ok(())
         }
         Commands::Poll { options } => poll(options).await,
+        Commands::Ack { options } => ack(options).await,
         Commands::Ping { options } => ping(options).await,
         Commands::A2a { action } => Box::pin(a2a(action)).await,
         Commands::Peers { options } => peers(options).await,
@@ -98,7 +99,14 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             directory_private,
             ping_window_secs,
             longpoll_max_ms,
+            plugin_push,
+            instructions,
         } => {
+            if instructions {
+                // One text for every delivery mode, so `--plugin-push` changes nothing here.
+                print!("{}", crate::mcp::MCP_INSTRUCTIONS);
+                return Ok(());
+            }
             // The MCP server holds no `SharedServerOpts`; install just the
             // hidden knobs the suite varies (loopback directory, short ping
             // window, short long-poll park) over the production defaults.
@@ -110,7 +118,17 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
                 longpoll_max_ms,
                 ..A2aTuning::DEFAULTS
             });
-            Box::pin(crate::mcp::run()).await
+            let daemon_tuning = crate::mcp::DaemonTuning {
+                directory_private,
+                ping_window_secs,
+                longpoll_max_ms,
+            };
+            let delivery = if plugin_push {
+                crate::mcp::Delivery::Plugin
+            } else {
+                crate::mcp::Delivery::Pull
+            };
+            Box::pin(crate::mcp::run(daemon_tuning, delivery)).await
         }
         // The manual is embedded at compile time (`include_str!`), so the
         // binary documents itself with no repo checkout.
@@ -118,10 +136,16 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
             print!("{}", include_str!("../../../../docs/manual.txt"));
             Ok(())
         }
-        // Embedded integration artifacts written to the agents' skills dirs —
+        // The embedded harness plugins and MCP entries written into each agent —
         // self-contained, no repo checkout needed (like `Man`).
-        Commands::Plug { agents, paths } => super::plug::plug(&agents, &paths),
-        Commands::Unplug { agents, paths } => super::plug::unplug(&agents, &paths),
+        Commands::Plug { agents, sync } => {
+            if sync {
+                super::plug::sync(&agents)
+            } else {
+                super::plug::plug(&agents)
+            }
+        }
+        Commands::Unplug { agents } => super::plug::unplug(&agents),
         Commands::Doctor { options } => super::doctor::run(options).await,
     }
 }

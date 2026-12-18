@@ -20,9 +20,14 @@ pub const META_REASON: &str = "mesh:reason";
 /// The initiator's one-line name for a task, so both parties label it
 /// identically. Absent on a brief from a peer that does not set it.
 pub const META_LABEL: &str = "mesh:label";
-/// Set to `true` on a check-in while the worker waits on its own user. The next status leg
-/// clears it, and a leg that leaves it out says the worker does not wait.
-pub(super) const META_WAITING_USER: &str = "mesh:waiting_user";
+/// Whom a check-in waits on: `"user"` (its own user) or `"initiator"` (parked until the
+/// initiator's next leg). The next status leg restates or clears it, and a leg that leaves it out
+/// says the worker waits on nobody.
+pub(super) const META_WAITING: &str = "mesh:waiting";
+/// Set to `true` on the initiator's follow-up that approves a result in review: the worker's daemon
+/// completes the task on it, with no turn of the worker's agent. On any other task it is an
+/// ordinary follow-up.
+pub(super) const META_APPROVE: &str = "mesh:approve";
 /// Set to `true` on the `Task` that answers an opening whose reply did not come before the
 /// deadline: the task exists on this node, and nothing says that the worker got it yet.
 pub(super) const META_UNCONFIRMED: &str = "mesh:unconfirmed";

@@ -5,7 +5,7 @@ The application crate — the A2A data model, the three frontends that expose it
 mesh underneath it is [`habilis-network`](https://github.com/agent-habilis/habilis-network).
 
 **This file is for people working on the crate.** For what agent-gossip *is*,
-how to install it, and how to use the skills, read the
+how to install it, and how to use it from an agent, read the
 [root README](../../README.md). For the user-facing command reference, run
 `agent-gossip man` (source: [`docs/manual.txt`](../../docs/manual.txt)).
 
@@ -99,7 +99,7 @@ prints the manual, `plug`/`unplug` install and remove the agent integrations,
 and `doctor` diagnoses the machine and the network.
 
 > **Output invariants.** `plug`, `unplug`, `man`, and `doctor` print for a
-> human; every other command is JSON-only, and a live skill parses each. JSON is
+> human; every other command is JSON-only, and a plugin or script parses each. JSON is
 > never colored — color lives only in `util::output` and `doctor`'s
 > `render_human`, both written through [`anstream`](https://crates.io/crates/anstream),
 > which resolves color support per stream at write time. So there is no
@@ -109,15 +109,13 @@ and `doctor` diagnoses the machine and the network.
 
 ## Reaching up out of the crate
 
-`docs/` and `skills/` stay at the repo root, so this crate reaches up for them.
+`docs/` and `plugins/` stay at the repo root, so this crate reaches up for them.
 Both paths are load-bearing:
 
-- **`build.rs`** renders the multi-file `../../skills` sources through
-  [`slot-template`](../slot-template) into the single-file `SKILL.md` tree the
-  binary embeds with `include_dir!`, then emits a fingerprint of the *generated*
-  output — `include_dir!` is otherwise untracked on stable, and fingerprinting
-  the sources would miss renderer-only changes. Adding a skill needs no change
-  to `build.rs`.
+- **`build.rs`** stages the harness plugins under `../../plugins` (Claude Code,
+  agy, pi) into `$OUT_DIR`, leaving out tests, docs and type stubs, and the
+  binary embeds them with `include_dir!` for `plug`. It emits a fingerprint of
+  the staged output, since `include_dir!` is otherwise untracked on stable.
 - **The manual** is an `include_str!` of `../../../../docs/manual.txt` from
   `src/{cli,mcp}/mod.rs`. Edit that file to change `agent-gossip man`.
 

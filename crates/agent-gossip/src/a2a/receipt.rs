@@ -38,16 +38,14 @@ pub(crate) async fn send_receipt(
     }
 }
 
-/// Send a `read` receipt for each directed frame that a foreground read with
-/// this cursor is about to serve. The bell is not a reader, so a long poll
-/// sends none.
+/// Send the `read` receipts that foreground reads owe: one for each directed frame they served
+/// since the last call.
 pub(crate) async fn send_read_receipts(
     app: &mut A2aApp,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
-    after: Option<u64>,
 ) {
-    for (to, ref_id) in app.surfaced.read_targets(after, &context.our_pubkey) {
+    for (to, ref_id) in app.surfaced.take_read_targets(&context.our_pubkey) {
         let receipt = Receipt {
             ref_id,
             state: ReceiptState::Read,

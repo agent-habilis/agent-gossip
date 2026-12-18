@@ -1,15 +1,9 @@
-//! Render the multi-file `skills/` sources into the single-file SKILL.md tree
-//! the binary embeds (`src/cli/agent.rs` `include_dir!($OUT_DIR/skills)`), and
-//! emit a fingerprint of the *generated* output so editing a source or the
-//! renderer itself forces a rebuild (`include_dir!` is otherwise untracked on
-//! stable, and fingerprinting the sources would miss renderer-only changes).
-//!
-//! One `SKILL.md` per skill is the runtime contract: an agent invoking a skill
-//! gets the whole procedure in the file it was already handed — zero extra
-//! read round-trips. The sources stay multi-file for reuse; each SKILL.md
-//! template declares its own sources with `<!-- include path="..." -->`
-//! directives that `slot-template` expands at build time, so adding a skill
-//! needs no change here.
+//! Stage the harness plugins that `agent-gossip plug` installs into
+//! `$OUT_DIR` (`src/cli/agent.rs` embeds them with `include_dir!`), leaving
+//! out tests, docs and build cruft, and emit a fingerprint of the staged
+//! output so editing a plugin forces a rebuild (`include_dir!` is otherwise
+//! untracked on stable). A link in a plugin folder (the pi extension's and the
+//! agy plugin's `gossip-core.ts`) is staged as a copy of the file it names.
 //!
 //! Also stamps the build's git identity into `VERGEN_GIT_SHA` /
 //! `VERGEN_GIT_DIRTY`, which [`agent_gossip::version`] splices into every
@@ -33,26 +27,76 @@ use std::path::{Path, PathBuf};
 
 use vergen_gitcl::{Emitter, GitclBuilder};
 
-/// Names never staged/embedded — shared verbatim with `src/cli/agent.rs`'s
-/// write-out filter via one `include!`d fragment, so staging and write-out can
-/// never disagree (the binary never carries a file it would discard on install).
-///
-/// `include!` forces a compile-time `env!`, which bakes the path into the
-/// cached build-script binary: after the checkout moves, this reads the *old*
-/// location until something recompiles the script (`cargo clean -p
-/// agent-gossip`). Tolerable here because the fragment rarely changes and a
-/// deleted old path fails the compile loudly — but never copy this pattern
-/// for paths read at script runtime; see [`skills_dir`].
-const SKIP: &[&str] = include!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/src/cli/embed_skip.rs"
-));
+/// Names never staged or embedded: tests, docs, build cruft, local deps, and the
+/// type stubs that `claude plugin test` generates (`types`, and the
+/// `tsconfig.json` that extends them).
+const SKIP: &[&str] = &[
+    "tests",
+    "node_modules",
+    ".git",
+    ".DS_Store",
+    "bun.lock",
+    ".claude",
+    "biome.json",
+    "AGENTS.md",
+    "README.md",
+    "types",
+    "tsconfig.json",
+];
+
+/// Each staged plugin: its source folder under `plugins/`, and its folder
+/// under `$OUT_DIR`.
+const PLUGINS: &[(&str, &str)] = &[
+    ("claude-code", "claude-code-plugin"),
+    ("claude-code-ui", "claude-code-ui-plugin"),
+    ("agy", "agy-plugin"),
+    ("pi/agent-gossip", "pi-extension"),
+];
+
+/// Folders one plugin borrows from another at staging: the agy plugin serves the
+/// Claude Code plugin's `/gossip:*` skills, which drive only the MCP tools, and
+/// the pi extension reads them as its `/gossip-*` commands, so every harness gets
+/// the same commands from one source.
+const SHARED: &[(&str, &str)] = &[
+    ("claude-code/skills", "agy-plugin/skills"),
+    ("claude-code/skills", "pi-extension/skills"),
+];
+
+/// The server playbook the pi extension runs as `/gossip-receive`, which no
+/// skill carries. The Claude Code plugin leaves it out: its push makes it moot.
+const PI_PLAYBOOK: &str = "receive.md";
+
+/// The skills that run a server playbook carry its text word for word, so the
+/// `/gossip:*` command and the MCP prompt of the same name never drift apart.
+const PLAYBOOK_SKILLS: &[&str] = &["orchestrate", "review", "task"];
 
 fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let generated = out_dir.join("skills");
-    render_skills(&skills_dir(), &generated);
-    emit_embed_fingerprint(&generated);
+    let mut hasher = DefaultHasher::new();
+    for (source, staged) in PLUGINS {
+        let dest = out_dir.join(staged);
+        stage_plugin(&plugins_dir().join(source), &dest);
+    }
+    for (source, staged) in SHARED {
+        copy_plugin_tree(&plugins_dir().join(source), &out_dir.join(staged));
+    }
+    let pi_prompts = out_dir.join("pi-extension/prompts");
+    std::fs::create_dir_all(&pi_prompts)
+        .unwrap_or_else(|error| panic!("mkdir {}: {error}", pi_prompts.display()));
+    let playbook = prompts_dir().join(PI_PLAYBOOK);
+    std::fs::copy(&playbook, pi_prompts.join(PI_PLAYBOOK))
+        .unwrap_or_else(|error| panic!("copy {}: {error}", playbook.display()));
+    check_playbook_skills();
+    for (_, staged) in PLUGINS {
+        let dest = out_dir.join(staged);
+        hash_dir(&dest, &dest, &mut hasher);
+    }
+    println!("cargo:rerun-if-changed=../../plugins");
+    println!("cargo:rerun-if-changed=src/mcp/prompts");
+    println!(
+        "cargo:rustc-env=AGENT_GOSSIP_EMBED_FINGERPRINT={:016x}",
+        hasher.finish()
+    );
     emit_git_stamp();
 }
 
@@ -68,72 +112,106 @@ fn emit_git_stamp() {
         .and_then(|emitter| emitter.emit());
 }
 
-/// `skills/` sits at the workspace root, two levels above this package. Anchored
-/// to `CARGO_MANIFEST_DIR` rather than the CWD, which cargo only *happens* to set
-/// to the package dir — an absolute source path also keeps the `<!-- include -->`
-/// directives inside each template resolving against a real base.
+/// `plugins/` sits at the workspace root, two levels above this package.
 ///
 /// Read at script *runtime*, never via `env!`: the compile-time macro bakes
 /// the path into the cached build-script binary, and after the checkout moves
-/// the script keeps rendering the old location's skills — fresh mtimes, stale
+/// the script keeps staging the old location's plugins — fresh mtimes, stale
 /// content, no error as long as the old path exists.
-fn skills_dir() -> PathBuf {
+fn plugins_dir() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    Path::new(&manifest_dir).join("../../skills")
+    Path::new(&manifest_dir).join("../../plugins")
 }
 
-/// Expand every `skills/gossip-*/SKILL.md` template into `dest`, one
-/// self-contained `SKILL.md` per skill. `shared/` is never emitted.
-fn render_skills(src: &Path, dest: &Path) {
+/// The MCP prompts of the server, which `src/mcp/prompt_catalog.rs` embeds.
+fn prompts_dir() -> PathBuf {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    Path::new(&manifest_dir).join("src/mcp/prompts")
+}
+
+/// Fail the build when a playbook skill no longer carries its prompt's text.
+fn check_playbook_skills() {
+    for name in PLAYBOOK_SKILLS {
+        let prompt_path = prompts_dir().join(format!("{name}.md"));
+        let skill_path = plugins_dir().join(format!("claude-code/skills/{name}/SKILL.md"));
+        let prompt = std::fs::read_to_string(&prompt_path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", prompt_path.display()));
+        let skill = std::fs::read_to_string(&skill_path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", skill_path.display()));
+        assert!(
+            skill.contains(prompt.trim()),
+            "{} must carry {} word for word: copy the prompt into the skill",
+            skill_path.display(),
+            prompt_path.display(),
+        );
+    }
+}
+
+/// Copy one plugin folder into `dest`, skipping `SKIP` entries, and stamp the
+/// version of its manifest from `CARGO_PKG_VERSION`, so the plugin version
+/// moves with the binary that installs it. Claude Code keeps the manifest in
+/// `.claude-plugin/`, agy at the plugin's root.
+fn stage_plugin(src: &Path, dest: &Path) {
     if dest.exists() {
         std::fs::remove_dir_all(dest)
             .unwrap_or_else(|error| panic!("clear {}: {error}", dest.display()));
     }
-
-    let entries: std::fs::ReadDir =
-        std::fs::read_dir(src).unwrap_or_else(|error| panic!("read {}: {error}", src.display()));
-    let paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    let is_gossip_name = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with("gossip-");
-    let mut skills: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_dir()).collect();
-    skills.retain(|path| path.file_name().is_some_and(is_gossip_name));
-    skills.sort();
-
-    let mut loader = |path: &Path| std::fs::read_to_string(path).map_err(|error| error.to_string());
-    for skill_dir in skills {
-        let skill = skill_dir
-            .file_name()
-            .expect("skill dir has a name")
-            .to_string_lossy()
-            .into_owned();
-        let rendered = slot_template::expand(&skill_dir.join("SKILL.md"), &[], &mut loader)
-            .unwrap_or_else(|error| panic!("skills/{skill}/SKILL.md: {error}"));
-        let out = dest.join(&skill);
-        std::fs::create_dir_all(&out)
-            .unwrap_or_else(|error| panic!("mkdir {}: {error}", out.display()));
-        std::fs::write(out.join("SKILL.md"), rendered)
-            .unwrap_or_else(|error| panic!("write {}/SKILL.md: {error}", out.display()));
+    copy_plugin_tree(src, dest);
+    for manifest in [".claude-plugin/plugin.json", "plugin.json"] {
+        let manifest_path = dest.join(manifest);
+        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+            let pkg_version = env!("CARGO_PKG_VERSION");
+            let stamped = stamp_plugin_version(&raw, pkg_version);
+            std::fs::write(&manifest_path, stamped)
+                .unwrap_or_else(|error| panic!("write {}: {error}", manifest_path.display()));
+        }
     }
 }
 
-/// Hash the generated tree and publish it as `AGENT_GOSSIP_EMBED_FINGERPRINT`.
-/// `agent.rs` reads it via `env!`, so a changed fingerprint recompiles that
-/// module and re-expands the `include_dir!` embed. Hashing the *output* (not
-/// the `skills/` sources) also catches renderer changes in this script and
-/// the `slot-template` crate; `rerun-if-changed` makes the script re-run when
-/// a source changes.
-fn emit_embed_fingerprint(generated: &Path) {
-    println!("cargo:rerun-if-changed=../../skills");
-    let mut hasher = DefaultHasher::new();
-    hash_dir(generated, generated, &mut hasher);
-    println!(
-        "cargo:rustc-env=AGENT_GOSSIP_EMBED_FINGERPRINT={:016x}",
-        hasher.finish()
-    );
+fn stamp_plugin_version(raw: &str, version: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        if line.trim_start().starts_with("\"version\":") {
+            let indent_len = line.len() - line.trim_start().len();
+            let indent = &line[..indent_len];
+            let suffix = if line.trim_end().ends_with(',') {
+                ","
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "{indent}\"version\": \"{version}\"{suffix}");
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
-/// Feed `dir`'s skip-filtered tree (root-relative paths + file bytes) into
-/// `hasher`, in a deterministic order so the fingerprint is stable across
-/// builds and machines (`OUT_DIR` itself never taints the hash).
+fn copy_plugin_tree(src: &Path, dest: &Path) {
+    std::fs::create_dir_all(dest)
+        .unwrap_or_else(|error| panic!("mkdir {}: {error}", dest.display()));
+    let entries =
+        std::fs::read_dir(src).unwrap_or_else(|error| panic!("read {}: {error}", src.display()));
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if SKIP.iter().any(|skip| name == **skip) {
+            continue;
+        }
+        let src_path = entry.path();
+        let dest_path = dest.join(&name);
+        if src_path.is_dir() {
+            copy_plugin_tree(&src_path, &dest_path);
+        } else {
+            std::fs::copy(&src_path, &dest_path)
+                .unwrap_or_else(|error| panic!("copy {}: {error}", src_path.display()));
+        }
+    }
+}
+
+/// Feed `dir`'s staged tree (root-relative paths + file bytes) into `hasher`,
+/// in a deterministic order so the fingerprint is stable across builds and
+/// machines (`OUT_DIR` itself never taints the hash).
 fn hash_dir(root: &Path, dir: &Path, hasher: &mut DefaultHasher) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
@@ -141,9 +219,6 @@ fn hash_dir(root: &Path, dir: &Path, hasher: &mut DefaultHasher) {
     let mut entries: Vec<_> = read.flatten().collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
-        if SKIP.iter().any(|skip| entry.file_name() == **skip) {
-            continue;
-        }
         let path = entry.path();
         path.strip_prefix(root)
             .expect("entry lives under the hashed root")

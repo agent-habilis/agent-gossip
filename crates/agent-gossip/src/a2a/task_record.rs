@@ -30,14 +30,14 @@ use tokio::sync::oneshot;
 
 use super::extensions::META_SEQ;
 use super::status_update_params::{BeatExtras, Progress};
-use super::{META_REASON, TaskId, TaskState, status_update_params, wire};
+use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
 use crate::a2a::{broadcast_params, tuning};
 use crate::emission;
-use crate::output_event::{CheckinNotice, GapNotice, OverdueNotice};
+use crate::output_event::{CheckinNotice, GapNotice, LegNews, OverdueNotice};
 
 /// My part in a task: did I open it (client side), or receive the offer
 /// (the worker — the task's A2A server)?
@@ -67,6 +67,21 @@ pub(crate) enum CancelDelivery {
     Unconfirmed,
 }
 
+/// Where a task stands on the worker's result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Review {
+    /// No result waits: the task is at work, or parked on a question.
+    Clear,
+    /// A result arrived and waits on the initiator's review.
+    Awaiting,
+    /// The initiator approved the result, so the worker's daemon completes the task: the end that
+    /// follows is the one this node asked for. Only the initiator holds it. The answer to the
+    /// approving call already shows the end on our builds, and this keeps that answer from reading
+    /// as a lost end; it also keeps quiet the `completed` leg that overtakes the answer or comes
+    /// without one, and the end of a worker on another build that completes by hand.
+    Approved,
+}
+
 #[derive(Debug)]
 pub(crate) struct TaskRecord {
     /// The other party's key. It is the identity: a nickname is a label that two live keys can
@@ -79,11 +94,11 @@ pub(crate) struct TaskRecord {
     /// `Submitted` is the not-yet-accepted opening; terminal states freeze
     /// the record.
     pub state: TaskState,
-    /// Local UX hint: the task is parked in `input-required` because an
-    /// artifact arrived (awaiting the initiator's approval), rather than
-    /// because the worker asked a question. Derived from the artifact leg — no
-    /// wire marker.
-    pub review: bool,
+    /// Where the task stands on a result: parked in `input-required` because an artifact arrived
+    /// (awaiting the initiator's review), rather than because the worker asked a question, or
+    /// approved by the initiator so that the worker's daemon completes it. Derived from the legs;
+    /// on the wire only `mesh:review` (awaiting) shows.
+    pub review: Review,
     /// Local-clock instant of the last leg (inbound or our own, **including**
     /// the daemon's own keepalive) — the terminal GC reads this, never the wire
     /// `ts` (which can skew).
@@ -96,11 +111,20 @@ pub(crate) struct TaskRecord {
     /// the shared clock our own beats would keep a task alive after the peer
     /// daemon died.
     pub last_peer_activity: Instant,
+    /// When the worker's agent last sent a leg that is news, not a beat: the leg that arrived on
+    /// the sender's record, the own leg on the worker's. Unlike `last_skill_activity`, the
+    /// sender's follow-ups leave it alone, so the worker's beat and the sender's alarm state how
+    /// long the worker has really been silent after a nudge restarted the alarm clock.
+    pub last_worker_leg: Instant,
     /// The check-in clock: the local-clock instant of the last leg an agent sent, on either side.
     /// Beats never touch it, and neither does a `GetTask` snapshot, so it measures how long both
     /// agents have left the task alone. It times the reminder and the alarm, and a forgotten task
     /// stops being beaten.
     pub last_skill_activity: Instant,
+    /// The wall clock of `last_skill_activity`, for the task list file. An `Instant` stops while
+    /// the machine sleeps and the wall clock does not, so a time derived from one fixed pairing
+    /// of the two drifts back by every sleep.
+    pub last_skill_unix: UnixSecs,
     /// The progress of the last check-in the record took in. The quarter wake compares against
     /// it, so a beat never moves it.
     pub last_progress: Option<Progress>,
@@ -111,10 +135,10 @@ pub(crate) struct TaskRecord {
     /// observation takes it over only with a higher seq, so a beat that a relay delivers late
     /// cannot show an older progress.
     pub shown_seq: u64,
-    /// Whether the worker waits on its own user, from the `mesh:waiting_user` key of its last
-    /// status leg. A label only: it does not move the check-in clock. A check-in without it
-    /// clears it.
-    pub waiting_user: bool,
+    /// Whom the worker waits on, from the `mesh:waiting` key of its last status leg. A check-in
+    /// without it clears it, and so does an end. A wait on the initiator also ends with the
+    /// initiator's next leg, and stops the check-in clock while it lasts.
+    pub waiting: Waiting,
     /// What changed, from the last check-in leg, capped. Not replayed.
     pub status_text: Option<String>,
     /// Whether the cap cut `status_text`.
@@ -127,6 +151,10 @@ pub(crate) struct TaskRecord {
     /// When this node last raised a reminder (worker) or an alarm (sender), so
     /// one task raises one per interval. Any check-in activity clears it.
     pub last_notice: Option<Instant>,
+    /// How many alarms this sender raised since the worker's agent last sent a leg. Unlike
+    /// `last_notice`, the sender's own follow-ups leave it alone, so the nudges they answer stay
+    /// counted. Bounded: one saturating `u32` per record.
+    pub overdue_alarms: u32,
     /// The last beat of the worker, for the alarm line.
     pub peer_beat: Option<PeerBeat>,
     /// The `mesh:seq` of the last leg that this node sent in the task. The initiator's opening is
@@ -173,20 +201,23 @@ impl TaskRecord {
             peer,
             role,
             state,
-            review: false,
+            review: Review::Clear,
             last_activity: now,
             last_sent: now,
             last_peer_activity: now,
+            last_worker_leg: now,
             last_skill_activity: now,
+            last_skill_unix: UnixSecs::now(),
             last_progress: None,
             shown_progress: None,
             shown_seq: 0,
-            waiting_user: false,
+            waiting: Waiting::Nobody,
             status_text: None,
             status_truncated: false,
             label: None,
             unanswered: None,
             last_notice: None,
+            overdue_alarms: 0,
             peer_beat: None,
             seq: 0,
             applied_seq: 0,
@@ -200,8 +231,8 @@ impl TaskRecord {
     /// for, so a late leg is still recognized as a duplicate and not as an unknown task.
     pub(crate) fn close(&mut self, state: TaskState, now: Instant) {
         self.state = state;
-        self.review = false;
-        self.waiting_user = false;
+        self.review = Review::Clear;
+        self.waiting = Waiting::Nobody;
         self.last_activity = now;
     }
 
@@ -226,7 +257,7 @@ impl TaskRecord {
                 None
             },
             checkin_age_secs: from_worker
-                .then(|| now.duration_since(self.last_skill_activity).as_secs()),
+                .then(|| now.duration_since(self.last_worker_leg).as_secs()),
             seq: from_worker.then_some(self.applied_seq),
         }
     }
@@ -377,8 +408,9 @@ pub(crate) struct Applied {
     /// the peer, and its task is still open. A leg that is not news is dropped whole: it stays off
     /// the surface, and it moves no state and no clock.
     pub news: bool,
-    /// Whether a check-in put the progress in another quarter.
-    pub quarter_moved: bool,
+    /// What the leg is news of beyond its state: a check-in's move, or an end that this node
+    /// asked for.
+    pub leg_news: LegNews,
     /// What a beat of the peer calls for, if it calls for anything.
     pub beat: Option<BeatAction>,
 }
@@ -387,7 +419,7 @@ impl Applied {
     /// A leg that belongs to no task, or to a task of another peer.
     const NONE: Self = Self {
         news: false,
-        quarter_moved: false,
+        leg_news: LegNews::Quiet,
         beat: None,
     };
 }
@@ -440,7 +472,7 @@ fn facts_of_frame(frame: &Authored, mine: bool, now: Instant) -> Option<Facts> {
             } else {
                 if payload.status.state == TaskState::Working {
                     facts.checkin = Some(CheckinFields {
-                        waiting_user: status_update_params::status_waiting_user(&payload),
+                        waiting: status_update_params::status_waiting(&payload),
                         progress: status_update_params::leg_progress(&payload),
                     });
                 }
@@ -514,6 +546,13 @@ pub(crate) fn apply_leg(
         };
     }
     let taken_in = tasks.get(task_id).map_or(0, |rec| rec.peer_seq);
+    // Read before the leg closes the record, which clears the review: the worker's `completed` on
+    // a result this node approved is the end it asked for.
+    let approved_end = !mine
+        && facts.kind == LegKind::Status(TaskState::Completed)
+        && tasks
+            .get(task_id)
+            .is_some_and(|rec| rec.review == Review::Approved && rec.peer_key == *peer_key);
     let fresh = mine || facts.kind == LegKind::Beat || facts.seq.is_some_and(|seq| seq > taken_in);
     let reach = apply(
         tasks,
@@ -566,7 +605,7 @@ pub(crate) fn apply_leg(
         record.applied_seq = record.applied_seq.max(seq);
     }
     let from_peer_beat = facts.kind == LegKind::Beat && !mine;
-    let quarter_moved = record_frame_facts(tasks, task_id, &facts, (mine, fresh));
+    let checkin = record_frame_facts(tasks, task_id, &facts, (mine, fresh));
     let finished = closed.get(task_id).is_some();
     let repair = from_peer_beat
         && tasks
@@ -574,7 +613,13 @@ pub(crate) fn apply_leg(
             .is_some_and(|rec| asks_for_repair(rec, facts.seq, now));
     Applied {
         news: fresh && !finished && reach != Reach::Unknown,
-        quarter_moved: quarter_moved && !finished,
+        leg_news: if finished {
+            LegNews::Quiet
+        } else if approved_end {
+            LegNews::Expected
+        } else {
+            checkin
+        },
         beat: repair.then_some(BeatAction::Ask),
     }
 }
@@ -611,15 +656,15 @@ fn owes_end(rec: &TaskRecord) -> bool {
 }
 
 /// Keep what a frame says beyond the state: the age of a beat and the progress it replays, and
-/// the flag, the text and the progress of a check-in. Says whether a check-in moved the quarter.
+/// the wait, the text and the progress of a check-in. Says what a check-in is news of.
 fn record_frame_facts(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     task_id: &TaskId,
     facts: &Facts,
     (mine, fresh): (bool, bool),
-) -> bool {
+) -> LegNews {
     let Some(rec) = tasks.get_mut(task_id) else {
-        return false;
+        return LegNews::Quiet;
     };
     // Only a beat from the other party says anything about its age, and a beat that a relay
     // delivers behind a newer one, or again, says nothing. The progress that the beat replays
@@ -643,14 +688,11 @@ fn record_frame_facts(
     // waits for nothing.
     let from_worker = mine == (rec.role == TaskRole::Receiver);
     let current = from_worker && fresh;
-    let mut quarter_moved = false;
+    let mut news = LegNews::Quiet;
     match facts.kind {
-        LegKind::Status(_) if rec.state.is_terminal() => rec.waiting_user = false,
+        LegKind::Status(_) if rec.state.is_terminal() => rec.waiting = Waiting::Nobody,
         LegKind::Status(_) if current => {
-            quarter_moved = facts
-                .checkin
-                .as_ref()
-                .is_some_and(|checkin| quarter_changed(rec.last_progress, checkin.progress));
+            news = checkin_news(rec, facts.checkin.as_ref());
             if let Some(capped) = &facts.text {
                 rec.status_text = Some(capped.text.clone());
                 rec.status_truncated = capped.truncated;
@@ -660,22 +702,38 @@ fn record_frame_facts(
         // A delivered result answers whatever the worker waited on, and no check-in needs to
         // say so.
         LegKind::Artifact if current && !rec.state.is_terminal() => {
-            rec.waiting_user = false;
+            rec.waiting = Waiting::Nobody;
         }
         LegKind::Offer | LegKind::Text | LegKind::Beat | LegKind::Status(_) | LegKind::Artifact => {
         }
     }
-    quarter_moved
+    news
+}
+
+/// What a current check-in is news of, read before the record takes it in. A park that is new is
+/// news: it stops the initiator's alarm by the worker's word alone, so the initiator hears it once.
+/// A check-in that restates the park is not.
+fn checkin_news(rec: &TaskRecord, checkin: Option<&CheckinFields>) -> LegNews {
+    let Some(checkin) = checkin else {
+        return LegNews::Quiet;
+    };
+    if checkin.waiting == Waiting::Initiator && rec.waiting != Waiting::Initiator {
+        LegNews::Parked
+    } else if quarter_changed(rec.last_progress, checkin.progress) {
+        LegNews::QuarterMoved
+    } else {
+        LegNews::Quiet
+    }
 }
 
 /// Keep what a status leg says about the work. A check-in sets the flag, the
 /// text and the progress it carries; any other status leg clears the flag.
 fn record_checkin(rec: &mut TaskRecord, checkin: Option<&CheckinFields>, seq: Option<u64>) {
     let Some(checkin) = checkin else {
-        rec.waiting_user = false;
+        rec.waiting = Waiting::Nobody;
         return;
     };
-    rec.waiting_user = checkin.waiting_user;
+    rec.waiting = checkin.waiting;
     if checkin.progress.is_some() {
         rec.last_progress = checkin.progress;
         // A beat that overtook this check-in may have shown a newer progress already.
@@ -688,7 +746,7 @@ fn record_checkin(rec: &mut TaskRecord, checkin: Option<&CheckinFields>, seq: Op
 
 /// The check-in fields of a `working` status leg.
 struct CheckinFields {
-    waiting_user: bool,
+    waiting: Waiting,
     progress: Option<Progress>,
 }
 
@@ -782,16 +840,28 @@ fn skew_between(sent_at: UnixSecs, now: UnixSecs, timeout_secs: u64) -> Option<C
 }
 
 /// Whether the check-in clock runs: only while the worker holds the ball. A
-/// question or an artifact waiting on the sender stops it.
+/// question or an artifact waiting on the sender stops it, and so does a park: the worker owes
+/// nothing until the initiator's next leg.
 fn clock_runs(rec: &TaskRecord) -> bool {
     matches!(rec.state, TaskState::Submitted | TaskState::Working)
+        && rec.waiting != Waiting::Initiator
 }
 
-/// How long the worker's agent has gone without a check-in: the smaller of the
-/// age here (last leg received) and the age in the worker's last beat, so one
-/// lost silent check-in raises no false alarm.
+/// How long the worker's agent has gone without a check-in, as the alarm clock counts it: from
+/// the last leg of either agent, so a follow-up of the sender restarts it.
 fn checkin_age(rec: &TaskRecord, now: Instant) -> Duration {
-    let local = now.duration_since(rec.last_skill_activity);
+    with_beat_age(rec, now, now.duration_since(rec.last_skill_activity))
+}
+
+/// How long the worker's agent has really been silent, for the line of the alarm: a follow-up of
+/// the sender does not shorten it.
+fn worker_silence(rec: &TaskRecord, now: Instant) -> Duration {
+    with_beat_age(rec, now, now.duration_since(rec.last_worker_leg))
+}
+
+/// The smaller of the `local` age and the age in the worker's last beat, so one lost silent
+/// check-in raises no false alarm.
+fn with_beat_age(rec: &TaskRecord, now: Instant, local: Duration) -> Duration {
     let stated = rec.peer_beat.and_then(|beat| {
         beat.checkin_age_secs
             .map(|age| Duration::from_secs(age).saturating_add(now.duration_since(beat.at)))
@@ -870,16 +940,18 @@ pub(crate) fn due_checkins(
                 let age = checkin_age(rec, now);
                 if age >= interval.saturating_mul(2) {
                     rec.last_notice = Some(now);
+                    rec.overdue_alarms = rec.overdue_alarms.saturating_add(1);
                     let not_picked_up = rec.state == TaskState::Submitted;
                     let label = rec.label.clone();
-                    let waiting_user = rec.waiting_user;
+                    let waiting = rec.waiting;
                     overdue.push(OverdueNotice {
                         task_id: task_id.clone(),
                         peer: rec.peer.clone(),
                         label,
-                        age_secs: age.as_secs(),
-                        waiting_user,
+                        age_secs: worker_silence(rec, now).as_secs(),
+                        waiting,
                         not_picked_up,
+                        alarm: rec.overdue_alarms,
                     });
                 }
             }
@@ -1045,7 +1117,7 @@ pub(crate) struct Snapshot {
     pub(crate) progress: Option<Progress>,
     /// What the worker said last, which is the question when it asked one.
     pub(crate) text: Option<status_update_params::CappedText>,
-    pub(crate) waiting_user: bool,
+    pub(crate) waiting: Waiting,
     pub(crate) review: bool,
 }
 
@@ -1069,7 +1141,9 @@ pub(crate) struct ReconcileParams<'caller> {
 ///
 /// Returns the event for a sender that must answer when the snapshot moved the task into
 /// `input-required`, since the question that put it there is the one leg that cannot be repaired
-/// without the agent reading it again.
+/// without the agent reading it again, and for an end, so that the task list of the sender ends the
+/// row: the end leg that comes after the snapshot is a replay, kept off the surface. An end that an
+/// approval asked for is marked `approved`, and wakes no one.
 pub(crate) fn reconcile_initiator(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     params: ReconcileParams<'_>,
@@ -1097,12 +1171,19 @@ pub(crate) fn reconcile_initiator(
     rec.asked_at = None;
     let seq = snapshot.seq.filter(|seq| *seq > rec.peer_seq)?;
     rec.peer_seq = seq;
+    // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
+    // agent already knows. Read before the end clears the review.
+    let approved_end = snapshot.state == TaskState::Completed && rec.review == Review::Approved;
     if snapshot.state.is_terminal() {
         rec.close(snapshot.state, now);
     } else {
         rec.state = snapshot.state;
-        rec.review = snapshot.review;
-        rec.waiting_user = snapshot.waiting_user;
+        rec.review = if snapshot.review {
+            Review::Awaiting
+        } else {
+            Review::Clear
+        };
+        rec.waiting = snapshot.waiting;
     }
     if let Some(capped) = &snapshot.text {
         rec.status_text = Some(capped.text.clone());
@@ -1113,14 +1194,23 @@ pub(crate) fn reconcile_initiator(
         rec.shown_seq = seq;
     }
     let parked = snapshot.state == TaskState::InputRequired;
-    (parked || snapshot.state.is_terminal()).then(|| gap_notice(task_id, rec, &snapshot))
+    (parked || snapshot.state.is_terminal())
+        .then(|| gap_notice(task_id, rec, &snapshot, approved_end))
 }
 
 /// The notice for a snapshot that moved the task where a lost leg would have: into a question, or
 /// to its end. A snapshot in review carries no text: what the worker said last is then an older
 /// check-in, and the result that parked the task is the leg that was lost.
-fn gap_notice(task_id: &TaskId, rec: &TaskRecord, snapshot: &Snapshot) -> GapNotice {
-    let capped = snapshot.text.as_ref().filter(|_| !rec.review);
+fn gap_notice(
+    task_id: &TaskId,
+    rec: &TaskRecord,
+    snapshot: &Snapshot,
+    approved: bool,
+) -> GapNotice {
+    let capped = snapshot
+        .text
+        .as_ref()
+        .filter(|_| rec.review != Review::Awaiting);
     let text = capped.map(|capped| capped.text.clone());
     GapNotice {
         task_id: task_id.clone(),
@@ -1129,7 +1219,8 @@ fn gap_notice(task_id: &TaskId, rec: &TaskRecord, snapshot: &Snapshot) -> GapNot
         state: snapshot.state,
         text,
         truncated: capped.is_some_and(|capped| capped.truncated),
-        review: rec.review,
+        review: rec.review == Review::Awaiting,
+        approved,
     }
 }
 
@@ -1191,6 +1282,19 @@ pub(crate) fn note_follow_up_sent(
         },
         now,
     );
+}
+
+/// Record that the follow-up just sent approved the result in review: the worker's daemon completes
+/// the task on it, so the `completed` that follows is the end this node asked for. The follow-up
+/// itself went through [`note_follow_up_sent`], which handed the task back to the worker and keeps
+/// the clock running: an approval that is lost raises the alarm like any unanswered leg.
+pub(crate) fn note_approval_sent(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId) {
+    if let Some(rec) = tasks
+        .get_mut(task_id)
+        .filter(|rec| rec.role == TaskRole::Initiator && !rec.state.is_terminal())
+    {
+        rec.review = Review::Approved;
+    }
 }
 
 /// The seq that the next leg of `task_id` takes, when we hold the task. Nothing is consumed until
@@ -1285,8 +1389,8 @@ pub(crate) fn apply(
     let accepted = advance(rec, leg.kind, leg.mine);
     // A task that this leg ended waits for no review and on no one.
     if rec.state.is_terminal() {
-        rec.review = false;
-        rec.waiting_user = false;
+        rec.review = Review::Clear;
+        rec.waiting = Waiting::Nobody;
     }
     // Any leg of the peer shows that the peer is alive, accepted or not.
     rec.last_activity = now;
@@ -1300,9 +1404,19 @@ pub(crate) fn apply(
     }
     if leg.kind != LegKind::Beat && leg.news {
         rec.last_skill_activity = now;
+        rec.last_skill_unix = UnixSecs::now();
         rec.last_notice = None;
         if leg.mine && rec.role == TaskRole::Receiver {
             rec.unanswered = None;
+        }
+        // A leg of the initiator is what a park waits for, so the worker is on the clock again,
+        // and must park again if there is still nothing to do.
+        if leg.kind == LegKind::Text && rec.waiting == Waiting::Initiator {
+            rec.waiting = Waiting::Nobody;
+        }
+        if leg.mine == (rec.role == TaskRole::Receiver) {
+            rec.last_worker_leg = now;
+            rec.overdue_alarms = 0;
         }
     }
     Reach::Live
@@ -1345,7 +1459,7 @@ fn advance(rec: &mut TaskRecord, kind: LegKind, mine: bool) -> bool {
                 ) =>
         {
             rec.state = TaskState::Working;
-            rec.review = false;
+            rec.review = Review::Clear;
             true
         }
         // The worker asks a question → the initiator owes the answer.
@@ -1357,7 +1471,7 @@ fn advance(rec: &mut TaskRecord, kind: LegKind, mine: bool) -> bool {
                 ) =>
         {
             rec.state = TaskState::InputRequired;
-            rec.review = false;
+            rec.review = Review::Clear;
             true
         }
         // A message into the task (the initiator's answer / approval / change request, or the
@@ -1367,7 +1481,7 @@ fn advance(rec: &mut TaskRecord, kind: LegKind, mine: bool) -> bool {
         LegKind::Text => {
             if sender == TaskRole::Initiator && rec.state == TaskState::InputRequired {
                 rec.state = TaskState::Working;
-                rec.review = false;
+                rec.review = Review::Clear;
             }
             true
         }
@@ -1383,7 +1497,7 @@ fn advance(rec: &mut TaskRecord, kind: LegKind, mine: bool) -> bool {
                 ) =>
         {
             rec.state = TaskState::InputRequired;
-            rec.review = true;
+            rec.review = Review::Awaiting;
             true
         }
         // Native A2A: the worker (server) drives its own task to `completed`, after the
@@ -1867,13 +1981,15 @@ mod tests {
     use habilis_network::protocol::{AuthorKey, Identity, Message, Nickname, UnixSecs};
 
     use super::{
-        IngestLegParams, LegInfo, LegKind, TaskRecord, TaskRole, TaskState, Unanswered, apply,
+        IngestLegParams, LegInfo, LegKind, Reach, Review, TaskRecord, TaskRole, TaskState,
+        Unanswered, apply,
     };
     use crate::a2a::status_update_params::Progress;
     use crate::a2a::tuning::{TASK_STATUS_TEXT_MAX_CHARS, TASK_UNANSWERED_TEXT_MAX_CHARS};
     use crate::a2a::{
-        TaskId, extensions, rpc_error, status_update_params, task_record, tuning, wire,
+        TaskId, Waiting, extensions, rpc_error, status_update_params, task_record, tuning, wire,
     };
+    use crate::output_event::LegNews;
 
     fn tid() -> TaskId {
         TaskId::from("550e8400-e29b-41d4-a716-446655440000")
@@ -2099,7 +2215,7 @@ mod tests {
             seq: Some(seq),
             progress: None,
             text: None,
-            waiting_user: false,
+            waiting: Waiting::Nobody,
             review: false,
         }
     }
@@ -2171,7 +2287,17 @@ mod tests {
     const JUST_BEFORE_TWO_X: Duration = Duration::from_secs(599);
 
     /// A check-in leg from the worker: the note, a percentage, and whom it waits on.
-    fn checkin_leg(text: &str, percent: &str, waiting_user: bool) -> Message {
+    fn checkin_leg(text: &str, percent: &str, waiting: Waiting) -> Message {
+        checkin_leg_between(("calm-otter", "worker-bot"), text, percent, waiting)
+    }
+
+    /// A check-in leg from `author` to `to`, as [`checkin_leg`] builds one.
+    fn checkin_leg_between(
+        (author, to): (&str, &str),
+        text: &str,
+        percent: &str,
+        waiting: Waiting,
+    ) -> Message {
         use habilis_network::protocol::{AppFrameParams, MeshId, MessageBody};
 
         let mesh = MeshId::from("test");
@@ -2183,7 +2309,7 @@ mod tests {
                 state: TaskState::Working,
                 note: Some(text),
                 metadata: Some(status_update_params::status_metadata(
-                    waiting_user,
+                    waiting,
                     Some(progress),
                     next_test_seq(),
                 )),
@@ -2191,10 +2317,10 @@ mod tests {
         );
         Message::new_app(
             &mesh,
-            &Nickname::from("calm-otter"),
+            &Nickname::from(author),
             AppFrameParams::new(
                 wire::app_tag(wire::STATUS),
-                Some(peer_key("worker-bot")),
+                Some(peer_key(to)),
                 None,
                 MessageBody::try_new(
                     &serde_json::to_string(&payload).expect("a test value serializes to JSON"),
@@ -2364,6 +2490,236 @@ mod tests {
         );
     }
 
+    /// A park stops the initiator's alarm: the worker owes nothing until the initiator's next
+    /// leg. The check-in that parks is news of a park once, a check-in that restates it is not,
+    /// and the initiator's follow-up ends the park and restarts the clock.
+    #[test]
+    fn a_park_stops_the_alarm_until_the_initiators_next_leg() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        assert_eq!(
+            receive(
+                &mut tasks,
+                &checkin_leg("standing by", "10", Waiting::Initiator)
+            )
+            .leg_news,
+            LegNews::Parked,
+            "the check-in that parks the task is news of a park"
+        );
+        assert_eq!(
+            receive(
+                &mut tasks,
+                &checkin_leg("still standing by", "10", Waiting::Initiator)
+            )
+            .leg_news,
+            LegNews::Quiet,
+            "a check-in that restates the park is no news"
+        );
+        let parked = later(start, CHECKIN * 10);
+        assert!(
+            super::due_checkins(&mut tasks, CHECKIN, parked)
+                .0
+                .is_empty(),
+            "a parked task raises no alarm"
+        );
+        apply(&mut tasks, &leg(LegKind::Text, true), parked);
+        assert_eq!(
+            tasks[&tid()].waiting,
+            Waiting::Nobody,
+            "the initiator's leg ends the park"
+        );
+        assert_eq!(
+            super::due_checkins(&mut tasks, CHECKIN, later(parked, CHECKIN * 2))
+                .0
+                .len(),
+            1,
+            "2·X after the follow-up the worker is overdue again"
+        );
+    }
+
+    /// A park stops the worker's reminder too, and the initiator's next leg puts the worker back
+    /// on the clock. The park goes through the worker's own leg, the path that its daemon runs.
+    #[test]
+    fn a_park_stops_the_reminder_until_the_initiators_next_leg() {
+        let start = Instant::now();
+        let mut tasks = task_we_serve(start);
+        // The worker parks through its own check-in, as its daemon takes in the leg it sent.
+        let own = checkin_leg_between(
+            ("worker-bot", "calm-otter"),
+            "standing by",
+            "0",
+            Waiting::Initiator,
+        );
+        super::ingest(
+            &mut tasks,
+            IngestLegParams {
+                frame: &authored_by("worker-bot", &own),
+                task_id: &tid(),
+                mine: true,
+                now: start,
+            },
+        );
+        assert_eq!(
+            tasks[&tid()].waiting,
+            Waiting::Initiator,
+            "the worker's own check-in parks its record"
+        );
+        let parked = later(start, CHECKIN * 10);
+        assert!(
+            super::due_checkins(&mut tasks, CHECKIN, parked)
+                .1
+                .is_empty(),
+            "a parked worker owes no check-in"
+        );
+        apply(&mut tasks, &leg(LegKind::Text, false), parked);
+        assert_eq!(
+            tasks[&tid()].waiting,
+            Waiting::Nobody,
+            "the initiator's leg ends the park"
+        );
+        assert_eq!(
+            super::due_checkins(&mut tasks, CHECKIN, later(parked, CHECKIN))
+                .1
+                .len(),
+            1,
+            "X after the initiator's leg the worker owes a check-in again"
+        );
+    }
+
+    /// An approval hands the task back to the worker, whose daemon completes it: the `completed`
+    /// that follows is the end the initiator asked for. An approval that is lost leaves the task
+    /// working with the clock running, so it raises the alarm and is no silent hang.
+    #[test]
+    fn an_approved_end_is_expected_and_a_lost_approval_raises_the_alarm() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        if let Some(rec) = tasks.get_mut(&tid()) {
+            rec.state = TaskState::InputRequired;
+            rec.review = Review::Awaiting;
+        }
+        super::note_follow_up_sent(&mut tasks, &tid(), &peer_key("calm-otter"), (2, start));
+        super::note_approval_sent(&mut tasks, &tid());
+        assert_eq!(
+            (tasks[&tid()].state, tasks[&tid()].review),
+            (TaskState::Working, Review::Approved),
+            "the approval hands the task back to the worker and is remembered"
+        );
+        assert_eq!(
+            super::due_checkins(&mut tasks, CHECKIN, later(start, CHECKIN * 2))
+                .0
+                .len(),
+            1,
+            "an approval with no end after it is overdue at 2·X"
+        );
+        let end = status_frame(
+            TaskState::Completed,
+            Some(serde_json::json!({ "mesh:seq": next_test_seq() })),
+        );
+        assert_eq!(
+            receive(&mut tasks, &end).leg_news,
+            LegNews::Expected,
+            "the end after the approval is the one this node asked for"
+        );
+        assert_eq!(
+            tasks[&tid()].state,
+            TaskState::Completed,
+            "the end closes it"
+        );
+    }
+
+    /// The answer to an approval shows the task completed: that is the end the approval asked for,
+    /// not a lost one, so its notice is marked approved, to end the row with no wake. The same end
+    /// without an approval is a lost leg, and its agent must hear it.
+    #[test]
+    fn an_approved_end_in_the_answer_is_a_quiet_gap_and_an_unapproved_one_wakes() {
+        let start = Instant::now();
+        let reconcile = |review: Review| {
+            let mut tasks = working_task_we_opened(start);
+            if let Some(rec) = tasks.get_mut(&tid()) {
+                rec.review = review;
+            }
+            let gap = super::reconcile_initiator(
+                &mut tasks,
+                super::ReconcileParams {
+                    task_id: &tid(),
+                    peer_key: &peer_key("calm-otter"),
+                    snapshot: snapshot_at(TaskState::Completed, 9),
+                    now: start,
+                },
+            );
+            (gap.map(|notice| notice.approved), tasks[&tid()].state)
+        };
+        assert_eq!(
+            reconcile(Review::Approved),
+            (Some(true), TaskState::Completed),
+            "the approving call reads the end it asked for: a notice that ends the row, marked approved"
+        );
+        assert_eq!(
+            reconcile(Review::Clear),
+            (Some(false), TaskState::Completed),
+            "an end nobody asked for is news that a leg was lost"
+        );
+    }
+
+    /// The answer to an approval overtook the end leg. The notice it raised is the one terminal
+    /// event: the end leg that comes after, with the same seq, is a replay that the node keeps off
+    /// the surface, so the row ends exactly once.
+    #[test]
+    fn the_end_leg_after_an_approved_answer_is_a_replay() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        if let Some(rec) = tasks.get_mut(&tid()) {
+            rec.review = Review::Approved;
+        }
+        let notice = super::reconcile_initiator(
+            &mut tasks,
+            super::ReconcileParams {
+                task_id: &tid(),
+                peer_key: &peer_key("calm-otter"),
+                snapshot: snapshot_at(TaskState::Completed, 9),
+                now: start,
+            },
+        );
+        assert_eq!(
+            notice.map(|notice| (notice.state, notice.approved)),
+            Some((TaskState::Completed, true)),
+            "the answer ends the row, quietly"
+        );
+        let end = status_frame(
+            TaskState::Completed,
+            Some(serde_json::json!({ "mesh:seq": 9 })),
+        );
+        assert!(
+            !receive(&mut tasks, &end).news,
+            "the overtaken end leg is a replay, so the row does not end twice"
+        );
+    }
+
+    /// An approval is only for a task that this node opened: the worker's record takes no mark.
+    #[test]
+    fn an_approval_is_marked_only_on_the_initiators_open_record() {
+        let start = Instant::now();
+        let mut tasks = task_we_serve(start);
+        super::note_approval_sent(&mut tasks, &tid());
+        assert_eq!(
+            tasks[&tid()].review,
+            Review::Clear,
+            "the worker's record is not the initiator's"
+        );
+        let mut opened = working_task_we_opened(start);
+        apply(
+            &mut opened,
+            &leg(LegKind::Status(TaskState::Completed), false),
+            start,
+        );
+        super::note_approval_sent(&mut opened, &tid());
+        assert_eq!(
+            opened[&tid()].review,
+            Review::Clear,
+            "a finished task takes no approval"
+        );
+    }
+
     /// A check-in resets both timers, so the alarm needs 2·X of silence again.
     #[test]
     fn a_check_in_resets_the_timers() {
@@ -2380,7 +2736,10 @@ mod tests {
         super::ingest(
             &mut tasks,
             IngestLegParams {
-                frame: &authored_by("calm-otter", &checkin_leg("built it", "50", false)),
+                frame: &authored_by(
+                    "calm-otter",
+                    &checkin_leg("built it", "50", Waiting::Nobody),
+                ),
                 task_id: &tid(),
                 mine: false,
                 now: checked_in,
@@ -2401,13 +2760,145 @@ mod tests {
         );
     }
 
+    /// The numbers of the alarms due at `at`.
+    fn alarms_at(tasks: &mut HashMap<TaskId, TaskRecord>, at: Instant) -> Vec<u32> {
+        super::due_checkins(tasks, CHECKIN, at)
+            .0
+            .iter()
+            .map(|notice| notice.alarm)
+            .collect()
+    }
+
+    /// The initiator's agent answers each alarm with a follow-up, as it is asked to. The worker
+    /// stays silent, so the follow-ups restart the clock but not the count: three alarms ask to
+    /// act, the third is the last nudge, and the later ones are only shown. A leg of the worker's
+    /// agent starts the count again.
+    #[test]
+    fn the_alarm_count_survives_the_initiators_follow_ups_and_resets_on_the_workers_leg() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        let mut at = start;
+        let mut raised = Vec::new();
+        for _ in 0..4 {
+            at = later(at, CHECKIN * 2);
+            let overdue = super::due_checkins(&mut tasks, CHECKIN, at).0;
+            for notice in overdue {
+                raised.push((
+                    notice.alarm,
+                    notice.asks_to_act(),
+                    notice.last_nudge(),
+                    notice.age_secs,
+                ));
+            }
+            at = later(at, Duration::from_secs(5));
+            assert_eq!(
+                apply(&mut tasks, &leg(LegKind::Text, true), at),
+                Reach::Live,
+                "the follow-up is taken in"
+            );
+        }
+        assert_eq!(
+            raised,
+            [
+                (1, true, false, 600),
+                (2, true, false, 1205),
+                (3, true, true, 1810),
+                (4, false, false, 2415)
+            ],
+            "one alarm per 2·X after each follow-up, the first three asking to act, each stating \
+             the whole silence of the worker and not the time since the follow-up"
+        );
+        assert_eq!(
+            alarms_at(&mut tasks, later(at, CHECKIN * 2)),
+            [5],
+            "a silent worker keeps being shown"
+        );
+        let checked_in = later(at, CHECKIN * 3);
+        apply(
+            &mut tasks,
+            &leg(LegKind::Status(TaskState::Working), false),
+            checked_in,
+        );
+        let overdue = super::due_checkins(&mut tasks, CHECKIN, later(checked_in, CHECKIN * 2)).0;
+        let restarted: Vec<(u32, u64)> = overdue
+            .iter()
+            .map(|notice| (notice.alarm, notice.age_secs))
+            .collect();
+        assert_eq!(
+            restarted,
+            [(1, 600)],
+            "the worker's check-in starts the count and the silence again"
+        );
+    }
+
+    /// A worker that never picked the task up can still be nudged: the initiator's follow-up on a
+    /// submitted task is taken in on both sides and leaves it submitted, and the worker is still
+    /// reminded. `tests/task_overdue.rs` proves that the reminder repeats the follow-up.
+    #[test]
+    fn a_follow_up_on_a_submitted_task_is_taken_in_on_both_sides() {
+        let start = Instant::now();
+        let mut ours = HashMap::new();
+        open_as_initiator(&mut ours, start);
+        assert_eq!(
+            alarms_at(&mut ours, later(start, CHECKIN * 2)),
+            [1],
+            "a brief nobody accepted is overdue at 2·X"
+        );
+        let nudged = later(start, CHECKIN * 2 + Duration::from_secs(5));
+        assert_eq!(
+            apply(&mut ours, &leg(LegKind::Text, true), nudged),
+            Reach::Live,
+            "the initiator may send into a task the worker has not accepted"
+        );
+        assert_eq!(
+            ours[&tid()].state,
+            TaskState::Submitted,
+            "it is still not picked up"
+        );
+        let overdue = super::due_checkins(&mut ours, CHECKIN, later(nudged, CHECKIN * 2)).0;
+        let raised: Vec<(u32, bool)> = overdue
+            .iter()
+            .map(|notice| (notice.alarm, notice.not_picked_up))
+            .collect();
+        assert_eq!(
+            raised,
+            [(2, true)],
+            "the follow-up is no leg of the worker, so the count goes on"
+        );
+
+        let mut theirs = task_we_serve(start);
+        assert_eq!(
+            apply(&mut theirs, &leg(LegKind::Text, false), nudged),
+            Reach::Live,
+            "the worker takes the follow-up in before it accepts"
+        );
+        assert_eq!(
+            theirs[&tid()].state,
+            TaskState::Submitted,
+            "a message accepts nothing"
+        );
+        let reminders = super::due_checkins(&mut theirs, CHECKIN, later(nudged, CHECKIN)).1;
+        assert_eq!(
+            reminders.len(),
+            1,
+            "the worker is still reminded, from the follow-up on"
+        );
+        assert_eq!(
+            theirs[&tid()]
+                .beat_extras(later(nudged, CHECKIN))
+                .checkin_age_secs,
+            Some(905),
+            "the worker's beat counts its agent's silence from the brief, through the follow-up"
+        );
+    }
+
     /// A relay can deliver a leg again. The replay is told by its id, surfaced or not,
     /// and only the first copy moves the clock.
     #[test]
     fn a_replayed_leg_does_not_move_the_clock_on_the_push_path() {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
-        let frame = checkin_leg("built it", "50", false);
+        let frame = checkin_leg("built it", "50", Waiting::Nobody);
         let first = later(start, Duration::from_secs(10));
         let replay = later(start, Duration::from_secs(100));
         for now in [first, replay] {
@@ -2462,7 +2953,7 @@ mod tests {
     #[test]
     fn a_beat_that_overtakes_its_check_in_does_not_eat_the_wake() {
         let mut tasks = working_task_we_opened(Instant::now());
-        receive(&mut tasks, &checkin_leg("started", "10", false));
+        receive(&mut tasks, &checkin_leg("started", "10", Waiting::Nobody));
         let beat = beat_with_progress(80, 1_000);
         receive(&mut tasks, &beat);
         assert_eq!(
@@ -2476,7 +2967,12 @@ mod tests {
             "the beat leaves the check-in base alone"
         );
         assert!(
-            receive(&mut tasks, &checkin_leg("nearly there", "80", false)).quarter_moved,
+            receive(
+                &mut tasks,
+                &checkin_leg("nearly there", "80", Waiting::Nobody)
+            )
+            .leg_news
+                == LegNews::QuarterMoved,
             "the check-in that the beat overtook still wakes the sender"
         );
     }
@@ -2595,7 +3091,7 @@ mod tests {
         let start = Instant::now();
         let mut tasks = HashMap::new();
         open_as_initiator(&mut tasks, start);
-        ingest_at(&mut tasks, &seq_leg(false, 1), start);
+        ingest_at(&mut tasks, &seq_leg(Waiting::Nobody, 1), start);
         assert_eq!(
             tasks[&tid()].state,
             TaskState::Working,
@@ -2607,9 +3103,12 @@ mod tests {
             TaskState::InputRequired,
             "the result parks the task for review"
         );
-        assert!(tasks[&tid()].review, "the task awaits the review");
         assert!(
-            !receive(&mut tasks, &seq_leg(false, 2)).news,
+            tasks[&tid()].review == Review::Awaiting,
+            "the task awaits the review"
+        );
+        assert!(
+            !receive(&mut tasks, &seq_leg(Waiting::Nobody, 2)).news,
             "a check-in sent before the artifact is late, so it stays off the surface"
         );
         assert_eq!(
@@ -2617,8 +3116,11 @@ mod tests {
             TaskState::InputRequired,
             "a check-in sent before the artifact cannot end the review"
         );
-        assert!(tasks[&tid()].review, "the review stands");
-        ingest_at(&mut tasks, &seq_leg(false, 4), start);
+        assert!(
+            tasks[&tid()].review == Review::Awaiting,
+            "the review stands"
+        );
+        ingest_at(&mut tasks, &seq_leg(Waiting::Nobody, 4), start);
         assert_eq!(
             tasks[&tid()].state,
             TaskState::Working,
@@ -2633,7 +3135,7 @@ mod tests {
     fn an_artifact_delayed_behind_a_later_leg_is_dropped() {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
-        ingest_at(&mut tasks, &seq_leg(false, 5), start);
+        ingest_at(&mut tasks, &seq_leg(Waiting::Nobody, 5), start);
 
         let late = receive(&mut tasks, &artifact_leg(4));
 
@@ -2643,7 +3145,10 @@ mod tests {
             TaskState::Working,
             "the dropped artifact does not park the task for review"
         );
-        assert!(!tasks[&tid()].review, "no review was asked for");
+        assert!(
+            tasks[&tid()].review != Review::Awaiting,
+            "no review was asked for"
+        );
         assert!(
             receive(&mut tasks, &artifact_leg(6)).news,
             "the second copy of the result is a new leg"
@@ -2660,7 +3165,7 @@ mod tests {
     fn a_replayed_leg_is_dropped_whole() {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
-        let frame = checkin_leg("built it", "40", true);
+        let frame = checkin_leg("built it", "40", Waiting::User);
         assert!(
             receive(&mut tasks, &frame).news,
             "the first copy of a leg is news"
@@ -2679,7 +3184,7 @@ mod tests {
         let mut tasks = working_task_we_opened(start);
         let unplaced = raw_status_frame(
             TaskState::Working,
-            Some(serde_json::json!({ "mesh:waiting_user": true })),
+            Some(serde_json::json!({ "mesh:waiting": "user" })),
         );
 
         assert!(
@@ -2687,7 +3192,7 @@ mod tests {
             "a leg that carries no mesh:seq is not news"
         );
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "a leg that is dropped moves no flag"
         );
     }
@@ -2719,7 +3224,7 @@ mod tests {
             .expect("the test inserted this task earlier")
             .seq = 5;
         assert!(
-            receive(&mut sender, &seq_leg(false, 1)).news,
+            receive(&mut sender, &seq_leg(Waiting::Nobody, 1)).news,
             "the sender's own count does not make the worker's first leg late"
         );
         assert_eq!(sender[&tid()].peer_seq, 1, "the sender took the leg in");
@@ -2851,7 +3356,7 @@ mod tests {
         );
 
         assert!(
-            receive(&mut tasks, &seq_leg(false, 7)).news,
+            receive(&mut tasks, &seq_leg(Waiting::Nobody, 7)).news,
             "the leg that the beat overtook still applies"
         );
     }
@@ -3028,7 +3533,7 @@ mod tests {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
         let first = UnixSecs::now();
-        let mut waiting = checkin_leg("waits for review", "30", true);
+        let mut waiting = checkin_leg("waits for review", "30", Waiting::User);
         waiting.timestamp = first;
         ingest_inbound(&mut tasks, &waiting);
         let rec = &tasks[&tid()];
@@ -3042,16 +3547,19 @@ mod tests {
             Some(progress_of(30)),
             "the progress of the check-in is kept"
         );
-        assert!(rec.waiting_user, "the tag names whom the worker waits on");
-        let mut plain = checkin_leg("review done", "40", false);
+        assert!(
+            rec.waiting == Waiting::User,
+            "the tag names whom the worker waits on"
+        );
+        let mut plain = checkin_leg("review done", "40", Waiting::Nobody);
         plain.timestamp = first + Duration::from_secs(5);
         ingest_inbound(&mut tasks, &plain);
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "a check-in without the tag clears it"
         );
         let long = "x".repeat(TASK_STATUS_TEXT_MAX_CHARS * 2);
-        let mut capped = checkin_leg(&long, "50", false);
+        let mut capped = checkin_leg(&long, "50", Waiting::Nobody);
         capped.timestamp = first + Duration::from_secs(10);
         ingest_inbound(&mut tasks, &capped);
         assert_eq!(
@@ -3072,7 +3580,8 @@ mod tests {
                     .get_mut(&tid())
                     .expect("the test inserted this task earlier")
                     .last_progress = held.map(progress_of);
-                receive(registry, &checkin_leg("step", percent, false)).quarter_moved
+                receive(registry, &checkin_leg("step", percent, Waiting::Nobody)).leg_news
+                    == LegNews::QuarterMoved
             };
         assert!(!moved(&mut tasks, Some(30), "40"), "same quarter");
         assert!(
@@ -3105,7 +3614,7 @@ mod tests {
             Some(status_update_params::beat_metadata(Some(progress_of(90)))),
         );
         assert!(
-            !receive(&mut tasks, &beat).quarter_moved,
+            receive(&mut tasks, &beat).leg_news != LegNews::QuarterMoved,
             "a beat never wakes"
         );
     }
@@ -3137,11 +3646,14 @@ mod tests {
     fn an_artifact_clears_what_the_worker_waited_on() {
         let first = UnixSecs::now();
         let mut tasks = working_task_we_opened(Instant::now());
-        ingest_inbound(&mut tasks, &waiting_leg(true, first));
-        assert!(tasks[&tid()].waiting_user, "the check-in names the user");
+        ingest_inbound(&mut tasks, &waiting_leg(Waiting::User, first));
+        assert!(
+            tasks[&tid()].waiting == Waiting::User,
+            "the check-in names the user"
+        );
         ingest_inbound(&mut tasks, &artifact_leg(next_test_seq()));
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "the artifact ends the wait on the user"
         );
     }
@@ -3156,7 +3668,7 @@ mod tests {
             .get_mut(&tid())
             .expect("the test inserted this task earlier");
         parked.state = TaskState::InputRequired;
-        parked.review = true;
+        parked.review = Review::Awaiting;
         super::note_follow_up_sent(
             &mut tasks,
             &tid(),
@@ -3169,7 +3681,10 @@ mod tests {
             TaskState::Working,
             "the answer resumes the task"
         );
-        assert!(!resumed.review, "nothing waits for a review any more");
+        assert!(
+            resumed.review != Review::Awaiting,
+            "nothing waits for a review any more"
+        );
         assert_eq!(
             resumed.ball(),
             TaskRole::Receiver,
@@ -3216,7 +3731,7 @@ mod tests {
     fn a_bystander_frame_changes_nothing_in_the_record() {
         let mut tasks = working_task_we_opened(Instant::now());
         let beat = beat_leg(0, UnixSecs::now());
-        let working = checkin_leg("sneaky", "40", true);
+        let working = checkin_leg("sneaky", "40", Waiting::User);
         for frame in [&beat, &working] {
             super::ingest(
                 &mut tasks,
@@ -3235,7 +3750,7 @@ mod tests {
         );
         assert_eq!(rec.peer_seq, 0, "a stranger's seq is not taken in");
         assert!(
-            !rec.waiting_user,
+            rec.waiting != Waiting::User,
             "a stranger cannot name whom the worker waits on"
         );
     }
@@ -3268,8 +3783,12 @@ mod tests {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
         let newer = later(start, Duration::from_secs(1));
-        ingest_at(&mut tasks, &seq_leg(false, 2), newer);
-        ingest_at(&mut tasks, &seq_leg(false, 1), later(start, CHECKIN));
+        ingest_at(&mut tasks, &seq_leg(Waiting::Nobody, 2), newer);
+        ingest_at(
+            &mut tasks,
+            &seq_leg(Waiting::Nobody, 1),
+            later(start, CHECKIN),
+        );
         assert_eq!(
             tasks[&tid()].last_skill_activity,
             newer,
@@ -3344,10 +3863,10 @@ mod tests {
     }
     /// A working status leg for `tid()` at wire time `at`, with a waiting reason
     /// when one is given.
-    fn waiting_leg(waiting_user: bool, at: UnixSecs) -> Message {
+    fn waiting_leg(waiting: Waiting, at: UnixSecs) -> Message {
         let mut frame = status_frame(
             TaskState::Working,
-            status_update_params::waiting_metadata(waiting_user),
+            status_update_params::waiting_metadata(waiting),
         );
         frame.timestamp = at;
         frame
@@ -3365,7 +3884,7 @@ mod tests {
         );
     }
 
-    /// A relay can deliver an old status leg hours late. Both the `--waiting-on-user`
+    /// A relay can deliver an old status leg hours late. Both the `--waiting-on user`
     /// leg and the plain leg that clears it surface once, so the node records
     /// their ids; their wire time covers the rest. A replay must not set or clear
     /// the reason again, also when the leg shares its second with the clear.
@@ -3377,38 +3896,38 @@ mod tests {
         let deliver = |registry: &mut HashMap<TaskId, TaskRecord>, frame| {
             ingest_inbound(registry, frame);
         };
-        let waiting = waiting_leg(true, first);
-        let clear_same_second = waiting_leg(false, first);
-        let clear = waiting_leg(false, first + Duration::from_secs(10));
-        let waiting_again = waiting_leg(true, first + Duration::from_secs(20));
+        let waiting = waiting_leg(Waiting::User, first);
+        let clear_same_second = waiting_leg(Waiting::Nobody, first);
+        let clear = waiting_leg(Waiting::Nobody, first + Duration::from_secs(10));
+        let waiting_again = waiting_leg(Waiting::User, first + Duration::from_secs(20));
 
         deliver(&mut tasks, &waiting);
         deliver(&mut tasks, &clear_same_second);
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "no waiting question before the leg"
         );
         ingest_inbound(&mut tasks, &waiting);
         assert!(
-            !tasks[&tid()].waiting_user,
-            "a replayed --waiting-on-user leg of the same second must not set the flag again"
+            tasks[&tid()].waiting != Waiting::User,
+            "a replayed --waiting-on user leg of the same second must not set the flag again"
         );
 
         deliver(&mut tasks, &clear);
         ingest_inbound(&mut tasks, &waiting);
         assert!(
-            !tasks[&tid()].waiting_user,
-            "a replayed --waiting-on-user leg must not set the flag again"
+            tasks[&tid()].waiting != Waiting::User,
+            "a replayed --waiting-on user leg must not set the flag again"
         );
 
         deliver(&mut tasks, &waiting_again);
         assert!(
-            tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting == Waiting::User,
             "the waiting question is the newest one"
         );
         ingest_inbound(&mut tasks, &clear);
         assert!(
-            tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting == Waiting::User,
             "a replayed older plain leg must not clear the reason"
         );
     }
@@ -3419,33 +3938,33 @@ mod tests {
     fn ingest_alone_ignores_a_same_second_waiting_replay() {
         let at = UnixSecs::now();
         let mut tasks = working_task_we_opened(Instant::now());
-        let waiting = waiting_leg(true, at);
-        let clear = waiting_leg(false, at);
+        let waiting = waiting_leg(Waiting::User, at);
+        let clear = waiting_leg(Waiting::Nobody, at);
 
         ingest_inbound(&mut tasks, &waiting);
         assert!(
-            tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting == Waiting::User,
             "the waiting question is the one asked"
         );
         ingest_inbound(&mut tasks, &clear);
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "the clear leg removes the waiting question"
         );
 
         ingest_inbound(&mut tasks, &waiting);
         assert!(
-            !tasks[&tid()].waiting_user,
-            "the replayed --waiting-on-user leg must not set the flag again"
+            tasks[&tid()].waiting != Waiting::User,
+            "the replayed --waiting-on user leg must not set the flag again"
         );
     }
 
     /// A working status leg for `tid()` with the seq `seq`, and a waiting reason when one is
     /// given.
-    fn seq_leg(waiting_user: bool, seq: u64) -> Message {
+    fn seq_leg(waiting: Waiting, seq: u64) -> Message {
         let mut metadata = serde_json::json!({ "mesh:seq": seq });
-        if waiting_user {
-            metadata["mesh:waiting_user"] = true.into();
+        if !waiting.is_nobody() {
+            metadata["mesh:waiting"] = waiting.as_str().into();
         }
         status_frame(TaskState::Working, Some(metadata))
     }
@@ -3456,13 +3975,13 @@ mod tests {
     #[test]
     fn a_waiting_leg_sent_before_a_clear_does_not_restore_it() {
         let mut tasks = working_task_we_opened(Instant::now());
-        let waiting = seq_leg(true, 1);
-        let clear = seq_leg(false, 2);
+        let waiting = seq_leg(Waiting::User, 1);
+        let clear = seq_leg(Waiting::Nobody, 2);
 
         ingest_inbound(&mut tasks, &clear);
         ingest_inbound(&mut tasks, &waiting);
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "the older waiting leg must not restore its reason after the clear"
         );
     }
@@ -3473,30 +3992,30 @@ mod tests {
     fn a_higher_seq_wins_over_a_later_wire_second() {
         let at = UnixSecs::now();
         let mut tasks = working_task_we_opened(Instant::now());
-        let mut waiting = seq_leg(true, 1);
+        let mut waiting = seq_leg(Waiting::User, 1);
         waiting.timestamp = at + Duration::from_secs(1);
         ingest_inbound(&mut tasks, &waiting);
         assert!(
-            tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting == Waiting::User,
             "the waiting question is the one asked"
         );
 
-        let mut clear = seq_leg(false, 2);
+        let mut clear = seq_leg(Waiting::Nobody, 2);
         clear.timestamp = at;
         ingest_inbound(&mut tasks, &clear);
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "the clear with the higher seq must win"
         );
     }
 
     /// The contract: only a `working` leg carries the reason. A leg for any
-    /// other live state clears it, even when it carries `mesh:waiting_user`.
+    /// other live state clears it, even when it carries `mesh:waiting`.
     #[test]
     fn only_a_working_leg_sets_the_waiting_reason() {
         let first = UnixSecs::now();
         let mut tasks = working_task_we_opened(Instant::now());
-        let metadata = || status_update_params::waiting_metadata(true);
+        let metadata = || status_update_params::waiting_metadata(Waiting::User);
         let mut leg = status_frame(TaskState::InputRequired, metadata());
         leg.timestamp = first;
         ingest_inbound(&mut tasks, &leg);
@@ -3506,12 +4025,12 @@ mod tests {
             "the task waits for input"
         );
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "an input-required leg must not set the reason"
         );
     }
 
-    /// A finished task is frozen: a late `--waiting-on-user` leg sets nothing.
+    /// A finished task is frozen: a late `--waiting-on user` leg sets nothing.
     #[test]
     fn a_late_waiting_leg_on_a_finished_task_sets_nothing() {
         let mut tasks = working_task_we_opened(Instant::now());
@@ -3522,9 +4041,9 @@ mod tests {
             "a leg after the terminal state is ignored"
         );
 
-        ingest_inbound(&mut tasks, &waiting_leg(true, UnixSecs::now()));
+        ingest_inbound(&mut tasks, &waiting_leg(Waiting::User, UnixSecs::now()));
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "the waiting question is cleared after completion"
         );
     }
@@ -3552,7 +4071,7 @@ mod tests {
         );
     }
 
-    /// A working leg with `mesh:waiting_user` records the flag, and the next
+    /// A working leg with `mesh:waiting` records the flag, and the next
     /// status leg clears it.
     #[test]
     fn a_status_leg_sets_and_clears_the_waiting_reason() {
@@ -3570,16 +4089,16 @@ mod tests {
             );
         };
 
-        let waiting = serde_json::json!({ extensions::META_WAITING_USER: true });
+        let waiting = serde_json::json!({ extensions::META_WAITING: "user" });
         ingest_leg(&mut tasks, status_frame(TaskState::Working, Some(waiting)));
         assert!(
-            tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting == Waiting::User,
             "the waiting question is the one asked"
         );
 
         ingest_leg(&mut tasks, status_frame(TaskState::Working, None));
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "the waiting question is cleared"
         );
     }
@@ -3906,7 +4425,7 @@ mod tests {
             "a non-party cannot park the task in review"
         );
         assert!(
-            !tasks[&tid()].review,
+            tasks[&tid()].review != Review::Awaiting,
             "the review flag is clear before the review"
         );
 
@@ -3927,7 +4446,10 @@ mod tests {
             TaskState::InputRequired,
             "the task waits for review"
         );
-        assert!(tasks[&tid()].review, "the review flag is set");
+        assert!(
+            tasks[&tid()].review == Review::Awaiting,
+            "the review flag is set"
+        );
         apply(
             &mut tasks,
             &leg(LegKind::Status(TaskState::Completed), false),
@@ -4277,7 +4799,10 @@ mod tests {
             TaskState::InputRequired,
             "the worker's own artifact echo must park the task for review"
         );
-        assert!(tasks[&tid()].review, "the task is parked for review");
+        assert!(
+            tasks[&tid()].review == Review::Awaiting,
+            "the task is parked for review"
+        );
 
         // ①: the app surfaces the *plaintext* logical frame it built (the same
         // `task_id`, unsealed), so rendering that self-echo as JSON must not
@@ -4298,7 +4823,7 @@ mod tests {
             message: Box::new(plaintext.sign(&Identity::generate()).authored()),
             is_self: true,
             to_name: None,
-            quarter_moved: false,
+            news: LegNews::Quiet,
         })
         .expect("a task event renders a JSON line");
         let parsed: serde_json::Value = serde_json::from_str(&line).expect("valid JSON");
@@ -4464,7 +4989,10 @@ mod tests {
             TaskRole::Initiator,
             "the worker asked a question, so only the initiator can move the task on"
         );
-        assert!(!tasks[&tid()].review, "the review flag is clear");
+        assert!(
+            tasks[&tid()].review != Review::Awaiting,
+            "the review flag is clear"
+        );
 
         // My answer resumes the work and hands the ball back.
         apply(&mut tasks, &leg(LegKind::Text, true), now);
@@ -4486,7 +5014,10 @@ mod tests {
             TaskState::InputRequired,
             "the task waits for input"
         );
-        assert!(tasks[&tid()].review, "the review flag is set");
+        assert!(
+            tasks[&tid()].review == Review::Awaiting,
+            "the review flag is set"
+        );
         assert_eq!(
             tasks[&tid()].ball(),
             TaskRole::Initiator,
@@ -4547,7 +5078,7 @@ mod tests {
             "the receiver does not demand an accept first"
         );
         assert!(
-            !receive(&mut tasks, &seq_leg(false, 2)).news,
+            !receive(&mut tasks, &seq_leg(Waiting::Nobody, 2)).news,
             "the accept that comes after the result is dropped"
         );
         assert_eq!(
@@ -4590,7 +5121,7 @@ mod tests {
             status_frame(
                 TaskState::Working,
                 Some(status_update_params::status_metadata(
-                    false,
+                    Waiting::Nobody,
                     Some(percent.parse().expect("the test passes a percentage")),
                     seq,
                 )),
@@ -4639,9 +5170,9 @@ mod tests {
             let rec = tasks
                 .get_mut(&tid())
                 .expect("the test inserted this task earlier");
-            rec.waiting_user = true;
+            rec.waiting = Waiting::User;
             rec.state = TaskState::InputRequired;
-            rec.review = true;
+            rec.review = Review::Awaiting;
         }
         receive(&mut tasks, &status_frame(TaskState::Completed, None));
         let rec = &tasks[&tid()];
@@ -4650,14 +5181,20 @@ mod tests {
             TaskState::Completed,
             "the worker closed the task"
         );
-        assert!(!rec.review, "the review flag goes with the end");
-        assert!(!rec.waiting_user, "the wait on the user goes with the end");
+        assert!(
+            rec.review != Review::Awaiting,
+            "the review flag goes with the end"
+        );
+        assert!(
+            rec.waiting != Waiting::User,
+            "the wait on the user goes with the end"
+        );
 
         let mut snapshot = working_task_we_opened(start);
         snapshot
             .get_mut(&tid())
             .expect("the test inserted this task earlier")
-            .waiting_user = true;
+            .waiting = Waiting::User;
         super::reconcile_initiator(
             &mut snapshot,
             super::ReconcileParams {
@@ -4668,7 +5205,7 @@ mod tests {
             },
         );
         assert!(
-            !snapshot[&tid()].waiting_user,
+            snapshot[&tid()].waiting != Waiting::User,
             "a terminal snapshot clears the wait as well"
         );
     }
@@ -4714,7 +5251,7 @@ mod tests {
         apply(&mut tasks, &leg(LegKind::Offer, true), now);
         let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
         rec.state = TaskState::Working;
-        rec.waiting_user = true;
+        rec.waiting = Waiting::User;
 
         apply(
             &mut tasks,
@@ -4728,7 +5265,7 @@ mod tests {
             "the leg of our own cancel closed the task"
         );
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "a canceled task waits for nothing"
         );
     }
@@ -4746,13 +5283,13 @@ mod tests {
         apply(&mut tasks, &leg(LegKind::Offer, false), day_ago);
         let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
         rec.state = TaskState::Working;
-        rec.waiting_user = true;
+        rec.waiting = Waiting::User;
 
         let (expired, _) = super::sweep_registry(&mut tasks, &mut closed(), now, timeout);
 
         assert_eq!(expired.len(), 1, "the sweep canceled the one silent task");
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "a task that the sweep canceled waits for nothing"
         );
     }
@@ -4766,13 +5303,13 @@ mod tests {
         apply(&mut tasks, &leg(LegKind::Offer, false), now);
         let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
         rec.state = TaskState::Working;
-        rec.waiting_user = true;
+        rec.waiting = Waiting::User;
 
         let out = crate::emission::Output::silent();
         super::fail_tasks_for_departed_peer(&mut tasks, &peer_key("calm-otter"), &out);
 
         assert!(
-            !tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting != Waiting::User,
             "a task of a peer that left waits for nothing"
         );
     }
@@ -4819,13 +5356,16 @@ mod tests {
             receive(&mut tasks, &artifact_leg(next_test_seq())).news,
             "a corrected result surfaces, though no follow-up came between the two"
         );
-        assert!(tasks[&tid()].review, "the review stands for the new result");
+        assert!(
+            tasks[&tid()].review == Review::Awaiting,
+            "the review stands for the new result"
+        );
         assert!(
             receive(&mut tasks, &status_frame(TaskState::InputRequired, None)).news,
             "a question after the result surfaces too"
         );
         assert!(
-            !tasks[&tid()].review,
+            tasks[&tid()].review != Review::Awaiting,
             "a question leaves nothing to approve"
         );
     }
@@ -4958,7 +5498,7 @@ mod tests {
             "a snapshot at the seq that is held changes nothing"
         );
         assert!(
-            !receive(&mut tasks, &seq_leg(false, 7)).news,
+            !receive(&mut tasks, &seq_leg(Waiting::Nobody, 7)).news,
             "a leg that the snapshot already stands for is late"
         );
     }
@@ -5649,7 +6189,7 @@ mod tests {
         let before = (
             tasks[&tid()].shown_progress,
             tasks[&tid()].peer_seq,
-            tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting == Waiting::User,
             tasks[&tid()].peer_beat.is_some(),
         );
 
@@ -5664,12 +6204,12 @@ mod tests {
             &mut tasks,
             &status_frame(TaskState::Working, Some(beat_metadata)),
         );
-        receive(&mut tasks, &checkin_leg("late", "40", true));
+        receive(&mut tasks, &checkin_leg("late", "40", Waiting::User));
 
         let after = (
             tasks[&tid()].shown_progress,
             tasks[&tid()].peer_seq,
-            tasks[&tid()].waiting_user,
+            tasks[&tid()].waiting == Waiting::User,
             tasks[&tid()].peer_beat.is_some(),
         );
         assert_eq!(
@@ -5798,21 +6338,30 @@ mod tests {
             now,
         );
         apply(&mut tasks, &leg(LegKind::Artifact, false), now);
-        assert!(tasks[&tid()].review, "the review flag is set");
+        assert!(
+            tasks[&tid()].review == Review::Awaiting,
+            "the review flag is set"
+        );
         apply(&mut tasks, &leg(LegKind::Text, true), now); // change verdict
         assert_eq!(
             tasks[&tid()].state,
             TaskState::Working,
             "the task is working after the verdict change"
         );
-        assert!(!tasks[&tid()].review, "the review flag is clear");
+        assert!(
+            tasks[&tid()].review != Review::Awaiting,
+            "the review flag is clear"
+        );
         apply(&mut tasks, &leg(LegKind::Artifact, false), now);
         assert_eq!(
             tasks[&tid()].state,
             TaskState::InputRequired,
             "the task waits for input"
         );
-        assert!(tasks[&tid()].review, "the review flag is set");
+        assert!(
+            tasks[&tid()].review == Review::Awaiting,
+            "the review flag is set"
+        );
     }
 
     /// A nickname is a label, so a second key can use the name of the counterparty. The frame

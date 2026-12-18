@@ -3,7 +3,7 @@ use std::sync::Arc;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MeshId, MeshName, Nickname, UnixSecs};
 
-use crate::a2a::{TaskId, TaskState};
+use crate::a2a::{TaskId, TaskState, Waiting, tuning};
 
 /// One thing a daemon surfaced to its operator or agent. Each variant maps to
 /// one `{"event": ...}` line of the `--output json` stream.
@@ -24,8 +24,6 @@ pub enum OutputEvent {
         name: MeshName,
         /// The nickname of this node in the mesh.
         nickname: Nickname,
-        /// Warning text when the installed skills are stale; `None` when current.
-        drift: Option<String>,
         /// The bound `--a2a-serve` port; `None` when that binding is off.
         a2a_port: Option<u16>,
     },
@@ -95,9 +93,9 @@ pub enum OutputEvent {
         /// The addressee's name, read from the roster when the line printed. `None` when the
         /// addressee is not live.
         to_name: Option<Nickname>,
-        /// `true` when the progress of this check-in is in another quarter than the last one
-        /// the record held, which wakes the sender so its row can show the move.
-        quarter_moved: bool,
+        /// What the leg of the peer is news of beyond its state: a quiet check-in is data for the
+        /// row, not a turn, and an end that this node asked for is no news.
+        news: LegNews,
     },
     /// A task leg that arrived over the request/response binding, so no frame backs it.
     TaskMessage {
@@ -123,8 +121,8 @@ pub enum OutputEvent {
         /// one — absent from a peer that does not set it.
         label: Option<String>,
         /// The A2A `Message` the leg carried, for its non-text parts (a file's
-        /// `Part.url`). `None` when the leg has no message to show.
-        message: Option<Box<crate::a2a::Message>>,
+        /// `Part.url`): `text` holds its text. `None` when the leg has no message to show.
+        payload: Option<Box<crate::a2a::NonTextParts>>,
         /// `true` when the local node sent the leg.
         is_self: bool,
     },
@@ -146,9 +144,9 @@ pub enum OutputEvent {
         /// What the reminder says.
         notice: CheckinNotice,
     },
-    /// The worker told this sender, by a beat, of a leg that never arrived, and the task that the
-    /// worker then reported is waiting on the sender's answer. Rings its bell only; it is never
-    /// shown.
+    /// A reply of the worker showed a leg that this sender had not taken in, and the task that the
+    /// worker reported waits on the sender's answer, or is over. Never shown; rings the bell unless
+    /// the end is the one an approval asked for.
     TaskGap {
         /// What the event says.
         notice: GapNotice,
@@ -214,14 +212,52 @@ pub struct OverdueNotice {
     /// The initiator's name for the task, when the brief carried one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Whole seconds since the last check-in.
+    /// Whole seconds since the last leg of the worker's agent. The sender's follow-ups do not
+    /// shorten it, though they restart the clock of the alarm.
     pub age_secs: u64,
-    /// Whether the worker said in its last check-in that it waits on its own user.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub waiting_user: bool,
+    /// Whom the worker said in its last check-in it waits on. Never the initiator: a parked task
+    /// raises no alarm.
+    #[serde(skip_serializing_if = "Waiting::is_nobody")]
+    pub waiting: Waiting,
     /// `true` when the worker never accepted the task.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub not_picked_up: bool,
+    /// The number of this alarm since the worker's agent last sent a leg, from 1. The
+    /// initiator's own follow-ups do not reset it, so nudging a quiet worker stays bounded.
+    pub alarm: u32,
+}
+
+/// What a leg of the peer is news of, beyond its state. Most check-ins are data for the row, and two
+/// moves are worth a turn; an end that this node asked for is worth none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LegNews {
+    /// Data for the row: no wake.
+    Quiet,
+    /// The progress moved into another quarter: it rings a pulling agent's bell, so the row shows
+    /// the move.
+    QuarterMoved,
+    /// The worker parked the task until the initiator's next leg, which stops the initiator's
+    /// alarm: it is pushed once, so the initiator's agent can object to a park it did not expect.
+    Parked,
+    /// The end that this node asked for: the worker completed the task on its approval. The row
+    /// shows it; the agent already knows, so it neither wakes nor is pushed.
+    Expected,
+}
+
+impl OverdueNotice {
+    /// Whether the alarm asks the initiator's agent to act: the one rule behind both the bell of
+    /// a pulling agent and the push of a plugin. A worker that waits on its user leaves nothing
+    /// to do.
+    pub(crate) fn asks_to_act(&self) -> bool {
+        self.waiting.is_nobody() && self.alarm <= tuning::OVERDUE_PUSHED_ALARMS
+    }
+
+    /// Whether this is the last alarm that asks to act, the one on which the agent tells the user
+    /// instead of nudging again.
+    pub(crate) fn last_nudge(&self) -> bool {
+        self.asks_to_act() && self.alarm == tuning::OVERDUE_PUSHED_ALARMS
+    }
 }
 
 /// The event of a question that was lost on the way.
@@ -235,9 +271,10 @@ fn friendly_state<S: serde::Serializer>(state: &TaskState, out: S) -> Result<S::
     out.serialize_str(state.friendly_name())
 }
 
-/// The beat of the worker showed a leg that never arrived, and the task that the worker then
-/// reported waits for the answer of the sender, or is over. The fields are the keys of the
-/// `task_gap` line.
+/// A reply of the worker showed a leg that the sender had not taken in.
+///
+/// The task that the worker reported waits for the answer of the sender, or is over. The fields are
+/// the keys of the `task_gap` line.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[non_exhaustive]
 pub struct GapNotice {
@@ -261,6 +298,10 @@ pub struct GapNotice {
     /// `true` when the task waits on a result to review, which the lost leg carried.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub review: bool,
+    /// `true` when the end is the one that this sender's approval asked for, and the answer to the
+    /// approval overtook the end leg: the agent already knows, so the notice only ends the row.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approved: bool,
 }
 
 /// The reminder a worker raises when it owes a check-in. The fields are the keys of the

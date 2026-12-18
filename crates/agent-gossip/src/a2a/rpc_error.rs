@@ -6,13 +6,13 @@ use tokio::sync::oneshot;
 
 use super::extensions::{
     META_LABEL, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_UNCONFIRMED,
-    META_WAITING_USER,
+    META_WAITING,
 };
 use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::broadcast_params::{
-    BroadcastParams, FailureLog, emit_task_status, log_pending, send_broadcast,
+    BroadcastParams, FailureLog, StatusEcho, emit_task_status, log_pending, send_broadcast,
 };
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::emission;
@@ -23,6 +23,17 @@ use crate::emission;
 pub(crate) struct RpcError {
     pub code: i64,
     pub message: String,
+}
+
+/// The JSON-RPC response body of an op's `outcome`, as a peer answers a call over gossip and as
+/// the daemon answers a call that it serves itself, so a caller reads both the same way.
+pub(crate) fn reply_body(outcome: Result<Value, RpcError>) -> Value {
+    match outcome {
+        Ok(result) => serde_json::json!({ "result": result }),
+        Err(error) => {
+            serde_json::json!({ "error": { "code": error.code, "message": error.message } })
+        }
+    }
 }
 
 impl RpcError {
@@ -243,11 +254,11 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         "mesh:peer": rec.peer.as_str(),
         "mesh:role": role(rec.role),
         "mesh:ball": role(rec.ball()),
-        "mesh:review": rec.review,
+        "mesh:review": rec.review == task_record::Review::Awaiting,
         META_SEQ: rec.applied_seq,
     });
-    if rec.waiting_user {
-        metadata[META_WAITING_USER] = Value::from(true);
+    if !rec.waiting.is_nobody() {
+        metadata[META_WAITING] = Value::from(rec.waiting.as_str());
     }
     if let Some(label) = &rec.label {
         metadata[META_LABEL] = Value::from(label.as_str());
@@ -276,6 +287,69 @@ pub(crate) fn unconfirmed_task(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId
     let mut task = task_object(task_id, rec, mesh);
     task["metadata"][META_UNCONFIRMED] = Value::from(true);
     task
+}
+
+/// What a cancel needs of the loop beyond the task records.
+#[derive(Clone, Copy)]
+pub(crate) struct CancelParams<'caller> {
+    pub(crate) mesh: &'caller MeshId,
+    pub(crate) author: &'caller Nickname,
+    pub(crate) sender: &'caller MeshSender,
+    pub(crate) output: &'caller emission::Output,
+}
+
+/// Cancel `task_id` from this node: the one cancel, whether the local binding, the IPC call or a
+/// peer over gossip asks for it.
+pub(crate) async fn cancel_task(
+    params: CancelParams<'_>,
+    task_id: &TaskId,
+    app: &mut A2aApp,
+    state: &mut EventLoopState,
+) -> Result<Value, RpcError> {
+    let CancelParams {
+        mesh,
+        author,
+        sender,
+        output,
+    } = params;
+    if let Some(refusal) = cancel_refusal(app, task_id) {
+        return Err(refusal);
+    }
+    let (echo, pending) = emit_task_status(
+        crate::a2a::broadcast_params::TaskStatusParams {
+            mesh,
+            author,
+            task_id,
+            leg: super::WorkerLeg::canceled("canceled"),
+            echo: StatusEcho::Decided,
+            app,
+        },
+        state,
+        sender,
+        output,
+    )
+    .await
+    .map_err(|error| RpcError::internal(&error.to_string()))?;
+    // The task is canceled in our record whether or not the peer is
+    // reached: a cancel is the decision of the canceller, not a copy of a
+    // state of the peer. Awaiting the dial here would stop the event loop.
+    // The answer below reads that record, so it advances now. The queue of
+    // own legs advances it only when the peer has acknowledged the leg,
+    // after this answer is built. (The leg that the queue takes later
+    // finds the task canceled already, and advancing twice is safe.)
+    //
+    // If the leg is not delivered, a repeated cancel is refused: the task is over.
+    // The owed end mends the loss instead: when the worker beats on the task that
+    // this node canceled, the cancel is sent again with its seq.
+    task_record::record_own_cancel(&mut app.tasks, task_id, std::time::Instant::now());
+    if let Some(peer_key) = app.tasks.get(task_id).map(|rec| rec.peer_key) {
+        app.track_cancel_receipt(echo.id.as_str().to_owned(), peer_key, task_id.clone());
+    }
+    log_pending(pending, FailureLog::Warn);
+    app.tasks
+        .get(task_id)
+        .map(|rec| task_object(task_id, rec, mesh))
+        .ok_or_else(|| RpcError::task_not_found(task_id))
 }
 
 /// Why `task_id` cannot be canceled, or `None` when it can: a task that this node does not hold
@@ -358,43 +432,18 @@ pub(crate) async fn handle_op(
         A2aOp::GetTask { task_id } => get_task(app, &task_id, mesh),
         A2aOp::ListTasks { peer } => Ok(list_tasks(app, peer.as_ref(), mesh)),
         A2aOp::CancelTask { task_id } => {
-            if let Some(refusal) = cancel_refusal(app, &task_id) {
-                return Err(refusal);
-            }
-            let (echo, pending) = emit_task_status(
-                crate::a2a::broadcast_params::TaskStatusParams {
+            cancel_task(
+                CancelParams {
                     mesh,
                     author,
-                    task_id: &task_id,
-                    leg: super::WorkerLeg::canceled("canceled"),
-                    app,
+                    sender,
+                    output,
                 },
+                &task_id,
+                app,
                 state,
-                sender,
-                output,
             )
             .await
-            .map_err(|error| RpcError::internal(&error.to_string()))?;
-            // The task is canceled in our record whether or not the peer is
-            // reached: a cancel is the decision of the canceller, not a copy of a
-            // state of the peer. Awaiting the dial here would stop the event loop.
-            // The answer below reads that record, so it advances now. The queue of
-            // own legs advances it only when the peer has acknowledged the leg,
-            // after this answer is built. (The leg that the queue takes later
-            // finds the task canceled already, and advancing twice is safe.)
-            //
-            // If the leg is not delivered, a repeated cancel is refused: the task is over.
-            // The owed end mends the loss instead: when the worker beats on the task that
-            // this node canceled, the cancel is sent again with its seq.
-            task_record::record_own_cancel(&mut app.tasks, &task_id, std::time::Instant::now());
-            if let Some(peer_key) = app.tasks.get(&task_id).map(|rec| rec.peer_key) {
-                app.track_cancel_receipt(echo.id.as_str().to_owned(), peer_key, task_id.clone());
-            }
-            log_pending(pending, FailureLog::Warn);
-            app.tasks
-                .get(&task_id)
-                .map(|rec| task_object(&task_id, rec, mesh))
-                .ok_or_else(|| RpcError::task_not_found(&task_id))
         }
         A2aOp::ChannelGet { channel } => Ok(state.view(channel)),
         A2aOp::ChannelMerge { channel, merge } => {
@@ -410,6 +459,9 @@ pub(crate) async fn handle_op(
                     |reply| RpcError::invalid_params(&reply.to_rpc_message()),
                 )
             })?;
+            if channel == Channel::Meta {
+                app.sync_graph_role(state);
+            }
             Ok(serde_json::json!({ "ok": true }))
         }
         A2aOp::OwnCard => {

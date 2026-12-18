@@ -1,12 +1,16 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use habilis_network::embed::EventLoopState;
 use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
-use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup};
+use habilis_network::protocol::{
+    AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
+};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use habilis_network::util::cooldown::Cooldown;
 use tokio::sync::mpsc;
@@ -16,14 +20,20 @@ use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
 use crate::a2a::extensions::{
-    META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING_USER,
+    META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
+use crate::a2a::task_list_file::{GraphRole, TaskListFile};
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
-use crate::a2a::{META_LABEL, TaskId, a2a_binding, broadcast_params, node, task_record, tuning};
+use crate::a2a::waited_ping_round::WaitedPingRound;
+use crate::a2a::{
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
+    tuning,
+};
+use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
 
 /// The tapped `Output` plus its surfaced-event receiver — the app's slice of the
@@ -34,14 +44,13 @@ pub(crate) struct SurfacedIo {
     surfaced_rx: mpsc::Receiver<OutputEvent>,
     tap: SurfacedTap,
     /// Startup diagnostics this product announces alongside the engine's bare
-    /// `Ready`. Both are ours: a stale skill install, and the port *we* bound.
+    /// `Ready`: the port *we* bound.
     startup: Startup,
 }
 
 /// What [`StartupSink`] splices into the engine's identity-only `Ready`.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Startup {
-    pub(crate) drift: Option<String>,
     pub(crate) a2a_port: Option<u16>,
     /// Set when the engine emits `Ready`, so that the daemon can tell an error of its start from an
     /// error of its run. The sink is owned by the engine, and the starter reads the flag.
@@ -51,10 +60,8 @@ pub(crate) struct Startup {
 /// Renders `Ready` with this product's startup diagnostics attached, and passes
 /// every other engine surfacing straight through.
 ///
-/// The engine emits mesh identity and nothing else — it has no notion of a skill
-/// install or of what we serve on localhost. It used to carry both purely to
-/// hand them back, which is why the `http_port` → `a2a_port` rename happened on
-/// the way out.
+/// The engine emits mesh identity and nothing else — it has no notion of what
+/// we serve on localhost, so the app attaches the `a2a_port` here.
 struct StartupSink {
     output: Output,
     startup: Startup,
@@ -74,7 +81,6 @@ impl habilis_network::embed::NodeSink for StartupSink {
                 mesh,
                 name,
                 nickname,
-                drift: self.startup.drift.as_deref(),
                 a2a_port: self.startup.a2a_port,
             });
             return;
@@ -96,7 +102,7 @@ impl SurfacedIo {
     }
 
     /// Attach this product's startup diagnostics to the `ready` announcement.
-    /// The in-process paths skip it — they compute no drift and bind no port.
+    /// The in-process paths skip it — they bind no port.
     pub(crate) fn set_startup(mut self, startup: Startup) -> Self {
         self.startup = startup;
         self
@@ -172,6 +178,11 @@ pub(crate) struct A2aApp {
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
     member: Option<AuthorKey>,
+    /// The session that owns this daemon and the MCP server that holds it, for the state file.
+    ownership: DaemonOwnership,
+    /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
+    /// state file of its own (an in-process session).
+    task_list: Option<TaskListFile>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -180,6 +191,7 @@ pub(crate) struct A2aApp {
     /// The surfaced-events ring + long-poll waiters (the `poll`/`fetch`
     /// history). Held here so the daemon engine never names its element type.
     pub(crate) surfaced: SurfacedState,
+    pub(crate) waited_ping: WaitedPingRound,
     /// Receiver end of the `Output` tap, drained into [`surfaced`](Self::surfaced)
     /// each loop iteration. `None` for a detached test `A2aApp` (no live loop).
     pub(crate) surfaced_rx: Option<mpsc::Receiver<OutputEvent>>,
@@ -321,8 +333,11 @@ impl A2aApp {
             a2a_port: None,
             a2a_token: None,
             member: None,
+            ownership: DaemonOwnership::default(),
+            task_list: None,
             output,
             surfaced: SurfacedState::new(),
+            waited_ping: WaitedPingRound::default(),
             surfaced_rx,
             surfaced_tap,
             own_legs: HashMap::new(),
@@ -436,6 +451,21 @@ impl A2aApp {
         self.sent_refs.insert((ref_id.to_owned(), *to));
     }
 
+    /// Ingest every own leg of `task_id` that waits on its delivery verdict, as delivered. Two
+    /// callers, on the worker's side only: an approval, which proves that the legs up to the
+    /// result in review reached the initiator (a leg sent after it is taken in too, which is
+    /// harmless, since the approval ends the task), and the completion that the daemon sends on the
+    /// approval, which counts at once as a cancel does. The receipt of a leg can come after the
+    /// peer's answer to it, and the answer must find the record where the leg put it.
+    pub(crate) fn settle_own_legs_of(&mut self, task_id: &TaskId) {
+        let Some(queue) = self.own_legs.remove(task_id) else {
+            return;
+        };
+        for QueuedLeg { leg, .. } in queue {
+            broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
+        }
+    }
+
     /// Ingest the own task legs that the peer got since the last call.
     pub(crate) fn drain_delivered_legs(&mut self) {
         for DeliveredLeg { echo, task_id } in self.take_delivered_legs() {
@@ -480,6 +510,55 @@ impl A2aApp {
         self.member = member;
     }
 
+    pub(crate) fn set_ownership(&mut self, ownership: DaemonOwnership) {
+        self.ownership = ownership;
+    }
+
+    pub(crate) fn ownership(&self) -> DaemonOwnership {
+        self.ownership
+    }
+
+    pub(crate) fn set_task_list(&mut self, task_list: TaskListFile) {
+        self.task_list = Some(task_list);
+    }
+
+    pub(crate) fn task_list_path(&self) -> Option<&Path> {
+        self.task_list.as_ref().map(TaskListFile::path)
+    }
+
+    /// Brings the status line's task list up to the task table; free when nothing changed.
+    pub(crate) fn refresh_task_list(&mut self) {
+        if let Some(task_list) = self.task_list.as_mut() {
+            task_list.refresh(&self.tasks);
+        }
+    }
+
+    /// The task list a plugin draws, brought up to the task table first. `None` for a daemon with
+    /// no state file, which keeps no list.
+    pub(crate) fn task_list_document(&mut self) -> Option<String> {
+        self.refresh_task_list();
+        self.task_list.as_ref().map(TaskListFile::document)
+    }
+
+    /// Record this agent's graph role from its own entry of the meta document, and write it to the
+    /// task list file at once, before the merge that changed it answers: a `session` run right after
+    /// the merge reads the file.
+    pub(crate) fn sync_graph_role(&mut self, state: &EventLoopState) {
+        let document = state.view(Channel::Meta);
+        let own = state.identity().author_key().to_string();
+        let graph = GraphRole::of_entry(document.get(own.as_str()));
+        if let Some(task_list) = self.task_list.as_mut() {
+            task_list.set_graph(graph);
+        }
+        self.refresh_task_list();
+    }
+
+    pub(crate) fn remove_task_list(&self) {
+        if let Some(task_list) = self.task_list.as_ref() {
+            task_list.remove();
+        }
+    }
+
     pub(crate) fn member(&self) -> Option<AuthorKey> {
         self.member
     }
@@ -511,13 +590,46 @@ impl A2aApp {
     /// reached or refused the task. The file of the call, held under the task id, goes to the next
     /// sweep.
     pub(crate) fn drop_opening(&mut self, opening: Option<&Opening>) {
-        let Some(Opening { task_id, file }) = opening else {
+        let Some(Opening { task_id, file, .. }) = opening else {
             return;
         };
         self.tasks.remove(task_id);
         if *file {
             self.orphan_blob(ContentId::new(task_id.as_str()));
         }
+    }
+
+    /// Take back the record of an opening whose brief was sent and surfaced, and end its own `task`
+    /// event, so the sender's task list does not keep a row for a task the worker never took.
+    fn withdraw_opening(&mut self, opening: Option<&Opening>, mesh: &MeshId) {
+        if let Some(Opening {
+            task_id,
+            sender: (author, author_key),
+            ..
+        }) = opening
+            && let Some(rec) = self.tasks.get(task_id)
+        {
+            let mesh = mesh.as_str().to_owned();
+            let author = author.as_str().to_owned();
+            let peer = rec.peer.as_str().to_owned();
+            let task_id = task_id.as_str().to_owned();
+            let label = rec.label.clone();
+            self.output.task_message(OutputEvent::TaskMessage {
+                id: String::new(),
+                ts: UnixSecs::now(),
+                mesh,
+                author,
+                author_key: *author_key,
+                peer,
+                task_id,
+                state: Some(TaskState::Canceled),
+                text: String::new(),
+                label,
+                payload: None,
+                is_self: true,
+            });
+        }
+        self.drop_opening(opening);
     }
 
     /// Take the parked call that `corr` names, so the caller can answer it now.
@@ -562,7 +674,7 @@ impl A2aApp {
         if answered {
             self.reconcile_returned_task(from_key, body);
         } else {
-            self.drop_opening(waiter.opening.as_ref());
+            self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
         }
         waiter.responder.send_response(body);
     }
@@ -745,7 +857,8 @@ impl A2aApp {
                 now: Instant::now(),
             },
         );
-        // A question or an end that was lost on the way: the agent of the sender must hear it.
+        // A question or an end that the record had not taken in. A lost one wakes the agent of the
+        // sender; an approved end only ends the row, since the end leg after it is a replay.
         if let Some(gap) = gap {
             self.output.task_gap(&gap);
         }
@@ -806,7 +919,7 @@ impl A2aApp {
             .into_iter()
             .filter_map(|waiter| {
                 if waiter.peer_key == *peer_key {
-                    self.drop_opening(waiter.opening.as_ref());
+                    self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
                     waiter.responder.send_peer_left(peer);
                     None
                 } else {
@@ -910,14 +1023,14 @@ fn returned_task(body: &str) -> Option<ReturnedTask> {
     if let Some(capped) = text.as_mut() {
         capped.truncated |= meta[META_STATUS_TRUNCATED].as_bool().unwrap_or(false);
     }
-    let waiting_user = meta[META_WAITING_USER].as_bool().unwrap_or(false);
+    let waiting = Waiting::parse_wire(meta.get(META_WAITING));
     let review = meta["mesh:review"].as_bool().unwrap_or(false);
     let snapshot = task_record::Snapshot {
         state,
         seq: meta[META_SEQ].as_u64(),
         progress: progress_of(meta),
         text,
-        waiting_user,
+        waiting,
         review,
     };
     let label = meta[META_LABEL].as_str().and_then(clean_label);
@@ -963,6 +1076,8 @@ pub(crate) struct Opening {
     pub(crate) task_id: TaskId,
     /// Whether the call attached a file, which the blob group named by the task holds.
     pub(crate) file: bool,
+    /// Who sent the brief: the author of the own `task` event that ends a withdrawn opening.
+    pub(crate) sender: (Nickname, AuthorKey),
 }
 
 /// An outstanding gossip A2A call, waiting for a response frame with a matching
@@ -992,8 +1107,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
-    use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState, tuning, wire};
+    use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, node, tuning, wire};
     use crate::emission::{Output, OutputEvent};
 
     fn leg(body: &str) -> DeliveredLeg {
@@ -1655,6 +1770,7 @@ mod tests {
         parked.opening = Some(super::Opening {
             task_id: task_id.clone(),
             file: true,
+            sender: (Nickname::from("alice"), bob_key()),
         });
         app.a2a_waiters.push(parked);
         task_id
@@ -1709,6 +1825,7 @@ mod tests {
         app.a2a_waiters[0].opening = Some(super::Opening {
             task_id,
             file: false,
+            sender: (Nickname::from("alice"), bob_key()),
         });
         let refusal = serde_json::json!({ "error": { "code": -32004, "message": "full" } });
 
@@ -1793,6 +1910,61 @@ mod tests {
             gaps,
             vec![Some("which port?".to_owned())],
             "the sender is told once, with the question"
+        );
+    }
+
+    /// The answer to an approval can overtake the end leg. It ends the row with one quiet notice,
+    /// and a second answer that shows the same end (a repair of the same seq) adds nothing.
+    #[test]
+    fn an_approved_answer_that_overtakes_the_end_raises_one_quiet_notice() {
+        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let task_id = dispatch_opening(&mut app, "corr-approve");
+        if let Some(rec) = app.tasks.get_mut(&task_id) {
+            rec.review = Review::Approved;
+        }
+        let reply = task_reply_at(&task_id, "TASK_STATE_COMPLETED", 7);
+        fulfill(&mut app, "corr-approve", &bob_key(), &reply);
+        app.a2a_waiters.push(waiter("corr-repair"));
+        fulfill(&mut app, "corr-repair", &bob_key(), &reply);
+
+        assert_eq!(
+            app.tasks[&task_id].state,
+            TaskState::Completed,
+            "the answer closed the record"
+        );
+        app.drain_surfaced_ring();
+        let notices: Vec<(TaskState, bool, bool)> = app
+            .surfaced
+            .poll_since(None)
+            .events
+            .iter()
+            .filter_map(|item| match &item.event {
+                OutputEvent::TaskGap { notice } => {
+                    Some((notice.state, notice.approved, node::wakes(&item.event)))
+                }
+                OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Ready { .. }
+                | OutputEvent::Message { .. }
+                | OutputEvent::Presence { .. }
+                | OutputEvent::PeerTimeout { .. }
+                | OutputEvent::PeerReturn { .. }
+                | OutputEvent::Info { .. }
+                | OutputEvent::EventsLost { .. }
+                | OutputEvent::Error { .. }
+                | OutputEvent::PingReport { .. }
+                | OutputEvent::Task { .. }
+                | OutputEvent::TaskMessage { .. }
+                | OutputEvent::TaskTimeout { .. }
+                | OutputEvent::TaskOverdue { .. }
+                | OutputEvent::CheckinDue { .. }
+                | OutputEvent::Receipt { .. }
+                | OutputEvent::StateChanged { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            vec![(TaskState::Completed, true, false)],
+            "one notice ends the row, and it wakes no one"
         );
     }
 
@@ -2049,6 +2221,26 @@ mod tests {
         assert_eq!(
             timeouts, 1,
             "the task that the caller knew is timed out for the peer that left, and the opening is not"
+        );
+        let surfaced = app.surfaced.poll_since(None);
+        let withdrawn = surfaced
+            .events
+            .iter()
+            .filter(|item| {
+                matches!(
+                    &item.event,
+                    OutputEvent::TaskMessage {
+                        is_self: true,
+                        state: Some(TaskState::Canceled),
+                        task_id: id,
+                        ..
+                    } if *id == task_id.as_str()
+                )
+            })
+            .count();
+        assert_eq!(
+            withdrawn, 1,
+            "the own event of the opening ends, so the sender's task list drops its row"
         );
     }
 }

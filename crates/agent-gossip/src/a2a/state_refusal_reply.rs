@@ -1,5 +1,5 @@
 use habilis_network::runtime::{SendError, SliceError};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// What the app tells a caller whose write the shared state refused: the text of the engine, a
 /// stable `reason` for a script, and the way out.
@@ -82,11 +82,6 @@ impl StateRefusalReply {
     /// The message of an A2A error, which has no data field: the text, the reason and the hint.
     pub(crate) fn to_rpc_message(&self) -> String {
         format!("{} (reason: {}); {}", self.text, self.reason, self.hint)
-    }
-
-    /// The `data` of an MCP error: the stable reason and the way out.
-    pub(crate) fn to_data(&self) -> Value {
-        json!({ "reason": self.reason, "hint": self.hint })
     }
 }
 

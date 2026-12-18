@@ -3,7 +3,7 @@ use crate::test_cmd;
 /// The daemon of a worker, as a test drives it through the CLI (`agent-gossip a2a status`).
 ///
 /// A `working` status is a check-in: [`checkin`](Self::checkin) says what changed and how far
-/// the work is, and [`waiting_user`](Self::waiting_user) adds that the worker waits on its user.
+/// the work is, and [`waiting_on`](Self::waiting_on) adds whom the worker waits on.
 /// [`state`](Self::state) sends any other state.
 #[derive(Debug, Clone, Copy)]
 pub struct CliWorker<'caller> {
@@ -30,12 +30,13 @@ impl<'caller> CliWorker<'caller> {
         );
     }
 
-    /// Check in as [`checkin`](Self::checkin) does, and say that the worker waits on its user.
+    /// Check in as [`checkin`](Self::checkin) does, and say whom the worker waits on: `user` or
+    /// `initiator`.
     ///
     /// # Panics
     ///
     /// Panics if the CLI process fails to spawn or exits with an error.
-    pub fn waiting_user(self, task_id: &str, text: &str, progress: &str) {
+    pub fn waiting_on(self, task_id: &str, (text, progress): (&str, &str), on: &str) {
         self.send(
             task_id,
             &[
@@ -45,7 +46,8 @@ impl<'caller> CliWorker<'caller> {
                 text,
                 "--progress",
                 progress,
-                "--waiting-on-user",
+                "--waiting-on",
+                on,
             ],
         );
     }

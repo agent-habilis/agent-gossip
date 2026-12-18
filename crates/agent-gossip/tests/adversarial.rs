@@ -615,10 +615,10 @@ async fn a_beat_mends_a_cancel_that_the_worker_missed() {
         .drop_task_legs(1)
         .await
         .expect("the worker session stays connected to the mesh for the whole test");
-    let canceller_nick = canceller.nickname.clone();
-    let first = worker
+    let worker_nick = worker.nickname.clone();
+    let first = canceller
         .a2a_call(
-            &canceller_nick,
+            &worker_nick,
             "CancelTask",
             json!({ "id": task_id.as_str() }),
         )
@@ -680,10 +680,10 @@ async fn peer_sync_mends_a_cancel_that_the_worker_missed_before_the_beat() {
         .drop_task_legs(1)
         .await
         .expect("the worker session stays connected to the mesh for the whole test");
-    let canceller_nick = canceller.nickname.clone();
-    let first = worker
+    let worker_nick = worker.nickname.clone();
+    let first = canceller
         .a2a_call(
-            &canceller_nick,
+            &worker_nick,
             "CancelTask",
             json!({ "id": task_id.as_str() }),
         )

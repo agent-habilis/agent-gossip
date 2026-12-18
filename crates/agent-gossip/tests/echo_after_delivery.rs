@@ -1,4 +1,5 @@
-//! Integration tests that a self echo appears only after a delivery.
+//! Integration tests of when a self echo appears: after a delivery, or at once for an end this
+//! node decided.
 
 use std::time::Duration;
 
@@ -182,5 +183,70 @@ fn a_msg_whose_send_failed_never_arrives_later() {
     assert!(
         served.contains(marker),
         "the marker never arrived: {served}"
+    );
+}
+
+/// A cancel is the decision of the canceller: its record ends at the call, whether or not the leg
+/// reaches the worker, and the owed end sends the leg again later. So its own `canceled` echo is
+/// served at once, even with the worker paused, or the task list of the canceller never ends the row.
+#[test]
+fn a_cancel_to_a_paused_worker_still_echoes_its_end() {
+    let _serial = common::serial_guard();
+    let flags = [("--alive-timeout-secs", "60"), ("--task-timeout-secs", "3")];
+    let (alice, mesh) = Node::create_flags("echo-cancel", &flags);
+    let bob = Node::join_flags(&mesh, "echo-cancel-bob", &flags);
+    assert!(
+        alice.wait_ready(&mesh),
+        "without a ready first peer the test cannot tell a lost echo from a slow start"
+    );
+    assert!(
+        bob.wait_ready(&mesh),
+        "without a ready second peer the test cannot tell a lost echo from a slow start"
+    );
+    let task_id = common::cli_task_create(&mesh, &alice.nickname, &bob.nickname, "never mind");
+
+    bob.stop();
+    let params = serde_json::json!({ "id": task_id }).to_string();
+    let canceled = common::test_cmd()
+        .args([
+            "a2a",
+            "call",
+            "--gossip",
+            &mesh,
+            "--nickname",
+            &alice.nickname,
+        ])
+        .args([
+            "--to",
+            &bob.nickname,
+            "--method",
+            "CancelTask",
+            "--params",
+            &params,
+        ])
+        .output()
+        .expect("a2a call command failed to spawn");
+    let polled = common::cli_poll(&mesh, &alice.nickname, None);
+    bob.cont();
+
+    let reply = String::from_utf8_lossy(&canceled.stdout);
+    assert!(
+        reply.contains("TASK_STATE_CANCELED"),
+        "the canceller's own record answers the call, reached or not: {reply}"
+    );
+    let events: Vec<serde_json::Value> =
+        serde_json::from_str(&polled).expect("poll returns a JSON array");
+    let own_ends = events
+        .iter()
+        .filter(|event| {
+            event["event"] == "task"
+                && event["task_id"] == task_id.as_str()
+                && event["state"] == "canceled"
+                && event["self"] == true
+        })
+        .count();
+    assert_eq!(
+        own_ends, 1,
+        "the cancel ends the row once, at the call: {polled}"
     );
 }

@@ -57,6 +57,13 @@ pub(crate) const TASK_SKILL_SILENCE_MAX_SECS: u64 = 24 * 60 * 60;
 /// fires at X after the last activity and the alarm at 2·X.
 pub(crate) const TASK_CHECKIN_SECS: u64 = 5 * 60;
 
+/// How many overdue alarms in a row ask the initiator's agent to act. A follow-up from the
+/// initiator's agent is what usually unsticks a quiet worker, so the first alarms ask for one;
+/// the last of them asks the agent to tell the user. Later alarms are only shown, so a worker
+/// that is gone cannot cost the initiator a turn every X forever. At X = 5 min: nudges at 10 and
+/// 20 min, the user told at 30.
+pub(crate) const OVERDUE_PUSHED_ALARMS: u32 = 3;
+
 /// How long `a2a call` waits for a directed peer response (seconds), and the
 /// `--timeout-secs` default.
 ///

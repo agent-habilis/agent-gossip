@@ -10,7 +10,11 @@ pub(super) async fn create(options: CreateOpts) -> Result<()> {
     // Borrow-then-move: resolve the lookups and advertise selection (which
     // borrow `opts`) before moving `opts.name`/`opts.nickname` out.
     let advertise = options.advertise_selection();
-    let password = super::password_flag::resolve_password(options.password.clone())?;
+    let password = super::password_flag::resolve_password_with_stdin(
+        options.password.clone(),
+        options.shared.password_stdin,
+    )?;
+    let stdin_secret = password.as_ref().map(|secret| secret.as_str().to_owned());
     // Naming no lookup takes all three; naming any restricts to those.
     let lookups = super::args::lookup::lookups_or_public(&options.lookups.lookup);
     let mesh_parts = super::args::resolved::resolve(
@@ -37,5 +41,10 @@ pub(super) async fn create(options: CreateOpts) -> Result<()> {
     // Boxed: the session future carries the full `EventLoopConfig` and sits
     // just over clippy's `large_futures` budget (same reason the event loop
     // itself is boxed).
-    Box::pin(run_session(resolved, options.shared)).await
+    Box::pin(run_session(
+        resolved,
+        options.shared,
+        stdin_secret.as_deref(),
+    ))
+    .await
 }

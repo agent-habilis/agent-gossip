@@ -1,0 +1,4 @@
+{
+  "description": "agent-gossip interactive TUI pane, AbovePrompt status band, zero-turn commands, and tool-row compaction",
+  "modules": ["./register.ts"]
+}

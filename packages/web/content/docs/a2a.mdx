@@ -29,9 +29,9 @@ under the serving peer's identity is refused.
 Chat rides two tags that differ only in addressing. `a2a_broadcast` reaches
 every member. `a2a_msg` is addressed to one peer, travels unicast, and is
 sealed to that peer. Neither is a task. A task is created by a directed
-`SendMessage`: the worker mints the task id and returns the Task, then pushes
-status and artifact updates, and authors the `completed` status after the
-initiator's approval.
+`SendMessage`: the initiator's daemon mints the task id and the response
+returns the Task. The worker then pushes status and artifact updates, and its
+daemon authors the `completed` status on the initiator's approval.
 
 ### Local JSON-RPC binding
 

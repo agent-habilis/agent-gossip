@@ -16,7 +16,9 @@ pub(super) async fn join(
     password_flag: Option<super::password_flag::PasswordFlag>,
     shared: SharedServerOpts,
 ) -> Result<()> {
-    let mut password = super::password_flag::resolve_password(password_flag)?;
+    let mut password =
+        super::password_flag::resolve_password_with_stdin(password_flag, shared.password_stdin)?;
+    let stdin_secret = password.as_ref().map(|secret| secret.as_str().to_owned());
     // A protected id/invite with the flag absent is a hard error naming the
     // requirement (there is no interactive prompt). Both join-target variants
     // can be password-protected (a mesh id or an invite), so classify
@@ -37,5 +39,5 @@ pub(super) async fn join(
     }
     // `join` never advertises — that is a create-time decision.
     let resolved = JoinParams::new(target, nickname, password).resolve()?;
-    Box::pin(run_session(resolved, shared)).await
+    Box::pin(run_session(resolved, shared, stdin_secret.as_deref())).await
 }

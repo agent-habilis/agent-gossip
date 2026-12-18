@@ -295,7 +295,11 @@ fn an_alarm_about_a_worker_waiting_on_its_user_does_not_ring_the_bell() {
     );
 
     let task_id = common::cli_task_create(&mesh, &alice.nickname, &bob.nickname, "build it");
-    common::CliWorker::new(&mesh, &bob.nickname).waiting_user(&task_id, "asks its user", "10");
+    common::CliWorker::new(&mesh, &bob.nickname).waiting_on(
+        &task_id,
+        ("asks its user", "10"),
+        "user",
+    );
     let mut seen = common::cli_poll(&mesh, &alice.nickname, None);
     let (rang_tx, rang) = mpsc::channel();
     let (poll_mesh, poll_nickname) = (mesh.clone(), alice.nickname.clone());
@@ -310,7 +314,7 @@ fn an_alarm_about_a_worker_waiting_on_its_user_does_not_ring_the_bell() {
         seen.push_str(&common::cli_poll(&mesh, &alice.nickname, None));
     }
     assert!(
-        seen.contains("\"waiting_user\":true") && seen.contains("waiting on user"),
+        seen.contains("\"waiting\":\"user\"") && seen.contains("waiting on user"),
         "the alarm must say that the worker waits on its user, got:\n{seen}"
     );
     assert!(
@@ -434,6 +438,41 @@ fn the_reminder_repeats_a_follow_up_and_does_not_call_it_a_brief() {
     );
 }
 
+/// The nudge for a task that was never picked up is a follow-up on the same task: the worker takes
+/// it in before it accepts, and its reminder repeats the follow-up instead of the brief.
+#[test]
+fn a_follow_up_to_an_unaccepted_task_is_what_the_reminder_repeats() {
+    let _serial = common::serial_guard();
+    let (alice, mesh) = Node::create_flags("itest-unpicked-nudge", &FAST_CHECKIN);
+    let bob = Node::join_flags(&mesh, "unpicked-nudge-bob", &FAST_CHECKIN);
+    assert!(
+        alice.wait_ready(&mesh),
+        "the follow-up needs a ready initiator to send it"
+    );
+    assert!(
+        bob.wait_ready(&mesh),
+        "the reminder needs a ready worker to raise it"
+    );
+    let task_id = common::cli_task_create(&mesh, &alice.nickname, &bob.nickname, "build it");
+    let _older = common::cli_poll(&mesh, &bob.nickname, None);
+
+    let answer = common::cli_task_followup(
+        &common::FollowupParams::new(&mesh, &alice.nickname, &bob.nickname, &task_id)
+            .with_text("the key ask: port 8080"),
+    );
+    assert_eq!(
+        answer["result"]["task"]["id"], task_id,
+        "a follow-up reaches a task the worker has not accepted, got: {answer}"
+    );
+
+    let reminder = await_reminder(&mesh, &bob.nickname, "the key ask: port 8080")
+        .expect("the worker that never picked the task up is reminded of the follow-up");
+    assert!(
+        reminder.get("brief").is_none(),
+        "the follow-up replaced the brief as what is unanswered, got: {reminder}"
+    );
+}
+
 /// A follow-up that carries a file is repeated by its text, and the reminder says that a file
 /// came with it without repeating the file.
 #[test]
@@ -496,5 +535,68 @@ fn a_zero_check_in_interval_is_refused() {
     assert!(
         stderr.contains("--task-checkin-secs"),
         "the error must name the flag, got: {stderr}"
+    );
+}
+
+/// A worker that parks its task through its own check-in owes nothing: across more than 2·X its
+/// daemon raises no reminder, and its initiator's daemon raises no alarm. The initiator's next leg
+/// ends the park, and the worker is reminded again within X. The chain is the real one: the
+/// worker's own status leg sets the park on its record, and the leg that reaches the initiator sets
+/// it there.
+#[test]
+fn a_park_stops_both_clocks_until_the_initiators_next_leg() {
+    let _serial = common::serial_guard();
+    let (alice, mesh) = Node::create_flags("itest-park", &FAST_CHECKIN);
+    let bob = Node::join_flags(&mesh, "park-bob", &FAST_CHECKIN);
+    assert!(
+        alice.wait_ready(&mesh),
+        "the no-alarm check is void unless the initiator is ready to receive reports"
+    );
+    assert!(
+        bob.wait_ready(&mesh),
+        "the no-reminder check is void unless the worker is ready to park"
+    );
+    let task_id =
+        common::cli_task_create(&mesh, &alice.nickname, &bob.nickname, "review on request");
+    common::CliWorker::new(&mesh, &bob.nickname).waiting_on(
+        &task_id,
+        ("standing by", "0"),
+        "initiator",
+    );
+    let _older = common::cli_poll(&mesh, &bob.nickname, None);
+
+    // Three intervals of 2 s: an unparked task would have raised both by now.
+    let mut worker_seen = String::new();
+    let mut initiator_seen = String::new();
+    let quiet_until = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < quiet_until {
+        std::thread::sleep(Duration::from_millis(500));
+        worker_seen.push_str(&common::cli_poll(&mesh, &bob.nickname, None));
+        initiator_seen.push_str(&common::cli_poll(&mesh, &alice.nickname, None));
+    }
+    assert!(
+        !worker_seen.contains("\"event\":\"checkin_due\""),
+        "a parked worker owes no check-in, got:\n{worker_seen}"
+    );
+    assert!(
+        !initiator_seen.contains("\"event\":\"task_overdue\""),
+        "a parked task raises no alarm, got:\n{initiator_seen}"
+    );
+    assert!(
+        initiator_seen.contains("\"waiting\":\"initiator\""),
+        "the park reached the initiator, got:\n{initiator_seen}"
+    );
+
+    let answer = common::cli_task_followup(
+        &common::FollowupParams::new(&mesh, &alice.nickname, &bob.nickname, &task_id)
+            .with_text("one more file"),
+    );
+    assert_eq!(
+        answer["result"]["task"]["id"], task_id,
+        "the follow-up lands on the parked task, got: {answer}"
+    );
+    assert!(
+        await_reminder(&mesh, &bob.nickname, "one more file").is_some(),
+        "the initiator's leg ends the park, so the worker is reminded again"
     );
 }

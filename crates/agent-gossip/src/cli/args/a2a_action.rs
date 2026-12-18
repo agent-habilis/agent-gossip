@@ -144,6 +144,7 @@ pub(crate) enum A2aAction {
 #[cfg(test)]
 mod tests {
     use clap::Parser as _;
+    use clap::error::ErrorKind;
 
     use super::A2aAction;
     use crate::a2a::tuning;
@@ -176,6 +177,34 @@ mod tests {
             call.timeout_secs,
             tuning::CALL_TIMEOUT_SECS,
             "a2a call defaults its timeout to the shared constant"
+        );
+    }
+
+    /// `--params` would send the follow-up with no approval, as a request for changes, so the pair
+    /// is refused rather than one of them dropped.
+    #[test]
+    fn approve_beside_raw_params_is_refused() {
+        let parsed = Cli::try_parse_from([
+            "agent-gossip",
+            "a2a",
+            "call",
+            "--gossip",
+            "3CyrP8nj82n8e1Cnr33xKEkssHsdFfKDDVNfqyFzZkS2ENuUjtywLgW6hcdRM",
+            "--nickname",
+            "calm-otter",
+            "--to",
+            "wire-thistle",
+            "--task-id",
+            "8881d618-5743-4c4b-ba68-7eb51c91f4ed",
+            "--approve",
+            "--params",
+            "{}",
+        ]);
+        let error = parsed.expect_err("clap refuses the pair");
+        assert_eq!(
+            error.kind(),
+            ErrorKind::ArgumentConflict,
+            "the refusal is the conflict of the two flags, not a bad fixture"
         );
     }
 }
