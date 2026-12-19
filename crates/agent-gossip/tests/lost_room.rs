@@ -113,6 +113,11 @@ fn a_session_whose_registry_file_is_gone_reports_the_room_as_lost() {
     assert_eq!(report["reason"], "room_lost", "{report}");
     assert_eq!(report["gossip"], gossip.as_str(), "{report}");
     assert_eq!(report["nickname"], nickname.as_str(), "{report}");
+    let hint = report["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains("is refused") && !hint.contains("twin"),
+        "the engine refuses a join of a live nickname, and the hint says so: {report}"
+    );
 
     let (left, _, why) = run(&["leave", "--session-pid", &anchor.pid()]);
     assert!(left, "leave runs: {why}");

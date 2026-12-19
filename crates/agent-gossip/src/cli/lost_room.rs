@@ -9,7 +9,7 @@ use super::target::Target;
 /// The room of a session whose daemon answers on its control socket while the registry holds no record of it.
 ///
 /// A cleaner of old temp files can delete the registry file under a live daemon. Every command that finds a
-/// daemon through the registry then misses this one, and a new join of the same nickname would start its twin.
+/// daemon through the registry then misses this one. A new join of the same nickname is refused while it answers.
 #[derive(Debug)]
 pub(super) struct LostRoom {
     mesh: MeshId,
@@ -47,7 +47,7 @@ impl LostRoom {
                 self.nickname
             ),
             "reason": "room_lost",
-            "hint": "do not join again, which would start a twin of the daemon: the daemon still serves the room",
+            "hint": "do not join again: a join of this nickname is refused while the daemon answers, and the daemon still serves the room",
             "gossip": self.mesh.as_str(),
             "nickname": self.nickname.as_str(),
             "pid": self.pid,
