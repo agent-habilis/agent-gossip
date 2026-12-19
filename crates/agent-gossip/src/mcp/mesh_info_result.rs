@@ -1,3 +1,4 @@
+use habilis_network::protocol::js_number::JsUint;
 use serde::Serialize;
 
 use super::MeshRef;
@@ -9,6 +10,6 @@ use super::MeshRef;
 pub(crate) struct MeshInfoResult {
     #[serde(flatten)]
     pub(crate) mesh: MeshRef,
-    pub(crate) peer_count: usize,
+    pub(crate) peer_count: JsUint,
     pub(crate) peers: Vec<serde_json::Value>,
 }

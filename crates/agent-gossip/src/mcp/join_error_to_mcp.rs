@@ -1,4 +1,4 @@
-use habilis_network::runtime::{DaemonHolder, EventLoopError, SendError, SetupError};
+use habilis_network::runtime::{DaemonHolder, SetupError};
 use rmcp::model::ErrorData as McpError;
 
 use crate::api::JoinError;
@@ -9,7 +9,7 @@ use crate::api::JoinError;
 pub(crate) fn join_error_to_mcp(error: JoinError) -> McpError {
     match error {
         JoinError::Resolve(error) => McpError::invalid_params(error.to_string(), None),
-        JoinError::Setup(error) => match setup_error_of(&error) {
+        JoinError::Setup(error) => match error.downcast_ref::<SetupError>() {
             Some(refusal @ SetupError::DaemonRuns { holder, .. }) => McpError::invalid_request(
                 refusal.to_string(),
                 Some(serde_json::json!({ "reason": "daemon_runs", "holder": holder_json(holder) })),
@@ -17,20 +17,6 @@ pub(crate) fn join_error_to_mcp(error: JoinError) -> McpError {
             _ => McpError::internal_error(format!("{error:#}"), None),
         },
     }
-}
-
-/// The typed setup refusal in `error`: raised by `setup_mesh` itself, or by the run, which claims the daemon lock
-/// after the spawn and so ends with it as the error of its event loop.
-fn setup_error_of(error: &anyhow::Error) -> Option<&SetupError> {
-    if let Some(setup) = error.downcast_ref::<SetupError>() {
-        return Some(setup);
-    }
-    if let Some(SendError::EventLoop(EventLoopError::Setup(setup))) =
-        error.downcast_ref::<SendError>()
-    {
-        return Some(setup);
-    }
-    None
 }
 
 fn holder_json(holder: &DaemonHolder) -> serde_json::Value {

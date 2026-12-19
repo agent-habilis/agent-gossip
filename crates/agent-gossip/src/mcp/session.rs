@@ -29,8 +29,7 @@ impl Session {
     /// Wrap `core` once its run has started. A session without its author key cannot address its meta entry, so
     /// there is no session without it.
     ///
-    /// A run that ended at start leaves the key unanswered. Its own error is the cause, and `leave` collects it:
-    /// the run claims the daemon lock after the spawn, so the typed refusal of a held lock arrives only that way.
+    /// A run that ended at start leaves the key unanswered. Its own error is the cause, and `leave` collects it.
     async fn started(core: InProcessSession) -> Result<Self> {
         match core.own_key().await {
             Ok(own_key) => Ok(Self::wrap(core, own_key)),
@@ -734,7 +733,7 @@ mod tests {
     }
 
     /// An in-process session binds no control socket, so only its held daemon lock shows that it runs. A second
-    /// join of its nickname in the same runtime base meets that lock inside the run, after the spawn.
+    /// join of its nickname in the same runtime base meets that lock in `setup_mesh`, before the spawn.
     #[tokio::test]
     async fn a_join_that_meets_the_held_lock_of_a_session_is_refused_with_its_pid() {
         let _base = agent_gossip_test_fixtures::isolated_runtime_base();

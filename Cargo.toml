@@ -44,7 +44,7 @@ rust-version = "1.100"
 #
 # Bumping this is what carries an engine fix into the app. The wasm client pins
 # it too (crates/agent-gossip-wasm-client/Cargo.toml); no other Rust crate does.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "4f7ad67e5c455640aefb2824de8c68599ae83c52" }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "4e016005062bfc748a4b47d45120e710f5d8bbe3" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
