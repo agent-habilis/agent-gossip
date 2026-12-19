@@ -65,7 +65,7 @@ impl StateRefusalReply {
             ),
             SliceError::UnsafeInteger => (
                 "unsafe_integer",
-                "write an integer beyond 2^53 - 1 in magnitude as a float or as a string",
+                "write an integer beyond 2^53 - 1 in magnitude as a string: a float loses its low digits",
             ),
             _ => ("refused", "write again later"),
         };
@@ -158,7 +158,11 @@ mod tests {
                 "version_exhausted",
                 "join again",
             ),
-            (SliceError::UnsafeInteger, "unsafe_integer", "as a string"),
+            (
+                SliceError::UnsafeInteger,
+                "unsafe_integer",
+                "as a string: a float",
+            ),
         ];
         for (refusal, reason, way_out) in cases {
             let text = refusal.to_string();

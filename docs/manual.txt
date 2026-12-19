@@ -1169,8 +1169,8 @@ COMMANDS
                                   engine reserves. Rename the key.
                 unsafe_integer    The value holds an integer beyond 2^53 - 1
                                   in magnitude, which a JS number does not
-                                  hold exactly. Write it as a float or as a
-                                  string.
+                                  hold exactly. Write it as a string: a float
+                                  loses its low digits.
 
        meta merge --gossip GOSSIP --nickname NAME --merge MERGE
        meta get   --gossip GOSSIP --nickname NAME
