@@ -49,6 +49,8 @@ export class Tab {
         ...(options.headless ? ['--headless=new', '--no-sandbox'] : []),
         '--remote-debugging-port=0',
         `--user-data-dir=${profile}`,
+        // WebMCP is off by default in stock Chrome; the page registers its tools only when it is on.
+        '--enable-features=WebMCP',
         '--no-first-run',
         '--no-default-browser-check',
         'about:blank',
@@ -95,7 +97,10 @@ export class Tab {
       awaitPromise: true,
       returnByValue: true,
     })
-    if (exceptionDetails) throw new Error(result?.description ?? 'page threw')
+    if (exceptionDetails) {
+      const { text, exception } = exceptionDetails
+      throw new Error(exception?.description ?? result?.description ?? text)
+    }
     return result?.value
   }
 
@@ -139,7 +144,7 @@ export class Tab {
 
 interface CdpResult {
   result?: { value?: unknown; description?: string }
-  exceptionDetails?: unknown
+  exceptionDetails?: { text: string; exception?: { description?: string } }
 }
 
 interface CdpMessage {

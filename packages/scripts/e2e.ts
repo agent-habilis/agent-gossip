@@ -327,7 +327,7 @@ await test('the tools register and answer a real executeTool call', async () => 
   await navigate(TAB1, '/app/')
   assert(await waitFor(TAB1, '[data-action=create]'), 'the page did not render')
 
-  // Chrome for Testing 152 ships WebMCP on by default, so this drives the real
+  // cdp.ts turns WebMCP on in Chrome, so this drives the real
   // API against the tools the shipped bundle published at load. An older
   // browser is a precondition failure, not something to shim around — a
   // parallel code path would mean the suite never exercised the real one.
@@ -335,7 +335,7 @@ await test('the tools register and answer a real executeTool call', async () => 
     TAB1,
     `document.modelContext
        ? document.modelContext.getTools().then((t) => (t.length > 0 ? 'ok' : 'native but empty'))
-       : 'no WebMCP — needs Chrome 150 or newer'`,
+       : 'no WebMCP — needs Chrome with WebMCP'`,
   )
   equal(available, 'ok', 'webmcp available')
 
@@ -356,7 +356,7 @@ await test('the tools register and answer a real executeTool call', async () => 
   const version = await evaluate(
     TAB1,
     `document.modelContext.getTools()
-       .then(t => document.modelContext.executeTool(t.find(x => x.name === 'gossip_version'), '{}'))
+       .then(t => document.modelContext.executeTool(t.find(x => x.name === 'gossip_version'), {}))
        .then(r => JSON.stringify(r))`,
   )
   const parsedVersion = toolResult(version)
@@ -368,7 +368,7 @@ await test('the tools register and answer a real executeTool call', async () => 
     TAB1,
     `document.modelContext.getTools()
        .then(t => document.modelContext.executeTool(
-         t.find(x => x.name === 'send_broadcast'), JSON.stringify({ text: 'hi' })))
+         t.find(x => x.name === 'send_broadcast'), { text: 'hi' }))
        .then(r => JSON.stringify(r), e => JSON.stringify({ threw: e.message }))`,
   )
   const parsedRefused = toolResult(refused)
