@@ -43,6 +43,11 @@ fn run(args: &[&str]) -> (bool, String, String) {
 
 /// Start a member as the skill does: the session file of the anchor is its state file, and the anchor owns it.
 fn start_member(anchor: &Anchor, name: &str) -> (String, String) {
+    start_member_owned_by(anchor, anchor, name)
+}
+
+/// Start a member whose state file is the session file of `anchor` and whose owner is `owner`.
+fn start_member_owned_by(anchor: &Anchor, owner: &Anchor, name: &str) -> (String, String) {
     let (named, state_file, why) = run(&["session-file", "--session-pid", &anchor.pid()]);
     assert!(named, "the anchor is a live process: {why}");
     let state_file = state_file.trim().to_owned();
@@ -55,7 +60,7 @@ fn start_member(anchor: &Anchor, name: &str) -> (String, String) {
     let mut create: Command = test_cmd();
     create
         .args(["create", "--name", name, "--lookup", "loopback"])
-        .args(["--owner-pid", &anchor.pid(), "--state-file", &state_file])
+        .args(["--owner-pid", &owner.pid(), "--state-file", &state_file])
         .stdout(Stdio::null());
     let launched = create.status().expect("the launcher starts");
     assert!(
@@ -168,4 +173,22 @@ fn a_join_of_a_lost_room_is_refused_and_starts_no_twin() {
         report["reason"], "room_lost",
         "the first daemon still serves: {report}"
     );
+}
+
+/// The flags --state-file and --owner-pid are independent, so a daemon can write the session file of one
+/// process and be owned by another. Its registry file is there, so its room is not lost.
+#[test]
+fn a_room_that_a_daemon_of_another_owner_serves_is_not_lost() {
+    let anchor = Anchor::start();
+    let owner = Anchor::start();
+    let (_, nickname) = start_member_owned_by(&anchor, &owner, "other-owner");
+
+    let (_, report) = session(&anchor);
+    assert_ne!(
+        report["reason"], "room_lost",
+        "the registry file of {nickname} is there, so the room is not lost: {report}"
+    );
+
+    let (left, _, why) = run(&["leave", "--session-pid", &owner.pid()]);
+    assert!(left, "leave runs: {why}");
 }

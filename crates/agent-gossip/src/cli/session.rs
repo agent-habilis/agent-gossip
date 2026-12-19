@@ -282,14 +282,15 @@ pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
     let live = discover(&base)?;
     leftovers::sweep_dead_members(&base);
     leftovers::sweep_logs(&base);
-    let (owned, other_sessions) = owned_sessions(live, anchor);
-    // A session with no live process has no session file, and so no room to lose.
+    // A session with no live process has no session file, and so no room to lose. The room is lost only when
+    // no registry file names it: a daemon of another owner can write this session file.
     if let Ok(state_file) = session_file::session_file_path(&base, anchor)
-        && let Some(lost) = LostRoom::find(&base, &state_file, &owned).await
+        && let Some(lost) = LostRoom::find(&base, &state_file, &live).await
     {
         println!("{}", lost.to_response());
         return Ok(false);
     }
+    let (owned, other_sessions) = owned_sessions(live, anchor);
 
     let sessions: Vec<_> = owned
         .iter()

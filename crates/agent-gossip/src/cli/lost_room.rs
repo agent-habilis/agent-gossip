@@ -18,13 +18,14 @@ pub(super) struct LostRoom {
 }
 
 impl LostRoom {
-    /// The room that the state file of the session names, when no listed target serves it and its daemon
-    /// answers. `None` when the session has no state file, the file names no room, or the room is listed.
-    pub(super) async fn find(base: &Path, state_file: &Path, listed: &[Target]) -> Option<Self> {
+    /// The room that the state file of the session names, when no live target serves it and its daemon
+    /// answers. `None` when the session has no state file, the file names no room, or a live target serves
+    /// the room.
+    pub(super) async fn find(base: &Path, state_file: &Path, live: &[Target]) -> Option<Self> {
         let entry = read_session_entry(state_file)?;
         let mesh: MeshId = entry.mesh?.parse().ok()?;
         let nickname: Nickname = entry.nickname?.parse().ok()?;
-        let is_listed = listed
+        let is_listed = live
             .iter()
             .any(|target| target.mesh == mesh.as_str() && target.nickname == nickname.as_str());
         if is_listed || !daemon_answers(base, &mesh, &nickname).await {
