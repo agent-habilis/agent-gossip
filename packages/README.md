@@ -57,7 +57,7 @@ no mesh-id check:
 
 ```sh
 bun test        # unit — happy-dom, milliseconds
-bun run e2e     # end-to-end — a real Chrome via playwright-core, seconds
+bun run e2e     # end-to-end — a real Chrome over CDP, seconds
 ```
 
 The e2e suite needs a built `web/out/` and a running server, and targets
