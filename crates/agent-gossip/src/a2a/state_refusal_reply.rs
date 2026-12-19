@@ -59,6 +59,10 @@ impl StateRefusalReply {
                 "reserved_key",
                 "rename the key: `$chunks` is reserved for the engine",
             ),
+            SliceError::VersionExhausted => (
+                "version_exhausted",
+                "the slice can take no more writes; report it as a bug",
+            ),
             _ => ("refused", "write again later"),
         };
         Some(Self {
