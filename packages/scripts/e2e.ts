@@ -1,6 +1,6 @@
 /**
- * End-to-end tests against a real Chrome, driven through `agent-browse` over
- * CDP.
+ * End-to-end tests against a real Chrome, driven over the DevTools protocol
+ * (`cdp.ts`).
  *
  * Separate from `bun test` on purpose: these need a built `dist/`, a running
  * server and a browser, and they take seconds rather than milliseconds. Run
@@ -11,14 +11,15 @@
  */
 
 import { GOLDEN_MESH_ID, isMeshId } from '../web/webapp/lib/meshId.ts'
+import { Tab } from './cdp.ts'
 
 const BASE = Bun.env['E2E_BASE'] ?? 'https://agent-gossip.localhost'
 const CA = `${Bun.env['HOME']}/.portless/ca.pem`
+// A CI runner has no display, and a plain http base has no use for the local CA.
+const CURL_CA = BASE.startsWith('https:') ? ['--cacert', CA] : []
 
 const GOLDEN = GOLDEN_MESH_ID
 
-const TAB1 = Bun.env['PWD'] ?? '.'
-const TAB2 = `${TAB1}/.e2e-tab2`
 
 type Result = { ok: boolean; pending?: string }
 const results: Result[] = []
@@ -30,65 +31,60 @@ console.log('building…')
 const build = Bun.spawn(['bun', 'scripts/build.ts'], { stdout: 'inherit', stderr: 'inherit' })
 if ((await build.exited) !== 0) process.exit(1)
 
-async function browse(args: string[]): Promise<string> {
-  return (await run(args)).out
-}
+// Headless only when asked: a person running this locally can watch it.
+const HEADLESS = Boolean(Bun.env['E2E_HEADLESS'])
 
-async function run(args: string[]): Promise<{ out: string; code: number }> {
-  const proc = Bun.spawn(['agent-browse', ...args], { stdout: 'pipe', stderr: 'pipe' })
-  const out = await new Response(proc.stdout).text()
-  const code = await proc.exited
-  return { out, code }
-}
-
-/** Evaluate in the page and return the value, or throw with the CDP error. */
-async function evaluate(folder: string, expression: string): Promise<unknown> {
-  const raw = await browse([
-    'cdp',
-    '--folder',
-    folder,
-    'Runtime.evaluate',
-    JSON.stringify({ expression, awaitPromise: true, returnByValue: true }),
-  ])
-  const parsed = JSON.parse(raw) as {
-    result?: { value?: unknown; description?: string }
-    exceptionDetails?: unknown
+/**
+ * Keeps every `RTCPeerConnection` the page makes, so a test can ask which kind
+ * of path the page really uses. The page itself carries no such hook.
+ */
+const KEEP_PEER_CONNECTIONS = `(() => {
+  const Native = window.RTCPeerConnection
+  window.__peerConnections = []
+  window.RTCPeerConnection = class extends Native {
+    constructor(...args) {
+      super(...args)
+      window.__peerConnections.push(this)
+    }
   }
-  if (parsed.exceptionDetails) throw new Error(parsed.result?.description ?? 'page threw')
-  return parsed.result?.value
+})()`
+
+const opened: Tab[] = []
+/** Each tab is a Chrome of its own, as two people on two computers would have. */
+async function openTab(url: string): Promise<Tab> {
+  const tab = await Tab.open(url, { headless: HEADLESS, beforeLoad: KEEP_PEER_CONNECTIONS })
+  opened.push(tab)
+  return tab
 }
+
+/** Evaluate in the page and return the value. */
+const evaluate = (tab: Tab, expression: string): Promise<unknown> => tab.evaluate(expression)
 
 let visit = 0
 
-async function navigate(folder: string, path: string): Promise<void> {
+async function navigate(tab: Tab, path: string): Promise<void> {
   // Cache-busting via the URL rather than navigate-then-reload: the shell is
   // served with max-age=60, so a plain load can hand back the previous build's
   // chunk and make a green suite mean nothing — but reloading afterwards threw
   // away a complete load, and each one re-fetches 6.6 MB of wasm and pays the
   // 5s splash floor.
   visit += 1
-  const url = `${BASE}${path}${path.includes('?') ? '&' : '?'}v=${visit}`
-  await browse(['cdp', '--folder', folder, 'Page.navigate', JSON.stringify({ url })])
+  await tab.navigate(`${BASE}${path}${path.includes('?') ? '&' : '?'}v=${visit}`)
 }
 
-async function waitFor(folder: string, selector: string, timeoutMs = 20_000): Promise<boolean> {
-  // `wait` exits non-zero on timeout, which is the only reliable signal — it
-  // prints on success too, so testing for output would pass on a timeout.
-  const { code } = await run([
-    'wait',
-    '--folder',
-    folder,
-    '--selector',
-    selector,
-    '--timeout',
-    String(timeoutMs),
-  ])
-  return code === 0
+const waitFor = (tab: Tab, selector: string, timeoutMs = 20_000): Promise<boolean> =>
+  tab.waitFor(selector, timeoutMs)
+
+/** The console lines of the next `ms` milliseconds, from a clean slate. */
+async function consoleFor(tab: Tab, ms: number): Promise<string[]> {
+  tab.console.length = 0
+  await Bun.sleep(ms)
+  return [...tab.console]
 }
 
 async function status(path: string): Promise<number> {
   const proc = Bun.spawn(
-    ['curl', '-s', '--cacert', CA, '-o', '/dev/null', '-w', '%{http_code}', `${BASE}${path}`],
+    ['curl', '-s', ...CURL_CA, '-o', '/dev/null', '-w', '%{http_code}', `${BASE}${path}`],
     { stdout: 'pipe' },
   )
   const code = await new Response(proc.stdout).text()
@@ -146,8 +142,8 @@ await test('/ serves the marketing page', async () => {
 })
 
 await test('static assets still serve', async () => {
-  equal(await status('/og.png'), 200, 'GET /og.png')
-  equal(await status('/video/readme-demo.mp4'), 200, 'GET /video/readme-demo.mp4')
+  equal(await status('/og-v2.png'), 200, 'GET /og-v2.png')
+  equal(await status('/video/readme-adversarial-review.mp4'), 200, 'GET /video/readme-adversarial-review.mp4')
 })
 
 await test('the webapp is one exported page', async () => {
@@ -174,7 +170,7 @@ await test('unknown paths and server source are unreachable', async () => {
 
 console.log('\nbrowser')
 
-await browse(['launch', TAB1, `${BASE}/app/`])
+const TAB1 = await openTab(`${BASE}/app/`)
 
 await test('the splash shows a spinner and holds for its floor', async () => {
   await navigate(TAB1, '/app/')
@@ -313,8 +309,7 @@ await test('a room never paints a composer before it has joined', async () => {
 
 await test('no console errors on the front door', async () => {
   await navigate(TAB1, '/app/')
-  const log = await browse(['watch', '3000', '--folder', TAB1, '--group', 'console'])
-  const errors = [...log.matchAll(/"level":"(error)"/g)]
+  const errors = (await consoleFor(TAB1, 3000)).filter((line) => line.startsWith('error:'))
   assert(errors.length === 0, `${errors.length} console error(s)`)
 })
 
@@ -330,8 +325,8 @@ await test('registration never breaks the page, with or without WebMCP', async (
   // this case a tripwire for the browser's release schedule rather than for our
   // code. What must hold either way is that the page renders and registration
   // is silent.
-  const log = await browse(['watch', '2000', '--folder', TAB1, '--group', 'console'])
-  assert(!log.includes('"level":"error"'), 'registration logged an error')
+  const errors = (await consoleFor(TAB1, 2000)).filter((line) => line.startsWith('error:'))
+  assert(errors.length === 0, 'registration logged an error')
 })
 
 await test('the agent badge is absent until a tool is called', async () => {
@@ -347,7 +342,7 @@ await test('the tools register and answer a real executeTool call', async () => 
   await navigate(TAB1, '/app/')
   assert(await waitFor(TAB1, '[data-action=create]'), 'the page did not render')
 
-  // Chrome for Testing 152 ships WebMCP on by default, so this drives the real
+  // cdp.ts turns WebMCP on in Chrome, so this drives the real
   // API against the tools the shipped bundle published at load. An older
   // browser is a precondition failure, not something to shim around — a
   // parallel code path would mean the suite never exercised the real one.
@@ -355,7 +350,7 @@ await test('the tools register and answer a real executeTool call', async () => 
     TAB1,
     `document.modelContext
        ? document.modelContext.getTools().then((t) => (t.length > 0 ? 'ok' : 'native but empty'))
-       : 'no WebMCP — needs Chrome 150 or newer'`,
+       : 'no WebMCP — needs Chrome with WebMCP'`,
   )
   equal(available, 'ok', 'webmcp available')
 
@@ -376,7 +371,7 @@ await test('the tools register and answer a real executeTool call', async () => 
   const version = await evaluate(
     TAB1,
     `document.modelContext.getTools()
-       .then(t => document.modelContext.executeTool(t.find(x => x.name === 'gossip_version'), '{}'))
+       .then(t => document.modelContext.executeTool(t.find(x => x.name === 'gossip_version'), {}))
        .then(r => JSON.stringify(r))`,
   )
   const parsedVersion = toolResult(version)
@@ -388,7 +383,7 @@ await test('the tools register and answer a real executeTool call', async () => 
     TAB1,
     `document.modelContext.getTools()
        .then(t => document.modelContext.executeTool(
-         t.find(x => x.name === 'send_broadcast'), JSON.stringify({ text: 'hi' })))
+         t.find(x => x.name === 'send_broadcast'), { text: 'hi' }))
        .then(r => JSON.stringify(r), e => JSON.stringify({ threw: e.message }))`,
   )
   const parsedRefused = toolResult(refused)
@@ -409,31 +404,27 @@ await test('a tool call raises the agent badge', async () => {
 })
 
 /**
- * Send until the other side sees it, up to `attempts`.
- *
- * Not papering over a flake: gossip offers no delivery guarantee, and a
- * broadcast sent while the link to a just-arrived peer is still forming is
- * genuinely lost — measured here, with the roster already reading 1 on both
- * sides. Retrying is what a chat client would do, and the attempt count is
- * reported so a regression from "1" to "3" is still visible.
+ * The longest a first send may take to reach the other tab. One try, no retry:
+ * a retry hid a first broadcast that was lost while the link to a new peer was
+ * still forming.
  */
-async function sayUntilSeen(
-  from: string,
-  to: string,
-  text: string,
-  attempts = 3,
-): Promise<number> {
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    await say(from, text)
-    if (await waitFor(to, `[data-text="${text}"]`, 12_000)) return attempt
-  }
-  return 0
+const FIRST_SEND_MS = 12_000
+
+async function sendOnce(from: Tab, to: Tab, text: string): Promise<void> {
+  // A window behind another one has its timers throttled, which is a delay of
+  // the harness and not of the product.
+  await from.bringToFront()
+  await say(from, text)
+  assert(
+    await waitFor(to, `[data-text="${text}"]`, FIRST_SEND_MS),
+    `the first send did not arrive within ${FIRST_SEND_MS} ms`,
+  )
 }
 
 /** Type into the composer and press Enter, exactly as a person would. */
-async function say(folder: string, text: string): Promise<void> {
+async function say(tab: Tab, text: string): Promise<void> {
   await evaluate(
-    folder,
+    tab,
     `(() => {
       const field = document.querySelector('[data-field=composer]')
       field.value = ${JSON.stringify(text)}
@@ -448,6 +439,7 @@ async function say(folder: string, text: string): Promise<void> {
 console.log('\ntwo tabs on one gossip')
 
 let roomMesh = ''
+let TAB2: Tab
 
 await test('tab 1 creates a gossip and lands on its room URL', async () => {
   await navigate(TAB1, '/app/')
@@ -461,10 +453,7 @@ await test('tab 1 creates a gossip and lands on its room URL', async () => {
 })
 
 await test('tab 2 opens that URL and both rosters show the other', async () => {
-  // agent-browse keys one window per folder, so a second tab means a second
-  // folder key — and the directory has to exist before `launch` will take it.
-  await Bun.spawn(['mkdir', '-p', TAB2]).exited
-  await browse(['launch', TAB2, `${BASE}/app/?mesh=${roomMesh}&nickname=tabtwo`])
+  TAB2 = await openTab(`${BASE}/app/?mesh=${roomMesh}&nickname=tabtwo`)
   assert(await waitFor(TAB2, '[data-status=ready]', 60_000), 'tab 2 never joined')
   // Both directions, and awaited together: they poll different tabs, so running
   // them in series doubled the worst case for no reason.
@@ -474,27 +463,101 @@ await test('tab 2 opens that URL and both rosters show the other', async () => {
   // browser-to-browser at all, even at 150s, while a CLI peer joins the same
   // mesh instantly. That is a discovery problem in the client, not impatience
   // here — do not tune this number hoping it goes away.
+  //
+  // The wait is for each roster to HOLD the other tab by its name, not to have
+  // exactly one entry: an extra member would otherwise hide a real link, and a
+  // missing one would be reported under the wrong name. Tab 1 has a random
+  // name, which its status element shows.
+  const tab1Name = String(await evaluate(TAB1, `document.querySelector('[data-peers]').dataset.nickname`))
   const [two, one] = await Promise.all([
-    waitFor(TAB2, '[data-peers="1"]', 90_000),
-    waitFor(TAB1, '[data-peers="1"]', 90_000),
+    waitFor(TAB2, `[data-roster*="${tab1Name}"]`, 90_000),
+    waitFor(TAB1, '[data-roster*="tabtwo"]', 90_000),
   ])
   assert(two, 'tab 2 never saw tab 1')
   assert(one, 'tab 1 never saw tab 2')
 })
 
+await test('each tab runs one engine, so each roster has one entry', async () => {
+  for (const tab of [TAB1, TAB2]) {
+    const roster = await evaluate(tab, `document.querySelector('[data-peers]').dataset.roster`)
+    equal(JSON.parse(String(roster)).length, 1, `roster entries in ${tab === TAB1 ? 'tab 1' : 'tab 2'}`)
+  }
+})
+
+/**
+ * The kinds of the selected candidate pairs of the open peer connections of a
+ * tab, such as `host/host`. A pair that goes through a relay says `relay`.
+ */
+const PAIR_KINDS = `(async () => {
+  const kinds = []
+  for (const connection of window.__peerConnections ?? []) {
+    if (connection.connectionState !== 'connected') continue
+    const stats = await connection.getStats()
+    stats.forEach((entry) => {
+      if (entry.type !== 'transport' || !entry.selectedCandidatePairId) return
+      const pair = stats.get(entry.selectedCandidatePairId)
+      kinds.push(stats.get(pair.localCandidateId).candidateType + '/' + stats.get(pair.remoteCandidateId).candidateType)
+    })
+  }
+  return JSON.stringify(kinds)
+})()`
+
+/** The bytes that the selected candidate pairs of a tab have received so far. */
+const PAIR_BYTES_RECEIVED = `(async () => {
+  let total = 0
+  for (const connection of window.__peerConnections ?? []) {
+    if (connection.connectionState !== 'connected') continue
+    const stats = await connection.getStats()
+    stats.forEach((entry) => {
+      if (entry.type === 'transport' && entry.selectedCandidatePairId) total += stats.get(entry.selectedCandidatePairId).bytesReceived
+    })
+  }
+  return total
+})()`
+
+await test('the two tabs talk over a direct WebRTC path, not a relay', async () => {
+  for (const [name, tab] of [['tab 1', TAB1], ['tab 2', TAB2]] as const) {
+    let kinds: string[] = []
+    for (const end = Date.now() + 20_000; Date.now() < end && kinds.length === 0; await Bun.sleep(500)) {
+      kinds = JSON.parse(String(await evaluate(tab, PAIR_KINDS))) as string[]
+    }
+    assert(kinds.length > 0, `${name} has no connected WebRTC path`)
+    assert(
+      kinds.every((kind) => !kind.includes('relay')),
+      `${name} goes through a relay: ${kinds.join(', ')}`,
+    )
+  }
+})
+
+// A pair can be selected while the traffic goes through the iroh relay, which
+// is a WebSocket and not an ICE candidate. So the bytes must grow on the pair.
+await test('a message sent in each direction travels over the WebRTC path', async () => {
+  const text = 'x'.repeat(1000)
+  for (const [from, to] of [[TAB1, TAB2], [TAB2, TAB1]] as const) {
+    const before = Number(await evaluate(to, PAIR_BYTES_RECEIVED))
+    await sendOnce(from, to, text)
+    const grown = Number(await evaluate(to, PAIR_BYTES_RECEIVED)) - before
+    assert(grown >= text.length, `the receiving tab got ${grown} bytes on its WebRTC pair, for a ${text.length}-byte message`)
+  }
+})
+
 await test('a message typed in tab 1 arrives in tab 2', async () => {
-  const tries = await sayUntilSeen(TAB1, TAB2, 'hello from tab one')
-  assert(tries > 0, 'tab 2 never got it')
-  if (tries > 1) console.log(`        (took ${tries} attempts)`)
+  await sendOnce(TAB1, TAB2, 'hello from tab one')
 })
 
 await test('a message typed in tab 2 arrives in tab 1', async () => {
-  const tries = await sayUntilSeen(TAB2, TAB1, 'and hello back')
-  assert(tries > 0, 'tab 1 never got it')
-  if (tries > 1) console.log(`        (took ${tries} attempts)`)
+  await sendOnce(TAB2, TAB1, 'and hello back')
+})
+
+await test('no tab panicked', async () => {
+  // The console of each tab since it opened, not a window of it: a panic shows 24-30 s in.
+  const panics = [TAB1, TAB2].filter((tab) => tab.console.some((line) => line.includes('panicked at'))).length
+  equal(panics, 0, 'tabs that logged a panic')
 })
 
 // ---------------------------------------------------------------- summary
+
+await Promise.all(opened.map((tab) => tab.close()))
 
 const failed = results.filter((r) => !r.ok)
 const pend = results.filter((r) => r.pending)

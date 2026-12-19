@@ -11,7 +11,7 @@ use habilis_network::protocol::MeshName;
 use habilis_network::util::logging;
 
 use super::args::DiscoverOpts;
-use super::signal::{interrupted, sigterm_stream};
+use super::signal::{interrupted, leave_or_exit, sigterm_stream};
 use crate::api::{Directory, DirectoryEvent};
 
 /// Browse a directory, streaming `gossip_found`/`gossip_lost` JSON lines until
@@ -49,7 +49,7 @@ pub(super) async fn discover(options: DiscoverOpts) -> Result<()> {
     let mut sigterm = sigterm_stream();
     loop {
         tokio::select! {
-            () = interrupted(&mut sigterm) => break,
+            _ = interrupted(&mut sigterm) => break,
             () = &mut window => {
                 // The window bounds listening, not printing: flush events
                 // already buffered in the channel so a listing that arrived
@@ -65,7 +65,7 @@ pub(super) async fn discover(options: DiscoverOpts) -> Result<()> {
             },
         }
     }
-    let _ = discoverer.close().await;
+    leave_or_exit(discoverer.close(), &mut sigterm).await;
     Ok(())
 }
 
