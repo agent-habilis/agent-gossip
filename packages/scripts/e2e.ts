@@ -35,9 +35,24 @@ if ((await build.exited) !== 0) process.exit(1)
 const HEADLESS = Boolean(Bun.env['E2E_HEADLESS'])
 
 /** Each tab is a Chrome of its own, as two people on two computers would have. */
+/**
+ * Keeps every `RTCPeerConnection` the page makes, so a test can ask which kind
+ * of path the page really uses. The page itself carries no such hook.
+ */
+const KEEP_PEER_CONNECTIONS = `(() => {
+  const Native = window.RTCPeerConnection
+  window.__peerConnections = []
+  window.RTCPeerConnection = class extends Native {
+    constructor(...args) {
+      super(...args)
+      window.__peerConnections.push(this)
+    }
+  }
+})()`
+
 const opened: Tab[] = []
 async function openTab(url: string): Promise<Tab> {
-  const tab = await Tab.open(url, { headless: HEADLESS })
+  const tab = await Tab.open(url, { headless: HEADLESS, beforeLoad: KEEP_PEER_CONNECTIONS })
   opened.push(tab)
   return tab
 }
@@ -466,6 +481,63 @@ await test('each tab runs one engine, so each roster has one entry', async () =>
   for (const tab of [TAB1, TAB2]) {
     const roster = await evaluate(tab, `document.querySelector('[data-peers]').dataset.roster`)
     equal(JSON.parse(String(roster)).length, 1, `roster entries in ${tab === TAB1 ? 'tab 1' : 'tab 2'}`)
+  }
+})
+
+/**
+ * The kinds of the selected candidate pairs of the open peer connections of a
+ * tab, such as `host/host`. A pair that goes through a relay says `relay`.
+ */
+const PAIR_KINDS = `(async () => {
+  const kinds = []
+  for (const connection of window.__peerConnections ?? []) {
+    if (connection.connectionState !== 'connected') continue
+    const stats = await connection.getStats()
+    stats.forEach((entry) => {
+      if (entry.type !== 'transport' || !entry.selectedCandidatePairId) return
+      const pair = stats.get(entry.selectedCandidatePairId)
+      kinds.push(stats.get(pair.localCandidateId).candidateType + '/' + stats.get(pair.remoteCandidateId).candidateType)
+    })
+  }
+  return JSON.stringify(kinds)
+})()`
+
+/** The bytes that the selected candidate pairs of a tab have received so far. */
+const PAIR_BYTES_RECEIVED = `(async () => {
+  let total = 0
+  for (const connection of window.__peerConnections ?? []) {
+    if (connection.connectionState !== 'connected') continue
+    const stats = await connection.getStats()
+    stats.forEach((entry) => {
+      if (entry.type === 'transport' && entry.selectedCandidatePairId) total += stats.get(entry.selectedCandidatePairId).bytesReceived
+    })
+  }
+  return total
+})()`
+
+await test('the two tabs talk over a direct WebRTC path, not a relay', async () => {
+  for (const [name, tab] of [['tab 1', TAB1], ['tab 2', TAB2]] as const) {
+    let kinds: string[] = []
+    for (const end = Date.now() + 20_000; Date.now() < end && kinds.length === 0; await Bun.sleep(500)) {
+      kinds = JSON.parse(String(await evaluate(tab, PAIR_KINDS))) as string[]
+    }
+    assert(kinds.length > 0, `${name} has no connected WebRTC path`)
+    assert(
+      kinds.every((kind) => !kind.includes('relay')),
+      `${name} goes through a relay: ${kinds.join(', ')}`,
+    )
+  }
+})
+
+// A pair can be selected while the traffic goes through the iroh relay, which
+// is a WebSocket and not an ICE candidate. So the bytes must grow on the pair.
+await test('a message sent in each direction travels over the WebRTC path', async () => {
+  const text = 'x'.repeat(1000)
+  for (const [from, to] of [[TAB1, TAB2], [TAB2, TAB1]] as const) {
+    const before = Number(await evaluate(to, PAIR_BYTES_RECEIVED))
+    await sendOnce(from, to, text)
+    const grown = Number(await evaluate(to, PAIR_BYTES_RECEIVED)) - before
+    assert(grown >= text.length, `the receiving tab got ${grown} bytes on its WebRTC pair, for a ${text.length}-byte message`)
   }
 })
 

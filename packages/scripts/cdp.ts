@@ -40,7 +40,7 @@ export class Tab {
    * console is listened to before the first navigation, so a panic during
    * start-up is not missed.
    */
-  static async open(url: string, options: { headless: boolean }): Promise<Tab> {
+  static async open(url: string, options: { headless: boolean; beforeLoad?: string }): Promise<Tab> {
     const profile = await mkdtemp(join(tmpdir(), 'e2e-chrome-'))
     const chrome = Bun.spawn(
       [
@@ -72,6 +72,9 @@ export class Tab {
     })
     const tab = new Tab(socket, chrome, profile)
     await tab.send('Runtime.enable')
+    await tab.send('Page.enable')
+    // Runs in every document before its own scripts, so a hook sees the first call.
+    if (options.beforeLoad) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: options.beforeLoad })
     await tab.navigate(url)
     return tab
   }
