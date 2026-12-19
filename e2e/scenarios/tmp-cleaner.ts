@@ -92,11 +92,13 @@ export const tmpCleaner: Scenario = {
       checks.push({ name, pass, detail });
       ctx.cluster.log(`${pass ? "ok  " : "FAIL"} ${name}: ${detail}`);
     };
-    const members: Member[] = [];
+    // Each anchor is kept from its spawn on, so that a start that fails still has its anchor killed.
+    const anchors: Bun.Subprocess[] = [];
 
     // As the skill starts a member: the session file of the agent (here a sleep) is the state file.
     async function start(verb: string[]): Promise<Member> {
       const anchor = Bun.spawn(["sleep", String(ANCHOR_SECS)], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      anchors.push(anchor);
       const named = await ag(["session-file", "--session-pid", String(anchor.pid)]);
       if (named.code !== 0) throw new Error(`session-file: ${firstLine(named.err)}`);
       const stateFile = named.out;
@@ -104,9 +106,7 @@ export const tmpCleaner: Scenario = {
       const launched = await ag([...verb, "--owner-pid", String(anchor.pid), "--state-file", stateFile]);
       if (launched.code !== 0) throw new Error(`${verb[0]}: ${firstLine(launched.err)}`);
       const ready = json(await ag(["ready", "--state-file", stateFile]), "ready");
-      const member = { anchor, stateFile, nick: String(ready.nickname), pubkey: String(ready.pubkey), gossip: String(ready.gossip) };
-      members.push(member);
-      return member;
+      return { anchor, stateFile, nick: String(ready.nickname), pubkey: String(ready.pubkey), gossip: String(ready.gossip) };
     }
     const session = async (m: Member) => json(await ag(["session", "--session-pid", String(m.anchor.pid)]), "session");
     const listed = (report: Record<string, unknown>) => (report.sessions as SessionEntry[] | undefined) ?? [];
@@ -246,7 +246,7 @@ export const tmpCleaner: Scenario = {
       measure("sleep: daemon holds a deleted tracing log (lsof +L1)", held.length ? `yes: ${held.join(" | ").replace(/\s+/g, " ").slice(0, 200)}` : `no (lsof exit ${open.code})`);
     } finally {
       // The daemons stop with their owner.
-      for (const m of members) m.anchor.kill("SIGKILL");
+      for (const anchor of anchors) anchor.kill("SIGKILL");
     }
 
     ctx.results.table(["Check", "Result", "Detail"], checks.map((c) => [c.name, c.pass ? "ok" : "FAIL", c.detail]));
