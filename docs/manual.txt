@@ -980,9 +980,12 @@ COMMANDS
               of owner; narrow to one member with --nickname when several run
               on this machine. A daemon started with a --state-file outside
               /tmp/agent-gossip is found like any other: its record names
-              the file. In-process sessions (the MCP server) write no state
-              file, so they are not discoverable, but they hold the daemon
-              lock of their mesh and nickname. One daemon runs for each
+              the file. An in-process session (the MCP server) writes no state
+              file, but it holds the daemon lock of its mesh and nickname, and
+              the record in the lock file names the MCP server process. So
+              session lists it, with member null, and leave stops its mesh.
+              The MCP server process keeps running, and its tools then answer
+              "mesh event loop has stopped". One daemon runs for each
               mesh and nickname on a host. A second start of the same mesh
               and nickname fails at once, and the first daemon is not
               touched. If the lock file names the live daemon, the error is
