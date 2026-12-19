@@ -63,6 +63,10 @@ impl StateRefusalReply {
                 "version_exhausted",
                 "the slice of this run is at its last version: leave the gossip and join again",
             ),
+            SliceError::UnsafeInteger => (
+                "unsafe_integer",
+                "write an integer beyond 2^53 - 1 in magnitude as a float or as a string",
+            ),
             _ => ("refused", "write again later"),
         };
         Some(Self {
@@ -154,6 +158,7 @@ mod tests {
                 "version_exhausted",
                 "join again",
             ),
+            (SliceError::UnsafeInteger, "unsafe_integer", "as a string"),
         ];
         for (refusal, reason, way_out) in cases {
             let text = refusal.to_string();

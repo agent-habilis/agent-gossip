@@ -1167,6 +1167,10 @@ COMMANDS
                                   and array items.
                 reserved_key      The value holds the key $chunks, which the
                                   engine reserves. Rename the key.
+                unsafe_integer    The value holds an integer beyond 2^53 - 1
+                                  in magnitude, which a JS number does not
+                                  hold exactly. Write it as a float or as a
+                                  string.
 
        meta merge --gossip GOSSIP --nickname NAME --merge MERGE
        meta get   --gossip GOSSIP --nickname NAME
