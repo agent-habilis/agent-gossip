@@ -34,7 +34,6 @@ if ((await build.exited) !== 0) process.exit(1)
 // Headless only when asked: a person running this locally can watch it.
 const HEADLESS = Boolean(Bun.env['E2E_HEADLESS'])
 
-/** Each tab is a Chrome of its own, as two people on two computers would have. */
 /**
  * Keeps every `RTCPeerConnection` the page makes, so a test can ask which kind
  * of path the page really uses. The page itself carries no such hook.
@@ -51,6 +50,7 @@ const KEEP_PEER_CONNECTIONS = `(() => {
 })()`
 
 const opened: Tab[] = []
+/** Each tab is a Chrome of its own, as two people on two computers would have. */
 async function openTab(url: string): Promise<Tab> {
   const tab = await Tab.open(url, { headless: HEADLESS, beforeLoad: KEEP_PEER_CONNECTIONS })
   opened.push(tab)
