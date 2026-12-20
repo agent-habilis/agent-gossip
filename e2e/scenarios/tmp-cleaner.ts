@@ -25,6 +25,8 @@ const WAIT_MS = (AGE_SECS + 10) * 1000;
 const MSG_TIMEOUT_MS = 30_000;
 const TWIN_TIMEOUT_MS = 20_000;
 const ANCHOR_SECS = 900;
+// The watch after SIGCONT looks for the files each 500 ms, so a file can be seen up to 1 step late.
+const WATCH_STEP_MS = 500;
 
 type Run = { code: number | null; out: string; err: string };
 type Member = { anchor: Bun.Subprocess; stateFile: string; nick: string; pubkey: string; gossip: string };
@@ -62,6 +64,14 @@ async function run(cmd: string, args: string[], cwd: string, env: Record<string,
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   clearTimeout(timer);
   return { code, out: out.trim(), err: err.trim() };
+}
+
+// Whether each named file was back within `limitMs` of the wake, with 1 watch step for the delay of the
+// watch. The poll period of the run is not part of the limit: it must not widen what the check enforces.
+export function restoredWithin(back: Map<string, number>, names: string[], limitMs: number): { pass: boolean; detail: string } {
+  const late = names.filter((n) => !((back.get(n) ?? Infinity) <= limitMs + WATCH_STEP_MS));
+  const times = names.map((n) => `${n} ${back.has(n) ? `${back.get(n)} ms` : "missing"}`).join(", ");
+  return { pass: late.length === 0, detail: times };
 }
 
 function firstLine(text: string): string {
@@ -223,20 +233,15 @@ export const tmpCleaner: Scenario = {
       };
       // The time after SIGCONT at which each file exists again.
       const back = new Map<string, number>();
-      while (Date.now() - wake < STATE_FILE_MS + ctx.cluster.opts.periodMs && back.size < Object.keys(watched).length) {
+      while (Date.now() - wake < STATE_FILE_MS + WATCH_STEP_MS && back.size < Object.keys(watched).length) {
         for (const [name, file] of Object.entries(watched)) {
           if (!back.has(name) && (await Bun.file(file).exists())) back.set(name, Date.now() - wake);
         }
-        await Bun.sleep(500);
+        await Bun.sleep(WATCH_STEP_MS);
       }
-      const within = (names: string[], limitMs: number) => {
-        const late = names.filter((n) => !((back.get(n) ?? Infinity) <= limitMs + ctx.cluster.opts.periodMs));
-        const times = names.map((n) => `${n} ${back.has(n) ? `${back.get(n)} ms` : "missing"}`).join(", ");
-        return { pass: late.length === 0, detail: times };
-      };
-      const refreshed = within(["lock", "key", "run"], REFRESH_MS);
+      const refreshed = restoredWithin(back, ["lock", "key", "run"], REFRESH_MS);
       check(`sleep: lock, key and run files back within ${REFRESH_MS / 1000} s`, refreshed.pass, refreshed.detail);
-      const state = within(["state"], STATE_FILE_MS);
+      const state = restoredWithin(back, ["state"], STATE_FILE_MS);
       check(`sleep: the state file is back within ${STATE_FILE_MS / 1000} s`, state.pass, state.detail);
       const entry = listed(await session(first)).find((s) => s.nickname === first.nick);
       check("sleep: the pubkey of member 1 is the same", entry?.pubkey === first.pubkey, `${first.pubkey.slice(0, 12)} → ${entry?.pubkey?.slice(0, 12)}`);
