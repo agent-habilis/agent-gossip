@@ -213,14 +213,6 @@ export const tmpCleaner: Scenario = {
       check("idle: a file from member 2 reaches member 1 whole", blob.pass, blob.detail);
 
       // Case 2: member 1 sleeps past the age limit, as a laptop with its lid shut.
-      process.kill(daemonPid, "SIGSTOP");
-      try {
-        await Bun.sleep(WAIT_MS);
-        ctx.results.raw("cleaner", { case: "sleep", gone: await clean(base) });
-      } finally {
-        process.kill(daemonPid, "SIGCONT");
-      }
-      const wake = Date.now();
       const prefix = path.basename(first.stateFile, ".json");
       const sessions = path.dirname(first.stateFile);
       const meshDir = path.join(base, first.gossip.slice(0, 16));
@@ -231,6 +223,20 @@ export const tmpCleaner: Scenario = {
         state: first.stateFile,
         log: path.join(meshDir, `${first.nick}.tracing.log`),
       };
+      // A file that the cleaner kept would count as back at once, so each one must be gone before the wake.
+      const kept: string[] = [];
+      process.kill(daemonPid, "SIGSTOP");
+      try {
+        await Bun.sleep(WAIT_MS);
+        ctx.results.raw("cleaner", { case: "sleep", gone: await clean(base) });
+        for (const [name, file] of Object.entries(watched)) if (await Bun.file(file).exists()) kept.push(name);
+      } finally {
+        process.kill(daemonPid, "SIGCONT");
+      }
+      const wake = Date.now();
+      const checked = ["lock", "key", "run", "state"];
+      const keptChecked = kept.filter((n) => checked.includes(n));
+      check("sleep: the cleaner deleted the lock, key, run and state files", keptChecked.length === 0, keptChecked.length ? `not deleted: ${keptChecked.join(", ")}` : "all 4 gone");
       // The time after SIGCONT at which each file exists again.
       const back = new Map<string, number>();
       while (Date.now() - wake < STATE_FILE_MS + WATCH_STEP_MS && back.size < Object.keys(watched).length) {
@@ -247,7 +253,7 @@ export const tmpCleaner: Scenario = {
       check("sleep: the pubkey of member 1 is the same", entry?.pubkey === first.pubkey, `${first.pubkey.slice(0, 12)} → ${entry?.pubkey?.slice(0, 12)}`);
       const fields = entry !== undefined && entry.gossip === first.gossip && entry.pid === daemonPid && typeof entry.member === "string";
       check("sleep: session lists member 1 with its fields", fields, JSON.stringify(entry ?? null).slice(0, 200));
-      measure(`sleep: tracing log back within ${STATE_FILE_MS / 1000} s`, back.has("log") ? `yes, ${back.get("log")} ms` : "no");
+      measure(`sleep: tracing log back within ${STATE_FILE_MS / 1000} s`, kept.includes("log") ? "not deleted" : back.has("log") ? `yes, ${back.get("log")} ms` : "no");
       const open = await run("lsof", ["+L1", "-a", "-p", String(daemonPid)], base, {});
       const held = open.out.split("\n").filter((l) => l.includes(".tracing.log"));
       measure("sleep: daemon holds a deleted tracing log (lsof +L1)", held.length ? `yes: ${held.join(" | ").replace(/\s+/g, " ").slice(0, 200)}` : `no (lsof exit ${open.code})`);
