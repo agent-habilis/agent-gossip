@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { eventsOf, taskIdOf, type PollEvent } from "../lib/analysis/analysis.ts";
 import { binFile, runDir } from "../lib/scripts/scripts.ts";
@@ -91,6 +91,11 @@ export const tmpCleaner: Scenario = {
     const base = path.join(expand(runDir(ctx.cluster.runId)), "rt");
     mkdirSync(base, { recursive: true, mode: 0o700 });
     const env = { AGENT_GOSSIP_RUNTIME_DIR: base };
+    // The anchors run `sleep` through a link in the run folder, so that their command line holds the run's
+    // path: a SIGTERM to the runner cleans the run before this scenario reaches its `finally`, and the
+    // cleanup finds the processes of the run by that path.
+    const sleepBin = path.join(path.dirname(base), "sleep");
+    symlinkSync(Bun.which("sleep") ?? "/bin/sleep", sleepBin);
     const ag = (args: string[], timeoutMs?: number) => run(bin, args, base, env, timeoutMs);
     const json = (r: Run, what: string) => {
       try {
@@ -109,7 +114,7 @@ export const tmpCleaner: Scenario = {
 
     // As the skill starts a member: the session file of the agent (here a sleep) is the state file.
     async function start(verb: string[]): Promise<Member> {
-      const anchor = Bun.spawn(["sleep", String(ANCHOR_SECS)], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      const anchor = Bun.spawn([sleepBin, String(ANCHOR_SECS)], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       anchors.push(anchor);
       const named = await ag(["session-file", "--session-pid", String(anchor.pid)]);
       if (named.code !== 0) throw new Error(`session-file: ${firstLine(named.err)}`);
