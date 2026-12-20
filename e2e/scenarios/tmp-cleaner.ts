@@ -45,10 +45,12 @@ function cleanerArgs(): string[][] {
 }
 
 // The paths the cleaner deleted, files first, then folders.
-async function clean(base: string): Promise<string[]> {
+export async function clean(base: string): Promise<string[]> {
   const gone: string[] = [];
   for (const args of cleanerArgs()) {
     const r = await run("find", args, base, {});
+    // A find that fails can print nothing, and an empty list would read as "nothing deleted".
+    if (r.code !== 0) throw new Error(`find ${args.join(" ")} exit ${r.code}: ${firstLine(r.err)}`);
     gone.push(...r.out.split("\n").filter(Boolean));
   }
   return gone;
