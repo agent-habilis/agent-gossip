@@ -228,18 +228,28 @@ export const tmpCleaner: Scenario = {
         state: first.stateFile,
         log: path.join(meshDir, `${first.nick}.tracing.log`),
       };
-      // A file that the cleaner kept would count as back at once, so each one must be gone before the wake.
-      const kept: string[] = [];
+      // A file that the cleaner kept would count as back at once, and a file that was missing before the
+      // cleaner would count as deleted, so each one must exist before the cleaner and be gone after it.
+      const checked = ["lock", "key", "run", "state"];
+      const present = async () => {
+        const found: string[] = [];
+        for (const [name, file] of Object.entries(watched)) if (await Bun.file(file).exists()) found.push(name);
+        return found;
+      };
+      let before: string[] = [];
+      let kept: string[] = [];
       process.kill(daemonPid, "SIGSTOP");
       try {
         await Bun.sleep(WAIT_MS);
+        before = await present();
         ctx.results.raw("cleaner", { case: "sleep", gone: await clean(base) });
-        for (const [name, file] of Object.entries(watched)) if (await Bun.file(file).exists()) kept.push(name);
+        kept = await present();
       } finally {
         process.kill(daemonPid, "SIGCONT");
       }
       const wake = Date.now();
-      const checked = ["lock", "key", "run", "state"];
+      const missing = checked.filter((n) => !before.includes(n));
+      check("sleep: the lock, key, run and state files exist before the cleaner", missing.length === 0, missing.length ? `missing: ${missing.join(", ")}` : "all 4 present");
       const keptChecked = kept.filter((n) => checked.includes(n));
       check("sleep: the cleaner deleted the lock, key, run and state files", keptChecked.length === 0, keptChecked.length ? `not deleted: ${keptChecked.join(", ")}` : "all 4 gone");
       // The time after SIGCONT at which each file exists again.
