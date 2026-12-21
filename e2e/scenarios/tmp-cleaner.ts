@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { eventsOf, taskIdOf, type PollEvent } from "../lib/analysis/analysis.ts";
 import { binFile, runDir } from "../lib/scripts/scripts.ts";
@@ -33,15 +33,17 @@ type Member = { anchor: Bun.Subprocess; stateFile: string; nick: string; pubkey:
 type Check = { name: string; pass: boolean; detail: string };
 type SessionEntry = { nickname?: string; pid?: number; pubkey?: string; gossip?: string; member?: string };
 
-// The cleaner's own rule: a file goes when its access, change and status times
-// are all older than the limit; an empty folder goes when its time is.
+// The cleaner's own rule: a file, a socket or a link goes when its access,
+// change and status times are all older than the limit; an empty folder goes
+// when its time is. The control socket of a daemon goes too, so the scenario
+// sees the daemon bind it again.
 // GNU find has no seconds unit, so on Linux the limit is whole minutes.
 function cleanerArgs(): string[][] {
   const old = process.platform === "darwin"
     ? (flag: string) => [`-${flag}time`, `+${AGE_SECS}s`]
     : (flag: string) => [`-${flag}min`, `+${AGE_SECS / 60}`];
   return [
-    [".", "-type", "f", ...old("a"), ...old("m"), ...old("c"), "-print", "-delete"],
+    [".", "!", "-type", "d", ...old("a"), ...old("m"), ...old("c"), "-print", "-delete"],
     [".", "!", "-name", ".", "-type", "d", "-empty", ...old("m"), "-print", "-delete"],
   ];
 }
@@ -192,9 +194,15 @@ export const tmpCleaner: Scenario = {
       const gone = await clean(base);
       ctx.results.raw("cleaner", { case: "idle", gone });
       // The chunk store is out of scope (see the top of the file): its empty folders go, and the raw
-      // record keeps them.
-      const files = gone.filter((f) => !f.endsWith(".chunks") && !f.includes(".chunks/"));
+      // record keeps them. A daemon does not keep its control socket fresh: it binds it again on its
+      // next tick, and the check after this one waits for that.
+      const files = gone.filter((f) => !f.endsWith(".chunks") && !f.includes(".chunks/") && !f.endsWith(".ipc.sock"));
       check("idle: no file of a live daemon deleted", files.length === 0, files.join(" ") || "none");
+      const sockets = [first, second].map((m) => path.join(base, m.gossip.slice(0, 16), `${m.nick}.ipc.sock`));
+      const cleaned = Date.now();
+      while (!sockets.every((p) => existsSync(p)) && Date.now() - cleaned < REFRESH_MS + WATCH_STEP_MS) await Bun.sleep(WATCH_STEP_MS);
+      const rebound = sockets.every((p) => existsSync(p));
+      check(`idle: the control sockets are back within ${REFRESH_MS / 1000} s`, rebound, rebound ? `${Date.now() - cleaned} ms` : `missing: ${sockets.filter((p) => !existsSync(p)).map((p) => path.basename(p)).join(", ")}`);
       for (const m of [first, second]) {
         const report = await session(m);
         const names = listed(report).map((s) => s.nickname);
@@ -226,14 +234,16 @@ export const tmpCleaner: Scenario = {
         key: path.join(sessions, `${prefix}.key`),
         run: path.join(sessions, `${prefix}.run`),
         state: first.stateFile,
+        socket: path.join(meshDir, `${first.nick}.ipc.sock`),
         log: path.join(meshDir, `${first.nick}.tracing.log`),
       };
       // A file that the cleaner kept would count as back at once, and a file that was missing before the
       // cleaner would count as deleted, so each one must exist before the cleaner and be gone after it.
-      const checked = ["lock", "key", "run", "state"];
+      const checked = ["lock", "key", "run", "socket", "state"];
       const present = async () => {
         const found: string[] = [];
-        for (const [name, file] of Object.entries(watched)) if (await Bun.file(file).exists()) found.push(name);
+        // existsSync, since Bun.file().exists() is false for a socket.
+        for (const [name, file] of Object.entries(watched)) if (existsSync(file)) found.push(name);
         return found;
       };
       let before: string[] = [];
@@ -249,19 +259,19 @@ export const tmpCleaner: Scenario = {
       }
       const wake = Date.now();
       const missing = checked.filter((n) => !before.includes(n));
-      check("sleep: the lock, key, run and state files exist before the cleaner", missing.length === 0, missing.length ? `missing: ${missing.join(", ")}` : "all 4 present");
+      check("sleep: the lock, key, run, socket and state files exist before the cleaner", missing.length === 0, missing.length ? `missing: ${missing.join(", ")}` : "all 5 present");
       const keptChecked = kept.filter((n) => checked.includes(n));
-      check("sleep: the cleaner deleted the lock, key, run and state files", keptChecked.length === 0, keptChecked.length ? `not deleted: ${keptChecked.join(", ")}` : "all 4 gone");
+      check("sleep: the cleaner deleted the lock, key, run, socket and state files", keptChecked.length === 0, keptChecked.length ? `not deleted: ${keptChecked.join(", ")}` : "all 5 gone");
       // The time after SIGCONT at which each file exists again.
       const back = new Map<string, number>();
       while (Date.now() - wake < STATE_FILE_MS + WATCH_STEP_MS && back.size < Object.keys(watched).length) {
         for (const [name, file] of Object.entries(watched)) {
-          if (!back.has(name) && (await Bun.file(file).exists())) back.set(name, Date.now() - wake);
+          if (!back.has(name) && existsSync(file)) back.set(name, Date.now() - wake);
         }
         await Bun.sleep(WATCH_STEP_MS);
       }
-      const refreshed = restoredWithin(back, ["lock", "key", "run"], REFRESH_MS);
-      check(`sleep: lock, key and run files back within ${REFRESH_MS / 1000} s`, refreshed.pass, refreshed.detail);
+      const refreshed = restoredWithin(back, ["lock", "key", "run", "socket"], REFRESH_MS);
+      check(`sleep: lock, key, run and socket files back within ${REFRESH_MS / 1000} s`, refreshed.pass, refreshed.detail);
       const state = restoredWithin(back, ["state"], STATE_FILE_MS);
       check(`sleep: the state file is back within ${STATE_FILE_MS / 1000} s`, state.pass, state.detail);
       const entry = listed(await session(first)).find((s) => s.nickname === first.nick);
