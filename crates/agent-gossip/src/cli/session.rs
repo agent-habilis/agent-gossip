@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
-use habilis_network::protocol::Nickname;
+use habilis_network::protocol::{MeshId, Nickname};
+use habilis_network::runtime::ipc::daemon_answers;
 use habilis_network::runtime::state_file::{read_identity, read_session_entry};
 use habilis_network::runtime::{
     DaemonRecord, DaemonState, read_record, registry, state_file, wait_daemon_lock,
@@ -186,6 +187,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         let anchor = session_anchor(session_pid, parent)?;
         split_owned(live, |target| owned_by(target, anchor))
     };
+    let (matched, not_left) = split_daemons(&base, matched).await;
 
     // A failed SIGTERM (EPERM/vanished pid) is reported per entry, not a hard error: the other matches
     // must still be signalled.
@@ -226,13 +228,53 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     leftovers::sweep_dead_members(&base);
     leftovers::sweep_logs(&base);
 
+    let not_left_json: Vec<_> = not_left
+        .iter()
+        .map(|target| {
+            let mut obj = target_json(target);
+            obj["reason"] = "no_control_socket".into();
+            obj["hint"] = "no control socket answers for this member, so it is no daemon that leave can stop: an in-process \
+                session (the MCP server) leaves with its own leave_gossip tool. A daemon whose socket a cleaner deleted binds \
+                it again within 10 s: run leave again"
+                .into();
+            obj
+        })
+        .collect();
+
     let report = serde_json::json!({
         "ok": true,
         "left": left_json,
+        "not_left": not_left_json,
         "other_sessions": other_sessions,
     });
     println!("{report}");
     Ok(())
+}
+
+/// The targets whose control socket answers, and the others. Only a daemon binds a control socket. The record
+/// of an in-process session names the process that hosts it, such as the MCP server, and a SIGTERM to that
+/// process stops the room under it.
+async fn split_daemons(base: &Path, targets: Vec<Target>) -> (Vec<Target>, Vec<Target>) {
+    let mut daemons = Vec::new();
+    let mut others = Vec::new();
+    for target in targets {
+        if answers(base, &target).await {
+            daemons.push(target);
+        } else {
+            others.push(target);
+        }
+    }
+    (daemons, others)
+}
+
+async fn answers(base: &Path, target: &Target) -> bool {
+    let (Ok(mesh), Ok(nickname)) = (
+        target.mesh.parse::<MeshId>(),
+        target.nickname.parse::<Nickname>(),
+    ) else {
+        return false;
+    };
+    daemon_answers(base, &mesh, &nickname).await
 }
 
 /// Whether the record of the target says, now, that its daemon runs. The pid is signalled on this word

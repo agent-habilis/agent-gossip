@@ -983,9 +983,14 @@ COMMANDS
               the file. An in-process session (the MCP server) writes no state
               file, but it holds the daemon lock of its mesh and nickname, and
               the record in the lock file names the MCP server process. So
-              session lists it, with member null, and leave stops its mesh.
-              The MCP server process keeps running, and its tools then answer
-              "mesh event loop has stopped". One daemon runs for each
+              session lists it, with member null. leave does not stop it: it
+              signals only a daemon whose control socket answers, and an
+              in-process session binds no control socket. leave lists such a
+              member in "not_left" with "reason":"no_control_socket". Leave
+              an in-process session with the leave_gossip tool of its MCP
+              server. If a cleaner deleted the control socket of a daemon,
+              the daemon binds it again within 10 s: run leave again then.
+              One daemon runs for each
               mesh and nickname on a host. A second start of the same mesh
               and nickname fails at once, and the first daemon is not
               touched. If the lock file names the live daemon, the error is
@@ -1007,6 +1012,7 @@ COMMANDS
                  "left":[{"gossip":"<hash>","name":"cool-team",
                           "nickname":"swift-cedar","pid":34299,
                           "confirmed":true}],
+                 "not_left":[],
                  "other_sessions":0}
 
        session [--session-pid PID]
