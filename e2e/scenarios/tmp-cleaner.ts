@@ -190,6 +190,12 @@ export const tmpCleaner: Scenario = {
       return { pass: refused, detail: `exit ${twin.code}: ${why.slice(0, 200)}` };
     }
 
+    // The files that a live daemon keeps fresh: all but its chunk store (see the top of the file) and its
+    // control socket, which it binds again on its next tick.
+    const keptFresh = (gone: string[]) => gone.filter((f) => !f.endsWith(".chunks") && !f.includes(".chunks/") && !f.endsWith(".ipc.sock"));
+    // A path of member `m`: its session files carry the prefix of its state file, its other files its nickname.
+    const ownedBy = (m: Member) => (f: string) => f.includes(path.basename(m.stateFile, ".json")) || f.includes(m.nick);
+
     try {
       const first = await start(["create", "--name", "cleaner", "--lookup", "loopback"]);
       const second = await start(["join", first.gossip]);
@@ -204,7 +210,7 @@ export const tmpCleaner: Scenario = {
       // The chunk store is out of scope (see the top of the file): its empty folders go, and the raw
       // record keeps them. A daemon does not keep its control socket fresh: it binds it again on its
       // next tick, and the check after this one waits for that.
-      const files = gone.filter((f) => !f.endsWith(".chunks") && !f.includes(".chunks/") && !f.endsWith(".ipc.sock"));
+      const files = keptFresh(gone);
       check("idle: no file of a live daemon deleted", files.length === 0, files.join(" ") || "none");
       const sockets = [first, second].map((m) => path.join(base, m.gossip.slice(0, 16), `${m.nick}.ipc.sock`));
       const cleaned = Date.now();
@@ -254,11 +260,13 @@ export const tmpCleaner: Scenario = {
       };
       let before: string[] = [];
       let kept: string[] = [];
+      let sleepGone: string[] = [];
       process.kill(daemonPid, "SIGSTOP");
       try {
         await Bun.sleep(WAIT_MS);
         before = await present();
-        ctx.results.raw("cleaner", { case: "sleep", gone: await clean(base) });
+        sleepGone = await clean(base);
+        ctx.results.raw("cleaner", { case: "sleep", gone: sleepGone });
         kept = await present();
       } finally {
         process.kill(daemonPid, "SIGCONT");
@@ -288,6 +296,11 @@ export const tmpCleaner: Scenario = {
       const open = await run("lsof", ["+L1", "-a", "-p", String(daemonPid)], base, {});
       const held = open.out.split("\n").filter((l) => l.includes(".tracing.log"));
       measure("sleep: daemon holds a deleted tracing log (lsof +L1)", held.length ? `yes: ${held.join(" | ").replace(/\s+/g, " ").slice(0, 200)}` : `no (lsof exit ${open.code})`);
+      // Member 2 did not sleep: the cleaner took no file of it that it keeps fresh, and it is still listed.
+      const secondGone = keptFresh(sleepGone).filter(ownedBy(second));
+      check("sleep: no file of member 2 deleted", secondGone.length === 0, secondGone.join(" ") || "none");
+      const secondEntry = listed(await session(second)).find((s) => s.nickname === second.nick);
+      check("sleep: session lists member 2", secondEntry?.pubkey === second.pubkey, JSON.stringify(secondEntry ?? null).slice(0, 200));
       // The cleaner took the lock of member 1 while it slept, and the daemon made it again: it still holds
       // the nickname.
       const sleepTwin = await twinRefused(first);
