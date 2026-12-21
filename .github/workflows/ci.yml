@@ -292,14 +292,6 @@ jobs:
           done
 
           echo "Shard $SHARD/$TOTAL selected ${#mine[@]} units of ${#ALL[@]} binaries"
-          # `cargo test` sets `CARGO_BIN_EXE_agent-gossip` for a test it runs. This step runs
-          # the executables itself, so it hands them the path of the binary of the same build.
-          app=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "agent-gossip"
-                              and (.target.kind | index("bin")) and .profile.test == false)
-                       | .executable | select(. != null)' /tmp/build.json | head -n 1)
-          if [ -z "$app" ]; then
-            echo "::error::the build made no agent-gossip binary"; exit 1
-          fi
           status=0
           for unit in "${mine[@]}"; do
             exe=${unit%%#*}
@@ -324,7 +316,7 @@ jobs:
             # output, so without this the skip would read as a silent pass.
             case "$name" in topic_split-*) args+=(--nocapture) ;; esac
             echo "::group::$unit"
-            env "CARGO_BIN_EXE_agent-gossip=$app" "$exe" --test-threads=2 ${args[@]+"${args[@]}"} || status=1
+            "$exe" --test-threads=2 ${args[@]+"${args[@]}"} || status=1
             echo "::endgroup::"
           done
           exit $status
