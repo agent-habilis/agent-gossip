@@ -76,6 +76,15 @@ export function restoredWithin(back: Map<string, number>, names: string[], limit
   return { pass: late.length === 0, detail: times };
 }
 
+// A measure only, so a host with no lsof skips it and the checks still run.
+async function deletedLogHeld(pid: number, cwd: string): Promise<string> {
+  const lsof = Bun.which("lsof");
+  if (!lsof) return "skipped: lsof is not in PATH";
+  const open = await run(lsof, ["+L1", "-a", "-p", String(pid)], cwd, {});
+  const held = open.out.split("\n").filter((l) => l.includes(".tracing.log"));
+  return held.length ? `yes: ${held.join(" | ").replace(/\s+/g, " ").slice(0, 200)}` : `no (lsof exit ${open.code})`;
+}
+
 function firstLine(text: string): string {
   return (text.split("\n").find((l) => l.trim()) ?? "").slice(0, 200);
 }
@@ -293,9 +302,7 @@ export const tmpCleaner: Scenario = {
       const fields = entry !== undefined && entry.gossip === first.gossip && entry.pid === daemonPid && typeof entry.member === "string";
       check("sleep: session lists member 1 with its fields", fields, JSON.stringify(entry ?? null).slice(0, 200));
       measure(`sleep: tracing log back within ${STATE_FILE_MS / 1000} s`, kept.includes("log") ? "not deleted" : back.has("log") ? `yes, ${back.get("log")} ms` : "no");
-      const open = await run("lsof", ["+L1", "-a", "-p", String(daemonPid)], base, {});
-      const held = open.out.split("\n").filter((l) => l.includes(".tracing.log"));
-      measure("sleep: daemon holds a deleted tracing log (lsof +L1)", held.length ? `yes: ${held.join(" | ").replace(/\s+/g, " ").slice(0, 200)}` : `no (lsof exit ${open.code})`);
+      measure("sleep: daemon holds a deleted tracing log (lsof +L1)", await deletedLogHeld(daemonPid, base));
       // Member 2 did not sleep: the cleaner took no file of it that it keeps fresh, and it is still listed.
       const secondGone = keptFresh(sleepGone).filter(ownedBy(second));
       check("sleep: no file of member 2 deleted", secondGone.length === 0, secondGone.join(" ") || "none");
