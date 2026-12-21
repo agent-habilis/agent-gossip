@@ -29,6 +29,34 @@ impl Drop for Anchor {
     }
 }
 
+/// A daemon held stopped. The refresh of a daemon restores a deleted registry file on its 10 s tick, so a test
+/// that deletes the file and then reads the lost room depends on the phase of that tick while the daemon runs.
+/// A stopped daemon runs no tick, and its control socket still takes a connection, which the kernel queues.
+struct Stopped(u32);
+
+impl Stopped {
+    fn hold(pid: u32) -> Self {
+        assert!(
+            signal("-STOP", pid),
+            "the daemon {pid} runs and the test owns it"
+        );
+        Self(pid)
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = signal("-CONT", self.0);
+    }
+}
+
+fn signal(name: &str, pid: u32) -> bool {
+    Command::new("kill")
+        .args([name, &pid.to_string()])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn run(args: &[&str]) -> (bool, String, String) {
     let output = test_cmd()
         .args(args)
@@ -86,6 +114,13 @@ fn session(anchor: &Anchor) -> (bool, serde_json::Value) {
     (ok, report)
 }
 
+fn daemon_pid(report: &serde_json::Value) -> u32 {
+    let pid = report["sessions"][0]["pid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("a live room names its daemon: {report}"));
+    u32::try_from(pid).expect("a pid fits in 32 bits")
+}
+
 fn lock_file(nickname: &str) -> PathBuf {
     let locks = runtime_base().join("locks");
     let suffix = format!("-{nickname}.lock");
@@ -110,6 +145,7 @@ fn a_session_whose_registry_file_is_gone_reports_the_room_as_lost() {
         "{live_report}"
     );
 
+    let stopped = Stopped::hold(daemon_pid(&live_report));
     std::fs::remove_file(lock_file(&nickname)).expect("the test may delete the registry file");
 
     let (ok, report) = session(&anchor);
@@ -124,6 +160,7 @@ fn a_session_whose_registry_file_is_gone_reports_the_room_as_lost() {
         "the engine refuses a join of a live nickname, and the hint says so: {report}"
     );
 
+    drop(stopped);
     let (left, _, why) = run(&["leave", "--session-pid", &anchor.pid()]);
     assert!(left, "leave runs: {why}");
 }
@@ -135,6 +172,8 @@ const TWIN_REFUSAL: std::time::Duration = std::time::Duration::from_secs(20);
 fn a_join_of_a_lost_room_is_refused_and_starts_no_twin() {
     let anchor = Anchor::start();
     let (gossip, nickname) = start_member(&anchor, "lost-twin");
+    let (_, live_report) = session(&anchor);
+    let _stopped = Stopped::hold(daemon_pid(&live_report));
     std::fs::remove_file(lock_file(&nickname)).expect("the test may delete the registry file");
 
     let mut join: Command = test_cmd();
