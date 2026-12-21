@@ -1149,6 +1149,11 @@ COMMANDS
                                   and array items.
                 reserved_key      The value holds the key $chunks, which the
                                   engine reserves. Rename the key.
+                version_exhausted The slice is at its last version. Leave the
+                                  gossip and join again.
+                unsafe_integer    The value holds an integer beyond
+                                  9007199254740991 in magnitude. Write it as a
+                                  float or a string.
 
        meta merge --gossip GOSSIP --nickname NAME --merge MERGE
        meta get   --gossip GOSSIP --nickname NAME

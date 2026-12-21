@@ -27,14 +27,16 @@ absolute-paths-max-segments = 3
 allowed-duplicate-crates = [
     # Two generations of RustCrypto and `rand`: `rand` 0.9 (engine), `rand` 0.10 (`chacha20` 0.10),
     # `chacha20poly1305` 0.10 (`chacha20` 0.9), and `crypto-common` 0.1 against 0.2.
-    "base16ct", "chacha20", "const-oid", "cpufeatures", "crypto-common", "der", "getrandom",
-    "pem-rfc7468", "pkcs8", "r-efi", "rand", "rand_core", "signature", "spki",
+    "getrandom", "r-efi", "rand", "rand_core",
     # `dimpl` uses `nom` 8.
     "nom",
     # Two generations of the platform bindings under the network and TLS stack.
-    "core-foundation", "jni", "jni-sys", "thiserror", "thiserror-impl", "untrusted", "windows-sys",
+    "jni", "jni-sys", "thiserror", "thiserror-impl", "untrusted", "windows-sys",
     "windows-targets", "windows_aarch64_gnullvm", "windows_aarch64_msvc", "windows_i686_gnu",
     "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm", "windows_x86_64_msvc",
+    # `lru` 0.18 sits under `n0-dns-resolver` and 0.19 under `iroh-relay` and `n0-mainline`; `syn` 3
+    # sits under `serde_derive` and `async-trait`, and `syn` 2 under the other derives.
+    "lru", "syn",
     # Two lines of `embedded-io` sit under the network stack.
     "embedded-io",
 ]

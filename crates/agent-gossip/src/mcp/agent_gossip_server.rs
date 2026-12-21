@@ -323,7 +323,10 @@ impl AgentGossipServer {
         let roster = session.core.peers().await.map_err(to_mcp_error)?;
         ok_json(MeshInfoResult {
             mesh,
-            peer_count: roster.count,
+            peer_count: roster
+                .count
+                .to_usize()
+                .expect("a peer count fits usize on a 64-bit host"),
             peers: reader_asks::roster_rows(&roster.peers),
         })
     }

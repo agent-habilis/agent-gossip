@@ -24,7 +24,7 @@ default-members = ["crates/agent-gossip"]
 # on toolchain expectations.
 [workspace.package]
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.100"
 
 # Deps shared across the app's crates, pinned once here so versions stay in
 # lockstep. Each crate opts in with `dep.workspace = true` (and may union in
@@ -44,7 +44,7 @@ rust-version = "1.93"
 #
 # Bumping this is what carries an engine fix into the app. The wasm client pins
 # it too (crates/agent-gossip-wasm-client/Cargo.toml); no other Rust crate does.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "e73dfd617645cdc0fd55059af1423ebf8ec4359b" }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "8a5d643bfaf1d82924c63f3ea717b572b2b9c451" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

@@ -63,12 +63,16 @@ impl event_sink::Evictable for DirectoryEvent {
 }
 
 fn public_listing(listing: &Listing) -> MeshListing {
+    let peers = listing
+        .peers
+        .to_usize()
+        .expect("a peer count fits usize on a 64-bit host");
     MeshListing {
         mesh: listing.mesh.clone(),
         name: listing.name.clone(),
         public: listing.public,
         password: listing.password,
-        peers: listing.peers,
+        peers,
         first_seen_unix: listing.first_seen_unix.as_secs(),
     }
 }
