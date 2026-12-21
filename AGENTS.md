@@ -208,9 +208,10 @@ dead, which forced a blanket `#![allow(dead_code)]` that also hid genuinely dead
 helpers. A library's `pub` surface is exempt from the lint, while the crate's own
 private helpers stay checked. It is a dev-dependency of `agent-gossip` and
 depends on `agent-gossip` in turn — cargo permits the cycle because the back-edge
-is a dev-dependency. Note `bin()` resolves the binary under test by walking up
-from `current_exe()`: `env!("CARGO_BIN_EXE_agent-gossip")` is defined only for
-the owning package's integration tests, never for a library.
+is a dev-dependency. Note `bin()` reads the binary under test from the runtime
+`CARGO_BIN_EXE_agent-gossip`, which `cargo test` sets and the CI shard step
+exports: the compile-time `env!` form is defined only for the owning package's
+integration tests, never for a library.
 
 Three layers:
 - **In-process (default, fast):** behavioral + output-schema tests drive the

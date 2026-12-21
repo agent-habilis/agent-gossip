@@ -9,6 +9,7 @@ use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use habilis_network::util::cooldown::Cooldown;
+use habilis_network::util::folder_walk::FolderWalk;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender};
@@ -140,6 +141,9 @@ pub(crate) struct A2aApp {
     /// and kept for the process lifetime so its address stays stable while we're
     /// alive to serve. `None` until the first offload; closed on shutdown.
     pub blob_server: Option<BlobServer>,
+    /// When the walk of the received folder is due: a cleaner of old temp files deletes a file whose times are all
+    /// old, and an agent can need a received file for as long as the session runs.
+    pub received_walk: FolderWalk,
     /// Blob groups of openings that never reached a worker, for the next task sweep to evict. A
     /// group is named by its task, whose record the call took back. Bounded by
     /// `ORPHAN_BLOBS_CAP`: past it the oldest is forgotten, and the caps of the blob store evict
@@ -172,6 +176,9 @@ pub(crate) struct A2aApp {
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
     member: Option<AuthorKey>,
+    /// The agent process that this daemon answers to (`--owner-pid`). `Info` names it, so that `session` finds the
+    /// room of its session when no registry file names the daemon.
+    owner_pid: Option<u32>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -312,6 +319,7 @@ impl A2aApp {
             surfaced_chat: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             a2a_waiters: Vec::new(),
             blob_server: None,
+            received_walk: FolderWalk::default(),
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
             sync_cancel_cooldown: Cooldown::new(Duration::from_secs(10)),
@@ -321,6 +329,7 @@ impl A2aApp {
             a2a_port: None,
             a2a_token: None,
             member: None,
+            owner_pid: None,
             output,
             surfaced: SurfacedState::new(),
             surfaced_rx,
@@ -482,6 +491,14 @@ impl A2aApp {
 
     pub(crate) fn member(&self) -> Option<AuthorKey> {
         self.member
+    }
+
+    pub(crate) fn set_owner_pid(&mut self, owner_pid: Option<u32>) {
+        self.owner_pid = owner_pid;
+    }
+
+    pub(crate) fn owner_pid(&self) -> Option<u32> {
+        self.owner_pid
     }
 
     /// The a2a bind port + bearer token, if the local binding is on.

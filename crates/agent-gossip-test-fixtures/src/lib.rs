@@ -139,6 +139,7 @@ pub use self::meta_slot_of::meta_slot_of;
 pub use self::msg_timeout::MSG_TIMEOUT;
 pub use self::names_lookup::names_lookup;
 pub use self::node::Node;
+pub use self::own_base::OwnBase;
 pub use self::owned_session::OwnedSession;
 pub use self::park_bell::park_bell;
 pub(crate) use self::parse_messages::parse_messages;

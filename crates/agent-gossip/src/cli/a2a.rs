@@ -224,9 +224,9 @@ async fn fetch(
                 })?;
                 // Validate the private base (fail closed) before the
                 // receive dir is created under it.
-                let dir = crate::ensure_mesh_runtime_dir(&mesh)
-                    .map_err(|error| anyhow::anyhow!("cannot prepare receive dir: {error}"))?
-                    .join(format!("{}.recv", nick.as_str()));
+                let mesh_dir = crate::ensure_mesh_runtime_dir(&mesh)
+                    .map_err(|error| anyhow::anyhow!("cannot prepare receive dir: {error}"))?;
+                let dir = crate::received_folder(&mesh_dir, nick.as_str());
                 tokio::fs::create_dir_all(&dir).await?;
                 Some(dir.join(ticket.sha256_hex()))
             }

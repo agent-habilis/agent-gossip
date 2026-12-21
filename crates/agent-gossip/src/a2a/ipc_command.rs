@@ -510,11 +510,23 @@ impl IpcRequest<'_> {
         false
     }
 
+    /// The identity probe of `doctor` and `session`: this daemon's own mesh id, human name, nickname, and mesh
+    /// size. `peer_count` matches the field name `peers` / the state file / MCP `gossip_info` already use for
+    /// mesh size (roster peers + 1 for self). The pid is the daemon that answers, not the pid some file claims, and
+    /// the owner pid lets `session` find the room of its session when no registry file names the daemon.
     fn info(self) -> bool {
         let HandlerCtx { mesh, author, .. } = *self.context;
-        let _ = self
-            .resp_tx
-            .send(info_response(mesh, self.name, author, self.state));
+        let peer_count = self.state.roster_snapshot().count;
+        let response = serde_json::json!({
+            "ok": true,
+            "gossip": mesh.as_str(),
+            "name": self.name.as_str(),
+            "nickname": author.as_str(),
+            "peer_count": peer_count,
+            "pid": std::process::id(),
+            "owner_pid": self.app.owner_pid(),
+        });
+        let _ = self.resp_tx.send(response.to_string());
         false
     }
 
@@ -655,28 +667,6 @@ fn invite_response(state: &EventLoopState, ttl: u64) -> String {
         Ok(token) => serde_json::json!({ "ok": true, "invite": token }).to_string(),
         Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }).to_string(),
     }
-}
-
-/// The `doctor` identity probe response: this daemon's own mesh id, human
-/// name, nickname, and mesh size. `peer_count` matches the field name
-/// `peers` / the state file / MCP `gossip_info` already use for mesh size
-/// (roster peers + 1 for self).
-fn info_response(
-    mesh: &MeshId,
-    name: &MeshName,
-    author: &Nickname,
-    state: &EventLoopState,
-) -> String {
-    serde_json::json!({
-        "ok": true,
-        "gossip": mesh.as_str(),
-        "name": name.as_str(),
-        "nickname": author.as_str(),
-        "peer_count": state.roster_snapshot().count,
-        // The daemon answering, not the pid some file claims.
-        "pid": std::process::id(),
-    })
-    .to_string()
 }
 
 /// Map a state-merge outcome to its IPC response JSON and whether anything was

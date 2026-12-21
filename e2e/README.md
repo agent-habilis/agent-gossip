@@ -12,8 +12,8 @@ cargo task e2e
 ```
 
 That builds agent-gossip from your tree and runs the `smoke` scenarios
-(formation, delivery, large-file) with 3 nodes on this machine, in about a
-minute. No hosts, no setup. CI runs the same on Linux for every change to the
+(formation, delivery, large-file, tmp-cleaner) on this machine, in about 3
+minutes. No hosts, no setup. CI runs the same on Linux for every change to the
 app or the suite.
 
 ```sh
@@ -127,6 +127,7 @@ an error or left something on a host.
 | `large-file` | 10 MB and 100 MB as a task artifact (`a2a artifact --file`) to the far node; size, SHA-256, throughput; then the mesh must still deliver |
 | `task-flow` | `a2a call`, working, artifact, approve, completed across hosts; time per step |
 | `soak` | `--hours` (default 8), `--mode idle` or `load`, 4 nodes per host; a sampler per host every `--sample-min` min (default 10) with an RSS kill guard at 2 GiB; RSS slope, CPU, fd, threads, restarts, lost msgs, against the 2026-08-02 baseline |
+| `tmp-cleaner` | `--local` only, in a runtime folder of its own: the /tmp cleaner rule with 60 s in place of 3 days, on 2 idle members, then on 1 member stopped by SIGSTOP; no file deleted, the control sockets come back within 10 s, `session` lists both, a msg arrives, a twin join is refused, and a 1 MiB file transfer arrives whole. For the stopped member, the lock, key, run and socket files come back within 10 s, the state file within 15 s, the pubkey stays, `session` lists it, and a twin join is still refused. The awake member loses no file and stays listed. The return of the tracing log and a deleted log held open (`lsof +L1`) are measured, not checked. The hourly walk of the chunk store is not tested |
 
 The "far node" is a node on another site than the first host, or the last node.
 

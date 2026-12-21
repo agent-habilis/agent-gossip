@@ -19,14 +19,13 @@ It is a `[dev-dependencies]` entry of `agent-gossip` and depends on
 `agent-gossip` in turn. Cargo permits the cycle because the back-edge is a
 dev-dependency.
 
-> **`bin()` walks `current_exe()` on purpose.** The obvious
-> `env!("CARGO_BIN_EXE_agent-gossip")` cannot live here: cargo defines that
-> variable only while compiling the owning package's integration tests and
-> benches — never for a library, not even a path dev-dependency of that same
-> package. So `bin()` resolves the binary from the *running* test executable
-> instead (libtest puts it at `<target>/<profile>/deps/<name>-<hash>`; the app
-> sits one level up). This also guarantees the freshly built binary rather than
-> a stale release build, whose output formats may differ.
+> **`bin()` reads the runtime `CARGO_BIN_EXE_agent-gossip`.** `cargo test` and
+> `cargo bench` set it for each test process. The compile-time
+> `env!("CARGO_BIN_EXE_agent-gossip")` cannot live here: cargo defines it only
+> while it compiles the owning package's integration tests and benches, never
+> for a library. A path from `current_exe()` depends on the folder layout of
+> cargo, which is not a stable interface. CI runs the test executables itself,
+> so its shard step exports the variable from the build's artifact list.
 
 ## Two node types
 

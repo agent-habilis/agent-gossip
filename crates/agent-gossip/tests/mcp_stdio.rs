@@ -40,6 +40,27 @@ impl McpClient {
     fn spawn_raw_with_args(extra: &[&str]) -> Self {
         let mut command = test_cmd();
         command.arg("mcp").args(extra);
+        Self::started(command)
+    }
+
+    /// A server that is the child of a shell, as under an agent: the shell is the anchor of the session.
+    fn spawn_in_shell() -> Self {
+        let server = test_cmd();
+        let mut command = std::process::Command::new("sh");
+        // A command that is not the last one of the script keeps the shell alive as its parent.
+        command.args(["-c", "\"$@\" mcp; exit $?", "sh"]);
+        command.arg(server.get_program()).args(server.get_args());
+        for (key, value) in server.get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        let mut client = Self::started(command);
+        client.handshake();
+        client
+    }
+
+    fn started(mut command: std::process::Command) -> Self {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child: Child = command
             .stderr(Stdio::piped())
@@ -65,14 +86,17 @@ impl McpClient {
     /// `--directory-private` so the directory path runs on the loopback ladder).
     fn spawn_with_args(extra: &[&str]) -> Self {
         let mut client = Self::spawn_raw_with_args(extra);
-        // Complete the MCP handshake once so tests only worry about
-        // tool-call shapes.
-        client.send(
+        client.handshake();
+        client
+    }
+
+    // Complete the MCP handshake once so tests only worry about tool-call shapes.
+    fn handshake(&mut self) {
+        self.send(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0.0.1"}}}"#,
         );
-        let _ = client.recv_until_response(1);
-        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        client
+        let _ = self.recv_until_response(1);
+        self.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     }
 
     fn send(&mut self, line: &str) {
@@ -705,6 +729,37 @@ fn join_with_invalid_input_errors_gracefully() {
         err2.contains("not in a gossip"),
         "gossip_info without a session must say so, got: {err2}"
     );
+}
+
+/// The lock record of an in-process session names the MCP server process, which hosts the room and is no
+/// daemon. A SIGTERM to it would stop the room under the server, so a CLI leave of the session leaves it alone.
+#[test]
+fn a_cli_leave_of_the_session_does_not_stop_the_room_of_its_mcp_server() {
+    let mut client = McpClient::spawn_in_shell();
+    let (mesh, _nickname) = client.create_and_get_mesh(2);
+    let anchor = client.child.id().to_string();
+
+    let output = test_cmd()
+        .args(["leave", "--session-pid", &anchor])
+        .output()
+        .expect("the binary under test starts");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "leave prints JSON: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(report["left"], serde_json::json!([]), "{report}");
+    assert_eq!(report["not_left"][0]["gossip"], mesh.as_str(), "{report}");
+    assert_eq!(
+        report["not_left"][0]["reason"], "no_control_socket",
+        "{report}"
+    );
+
+    let info = client.tool_call(3, "gossip_info", &serde_json::json!({}));
+    let info = tool_result_json(&info)
+        .unwrap_or_else(|| panic!("the room of the server still answers: {info}"));
+    assert_eq!(info["gossip"], mesh.as_str(), "{info}");
 }
 
 #[test]

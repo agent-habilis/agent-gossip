@@ -37,4 +37,7 @@ allowed-duplicate-crates = [
     "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm", "windows_x86_64_msvc",
     # Two lines of `embedded-io` sit under the network stack.
     "embedded-io",
+    # The engine needs `async-trait` 0.1.92, which builds on `syn` 3; every other proc macro is
+    # still on `syn` 2. Build time only.
+    "syn",
 ]

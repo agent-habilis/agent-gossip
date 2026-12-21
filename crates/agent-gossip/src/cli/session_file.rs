@@ -16,7 +16,7 @@ pub(super) fn session_file(options: &SessionFileOpts) -> Result<()> {
 /// The name is a function of the pid and the start time of that process, read once from the kernel. A later
 /// process that gets the same pid has another start time, so it gets another file, and no rule has to
 /// tell the two apart. A pid with no live process names no file: there is no fallback to the pid alone.
-fn session_file_path(base: &Path, pid: u32) -> Result<PathBuf> {
+pub(super) fn session_file_path(base: &Path, pid: u32) -> Result<PathBuf> {
     let pid = session::session_anchor(Some(pid), None)?;
     let start = match process::start_of(pid) {
         ProcessStart::Live(start) => start,

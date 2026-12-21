@@ -199,7 +199,8 @@ fn decode_token(hex: &str) -> Option<[u8; TOKEN_BYTES]> {
         return None;
     }
     let mut out = [0u8; TOKEN_BYTES];
-    for (slot, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+    for (slot, pair) in out.iter_mut().zip(pairs) {
         let pair = std::str::from_utf8(pair).ok()?;
         *slot = u8::from_str_radix(pair, 16).ok()?;
     }

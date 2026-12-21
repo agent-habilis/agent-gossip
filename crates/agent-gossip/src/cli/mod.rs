@@ -28,6 +28,7 @@ mod install_tuning;
 mod invite;
 mod join;
 mod leftovers;
+mod lost_room;
 mod meta;
 mod msg_response;
 mod parse_merge;

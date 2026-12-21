@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use habilis_network::embed::{
     AppClass, EventLoopState, HandlerCtx, InboundApp, IpcRequest, NodeApp, NodeDriver,
@@ -10,6 +10,7 @@ use habilis_network::protocol::{
 };
 use habilis_network::runtime::state_file::StateFile;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use habilis_network::util::{folder_walk, mesh_runtime_dir};
 use tokio::sync::oneshot;
 use tokio::time::Instant as TokioInstant;
 
@@ -123,6 +124,14 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
+        if self.received_walk.due(SystemTime::now()) {
+            let mesh_dir = mesh_runtime_dir(&crate::runtime_base(), context.mesh.as_str());
+            let folder = crate::received_folder(&mesh_dir, context.author.as_str());
+            // A walk reads up to some 16 thousand files, so it runs off the event loop.
+            drop(tokio::task::spawn_blocking(move || {
+                folder_walk::touch_files_under(&folder);
+            }));
+        }
         // Chase down any stalled big (unlogged) shard groups: ask their authors
         // to re-send the missing shards from their sender-side cache.
         broadcast_params::send_shard_repair_requests(

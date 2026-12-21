@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
-use habilis_network::protocol::Nickname;
+use habilis_network::protocol::{MeshId, Nickname};
+use habilis_network::runtime::ipc::daemon_answers;
 use habilis_network::runtime::state_file::{read_identity, read_session_entry};
 use habilis_network::runtime::{
     DaemonRecord, DaemonState, read_record, registry, state_file, wait_daemon_lock,
@@ -12,6 +13,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
+use super::lost_room::{LostRoom, add_lost_rooms};
 use super::read_member::read_member;
 use super::target::Target;
 use super::{bell, leftovers};
@@ -67,7 +69,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         mesh,
         nickname,
         pid: record.pid,
-        start: record.start,
+        start: record.start.get(),
         path: record.state_file,
     }
 }
@@ -76,9 +78,12 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
 /// its descendant, or the daemon named the anchor, or one of its descendants,
 /// as its owner.
 fn owned_by(target: &Target, anchor: u32) -> bool {
-    process::ancestry_contains(target.pid, anchor)
-        || target
-            .owner_pid
+    owns(anchor, target.pid, target.owner_pid)
+}
+
+fn owns(anchor: u32, pid: u32, owner_pid: Option<u32>) -> bool {
+    process::ancestry_contains(pid, anchor)
+        || owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
 }
 
@@ -185,6 +190,7 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         let anchor = session_anchor(session_pid, parent)?;
         split_owned(live, |target| owned_by(target, anchor))
     };
+    let (matched, not_left) = split_daemons(&base, matched).await;
 
     // A failed SIGTERM (EPERM/vanished pid) is reported per entry, not a hard error: the other matches
     // must still be signalled.
@@ -225,13 +231,52 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     leftovers::sweep_dead_members(&base);
     leftovers::sweep_logs(&base);
 
+    let not_left_json: Vec<_> = not_left
+        .iter()
+        .map(|target| {
+            let mut obj = target_json(target);
+            obj["reason"] = "no_control_socket".into();
+            obj["hint"] = "no control socket answers for this member, so it is no daemon that leave can stop: an in-process \
+                session (the MCP server) leaves with its own leave_gossip tool. A daemon whose socket a cleaner deleted binds \
+                it again within 10 s: run leave again"
+                .into();
+            obj
+        })
+        .collect();
+
     let report = serde_json::json!({
         "ok": true,
         "left": left_json,
+        "not_left": not_left_json,
         "other_sessions": other_sessions,
     });
     println!("{report}");
     Ok(())
+}
+
+/// The targets whose control socket answers, and the others. Only a daemon binds a control socket. The record
+/// of an in-process session names the process that hosts it, such as the MCP server, and a SIGTERM to that
+/// process stops the room under it.
+async fn split_daemons(base: &Path, targets: Vec<Target>) -> (Vec<Target>, Vec<Target>) {
+    let mut daemons = Vec::new();
+    let mut others = Vec::new();
+    for target in targets {
+        if answers(base, &target).await {
+            daemons.push(target);
+        } else {
+            others.push(target);
+        }
+    }
+    (daemons, others)
+}
+
+async fn answers(base: &Path, target: &Target) -> bool {
+    let mesh: Result<MeshId, _> = target.mesh.parse();
+    let nickname: Result<Nickname, _> = target.nickname.parse();
+    let (Ok(mesh), Ok(nickname)) = (mesh, nickname) else {
+        return false;
+    };
+    daemon_answers(base, &mesh, &nickname).await
 }
 
 /// Whether the record of the target says, now, that its daemon runs. The pid is signalled on this word
@@ -241,7 +286,7 @@ fn runs_now(target: &Target) -> bool {
     record.is_some_and(|record| {
         may_signal(
             (target.pid, target.start),
-            (record.pid, record.start),
+            (record.pid, record.start.get()),
             record.state(),
         )
     })
@@ -272,13 +317,16 @@ async fn stopped_before(wait: oneshot::Receiver<bool>, deadline: Instant) -> boo
     matches!(tokio::time::timeout_at(deadline, wait).await, Ok(Ok(true)))
 }
 
-pub(crate) fn session(options: &SessionOpts) -> Result<()> {
+/// Prints the rooms of the session. Returns false when the session also has a lost room, so the caller exits
+/// non-zero.
+pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
     let SessionOpts { session_pid } = options;
     let anchor = session_anchor(*session_pid, process::parent_of(std::process::id()))?;
     let base = runtime_base();
     let live = discover(&base)?;
     leftovers::sweep_dead_members(&base);
     leftovers::sweep_logs(&base);
+    let lost = LostRoom::find(&live, |pid, owner_pid| owns(anchor, pid, owner_pid)).await;
     let (owned, other_sessions) = owned_sessions(live, anchor);
 
     let sessions: Vec<_> = owned
@@ -289,13 +337,15 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
             json
         })
         .collect();
-    let report = serde_json::json!({
-        "ok": true,
-        "sessions": sessions,
-        "other_sessions": other_sessions,
-    });
-    println!("{report}");
-    Ok(())
+    let mut report = serde_json::Map::new();
+    report.insert("ok".into(), true.into());
+    report.insert("sessions".into(), sessions.into());
+    report.insert("other_sessions".into(), other_sessions.into());
+    if !lost.is_empty() {
+        add_lost_rooms(&mut report, &lost);
+    }
+    println!("{}", serde_json::Value::Object(report));
+    Ok(lost.is_empty())
 }
 
 fn owned_sessions(live: Vec<Target>, anchor: u32) -> (Vec<Target>, usize) {

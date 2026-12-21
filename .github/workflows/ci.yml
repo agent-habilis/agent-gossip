@@ -258,6 +258,14 @@ jobs:
           if [ "${#ALL[@]}" -eq 0 ]; then
             echo "::error::no test binaries were built"; exit 1
           fi
+          # `bin()` of the test fixtures reads the binary under test from
+          # `CARGO_BIN_EXE_agent-gossip`. `cargo test` sets it, but an executable
+          # started here does not get it, so each run below passes it on.
+          BIN=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "agent-gossip"
+                        and (.target.kind | index("bin")) and .profile.test == false) | .executable' /tmp/build.json)
+          if [ -z "$BIN" ]; then
+            echo "::error::the agent-gossip binary was not built"; exit 1
+          fi
           echo "::group::All ${#ALL[@]} test binaries"
           printf '%s\n' "${ALL[@]}"
           echo "::endgroup::"
@@ -316,7 +324,7 @@ jobs:
             # output, so without this the skip would read as a silent pass.
             case "$name" in topic_split-*) args+=(--nocapture) ;; esac
             echo "::group::$unit"
-            "$exe" --test-threads=2 ${args[@]+"${args[@]}"} || status=1
+            env "CARGO_BIN_EXE_agent-gossip=$BIN" "$exe" --test-threads=2 ${args[@]+"${args[@]}"} || status=1
             echo "::endgroup::"
           done
           exit $status

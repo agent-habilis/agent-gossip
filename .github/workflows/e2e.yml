@@ -52,7 +52,7 @@ jobs:
     needs: harness
     # Linux only: hosted macOS runners were too often not available. macOS runs locally.
     runs-on: ubuntu-latest
-    # A cold build of the iroh graph is most of it; the scenarios take about a minute.
+    # A cold build of the iroh graph is most of it; the scenarios take about 3 minutes.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5

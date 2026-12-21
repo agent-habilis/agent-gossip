@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use habilis_network::ops::directory::{self, Listing, ListingChange, Listings};
+use habilis_network::protocol::js_number::JsUint;
 use habilis_network::protocol::{
     DEFAULT_DIRECTORY, LookupOpts, LookupSet, MeshId, MeshName, MessageBody, Nickname,
     resolve_lookups,
@@ -31,7 +32,7 @@ pub struct MeshListing {
     /// the password, so the listing alone does not admit.
     pub password: bool,
     /// Live peer count from the most recent ad.
-    pub peers: usize,
+    pub peers: JsUint,
     /// Unix seconds when this mesh was first seen in the directory
     /// (stable across re-ads).
     pub first_seen_unix: i64,

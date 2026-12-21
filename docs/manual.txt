@@ -626,7 +626,12 @@ COMMANDS
               received file part (see a2a artifact --file). A direct
               peer-to-peer transfer, streamed to disk. With --nickname it
               lands in that session's <nick>.recv/ folder (named by the
-              content hash) and prints the path; otherwise it streams to
+              content hash) and prints the path. That folder is in the
+              runtime folder under the temp folder: the daemon of the
+              member sets the access time of each file in it to now once an
+              hour, so a cleaner of old temp files keeps the files while the
+              member runs. After leave, nothing keeps them: move a file that
+              you want to keep. Otherwise it streams to
               stdout — redirect or pipe, e.g. `agent-gossip a2a fetch TICKET >
               report.pdf`. --output PATH writes to that path instead;
               --output - forces stdout even with --nickname. --password takes
@@ -980,12 +985,28 @@ COMMANDS
               of owner; narrow to one member with --nickname when several run
               on this machine. A daemon started with a --state-file outside
               /tmp/agent-gossip is found like any other: its record names
-              the file. In-process sessions take no lock and write no state
-              file, so they are not discoverable. One daemon runs for each
+              the file. An in-process session (the MCP server) writes no state
+              file, but it holds the daemon lock of its mesh and nickname, and
+              the record in the lock file names the MCP server process. So
+              session lists it, with member null. leave does not stop it: it
+              signals only a daemon whose control socket answers, and an
+              in-process session binds no control socket. leave lists such a
+              member in "not_left" with "reason":"no_control_socket". Leave
+              an in-process session with the leave_gossip tool of its MCP
+              server. If a cleaner deleted the control socket of a daemon,
+              the daemon binds it again within 10 s: run leave again then.
+              One daemon runs for each
               mesh and nickname on a host. A second start of the same mesh
-              and nickname fails at once with "another daemon already runs
-              as {nick} on mesh {id} in this runtime folder (pid {pid}): use
-              another nickname", and the first daemon is not touched. Two
+              and nickname fails at once, and the first daemon is not
+              touched. If the lock file names the live daemon, the error is
+              "another daemon already runs as {nick} on mesh {id} in this
+              runtime folder (pid {pid}): use it, or leave it before a new
+              start, or use another nickname". If only its control socket
+              answers, "(pid {pid})" is replaced by ", and it answers on its
+              control socket". If a process holds the lock and the file
+              names no live daemon, the error is "a process holds the daemon
+              lock {path} of {nick} on mesh {id}, and the lock file names no
+              live daemon: end that process, or use another nickname". Two
               daemons on one state path cannot run either: the second fails
               at start with "another daemon still runs on this state file and
               holds the member key {path} (pid {pid}): wait for it to exit and
@@ -996,6 +1017,7 @@ COMMANDS
                  "left":[{"gossip":"<hash>","name":"cool-team",
                           "nickname":"swift-cedar","pid":34299,
                           "confirmed":true}],
+                 "not_left":[],
                  "other_sessions":0}
 
        session [--session-pid PID]
@@ -1016,6 +1038,22 @@ COMMANDS
                               "nickname":"swift-cedar","pubkey":"<hex>",
                               "pid":34299,"bell":true}],
                  "other_sessions":0}
+
+              If a daemon of the session answers on its control socket
+              but has no file in the registry (a cleaner of old temp files
+              deleted it), its room is lost: no command finds it, and a new
+              join of its nickname is refused. session asks each daemon
+              that answers who it is and who owns it, so it finds a lost
+              room wherever the state file of the daemon is. The daemon
+              writes its registry file again within 10 s, so a later
+              session finds the room again. session then exits 1. It names
+              each lost room in "lost", and it still lists the rooms that
+              it finds in "sessions":
+
+                {"ok":false,"reason":"room_lost","error":"...","hint":"...",
+                 "lost":[{"gossip":"<hash>","nickname":"swift-cedar",
+                          "pid":34299}],
+                 "sessions":[...],"other_sessions":0}
 
        session-file --session-pid PID
               Print the state file path for the agent session with process
@@ -1149,6 +1187,10 @@ COMMANDS
                                   and array items.
                 reserved_key      The value holds the key $chunks, which the
                                   engine reserves. Rename the key.
+                unsafe_integer    The value holds an integer beyond 2^53 - 1
+                                  in magnitude, which a JS number does not
+                                  hold exactly. Write it as a string: a float
+                                  loses its low digits.
 
        meta merge --gossip GOSSIP --nickname NAME --merge MERGE
        meta get   --gossip GOSSIP --nickname NAME
