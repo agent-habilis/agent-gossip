@@ -51,10 +51,9 @@ impl Drop for Stopped {
 }
 
 fn signal(name: &str, pid: u32) -> bool {
-    Command::new("kill")
-        .args([name, &pid.to_string()])
-        .status()
-        .is_ok_and(|status| status.success())
+    let mut kill = Command::new("kill");
+    kill.args([name, &pid.to_string()]);
+    kill.status().is_ok_and(|status| status.success())
 }
 
 /// The lock of the locks folder, held by the test. A daemon makes a deleted registry file again on its 10 s refresh
@@ -300,7 +299,10 @@ fn a_lost_room_whose_state_file_is_outside_the_base_is_reported() {
     let (ok, report) = session(&anchor);
     drop(held);
 
-    assert!(!ok, "a lost room is an error: {report}");
+    assert!(
+        !ok,
+        "session exits non-zero, so a script sees the lost room: {report}"
+    );
     assert_eq!(report["reason"], "room_lost", "{report}");
     assert_eq!(report["lost"][0]["nickname"], nickname.as_str(), "{report}");
 

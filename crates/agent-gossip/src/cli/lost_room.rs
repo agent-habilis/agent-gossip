@@ -1,4 +1,4 @@
-use super::info_response::live_daemons;
+use super::info_response;
 use super::target::Target;
 
 /// A room of a session whose daemon answers on its control socket while the registry holds no record of it.
@@ -20,7 +20,7 @@ impl LostRoom {
         live: &[Target],
         owns: impl Fn(u32, Option<u32>) -> bool,
     ) -> Vec<Self> {
-        let answers = live_daemons().await;
+        let answers = info_response::live_daemons().await;
         answers
             .into_iter()
             .filter(|info| {

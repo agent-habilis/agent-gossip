@@ -516,12 +516,13 @@ impl IpcRequest<'_> {
     /// the owner pid lets `session` find the room of its session when no registry file names the daemon.
     fn info(self) -> bool {
         let HandlerCtx { mesh, author, .. } = *self.context;
+        let peer_count = self.state.roster_snapshot().count;
         let response = serde_json::json!({
             "ok": true,
             "gossip": mesh.as_str(),
             "name": self.name.as_str(),
             "nickname": author.as_str(),
-            "peer_count": self.state.roster_snapshot().count,
+            "peer_count": peer_count,
             "pid": std::process::id(),
             "owner_pid": self.app.owner_pid(),
         });

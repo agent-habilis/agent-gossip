@@ -271,10 +271,9 @@ async fn split_daemons(base: &Path, targets: Vec<Target>) -> (Vec<Target>, Vec<T
 }
 
 async fn answers(base: &Path, target: &Target) -> bool {
-    let (Ok(mesh), Ok(nickname)) = (
-        target.mesh.parse::<MeshId>(),
-        target.nickname.parse::<Nickname>(),
-    ) else {
+    let mesh: Result<MeshId, _> = target.mesh.parse();
+    let nickname: Result<Nickname, _> = target.nickname.parse();
+    let (Ok(mesh), Ok(nickname)) = (mesh, nickname) else {
         return false;
     };
     daemon_answers(base, &mesh, &nickname).await
