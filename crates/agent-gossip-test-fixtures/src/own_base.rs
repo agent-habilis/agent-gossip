@@ -19,16 +19,22 @@ fn create_new(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// A runtime base that one in-process node owns. Two nodes of one nickname on one host meet the host
-/// lock when they share the base of the host, so each node gets a folder of its own. The folder name is
-/// short because a Unix socket path has a length limit.
+/// A new private folder in the temp folder, removed on drop.
+///
+/// An in-process node takes one as its runtime base: two nodes of one nickname on one host meet the host
+/// lock when they share the base of the host. A test takes one for a file that must live outside the
+/// runtime base. The folder name is short because a Unix socket path has a length limit.
 #[derive(Debug)]
-pub(crate) struct OwnBase {
+pub struct OwnBase {
     path: PathBuf,
 }
 
 impl OwnBase {
-    pub(crate) fn new() -> Self {
+    /// # Panics
+    ///
+    /// Panics if the temp folder is not writable, or if no free folder name exists within the tries.
+    #[must_use]
+    pub fn new() -> Self {
         let pid = std::process::id();
         // A name in the shared temp folder can exist already: an earlier run that crashed left it, or an other
         // user made it first. Such a folder is not ours, so each try takes the next number, and the count of
@@ -47,8 +53,16 @@ impl OwnBase {
         self.path.clone()
     }
 
-    pub(crate) fn as_path(&self) -> &Path {
+    /// The folder, for a path below it.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Default for OwnBase {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

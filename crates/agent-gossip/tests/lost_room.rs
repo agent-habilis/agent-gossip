@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use agent_gossip_test_fixtures::{isolated_runtime_base, runtime_base, test_cmd};
+use agent_gossip_test_fixtures::{OwnBase, isolated_runtime_base, runtime_base, test_cmd};
 
 /// A stand-in for the agent process: the owner of the member, and the pid that names its session.
 struct Anchor(Child);
@@ -290,9 +290,9 @@ fn a_lost_room_does_not_hide_the_live_rooms_of_the_session() {
 #[test]
 fn a_lost_room_whose_state_file_is_outside_the_base_is_reported() {
     let _base = isolated_runtime_base();
+    let outside = OwnBase::new();
     let anchor = Anchor::start();
-    let outside = std::env::temp_dir().join(format!("ag-outside-{}", anchor.pid()));
-    let (_, nickname) = start_member_at(&outside.join("member.json"), &anchor, "outside");
+    let (_, nickname) = start_member_at(&outside.as_path().join("member.json"), &anchor, "outside");
 
     let held = LocksFolderHeld::hold();
     std::fs::remove_file(lock_file(&nickname)).expect("the test may delete the registry file");
@@ -307,7 +307,6 @@ fn a_lost_room_whose_state_file_is_outside_the_base_is_reported() {
     assert_eq!(report["lost"][0]["nickname"], nickname.as_str(), "{report}");
 
     leave_when_listed(&anchor, &nickname);
-    let _ = std::fs::remove_dir_all(&outside);
 }
 
 /// The daemon writes its registry file again on its next refresh, and only then can leave find it.
