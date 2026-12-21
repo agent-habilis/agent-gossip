@@ -140,6 +140,7 @@ async fn serve(
         None => config,
     };
     app.set_member(config.member_key());
+    app.set_owner_pid(shared.owner_pid);
     // Advertising (`create --advertise`): start the re-broadcast task. It
     // reaches the directory over this mesh's own lookups. The handle is
     // held for the session's lifetime — on the CLI the process exits (via

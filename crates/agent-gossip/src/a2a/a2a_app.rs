@@ -172,6 +172,9 @@ pub(crate) struct A2aApp {
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
     member: Option<AuthorKey>,
+    /// The agent process that this daemon answers to (`--owner-pid`). `Info` names it, so that `session` finds the
+    /// room of its session when no registry file names the daemon.
+    owner_pid: Option<u32>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -321,6 +324,7 @@ impl A2aApp {
             a2a_port: None,
             a2a_token: None,
             member: None,
+            owner_pid: None,
             output,
             surfaced: SurfacedState::new(),
             surfaced_rx,
@@ -482,6 +486,14 @@ impl A2aApp {
 
     pub(crate) fn member(&self) -> Option<AuthorKey> {
         self.member
+    }
+
+    pub(crate) fn set_owner_pid(&mut self, owner_pid: Option<u32>) {
+        self.owner_pid = owner_pid;
+    }
+
+    pub(crate) fn owner_pid(&self) -> Option<u32> {
+        self.owner_pid
     }
 
     /// The a2a bind port + bearer token, if the local binding is on.

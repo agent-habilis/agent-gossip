@@ -1,9 +1,9 @@
 //! A session whose daemon runs but whose registry file is gone reports the room as lost.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use agent_gossip_test_fixtures::{runtime_base, test_cmd};
+use agent_gossip_test_fixtures::{isolated_runtime_base, runtime_base, test_cmd};
 
 /// A stand-in for the agent process: the owner of the member, and the pid that names its session.
 struct Anchor(Child);
@@ -29,9 +29,9 @@ impl Drop for Anchor {
     }
 }
 
-/// A daemon held stopped. The refresh of a daemon restores a deleted registry file on its 10 s tick, so a test
-/// that deletes the file and then reads the lost room depends on the phase of that tick while the daemon runs.
-/// A stopped daemon runs no tick, and its control socket still takes a connection, which the kernel queues.
+/// A daemon held stopped. The refresh of a daemon restores a deleted registry file on its 10 s tick, so a join
+/// that must meet the lost room depends on the phase of that tick while the daemon runs. A stopped daemon runs no
+/// tick, and its control socket still takes a connection, which the kernel queues, so the join meets the socket.
 struct Stopped(u32);
 
 impl Stopped {
@@ -57,6 +57,28 @@ fn signal(name: &str, pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The lock of the locks folder, held by the test. A daemon makes a deleted registry file again on its 10 s refresh
+/// only when it can take this lock, so the room stays lost while the test holds it, and the daemon still answers.
+/// The test runs in its own runtime base, so no other test waits for this lock.
+struct LocksFolderHeld(std::fs::File);
+
+impl LocksFolderHeld {
+    fn hold() -> Self {
+        let folder = std::fs::File::open(runtime_base().join("locks"))
+            .expect("a running daemon made the locks folder");
+        folder
+            .lock()
+            .expect("a daemon holds the locks folder only for a moment");
+        Self(folder)
+    }
+}
+
+impl Drop for LocksFolderHeld {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn run(args: &[&str]) -> (bool, String, String) {
     let output = test_cmd()
         .args(args)
@@ -78,24 +100,25 @@ fn start_member(anchor: &Anchor, name: &str) -> (String, String) {
 fn start_member_owned_by(anchor: &Anchor, owner: &Anchor, name: &str) -> (String, String) {
     let (named, state_file, why) = run(&["session-file", "--session-pid", &anchor.pid()]);
     assert!(named, "the anchor is a live process: {why}");
-    let state_file = state_file.trim().to_owned();
-    std::fs::create_dir_all(
-        PathBuf::from(&state_file)
-            .parent()
-            .expect("a file path has a parent"),
-    )
-    .expect("the runtime base is writable");
+    start_member_at(Path::new(state_file.trim()), owner, name)
+}
+
+/// Start a member whose state file is `state_file` and whose owner is `owner`.
+fn start_member_at(state_file: &Path, owner: &Anchor, name: &str) -> (String, String) {
+    std::fs::create_dir_all(state_file.parent().expect("a file path has a parent"))
+        .expect("the folder of the state file is writable");
+    let state_file = state_file.to_str().expect("the test makes a UTF-8 path");
     let mut create: Command = test_cmd();
     create
         .args(["create", "--name", name, "--lookup", "loopback"])
-        .args(["--owner-pid", &owner.pid(), "--state-file", &state_file])
+        .args(["--owner-pid", &owner.pid(), "--state-file", state_file])
         .stdout(Stdio::null());
     let launched = create.status().expect("the launcher starts");
     assert!(
         launched.success(),
         "the launcher detaches the daemon and exits 0"
     );
-    let (ready, identity, ready_error) = run(&["ready", "--state-file", &state_file]);
+    let (ready, identity, ready_error) = run(&["ready", "--state-file", state_file]);
     assert!(ready, "the daemon serves: {ready_error}");
     let identity: serde_json::Value = serde_json::from_str(&identity).expect("ready prints JSON");
     let field = |key: &str| {
@@ -135,6 +158,7 @@ fn lock_file(nickname: &str) -> PathBuf {
 
 #[test]
 fn a_session_whose_registry_file_is_gone_reports_the_room_as_lost() {
+    let _base = isolated_runtime_base();
     let anchor = Anchor::start();
     let (gossip, nickname) = start_member(&anchor, "lost-room");
     let (listed, live_report) = session(&anchor);
@@ -145,24 +169,23 @@ fn a_session_whose_registry_file_is_gone_reports_the_room_as_lost() {
         "{live_report}"
     );
 
-    let stopped = Stopped::hold(daemon_pid(&live_report));
+    let held = LocksFolderHeld::hold();
     std::fs::remove_file(lock_file(&nickname)).expect("the test may delete the registry file");
 
     let (ok, report) = session(&anchor);
+    drop(held);
     assert!(!ok, "a lost room is an error, not an empty list: {report}");
     assert_eq!(report["ok"], false, "{report}");
     assert_eq!(report["reason"], "room_lost", "{report}");
-    assert_eq!(report["gossip"], gossip.as_str(), "{report}");
-    assert_eq!(report["nickname"], nickname.as_str(), "{report}");
+    assert_eq!(report["lost"][0]["gossip"], gossip.as_str(), "{report}");
+    assert_eq!(report["lost"][0]["nickname"], nickname.as_str(), "{report}");
     let hint = report["hint"].as_str().unwrap_or_default();
     assert!(
         hint.contains("is refused") && !hint.contains("twin"),
         "the engine refuses a join of a live nickname, and the hint says so: {report}"
     );
 
-    drop(stopped);
-    let (left, _, why) = run(&["leave", "--session-pid", &anchor.pid()]);
-    assert!(left, "leave runs: {why}");
+    leave_when_listed(&anchor, &nickname);
 }
 
 /// The engine refuses the twin before it writes a file, so the join ends at once.
@@ -173,7 +196,7 @@ fn a_join_of_a_lost_room_is_refused_and_starts_no_twin() {
     let anchor = Anchor::start();
     let (gossip, nickname) = start_member(&anchor, "lost-twin");
     let (_, live_report) = session(&anchor);
-    let _stopped = Stopped::hold(daemon_pid(&live_report));
+    let stopped = Stopped::hold(daemon_pid(&live_report));
     std::fs::remove_file(lock_file(&nickname)).expect("the test may delete the registry file");
 
     let mut join: Command = test_cmd();
@@ -207,11 +230,9 @@ fn a_join_of_a_lost_room_is_refused_and_starts_no_twin() {
         "the refusal says why: {why}"
     );
 
-    let (_, report) = session(&anchor);
-    assert_eq!(
-        report["reason"], "room_lost",
-        "the first daemon still serves: {report}"
-    );
+    drop(stopped);
+    // The first daemon still serves: it writes its registry file again, and leave then finds it.
+    leave_when_listed(&anchor, &nickname);
 }
 
 /// The flags --state-file and --owner-pid are independent, so a daemon can write the session file of one
@@ -236,25 +257,20 @@ fn a_room_that_a_daemon_of_another_owner_serves_is_not_lost() {
 /// commands find, so that a reattach can offer them.
 #[test]
 fn a_lost_room_does_not_hide_the_live_rooms_of_the_session() {
+    let _base = isolated_runtime_base();
     let anchor = Anchor::start();
     let other_file = Anchor::start();
     let (_, lost) = start_member(&anchor, "lost-one");
     let (live_gossip, live) = start_member_owned_by(&other_file, &anchor, "live-one");
-    let (_, before) = session(&anchor);
-    let lost_pid = before["sessions"]
-        .as_array()
-        .and_then(|rooms| rooms.iter().find(|room| room["nickname"] == lost.as_str()))
-        .and_then(|room| room["pid"].as_u64())
-        .unwrap_or_else(|| panic!("both rooms are listed before the delete: {before}"));
 
-    let stopped = Stopped::hold(u32::try_from(lost_pid).expect("a pid fits in 32 bits"));
+    let held = LocksFolderHeld::hold();
     std::fs::remove_file(lock_file(&lost)).expect("the test may delete the registry file");
     let (ok, report) = session(&anchor);
-    drop(stopped);
+    drop(held);
 
     assert!(!ok, "a lost room is still an error: {report}");
     assert_eq!(report["reason"], "room_lost", "{report}");
-    assert_eq!(report["nickname"], lost.as_str(), "{report}");
+    assert_eq!(report["lost"][0]["nickname"], lost.as_str(), "{report}");
     assert_eq!(report["sessions"][0]["nickname"], live.as_str(), "{report}");
     assert_eq!(
         report["sessions"][0]["gossip"],
@@ -267,6 +283,48 @@ fn a_lost_room_does_not_hide_the_live_rooms_of_the_session() {
         "the engine restores the registry file on its refresh, and the hint says so: {report}"
     );
 
+    leave_when_listed(&anchor, &lost);
+}
+
+/// A daemon can write its state file outside the runtime base, where no session file of the base names it. When its
+/// registry file is gone, the daemon still says on its control socket who owns it, so its room is reported as lost too.
+#[test]
+fn a_lost_room_whose_state_file_is_outside_the_base_is_reported() {
+    let _base = isolated_runtime_base();
+    let anchor = Anchor::start();
+    let outside = std::env::temp_dir().join(format!("ag-outside-{}", anchor.pid()));
+    let (_, nickname) = start_member_at(&outside.join("member.json"), &anchor, "outside");
+
+    let held = LocksFolderHeld::hold();
+    std::fs::remove_file(lock_file(&nickname)).expect("the test may delete the registry file");
+    let (ok, report) = session(&anchor);
+    drop(held);
+
+    assert!(!ok, "a lost room is an error: {report}");
+    assert_eq!(report["reason"], "room_lost", "{report}");
+    assert_eq!(report["lost"][0]["nickname"], nickname.as_str(), "{report}");
+
+    leave_when_listed(&anchor, &nickname);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// The daemon writes its registry file again on its next refresh, and only then can leave find it.
+fn leave_when_listed(anchor: &Anchor, nickname: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (_, report) = session(anchor);
+        let listed = report["sessions"]
+            .as_array()
+            .is_some_and(|rooms| rooms.iter().any(|room| room["nickname"] == nickname));
+        if listed {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon writes its registry file again within 10 s: {report}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     let (left, _, why) = run(&["leave", "--session-pid", &anchor.pid()]);
     assert!(left, "leave runs: {why}");
 }

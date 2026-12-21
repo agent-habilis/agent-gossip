@@ -30,9 +30,9 @@ Result handling:
   writes the file again within 10 s: wait 10 s and run the same `session`
   command again. If the room is still lost, do not join or create a gossip:
   a new join of the same nickname is refused, and any other start makes a
-  second member. Show the `error` and the `hint` to the user. The
-  `sessions` array still lists the rooms that commands find: offer them as
-  above.
+  second member. Show the `error` and the `hint` to the user. The `lost`
+  array names each lost room. The `sessions` array still lists the rooms
+  that commands find: offer them as above.
 
 Ignore `other_sessions`; those daemons belong to other agent sessions.
 

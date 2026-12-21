@@ -1034,18 +1034,20 @@ COMMANDS
                               "pid":34299,"bell":true}],
                  "other_sessions":0}
 
-              If the session file of PID names a room whose daemon answers
-              on its control socket but has no file in the registry (a
-              cleaner of old temp files deleted it), the room is lost:
-              no command finds it, and a new join of its nickname is
-              refused. The daemon writes its registry file again within
-              10 s, so a later session finds the room again. session then
-              exits 1. It names the lost room, and it still lists the rooms
-              that it finds in "sessions":
+              If a daemon of the session answers on its control socket
+              but has no file in the registry (a cleaner of old temp files
+              deleted it), its room is lost: no command finds it, and a new
+              join of its nickname is refused. session asks each daemon
+              that answers who it is and who owns it, so it finds a lost
+              room wherever the state file of the daemon is. The daemon
+              writes its registry file again within 10 s, so a later
+              session finds the room again. session then exits 1. It names
+              each lost room in "lost", and it still lists the rooms that
+              it finds in "sessions":
 
-                {"ok":false,"reason":"room_lost","gossip":"<hash>",
-                 "nickname":"swift-cedar","pid":34299,
-                 "error":"...","hint":"...",
+                {"ok":false,"reason":"room_lost","error":"...","hint":"...",
+                 "lost":[{"gossip":"<hash>","nickname":"swift-cedar",
+                          "pid":34299}],
                  "sessions":[...],"other_sessions":0}
 
        session-file --session-pid PID

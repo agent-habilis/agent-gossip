@@ -13,10 +13,10 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
-use super::lost_room::LostRoom;
+use super::lost_room::{LostRoom, add_lost_rooms};
 use super::read_member::read_member;
 use super::target::Target;
-use super::{bell, leftovers, session_file};
+use super::{bell, leftovers};
 use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to end before reporting it unconfirmed. Outlasts the engine's
@@ -78,9 +78,12 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
 /// its descendant, or the daemon named the anchor, or one of its descendants,
 /// as its owner.
 fn owned_by(target: &Target, anchor: u32) -> bool {
-    process::ancestry_contains(target.pid, anchor)
-        || target
-            .owner_pid
+    owns(anchor, target.pid, target.owner_pid)
+}
+
+fn owns(anchor: u32, pid: u32, owner_pid: Option<u32>) -> bool {
+    process::ancestry_contains(pid, anchor)
+        || owner_pid
             .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
 }
 
@@ -324,12 +327,7 @@ pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
     let live = discover(&base)?;
     leftovers::sweep_dead_members(&base);
     leftovers::sweep_logs(&base);
-    // A session with no live process has no session file, and so no room to lose. The room is lost only when
-    // no registry file names it: a daemon of another owner can write this session file.
-    let lost = match session_file::session_file_path(&base, anchor) {
-        Ok(state_file) => LostRoom::find(&base, &state_file, &live).await,
-        Err(_) => None,
-    };
+    let lost = LostRoom::find(&live, |pid, owner_pid| owns(anchor, pid, owner_pid)).await;
     let (owned, other_sessions) = owned_sessions(live, anchor);
 
     let sessions: Vec<_> = owned
@@ -344,11 +342,11 @@ pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
     report.insert("ok".into(), true.into());
     report.insert("sessions".into(), sessions.into());
     report.insert("other_sessions".into(), other_sessions.into());
-    if let Some(lost) = &lost {
-        lost.add_to(&mut report);
+    if !lost.is_empty() {
+        add_lost_rooms(&mut report, &lost);
     }
     println!("{}", serde_json::Value::Object(report));
-    Ok(lost.is_none())
+    Ok(lost.is_empty())
 }
 
 fn owned_sessions(live: Vec<Target>, anchor: u32) -> (Vec<Target>, usize) {
