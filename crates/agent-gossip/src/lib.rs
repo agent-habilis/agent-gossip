@@ -89,6 +89,7 @@ pub use self::ensure_runtime_base::ensure_runtime_base;
 pub use self::flush_log_if_pending::flush_log_if_pending;
 pub use self::install_log_sink::install_log_sink;
 pub use self::log_filter::log_filter;
+pub(crate) use self::received_folder::received_folder;
 pub(crate) use self::register_build_version::register_build_version;
 pub use self::run_cli::run_cli;
 pub use self::runtime_base::runtime_base;
@@ -105,6 +106,7 @@ mod log_filter;
 mod product;
 #[cfg(test)]
 pub(crate) mod proptest_support;
+mod received_folder;
 mod register_build_version;
 mod run_cli;
 mod runtime_base;

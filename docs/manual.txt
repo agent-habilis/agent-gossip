@@ -626,7 +626,12 @@ COMMANDS
               received file part (see a2a artifact --file). A direct
               peer-to-peer transfer, streamed to disk. With --nickname it
               lands in that session's <nick>.recv/ folder (named by the
-              content hash) and prints the path; otherwise it streams to
+              content hash) and prints the path. That folder is in the
+              runtime folder under the temp folder: the daemon of the
+              member sets the access time of each file in it to now once an
+              hour, so a cleaner of old temp files keeps the files while the
+              member runs. After leave, nothing keeps them: move a file that
+              you want to keep. Otherwise it streams to
               stdout — redirect or pipe, e.g. `agent-gossip a2a fetch TICKET >
               report.pdf`. --output PATH writes to that path instead;
               --output - forces stdout even with --nickname. --password takes

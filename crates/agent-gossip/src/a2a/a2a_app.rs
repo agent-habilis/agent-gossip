@@ -9,6 +9,7 @@ use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use habilis_network::util::cooldown::Cooldown;
+use habilis_network::util::folder_walk::FolderWalk;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender};
@@ -140,6 +141,9 @@ pub(crate) struct A2aApp {
     /// and kept for the process lifetime so its address stays stable while we're
     /// alive to serve. `None` until the first offload; closed on shutdown.
     pub blob_server: Option<BlobServer>,
+    /// When the walk of the received folder is due: a cleaner of old temp files deletes a file whose times are all
+    /// old, and an agent can need a received file for as long as the session runs.
+    pub received_walk: FolderWalk,
     /// Blob groups of openings that never reached a worker, for the next task sweep to evict. A
     /// group is named by its task, whose record the call took back. Bounded by
     /// `ORPHAN_BLOBS_CAP`: past it the oldest is forgotten, and the caps of the blob store evict
@@ -315,6 +319,7 @@ impl A2aApp {
             surfaced_chat: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             a2a_waiters: Vec::new(),
             blob_server: None,
+            received_walk: FolderWalk::default(),
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
             sync_cancel_cooldown: Cooldown::new(Duration::from_secs(10)),
