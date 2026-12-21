@@ -182,6 +182,14 @@ export const tmpCleaner: Scenario = {
       return { pass: code === 0 && same, detail: `fetch exit ${code}, ${got.byteLength} bytes, sha256 ${same ? "same" : "differs"}${code === 0 ? "" : `: ${firstLine(err)}`}` };
     }
 
+    // A second start of the nickname of `m` must be refused while its daemon runs: no twin.
+    async function twinRefused(m: Member): Promise<{ pass: boolean; detail: string }> {
+      const twin = await ag(["join", "--nickname", m.nick, m.gossip], TWIN_TIMEOUT_MS);
+      const refused = twin.code !== 0 && twin.code !== null && twin.err.includes(`another daemon already runs as ${m.nick} on mesh`);
+      const why = twin.err.split("\n").find((l) => l.includes("already runs")) ?? firstLine(twin.err || twin.out);
+      return { pass: refused, detail: `exit ${twin.code}: ${why.slice(0, 200)}` };
+    }
+
     try {
       const first = await start(["create", "--name", "cleaner", "--lookup", "loopback"]);
       const second = await start(["join", first.gossip]);
@@ -218,10 +226,8 @@ export const tmpCleaner: Scenario = {
         if (!arrived) await Bun.sleep(ctx.cluster.opts.periodMs);
       }
       check("idle: a msg arrives", arrived, sent.code === 0 ? `${Date.now() - t0} ms` : `send failed: ${firstLine(sent.err)}`);
-      const twin = await ag(["join", "--nickname", first.nick, first.gossip], TWIN_TIMEOUT_MS);
-      const refused = twin.code !== 0 && twin.code !== null && twin.err.includes(`another daemon already runs as ${first.nick} on mesh`);
-      const why = twin.err.split("\n").find((l) => l.includes("already runs")) ?? firstLine(twin.err || twin.out);
-      check("idle: a join with the same nickname is refused", refused, `exit ${twin.code}: ${why.slice(0, 200)}`);
+      const idleTwin = await twinRefused(first);
+      check("idle: a join with the same nickname is refused", idleTwin.pass, idleTwin.detail);
       const blob = await sendFile(first, second);
       check("idle: a file from member 2 reaches member 1 whole", blob.pass, blob.detail);
 
@@ -282,6 +288,10 @@ export const tmpCleaner: Scenario = {
       const open = await run("lsof", ["+L1", "-a", "-p", String(daemonPid)], base, {});
       const held = open.out.split("\n").filter((l) => l.includes(".tracing.log"));
       measure("sleep: daemon holds a deleted tracing log (lsof +L1)", held.length ? `yes: ${held.join(" | ").replace(/\s+/g, " ").slice(0, 200)}` : `no (lsof exit ${open.code})`);
+      // The cleaner took the lock of member 1 while it slept, and the daemon made it again: it still holds
+      // the nickname.
+      const sleepTwin = await twinRefused(first);
+      check("sleep: after the cleaner took the lock, a join with the same nickname is refused", sleepTwin.pass, sleepTwin.detail);
     } finally {
       // The daemons stop with their owner.
       for (const anchor of anchors) anchor.kill("SIGKILL");
