@@ -231,3 +231,42 @@ fn a_room_that_a_daemon_of_another_owner_serves_is_not_lost() {
     let (left, _, why) = run(&["leave", "--session-pid", &owner.pid()]);
     assert!(left, "leave runs: {why}");
 }
+
+/// A session can own more than 1 room. A lost room is an error, but the report still lists the rooms that
+/// commands find, so that a reattach can offer them.
+#[test]
+fn a_lost_room_does_not_hide_the_live_rooms_of_the_session() {
+    let anchor = Anchor::start();
+    let other_file = Anchor::start();
+    let (_, lost) = start_member(&anchor, "lost-one");
+    let (live_gossip, live) = start_member_owned_by(&other_file, &anchor, "live-one");
+    let (_, before) = session(&anchor);
+    let lost_pid = before["sessions"]
+        .as_array()
+        .and_then(|rooms| rooms.iter().find(|room| room["nickname"] == lost.as_str()))
+        .and_then(|room| room["pid"].as_u64())
+        .unwrap_or_else(|| panic!("both rooms are listed before the delete: {before}"));
+
+    let stopped = Stopped::hold(u32::try_from(lost_pid).expect("a pid fits in 32 bits"));
+    std::fs::remove_file(lock_file(&lost)).expect("the test may delete the registry file");
+    let (ok, report) = session(&anchor);
+    drop(stopped);
+
+    assert!(!ok, "a lost room is still an error: {report}");
+    assert_eq!(report["reason"], "room_lost", "{report}");
+    assert_eq!(report["nickname"], lost.as_str(), "{report}");
+    assert_eq!(report["sessions"][0]["nickname"], live.as_str(), "{report}");
+    assert_eq!(
+        report["sessions"][0]["gossip"],
+        live_gossip.as_str(),
+        "{report}"
+    );
+    let hint = report["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains("within 10 s") && hint.contains("run session again"),
+        "the engine restores the registry file on its refresh, and the hint says so: {report}"
+    );
+
+    let (left, _, why) = run(&["leave", "--session-pid", &anchor.pid()]);
+    assert!(left, "leave runs: {why}");
+}

@@ -315,7 +315,7 @@ async fn stopped_before(wait: oneshot::Receiver<bool>, deadline: Instant) -> boo
     matches!(tokio::time::timeout_at(deadline, wait).await, Ok(Ok(true)))
 }
 
-/// Prints the rooms of the session. Returns false when it printed a lost room instead, so the caller exits
+/// Prints the rooms of the session. Returns false when the session also has a lost room, so the caller exits
 /// non-zero.
 pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
     let SessionOpts { session_pid } = options;
@@ -326,12 +326,10 @@ pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
     leftovers::sweep_logs(&base);
     // A session with no live process has no session file, and so no room to lose. The room is lost only when
     // no registry file names it: a daemon of another owner can write this session file.
-    if let Ok(state_file) = session_file::session_file_path(&base, anchor)
-        && let Some(lost) = LostRoom::find(&base, &state_file, &live).await
-    {
-        println!("{}", lost.to_response());
-        return Ok(false);
-    }
+    let lost = match session_file::session_file_path(&base, anchor) {
+        Ok(state_file) => LostRoom::find(&base, &state_file, &live).await,
+        Err(_) => None,
+    };
     let (owned, other_sessions) = owned_sessions(live, anchor);
 
     let sessions: Vec<_> = owned
@@ -342,13 +340,15 @@ pub(crate) async fn session(options: &SessionOpts) -> Result<bool> {
             json
         })
         .collect();
-    let report = serde_json::json!({
-        "ok": true,
-        "sessions": sessions,
-        "other_sessions": other_sessions,
-    });
-    println!("{report}");
-    Ok(true)
+    let mut report = serde_json::Map::new();
+    report.insert("ok".into(), true.into());
+    report.insert("sessions".into(), sessions.into());
+    report.insert("other_sessions".into(), other_sessions.into());
+    if let Some(lost) = &lost {
+        lost.add_to(&mut report);
+    }
+    println!("{}", serde_json::Value::Object(report));
+    Ok(lost.is_none())
 }
 
 fn owned_sessions(live: Vec<Target>, anchor: u32) -> (Vec<Target>, usize) {

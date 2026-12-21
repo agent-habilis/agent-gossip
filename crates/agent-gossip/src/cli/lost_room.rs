@@ -38,21 +38,22 @@ impl LostRoom {
         })
     }
 
-    /// The report of `session`: `ok` is false, and the process exits with a non-zero code.
-    pub(super) fn to_response(&self) -> String {
-        serde_json::json!({
-            "ok": false,
-            "error": format!(
-                "the room of this session is lost: the daemon of {} answers on its control socket, but its registry \
-                 file is gone, so no command finds it",
-                self.nickname
-            ),
-            "reason": "room_lost",
-            "hint": "do not join again: a join of this nickname is refused while the daemon answers, and the daemon still serves the room",
-            "gossip": self.mesh.as_str(),
-            "nickname": self.nickname.as_str(),
-            "pid": self.pid,
-        })
-        .to_string()
+    /// Turns the report of `session` into an error that names this room: `ok` becomes false, and the process
+    /// exits with a non-zero code. The rooms that the report lists stay in it.
+    pub(super) fn add_to(&self, report: &mut serde_json::Map<String, serde_json::Value>) {
+        let error = format!(
+            "the room of this session is lost: the daemon of {} answers on its control socket, but its registry \
+             file is gone, so no command finds it",
+            self.nickname
+        );
+        let hint = "do not join again: a join of this nickname is refused while the daemon answers, and the daemon \
+            still serves the room. The daemon writes its registry file again within 10 s: run session again";
+        report.insert("ok".into(), false.into());
+        report.insert("error".into(), error.into());
+        report.insert("reason".into(), "room_lost".into());
+        report.insert("hint".into(), hint.into());
+        report.insert("gossip".into(), self.mesh.as_str().into());
+        report.insert("nickname".into(), self.nickname.as_str().into());
+        report.insert("pid".into(), self.pid.into());
     }
 }

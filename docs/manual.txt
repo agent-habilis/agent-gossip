@@ -1038,11 +1038,15 @@ COMMANDS
               on its control socket but has no file in the registry (a
               cleaner of old temp files deleted it), the room is lost:
               no command finds it, and a new join of its nickname is
-              refused. session then exits 1 and prints:
+              refused. The daemon writes its registry file again within
+              10 s, so a later session finds the room again. session then
+              exits 1. It names the lost room, and it still lists the rooms
+              that it finds in "sessions":
 
                 {"ok":false,"reason":"room_lost","gossip":"<hash>",
                  "nickname":"swift-cedar","pid":34299,
-                 "error":"...","hint":"..."}
+                 "error":"...","hint":"...",
+                 "sessions":[...],"other_sessions":0}
 
        session-file --session-pid PID
               Print the state file path for the agent session with process

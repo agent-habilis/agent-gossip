@@ -26,9 +26,13 @@ Result handling:
 - Several sessions: put the choice to the user per the **Decisions** section,
   one option per session, labelled `#name <nickname>`.
 - `"ok": false` with `"reason": "room_lost"`: the daemon of this session still
-  runs, but its registry file is gone, so no command finds it. Do not join or
-  create a gossip: a new join of the same nickname is refused, and any other
-  start makes a second member. Show the `error` and the `hint` to the user.
+  runs, but its registry file is gone, so no command finds it. The daemon
+  writes the file again within 10 s: wait 10 s and run the same `session`
+  command again. If the room is still lost, do not join or create a gossip:
+  a new join of the same nickname is refused, and any other start makes a
+  second member. Show the `error` and the `hint` to the user. The
+  `sessions` array still lists the rooms that commands find: offer them as
+  above.
 
 Ignore `other_sessions`; those daemons belong to other agent sessions.
 
