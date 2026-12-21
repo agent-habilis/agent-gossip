@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::Result;
 use habilis_network::ops::blob;
 use habilis_network::ops::blob::BlobTicket;
@@ -197,6 +199,10 @@ async fn artifact(args: ArtifactArgs) -> Result<()> {
     send_and_print_id(&command, &nickname, "task artifact").await
 }
 
+// Long enough for a close frame to cross a slow relay; short enough that a
+// dead peer cannot hold the CLI exit.
+const FINISH_CLOSES_BOUND: Duration = Duration::from_secs(5);
+
 async fn fetch(
     ticket: &str,
     nickname: Option<&Nickname>,
@@ -234,22 +240,29 @@ async fn fetch(
         },
     };
 
-    match dest {
-        None => {
-            let mut stdout = tokio::io::stdout();
-            blob::fetch(&ticket, &mut stdout, password).await?;
-        }
-        Some(path) => {
-            let mut file = tokio::fs::File::create(&path).await?;
-            if let Err(error) = blob::fetch(&ticket, &mut file, password).await {
-                // fetch verifies the hash as it streams; a partial file
-                // from a failed transfer is meaningless, so drop it.
-                drop(file);
-                let _ = tokio::fs::remove_file(&path).await;
-                return Err(error.into());
+    let fetched: Result<()> = async {
+        match dest {
+            None => {
+                let mut stdout = tokio::io::stdout();
+                blob::fetch(&ticket, &mut stdout, password).await?;
             }
-            println!("{}", path.display());
+            Some(path) => {
+                let mut file = tokio::fs::File::create(&path).await?;
+                if let Err(error) = blob::fetch(&ticket, &mut file, password).await {
+                    // fetch verifies the hash as it streams; a partial file
+                    // from a failed transfer is meaningless, so drop it.
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&path).await;
+                    return Err(error.into());
+                }
+                println!("{}", path.display());
+            }
         }
+        Ok(())
     }
-    Ok(())
+    .await;
+    // A fetch closes the endpoints it gave up in the background; the process
+    // must wait for those closes, or their close frames never leave.
+    blob::finish_closes(FINISH_CLOSES_BOUND).await;
+    fetched
 }
