@@ -33,10 +33,11 @@ type Member = { anchor: Bun.Subprocess; stateFile: string; nick: string; pubkey:
 type Check = { name: string; pass: boolean; detail: string };
 type SessionEntry = { nickname?: string; pid?: number; pubkey?: string; gossip?: string; member?: string };
 
-// The cleaner's own rule: a file, a socket or a link goes when its access,
-// change and status times are all older than the limit; an empty folder goes
-// when its time is. The control socket of a daemon goes too, so the scenario
-// sees the daemon bind it again.
+// The cleaner's own rule: a file goes when its access, change and status times
+// are all older than the limit; an empty folder goes when its time is. The
+// macOS cleaner deletes regular files only (find -type f). This copy deletes
+// sockets and links too, so the scenario sees a daemon bind its control socket
+// again after another cleaner deletes it.
 // GNU find has no seconds unit, so on Linux the limit is whole minutes.
 function cleanerArgs(): string[][] {
   const old = process.platform === "darwin"
