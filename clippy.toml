@@ -34,9 +34,12 @@ allowed-duplicate-crates = [
     "jni", "jni-sys", "thiserror", "thiserror-impl", "untrusted", "windows-sys",
     "windows-targets", "windows_aarch64_gnullvm", "windows_aarch64_msvc", "windows_i686_gnu",
     "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm", "windows_x86_64_msvc",
-    # `lru` 0.18 sits under `n0-dns-resolver` and 0.19 under `iroh-relay` and `n0-mainline`; `syn` 3
-    # sits under `serde_derive` and `async-trait`, and `syn` 2 under the other derives.
-    "lru", "syn",
+    # `lru` 0.18 sits under `n0-dns-resolver` and 0.19 under `iroh-relay` and `n0-mainline`.
+    "lru",
     # Two lines of `embedded-io` sit under the network stack.
     "embedded-io",
+    # The engine needs async-trait 0.1.90+ (the first that stops `double_must_use` firing on its
+    # expansion under the 2026-08-21 nightly), which builds on syn 3; every other proc macro is
+    # still on syn 2. Build time only, as in the clippy.toml of habilis-network.
+    "syn",
 ]

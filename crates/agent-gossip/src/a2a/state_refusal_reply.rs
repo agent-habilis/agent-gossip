@@ -61,7 +61,7 @@ impl StateRefusalReply {
             ),
             SliceError::VersionExhausted => (
                 "version_exhausted",
-                "the slice has no next version: leave the gossip and join again",
+                "the slice can take no more writes; report it as a bug",
             ),
             SliceError::UnsafeInteger => (
                 "unsafe_integer",

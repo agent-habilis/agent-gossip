@@ -1,7 +1,7 @@
 [toolchain]
 # Single source of truth for the toolchain on every env (local + CI).
 # One toolchain for build, lint, test and fmt. The pin is nightly-2026-08-21
-# (rustc 1.100.0-nightly), the same date as habilis-network.
+# (rustc 1.100.0-nightly), the toolchain of habilis-network since v0.8.5.
 # Pinned by date: rustfmt.toml needs unstable options, which only nightly
 # rustfmt honours, and those options change between nightlies. The date is
 # bumped by hand. CI reads this file via
