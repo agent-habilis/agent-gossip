@@ -37,6 +37,10 @@ pub(crate) enum WorkWait {
     OnUser,
 }
 
+const ALREADY_COMPLETED: &str =
+    "the task is already completed: the initiator approved the result, and nothing is left to send";
+const IN_REVIEW: &str = "your result waits on the initiator's review: send no status. The initiator approves it or follows up; a new task_artifact replaces the result, and task_status completed, failed or canceled ends the task";
+
 /// A leg as the phase machine reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhaseLeg {
@@ -200,24 +204,25 @@ impl TaskPhase {
     /// review the worker sends no check-in and no question, since either would withdraw the
     /// result; a new result or an end is still its to send.
     pub(crate) fn worker_refusal(self, leg: PhaseLeg) -> Option<String> {
-        match (self, leg) {
-            (Self::Ended(TaskEnd::Completed), PhaseLeg::End(TaskEnd::Completed)) => Some(
-                "the task is already completed: the initiator approved the result, and nothing is left to send".to_owned(),
-            ),
-            (Self::Ended(_), _) => Some(format!(
-                "the task already ended as {}: nothing more can be sent on it",
-                self.state().friendly_name()
-            )),
-            (Self::InReview, PhaseLeg::Checkin(_) | PhaseLeg::Question) => Some(
-                "your result waits on the initiator's review: send no status. The initiator approves it or follows up; a new task_artifact replaces the result, and task_status completed, failed or canceled ends the task".to_owned(),
-            ),
-            _ if self.after(leg, TaskRole::Receiver).is_none() => Some(format!(
-                "a task that is {} takes no {} from its worker",
-                self.state().friendly_name(),
-                leg.name()
-            )),
-            _ => None,
+        let state = self.state().friendly_name();
+        if self == Self::Ended(TaskEnd::Completed) && leg == PhaseLeg::End(TaskEnd::Completed) {
+            return Some(ALREADY_COMPLETED.to_owned());
         }
+        if self.is_ended() {
+            return Some(format!(
+                "the task already ended as {state}: nothing more can be sent on it"
+            ));
+        }
+        if self == Self::InReview && matches!(leg, PhaseLeg::Checkin(_) | PhaseLeg::Question) {
+            return Some(IN_REVIEW.to_owned());
+        }
+        let taken = self.after(leg, TaskRole::Receiver).is_some();
+        (!taken).then(|| {
+            format!(
+                "a task that is {state} takes no {} from its worker",
+                leg.name()
+            )
+        })
     }
 
     /// The plain phase of `state` for a test fixture: working on nothing, a question, a

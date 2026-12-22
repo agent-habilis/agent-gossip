@@ -3939,7 +3939,6 @@ mod agent_leg_refusal_tests {
     use habilis_network::protocol::{AuthorKey, Identity, MeshId, Message, MessageKind, Nickname};
     use tokio::sync::oneshot;
 
-    use super::agent_leg_refusal;
     use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
     use crate::a2a::task_phase::{PhaseLeg, TaskPhase, WorkWait};
     use crate::a2a::task_record::{self, TaskRecord, TaskRole};
@@ -3996,7 +3995,8 @@ mod agent_leg_refusal_tests {
             TaskPhase::Working(WorkWait::Free),
             "the record takes the result only once the initiator has it"
         );
-        let refused = agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+        let refused =
+            super::agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
         assert!(
             refused
                 .as_deref()
@@ -4005,16 +4005,16 @@ mod agent_leg_refusal_tests {
         );
         let question = task_record::status_phase_leg(TaskState::InputRequired, Waiting::Nobody);
         assert!(
-            agent_leg_refusal(&app, &task_id, question).is_some(),
+            super::agent_leg_refusal(&app, &task_id, question).is_some(),
             "nor a question"
         );
         assert!(
-            agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_none(),
+            super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_none(),
             "a new result replaces the one in review"
         );
         let failed = task_record::status_phase_leg(TaskState::Failed, Waiting::Nobody);
         assert!(
-            agent_leg_refusal(&app, &task_id, failed).is_none(),
+            super::agent_leg_refusal(&app, &task_id, failed).is_none(),
             "an end is the worker's to send"
         );
     }
@@ -4024,7 +4024,8 @@ mod agent_leg_refusal_tests {
     #[test]
     fn a_worker_leg_on_a_task_this_node_opened_is_refused() {
         let (app, task_id) = app_with(TaskRole::Initiator, TaskPhase::Working(WorkWait::Free));
-        let refused = agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+        let refused =
+            super::agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
         assert!(
             refused
                 .as_deref()
@@ -4042,7 +4043,8 @@ mod agent_leg_refusal_tests {
             TaskRole::Receiver,
             TaskPhase::of_state(TaskState::Completed),
         );
-        let again = agent_leg_refusal(&app, &task_id, completed).map(|error| error.to_string());
+        let again =
+            super::agent_leg_refusal(&app, &task_id, completed).map(|error| error.to_string());
         assert!(
             again
                 .as_deref()
@@ -4050,7 +4052,7 @@ mod agent_leg_refusal_tests {
             "{again:?}"
         );
         assert!(
-            agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_some(),
+            super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_some(),
             "no result after the end"
         );
     }
