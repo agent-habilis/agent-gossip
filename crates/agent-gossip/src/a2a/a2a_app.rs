@@ -688,6 +688,9 @@ impl A2aApp {
         } else {
             self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
         }
+        if let Some(task_id) = waiter.approval.as_ref().filter(|_| is_error_reply(body)) {
+            task_record::take_back_approval(&mut self.tasks, task_id);
+        }
         waiter.responder.send_response(body);
     }
 
@@ -1106,6 +1109,9 @@ pub(crate) struct A2aWaiter {
     pub(crate) opening: Option<Opening>,
     /// The mesh of the call, for the task that a timed-out opening answers with.
     pub(crate) mesh: MeshId,
+    /// The task that this call approves, if it is an approval: an error reply takes the approval
+    /// back, so the record does not wait for an end the worker refused to make.
+    pub(crate) approval: Option<TaskId>,
 }
 
 #[cfg(test)]
@@ -1119,7 +1125,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
-    use crate::a2a::task_phase::TaskPhase;
+    use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, node, tuning, wire};
     use crate::emission::{Output, OutputEvent};
@@ -1641,6 +1647,7 @@ mod tests {
             responder: A2aResponder::Typed(bob_tx),
             opening: None,
             mesh: MeshId::from("test"),
+            approval: None,
         });
         app.a2a_waiters.push(super::A2aWaiter {
             corr: wire::corr_id("corr-carol"),
@@ -1649,6 +1656,7 @@ mod tests {
             responder: A2aResponder::Typed(carol_tx),
             opening: None,
             mesh: MeshId::from("test"),
+            approval: None,
         });
 
         app.fail_a2a_waiters_for_peer((&bob_key(), &Nickname::from("bob")));
@@ -1693,6 +1701,7 @@ mod tests {
                 responder: A2aResponder::Typed(tx),
                 opening: None,
                 mesh: MeshId::from("test"),
+                approval: None,
             });
         }
 
@@ -1731,6 +1740,7 @@ mod tests {
             responder: A2aResponder::Typed(tx),
             opening: None,
             mesh: MeshId::from("test"),
+            approval: None,
         });
 
         app.fulfill_a2a_waiter(&wire::corr_id("corr-key"), &other_bob_key(), "{}");
@@ -1764,6 +1774,7 @@ mod tests {
             responder: A2aResponder::Typed(tx),
             opening: None,
             mesh: MeshId::from("test"),
+            approval: None,
         }
     }
 
@@ -1807,6 +1818,33 @@ mod tests {
 
     fn fulfill(app: &mut super::A2aApp, corr: &str, key: &AuthorKey, body: &str) {
         app.fulfill_a2a_waiter(&wire::corr_id(corr), key, body);
+    }
+
+    /// The worker refused an approval it found no result in review for: the mark comes back off,
+    /// so the end that follows wakes the agent and a second approval is refused here. A refused
+    /// follow-up that was no approval leaves the record alone.
+    #[test]
+    fn a_refused_approval_takes_the_mark_back() {
+        let refusal = r#"{"error":{"code":-32602,"message":"no result in review"}}"#;
+        for (approves, after) in [
+            (true, TaskPhase::Working(WorkWait::Free)),
+            (false, TaskPhase::Approved),
+        ] {
+            let mut app = super::A2aApp::new();
+            let task_id = TaskId::random();
+            let rec = TaskRecord::open(
+                (bob_key(), Nickname::from("bob")),
+                TaskRole::Initiator,
+                TaskPhase::Approved,
+                Instant::now(),
+            );
+            app.tasks.insert(task_id.clone(), rec);
+            let mut parked = waiter("corr-approve");
+            parked.approval = approves.then(|| task_id.clone());
+            app.a2a_waiters.push(parked);
+            fulfill(&mut app, "corr-approve", &bob_key(), refusal);
+            assert_eq!(app.tasks[&task_id].phase, after, "approval: {approves}");
+        }
     }
 
     /// The worker refused the opening: the record the call made at dispatch goes, and its file

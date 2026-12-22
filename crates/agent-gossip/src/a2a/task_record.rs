@@ -32,7 +32,7 @@ use super::extensions::META_SEQ;
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
-use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
+use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase, WorkWait};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
@@ -1319,6 +1319,17 @@ pub(crate) fn note_approval_sent(tasks: &mut HashMap<TaskId, TaskRecord>, task_i
         .filter(|rec| rec.role == TaskRole::Initiator && !rec.phase.is_ended())
     {
         rec.phase = TaskPhase::Approved;
+    }
+}
+
+/// Take back the approval that the worker refused: the task works again, so the end that comes is
+/// news, and a second approval is refused here until a result is in review again.
+pub(crate) fn take_back_approval(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId) {
+    if let Some(rec) = tasks
+        .get_mut(task_id)
+        .filter(|rec| rec.role == TaskRole::Initiator && rec.phase == TaskPhase::Approved)
+    {
+        rec.phase = TaskPhase::Working(WorkWait::Free);
     }
 }
 

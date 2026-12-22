@@ -980,6 +980,17 @@ async fn answer_on_this_node<'call>(
     Some(call)
 }
 
+/// The task that a `SendMessage` approves, if it is an approval.
+fn approved_task(params: &serde_json::Value) -> Option<crate::a2a::TaskId> {
+    let message = &params["message"];
+    if message["metadata"][META_APPROVE] != true {
+        return None;
+    }
+    message["taskId"]
+        .as_str()
+        .and_then(crate::a2a::TaskId::from_uuid_str)
+}
+
 /// The task that an approval names, when it already completed with this peer: the end that the
 /// approval asks for is there, so the call is answered with it and nothing is sent. The usual case
 /// is an approval sent again because the answer to the first was lost, after the worker's daemon
@@ -2195,6 +2206,7 @@ pub(crate) async fn broadcast_a2a_call(
         responder,
         opening: opening.clone(),
         mesh: mesh.clone(),
+        approval: approved_task(&params),
     }) {
         app.drop_opening(opening.as_ref());
         unregistered.send_response(&rpc_error(-32603, "too many in-flight a2a calls"));
@@ -3803,6 +3815,7 @@ mod stamp_tests {
             responder: A2aResponder::Typed(reply_tx),
             opening: None,
             mesh: MeshId::from("test"),
+            approval: None,
         };
         assert!(
             app.register_a2a_waiter(parked).is_none(),

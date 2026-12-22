@@ -1333,7 +1333,8 @@ fn approves_review(app: &A2aApp, payload: &crate::a2a::Message, requester: &Auth
 /// worker: the two sides disagree about the phase, which the worker's next leg mends. Taken as a
 /// follow-up, it would reach the worker's agent as a request for changes that nobody sent; refused
 /// before it is taken in, it moves nothing here, and the initiator's agent learns at once. A task
-/// that ended is left to the usual answer, which shows how it ended.
+/// that ended is left to the usual answer, which shows how it ended. A replayed approval is judged
+/// here too, before its seq: nobody waits on the answer to a replay, so the refusal costs nothing.
 fn approval_refusal(
     app: &A2aApp,
     payload: &crate::a2a::Message,
