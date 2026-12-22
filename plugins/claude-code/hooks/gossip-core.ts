@@ -458,7 +458,12 @@ function taskLine(ev: SurfacedEvent, where: string): string {
   return `💬 task ${ev.state || ev.kind || 'update'} ${tail}`;
 }
 
-/** The text of a pushed turn: one line per waking event of a room. */
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
+
+/**
+ * The text of a pushed turn: each waking event of a room opens one line. The further lines of an event
+ * are quoted: a peer writes them, and a bare one could pass for an event of another peer.
+ */
 export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent[]): string {
   const where = formatRoomRef(room);
   const lines: string[] = [];
@@ -485,7 +490,7 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
       lines.push(formatEventLine(ev));
     }
   }
-  return lines.join('\n');
+  return lines.map((line) => line.replace(LINE_BREAK, '\n> ')).join('\n');
 }
 
 /**
