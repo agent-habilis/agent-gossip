@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::OwnedDaemon;
+use crate::cli::plug_bin::PlugBin;
 use crate::cli::{password_flag, send, session, session_claim};
 use crate::process_ref::{ProcessLife, ProcessRef};
 
@@ -56,6 +58,10 @@ pub(crate) struct DaemonLaunch<'args> {
 
 pub(crate) struct DaemonBridge {
     tuning: DaemonTuning,
+    /// The binary a daemon starts from, found once at startup: an upgrade deletes the versioned folder
+    /// this server runs from, and the path that survives it (see [`PlugBin`]) is found only while that
+    /// folder is there.
+    program: Option<PathBuf>,
     /// Held across the check and the spawn of a create or a join, so 2 calls at once cannot both
     /// start a daemon in 1 gossip.
     membership: tokio::sync::Mutex<()>,
@@ -63,8 +69,13 @@ pub(crate) struct DaemonBridge {
 
 impl DaemonBridge {
     pub(crate) fn new(tuning: DaemonTuning) -> Self {
+        let program = PlugBin::resolve()
+            .map(|bin| PathBuf::from(bin.as_str()))
+            .or_else(|_| std::env::current_exe())
+            .ok();
         Self {
             tuning,
+            program,
             membership: tokio::sync::Mutex::new(()),
         }
     }
@@ -134,8 +145,8 @@ impl DaemonBridge {
             target,
             stdin_secret,
         } = launch;
-        let exe = std::env::current_exe().map_err(|error| {
-            McpError::internal_error(format!("locate agent-gossip binary: {error}"), None)
+        let exe = self.program.as_deref().ok_or_else(|| {
+            McpError::internal_error("locate agent-gossip binary: no usable path", None)
         })?;
         let session = server_session()?;
 
