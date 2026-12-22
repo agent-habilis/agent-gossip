@@ -594,7 +594,11 @@ COMMANDS
               has no result to review; an approval closes a result for
               you),
               failed, or canceled. --text becomes the status message. Pushed
-              fire-and-forget to the other party.
+              fire-and-forget to the other party. Refused, with the reason,
+              on a task you opened, on a task that ended, and while your
+              result waits on review (counting a result still on its way):
+              a check-in or a question then would withdraw the result. A new
+              artifact, completed, failed or canceled is still yours to send.
 
               A working status is a check-in: the worker proves that the
               task is worked on. It needs a non-empty --text (what changed)
@@ -645,7 +649,7 @@ COMMANDS
               approval (a2a call --approve) closes the task for you: your
               daemon sends the completed status on it, and your agent is
               not woken. A follow-up without --approve asks for changes:
-              rework, and send a new artifact. --file attaches
+              rework, and send a new artifact, which replaces the result. --file attaches
               a file as the result, transferred peer-to-peer over the blob
               channel and referenced as a Part.url ticket the receiver fetches
               with `a2a fetch` — for binaries too large to inline (--text is
@@ -829,13 +833,17 @@ COMMANDS
                   --approve on a task whose result does not wait on your
                   review is refused with -32602, and --approve beside --params
                   is refused. An approval that is lost
-                  leaves the task working, so the overdue alarm raises it.
+                  leaves the task working, so the overdue alarm raises it;
+                  --approve may then be sent again. --approve on a task that
+                  already completed is answered with the task, and nothing
+                  is sent. A follow-up after an approval asks for changes.
                 • The WORKER drives its own status with `a2a status` (working /
                   input-required / completed / failed) and returns the result
                   with `a2a artifact`. The worker's daemon authors `completed`
                   on the initiator's approval. A mesh:approve from a peer that
-                  is not the task's initiator, or on a task that is not in
-                  review, is an ordinary follow-up.
+                  is not the task's initiator is an ordinary follow-up; one
+                  from the initiator on a task that is not in review on the
+                  worker is refused with -32602 and moves nothing.
 
               Two delegation flows differ only in how the agent uses the task
               (no wire marker): a report-back TASK returns a result the
@@ -2185,13 +2193,17 @@ MCP SERVER
               with working and refused with any other state), waiting_on
               (optional, "user" or "initiator", only with working).
               Drives the task forward; a working status is a check-in.
+              Refused as a2a status is: on a task you opened, on an ended
+              task, and with working or input-required while your result
+              waits on review.
               Returns {"ok":true,"id":...}.
 
        task_artifact
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
               Args: task_id, text. Parks the task in input-required for the
-              initiator's review; the initiator's approval closes the task
-              for you, with no turn.
+              initiator's review: send no status after it. The initiator's
+              approval closes the task for you, with no turn; a new artifact
+              replaces the result.
               Returns {"ok":true,"id":...}.
 
        fetch_messages
