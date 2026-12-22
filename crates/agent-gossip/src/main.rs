@@ -3,6 +3,7 @@
 //! concerns the library must not: tracing init.
 
 use anyhow::Result;
+use habilis_network::ClientIdentity;
 
 /// Compact global allocator, Linux only. The roughly halved anonymous RSS that
 /// justified it was measured on the aarch64 Pi fleet against musl's own malloc,
@@ -36,9 +37,19 @@ async fn main() -> Result<()> {
         .with_ansi(false)
         .log_internal_errors(false)
         .init();
+    // The relays of agent-habilis.com read this name and version from the User-Agent.
+    habilis_network::set_client_identity(client_identity()?);
     let result = agent_gossip::run_cli().await;
     agent_gossip::flush_log_if_pending();
     Ok(result?)
+}
+
+/// An invalid identity stops every start, so a test pins that this version is valid.
+fn client_identity() -> Result<ClientIdentity> {
+    Ok(ClientIdentity::new(
+        "agent-gossip",
+        env!("CARGO_PKG_VERSION"),
+    )?)
 }
 
 /// Keep the crash semantics of a release build where the profile unwinds (`profile.ci`, dev): a
@@ -51,4 +62,12 @@ fn abort_on_panic() {
         default_hook(info);
         std::process::abort();
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_identity_of_this_version_is_valid() {
+        super::client_identity().expect("a version the relays refuse would stop every start");
+    }
 }
