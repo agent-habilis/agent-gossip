@@ -83,6 +83,8 @@ pub(crate) struct TaskRecord {
     /// Where the task stands, as the legs seen so far moved it through
     /// [`TaskPhase::after`]. An ended phase freezes the record.
     pub phase: TaskPhase,
+    /// When the record opened: the order in which the timers visit the tasks.
+    pub opened: Instant,
     /// Local-clock instant of the last leg (inbound or our own, **including**
     /// the daemon's own keepalive) — the terminal GC reads this, never the wire
     /// `ts` (which can skew).
@@ -178,6 +180,7 @@ impl TaskRecord {
             peer,
             role,
             phase,
+            opened: now,
             last_activity: now,
             last_sent: now,
             last_peer_activity: now,
@@ -907,7 +910,7 @@ pub(crate) fn due_checkins(
 ) -> (Vec<OverdueNotice>, Vec<CheckinNotice>) {
     let mut overdue = Vec::new();
     let mut reminders = Vec::new();
-    for (task_id, rec) in tasks.iter_mut() {
+    for (task_id, rec) in in_opening_order(tasks) {
         if !clock_runs(rec)
             || rec
                 .last_notice
@@ -1673,7 +1676,7 @@ fn sweep_registry(
     timeout: Duration,
 ) -> (Vec<(TaskId, AuthorKey)>, Vec<TaskId>) {
     let mut expired = Vec::new();
-    for (task_id, rec) in tasks.iter_mut() {
+    for (task_id, rec) in in_opening_order(tasks) {
         let peer_silent = now.duration_since(rec.last_peer_activity) > timeout;
         if !rec.phase.is_ended() && peer_silent {
             rec.close(TaskEnd::Canceled, now);
@@ -1685,7 +1688,7 @@ fn sweep_registry(
     // bounded over a long-lived daemon-side task churn (the analogue of the
     // heartbeat sweep pruning `quiet_since`).
     let mut reaped = Vec::new();
-    for (task_id, rec) in tasks.iter_mut() {
+    for (task_id, rec) in in_opening_order(tasks) {
         if let TaskPhase::Ended(end) = rec.phase
             && now.duration_since(rec.last_activity) > timeout
         {
@@ -1708,6 +1711,17 @@ fn sweep_registry(
     (expired, reaped)
 }
 
+/// The tasks in the order they opened. The order of the map is random per process, so what one
+/// tick raises for several tasks would come out in another order in each run.
+fn in_opening_order(tasks: &mut HashMap<TaskId, TaskRecord>) -> Vec<(&TaskId, &mut TaskRecord)> {
+    let mut rows: Vec<(&TaskId, &mut TaskRecord)> = tasks.iter_mut().collect();
+    rows.sort_by(|(left_id, left), (right_id, right)| {
+        let opened = left.opened.cmp(&right.opened);
+        opened.then_with(|| left_id.as_str().cmp(right_id.as_str()))
+    });
+    rows
+}
+
 /// Terminally cancel every non-terminal task whose counterparty broadcast a
 /// graceful `Left` — its next leg can never arrive, so waiting out the idle
 /// debounce only delays the inevitable. No wire broadcast, unlike the sweep's
@@ -1721,7 +1735,7 @@ pub(crate) fn fail_tasks_for_departed_peer(
     out: &emission::Output,
 ) {
     let now = Instant::now();
-    for (task_id, rec) in tasks.iter_mut() {
+    for (task_id, rec) in in_opening_order(tasks) {
         if rec.peer_key == *peer_key && !rec.phase.is_ended() {
             rec.cancel_without_leg(now);
             out.task_timeout(task_id, emission::TaskGoneReason::PeerLeft);
@@ -1743,10 +1757,10 @@ pub(crate) async fn tick_task_keepalive(
 
     let now = Instant::now();
     let cadence = Duration::from_secs(task_keepalive_secs());
-    let due: Vec<KeepaliveDue> = app
-        .tasks
-        .iter()
-        .filter(|(_, rec)| rec.should_keepalive(now, cadence))
+    let mut quiet = in_opening_order(&mut app.tasks);
+    quiet.retain(|(_, rec)| rec.should_keepalive(now, cadence));
+    let due: Vec<KeepaliveDue> = quiet
+        .into_iter()
         .map(|(task_id, rec)| {
             let extras = rec.beat_extras(now);
             (task_id.clone(), rec.peer_key, rec.state(), extras)
@@ -4704,6 +4718,37 @@ mod tests {
             Nickname::from("calm-otter"),
             "the counterparty is fixed at record creation"
         );
+    }
+
+    /// What one tick raises for several tasks comes out oldest task first, in every run. 20 tasks
+    /// come out of a map in this order by chance never.
+    #[test]
+    fn the_timers_visit_the_tasks_in_the_order_they_opened() {
+        let start = Instant::now();
+        let step = Duration::from_millis(1);
+        let made: Vec<TaskId> = (0..20).map(|_| TaskId::random()).collect();
+        let mut tasks = HashMap::new();
+        for (task_id, age) in made.iter().zip(0_u32..) {
+            let record = TaskRecord::open(
+                (peer_key("calm-otter"), Nickname::from("calm-otter")),
+                TaskRole::Initiator,
+                TaskPhase::Offered,
+                start + step * age,
+            );
+            tasks.insert(task_id.clone(), record);
+        }
+
+        let hour = Duration::from_hours(1);
+        let (overdue, _) = super::due_checkins(&mut tasks, hour, start + hour * 3);
+        let alarmed: Vec<TaskId> = overdue.into_iter().map(|notice| notice.task_id).collect();
+        assert_eq!(alarmed, made, "the alarms of one tick");
+
+        let (expired, _) = super::sweep_registry(&mut tasks, &mut closed(), start + hour * 3, hour);
+        let timed_out: Vec<TaskId> = expired.into_iter().map(|(task_id, _)| task_id).collect();
+        assert_eq!(timed_out, made, "the timeouts of one sweep");
+
+        let (_, reaped) = super::sweep_registry(&mut tasks, &mut closed(), start + hour * 6, hour);
+        assert_eq!(reaped, made, "the tasks one sweep forgets");
     }
 
     /// The graceful-`Left` cancel pass hits exactly the departed peer's live
