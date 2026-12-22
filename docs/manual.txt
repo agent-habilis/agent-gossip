@@ -1376,7 +1376,8 @@ COMMANDS
               folder). With no --agent, the detected agents are used; an agent
               that is not on this machine (its folder is missing) is skipped,
               never scaffolded, even when named explicitly. A config that does
-              not parse is left alone and reported. plug also deletes the
+              not parse is left alone and reported. plug also deletes, for
+              each agent whose integration is now installed, the
               gossip-* skills an older plug wrote (under ~/.claude/skills,
               ~/.pi/agent/skills, ~/.codex/skills, ~/.cursor/skills and
               ~/.config/opencode/skills) and the old ~/.claude/skills/
@@ -1399,14 +1400,15 @@ COMMANDS
                        {"changed":["claude-code"]}
                      The Claude Code plugin and the pi extension run it at
                      session start and ask for a reload when theirs changed,
-                     so an upgraded binary needs no manual plug. It deletes
-                     the retired gossip-* skills as plug does.
+                     so an upgraded binary needs no manual plug. It also
+                     moves each agent that still holds the retired gossip-*
+                     skills, as every other command does.
 
        unplug [--agent AGENT]...
               The exact reverse of plug: removes the installed plugins, the
               agent-gossip MCP entry of each config and agy's gossip tool
               grants, leaving every other entry; a config that held only that entry is removed. It also
-              deletes the retired gossip-* skills, as plug does. With no
+              deletes the retired gossip-* skills of the agents it acts on. With no
               --agent, every agent that has the integration is used.
 
        doctor [--gossip GOSSIP] [--no-probe] [--output human|json]

@@ -28,7 +28,11 @@ pub(crate) fn plug(agents: &[Agent]) -> Result<()> {
             warn(&format!("{}: {error:#}", agent.label()));
         }
     }
-    report_retired(&remove_retired(&home));
+    // An agent's retired skills go only once its plugin is in, so none is left with neither.
+    let current = retired_skills::agents(&home)
+        .into_iter()
+        .filter(|agent| matches!(agent.integration(&home).presence(&bin), Ok(Presence::Matches)));
+    report_retired(&remove_retired(&home, current));
     print_roster(&home, &bin);
     Ok(())
 }
@@ -57,8 +61,8 @@ pub(crate) fn sync(agents: &[Agent]) -> Result<()> {
             Err(error) => warn(&format!("{}: {error:#}", agent.label())),
         }
     }
-    // An upgrade reaches this before any manual `plug`, so the retired skills go here too.
-    remove_retired(&home);
+    // An upgrade reaches this before any manual `plug`, so the retired skills move here too.
+    migrate_in(&home, &bin);
     println!("{}", serde_json::json!({ "changed": changed }));
     Ok(())
 }
@@ -154,7 +158,7 @@ pub(crate) fn unplug(agents: &[Agent]) -> Result<()> {
             Err(error) => warn(&format!("{}: {error:#}", agent.label())),
         }
     }
-    let retired = remove_retired(&home);
+    let retired = remove_retired(&home, targets(agents));
     report_retired(&retired);
     if !retired.is_empty() {
         acted += 1;
@@ -168,10 +172,13 @@ pub(crate) fn unplug(agents: &[Agent]) -> Result<()> {
     Ok(())
 }
 
-/// Returns the folders deleted; one that cannot be is reported on stderr.
-fn remove_retired(home: &Path) -> Vec<PathBuf> {
+/// Returns the folders of `agents` deleted; one that cannot be is reported on stderr.
+fn remove_retired(home: &Path, agents: impl IntoIterator<Item = Agent>) -> Vec<PathBuf> {
     let mut removed = Vec::new();
-    for outcome in retired_skills::remove(home) {
+    for outcome in agents
+        .into_iter()
+        .flat_map(|agent| retired_skills::remove_of(home, agent))
+    {
         match outcome {
             Ok(dir) => removed.push(dir),
             Err(error) => warn(&format!("{error:#}")),

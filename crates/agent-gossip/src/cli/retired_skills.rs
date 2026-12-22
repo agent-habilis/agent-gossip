@@ -41,15 +41,10 @@ const SKILL_ROOTS: &[(&str, Agent)] = &[
 /// `gossip`: both would load, and the old one carries the CLI skills.
 const RETIRED_CLAUDE_CODE_PLUGIN: &str = ".claude/skills/agent-gossip";
 
-/// Deletes every retired skill folder under `home`, one result per folder it
-/// found: the folder deleted, or why it could not be. Only folders of ours go,
-/// so a user's own skills beside them stay, and one failure does not keep the
-/// others.
-pub(crate) fn remove(home: &Path) -> Vec<Result<PathBuf>> {
-    remove_dirs(home, retired_dirs(home).map(|(_, dir)| dir))
-}
-
-/// Like [`remove`], for the retired folders of one agent only.
+/// Deletes the retired skill folders of one agent under `home`, one result per
+/// folder it found: the folder deleted, or why it could not be. Only folders of
+/// ours go, so a user's own skills beside them stay, and one failure does not
+/// keep the others.
 pub(crate) fn remove_of(home: &Path, agent: Agent) -> Vec<Result<PathBuf>> {
     let dirs = retired_dirs(home)
         .filter(|(owner, _)| *owner == agent)
@@ -157,6 +152,14 @@ mod tests {
     /// call, as `plug` 0.20.0 installed it.
     static RENDERED: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/tests/fixtures/retired-skills");
 
+    /// The retired folders of every agent, as `unplug` with no agent named removes them.
+    fn remove_all(home: &Path) -> Vec<anyhow::Result<std::path::PathBuf>> {
+        Agent::ALL
+            .into_iter()
+            .flat_map(|agent| super::remove_of(home, agent))
+            .collect()
+    }
+
     fn plant_rendered(dir: &Path) {
         let name = dir
             .file_name()
@@ -261,7 +264,7 @@ mod tests {
         std::fs::create_dir_all(skills.join("gossip-task"))
             .expect("the test temp directory is writable");
 
-        let removed = super::remove(&home);
+        let removed = remove_all(&home);
         let kept: Vec<bool> = ["gossip-join", "gossip-msg", "gossip-ping", "gossip-task"]
             .map(|name| skills.join(name).is_dir())
             .to_vec();
@@ -303,7 +306,7 @@ mod tests {
         )
         .expect("the test temp directory is writable");
 
-        let outcomes: anyhow::Result<Vec<_>> = super::remove(&home).into_iter().collect();
+        let outcomes: anyhow::Result<Vec<_>> = remove_all(&home).into_iter().collect();
         let mut removed = outcomes.expect("the planted folders are deletable");
         removed.sort();
         let expected = [
@@ -323,7 +326,7 @@ mod tests {
             "the current Claude Code plugin is not a retired skill"
         );
         assert!(
-            super::remove(&home).is_empty(),
+            remove_all(&home).is_empty(),
             "a second run has nothing to do"
         );
         std::fs::remove_dir_all(&home).expect("the test temp directory is writable");
@@ -341,7 +344,7 @@ mod tests {
         let link = home.join(".claude/skills/gossip-msg");
         symlink(&target, &link).expect("the test temp directory is writable");
 
-        let outcomes: anyhow::Result<Vec<_>> = super::remove(&home).into_iter().collect();
+        let outcomes: anyhow::Result<Vec<_>> = remove_all(&home).into_iter().collect();
         let removed = outcomes.expect("a link is removed, not failed with ENOTDIR");
         let link_left = link.symlink_metadata().is_ok();
         let target_kept = target.join("SKILL.md").is_file();
@@ -363,7 +366,7 @@ mod tests {
         std::fs::write(manifest.join("plugin.json"), br#"{"name":"someone-else"}"#)
             .expect("the test temp directory is writable");
 
-        let removed = super::remove(&home);
+        let removed = remove_all(&home);
         let kept = manifest.is_dir();
         let _ = std::fs::remove_dir_all(&home);
         assert!(

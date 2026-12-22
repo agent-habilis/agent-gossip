@@ -403,3 +403,34 @@ fn plug_and_unplug_delete_a_rendered_retired_skill_and_keep_a_users_namesake() {
         "a user's skill under a retired name survives plug and unplug"
     );
 }
+
+/// An agent keeps its retired skills until its own plugin is in: `plug` of
+/// one agent and `unplug` of one agent leave every other agent's alone.
+#[test]
+fn plug_and_unplug_of_one_agent_keep_the_retired_skills_of_the_others() {
+    let home = fresh_home("retired-scope");
+    let plant = |root: &str| {
+        let dir = home.join(root).join("gossip-msg");
+        std::fs::create_dir_all(&dir).expect("the temp dir is writable");
+        std::fs::write(
+            dir.join("SKILL.md"),
+            include_str!("fixtures/retired-skills/gossip-msg/SKILL.md"),
+        )
+        .expect("the temp dir is writable");
+        dir
+    };
+    let claude = plant(".claude/skills");
+    let cursor = plant(".cursor/skills");
+
+    run_in(&home, &["plug", "--agent", "claude-code"]);
+    let claude_gone = !claude.exists();
+    let cursor_after_plug = cursor.is_dir();
+    run_in(&home, &["unplug", "--agent", "claude-code"]);
+    let cursor_after_unplug = cursor.is_dir();
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(claude_gone, "Claude Code's plugin replaced its retired skills");
+    assert!(
+        cursor_after_plug && cursor_after_unplug,
+        "Cursor has no plugin, so its retired skills stay"
+    );
+}
