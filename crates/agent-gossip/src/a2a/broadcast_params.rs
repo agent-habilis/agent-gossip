@@ -32,6 +32,7 @@ use crate::a2a::rpc_error::{
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
+use crate::a2a::task_phase::TaskPhase;
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, NonTextParts, WorkerLeg, ipc_command, node, receipt, served, status_update_params,
@@ -1032,7 +1033,7 @@ fn call_target(
 fn holds_open_task_with(tasks: &HashMap<crate::a2a::TaskId, TaskRecord>, key: &AuthorKey) -> bool {
     tasks
         .values()
-        .any(|rec| rec.peer_key == *key && !rec.state.is_terminal())
+        .any(|rec| rec.peer_key == *key && !rec.phase.is_ended())
 }
 
 /// The addressee's name for a directed line, read from the roster at print time. `None` for a
@@ -1852,7 +1853,7 @@ fn stamp_send_message(
         let mut rec = TaskRecord::open(
             (peer.key, name),
             task_record::TaskRole::Initiator,
-            crate::a2a::TaskState::Submitted,
+            TaskPhase::Offered,
             Instant::now(),
         );
         rec.take_seq_applied(1);
@@ -1879,11 +1880,10 @@ fn stamp_send_message(
             .ok_or_else(unheld)?;
         // An approval completes the task without the worker's agent reading it, so it is only
         // for a result that waits on this node's review.
-        if message["metadata"][META_APPROVE] == true && rec.review != task_record::Review::Awaiting
-        {
+        if message["metadata"][META_APPROVE] == true && rec.phase != TaskPhase::InReview {
             return Err(RpcError::invalid_params(&format!(
                 "approve closes a task whose result waits on your review, and task {named} is {}: send a follow-up without it",
-                rec.state.friendly_name()
+                rec.state().friendly_name()
             )));
         }
         // The record takes the seq when the follow-up was sent, not before: a failed send
@@ -1958,7 +1958,7 @@ fn surface_own_send(own: &OwnSend<'_>, app: &A2aApp) {
         author_key: own.author_key,
         peer,
         task_id: task_id.as_str().to_owned(),
-        state: Some(rec.state),
+        state: Some(rec.state()),
         text,
         label,
         payload: parsed.map(|parsed| Box::new(NonTextParts::of(parsed))),
@@ -3237,6 +3237,7 @@ mod open_task_gate_tests {
 
     use habilis_network::protocol::{AuthorKey, Nickname};
 
+    use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState};
 
@@ -3244,7 +3245,7 @@ mod open_task_gate_tests {
         TaskRecord::open(
             (peer_key, Nickname::from("bob")),
             TaskRole::Initiator,
-            TaskState::Working,
+            TaskPhase::of_state(TaskState::Working),
             Instant::now(),
         )
     }
@@ -3489,7 +3490,7 @@ mod stamp_tests {
         );
         let rec = &app.tasks[&opened];
         assert_eq!(
-            rec.state,
+            rec.state(),
             TaskState::Submitted,
             "the record starts submitted"
         );

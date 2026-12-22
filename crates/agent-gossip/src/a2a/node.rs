@@ -19,6 +19,8 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
+use crate::a2a::task_phase::TaskPhase;
+use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, ipc_command, rpc_error, served,
     status_update_params, task_record, tuning, wire,
@@ -1178,7 +1180,7 @@ fn surface_remote_message(
         label,
         brief,
     } = *remote;
-    let rec_state = app.tasks.get(task_id).map(|rec| rec.state);
+    let rec_state = app.tasks.get(task_id).map(TaskRecord::state);
     let text = status_update_params::display_text(payload);
     let id = payload.message_id.as_str().to_owned();
     let mesh = mesh.as_str().to_owned();
@@ -1320,7 +1322,7 @@ fn approves_review(app: &A2aApp, payload: &crate::a2a::Message, requester: &Auth
                 && app
                     .tasks
                     .get(task_id)
-                    .is_some_and(|rec| rec.review == task_record::Review::Awaiting)
+                    .is_some_and(|rec| rec.phase == TaskPhase::InReview)
         })
 }
 
@@ -1390,7 +1392,8 @@ mod classify_tests {
     };
     use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
     use crate::a2a::rpc_error::RpcError;
-    use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
+    use crate::a2a::task_phase::TaskPhase;
+    use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, tuning, wire};
     use crate::emission::{Output, OutputEvent};
     use crate::output_event::{GapNotice, LegNews};
@@ -1917,7 +1920,7 @@ mod classify_tests {
         app.tasks
             .get_mut(&task_id)
             .expect("the brief opened the record")
-            .review = Review::Awaiting;
+            .phase = TaskPhase::InReview;
         assert!(
             super::approves_review(&app, &approval, &initiator),
             "the task's own initiator may close what waits on it"
@@ -1939,7 +1942,7 @@ mod classify_tests {
             TaskRecord::open(
                 (key("worker"), Nickname::from("worker")),
                 TaskRole::Initiator,
-                TaskState::InputRequired,
+                TaskPhase::of_state(TaskState::InputRequired),
                 Instant::now(),
             ),
         );
@@ -2060,7 +2063,7 @@ mod classify_tests {
         assert!(opened.brief, "the message is the brief");
         let rec = &app.tasks[&task_id];
         assert_eq!(
-            rec.state,
+            rec.state(),
             TaskState::Submitted,
             "the opening leaves it submitted"
         );
@@ -2128,7 +2131,7 @@ mod classify_tests {
             TaskRecord::open(
                 (key("worker"), Nickname::from("worker")),
                 TaskRole::Initiator,
-                TaskState::Submitted,
+                TaskPhase::of_state(TaskState::Submitted),
                 Instant::now(),
             ),
         );

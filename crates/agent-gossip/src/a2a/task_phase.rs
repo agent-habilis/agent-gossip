@@ -69,38 +69,6 @@ pub(crate) enum TaskEnd {
 }
 
 impl TaskPhase {
-    /// The phase that a record's three fields stand for. Total: a combination that has no phase
-    /// is read by its state, which wins over the review and the wait (see the test for the list).
-    pub(crate) fn from_parts(
-        state: TaskState,
-        review: Review,
-        waiting: Waiting,
-        delivery: CancelDelivery,
-    ) -> Self {
-        match state {
-            TaskState::Completed => Self::Ended(TaskEnd::Completed),
-            TaskState::Failed => Self::Ended(TaskEnd::Failed),
-            TaskState::Rejected => Self::Ended(TaskEnd::Rejected),
-            TaskState::Canceled => Self::Ended(TaskEnd::Canceled(delivery)),
-            TaskState::Submitted | TaskState::Unspecified => Self::Offered,
-            TaskState::Working => match (review, waiting) {
-                (Review::Approved, _) => Self::Approved,
-                (Review::Clear | Review::Awaiting, Waiting::Initiator) => Self::Parked,
-                (Review::Clear | Review::Awaiting, Waiting::User) => {
-                    Self::Working(WorkWait::OnUser)
-                }
-                (Review::Clear | Review::Awaiting, Waiting::Nobody) => {
-                    Self::Working(WorkWait::Free)
-                }
-            },
-            TaskState::InputRequired | TaskState::AuthRequired => match review {
-                Review::Awaiting => Self::InReview,
-                Review::Approved => Self::Approved,
-                Review::Clear => Self::Asked,
-            },
-        }
-    }
-
     /// The phase that a worker's snapshot names on the wire: its state, its `mesh:review` flag,
     /// and its `mesh:waiting`. `None` for a combination that no phase stands for, and for a state
     /// that a worker never holds, so a snapshot that says nothing coherent is not taken in.
@@ -209,6 +177,21 @@ impl TaskPhase {
         }
     }
 
+    /// The plain phase of `state` for a test fixture: working on nothing, a question, a
+    /// delivered cancel.
+    #[cfg(test)]
+    pub(crate) fn of_state(state: TaskState) -> Self {
+        match state {
+            TaskState::Working => Self::Working(WorkWait::Free),
+            TaskState::InputRequired | TaskState::AuthRequired => Self::Asked,
+            TaskState::Completed => Self::Ended(TaskEnd::Completed),
+            TaskState::Failed => Self::Ended(TaskEnd::Failed),
+            TaskState::Rejected => Self::Ended(TaskEnd::Rejected),
+            TaskState::Canceled => Self::Ended(TaskEnd::Canceled(CancelDelivery::Confirmed)),
+            TaskState::Submitted | TaskState::Unspecified => Self::Offered,
+        }
+    }
+
     pub(crate) fn is_ended(self) -> bool {
         matches!(self, Self::Ended(_))
     }
@@ -278,69 +261,6 @@ mod tests {
             }
         }
         all
-    }
-
-    fn parts(phase: TaskPhase) -> (TaskState, Review, Waiting, CancelDelivery) {
-        let delivery = if let TaskPhase::Ended(TaskEnd::Canceled(delivery)) = phase {
-            delivery
-        } else {
-            CancelDelivery::Confirmed
-        };
-        (phase.state(), phase.review(), phase.waiting(), delivery)
-    }
-
-    #[test]
-    fn every_phase_reads_back_from_its_own_parts() {
-        for phase in PHASES {
-            let (state, review, waiting, delivery) = parts(phase);
-            assert_eq!(
-                TaskPhase::from_parts(state, review, waiting, delivery),
-                phase,
-                "the parts of {phase:?} name it again"
-            );
-        }
-    }
-
-    /// Of the 81 combinations of state, review and wait, these are the ones no phase stands for:
-    /// each is read by its state, and none is held by a record that only the transitions wrote.
-    #[test]
-    fn a_combination_with_no_phase_is_read_by_its_state() {
-        let mut coerced = Vec::new();
-        for (state, review, waiting) in triples() {
-            let phase = TaskPhase::from_parts(state, review, waiting, CancelDelivery::Confirmed);
-            let (back_state, back_review, back_waiting, _) = parts(phase);
-            if (back_state, back_review, back_waiting) != (state, review, waiting) {
-                coerced.push((state, review, waiting, phase));
-            }
-        }
-        let canonical = 81 - coerced.len();
-        assert_eq!(
-            canonical, 11,
-            "eleven combinations are a phase as they are (the two cancels share one)"
-        );
-        for (state, review, waiting, phase) in coerced {
-            match state {
-                TaskState::Unspecified | TaskState::Submitted => {
-                    assert_eq!(phase, TaskPhase::Offered, "{review:?} {waiting:?}");
-                }
-                TaskState::Completed
-                | TaskState::Canceled
-                | TaskState::Failed
-                | TaskState::Rejected => assert!(phase.is_ended(), "the end wins"),
-                TaskState::Working => assert_eq!(
-                    phase.state(),
-                    TaskState::Working,
-                    "working stays working: {review:?} {waiting:?}"
-                ),
-                TaskState::InputRequired | TaskState::AuthRequired => assert!(
-                    matches!(
-                        phase,
-                        TaskPhase::Asked | TaskPhase::InReview | TaskPhase::Approved
-                    ),
-                    "an ask stays an ask, or the review it is: {review:?} {waiting:?}"
-                ),
-            }
-        }
     }
 
     #[test]

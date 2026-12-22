@@ -250,7 +250,7 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         TaskRole::Initiator => "initiator",
         TaskRole::Receiver => "worker",
     };
-    let phase = rec.phase();
+    let phase = rec.phase;
     let mut metadata = serde_json::json!({
         "mesh:peer": rec.peer.as_str(),
         "mesh:role": role(rec.role),
@@ -358,8 +358,8 @@ pub(crate) async fn cancel_task(
 /// over.
 pub(crate) fn cancel_refusal(app: &A2aApp, task_id: &TaskId) -> Option<RpcError> {
     match (app.tasks.get(task_id), app.closed_tasks.get(task_id)) {
-        (Some(rec), _) if rec.state.is_terminal() => {
-            Some(RpcError::task_not_cancelable(task_id, rec.state))
+        (Some(rec), _) if rec.phase.is_ended() => {
+            Some(RpcError::task_not_cancelable(task_id, rec.state()))
         }
         (Some(_), _) => None,
         (None, Some(closed)) => Some(RpcError::task_not_cancelable(task_id, closed.state)),
@@ -566,6 +566,7 @@ mod cancel_tests {
     use habilis_network::protocol::{AuthorKey, Nickname};
 
     use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState};
 
@@ -577,7 +578,7 @@ mod cancel_tests {
         TaskRecord::open(
             (key(), Nickname::from("bob")),
             TaskRole::Receiver,
-            state,
+            TaskPhase::of_state(state),
             Instant::now(),
         )
     }

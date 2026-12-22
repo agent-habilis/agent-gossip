@@ -770,7 +770,7 @@ impl A2aApp {
             let live_unconfirmed = self
                 .tasks
                 .get(tracked_id)
-                .is_some_and(|rec| rec.cancel_delivery == task_record::CancelDelivery::Unconfirmed);
+                .is_some_and(TaskRecord::cancel_unconfirmed);
             let closed_unconfirmed = self
                 .closed_tasks
                 .get(tracked_id)
@@ -792,7 +792,7 @@ impl A2aApp {
             return;
         };
         if let Some(rec) = self.tasks.get_mut(&task_id) {
-            rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
+            rec.confirm_cancel();
         }
         self.closed_tasks.confirm_delivered(&task_id);
     }
@@ -812,7 +812,7 @@ impl A2aApp {
             });
         for task_id in confirmed {
             if let Some(rec) = self.tasks.get_mut(&task_id) {
-                rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
+                rec.confirm_cancel();
             }
             self.closed_tasks.confirm_delivered(&task_id);
             self.cancel_receipt_refs
@@ -1107,7 +1107,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
-    use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
+    use crate::a2a::task_phase::TaskPhase;
+    use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, node, tuning, wire};
     use crate::emission::{Output, OutputEvent};
 
@@ -1762,7 +1763,7 @@ mod tests {
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
                 TaskRole::Initiator,
-                TaskState::Submitted,
+                TaskPhase::of_state(TaskState::Submitted),
                 Instant::now(),
             ),
         );
@@ -1875,7 +1876,7 @@ mod tests {
         fulfill(&mut app, "corr-gap", &bob_key(), &reply);
 
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::InputRequired,
             "the snapshot moved the record to where the worker is"
         );
@@ -1920,8 +1921,7 @@ mod tests {
         let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
         let task_id = dispatch_opening(&mut app, "corr-approve");
         if let Some(rec) = app.tasks.get_mut(&task_id) {
-            rec.state = TaskState::Working;
-            rec.review = Review::Approved;
+            rec.phase = TaskPhase::Approved;
         }
         let reply = task_reply_at(&task_id, "TASK_STATE_COMPLETED", 7);
         fulfill(&mut app, "corr-approve", &bob_key(), &reply);
@@ -1929,7 +1929,7 @@ mod tests {
         fulfill(&mut app, "corr-repair", &bob_key(), &reply);
 
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Completed,
             "the answer closed the record"
         );
@@ -1983,7 +1983,7 @@ mod tests {
         );
 
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Submitted,
             "the record stays as the reply says"
         );
@@ -2104,7 +2104,7 @@ mod tests {
         );
 
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Submitted,
             "only a reply to a parked call is reconciled"
         );
@@ -2147,7 +2147,7 @@ mod tests {
 
         fulfill(&mut app, "corr-carol", &carol_key(), &done);
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Working,
             "carol holds no say over the task of bob"
         );
@@ -2155,7 +2155,7 @@ mod tests {
         app.a2a_waiters.push(waiter("corr-bob"));
         fulfill(&mut app, "corr-bob", &bob_key(), &done);
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Completed,
             "the worker's terminal state is final truth"
         );
@@ -2200,7 +2200,7 @@ mod tests {
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
                 TaskRole::Initiator,
-                TaskState::Working,
+                TaskPhase::of_state(TaskState::Working),
                 Instant::now(),
             ),
         );

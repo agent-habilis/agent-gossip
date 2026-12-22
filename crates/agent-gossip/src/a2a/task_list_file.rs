@@ -86,7 +86,7 @@ struct Row {
 
 impl Row {
     fn of(id: &TaskId, record: &TaskRecord) -> Self {
-        let phase = record.phase();
+        let phase = record.phase;
         let ended = phase.is_ended();
         let state = phase.state().friendly_name();
         let review = phase.review() == Review::Awaiting;
@@ -223,6 +223,7 @@ mod tests {
     use habilis_network::protocol::{Identity, Nickname};
 
     use super::{TASK_LIST_CAP, TaskListFile};
+    use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting};
 
@@ -231,7 +232,7 @@ mod tests {
             Identity::generate().author_key(),
             Nickname::from("calm-otter"),
         );
-        let mut record = TaskRecord::open(peer, role, state, at);
+        let mut record = TaskRecord::open(peer, role, TaskPhase::of_state(state), at);
         record.label = Some(label.to_owned());
         record
     }
@@ -295,7 +296,10 @@ mod tests {
                 "port it",
                 Instant::now(),
             );
-            parked.waiting = waiting;
+            parked.phase = match waiting {
+                Waiting::User => TaskPhase::Working(WorkWait::OnUser),
+                Waiting::Nobody | Waiting::Initiator => TaskPhase::Parked,
+            };
             tasks.insert(TaskId::random(), parked);
             let list = list_of(&tasks);
             assert_eq!(
