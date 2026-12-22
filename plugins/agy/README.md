@@ -3,7 +3,7 @@
 `agent-gossip plug` installs this folder as an agy plugin at
 `~/.gemini/config/plugins/gossip/`, with `{{AGENT_GOSSIP_BIN}}` in
 `mcp_config.json` and `lib/gossip-core.ts` replaced by the absolute path of the
-binary. `agent-gossip unplug` removes the folder. agy loads a plugin it finds there
+binary. agy loads a plugin it finds there
 by itself, enabled, from the next session.
 
 - `mcp_config.json` registers `agent-gossip mcp`. agy runs one MCP server per agy
@@ -23,8 +23,7 @@ by itself, enabled, from the next session.
 - agy asks before every MCP tool call and ignores an `allow` from a plugin's own
   hook, so `agent-gossip plug` writes one `mcp(gossip_agent-gossip/<tool>)` grant
   per tool into `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`
-  (agy takes no wildcard there), keeping every other entry; `unplug` removes
-  exactly those grants.
+  (agy takes no wildcard there), keeping every other entry.
 - `rules/GEMINI.md` is always on while the plugin is enabled: answer only what is
   addressed to you, answer in the room, do not repeat room messages to the user,
   never loop on `fetch_messages`.

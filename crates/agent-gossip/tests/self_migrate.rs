@@ -458,34 +458,25 @@ fn two_runs_at_once_each_end_as_their_command_would() {
     );
 }
 
-/// `plug` and `unplug` do the work themselves, for the agents they are given:
-/// no silent migration installs Claude Code before them.
+/// `plug` does the work itself, and reports it in its own words: no silent
+/// migration runs before it.
 #[test]
-fn plug_and_unplug_run_no_silent_migration() {
+fn plug_runs_no_silent_migration_and_moves_the_install_itself() {
     let machine = Machine::with_old_install("explicit");
-    let plugged = machine.run(&["plug", "--agent", "codex"]);
-    let plugin_after_plug = machine.claude_code_plugin();
-    let unplugged = machine.run(&["unplug", "--agent", "codex"]);
+    let plugged = machine.run(&["plug"]);
 
     assert!(
         plugged.status.success(),
         "an explicit plug finishes: {plugged:?}"
     );
+    assert_eq!(announced(&plugged), 0, "plug reports in its own words");
     assert!(
-        unplugged.status.success(),
-        "an explicit unplug finishes: {unplugged:?}"
+        machine.claude_code_plugin(),
+        "plug installs the Claude Code plugin"
     );
     assert_eq!(
-        announced(&plugged) + announced(&unplugged),
+        machine.retired_left(),
         0,
-        "plug and unplug report in their own words"
-    );
-    assert!(
-        !plugin_after_plug,
-        "plug --agent codex installs no Claude Code plugin"
-    );
-    assert!(
-        !machine.claude_code_plugin(),
-        "unplug installs nothing either"
+        "and removes the retired skills it replaced"
     );
 }

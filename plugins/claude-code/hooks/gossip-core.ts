@@ -138,7 +138,7 @@ export interface GraphRole {
   instance?: string;
 }
 
-/** The installed binary, or the one on PATH when the plugin runs from the repo, unplugged. */
+/** The installed binary, or the one on PATH when the plugin runs from the repo, not installed. */
 export function agentGossipBin(installed: string = INSTALLED_BIN): string {
   return installed.includes('{{') ? 'agent-gossip' : installed;
 }

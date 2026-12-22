@@ -27,7 +27,7 @@ impl HarnessPlugin {
     }
 
     /// Whether the folder in the plugin's place belongs to another plugin, by
-    /// the `name` in its manifest: `plug` and `unplug` leave such a folder
+    /// the `name` in its manifest: `plug` leaves such a folder
     /// alone. A plugin with no manifest (the pi extension) claims its folder
     /// by its path alone.
     pub(crate) fn foreign(&self) -> bool {

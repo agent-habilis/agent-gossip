@@ -77,6 +77,7 @@ impl AgyGrants {
         mcp_entry::write_atomic(&self.path, &updated)
     }
 
+    #[cfg(test)]
     /// Returns whether any grant of ours was there to remove. Settings left
     /// with nothing in them go, as a file `install` made holds only our grants;
     /// a symlinked one keeps its link.

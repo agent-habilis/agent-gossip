@@ -185,7 +185,7 @@ fn integrations_section() -> Section {
                 let base = format!("{} ({})", state.label(), output::home_path(&path));
                 let detail = match &state {
                     AgentState::OutOfDate => {
-                        format!("{base} — run `agent-gossip plug --agent {}`", agent.label())
+                        format!("{base} — run `agent-gossip plug`")
                     }
                     AgentState::Conflict(dest) => format!(
                         "{base} — `plug` did not install {}; move it, then run `agent-gossip plug`",

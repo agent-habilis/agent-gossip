@@ -138,14 +138,13 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
         }
         // The embedded harness plugins and MCP entries written into each agent —
         // self-contained, no repo checkout needed (like `Man`).
-        Commands::Plug { agents, sync } => {
+        Commands::Plug { sync } => {
             if sync {
-                super::plug::sync(&agents)
+                super::plug::sync()
             } else {
-                super::plug::plug(&agents)
+                super::plug::plug()
             }
         }
-        Commands::Unplug { agents } => super::plug::unplug(&agents),
         Commands::Doctor { options } => super::doctor::run(options).await,
     }
 }

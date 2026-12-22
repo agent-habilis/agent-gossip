@@ -8,20 +8,17 @@ use super::presence::Presence;
 use super::{plug_lock, retired_skills};
 use crate::status::{home_path, status, status_warn, warn};
 
-/// Install the embedded integrations into the selected agents, or the
-/// detected ones, then print the roster.
+/// Install the embedded integrations into every agent on this machine, then
+/// print the roster.
 ///
 /// # Errors
 /// `$HOME` unset, the running binary has no usable path, or the plug lock
 /// cannot be taken.
-pub(crate) fn plug(agents: &[Agent]) -> Result<()> {
+pub(crate) fn plug() -> Result<()> {
     let home = home_dir()?;
     let _lock = plug_lock::hold()?;
     let bin = PlugBin::resolve()?;
-    for agent in targets(agents)
-        .into_iter()
-        .filter(|agent| agent.detected(&home))
-    {
+    for agent in Agent::ALL.into_iter().filter(|agent| agent.detected(&home)) {
         // One broken config must not stop the others; the roster reports it,
         // and a conflict too.
         if let Install::Failed(error) = install(agent, &home, &bin) {
@@ -49,12 +46,12 @@ pub(crate) fn plug(agents: &[Agent]) -> Result<()> {
 /// # Errors
 /// `$HOME` unset, the running binary has no usable path, or the plug lock
 /// cannot be taken.
-pub(crate) fn sync(agents: &[Agent]) -> Result<()> {
+pub(crate) fn sync() -> Result<()> {
     let home = home_dir()?;
     let _lock = plug_lock::hold()?;
     let bin = PlugBin::resolve()?;
     let mut changed: Vec<&str> = Vec::new();
-    for agent in targets(agents) {
+    for agent in Agent::ALL {
         let integration = agent.integration(&home);
         if integration.conflict().is_some()
             || !matches!(integration.presence(&bin), Ok(Presence::Differs))
@@ -136,47 +133,6 @@ fn install(agent: Agent, home: &Path, bin: &PlugBin) -> Install {
     }
 }
 
-/// Remove the integrations from the selected agents, or every agent that has
-/// one: the exact reverse of [`plug`].
-///
-/// # Errors
-/// `$HOME` unset, or the plug lock cannot be taken.
-pub(crate) fn unplug(agents: &[Agent]) -> Result<()> {
-    let home = home_dir()?;
-    let _lock = plug_lock::hold()?;
-    let mut acted = 0;
-    for agent in targets(agents) {
-        let integration = agent.integration(&home);
-        let path = home_path(integration.path());
-        match integration.remove() {
-            Ok(true) => {
-                status("Unplugging", &format!("{} ({path})", agent.label()));
-                acted += 1;
-            }
-            Ok(false) if !agents.is_empty() => {
-                status_warn(
-                    "Skipping",
-                    &format!("{} (not present at {path})", agent.label()),
-                );
-            }
-            Ok(false) => {}
-            Err(error) => warn(&format!("{}: {error:#}", agent.label())),
-        }
-    }
-    let retired = remove_retired(&home, targets(agents));
-    report_retired(&retired);
-    if !retired.is_empty() {
-        acted += 1;
-    }
-    if acted == 0 {
-        warn("nothing to unplug");
-    } else {
-        let noun = if acted == 1 { "agent" } else { "agents" };
-        status("Finished", &format!("unplugging gossip · {acted} {noun}"));
-    }
-    Ok(())
-}
-
 /// Returns the folders of `agents` deleted; one that cannot be is reported on stderr.
 fn remove_retired(home: &Path, agents: impl IntoIterator<Item = Agent>) -> Vec<PathBuf> {
     let mut removed = Vec::new();
@@ -196,20 +152,6 @@ fn report_retired(removed: &[PathBuf]) {
     for dir in removed {
         status("Removed", &format!("retired skill {}", home_path(dir)));
     }
-}
-
-/// The agents named, each once, or every agent when none is.
-fn targets(agents: &[Agent]) -> Vec<Agent> {
-    if agents.is_empty() {
-        return Agent::ALL.to_vec();
-    }
-    let mut out: Vec<Agent> = Vec::new();
-    for agent in agents {
-        if !out.contains(agent) {
-            out.push(*agent);
-        }
-    }
-    out
 }
 
 /// Every supported agent and its state after the install: the same state

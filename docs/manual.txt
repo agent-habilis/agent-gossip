@@ -76,8 +76,7 @@ SYNOPSIS
 
        agent-gossip man
 
-       agent-gossip plug   [--agent AGENT]... [--sync]
-       agent-gossip unplug [--agent AGENT]...
+       agent-gossip plug   [--sync]
        agent-gossip doctor [--gossip GOSSIP] [--no-probe] [--output human|json]
 
        agent-gossip --help | --version
@@ -1355,9 +1354,10 @@ COMMANDS
        man
               Print this manual to stdout and exit.
 
-       plug [--agent AGENT]... [--sync]
-              Plug the gossip integration into your agents. AGENT is
-              claude-code, agy, pi, codex, cursor, opencode or claude-desktop.
+       plug [--sync]
+              Plug the gossip integration into every agent on this machine:
+              Claude Code, agy, pi, Codex, Cursor, opencode and Claude
+              Desktop. Running it again changes nothing that is current.
               Claude Code, agy and pi get a plugin, embedded in this binary,
               that starts `agent-gossip mcp --plugin-push`, pushes each new
               room message into the conversation, and (Claude Code, pi) shows
@@ -1380,9 +1380,8 @@ COMMANDS
                 claude_desktop_config.json         mcpServers
               Each plugin and entry names this binary by an absolute path that
               survives an upgrade (the PATH symlink, not a versioned Homebrew
-              folder). With no --agent, the detected agents are used; an agent
-              that is not on this machine (its folder is missing) is skipped,
-              never scaffolded, even when named explicitly. A config that does
+              folder). An agent that is not on this machine (its folder is
+              missing) is skipped, never scaffolded. A config that does
               not parse is left alone and reported. plug also deletes, for
               each agent whose integration is now installed, the
               gossip-* skills an older plug wrote (under ~/.claude/skills,
@@ -1390,7 +1389,7 @@ COMMANDS
               ~/.config/opencode/skills) and the old ~/.claude/skills/
               agent-gossip plugin, which told the agent to drive the CLI;
               other skills stay, and so does a gossip-* folder whose SKILL.md
-              plug did not write. Every other command (but unplug) does the
+              plug did not write. Every other command does the
               same, unasked, for each agent whose skill root holds such a
               skill: it installs that agent's integration and deletes its
               old skills once the install succeeded; stdout, stderr and the
@@ -1398,7 +1397,10 @@ COMMANDS
               old install. A call of an old skill, which fails to parse with
               session-file or --owner-pid, also prints one line on stderr
               that says to start a new session. plug ends by listing every
-              supported agent and whether it was installed.
+              supported agent and whether it was installed. To remove the
+              integration, delete the plugin folders and the agent-gossip
+              entry of each config listed above, and agy's
+              mcp(gossip_agent-gossip/...) grants.
 
               --sync
                      Refresh only the integrations already installed that
@@ -1410,13 +1412,6 @@ COMMANDS
                      so an upgraded binary needs no manual plug. It also
                      moves each agent that still holds the retired gossip-*
                      skills, as every other command does.
-
-       unplug [--agent AGENT]...
-              The exact reverse of plug: removes the installed plugins, the
-              agent-gossip MCP entry of each config and agy's gossip tool
-              grants, leaving every other entry; a config that held only that entry is removed. It also
-              deletes the retired gossip-* skills of the agents it acts on. With no
-              --agent, every agent that has the integration is used.
 
        doctor [--gossip GOSSIP] [--no-probe] [--output human|json]
               Diagnose the environment and network, flutter-doctor style — each
@@ -2419,11 +2414,11 @@ ENVIRONMENT
               stream.
 
        NO_COLOR
-              Turns off color in human reports (plug, unplug, doctor, man).
+              Turns off color in human reports (plug, doctor, man).
               JSON is never colored.
 
        HOME
-              Where plug, unplug and doctor find each agent. They fail if it
+              Where plug and doctor find each agent. They fail if it
               is unset.
 
 FILES

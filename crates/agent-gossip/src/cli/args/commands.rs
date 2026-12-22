@@ -18,7 +18,6 @@ use super::session_opts::SessionOpts;
 use super::state_action::StateAction;
 use super::topic_opts::TopicOpts;
 use super::topology_opts::TopologyOpts;
-use crate::cli::agent::Agent;
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Commands {
@@ -239,34 +238,19 @@ pub(crate) enum Commands {
     /// Installs the plugin of Claude Code, agy and pi (each one carries the
     /// MCP server, message push and the room header), and registers the MCP
     /// server (`agent-gossip mcp`) in the config of Codex, Cursor, opencode
-    /// and Claude Desktop. Only the agent-gossip entry of a config is written;
-    /// every other entry stays as it was. The plugins are embedded in the
-    /// binary, so this needs no repo checkout. With no `--agent`, the detected
-    /// agents are used; an agent that is not on this machine is skipped, never
-    /// scaffolded. Ends by listing every supported agent and whether it was
-    /// installed. Reversible with `unplug`.
+    /// and Claude Desktop, for every agent on this machine. Only the
+    /// agent-gossip entry of a config is written; every other entry stays as
+    /// it was. The plugins are embedded in the binary, so this needs no repo
+    /// checkout, and running it again changes nothing that is current. An
+    /// agent that is not on this machine is skipped, never scaffolded. Ends by
+    /// listing every supported agent and whether it was installed.
     Plug {
-        /// Agent to install into (repeatable). Defaults to detected agents.
-        #[arg(long = "agent", value_enum)]
-        agents: Vec<Agent>,
         /// Refresh only the integrations already installed that differ from
         /// this binary's, and print `{"changed":[<agent>...]}` as one JSON
         /// line instead of the roster. The plugins run it at session start, so
         /// an upgraded binary needs no manual `plug`.
         #[arg(long)]
         sync: bool,
-    },
-
-    /// Remove the gossip integrations from your agents.
-    ///
-    /// The exact reverse of `plug`: removes the installed plugins and the
-    /// agent-gossip MCP entry of each config, leaving every other entry. With
-    /// no `--agent`, the agents that have it are used.
-    Unplug {
-        /// Agent to remove from (repeatable). Defaults to agents that have
-        /// the integration installed.
-        #[arg(long = "agent", value_enum)]
-        agents: Vec<Agent>,
     },
 
     /// Diagnose the gossip environment and network.

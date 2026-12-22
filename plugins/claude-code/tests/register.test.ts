@@ -589,7 +589,7 @@ test('the room list names the Claude Code process as the session', async ($, on)
   expect(sessionCalls[0]).toEqual(['agent-gossip', 'session', '--session-pid', '4242']);
 });
 
-test('the plugin runs the binary plug wrote in, or the one on PATH when unplugged', () => {
+test('the plugin runs the binary plug wrote in, or the one on PATH when not installed', () => {
   expect(agentGossipBin('/opt/homebrew/bin/agent-gossip')).toBe('/opt/homebrew/bin/agent-gossip');
   expect(agentGossipBin('{{AGENT_GOSSIP_BIN}}')).toBe('agent-gossip');
 });

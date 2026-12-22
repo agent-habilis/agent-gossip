@@ -247,25 +247,6 @@ impl Integration {
             Integration::Mcp(entry) => entry.install(bin),
         }
     }
-
-    /// Returns whether anything was installed to remove.
-    ///
-    /// # Errors
-    /// The plugin folder or the config cannot be removed or rewritten.
-    pub(crate) fn remove(&self) -> Result<bool> {
-        match self {
-            Integration::Plugin(plugin) => plugin.remove(),
-            Integration::PluginWithGrants(plugin, grants) => {
-                let plugin_removed = plugin.remove()?;
-                Ok(grants.remove()? || plugin_removed)
-            }
-            Integration::PluginWithCompanion(plugin, companion) => {
-                let plugin_removed = plugin.remove()?;
-                Ok(companion.remove()? || plugin_removed)
-            }
-            Integration::Mcp(entry) => entry.remove(),
-        }
-    }
 }
 
 /// The folder of agy's plugin, which names its MCP server ([`AGY_SERVER_NAME`]).

@@ -215,9 +215,9 @@ const CURSOR_BEFORE: &str =
     "{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"other\"\n    }\n  }\n}\n";
 
 /// Step 2 of the doc, run for real against a machine with three harnesses and
-/// nothing installed, then reversed.
+/// nothing installed, then run again.
 #[test]
-fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
+fn plug_populates_a_clean_machine_and_a_second_run_changes_nothing() {
     let home = fresh_home("clean");
     std::fs::create_dir_all(home.join(".claude")).expect("seeding a fake claude code");
     std::fs::create_dir_all(home.join(".cursor")).expect("seeding a fake cursor");
@@ -283,26 +283,17 @@ fn plug_populates_a_clean_machine_and_unplug_reverses_it() {
         "plug scaffolded a config dir for an absent harness"
     );
 
-    run_in(&home, &["unplug"]);
-    assert!(
-        !claude_plugin.exists(),
-        "unplug removes the Claude Code plugin"
-    );
-    assert!(!companion.exists(), "unplug removes the companion too");
-    assert!(
-        !home.join(".pi/agent/extensions/agent-gossip").exists(),
-        "unplug removes the pi extension"
+    let synced = run_in(&home, &["plug", "--sync"]);
+    assert_eq!(
+        synced.trim(),
+        r#"{"changed":[]}"#,
+        "an install that is current is not written again"
     );
     assert_eq!(
         std::fs::read_to_string(home.join(".pi/agent/extensions/statusline.ts"))
             .expect("the user's extension stays"),
         "mine",
-        "unplug leaves the user's own extension"
-    );
-    assert_eq!(
-        std::fs::read_to_string(home.join(".cursor/mcp.json")).expect("the cursor config stays"),
-        CURSOR_BEFORE,
-        "unplug gives back the cursor config as it was"
+        "plug leaves the user's own extension"
     );
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -341,9 +332,9 @@ fn plug_sync_refreshes_only_the_install_that_differs() {
 }
 
 /// A skill of the user that happens to be named `gossip` is not ours: `plug`
-/// reports the conflict, and neither `plug` nor `unplug` touches the skill.
+/// reports the conflict, and neither `plug` nor `plug --sync` touches the skill.
 #[test]
-fn plug_and_unplug_leave_a_foreign_gossip_skill_alone() {
+fn plug_leaves_a_foreign_gossip_skill_alone() {
     let home = fresh_home("foreign-gossip");
     let foreign = home.join(".claude/skills/gossip");
     std::fs::create_dir_all(&foreign).expect("the temp dir is writable");
@@ -359,21 +350,19 @@ fn plug_and_unplug_leave_a_foreign_gossip_skill_alone() {
         !synced.contains("claude-code"),
         "a sync at session start does not take the folder over either: {synced}"
     );
-    run_in(&home, &["unplug"]);
     let kept = std::fs::read_to_string(foreign.join("SKILL.md")).ok();
     let _ = std::fs::remove_dir_all(&home);
     assert_eq!(
         kept.as_deref(),
         Some("mine"),
-        "a skill that plug did not install survives plug, plug --sync and unplug"
+        "a skill that plug did not install survives plug and plug --sync"
     );
 }
 
 /// A retired `gossip-*` skill goes only when its `SKILL.md` is one the old
-/// renderer wrote: a user's own skill under a retired name survives `plug` and
-/// `unplug`.
+/// renderer wrote: a user's own skill under a retired name survives `plug`.
 #[test]
-fn plug_and_unplug_delete_a_rendered_retired_skill_and_keep_a_users_namesake() {
+fn plug_deletes_a_rendered_retired_skill_and_keeps_a_users_namesake() {
     let home = fresh_home("retired-namesake");
     let skills = home.join(".claude/skills");
     let rendered = skills.join("gossip-msg");
@@ -390,7 +379,6 @@ fn plug_and_unplug_delete_a_rendered_retired_skill_and_keep_a_users_namesake() {
 
     run_in(&home, &["plug"]);
     let rendered_left = rendered.exists();
-    run_in(&home, &["unplug"]);
     let kept = std::fs::read_to_string(own.join("SKILL.md")).ok();
     let _ = std::fs::remove_dir_all(&home);
     assert!(
@@ -400,14 +388,14 @@ fn plug_and_unplug_delete_a_rendered_retired_skill_and_keep_a_users_namesake() {
     assert_eq!(
         kept.as_deref(),
         Some("Run `agent-gossip join` for me.\n"),
-        "a user's skill under a retired name survives plug and unplug"
+        "a user's skill under a retired name survives plug"
     );
 }
 
-/// An agent keeps its retired skills until its own plugin is in: `plug` of
-/// one agent and `unplug` of one agent leave every other agent's alone.
+/// An agent keeps its retired skills until its own integration is in: an agent
+/// whose config cannot be written keeps them, so it is never left with neither.
 #[test]
-fn plug_and_unplug_of_one_agent_keep_the_retired_skills_of_the_others() {
+fn plug_keeps_the_retired_skills_of_an_agent_it_could_not_install() {
     let home = fresh_home("retired-scope");
     let plant = |root: &str| {
         let dir = home.join(root).join("gossip-msg");
@@ -421,19 +409,19 @@ fn plug_and_unplug_of_one_agent_keep_the_retired_skills_of_the_others() {
     };
     let claude = plant(".claude/skills");
     let cursor = plant(".cursor/skills");
+    // A config that does not parse is left alone, so Cursor's install fails.
+    std::fs::write(home.join(".cursor/mcp.json"), "not json").expect("the temp dir is writable");
 
-    run_in(&home, &["plug", "--agent", "claude-code"]);
+    run_in(&home, &["plug"]);
     let claude_gone = !claude.exists();
-    let cursor_after_plug = cursor.is_dir();
-    run_in(&home, &["unplug", "--agent", "claude-code"]);
-    let cursor_after_unplug = cursor.is_dir();
+    let cursor_kept = cursor.is_dir();
     let _ = std::fs::remove_dir_all(&home);
     assert!(
         claude_gone,
         "Claude Code's plugin replaced its retired skills"
     );
     assert!(
-        cursor_after_plug && cursor_after_unplug,
-        "Cursor has no plugin, so its retired skills stay"
+        cursor_kept,
+        "Cursor's config could not take the entry, so its retired skills stay"
     );
 }

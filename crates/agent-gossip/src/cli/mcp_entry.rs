@@ -41,6 +41,7 @@ enum JsonShape {
     OpenCode,
 }
 
+#[cfg(test)]
 /// What removing the entry leaves of the file.
 enum Removal {
     Absent,
@@ -107,6 +108,7 @@ impl McpEntry {
         write_atomic(&self.path, &updated)
     }
 
+    #[cfg(test)]
     /// Returns whether an entry was there to remove.
     ///
     /// # Errors
@@ -271,6 +273,7 @@ fn upsert_json(text: &str, shape: JsonShape, bin: &PlugBin) -> Result<String> {
     Ok(config.into_string())
 }
 
+#[cfg(test)]
 fn remove_json(text: &str, container: &str) -> Result<Removal> {
     let mut config = JsoncText::parse(text)?;
     if !config.remove(container, SERVER_NAME)? {
@@ -352,9 +355,10 @@ fn upsert_toml(text: &str, bin: &PlugBin) -> Result<String> {
     Ok(doc.to_string())
 }
 
+#[cfg(test)]
 fn remove_toml(text: &str) -> Result<Removal> {
     let mut doc = parse_toml(text)?;
-    // What `presence` reports unreadable, `unplug` does not call absent: it is not ours to judge.
+    // What `presence` reports unreadable, removal does not call absent: it is not ours to judge.
     let Some(servers) = doc.get_mut("mcp_servers") else {
         return Ok(Removal::Absent);
     };
@@ -628,7 +632,7 @@ args = ["serve"]
             );
             assert!(
                 remove_toml(broken).is_err(),
-                "unplug reports {broken:?} too, never calls it absent"
+                "removal reports {broken:?} too, never calls it absent"
             );
         }
     }
@@ -705,7 +709,7 @@ args = ["serve"]
             assert_eq!(
                 after.as_deref(),
                 before,
-                "{}: unplug restores the file, or removes a file plug created",
+                "{}: removal restores the file, or removes a file plug created",
                 mcp_entry.path().display()
             );
             assert!(
@@ -744,7 +748,7 @@ args = ["serve"]
         );
         assert!(
             link.is_symlink(),
-            "unplug keeps the link of a dotfiles repo"
+            "removal keeps the link of a dotfiles repo"
         );
         let left = std::fs::read_to_string(&real).expect("the target is readable");
         assert!(

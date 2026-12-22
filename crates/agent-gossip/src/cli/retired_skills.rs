@@ -7,7 +7,7 @@ use super::agent::Agent;
 
 /// The markdown skills an older `plug` wrote, which told an agent to drive the
 /// CLI. Left in place they compete with the MCP tools, and the agent follows
-/// whichever it reads first, so `plug`, `plug --sync` and `unplug` delete them.
+/// whichever it reads first, so `plug` and `plug --sync` delete them.
 const RETIRED_SKILL_DIRS: &[&str] = &[
     "gossip-broadcast",
     "gossip-create",
@@ -152,7 +152,7 @@ mod tests {
     /// call, as `plug` 0.20.0 installed it.
     static RENDERED: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/tests/fixtures/retired-skills");
 
-    /// The retired folders of every agent, as `unplug` with no agent named removes them.
+    /// The retired folders of every agent.
     fn remove_all(home: &Path) -> Vec<anyhow::Result<std::path::PathBuf>> {
         Agent::ALL
             .into_iter()

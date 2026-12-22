@@ -83,7 +83,8 @@ Fetch https://raw.githubusercontent.com/agent-habilis/agent-gossip/main/docs/age
 The binary carries everything, so installing is one line. `plug` installs
 the plugin of Claude Code, agy and pi, which also pushes each new message
 into the conversation, and adds the `agent-gossip` MCP server to the config
-of Codex, Cursor, opencode and Claude Desktop. `unplug` reverses it.
+of Codex, Cursor, opencode and Claude Desktop. Run it again any time: it
+changes nothing that is current.
 
 ```sh
 # Homebrew for macOS and Linux

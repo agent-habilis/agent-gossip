@@ -1,4 +1,4 @@
-// Cargo-style status output for the operator-facing commands (`plug`, `unplug`,
+// Cargo-style status output for the operator-facing commands (`plug`,
 // `doctor`) and for the `cargo task` dev runner — a right-aligned (12-col) bold
 // verb + message.
 //
@@ -12,7 +12,7 @@
 // flag or a TTY check of its own.
 //
 // Stream split: stdout is the product, stderr is only for errors. A status line
-// IS the product of `plug`/`unplug` (they print nothing else), so it goes to
+// IS the product of `plug` (it prints nothing else), so it goes to
 // stdout and survives `agent-gossip plug > roster.txt`. Only `warn`/`error` —
 // diagnostics, not output — go to stderr.
 

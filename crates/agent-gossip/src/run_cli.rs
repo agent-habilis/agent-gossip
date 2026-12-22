@@ -52,8 +52,8 @@ const OLD_SKILL_ARGS: [&str; 2] = ["session-file", "--owner-pid"];
 
 /// After `brew upgrade` from the skills release, the old skills are the only
 /// callers of the new binary, and the first lines they run no longer parse,
-/// so the migration runs before a parse error exits. `plug` and `unplug`
-/// remove the skills themselves. A migration that does not complete never
+/// so the migration runs before a parse error exits. `plug` removes the
+/// skills itself. A migration that does not complete never
 /// touches the command: the next command tries again.
 ///
 /// The line goes with the old skill's failing call, not with the run that
@@ -61,7 +61,7 @@ const OLD_SKILL_ARGS: [&str; 2] = ["session-file", "--owner-pid"];
 /// sees, or another session's, so each failing call explains itself.
 fn migrate_skills_before(parsed: &Result<Cli, clap::Error>) {
     if let Ok(Cli {
-        command: Commands::Plug { .. } | Commands::Unplug { .. },
+        command: Commands::Plug { .. },
         ..
     }) = parsed
     {
