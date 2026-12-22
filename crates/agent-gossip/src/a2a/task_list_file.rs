@@ -86,7 +86,10 @@ struct Row {
 
 impl Row {
     fn of(id: &TaskId, record: &TaskRecord) -> Self {
-        let ended = record.state.is_terminal();
+        let phase = record.phase();
+        let ended = phase.is_ended();
+        let state = phase.state().friendly_name();
+        let review = phase.review() == Review::Awaiting;
         Self {
             id: id.clone(),
             peer: record.peer.to_string(),
@@ -95,10 +98,10 @@ impl Row {
                 TaskRole::Receiver => Direction::Received,
             },
             label: record.label.clone(),
-            state: record.state.friendly_name(),
-            review: record.review == Review::Awaiting,
+            state,
+            review,
             overdue: !ended && record.overdue_alarms > 0,
-            waiting: record.waiting,
+            waiting: phase.waiting(),
             progress: record.shown_progress.map(Progress::percent),
             updated: record.last_skill_unix.as_secs(),
             at: record.last_skill_activity,

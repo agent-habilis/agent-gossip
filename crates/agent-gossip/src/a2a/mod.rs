@@ -31,6 +31,7 @@ pub mod status_update_params;
 pub use self::frame_payload_error::FramePayloadError;
 pub(crate) mod surfaced_event;
 pub(crate) mod task_list_file;
+pub(crate) mod task_phase;
 pub(crate) mod task_record;
 pub(crate) mod tuning;
 pub(crate) mod waited_ping_round;

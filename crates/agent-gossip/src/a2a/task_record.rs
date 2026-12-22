@@ -32,6 +32,7 @@ use super::extensions::META_SEQ;
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::task_phase::{TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
@@ -268,14 +269,9 @@ impl TaskRecord {
         self.applied_seq = self.applied_seq.max(seq);
     }
 
-    /// Whoever owes the next move: the worker on a live task, the initiator once the task
-    /// parked for its input.
-    pub(crate) fn ball(&self) -> TaskRole {
-        if self.state == TaskState::InputRequired {
-            TaskRole::Initiator
-        } else {
-            TaskRole::Receiver
-        }
+    /// The phase that the record's state, review and wait stand for.
+    pub(crate) fn phase(&self) -> TaskPhase {
+        TaskPhase::from_parts(self.state, self.review, self.waiting, self.cancel_delivery)
     }
 
     /// Both parties beat every live task, whoever holds the ball: a human
@@ -843,8 +839,7 @@ fn skew_between(sent_at: UnixSecs, now: UnixSecs, timeout_secs: u64) -> Option<C
 /// question or an artifact waiting on the sender stops it, and so does a park: the worker owes
 /// nothing until the initiator's next leg.
 fn clock_runs(rec: &TaskRecord) -> bool {
-    matches!(rec.state, TaskState::Submitted | TaskState::Working)
-        && rec.waiting != Waiting::Initiator
+    rec.phase().clock_runs()
 }
 
 /// How long the worker's agent has gone without a check-in, as the alarm clock counts it: from
@@ -941,9 +936,9 @@ pub(crate) fn due_checkins(
                 if age >= interval.saturating_mul(2) {
                     rec.last_notice = Some(now);
                     rec.overdue_alarms = rec.overdue_alarms.saturating_add(1);
-                    let not_picked_up = rec.state == TaskState::Submitted;
+                    let not_picked_up = rec.phase() == TaskPhase::Offered;
                     let label = rec.label.clone();
-                    let waiting = rec.waiting;
+                    let waiting = rec.phase().waiting();
                     overdue.push(OverdueNotice {
                         task_id: task_id.clone(),
                         peer: rec.peer.clone(),
@@ -1169,21 +1164,21 @@ pub(crate) fn reconcile_initiator(
     // Any reply ends the ask in flight, whether or not it carries news: the next beat that shows
     // a missing leg asks again.
     rec.asked_at = None;
+    // A snapshot that names no phase says nothing coherent about the task: it is not taken in,
+    // and its seq is not either, so the legs that come after it are still judged as new.
+    let phase = TaskPhase::parse_wire(snapshot.state, snapshot.review, snapshot.waiting)?;
     let seq = snapshot.seq.filter(|seq| *seq > rec.peer_seq)?;
     rec.peer_seq = seq;
     // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
     // agent already knows. Read before the end clears the review.
-    let approved_end = snapshot.state == TaskState::Completed && rec.review == Review::Approved;
-    if snapshot.state.is_terminal() {
-        rec.close(snapshot.state, now);
+    let approved_end =
+        phase == TaskPhase::Ended(TaskEnd::Completed) && rec.phase() == TaskPhase::Approved;
+    if phase.is_ended() {
+        rec.close(phase.state(), now);
     } else {
-        rec.state = snapshot.state;
-        rec.review = if snapshot.review {
-            Review::Awaiting
-        } else {
-            Review::Clear
-        };
-        rec.waiting = snapshot.waiting;
+        rec.state = phase.state();
+        rec.review = phase.review();
+        rec.waiting = phase.waiting();
     }
     if let Some(capped) = &snapshot.text {
         rec.status_text = Some(capped.text.clone());
@@ -1207,10 +1202,8 @@ fn gap_notice(
     snapshot: &Snapshot,
     approved: bool,
 ) -> GapNotice {
-    let capped = snapshot
-        .text
-        .as_ref()
-        .filter(|_| rec.review != Review::Awaiting);
+    let in_review = rec.phase() == TaskPhase::InReview;
+    let capped = snapshot.text.as_ref().filter(|_| !in_review);
     let text = capped.map(|capped| capped.text.clone());
     GapNotice {
         task_id: task_id.clone(),
@@ -1219,7 +1212,7 @@ fn gap_notice(
         state: snapshot.state,
         text,
         truncated: capped.is_some_and(|capped| capped.truncated),
-        review: rec.review == Review::Awaiting,
+        review: in_review,
         approved,
     }
 }
@@ -1985,6 +1978,7 @@ mod tests {
         Unanswered, apply,
     };
     use crate::a2a::status_update_params::Progress;
+    use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::tuning::{TASK_STATUS_TEXT_MAX_CHARS, TASK_UNANSWERED_TEXT_MAX_CHARS};
     use crate::a2a::{
         TaskId, Waiting, extensions, rpc_error, status_update_params, task_record, tuning, wire,
@@ -2034,7 +2028,7 @@ mod tests {
             .get_mut(&tid())
             .expect("the test inserted this task earlier");
         assert_eq!(
-            rec.ball(),
+            rec.phase().ball(),
             TaskRole::Receiver,
             "the ball passes to the receiver"
         );
@@ -2659,6 +2653,47 @@ mod tests {
             (Some(false), TaskState::Completed),
             "an end nobody asked for is news that a leg was lost"
         );
+    }
+
+    /// A snapshot whose state, review and wait name no phase is not taken in: the record and the
+    /// seq stay, so the legs that follow are still news, and the reply still shows the worker alive.
+    #[test]
+    fn a_snapshot_that_names_no_phase_is_not_taken_in() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(5);
+        for (state, review, waiting) in [
+            (TaskState::Working, true, Waiting::Nobody),
+            (TaskState::InputRequired, false, Waiting::User),
+            (TaskState::AuthRequired, false, Waiting::Nobody),
+            (TaskState::Unspecified, false, Waiting::Nobody),
+        ] {
+            let mut tasks = working_task_we_opened(start);
+            let peer_seq = tasks[&tid()].peer_seq;
+            let notice = super::reconcile_initiator(
+                &mut tasks,
+                super::ReconcileParams {
+                    task_id: &tid(),
+                    peer_key: &peer_key("calm-otter"),
+                    snapshot: super::Snapshot {
+                        waiting,
+                        review,
+                        ..snapshot_at(state, 9)
+                    },
+                    now: later,
+                },
+            );
+            let rec = &tasks[&tid()];
+            assert!(notice.is_none(), "{state:?} {review} {waiting:?}");
+            assert_eq!(
+                (rec.phase(), rec.peer_seq),
+                (TaskPhase::Working(WorkWait::Free), peer_seq),
+                "the record and its seq stay: {state:?} {review} {waiting:?}"
+            );
+            assert_eq!(
+                rec.last_peer_activity, later,
+                "the reply shows the worker alive"
+            );
+        }
     }
 
     /// The answer to an approval overtook the end leg. The notice it raised is the one terminal
@@ -3686,7 +3721,7 @@ mod tests {
             "nothing waits for a review any more"
         );
         assert_eq!(
-            resumed.ball(),
+            resumed.phase().ball(),
             TaskRole::Receiver,
             "the worker holds the ball"
         );
@@ -4952,7 +4987,7 @@ mod tests {
         assert_eq!(rec.role, TaskRole::Initiator, "the initiator role is set");
         assert_eq!(rec.state, TaskState::Submitted, "the new task is submitted");
         assert_eq!(
-            rec.ball(),
+            rec.phase().ball(),
             TaskRole::Receiver,
             "a fresh offer waits on the worker to accept it"
         );
@@ -4968,7 +5003,7 @@ mod tests {
             "the worker's accept moves the task out of submitted"
         );
         assert_eq!(
-            tasks[&tid()].ball(),
+            tasks[&tid()].phase().ball(),
             TaskRole::Receiver,
             "the worker is busy, so the initiator has nothing to do yet"
         );
@@ -4985,7 +5020,7 @@ mod tests {
             "the task waits for input"
         );
         assert_eq!(
-            tasks[&tid()].ball(),
+            tasks[&tid()].phase().ball(),
             TaskRole::Initiator,
             "the worker asked a question, so only the initiator can move the task on"
         );
@@ -5002,7 +5037,7 @@ mod tests {
             "the task resumes working"
         );
         assert_eq!(
-            tasks[&tid()].ball(),
+            tasks[&tid()].phase().ball(),
             TaskRole::Receiver,
             "the initiator answered, so the worker acts again"
         );
@@ -5019,7 +5054,7 @@ mod tests {
             "the review flag is set"
         );
         assert_eq!(
-            tasks[&tid()].ball(),
+            tasks[&tid()].phase().ball(),
             TaskRole::Initiator,
             "a returned result waits for the initiator to review it"
         );
@@ -5032,7 +5067,7 @@ mod tests {
             "the task resumes working"
         );
         assert_eq!(
-            tasks[&tid()].ball(),
+            tasks[&tid()].phase().ball(),
             TaskRole::Receiver,
             "the confirm sends the worker back to work"
         );

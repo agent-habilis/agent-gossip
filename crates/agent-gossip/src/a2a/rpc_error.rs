@@ -250,15 +250,16 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         TaskRole::Initiator => "initiator",
         TaskRole::Receiver => "worker",
     };
+    let phase = rec.phase();
     let mut metadata = serde_json::json!({
         "mesh:peer": rec.peer.as_str(),
         "mesh:role": role(rec.role),
-        "mesh:ball": role(rec.ball()),
-        "mesh:review": rec.review == task_record::Review::Awaiting,
+        "mesh:ball": role(phase.ball()),
+        "mesh:review": phase.review() == task_record::Review::Awaiting,
         META_SEQ: rec.applied_seq,
     });
-    if !rec.waiting.is_nobody() {
-        metadata[META_WAITING] = Value::from(rec.waiting.as_str());
+    if !phase.waiting().is_nobody() {
+        metadata[META_WAITING] = Value::from(phase.waiting().as_str());
     }
     if let Some(label) = &rec.label {
         metadata[META_LABEL] = Value::from(label.as_str());
@@ -275,7 +276,7 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
     serde_json::json!({
         "id": task_id.as_str(),
         "contextId": mesh.as_str(),
-        "status": { "state": rec.state },
+        "status": { "state": phase.state() },
         "metadata": metadata,
     })
 }

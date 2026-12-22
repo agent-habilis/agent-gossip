@@ -1920,6 +1920,7 @@ mod tests {
         let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
         let task_id = dispatch_opening(&mut app, "corr-approve");
         if let Some(rec) = app.tasks.get_mut(&task_id) {
+            rec.state = TaskState::Working;
             rec.review = Review::Approved;
         }
         let reply = task_reply_at(&task_id, "TASK_STATE_COMPLETED", 7);
