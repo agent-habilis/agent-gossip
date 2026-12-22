@@ -531,12 +531,20 @@ await test('the two tabs talk over a direct WebRTC path, not a relay', async () 
 
 // A pair can be selected while the traffic goes through the iroh relay, which
 // is a WebSocket and not an ICE candidate. So the bytes must grow on the pair.
+/** How long the counters of the pair have to show the bytes of a message that already arrived. */
+const PAIR_COUNTER_SETTLE_MS = 5_000
+
 await test('a message sent in each direction travels over the WebRTC path', async () => {
   const text = 'x'.repeat(1000)
   for (const [from, to] of [[TAB1, TAB2], [TAB2, TAB1]] as const) {
     const before = Number(await evaluate(to, PAIR_BYTES_RECEIVED))
     await sendOnce(from, to, text)
-    const grown = Number(await evaluate(to, PAIR_BYTES_RECEIVED)) - before
+    // The counters of the pair update about 250 ms after the text shows in the page, so one read
+    // right after the send read 0 in 7 of 10 runs. The poll ends as soon as the bytes show.
+    let grown = 0
+    for (const end = Date.now() + PAIR_COUNTER_SETTLE_MS; Date.now() < end && grown < text.length; await Bun.sleep(250)) {
+      grown = Number(await evaluate(to, PAIR_BYTES_RECEIVED)) - before
+    }
     assert(grown >= text.length, `the receiving tab got ${grown} bytes on its WebRTC pair, for a ${text.length}-byte message`)
   }
 })
