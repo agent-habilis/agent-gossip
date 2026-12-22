@@ -5,8 +5,10 @@ use serde::Deserialize;
 pub(crate) struct TaskStatusArgs {
     /// The task id (UUID) you're serving.
     pub(crate) task_id: String,
-    /// The A2A task state: "working", "input-required" (a question, or
-    /// "please review" after an artifact), "completed", "failed", "canceled", "rejected".
+    /// The A2A task state: "working", "input-required" (a question for the initiator, never
+    /// after `task_artifact`: the artifact already puts the task in review), "completed",
+    /// "failed", "canceled", "rejected". While your result waits on review, send no
+    /// "working" or "input-required": the initiator approves it or follows up.
     #[schemars(extend("enum" = [
         "working",
         "input-required",

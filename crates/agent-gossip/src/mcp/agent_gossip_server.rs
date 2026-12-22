@@ -628,7 +628,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "As the WORKER on a task you're serving, emit a TaskArtifactUpdate — the result."
+        description = "As the WORKER on a task you're serving, emit a TaskArtifactUpdate — the result. It hands the task in: the task waits on the initiator's review, so send no status after it. The initiator's approval completes the task for you; a follow-up asks for changes, and a new artifact replaces the result."
     )]
     async fn task_artifact(
         &self,
