@@ -29,9 +29,12 @@ pub(crate) fn plug(agents: &[Agent]) -> Result<()> {
         }
     }
     // An agent's retired skills go only once its plugin is in, so none is left with neither.
-    let current = retired_skills::agents(&home)
-        .into_iter()
-        .filter(|agent| matches!(agent.integration(&home).presence(&bin), Ok(Presence::Matches)));
+    let current = retired_skills::agents(&home).into_iter().filter(|agent| {
+        matches!(
+            agent.integration(&home).presence(&bin),
+            Ok(Presence::Matches)
+        )
+    });
     report_retired(&remove_retired(&home, current));
     print_roster(&home, &bin);
     Ok(())

@@ -428,7 +428,10 @@ fn plug_and_unplug_of_one_agent_keep_the_retired_skills_of_the_others() {
     run_in(&home, &["unplug", "--agent", "claude-code"]);
     let cursor_after_unplug = cursor.is_dir();
     let _ = std::fs::remove_dir_all(&home);
-    assert!(claude_gone, "Claude Code's plugin replaced its retired skills");
+    assert!(
+        claude_gone,
+        "Claude Code's plugin replaced its retired skills"
+    );
     assert!(
         cursor_after_plug && cursor_after_unplug,
         "Cursor has no plugin, so its retired skills stay"
