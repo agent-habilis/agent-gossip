@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, jest, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -279,4 +279,36 @@ test('stopping the pusher aborts the watch, so no poll child outlives it', async
   expect(signals, 'one watch for the one room').toHaveLength(1);
   pusher.stop();
   expect(signals.every((signal) => signal.aborted), 'the poll is told to end').toBe(true);
+});
+
+test('a daemon that dies with no shutdown answer frees the pusher for the next room', async () => {
+  jest.useFakeTimers();
+  const advance = async (ms: number) => {
+    for (let step = 0; step < 50; step += 1) await Promise.resolve();
+    jest.advanceTimersByTime(ms);
+    for (let step = 0; step < 50; step += 1) await Promise.resolve();
+  };
+  let session = { ok: true, stdout: '{"sessions":[{"gossip":"deadroom0001","nickname":"me","pid":9}]}' };
+  const polled: string[] = [];
+  const { pusher } = testPusher(async (args) => {
+    if (args[0] === 'session') return session;
+    if (args.includes('--watch')) polled.push(args[args.indexOf('--gossip') + 1] ?? '');
+    return { ok: false, stdout: '' };
+  });
+  try {
+    void pusher.run();
+    await advance(0);
+    session = { ok: false, stdout: '' };
+    await advance(3000);
+    expect(pusher.watcher, 'a failed lookup does not say that the room is gone').not.toBeNull();
+    session = { ok: true, stdout: '{"sessions":[]}' };
+    await advance(3000);
+    expect(pusher.watcher, 'the watch of the dead room ends').toBeNull();
+    session = { ok: true, stdout: '{"sessions":[{"gossip":"nextroom0001","nickname":"me","pid":10}]}' };
+    await advance(15_000);
+    expect(polled, 'the next room is watched').toContain('nextroom0001');
+  } finally {
+    pusher.stop();
+    jest.useRealTimers();
+  }
 });

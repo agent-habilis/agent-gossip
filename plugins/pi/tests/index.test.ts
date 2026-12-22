@@ -315,3 +315,28 @@ test('one watcher runs for the room, and a room that a leave and a join replaced
     await harness.stop();
   }
 });
+
+test('a daemon that dies with no shutdown answer frees the watcher for the next room', async () => {
+  let sessions = [{ gossip: 'deadroom0001', nickname: 'me', pid: 1003 }];
+  const polled: string[] = [];
+  const harness = fakePi((args) => {
+    if (args[0] === 'session') return ok({ sessions });
+    if (!isWatch(args)) return ok({});
+    polled.push(args[args.indexOf('--gossip') + 1] ?? '');
+    return failed;
+  });
+  try {
+    await harness.start();
+    await advance(0);
+    sessions = [];
+    for (let second = 0; second < 5; second += 1) await advance(1000);
+    const pollsOnceGone = polled.length;
+    for (let second = 0; second < 5; second += 1) await advance(1000);
+    expect(polled, 'the dead room is polled no more').toHaveLength(pollsOnceGone);
+    sessions = [{ gossip: 'nextroom0001', nickname: 'me', pid: 1004 }];
+    await advance(15_000);
+    expect(polled, 'the slow check finds the next room').toContain('nextroom0001');
+  } finally {
+    await harness.stop();
+  }
+});

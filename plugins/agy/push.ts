@@ -168,6 +168,10 @@ export class Pusher {
       const batch = res.ok ? readWatchAnswer(res.stdout, room.nickname) : null;
       if (!batch) {
         await sleep(RETRY_MS);
+        // The daemon may have died with no shutdown answer: a room that is gone or replaced ends the
+        // watch, so the pusher looks for the next one. A failed lookup says neither.
+        const found = await roomOf(this.bin, this.agyPid, this.deps.cli);
+        if (found && (!found.room || watcherKey(found.room) !== watcherKey(room))) return;
         continue;
       }
       if (batch.shutdown) {

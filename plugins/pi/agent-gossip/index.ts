@@ -241,6 +241,9 @@ export default function agentGossip(pi: ExtensionAPI) {
         if (!live()) return;
         const batch = readWatchAnswer(out ?? undefined, nickname);
         if (batch === null) {
+          // The daemon may have died with no shutdown answer: the refresh ends this watcher when its room is
+          // gone or replaced, and a room still there is watched again.
+          void refresh(current);
           await sleep(RETRY_DELAY_MS, signal);
           continue;
         }

@@ -1190,6 +1190,38 @@ test('a poll that answers an error object waits before the next poll', async ($,
   expect(beforeTheRetryDelay).toBe(1);
 });
 
+test('a daemon that dies with no shutdown answer frees the watcher for the next room', async ($, on) => {
+  const clock = mock.clock(on);
+  let sessions = [{ gossip: 'deadroom0001', nickname: 'alice', pid: 94 }];
+  const polled: string[] = [];
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    const argv = event.argv;
+    if (argv[1] === 'session') return ran(JSON.stringify({ sessions }));
+    if (argv[1] === 'poll') {
+      polled.push(argv[argv.indexOf('--gossip') + 1] ?? '');
+      return ran('', 1);
+    }
+    return ran('');
+  });
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  sessions = [];
+  for (let second = 0; second < 5; second += 1) await clock.advance(1000);
+  const pollsOnceGone = polled.length;
+  for (let second = 0; second < 5; second += 1) await clock.advance(1000);
+  const pollsLater = polled.length;
+  sessions = [{ gossip: 'nextroom0001', nickname: 'alice', pid: 95 }];
+  await clock.advance(15000);
+  await clock.settle();
+  await $.session.end({ sessionId: 'dead-room' } as never);
+
+  expect(pollsLater, 'the dead room is polled no more').toBe(pollsOnceGone);
+  expect(polled, 'the slow check finds the next room').toContain('nextroom0001');
+});
+
 test('a watcher whose room left and came back stops, and leaves its successor running', async ($, on) => {
   const clock = mock.clock(on);
   let inRoom = true;

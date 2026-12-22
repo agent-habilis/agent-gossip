@@ -198,6 +198,9 @@ async function watchRoom($: EngineInterface, key: string, gossip: string, nickna
       if (!owns()) break;
       const batch = res.ok ? readWatchAnswer(res.stdout, nickname) : null;
       if (batch === null) {
+        // The daemon may have died with no shutdown answer: the refresh ends this watcher when its room is
+        // gone or replaced, and a room still there is watched again.
+        void refreshRoom($);
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
         continue;
       }
