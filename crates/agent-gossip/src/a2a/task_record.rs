@@ -485,6 +485,21 @@ fn facts_of_frame(frame: &Authored, mine: bool, now: Instant) -> Option<Facts> {
     Some(facts)
 }
 
+/// The phase leg that an own status or result frame carries; `None` for any other frame.
+pub(crate) fn own_phase_leg(frame: &Authored) -> Option<PhaseLeg> {
+    let facts = facts_of_frame(frame, true, Instant::now())?;
+    let wait = facts
+        .checkin
+        .as_ref()
+        .map_or(Waiting::Nobody, |checkin| checkin.waiting);
+    Some(phase_leg(facts.kind, wait))
+}
+
+/// The phase leg of a worker's status leg in `state`, waiting on `wait`.
+pub(crate) fn status_phase_leg(state: TaskState, wait: Waiting) -> PhaseLeg {
+    phase_leg(LegKind::Status(state), wait)
+}
+
 fn facts_of_message(seq: u64, opens_task: bool) -> Facts {
     Facts {
         kind: if opens_task {

@@ -32,7 +32,7 @@ use crate::a2a::rpc_error::{
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
-use crate::a2a::task_phase::TaskPhase;
+use crate::a2a::task_phase::{PhaseLeg, TaskPhase};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, NonTextParts, WorkerLeg, ipc_command, node, receipt, served, status_update_params,
@@ -2404,6 +2404,25 @@ async fn session_msg(
     )
 }
 
+/// Why the agent may not send `leg` on `task_id`: the task is one this node opened, or the leg has
+/// no place in the phase that the own legs still in flight will leave. A task with no record is
+/// left to the emitter, which says whether it ended or was never known.
+fn agent_leg_refusal(
+    app: &A2aApp,
+    task_id: &crate::a2a::TaskId,
+    leg: PhaseLeg,
+) -> Option<anyhow::Error> {
+    let rec = app.tasks.get(task_id)?;
+    if rec.role == task_record::TaskRole::Initiator {
+        return Some(anyhow::anyhow!(
+            "task '{task_id}' is one you opened: task_status and task_artifact are its worker's; send yours with a2a_call"
+        ));
+    }
+    let phase = app.projected_phase(task_id)?;
+    let why = phase.worker_refusal(leg)?;
+    Some(anyhow::anyhow!("task '{task_id}': {why}"))
+}
+
 /// The fields of a [`SessionRequest::TaskStatus`].
 struct SessionTaskStatus(
     crate::a2a::TaskId,
@@ -2418,6 +2437,11 @@ async fn session_task_status(
     state: &mut EventLoopState,
 ) -> bool {
     let SessionTaskStatus(task_id, leg, response) = request;
+    let phase_leg = task_record::status_phase_leg(leg.state(), leg.waiting());
+    if let Some(refusal) = agent_leg_refusal(app, &task_id, phase_leg) {
+        let _ = response.send(Err(refusal));
+        return false;
+    }
     let outcome = emit_task_status(
         TaskStatusParams {
             mesh: scope.mesh,
@@ -2450,6 +2474,10 @@ async fn session_task_artifact(
     state: &mut EventLoopState,
 ) -> bool {
     let SessionTaskArtifact(task_id, text, file, response) = request;
+    if let Some(refusal) = agent_leg_refusal(app, &task_id, PhaseLeg::Result) {
+        let _ = response.send(Err(refusal));
+        return false;
+    }
     let outcome = emit_task_artifact(
         TaskArtifactEmitParams {
             mesh: scope.mesh,
@@ -3900,6 +3928,130 @@ mod other_peers_task_tests {
             super::other_peers_task(&app, &reaped, &PeerRef::Key(AuthorKey::from([0xb0; 32])))
                 .is_none(),
             "and the party's key goes on"
+        );
+    }
+}
+
+#[cfg(test)]
+mod agent_leg_refusal_tests {
+    use std::time::Instant;
+
+    use habilis_network::protocol::{AuthorKey, Identity, MeshId, Message, MessageKind, Nickname};
+    use tokio::sync::oneshot;
+
+    use super::agent_leg_refusal;
+    use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
+    use crate::a2a::task_phase::{PhaseLeg, TaskPhase, WorkWait};
+    use crate::a2a::task_record::{self, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, wire};
+
+    fn app_with(role: TaskRole, phase: TaskPhase) -> (A2aApp, TaskId) {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
+        app.tasks.insert(
+            task_id.clone(),
+            TaskRecord::open(peer, role, phase, Instant::now()),
+        );
+        (app, task_id)
+    }
+
+    fn checkin() -> PhaseLeg {
+        task_record::status_phase_leg(TaskState::Working, Waiting::Nobody)
+    }
+
+    /// The result that a worker sends in one turn with a status leg after it is still waiting on
+    /// its delivery when the status leg is asked for: the record has not taken it in yet, and the
+    /// guard must still see the task in review.
+    #[test]
+    fn a_result_still_in_flight_refuses_the_status_sent_after_it() {
+        let (mut app, task_id) = app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+        let artifact =
+            status_update_params::artifact_update(&MeshId::from("test"), &task_id, "the result", 2);
+        let body =
+            status_update_params::payload_body(&artifact).expect("an artifact update serializes");
+        let frame = Message::new_frame(
+            &MeshId::from("test"),
+            &Nickname::from("alice"),
+            MessageKind::App {
+                tag: wire::app_tag(wire::ARTIFACT),
+                to: None,
+                corr: None,
+            },
+            body,
+        );
+        let echo = frame.sign(&Identity::generate()).authored();
+        // The sender is held, so the leg stays in flight.
+        let (_held, delivered) = oneshot::channel();
+        app.queue_own_leg(
+            DeliveredLeg {
+                echo,
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+
+        assert_eq!(
+            app.tasks[&task_id].phase,
+            TaskPhase::Working(WorkWait::Free),
+            "the record takes the result only once the initiator has it"
+        );
+        let refused = agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("waits on the initiator's review")),
+            "{refused:?}"
+        );
+        let question = task_record::status_phase_leg(TaskState::InputRequired, Waiting::Nobody);
+        assert!(
+            agent_leg_refusal(&app, &task_id, question).is_some(),
+            "nor a question"
+        );
+        assert!(
+            agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_none(),
+            "a new result replaces the one in review"
+        );
+        let failed = task_record::status_phase_leg(TaskState::Failed, Waiting::Nobody);
+        assert!(
+            agent_leg_refusal(&app, &task_id, failed).is_none(),
+            "an end is the worker's to send"
+        );
+    }
+
+    /// The initiator's agent answers with `a2a_call`: a worker's leg on a task it opened is sent to
+    /// no one, so it is refused with the tool that does the job.
+    #[test]
+    fn a_worker_leg_on_a_task_this_node_opened_is_refused() {
+        let (app, task_id) = app_with(TaskRole::Initiator, TaskPhase::Working(WorkWait::Free));
+        let refused = agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("is one you opened")),
+            "{refused:?}"
+        );
+    }
+
+    /// A task that ended takes nothing more, and a completion after the approval's completion
+    /// says that the task is done rather than that something failed.
+    #[test]
+    fn an_ended_task_refuses_every_leg_and_names_how_it_ended() {
+        let completed = task_record::status_phase_leg(TaskState::Completed, Waiting::Nobody);
+        let (app, task_id) = app_with(
+            TaskRole::Receiver,
+            TaskPhase::of_state(TaskState::Completed),
+        );
+        let again = agent_leg_refusal(&app, &task_id, completed).map(|error| error.to_string());
+        assert!(
+            again
+                .as_deref()
+                .is_some_and(|why| why.contains("already completed")),
+            "{again:?}"
+        );
+        assert!(
+            agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_some(),
+            "no result after the end"
         );
     }
 }

@@ -57,6 +57,24 @@ pub(crate) enum PhaseLeg {
     Unsent,
 }
 
+impl PhaseLeg {
+    /// The leg as an agent names it, for a refusal.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Checkin(_) => "check-in",
+            Self::Question => "question",
+            Self::Result => "result",
+            Self::End(TaskEnd::Completed) => "completion",
+            Self::End(TaskEnd::Failed) => "failure",
+            Self::End(TaskEnd::Rejected) => "rejection",
+            Self::End(TaskEnd::Canceled(_)) => "cancel",
+            Self::Message => "message",
+            Self::Touch => "beat",
+            Self::Unsent => "state that no party sends",
+        }
+    }
+}
+
 /// How a task ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskEnd {
@@ -174,6 +192,31 @@ impl TaskPhase {
             | PhaseLeg::Result
             | PhaseLeg::End(TaskEnd::Completed | TaskEnd::Failed | TaskEnd::Rejected)
             | PhaseLeg::Unsent => None,
+        }
+    }
+
+    /// Why the worker's agent may not send `leg` on a task in this phase, if it may not. Stricter
+    /// than [`after`](Self::after), which also takes legs of older builds: while a result waits on
+    /// review the worker sends no check-in and no question, since either would withdraw the
+    /// result; a new result or an end is still its to send.
+    pub(crate) fn worker_refusal(self, leg: PhaseLeg) -> Option<String> {
+        match (self, leg) {
+            (Self::Ended(TaskEnd::Completed), PhaseLeg::End(TaskEnd::Completed)) => Some(
+                "the task is already completed: the initiator approved the result, and nothing is left to send".to_owned(),
+            ),
+            (Self::Ended(_), _) => Some(format!(
+                "the task already ended as {}: nothing more can be sent on it",
+                self.state().friendly_name()
+            )),
+            (Self::InReview, PhaseLeg::Checkin(_) | PhaseLeg::Question) => Some(
+                "your result waits on the initiator's review: send no status. The initiator approves it or follows up; a new task_artifact replaces the result, and task_status completed, failed or canceled ends the task".to_owned(),
+            ),
+            _ if self.after(leg, TaskRole::Receiver).is_none() => Some(format!(
+                "a task that is {} takes no {} from its worker",
+                self.state().friendly_name(),
+                leg.name()
+            )),
+            _ => None,
         }
     }
 
@@ -377,6 +420,27 @@ mod tests {
             Some(TaskPhase::Ended(TaskEnd::Completed)),
             "the end an approval asked for"
         );
+    }
+
+    /// The worker's send table: the receiving table, less a check-in or a question while its
+    /// result waits on review, and nothing at all once the task ended.
+    #[test]
+    fn the_worker_may_send_what_the_table_takes_except_a_status_in_review() {
+        for (phase, leg) in PHASES
+            .into_iter()
+            .flat_map(|phase| LEGS.map(|leg| (phase, leg)))
+        {
+            let withdraws_result = phase == TaskPhase::InReview
+                && matches!(leg, PhaseLeg::Checkin(_) | PhaseLeg::Question);
+            let refused = phase.is_ended()
+                || withdraws_result
+                || phase.after(leg, TaskRole::Receiver).is_none();
+            assert_eq!(
+                phase.worker_refusal(leg).is_some(),
+                refused,
+                "{phase:?} + {leg:?}"
+            );
+        }
     }
 
     #[test]
