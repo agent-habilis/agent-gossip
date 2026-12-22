@@ -2554,6 +2554,34 @@ mod tests {
         );
     }
 
+    /// A follow-up after an approval asks for changes: the end that comes after it is news again,
+    /// not the one the approval asked for.
+    #[test]
+    fn a_follow_up_after_an_approval_makes_the_end_news_again() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        if let Some(rec) = tasks.get_mut(&tid()) {
+            rec.phase = TaskPhase::InReview;
+        }
+        super::note_follow_up_sent(&mut tasks, &tid(), &peer_key("calm-otter"), (2, start));
+        super::note_approval_sent(&mut tasks, &tid());
+        super::note_follow_up_sent(&mut tasks, &tid(), &peer_key("calm-otter"), (3, start));
+        assert_eq!(
+            tasks[&tid()].phase,
+            TaskPhase::Working(WorkWait::Free),
+            "the change request hands the task back to the worker"
+        );
+        let end = status_frame(
+            TaskState::Completed,
+            Some(serde_json::json!({ "mesh:seq": next_test_seq() })),
+        );
+        assert_ne!(
+            receive(&mut tasks, &end).leg_news,
+            LegNews::Expected,
+            "the end answers the change request, and its agent hears it"
+        );
+    }
+
     /// The answer to an approval shows the task completed: that is the end the approval asked for,
     /// not a lost one, so its notice is marked approved, to end the row with no wake. The same end
     /// without an approval is a lost leg, and its agent must hear it.

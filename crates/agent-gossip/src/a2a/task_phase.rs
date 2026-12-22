@@ -184,11 +184,14 @@ impl TaskPhase {
             PhaseLeg::End(TaskEnd::Canceled(delivery)) => {
                 Some(Self::Ended(TaskEnd::Canceled(delivery)))
             }
-            // The initiator's message answers a question, asks for changes to a result, or ends
-            // a park: the worker is on the clock again. Elsewhere it changes no phase.
+            // The initiator's message answers a question, asks for changes to a result (also after
+            // approving it), or ends a park: the worker is on the clock again. An approval is the
+            // message plus the mark this node sets after it. Elsewhere a message changes no phase.
             PhaseLeg::Message if !from_worker => Some(match self {
-                Self::Asked | Self::InReview | Self::Parked => Self::Working(WorkWait::Free),
-                Self::Offered | Self::Working(_) | Self::Approved | Self::Ended(_) => self,
+                Self::Asked | Self::InReview | Self::Parked | Self::Approved => {
+                    Self::Working(WorkWait::Free)
+                }
+                Self::Offered | Self::Working(_) | Self::Ended(_) => self,
             }),
             PhaseLeg::Message | PhaseLeg::Touch => Some(self),
             PhaseLeg::Checkin(_)
@@ -379,8 +382,8 @@ mod tests {
                 (!asked_or_in_review).then_some(Ended(TaskEnd::Rejected))
             }
             (TaskRole::Initiator, PhaseLeg::Message) => Some(match phase {
-                Asked | InReview | Parked => Working(WorkWait::Free),
-                Offered | Working(_) | Approved | Ended(_) => phase,
+                Asked | InReview | Parked | Approved => Working(WorkWait::Free),
+                Offered | Working(_) | Ended(_) => phase,
             }),
             (_, PhaseLeg::Unsent) | (TaskRole::Initiator, _) => None,
         };

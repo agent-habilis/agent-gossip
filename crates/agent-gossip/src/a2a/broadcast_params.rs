@@ -28,11 +28,12 @@ use crate::a2a::extensions::{META_APPROVE, META_SEQ};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::rpc_error::{
     CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reply_body, task_id_param,
+    task_object,
 };
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
-use crate::a2a::task_phase::{PhaseLeg, TaskPhase};
+use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, NonTextParts, WorkerLeg, ipc_command, node, receipt, served, status_update_params,
@@ -957,6 +958,65 @@ async fn cancel_call(
     responder.send_response(&reply_body(outcome).to_string());
 }
 
+/// Answer the calls that this node decides by itself: a cancel, and an approval of a task that
+/// already completed. Gives the call back when it goes to the peer.
+async fn answer_on_this_node<'call>(
+    call: BroadcastA2aCallParams<'call>,
+    state: &mut EventLoopState,
+    app: &mut A2aApp,
+    sender: &MeshSender,
+) -> Option<BroadcastA2aCallParams<'call>> {
+    if call.method == "CancelTask" {
+        cancel_call(call, state, app, sender).await;
+        return None;
+    }
+    if is_send_message(call.method)
+        && let Some(task) = completed_approval(app, &call.params, &call.peer, call.mesh)
+    {
+        call.responder
+            .send_response(&reply_body(Ok(task)).to_string());
+        return None;
+    }
+    Some(call)
+}
+
+/// The task that an approval names, when it already completed with this peer: the end that the
+/// approval asks for is there, so the call is answered with it and nothing is sent. The usual case
+/// is an approval sent again because the answer to the first was lost, after the worker's daemon
+/// completed the task on it. A reaped task keeps no role, so any party's approval of it is answered.
+fn completed_approval(
+    app: &A2aApp,
+    params: &serde_json::Value,
+    peer: &PeerRef,
+    mesh: &MeshId,
+) -> Option<serde_json::Value> {
+    let message = &params["message"];
+    if message["metadata"][META_APPROVE] != true {
+        return None;
+    }
+    let task_id = message["taskId"]
+        .as_str()
+        .and_then(crate::a2a::TaskId::from_uuid_str)?;
+    if other_peers_task(app, &task_id, peer).is_some() {
+        return None;
+    }
+    if let Some(rec) = app.tasks.get(&task_id) {
+        let completed = rec.role == task_record::TaskRole::Initiator
+            && rec.phase == TaskPhase::Ended(TaskEnd::Completed);
+        return completed.then(|| task_object(&task_id, rec, mesh));
+    }
+    let closed = app
+        .closed_tasks
+        .get(&task_id)
+        .filter(|closed| closed.state == crate::a2a::TaskState::Completed)?;
+    Some(serde_json::json!({
+        "id": task_id.as_str(),
+        "contextId": mesh.as_str(),
+        "status": { "state": closed.state },
+        "metadata": { "mesh:peer": closed.peer.as_str() },
+    }))
+}
+
 /// The refusal of a cancel addressed to a peer that is not the party of the task: a mistyped name
 /// must not end a task of someone else without a word, and must not read as a task that cannot be
 /// canceled. A reaped task still names its party. A task that this node does not hold is left to
@@ -1879,8 +1939,10 @@ fn stamp_send_message(
             .filter(|rec| rec.role == task_record::TaskRole::Initiator && rec.peer_key == peer.key)
             .ok_or_else(unheld)?;
         // An approval completes the task without the worker's agent reading it, so it is only
-        // for a result that waits on this node's review.
-        if message["metadata"][META_APPROVE] == true && rec.phase != TaskPhase::InReview {
+        // for a result that waits on this node's review, or for one this node approved already:
+        // an approval whose answer was lost is sent again.
+        let reviewable = matches!(rec.phase, TaskPhase::InReview | TaskPhase::Approved);
+        if message["metadata"][META_APPROVE] == true && !reviewable {
             return Err(RpcError::invalid_params(&format!(
                 "approve closes a task whose result waits on your review, and task {named} is {}: send a follow-up without it",
                 rec.state().friendly_name()
@@ -2041,10 +2103,9 @@ pub(crate) async fn broadcast_a2a_call(
     app: &mut A2aApp,
     sender: &MeshSender,
 ) {
-    if call.method == "CancelTask" {
-        cancel_call(call, state, app, sender).await;
+    let Some(call) = answer_on_this_node(call, state, app, sender).await else {
         return;
-    }
+    };
     let BroadcastA2aCallParams {
         mesh,
         author,
@@ -4054,6 +4115,105 @@ mod agent_leg_refusal_tests {
         assert!(
             super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_some(),
             "no result after the end"
+        );
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use std::time::Instant;
+
+    use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
+
+    use super::{CallPeer, stamp_send_message};
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::rpc_error::PeerRef;
+    use crate::a2a::task_phase::{TaskEnd, TaskPhase};
+    use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState};
+
+    fn bob() -> CallPeer {
+        CallPeer {
+            key: AuthorKey::from([0xb0; 32]),
+            name: Some(Nickname::from("bob")),
+        }
+    }
+
+    fn opened(phase: TaskPhase) -> (A2aApp, TaskId) {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
+        let rec = TaskRecord::open(peer, TaskRole::Initiator, phase, Instant::now());
+        app.tasks.insert(task_id.clone(), rec);
+        (app, task_id)
+    }
+
+    fn approval(task_id: &TaskId) -> serde_json::Value {
+        serde_json::json!({ "message": {
+            "messageId": "m-approve",
+            "taskId": task_id.as_str(),
+            "metadata": { "mesh:approve": true },
+        }})
+    }
+
+    /// An approval whose answer was lost leaves this node approved with nothing to show for it:
+    /// the approval can be sent again, and only a result in review or an approved one takes it.
+    #[test]
+    fn an_approval_goes_out_from_review_and_again_from_approved_and_from_nowhere_else() {
+        for (phase, admitted) in [
+            (TaskPhase::InReview, true),
+            (TaskPhase::Approved, true),
+            (TaskPhase::Asked, false),
+            (TaskPhase::of_state(TaskState::Working), false),
+        ] {
+            let (mut app, task_id) = opened(phase);
+            let mut params = approval(&task_id);
+            let stamped = stamp_send_message(&mut params, &bob(), &mut app);
+            assert_eq!(stamped.is_ok(), admitted, "{phase:?}");
+        }
+    }
+
+    /// An approval of a task that already completed asks for the end it has: the call is answered
+    /// with the task and nothing is sent, on a live record and on a reaped one.
+    #[test]
+    fn an_approval_of_a_completed_task_is_answered_with_it() {
+        let mesh = MeshId::from("test");
+        let bob = PeerRef::Nickname(Nickname::from("bob"));
+        let (app, task_id) = opened(TaskPhase::Ended(TaskEnd::Completed));
+        let answer = super::completed_approval(&app, &approval(&task_id), &bob, &mesh);
+        assert_eq!(
+            answer.as_ref().map(|task| task["status"]["state"].clone()),
+            Some(serde_json::json!("TASK_STATE_COMPLETED")),
+            "{answer:?}"
+        );
+
+        let (mut reaped, gone) = opened(TaskPhase::InReview);
+        reaped.tasks.remove(&gone);
+        reaped.closed_tasks.insert(
+            gone.clone(),
+            ClosedTask {
+                peer_key: AuthorKey::from([0xb0; 32]),
+                peer: Nickname::from("bob"),
+                state: TaskState::Completed,
+                seq: 4,
+                owes_end: false,
+                cancel_unconfirmed: false,
+            },
+        );
+        assert!(
+            super::completed_approval(&reaped, &approval(&gone), &bob, &mesh).is_some(),
+            "a reaped completed task answers too"
+        );
+
+        let (in_review, open) = opened(TaskPhase::InReview);
+        assert!(
+            super::completed_approval(&in_review, &approval(&open), &bob, &mesh).is_none(),
+            "an approval of a result in review goes to the worker"
+        );
+        let (failed, ended) = opened(TaskPhase::Ended(TaskEnd::Failed));
+        assert!(
+            super::completed_approval(&failed, &approval(&ended), &bob, &mesh).is_none(),
+            "a failed task did not end as the approval asks"
         );
     }
 }
