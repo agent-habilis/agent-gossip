@@ -90,9 +90,10 @@ fn without_line_end(mut raw: String) -> String {
 
 /// The bytes a launcher writes to the `--password-stdin` of the process it starts. The reader drops
 /// one line end, so each hop adds one: a password that ends in a newline keeps it through the
-/// `--detach` launcher and its daemon, which read stdin one after the other.
+/// `--detach` launcher and its daemon, which read stdin one after the other. The line end is `\r\n`,
+/// the longest the reader drops, so a password's own last `\r` is never taken for part of a line end.
 pub(crate) fn stdin_frame(secret: &str) -> String {
-    format!("{secret}\n")
+    format!("{secret}\r\n")
 }
 
 /// Echo off on a terminal while a password is typed, so it never shows on the screen. Drop puts
@@ -158,7 +159,7 @@ mod tests {
                 "the daemon must check the password the launcher read, from {typed:?}"
             );
         }
-        for secret in ["secret", "secret\n", "secret\n\n"] {
+        for secret in ["secret", "secret\n", "secret\n\n", "secret\r", "secret\r\n"] {
             let launcher = without_line_end(stdin_frame(secret));
             let daemon = without_line_end(stdin_frame(&launcher));
             assert_eq!(
