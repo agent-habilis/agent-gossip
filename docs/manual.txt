@@ -1362,7 +1362,7 @@ COMMANDS
               that starts `agent-gossip mcp --plugin-push`, pushes each new
               room message into the conversation, and (Claude Code, pi) shows
               the room above the prompt:
-                ~/.claude/skills/gossip
+                ~/.claude/skills/gossip      (and its companion gossip-ui)
                 ~/.gemini/config/plugins/gossip
                 ~/.pi/agent/extensions/agent-gossip
               agy asks before every MCP tool and lets no plugin grant its

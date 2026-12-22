@@ -41,8 +41,8 @@ enum JsonShape {
     OpenCode,
 }
 
-#[cfg(test)]
 /// What removing the entry leaves of the file.
+#[cfg(test)]
 enum Removal {
     Absent,
     Rest(String),
@@ -108,11 +108,11 @@ impl McpEntry {
         write_atomic(&self.path, &updated)
     }
 
-    #[cfg(test)]
     /// Returns whether an entry was there to remove.
     ///
     /// # Errors
     /// The config cannot be read, does not parse, or cannot be written.
+    #[cfg(test)]
     pub(crate) fn remove(&self) -> Result<bool> {
         let Some(text) = read_optional(&self.path)? else {
             return Ok(false);

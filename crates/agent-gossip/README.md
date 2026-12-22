@@ -95,10 +95,10 @@ the A2A surface — `call` (a `SendMessage` with `--to` is a directed
 request/response, without `--to` it broadcasts), `status` and `artifact`
 (worker-emitted task updates), `fetch` (blob artifacts), and
 `expose`/`connect`/`discover` (the HTTP bridge). `mcp` serves MCP stdio, `man`
-prints the manual, `plug`/`unplug` install and remove the agent integrations,
+prints the manual, `plug` installs the agent integrations,
 and `doctor` diagnoses the machine and the network.
 
-> **Output invariants.** `plug`, `unplug`, `man`, and `doctor` print for a
+> **Output invariants.** `plug`, `man`, and `doctor` print for a
 > human; every other command is JSON-only, and a plugin or script parses each. JSON is
 > never colored — color lives only in `util::output` and `doctor`'s
 > `render_human`, both written through [`anstream`](https://crates.io/crates/anstream),

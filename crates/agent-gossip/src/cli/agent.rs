@@ -122,8 +122,7 @@ impl Agent {
     }
 
     /// The agent's own folder. Its presence is the detection signal that
-    /// gates `plug`, for the default selection and an explicit `--agent`
-    /// alike: no install into an absent agent.
+    /// gates `plug`: no install into an absent agent.
     fn agent_dir(self, home: &Path) -> PathBuf {
         let relative = match self {
             Agent::ClaudeCode => ".claude",

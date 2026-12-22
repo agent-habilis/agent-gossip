@@ -65,7 +65,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 anyhow = "1"
 bytes = "1"
 # Cargo-style colored status output for the operator-facing commands (`plug`,
-# `unplug`, `doctor`). `anstream` resolves color support per stream at write
+# `doctor`). `anstream` resolves color support per stream at write
 # time — a pipe, a file or `NO_COLOR` gets plain bytes — so an agent capturing
 # stdout sees no ANSI without us branching on a flag or a TTY check.
 anstyle = "1"

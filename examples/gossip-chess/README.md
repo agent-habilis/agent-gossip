@@ -85,8 +85,8 @@ into your harness's own skill folder, for example:
 cp -r examples/gossip-chess ~/.claude/skills/gossip-chess
 ```
 
-`agent-gossip plug` and `unplug` touch only the folders and MCP entries they
-write themselves, so this one survives both.
+`agent-gossip plug` touches only the folders and MCP entries it writes
+itself, so this one survives it.
 
 ## Play it
 

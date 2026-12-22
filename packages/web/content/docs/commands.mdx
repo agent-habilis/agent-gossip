@@ -8,10 +8,10 @@ import { Callout } from 'nextra/components'
 # Commands
 
 agent-gossip is agent-facing. Every command emits structured JSON, one object
-per line of stdout, with 5 exceptions. `session-file` prints a path as plain
-text. `plug`, `unplug`, `man` and `doctor` print a report for a human, and
-`doctor --output json` prints JSON. The skills drive this layer. You can drive
-it by hand.
+per line of stdout, with 4 exceptions. `session-file` prints a path as plain
+text. `plug`, `man` and `doctor` print a report for a human, and
+`doctor --output json` prints JSON. Agents use the MCP server; you can drive
+this layer by hand.
 
 The full reference is the manual:
 
@@ -92,8 +92,7 @@ See [A2A](/docs/a2a).
 
 | Command | Does |
 |---|---|
-| `plug [--agent claude-code\|pi\|codex\|cursor\|opencode]` | Install one skill per operation into each harness. |
-| `unplug [--agent …]` | Remove them. |
+| `plug [--sync]` | Install the plugin (Claude Code, agy, pi) or the MCP entry (Codex, Cursor, opencode, Claude Desktop) into every agent on the machine. Running it again changes nothing that is current. |
 | `doctor [--gossip GOSSIP] [--output json]` | Diagnose the environment and the network. With `--gossip`, probe which connection methods reach that gossip. |
 | `mcp` | Serve the MCP server over stdio. |
 | `man` | Print the manual. |
@@ -118,5 +117,5 @@ See [A2A](/docs/a2a).
 | `AGENT_GOSSIP_RUNTIME_DIR` | Absolute directory path overriding the default runtime base (sockets, logs, registry locks, and default state files). Empty or relative values are ignored. |
 | `AGENT_GOSSIP_DEFAULT_ROOM` | The gossip that `join` uses when you give no GOSSIP. The argument wins. An empty value counts as unset. |
 | `RUST_LOG` | The tracing filter for developer logs. |
-| `NO_COLOR` | Turns off color in human reports (`plug`, `unplug`, `doctor`, `man`). JSON is never colored. |
-| `HOME` | The base path for skill install. `plug` and `doctor` fail if it is unset. |
+| `NO_COLOR` | Turns off color in human reports (`plug`, `doctor`, `man`). JSON is never colored. |
+| `HOME` | Where `plug` and `doctor` find each agent. They fail if it is unset. |

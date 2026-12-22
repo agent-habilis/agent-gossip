@@ -259,7 +259,7 @@ build.
 
 ### Terminal output
 
-`plug`, `unplug`, `man`, and `doctor` print a report for a human; every other
+`plug`, `man`, and `doctor` print a report for a human; every other
 command is JSON-only, and a plugin or script parses each. Two invariants:
 
 - **JSON is never colored.** Color lives only in `status` (`src/status.rs`) and `doctor`'s
@@ -501,8 +501,8 @@ plugins. Homebrew runs a formula in a sandbox with no access to `$HOME`, so `bre
 touch the old skills, and the new binary moves them the first time anything calls it. The exception
 covers exactly these, and they all go together in 1.0.0:
 
-- `crates/agent-gossip/src/cli/retired_skills.rs`, and the calls of `plug`, `plug --sync` and
-  `unplug` into it;
+- `crates/agent-gossip/src/cli/retired_skills.rs`, and the calls of `plug` and `plug --sync` into
+  it;
 - `migrate_skills` and `migrate_in` in `crates/agent-gossip/src/cli/plug.rs`, the migration entry;
 - `migrate_skills_before`, `UPGRADED` and `OLD_SKILL_ARGS` in `crates/agent-gossip/src/run_cli.rs`:
   the hook around the clap parse, and the stderr line it prints when a call fails to parse and
@@ -511,7 +511,7 @@ covers exactly these, and they all go together in 1.0.0:
   retired-skill test of `crates/agent-gossip/tests/install_contract.rs`, and the fixtures in
   `crates/agent-gossip/tests/fixtures/retired-skills/`;
 - the sentence of the changeset that says `brew upgrade` alone moves a skills install, and the
-  manual's sentences on the retired skills under `plug`, `plug --sync` and `unplug`;
+  manual's sentences on the retired skills under `plug` and `plug --sync`;
 - the comments about the old skills, the old renderer and the old binary that these need.
 
 `runtime_lock::try_hold` and the shared per-agent `install` in `plug.rs` are not part of it: they

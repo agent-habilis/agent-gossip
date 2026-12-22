@@ -80,8 +80,8 @@ impl JsoncText {
         self.text
     }
 
-    #[cfg(test)]
     /// Whether the object holds no member and no comment.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         let compact: String = self.text.split_whitespace().collect();
         compact == "{}"
