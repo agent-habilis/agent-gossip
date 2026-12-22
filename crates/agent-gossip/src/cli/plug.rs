@@ -42,7 +42,9 @@ pub(crate) fn plug(agents: &[Agent]) -> Result<()> {
 
 /// Refresh the installed integrations that differ from this binary's, and
 /// print the agents refreshed as one JSON line. The plugins call it at
-/// session start; an agent with nothing installed is never touched.
+/// session start. An agent with nothing installed is touched only when it
+/// holds retired skills of ours, which move to its integration as on any
+/// other command.
 ///
 /// # Errors
 /// `$HOME` unset, the running binary has no usable path, or the plug lock
