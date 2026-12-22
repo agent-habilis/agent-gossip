@@ -1843,7 +1843,10 @@ mod tests {
             parked.approval = approves.then(|| task_id.clone());
             app.a2a_waiters.push(parked);
             fulfill(&mut app, "corr-approve", &bob_key(), refusal);
-            assert_eq!(app.tasks[&task_id].phase, after, "approval: {approves}");
+            assert_eq!(
+                app.tasks[&task_id].phase, after,
+                "only a refused approval loses its mark, so a later end wakes the agent ({approves})"
+            );
         }
     }
 
