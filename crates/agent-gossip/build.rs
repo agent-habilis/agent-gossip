@@ -30,6 +30,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use vergen_gitcl::{Emitter, GitclBuilder};
 
@@ -66,6 +67,39 @@ fn emit_git_stamp() {
     let _ = Emitter::default()
         .add_instructions(&gitcl)
         .and_then(|emitter| emitter.emit());
+    emit_branch_ref_watch();
+}
+
+/// Rerun the stamp when the checked-out branch moves, in a worktree too. vergen watches
+/// `<git-dir>/HEAD` and `<git-dir>/<branch ref>`, but in a worktree `<git-dir>` is
+/// `.git/worktrees/<name>`, and the branch ref lives in the common dir: vergen skips the path
+/// that does not exist, `HEAD` keeps its text on a commit, and the stamp stays at the commit
+/// of the first build. `git rev-parse --git-path` gives the path where git keeps the ref.
+///
+/// A ref that is only in `packed-refs` has no file yet, and a commit writes it: the folder
+/// that will hold it is watched instead. A missing path is never emitted, as cargo would rerun
+/// the script on every build. A detached `HEAD` names its commit in `HEAD`, which vergen watches.
+fn emit_branch_ref_watch() {
+    let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) else {
+        return;
+    };
+    let Some(loose) = git(&["rev-parse", "--path-format=absolute", "--git-path", &branch]) else {
+        return;
+    };
+    let loose = PathBuf::from(loose);
+    if let Some(watched) = loose.ancestors().find(|path| path.exists()) {
+        println!("cargo:rerun-if-changed={}", watched.display());
+    }
+}
+
+/// The trimmed output of a git command run in this package, or `None` when it fails.
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    Some(text.trim().to_owned())
 }
 
 /// `skills/` sits at the workspace root, two levels above this package. Anchored
