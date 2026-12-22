@@ -1377,20 +1377,18 @@ async fn test_a_status_after_the_result_is_refused_on_the_socket() {
     common::CliWorker::new(&mesh, worker_nick).checkin(&tid, "on it", "10");
     common::cli_task_artifact(&mesh, worker_nick, &tid, "the review");
 
-    let status = |args: &[&str]| {
-        common::test_cmd()
-            .args([
-                "a2a",
-                "status",
-                "--gossip",
-                &mesh,
-                "--nickname",
-                worker_nick,
-            ])
-            .args(["--task-id", tid.as_str()])
-            .args(args)
-            .output()
-            .expect("a2a status spawns")
+    let status = |args: &[&str]| -> std::process::Output {
+        let mut command = common::test_cmd();
+        command.args([
+            "a2a",
+            "status",
+            "--gossip",
+            &mesh,
+            "--nickname",
+            worker_nick,
+        ]);
+        command.args(["--task-id", tid.as_str()]).args(args);
+        command.output().expect("a2a status spawns")
     };
     for leg in [
         &[
