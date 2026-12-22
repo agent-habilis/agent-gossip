@@ -74,27 +74,35 @@ fn emit_git_stamp() {
 /// `<git-dir>/HEAD` and `<git-dir>/<branch ref>`, but in a worktree `<git-dir>` is
 /// `.git/worktrees/<name>`, and the branch ref lives in the common dir: vergen skips the path
 /// that does not exist, `HEAD` keeps its text on a commit, and the stamp stays at the commit
-/// of the first build. `git rev-parse --git-path` gives the path where git keeps the ref.
+/// of the first build. `git rev-parse --git-path` gives the path where git keeps the ref,
+/// relative to the folder that git runs in, the package folder here. It needs no
+/// `--path-format`, which Git before 2.31 does not know.
 ///
 /// A ref that is only in `packed-refs` has no file yet, and a commit writes it: the folder
 /// that will hold it is watched instead. A missing path is never emitted, as cargo would rerun
 /// the script on every build. A detached `HEAD` names its commit in `HEAD`, which vergen watches.
 fn emit_branch_ref_watch() {
-    let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) else {
+    let package =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    let Some(branch) = git(&package, &["symbolic-ref", "-q", "HEAD"]) else {
         return;
     };
-    let Some(loose) = git(&["rev-parse", "--path-format=absolute", "--git-path", &branch]) else {
+    let Some(loose) = git(&package, &["rev-parse", "--git-path", &branch]) else {
         return;
     };
-    let loose = PathBuf::from(loose);
+    let loose = package.join(loose);
     if let Some(watched) = loose.ancestors().find(|path| path.exists()) {
         println!("cargo:rerun-if-changed={}", watched.display());
     }
 }
 
-/// The trimmed output of a git command run in this package, or `None` when it fails.
-fn git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).output().ok()?;
+/// The trimmed output of a git command run in `folder`, or `None` when it fails.
+fn git(folder: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
