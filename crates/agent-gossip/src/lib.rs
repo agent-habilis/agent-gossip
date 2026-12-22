@@ -29,6 +29,12 @@
 //! # }
 //! ```
 
+// The futures of the a2a handlers nest deeper than the default limit of 128 on x86_64 Linux: the
+// layout query needs a limit of 160 there (128 fails, 160 passes) and a limit of 100 on aarch64 macOS
+// (90 fails, 100 passes). No single `.await` caused it: boxing 9 of our async fns at 30 call sites did not
+// lower the limit.
+#![recursion_limit = "256"]
+
 // Curated public protocol surface. These types live in the engine crate
 // (`habilis-network`); re-exporting them from this crate root keeps the
 // externally-visible `agent_gossip::` API stable across the engine split.
