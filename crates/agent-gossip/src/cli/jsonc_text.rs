@@ -197,6 +197,16 @@ impl JsoncText {
         Ok(())
     }
 
+    /// Whether the list at `container.name` holds no entry and no comment.
+    ///
+    /// # Errors
+    /// `container` is not an object, or `container.name` is not a list.
+    pub(crate) fn list_is_bare(&self, container: &str, name: &str) -> Result<bool> {
+        Ok(self.list(container, name)?.is_some_and(|list| {
+            list.members.is_empty() && self.text[list.open + 1..list.close].trim().is_empty()
+        }))
+    }
+
     /// The list at `container.name`, its entries as members with no key.
     fn list(&self, container: &str, name: &str) -> Result<Option<Object>> {
         let Some(inner) = self.container(container)? else {

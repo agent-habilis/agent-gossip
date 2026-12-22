@@ -106,8 +106,8 @@ impl AgyGrants {
     }
 
     /// `text` with our grants in `permissions.allow` replaced by `add`, every
-    /// other byte as it was, comments in the list included. An empty list
-    /// goes, and so does a `permissions` left empty, so removing every grant
+    /// other byte as it was, comments in the list included. A list left with
+    /// no entry and no comment goes, and so does a `permissions` left empty, so removing every grant
     /// of ours gives back a file that had none.
     fn edit(&self, text: &str, add: &[&str]) -> Result<String> {
         let mut config = JsoncText::parse(text)?;
@@ -118,12 +118,8 @@ impl AgyGrants {
         for entry in add {
             config.push_to_list("permissions", "allow", entry)?;
         }
-        let left = config.get("permissions", "allow")?;
-        if left
-            .as_ref()
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(Vec::is_empty)
-        {
+        // A comment left in the list is the person's, so the list stays with it.
+        if config.list_is_bare("permissions", "allow")? {
             config.remove("permissions", "allow")?;
         }
         Ok(config.into_string())
@@ -272,6 +268,22 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).expect("the settings were written"),
             commented,
+            "remove undoes install exactly"
+        );
+    }
+
+    /// A list that holds only the person's note keeps it, and the file stays.
+    #[test]
+    fn a_list_with_only_a_comment_keeps_it_through_install_and_remove() {
+        let commented =
+            "{\n  \"permissions\": {\n    \"allow\": [\n      // my note\n    ]\n  }\n}\n";
+        let path = temp_settings("only-comment", Some(commented));
+        let gossip = grants(path.clone(), &["ping"]);
+        gossip.install().expect("the settings are writable");
+        gossip.remove().expect("the settings are writable");
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some(commented),
             "remove undoes install exactly"
         );
     }
