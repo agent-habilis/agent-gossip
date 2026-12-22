@@ -1416,17 +1416,18 @@ async fn test_a_status_after_the_result_is_refused_on_the_socket() {
     common::CliWorker::new(&mesh, worker_nick).state(&tid, "completed", Some("done"));
 }
 
-/// End to end through the real receive path: after a task closes, a later leg
-/// for it never surfaces at the initiator, first while the initiator still
-/// holds the closed record and again after its sweep reaped it. Anti-entropy
-/// replays reach the same path.
+/// End to end: after a task closes, the worker's daemon refuses a later leg for
+/// it, first while the initiator still holds the closed record and again after
+/// its sweep reaped it, and nothing of it surfaces at the initiator. A replay of
+/// an older leg, which no guard stops, is hidden on the receiving side; the unit
+/// tests of `task_record` cover that.
 ///
 /// The barrier is a msg, a different frame from the status legs, so the
 /// transport does not order them: a late leg delayed past it would pass
 /// vacuously. In practice the legs arrive first, and a leg on the same task,
 /// the stronger barrier, is exactly what the initiator hides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_late_leg_on_a_closed_task_is_not_surfaced() {
+async fn test_a_late_leg_on_a_closed_task_is_refused_and_never_surfaced() {
     // The initiator reaps a closed record 3 s after close; the worker keeps its
     // own for the default 2 min, so it can still send on the task. The worker
     // beats each second while the task is live, so the initiator does not read
@@ -1475,7 +1476,11 @@ async fn test_a_late_leg_on_a_closed_task_is_not_surfaced() {
             .args(["--task-id", &tid, "--state", "working", "--text", text])
             .args(["--progress", "50"]);
         let out = command.output().expect("a2a status failed to spawn");
-        assert!(out.status.success(), "late status refused: {out:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("already ended as completed"),
+            "a closed task takes no more legs, and the worker hears why: {out:?}"
+        );
     };
     // Condition 2: the initiator still holds the closed record.
     late_note("stale while closed");
