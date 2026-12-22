@@ -4283,9 +4283,11 @@ mod approval_tests {
                 cancel_unconfirmed: false,
             },
         );
-        assert!(
-            super::completed_approval(&reaped, &approval(&gone), &bob, &mesh).is_some(),
-            "a reaped completed task answers too"
+        let reaped_answer = super::completed_approval(&reaped, &approval(&gone), &bob, &mesh);
+        assert_eq!(
+            reaped_answer.map(|end| end["task"]["metadata"]["mesh:seq"].clone()),
+            Some(serde_json::json!(4)),
+            "a reaped completed task answers too, with the seq of its end"
         );
 
         let (in_review, open) = opened(TaskPhase::InReview);

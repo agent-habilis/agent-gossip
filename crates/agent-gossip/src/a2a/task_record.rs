@@ -1204,7 +1204,9 @@ pub(crate) fn reconcile_initiator(
     // answer with a newer seq that overtakes a large result still on its way moves the seq past
     // it, so the result lands as a replay; the worker reworks on this node's message anyway.
     if answers_latest && snapshot.seq == Some(rec.peer_seq) {
-        if !phase.is_ended() && phase != rec.phase {
+        // A message of this node leaves the worker working, or where it was: any other phase at
+        // the same seq is no word the worker can give, and an approval is this node's own mark.
+        if matches!(phase, TaskPhase::Working(_)) && rec.phase != TaskPhase::Approved {
             rec.phase = phase;
         }
         return None;
@@ -2673,13 +2675,38 @@ mod tests {
     #[test]
     fn the_answer_to_the_latest_follow_up_settles_a_phase_that_crossed_it() {
         let start = Instant::now();
-        for (answers_latest, after) in [
-            (true, TaskPhase::Working(WorkWait::Free)),
-            (false, TaskPhase::InReview),
+        // (the record's phase, the snapshot's wait, whether it answers the latest leg, the phase
+        // after): only a move to working is the worker's word on this node's message, and this
+        // node's approval is its own.
+        for (before, waiting, answers_latest, after) in [
+            (
+                TaskPhase::InReview,
+                Waiting::Nobody,
+                true,
+                TaskPhase::Working(WorkWait::Free),
+            ),
+            (
+                TaskPhase::InReview,
+                Waiting::Nobody,
+                false,
+                TaskPhase::InReview,
+            ),
+            (
+                TaskPhase::Approved,
+                Waiting::Nobody,
+                true,
+                TaskPhase::Approved,
+            ),
+            (
+                TaskPhase::InReview,
+                Waiting::Initiator,
+                true,
+                TaskPhase::InReview,
+            ),
         ] {
             let mut tasks = working_task_we_opened(start);
             if let Some(rec) = tasks.get_mut(&tid()) {
-                rec.phase = TaskPhase::InReview;
+                rec.phase = before;
                 rec.peer_seq = 4;
             }
             let notice = super::reconcile_initiator(
@@ -2687,7 +2714,10 @@ mod tests {
                 super::ReconcileParams {
                     task_id: &tid(),
                     peer_key: &peer_key("calm-otter"),
-                    snapshot: snapshot_at(TaskState::Working, 4),
+                    snapshot: super::Snapshot {
+                        waiting,
+                        ..snapshot_at(TaskState::Working, 4)
+                    },
                     now: start,
                     answers_latest,
                 },
@@ -2696,7 +2726,7 @@ mod tests {
             assert_eq!(
                 tasks[&tid()].phase,
                 after,
-                "answers latest: {answers_latest}"
+                "only the worker's move to working settles it ({before:?}, {waiting:?}, {answers_latest})"
             );
         }
     }

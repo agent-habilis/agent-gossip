@@ -27,7 +27,7 @@ use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{GraphRole, TaskListFile};
-use crate::a2a::task_phase::TaskPhase;
+use crate::a2a::task_phase::{PhaseLeg, TaskPhase};
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
@@ -466,9 +466,11 @@ impl A2aApp {
             leg, mut delivered, ..
         } in queue
         {
-            // A leg whose send failed never reached the peer, and its agent heard so.
+            // A leg whose send failed never reached the peer, and its agent heard so. An approval
+            // proves only the result it approves, not a later leg that failed.
             let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
-            if proven || !failed {
+            let result = task_record::own_phase_leg(&leg.echo) == Some(PhaseLeg::Result);
+            if !failed || (proven && result) {
                 broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
             }
         }
@@ -699,7 +701,11 @@ impl A2aApp {
                 .get(&follow_up.task_id)
                 .is_some_and(|rec| rec.seq == follow_up.seq)
         });
-        let latest_task = latest.map(|follow_up| follow_up.task_id.clone());
+        // An approval's answer shows the worker before its completion, or a worker that completes
+        // by hand: it settles no phase, and the approval stays until the end.
+        let latest_task = latest
+            .filter(|follow_up| !follow_up.approves)
+            .map(|follow_up| follow_up.task_id.clone());
         // The worker refused the approval: take it back, unless a later leg of this node already
         // replaced it.
         let refused = latest.filter(|follow_up| follow_up.approves && is_error_reply(body));

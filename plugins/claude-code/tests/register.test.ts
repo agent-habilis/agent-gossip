@@ -1588,10 +1588,11 @@ test('a park that only a reply showed is pushed once as a park, with nothing owe
     peer: 'bob-ray',
     state: 'working',
     waiting: 'initiator',
+    text: 'standing by',
     wakes: true,
   } as never;
   expect(formatPushPrompt(room, [gap])).toBe(
-    `💬 task parked from <bob-ray> in #cairn-trace (task_id=t-2) ${PARKED_CUE}`,
+    `💬 task parked from <bob-ray> in #cairn-trace (task_id=t-2): standing by ${PARKED_CUE}`,
   );
 });
 

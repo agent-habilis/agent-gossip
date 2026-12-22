@@ -471,7 +471,8 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
       lines.push(`💬 task timeout in ${where} (task_id=${ev.task_id ?? ''}): ${ev.reason ?? 'unknown'}`);
     } else if (ev.event === 'task_gap' && ev.waiting === 'initiator') {
       // A park that reached this node only through a reply: heard once, and nothing is owed.
-      lines.push(`💬 task parked from ${formatNickRef(ev.peer ?? ev.author)} in ${where} (task_id=${ev.task_id ?? ''}) ${PARKED_CUE}`);
+      const note = ev.text ? `: ${ev.text}` : '';
+      lines.push(`💬 task parked from ${formatNickRef(ev.peer ?? ev.author)} in ${where} (task_id=${ev.task_id ?? ''})${note} ${PARKED_CUE}`);
     } else if (ev.event === 'checkin_due' || ev.event === 'task_gap') {
       const state = ev.state ? `, state=${ev.state}` : '';
       const text = ev.text ? `: ${ev.text}` : '';
