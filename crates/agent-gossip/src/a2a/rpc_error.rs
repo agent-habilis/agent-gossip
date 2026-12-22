@@ -316,22 +316,36 @@ pub(crate) async fn cancel_task(
     if let Some(refusal) = cancel_refusal(app, task_id) {
         return Err(refusal);
     }
-    let (echo, pending) = emit_task_status(
+    let sent = emit_task_status(
         crate::a2a::broadcast_params::TaskStatusParams {
             mesh,
             author,
             task_id,
             leg: super::WorkerLeg::canceled("canceled"),
             echo: StatusEcho::Decided,
-            app,
+            app: &mut *app,
         },
         state,
         sender,
         output,
     )
-    .await
-    .map_err(|error| RpcError::internal(&error.to_string()))?;
-    log_pending(pending, FailureLog::Warn);
+    .await;
+    let first_leg = match sent {
+        Ok((echo, pending)) => {
+            log_pending(pending, FailureLog::Warn);
+            Some(echo.id.as_str().to_owned())
+        }
+        Err(error) => {
+            tracing::warn!(target: "agent_gossip::a2a", %task_id, %error, "the cancel leg did not leave: a sync or a beat of the peer sends it");
+            // The end that goes out later needs a seq that the peer does not hold.
+            if let Some(seq) = task_record::next_seq(&app.tasks, task_id) {
+                task_record::take_seq(&mut app.tasks, task_id, seq);
+            }
+            let own_key = state.identity().author_key();
+            app.surface_own_cancel(task_id, (author, &own_key), mesh);
+            None
+        }
+    };
     // The task is canceled in our record whether or not the leg left or
     // arrives: a cancel is the decision of the canceller, not a copy of a
     // state of the peer. Awaiting the dial here would stop the event loop.
@@ -346,7 +360,7 @@ pub(crate) async fn cancel_task(
     task_record::record_own_cancel(&mut app.tasks, task_id, std::time::Instant::now());
     if let Some(peer_key) = app.tasks.get(task_id).map(|rec| rec.peer_key) {
         app.unconfirmed_cancels
-            .add(task_id.clone(), peer_key, Some(echo.id.as_str().to_owned()));
+            .add(task_id.clone(), peer_key, first_leg);
     }
     app.tasks
         .get(task_id)

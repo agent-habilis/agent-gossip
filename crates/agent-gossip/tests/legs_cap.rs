@@ -1,5 +1,7 @@
 //! Integration tests for the caps on the own legs that wait for their send.
 
+use std::time::{Duration, Instant};
+
 use agent_gossip::MAX_MESSAGE_SIZE;
 use agent_gossip_test_fixtures as common;
 use common::Node;
@@ -103,4 +105,54 @@ fn a_content_leg_past_the_unsent_legs_cap_is_refused_with_the_reason() {
         "a node with the default cap sends its split content leg: {}",
         String::from_utf8_lossy(&accepted.stderr)
     );
+}
+
+/// A cancel is the decision of the canceller, so it holds even when its leg cannot leave: here a cap
+/// of 0 refuses the leg. The canceller's task list ends the row at once, and the worker, which beats
+/// on a task that is over, gets the cancel then.
+#[test]
+fn a_cancel_whose_leg_cannot_leave_still_ends_the_task_on_both_sides() {
+    let _serial = common::serial_guard();
+    let (alice, mesh) = Node::create_flags("itest-cancel-cap", &[("--own-legs-cap", "0")]);
+    let bob = Node::join_flags(&mesh, "cancel-cap-bob", &[("--task-keepalive-secs", "1")]);
+    for node in [&alice, &bob] {
+        assert!(node.wait_ready(&mesh), "{} must be ready", node.nickname);
+    }
+    let task_id = common::cli_task_create(&mesh, &alice.nickname, &bob.nickname, "never mind");
+
+    let params = serde_json::json!({ "id": task_id }).to_string();
+    let mut command = common::test_cmd();
+    command
+        .args(["a2a", "call", "--gossip", &mesh])
+        .args(["--nickname", &alice.nickname, "--to", &bob.nickname])
+        .args(["--method", "CancelTask", "--params", &params]);
+    let canceled = command
+        .output()
+        .expect("the test binary must start, or no answer can be read");
+    let reply = String::from_utf8_lossy(&canceled.stdout);
+    assert!(
+        reply.contains("TASK_STATE_CANCELED"),
+        "the refused leg does not refuse the cancel: {reply} {}",
+        String::from_utf8_lossy(&canceled.stderr)
+    );
+
+    let ends = |node: &Node, own: bool| {
+        let polled = common::cli_poll(&mesh, &node.nickname, Some("0"));
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&polled).expect("poll returns a JSON array");
+        let of_task = events
+            .iter()
+            .filter(|event| event["event"] == "task" && event["task_id"] == task_id.as_str());
+        of_task
+            .filter(|event| {
+                event["state"] == "canceled" && (event["self"] == serde_json::json!(true)) == own
+            })
+            .count()
+    };
+    assert_eq!(ends(&alice, true), 1, "the row of alice ends at the call");
+    let deadline = Instant::now() + common::MSG_TIMEOUT;
+    while ends(&bob, false) == 0 {
+        assert!(Instant::now() < deadline, "bob never heard of the cancel");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
