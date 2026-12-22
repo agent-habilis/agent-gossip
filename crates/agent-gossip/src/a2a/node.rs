@@ -1265,6 +1265,9 @@ fn ingest_remote_message(
     {
         app.settle_own_legs_of(task_id);
     }
+    if let Some(refusal) = approval_refusal(app, payload, request.key) {
+        return Err(refusal);
+    }
     let approves = approves_review(app, payload, request.key);
     let RemoteLeg {
         task_id,
@@ -1324,6 +1327,33 @@ fn approves_review(app: &A2aApp, payload: &crate::a2a::Message, requester: &Auth
                     .get(task_id)
                     .is_some_and(|rec| rec.phase == TaskPhase::InReview)
         })
+}
+
+/// The refusal of an approval from the task's initiator that finds no result in review on this
+/// worker: the two sides disagree about the phase, which the worker's next leg mends. Taken as a
+/// follow-up, it would reach the worker's agent as a request for changes that nobody sent; refused
+/// before it is taken in, it moves nothing here, and the initiator's agent learns at once. A task
+/// that ended is left to the usual answer, which shows how it ended.
+fn approval_refusal(
+    app: &A2aApp,
+    payload: &crate::a2a::Message,
+    requester: &AuthorKey,
+) -> Option<RpcError> {
+    let task_id = payload
+        .task_id
+        .as_ref()
+        .filter(|_| status_update_params::is_approval(payload))?;
+    let rec = app
+        .tasks
+        .get(task_id)
+        .filter(|rec| rec.role == task_record::TaskRole::Receiver && rec.peer_key == *requester)?;
+    let disagrees = !rec.phase.is_ended() && rec.phase != TaskPhase::InReview;
+    disagrees.then(|| {
+        RpcError::invalid_params(&format!(
+            "task {task_id} has no result in review on its worker, which shows it {}: the approval was not taken. Send a follow-up without approve to say what you want",
+            rec.state().friendly_name()
+        ))
+    })
 }
 
 /// Complete the task that the initiator approved, as the worker's agent would after reading the
@@ -1917,6 +1947,14 @@ mod classify_tests {
             !super::approves_review(&app, &approval, &initiator),
             "a task that works waits on no review"
         );
+        assert!(
+            super::approval_refusal(&app, &approval, &initiator).is_some(),
+            "and its initiator hears that the approval was not taken"
+        );
+        assert!(
+            super::approval_refusal(&app, &approval, &key("bystander")).is_none(),
+            "a third peer is refused as no party, elsewhere"
+        );
         app.tasks
             .get_mut(&task_id)
             .expect("the brief opened the record")
@@ -1924,6 +1962,10 @@ mod classify_tests {
         assert!(
             super::approves_review(&app, &approval, &initiator),
             "the task's own initiator may close what waits on it"
+        );
+        assert!(
+            super::approval_refusal(&app, &approval, &initiator).is_none(),
+            "an approval of a result in review is taken"
         );
         assert!(
             !super::approves_review(&app, &approval, &key("bystander")),
