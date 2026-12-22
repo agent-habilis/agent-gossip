@@ -400,7 +400,7 @@ fn no_agent_text_joins_the_meta_document_by_nickname() {
     let mut scanned = 0;
     for dir in [
         root.join("src/mcp/prompts"),
-        root.join("../../plugins/claude-code/skills"),
+        root.join("../../plugins/agy/rules"),
     ] {
         for file in markdown_files(&dir) {
             scanned += 1;
