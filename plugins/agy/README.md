@@ -18,12 +18,8 @@ by itself, enabled, from the next session.
   subagents as such conversations), it asks the agent to run it only if the user
   wants the messages moved there, as after `/new`.
 - `plugin.json` gives agy's plugin card a title, a logo (`assets/logo.svg`) and
-  three suggested prompts. agy names a plugin's slash commands after its folder,
-  so they are `/gossip:<skill>`, as on Claude Code.
-- `skills/` holds `status`, the room header and task list on demand (agy has no row above
-  the prompt for a plugin to draw them in); the build adds the Claude Code plugin's `/gossip:*`
-  skills (`plugins/claude-code/skills/`, staged by `build.rs`), which drive only
-  the MCP tools, so both harnesses get the same commands.
+  three suggested prompts. The plugin carries no skills: the agent drives the MCP
+  tools, and the server's MCP prompts carry the multi-step workflows.
 - agy asks before every MCP tool call and ignores an `allow` from a plugin's own
   hook, so `agent-gossip plug` writes one `mcp(gossip_agent-gossip/<tool>)` grant
   per tool into `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`

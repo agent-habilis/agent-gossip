@@ -12,7 +12,7 @@ use agent_gossip_test_fixtures::bin;
 
 /// The line an old skill's failing call prints on stderr, word for word: the
 /// user reads it in the harness after an upgrade they made with brew alone.
-const UPGRADED: &str = "agent-gossip was upgraded: the gossip-* skills are replaced by the gossip plugin and MCP server. Start a new session (Claude Code: /reload-plugins), then use /gossip:join; if it is missing, run `agent-gossip plug`. Rooms from before the upgrade must be joined again.";
+const UPGRADED: &str = "agent-gossip was upgraded: the gossip-* skills are replaced by the gossip plugin and MCP server. Start a new session (Claude Code: /reload-plugins), then ask the agent to join a gossip; if it has no gossip tools, run `agent-gossip plug`. Rooms from before the upgrade must be joined again.";
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/retired-skills");
 

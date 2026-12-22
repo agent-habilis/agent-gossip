@@ -126,18 +126,13 @@ export interface GossipCommand {
 }
 
 /**
- * A command from one of the Claude Code plugin's `/gossip:*` skills, so both harnesses run the same
- * brief: `SKILL.md`'s description, and its body with the commands spelled the pi way (`/gossip-*`).
- * `null` when the file has no frontmatter.
+ * A command from one of the server's playbooks (its MCP prompts), so pi runs the same brief as any MCP
+ * client: `/gossip-<name>`, described by the playbook's first line. CRLF line ends read as LF.
  */
-export function skillCommand(skill: string, markdown: string): GossipCommand | null {
-  // A checkout with CRLF line ends (git's autocrlf on Windows) must still give every command.
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(markdown);
-  if (!match) return null;
-  const description = /^description:\s*(.+)$/m.exec(match[1] ?? '')?.[1]?.trim() ?? '';
-  const brief = (match[2] ?? '').replaceAll('/gossip:', '/gossip-').trim();
-  const usage = /💬 usage: `([^`]+)`/.exec(brief)?.[1];
-  return { name: `gossip-${skill}`, description, brief, usage: usage ? `💬 usage: ${usage}` : undefined };
+export function promptCommand(name: string, markdown: string): GossipCommand {
+  const brief = markdown.replaceAll('\r\n', '\n').trim();
+  const description = brief.split('\n', 1)[0]?.trim() ?? '';
+  return { name: `gossip-${name}`, description, brief };
 }
 
 /** The turn a command starts: its brief with the arguments after it, or its usage when it needs one. */

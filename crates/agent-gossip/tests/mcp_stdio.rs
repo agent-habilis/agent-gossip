@@ -2692,7 +2692,7 @@ fn gossip_info_finds_the_key_of_a_room_that_the_cli_started() {
     );
 }
 
-/// `/gossip:topology` draws the mesh through this tool, so a host with no
+/// An agent draws the mesh through this tool, so a host with no
 /// shell still gets the drawing.
 #[test]
 fn gossip_topology_draws_the_mesh() {

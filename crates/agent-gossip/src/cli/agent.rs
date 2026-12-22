@@ -268,8 +268,7 @@ impl Integration {
     }
 }
 
-/// agy names a plugin's commands after its folder, so `gossip` gives the same
-/// `/gossip:*` commands as Claude Code.
+/// The folder of agy's plugin, which names its MCP server ([`AGY_SERVER_NAME`]).
 const AGY_PLUGIN_DIR: &str = ".gemini/config/plugins/gossip";
 
 /// agy names a plugin's MCP server `<plugin folder>_<server>`: the folder of

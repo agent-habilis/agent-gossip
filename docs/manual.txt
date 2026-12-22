@@ -906,8 +906,7 @@ COMMANDS
                   another becomes ready when that dependency completes.
                   A dropped subtask takes its dependents with it.
 
-              Driven by the orchestrate MCP prompt (/gossip:orchestrate in
-              Claude Code); the wire legs are
+              Driven by the orchestrate MCP prompt; the wire legs are
               the a2a subcommands above.
 
        peers --gossip GOSSIP --nickname NAME
@@ -998,7 +997,7 @@ COMMANDS
               With --draw, print a text drawing instead: one box per peer, the
               path of each peer on its edge, and the links between the other
               peers. Warnings go to stderr, one `warning:` line each. The
-              /gossip:topology command of the Claude Code plugin runs this.
+              gossip_topology MCP tool draws the same.
 
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.

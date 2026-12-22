@@ -20,7 +20,7 @@ import {
   resolveBin,
   roomEtiquette,
   shortToolName,
-  skillCommand,
+  promptCommand,
   widgetLines,
 } from './core';
 import {
@@ -94,29 +94,20 @@ function firstExisting(candidates: string[]): string | null {
 }
 
 /**
- * The `/gossip-*` commands: the Claude Code plugin's `/gossip:*` skills, which `build.rs` stages next
- * to this file, and the server's `receive` playbook. One source for both harnesses.
+ * The `/gossip-*` commands: the server's playbooks, which `build.rs` stages next to this file, so pi
+ * runs the same briefs that every MCP client gets as prompts.
  */
 function loadCommands(): GossipCommand[] {
-  const commands: GossipCommand[] = [];
-  const skills = firstExisting([path.join(HERE, 'skills'), path.join(HERE, '../../claude-code/skills')]);
-  for (const skill of skills ? fs.readdirSync(skills).sort() : []) {
-    try {
-      const command = skillCommand(skill, fs.readFileSync(path.join(skills ?? '', skill, 'SKILL.md'), 'utf8'));
-      if (command) commands.push(command);
-    } catch {
-      // A folder with no SKILL.md is no command.
-    }
-  }
-  const receive = firstExisting([
-    path.join(HERE, 'prompts/receive.md'),
-    path.join(HERE, '../../../crates/agent-gossip/src/mcp/prompts/receive.md'),
+  const prompts = firstExisting([
+    path.join(HERE, 'prompts'),
+    path.join(HERE, '../../../crates/agent-gossip/src/mcp/prompts'),
   ]);
-  if (receive) {
-    const brief = fs.readFileSync(receive, 'utf8').trim();
-    commands.push({ name: 'gossip-receive', description: 'Stand by for room messages and tasks', brief });
-  }
-  return commands;
+  if (!prompts) return [];
+  return fs
+    .readdirSync(prompts)
+    .filter((file) => file.endsWith('.md'))
+    .sort()
+    .map((file) => promptCommand(file.replace(/\.md$/, ''), fs.readFileSync(path.join(prompts, file), 'utf8')));
 }
 
 export default function agentGossip(pi: ExtensionAPI) {

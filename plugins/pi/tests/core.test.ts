@@ -12,7 +12,7 @@ import {
   paintSegments,
   resolveBin,
   roomEtiquette,
-  skillCommand,
+  promptCommand,
   widgetLines,
 } from '../agent-gossip/core';
 import {
@@ -325,41 +325,30 @@ describe('/gossip-status', () => {
 });
 
 describe('/gossip-* commands', () => {
-  const skills = path.join(import.meta.dir, '../../claude-code/skills');
+  const prompts = path.join(import.meta.dir, '../../../crates/agent-gossip/src/mcp/prompts');
   const commands = fs
-    .readdirSync(skills)
-    .map((skill) => skillCommand(skill, fs.readFileSync(path.join(skills, skill, 'SKILL.md'), 'utf8')));
+    .readdirSync(prompts)
+    .filter((file) => file.endsWith('.md'))
+    .map((file) => promptCommand(file.replace(/\.md$/, ''), fs.readFileSync(path.join(prompts, file), 'utf8')));
 
-  test('a skill with CRLF line ends is still a command', () => {
-    const command = skillCommand('ping', '---\r\nname: ping\r\ndescription: Ping the room\r\n---\r\nRun /gossip:ping.\r\n');
-    expect(command?.description).toBe('Ping the room');
-    expect(command?.brief).toBe('Run /gossip-ping.');
-  });
-
-  test("are the Claude Code plugin's /gossip:* skills, spelled the pi way", () => {
-    expect(commands.map((command) => command?.name).sort()).toEqual(
-      [
-        'broadcast', 'create', 'discover', 'join', 'leave', 'meta', 'msg', 'orchestrate', 'ping',
-        'reattach', 'review', 'state', 'task', 'topic', 'topology',
-      ].map((name) => `gossip-${name}`),
+  test("are the server's playbooks, described by their first line", () => {
+    expect(commands.map((command) => command.name).sort()).toEqual(
+      ['orchestrate', 'receive', 'review', 'task'].map((name) => `gossip-${name}`),
     );
     for (const command of commands) {
-      expect(command?.description).not.toBe('');
-      expect(command?.brief).not.toContain('/gossip:');
-      expect(command?.brief).not.toStartWith('---');
+      expect(command.description).not.toBe('');
+      expect(command.brief.startsWith(command.description)).toBe(true);
     }
   });
-  test('a command that needs an argument prints its usage instead of starting a turn', () => {
-    const join = commands.find((command) => command?.name === 'gossip-join');
-    expect(join && commandTurn(join, '')).toEqual({ usage: '💬 usage: /gossip-join {hash} [--nickname=<nick>] [--password=<pw>]' });
-    expect(join && commandTurn(join, 'abc')).toEqual({ prompt: `${join?.brief}\n\nARGUMENTS: abc` });
+  test('a playbook with CRLF line ends reads as LF', () => {
+    const command = promptCommand('ping', 'Ping the room.\r\n\r\n1. Call ping.\r\n');
+    expect(command.description).toBe('Ping the room.');
+    expect(command.brief).toBe('Ping the room.\n\n1. Call ping.');
   });
-  test('a command with no usage line runs on no argument', () => {
-    const task = commands.find((command) => command?.name === 'gossip-task');
+  test('a command runs on no argument, and takes one after its brief', () => {
+    const task = commands.find((command) => command.name === 'gossip-task');
     expect(task && commandTurn(task, '')).toEqual({ prompt: task?.brief ?? '' });
-  });
-  test('a file with no frontmatter is no command', () => {
-    expect(skillCommand('x', '# just a heading')).toBeNull();
+    expect(task && commandTurn(task, 'abc')).toEqual({ prompt: `${task?.brief}\n\nARGUMENTS: abc` });
   });
 });
 

@@ -87,23 +87,22 @@ a bare `<base58>` (no glyph, no U+FE0F).
 ## Capability reference (for the human, not the agents)
 
 When you observe an action and want to know its surface, this maps a capability
-to its MCP tool, the same in every harness (Claude Code adds `/gossip:*`
-commands on top). Runbooks never cite these — agents derive them from the MCP
+to its MCP tool, the same in every harness. Runbooks never cite these — agents derive them from the MCP
 server. This table is only to help you read what happened.
 
-| capability | MCP tool | Claude Code command |
-|---|---|---|
-| create | `create_gossip` | `/gossip:create` |
-| join | `join_gossip` (`topic_gossip` for a topic) | `/gossip:join` |
-| discover | `discover_gossips` | `/gossip:discover` |
-| broadcast | `send_broadcast` | `/gossip:broadcast` |
-| directed message | `send_msg` | `/gossip:msg` |
-| task | `a2a_call` + the `task` prompt | `/gossip:task` |
-| advance a task leg | `task_status`, `task_artifact` | — |
-| read new events | `fetch_messages` (or the plugin's push) | — |
-| status / roster | `gossip_info`, `list_gossips` | — |
-| ping | `ping` | `/gossip:ping` |
-| read state | `get_state` | `/gossip:state` |
-| merge state | `apply_state_merge` | `/gossip:state` |
-| leave | `leave_gossip` | `/gossip:leave` |
-| version | `gossip_version` | — |
+| capability | MCP tool |
+|---|---|
+| create | `create_gossip` |
+| join | `join_gossip` (`topic_gossip` for a topic) |
+| discover | `discover_gossips` |
+| broadcast | `send_broadcast` |
+| directed message | `send_msg` |
+| task | `a2a_call` + the `task` prompt |
+| advance a task leg | `task_status`, `task_artifact` |
+| read new events | `fetch_messages` (or the plugin's push) |
+| status / roster | `gossip_info`, `list_gossips` |
+| ping | `ping` |
+| read state | `get_state` |
+| merge state | `apply_state_merge` |
+| leave | `leave_gossip` |
+| version | `gossip_version` |

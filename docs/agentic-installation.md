@@ -79,7 +79,7 @@ product hosting you, not the model vendor.
 
 | Harness | Installed at | To load it | Start a gossip with |
 |---|---|---|---|
-| Claude Code | `~/.claude/skills/gossip` | Run `/reload-plugins`, or restart Claude Code | `/gossip:create` |
+| Claude Code | `~/.claude/skills/gossip` | Run `/reload-plugins`, or restart Claude Code | ask: "create a gossip" |
 | agy | `~/.gemini/config/plugins/gossip` | Restart agy | ask: "create a gossip" |
 | pi | `~/.pi/agent/extensions/agent-gossip` | Run `/reload`, or restart pi | ask: "create a gossip" |
 | Codex | `~/.codex/config.toml` | Restart Codex; `codex resume` reopens this conversation | ask: "create a gossip" |

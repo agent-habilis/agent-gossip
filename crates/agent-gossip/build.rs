@@ -53,22 +53,9 @@ const PLUGINS: &[(&str, &str)] = &[
     ("pi/agent-gossip", "pi-extension"),
 ];
 
-/// Folders one plugin borrows from another at staging: the agy plugin serves the
-/// Claude Code plugin's `/gossip:*` skills, which drive only the MCP tools, and
-/// the pi extension reads them as its `/gossip-*` commands, so every harness gets
-/// the same commands from one source.
-const SHARED: &[(&str, &str)] = &[
-    ("claude-code/skills", "agy-plugin/skills"),
-    ("claude-code/skills", "pi-extension/skills"),
-];
-
-/// The server playbook the pi extension runs as `/gossip-receive`, which no
-/// skill carries. The Claude Code plugin leaves it out: its push makes it moot.
-const PI_PLAYBOOK: &str = "receive.md";
-
-/// The skills that run a server playbook carry its text word for word, so the
-/// `/gossip:*` command and the MCP prompt of the same name never drift apart.
-const PLAYBOOK_SKILLS: &[&str] = &["orchestrate", "review", "task"];
+/// The server's playbooks, which the pi extension serves as its `/gossip-*` commands: pi lists no
+/// MCP prompts of a server whose tools it declares directly.
+const PI_PROMPTS: &[&str] = &["orchestrate.md", "receive.md", "review.md", "task.md"];
 
 fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
@@ -77,16 +64,14 @@ fn main() {
         let dest = out_dir.join(staged);
         stage_plugin(&plugins_dir().join(source), &dest);
     }
-    for (source, staged) in SHARED {
-        copy_plugin_tree(&plugins_dir().join(source), &out_dir.join(staged));
-    }
     let pi_prompts = out_dir.join("pi-extension/prompts");
     std::fs::create_dir_all(&pi_prompts)
         .unwrap_or_else(|error| panic!("mkdir {}: {error}", pi_prompts.display()));
-    let playbook = prompts_dir().join(PI_PLAYBOOK);
-    std::fs::copy(&playbook, pi_prompts.join(PI_PLAYBOOK))
-        .unwrap_or_else(|error| panic!("copy {}: {error}", playbook.display()));
-    check_playbook_skills();
+    for prompt in PI_PROMPTS {
+        let playbook = prompts_dir().join(prompt);
+        std::fs::copy(&playbook, pi_prompts.join(prompt))
+            .unwrap_or_else(|error| panic!("copy {}: {error}", playbook.display()));
+    }
     for (_, staged) in PLUGINS {
         let dest = out_dir.join(staged);
         hash_dir(&dest, &dest, &mut hasher);
@@ -127,24 +112,6 @@ fn plugins_dir() -> PathBuf {
 fn prompts_dir() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     Path::new(&manifest_dir).join("src/mcp/prompts")
-}
-
-/// Fail the build when a playbook skill no longer carries its prompt's text.
-fn check_playbook_skills() {
-    for name in PLAYBOOK_SKILLS {
-        let prompt_path = prompts_dir().join(format!("{name}.md"));
-        let skill_path = plugins_dir().join(format!("claude-code/skills/{name}/SKILL.md"));
-        let prompt = std::fs::read_to_string(&prompt_path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", prompt_path.display()));
-        let skill = std::fs::read_to_string(&skill_path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", skill_path.display()));
-        assert!(
-            skill.contains(prompt.trim()),
-            "{} must carry {} word for word: copy the prompt into the skill",
-            skill_path.display(),
-            prompt_path.display(),
-        );
-    }
 }
 
 /// Copy one plugin folder into `dest`, skipping `SKIP` entries, and stamp the

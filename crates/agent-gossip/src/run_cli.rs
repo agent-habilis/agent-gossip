@@ -44,7 +44,7 @@ pub async fn run_cli() -> Result<(), CliError> {
 /// upgrade` alone and the session still holds the old skills, so it says what
 /// changed and what to do. It goes to stderr, because stdout is the command's
 /// own product.
-const UPGRADED: &str = "agent-gossip was upgraded: the gossip-* skills are replaced by the gossip plugin and MCP server. Start a new session (Claude Code: /reload-plugins), then use /gossip:join; if it is missing, run `agent-gossip plug`. Rooms from before the upgrade must be joined again.";
+const UPGRADED: &str = "agent-gossip was upgraded: the gossip-* skills are replaced by the gossip plugin and MCP server. Start a new session (Claude Code: /reload-plugins), then ask the agent to join a gossip; if it has no gossip tools, run `agent-gossip plug`. Rooms from before the upgrade must be joined again.";
 
 /// The words of every 0.20.0 skill's session start and bell re-arm, which this
 /// binary no longer has.
