@@ -12,6 +12,10 @@ use crate::process_ref::{ProcessLife, ProcessRef};
 /// How often a daemon that holds the claim of its session checks whether it serves yet.
 const READY_CHECK_EVERY: Duration = Duration::from_millis(50);
 
+/// How long a start waits for another start of its session to serve. Below the 30 s that the `--detach`
+/// launcher waits for its daemon, so the launcher hears this refusal and not a timeout.
+const CLAIM_WAIT: Duration = Duration::from_secs(20);
+
 const LOCK_PREFIX: &str = "session-";
 const LOCK_SUFFIX: &str = ".lock";
 
@@ -25,11 +29,24 @@ pub(super) struct SessionClaim {
 
 impl SessionClaim {
     pub(super) fn take(owner: ProcessRef) -> Result<Self> {
-        Self::take_in(&crate::runtime_base(), owner)
+        Self::take_in(&crate::runtime_base(), owner, CLAIM_WAIT)
     }
 
-    fn take_in(base: &Path, owner: ProcessRef) -> Result<Self> {
-        let lock = runtime_lock::hold(base, &lock_name(owner))?;
+    /// The claim, once no other start of the session holds it, waiting up to `wait`: a start that
+    /// holds it serves soon, and then its room is the refusal.
+    fn take_in(base: &Path, owner: ProcessRef, wait: Duration) -> Result<Self> {
+        let deadline = std::time::Instant::now() + wait;
+        let lock = loop {
+            if let Some(lock) = runtime_lock::try_hold(base, &lock_name(owner))? {
+                break lock;
+            }
+            if std::time::Instant::now() >= deadline {
+                anyhow::bail!(
+                    "another start of this session is still under way — a session is in one gossip at a time"
+                );
+            }
+            std::thread::sleep(READY_CHECK_EVERY);
+        };
         if let Some(refusal) = refusal_in(base, owner) {
             anyhow::bail!("{refusal}");
         }
@@ -161,7 +178,7 @@ mod tests {
         let owner = own();
         plant_room(&base, owner);
 
-        let refused = SessionClaim::take_in(&base, owner).map(drop);
+        let refused = SessionClaim::take_in(&base, owner, super::CLAIM_WAIT).map(drop);
 
         let _ = std::fs::remove_dir_all(&base);
         let error = refused
@@ -182,7 +199,7 @@ mod tests {
         };
         plant_room(&base, other);
 
-        let taken = SessionClaim::take_in(&base, own()).map(drop);
+        let taken = SessionClaim::take_in(&base, own(), super::CLAIM_WAIT).map(drop);
 
         let _ = std::fs::remove_dir_all(&base);
         assert!(taken.is_ok(), "each session has its own room: {taken:?}");
@@ -202,7 +219,7 @@ mod tests {
                 let at_once = Arc::clone(&at_once);
                 std::thread::spawn(move || {
                     at_once.wait();
-                    let claim = SessionClaim::take_in(&base, owner)?;
+                    let claim = SessionClaim::take_in(&base, owner, super::CLAIM_WAIT)?;
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     plant_room(&base, owner);
                     drop(claim);
@@ -220,6 +237,28 @@ mod tests {
         assert_eq!(
             started, 1,
             "the check and the start are one step: {results:?}"
+        );
+    }
+
+    /// A start still under way past the wait is named, so the caller does not see a bare timeout.
+    #[test]
+    fn a_start_that_holds_the_claim_too_long_is_named_in_the_refusal() {
+        let base = scratch("held");
+        let owner = own();
+        let held = SessionClaim::take_in(&base, owner, super::CLAIM_WAIT)
+            .expect("no other start holds the claim");
+
+        let refused =
+            SessionClaim::take_in(&base, owner, std::time::Duration::from_millis(100)).map(drop);
+
+        drop(held);
+        let _ = std::fs::remove_dir_all(&base);
+        let error = refused
+            .expect_err("the first start still holds the claim")
+            .to_string();
+        assert!(
+            error.contains("another start of this session is still under way"),
+            "{error}"
         );
     }
 
