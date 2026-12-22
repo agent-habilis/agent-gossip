@@ -699,7 +699,7 @@ impl A2aApp {
                 .get(&follow_up.task_id)
                 .is_some_and(|rec| rec.seq == follow_up.seq)
         });
-        let answers_latest = latest.is_some();
+        let latest_task = latest.map(|follow_up| follow_up.task_id.clone());
         // The worker refused the approval: take it back, unless a later leg of this node already
         // replaced it.
         let refused = latest.filter(|follow_up| follow_up.approves && is_error_reply(body));
@@ -708,7 +708,7 @@ impl A2aApp {
             task_record::take_back_approval(&mut self.tasks, &task_id);
         }
         if answered {
-            self.reconcile_returned_task(from_key, body, answers_latest);
+            self.reconcile_returned_task(from_key, body, latest_task.as_ref());
         } else {
             self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
         }
@@ -877,10 +877,17 @@ impl A2aApp {
     /// `GetTask` result is the bare `Task`) with the record that this node holds. A reply that
     /// returns no task, or a task we hold no record of, changes nothing: only dispatch opens a
     /// record on this side.
-    fn reconcile_returned_task(&mut self, peer_key: &AuthorKey, body: &str, answers_latest: bool) {
+    fn reconcile_returned_task(
+        &mut self,
+        peer_key: &AuthorKey,
+        body: &str,
+        latest_task: Option<&TaskId>,
+    ) {
         let Some(returned) = returned_task(body) else {
             return;
         };
+        // Only the task that this node's latest leg went into is answered by it.
+        let answers_latest = latest_task == Some(&returned.id);
         // The worker echoes the label of the brief, so the alarm can name the task, and so can a
         // notice of a gap.
         task_record::set_label(&mut self.tasks, &returned.id, peer_key, returned.label);

@@ -1200,7 +1200,9 @@ pub(crate) fn reconcile_initiator(
     // A message of this node moves the worker's phase without a leg of the worker, so the answer
     // to this node's latest leg shows a phase that the seq alone cannot tell is new: one that
     // crossed a leg of the worker on the way, and only the worker's word can settle it. It is
-    // taken in quietly, since no leg of the worker was lost.
+    // taken in quietly, since no leg of the worker was lost. A known loss on the other path: an
+    // answer with a newer seq that overtakes a large result still on its way moves the seq past
+    // it, so the result lands as a replay; the worker reworks on this node's message anyway.
     if answers_latest && snapshot.seq == Some(rec.peer_seq) {
         if !phase.is_ended() && phase != rec.phase {
             rec.phase = phase;
