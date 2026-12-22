@@ -2,6 +2,7 @@ import { beforeEach, expect, mock, test } from 'bun:test'
 
 const started: string[] = []
 const left: string[] = []
+const said: string[] = []
 
 class FakePeer {
   readonly meshId: string
@@ -18,6 +19,9 @@ class FakePeer {
   leave = async () => {
     if (FakePeer.refuseLeave) throw new Error('relay closed')
     left.push(this.nickname)
+  }
+  goodbye = () => {
+    said.push(this.nickname)
   }
   free = () => {}
 
@@ -41,6 +45,7 @@ beforeEach(async () => {
   await joinMesh('drain')
   started.length = 0
   left.length = 0
+  said.length = 0
 })
 
 test('the room of a created mesh adopts the peer that create made', async () => {
@@ -100,4 +105,13 @@ test('leaving the room leaves the adopted peer', async () => {
   await room.leave()
 
   expect(left).toEqual(['created'])
+})
+
+test('a goodbye reaches the peer in the same stack, with no await', async () => {
+  const room = await joinMesh('mesh-g', { nickname: 'leaver' })
+  room.goodbye()
+
+  // `pagehide` gives a handler no time for a promise: the call must have run
+  // by the time it returns.
+  expect(said).toEqual(['leaver'])
 })

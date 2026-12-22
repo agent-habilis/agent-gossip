@@ -48,22 +48,51 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   // would otherwise join the same mesh a second time, with the first still up.
   let left = false
 
-  void joinMesh(mesh, { nickname }).then(
-    (peer) => {
-      if (left) {
-        void peer.leave()
-        return
-      }
-      joined = peer
-      state.value = { phase: 'ready' }
-    },
-    (error: unknown) => {
-      state.value = {
-        phase: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
-      }
-    },
-  )
+  function open() {
+    void joinMesh(mesh, { nickname }).then(
+      (peer) => {
+        if (left) {
+          void peer.leave()
+          return
+        }
+        joined = peer
+        state.value = { phase: 'ready' }
+      },
+      (error: unknown) => {
+        state.value = {
+          phase: 'failed',
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      },
+    )
+  }
+  open()
+
+  // `leave` waits on timers, and a page that unloads fires none of them: the
+  // other peers would keep this one for the 90 s of the alive timeout. The
+  // goodbye must run in the stack of the handler, with no await before it.
+  function sayGoodbye() {
+    joined?.goodbye()
+  }
+  // A page restored from the back/forward cache has the old mesh no more, and
+  // the goodbye above ended it. This one opens a new mesh in its place.
+  function reopen(event: PageTransitionEvent) {
+    if (!event.persisted || left) return
+    const ended = joined
+    joined = undefined
+    // Frees the ended peer. Its loop is gone, so this has nothing to say.
+    void ended?.leave().catch((error: unknown) => {
+      console.warn('could not free the peer that said goodbye', error)
+    })
+    state.value = { phase: 'connecting' }
+    open()
+  }
+  addEventListener('pagehide', sayGoodbye)
+  addEventListener('pageshow', reopen)
+  using _unload = disposable(() => {
+    removeEventListener('pagehide', sayGoodbye)
+    removeEventListener('pageshow', reopen)
+  })
 
   // One sampler for the whole room. Two would each see part of the picture, and
   // `messages(after)` is a cursor — a second reader would advance it past the

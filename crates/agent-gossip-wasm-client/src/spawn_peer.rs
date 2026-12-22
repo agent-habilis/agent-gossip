@@ -26,6 +26,7 @@ pub(crate) async fn spawn_peer(resolved: Resolved) -> Result<GossipPeer, JsValue
     // engine's registration is host-only anyway.
     let node = Node::spawn(config, driver, None, SignalHandling::Leave);
     let name = node.name().to_string();
+    let goodbye = node.goodbye_handle();
 
     Ok(GossipPeer {
         mesh_id,
@@ -33,5 +34,6 @@ pub(crate) async fn spawn_peer(resolved: Resolved) -> Result<GossipPeer, JsValue
         nickname: author.to_string(),
         inbox,
         node: RefCell::new(Some(node)),
+        goodbye,
     })
 }

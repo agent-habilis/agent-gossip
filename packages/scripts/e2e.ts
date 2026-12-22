@@ -49,10 +49,25 @@ const KEEP_PEER_CONNECTIONS = `(() => {
   }
 })()`
 
+/**
+ * Drops the `pagehide` handlers of a page, so a run can show the test below fail
+ * for the right reason: with no goodbye on unload, no reload delivers a `Left`.
+ */
+const DROP_PAGEHIDE = `(() => {
+  const add = window.addEventListener
+  window.addEventListener = function (type, ...rest) {
+    if (type === 'pagehide') return
+    return add.call(this, type, ...rest)
+  }
+})()`
+
 const opened: Tab[] = []
 /** Each tab is a Chrome of its own, as two people on two computers would have. */
 async function openTab(url: string): Promise<Tab> {
-  const tab = await Tab.open(url, { headless: HEADLESS, beforeLoad: KEEP_PEER_CONNECTIONS })
+  const tab = await Tab.open(url, {
+    headless: HEADLESS,
+    beforeLoad: Bun.env['E2E_DROP_PAGEHIDE'] ? `${KEEP_PEER_CONNECTIONS};${DROP_PAGEHIDE}` : KEEP_PEER_CONNECTIONS,
+  })
   opened.push(tab)
   return tab
 }
@@ -74,6 +89,15 @@ async function navigate(tab: Tab, path: string): Promise<void> {
 
 const waitFor = (tab: Tab, selector: string, timeoutMs = 20_000): Promise<boolean> =>
   tab.waitFor(selector, timeoutMs)
+
+/** Waits until the roster of a tab no longer holds a name. */
+async function waitGone(tab: Tab, name: string, timeoutMs: number): Promise<boolean> {
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await Bun.sleep(100)) {
+    const roster = String(await evaluate(tab, `document.querySelector('[data-peers]').dataset.roster`))
+    if (!roster.includes(name)) return true
+  }
+  return false
+}
 
 /** The console lines of the next `ms` milliseconds, from a clean slate. */
 async function consoleFor(tab: Tab, ms: number): Promise<string[]> {
@@ -555,6 +579,42 @@ await test('a message typed in tab 1 arrives in tab 2', async () => {
 
 await test('a message typed in tab 2 arrives in tab 1', async () => {
   await sendOnce(TAB2, TAB1, 'and hello back')
+})
+
+/**
+ * How many times tab 2 reloads, and how long tab 1 has to see its old name leave. Without
+ * the `Left` of a goodbye, tab 1 keeps the name for the 90 s of the alive timeout.
+ */
+const RELOADS = Number(Bun.env['E2E_RELOADS'] ?? 5)
+const LEFT_WITHIN_MS = 6_000
+/**
+ * The `Left` is a race against the end of the page: about 8 in 100 idle reloads miss it, by
+ * design (the README of habilis-network). So the run reports how many arrived and fails only on a
+ * pattern a race does not make: at least 3 misses and at least 40% of the reloads. A page with no
+ * goodbye handler misses all of them.
+ */
+const MIN_MISSES_TO_FAIL = 3
+const MISS_SHARE_TO_FAIL = 0.4
+
+await test('a reload of tab 2 says goodbye, so tab 1 drops its old name', async () => {
+  let name = 'tabtwo'
+  let delivered = 0
+  for (let round = 1; round <= RELOADS; round += 1) {
+    const next = `reload${String(round).padStart(2, '0')}`
+    await navigate(TAB2, `/app/?mesh=${roomMesh}&nickname=${next}`)
+    const gone = await waitGone(TAB1, name, LEFT_WITHIN_MS)
+    if (gone) delivered += 1
+    console.log(`        round ${round}/${RELOADS}: ${name} ${gone ? 'left' : 'stayed'}`)
+    name = next
+    assert(await waitFor(TAB2, '[data-status=ready]', 60_000), `tab 2 never rejoined as ${name}`)
+    assert(await waitFor(TAB1, `[data-roster*="${name}"]`, 90_000), `tab 1 never saw ${name}`)
+  }
+  console.log(`        goodbye delivered ${delivered}/${RELOADS}`)
+  const missed = RELOADS - delivered
+  assert(
+    missed < MIN_MISSES_TO_FAIL || missed / RELOADS < MISS_SHARE_TO_FAIL,
+    `goodbye delivered ${delivered} of ${RELOADS}: ${missed} missed`,
+  )
 })
 
 await test('no tab panicked', async () => {

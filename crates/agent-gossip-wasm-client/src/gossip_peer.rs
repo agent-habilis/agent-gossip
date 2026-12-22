@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use habilis_network::protocol::{
     DirectorySelection, JoinTarget, LookupOpts, MeshConfig, MeshName, TransportPolicy,
 };
-use habilis_network::runtime::{CreateParams, JoinParams, Node};
+use habilis_network::runtime::{CreateParams, GoodbyeHandle, JoinParams, Node};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -23,6 +23,9 @@ pub struct GossipPeer {
     /// `RefCell` because wasm-bindgen cannot hand out `self` by value — see the
     /// note on [`GossipPeer::leave`].
     pub(crate) node: RefCell<Option<Node<GossipDriver>>>,
+    /// Kept beside the node because `leave` takes the node out and then waits, and a page
+    /// that unloads inside that wait must still say goodbye.
+    pub(crate) goodbye: GoodbyeHandle,
 }
 
 #[wasm_bindgen]
@@ -137,5 +140,14 @@ impl GossipPeer {
                 .map_err(|error| err("leave gossip", &error))?;
         }
         Ok(())
+    }
+
+    /// Say goodbye now, from the stack of a `pagehide` handler.
+    ///
+    /// It does not wait and does not await: the browser can end the page a few
+    /// milliseconds after `pagehide`, so a timer or a promise would not run. The
+    /// loop sends the `Left` and ends, so the peer is closed after this call.
+    pub fn goodbye(&self) {
+        let _outcome = self.goodbye.now();
     }
 }
