@@ -1181,7 +1181,18 @@ pub(crate) fn reconcile_initiator(
     rec.asked_at = None;
     // A snapshot that names no phase says nothing coherent about the task: it is not taken in,
     // and its seq is not either, so the legs that come after it are still judged as new.
-    let phase = TaskPhase::parse_wire(snapshot.state, snapshot.review, snapshot.waiting)?;
+    let Some(phase) = TaskPhase::parse_wire(snapshot.state, snapshot.review, snapshot.waiting)
+    else {
+        tracing::debug!(
+            target: "agent_gossip::a2a",
+            %task_id,
+            state = snapshot.state.friendly_name(),
+            review = snapshot.review,
+            waiting = snapshot.waiting.as_str(),
+            "a worker's snapshot names no phase and is not taken in"
+        );
+        return None;
+    };
     let seq = snapshot.seq.filter(|seq| *seq > rec.peer_seq)?;
     rec.peer_seq = seq;
     // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
