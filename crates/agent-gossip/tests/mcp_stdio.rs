@@ -3609,3 +3609,53 @@ fn a_refused_runtime_base_is_named_by_the_room_tools() {
         );
     }
 }
+
+/// A cancelled `fetch_messages(long)` has no reader any more, but its read is still parked in the
+/// daemon when the next message arrives. That message must stay unread for the next fetch.
+#[test]
+fn a_message_after_a_cancelled_long_fetch_is_not_lost() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9500);
+    let parked_id = 9510;
+    // The backlog of the join would answer the long fetch at once.
+    let _ = creator.tool_call(9509, "fetch_messages", &serde_json::json!({}));
+    creator.send_tool_call(
+        parked_id,
+        "fetch_messages",
+        &serde_json::json!({ "long": true }),
+    );
+    // Any answer that is not to the parked call shows that the server took the call in first.
+    let _ = creator.tool_call(9511, "gossip_info", &serde_json::json!({}));
+    creator.send(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": parked_id, "reason": "the user pressed escape" }
+        })
+        .to_string(),
+    );
+    let sent = joiner.tool_call(
+        9512,
+        "send_msg",
+        &serde_json::json!({ "to": creator_nick, "text": "do not lose this" }),
+    );
+    assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut fetch_id = 9520;
+    loop {
+        let fetched = creator.tool_call(
+            fetch_id,
+            "fetch_messages",
+            &serde_json::json!({ "long": true }),
+        );
+        let text = tool_result_text(&fetched).expect("fetch_messages answers");
+        if text.contains("do not lose this") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the cancelled fetch swallowed the message"
+        );
+        fetch_id += 1;
+    }
+}

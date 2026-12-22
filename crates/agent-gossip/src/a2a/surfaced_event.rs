@@ -401,11 +401,14 @@ pub(crate) enum PollBaseline {
     /// A cursor, from a replay or a peek: fire once `latest_seq() > after`. Any
     /// push — waking or not — counts. It marks nothing read.
     Seq { after: u64 },
-    /// The agent's own pull: fire once `latest_seq() > last_served`, read live,
-    /// and move `last_served` past what it serves. Read live so a pull parked
-    /// before the cursor moved (an `ack`, another pull, an auto-passed receipt)
-    /// neither wakes for nor serves what was read meanwhile.
+    /// An immediate read of what is past the cursor. It moves the cursor, and
+    /// it never parks.
     Drain,
+    /// The agent's own long pull: fire once `latest_seq() > last_served`, read
+    /// live, so a pull parked before the cursor moved (an `ack`, another pull,
+    /// an auto-passed receipt) neither wakes for nor serves what was read
+    /// meanwhile.
+    Pull,
     /// The bell: fire once `latest_waking_seq() > last_served`, both read
     /// LIVE at fulfillment time. The dynamic baseline is what closes the
     /// re-arm race in both directions: an unserved waking event fires a
@@ -422,7 +425,7 @@ impl PollBaseline {
     const fn after(self, last_served: u64) -> u64 {
         match self {
             Self::Seq { after } => after,
-            Self::Drain | Self::Served | Self::Watch => last_served,
+            Self::Drain | Self::Pull | Self::Served | Self::Watch => last_served,
         }
     }
 
@@ -430,6 +433,13 @@ impl PollBaseline {
     const fn advances(self) -> bool {
         matches!(self, Self::Drain)
     }
+}
+
+/// The batch a pull was served and has not confirmed with an `ack` yet.
+#[derive(Clone, Copy)]
+struct UnconfirmedPull {
+    through: u64,
+    expires: TokioInstant,
 }
 
 /// A blocked poll, waiting for its [`PollBaseline`] to be exceeded or for
@@ -509,16 +519,15 @@ pub(crate) struct SurfacedState {
     /// fulfilled right after a drain, expired by the loop's poll-deadline arm.
     poll_waiters: Vec<PollWaiter>,
     /// The highest seq ever handed to a reader — the daemon-side read cursor.
-    /// A cursor-less `poll` serves everything beyond it and advances it; a
-    /// read with an explicit `after`, long or not, advances it by what it
-    /// serves; a cursor-less `poll --long` (the bell) parks until a waking
-    /// event exceeds it. The bell never advances it: its output is discarded
-    /// by contract, so nothing was "served". Nor does a peek.
-    /// In-memory only — a fresh daemon starts at 0 (nothing served).
-    ///
-    /// A plugin's watch never moves it: the plugin confirms a delivered turn with an `ack`, and the
-    /// daemon moves it past the events that wake no turn by itself.
+    /// Only a cursor-less immediate read and an `ack` advance it. A pull and a
+    /// watch confirm with the `ack`, since the daemon cannot see whether their
+    /// batch reached the agent; past the events that wake no turn, a watch
+    /// moves it by itself. In-memory only: a fresh daemon starts at 0.
     last_served: u64,
+    /// The pull whose `ack` is due. The other parked readers wait for it, so
+    /// one event does not reach the agent twice; past its deadline the reader
+    /// counts as gone, and the next one gets the event.
+    unconfirmed_pull: Option<UnconfirmedPull>,
     /// The highest seq a watch showed. A watch serves an event at or below it again only when it is
     /// a turn still to deliver, so a notice is shown once. Never below `last_served`.
     noticed_through: u64,
@@ -663,6 +672,7 @@ impl SurfacedState {
         Self {
             surfaced_events: SurfacedEvents::new(tuning::SURFACED_EVENTS_CAP),
             poll_waiters: Vec::new(),
+            unconfirmed_pull: None,
             last_served: 0,
             noticed_through: 0,
             reported_gap_before: 0,
@@ -857,11 +867,11 @@ impl SurfacedState {
 
     /// Whether a cursor-less long poll (a bell) is parked here.
     pub(crate) fn has_parked_bell(&self) -> bool {
-        // A parked watch or drain listens as a bell does: the agent hears what arrives.
+        // A parked watch or pull listens as a bell does: the agent hears what arrives.
         self.poll_waiters.iter().any(|waiter| {
             matches!(
                 waiter.baseline,
-                PollBaseline::Served | PollBaseline::Watch | PollBaseline::Drain
+                PollBaseline::Served | PollBaseline::Watch | PollBaseline::Pull
             )
         })
     }
@@ -878,7 +888,15 @@ impl SurfacedState {
     /// reached it read nothing: the cursor stays, the bell still rings for those events, and no
     /// sender is told they were read. `max` keeps a replay (hidden `--after 0`) from regressing the
     /// cursor.
-    fn serve(&mut self, baseline: PollBaseline, batch: PollBatch, responder: PollResponder) {
+    ///
+    /// A pull marks nothing read here either: its `ack` does.
+    fn serve(
+        &mut self,
+        baseline: PollBaseline,
+        batch: PollBatch,
+        (responder, now): (PollResponder, TokioInstant),
+    ) {
+        let through = batch.events.last().map(|item| item.seq);
         let served: Vec<u64> = if baseline.advances() {
             batch.events.iter().map(|item| item.seq).collect()
         } else {
@@ -886,6 +904,13 @@ impl SurfacedState {
         };
         let gap = batch.missed_before;
         if !responder.send_batch(batch) {
+            return;
+        }
+        if matches!(baseline, PollBaseline::Pull) {
+            self.unconfirmed_pull = through.map(|through| UnconfirmedPull {
+                through,
+                expires: now + tuning::PULL_ACK_WAIT,
+            });
             return;
         }
         if matches!(baseline, PollBaseline::Watch) {
@@ -932,7 +957,8 @@ impl SurfacedState {
         }
         let baseline = match read {
             PollRead::Bell => PollBaseline::Served,
-            PollRead::Drain { .. } => PollBaseline::Drain,
+            PollRead::Drain => PollBaseline::Drain,
+            PollRead::Pull => PollBaseline::Pull,
             PollRead::Read { after, .. } => PollBaseline::Seq { after },
             PollRead::Peek { after, .. } => PollBaseline::Seq {
                 after: after.unwrap_or(self.last_served),
@@ -944,26 +970,31 @@ impl SurfacedState {
         };
         let batch = match baseline {
             PollBaseline::Watch => self.watch_batch(),
-            PollBaseline::Seq { .. } | PollBaseline::Drain | PollBaseline::Served => {
-                self.poll_since(Some(baseline.after(self.last_served)))
-            }
+            PollBaseline::Seq { .. }
+            | PollBaseline::Drain
+            | PollBaseline::Pull
+            | PollBaseline::Served => self.poll_since(Some(baseline.after(self.last_served))),
         };
         // A gap is news even for a bell: the caller must learn it lost events
         // rather than park as if it were up to date. A watch already told of a
         // gap waits for news instead, so a gap alone cannot spin it.
+        let free = !self.awaits_ack(now);
         let fire_now: bool = !read.is_long()
             || match baseline {
                 PollBaseline::Served => {
-                    batch.missed_before.is_some()
-                        || self.surfaced_events.latest_waking_seq() > self.last_served
+                    free && (batch.missed_before.is_some()
+                        || self.surfaced_events.latest_waking_seq() > self.last_served)
+                }
+                PollBaseline::Pull => {
+                    free && (batch.missed_before.is_some() || !batch.events.is_empty())
                 }
                 PollBaseline::Seq { .. } | PollBaseline::Drain => {
                     batch.missed_before.is_some() || !batch.events.is_empty()
                 }
-                PollBaseline::Watch => Self::watch_has_news(&batch),
+                PollBaseline::Watch => free && Self::watch_has_news(&batch),
             };
         if fire_now {
-            self.serve(baseline, batch, responder);
+            self.serve(baseline, batch, (responder, now));
             return;
         }
         let deadline = now + Duration::from_millis(tuning::longpoll_max_ms());
@@ -991,40 +1022,57 @@ impl SurfacedState {
     /// [`poll_since`](Self::poll_since) so the response cap + logging match
     /// an immediate poll exactly.
     ///
-    /// The reads go first, whatever order the waiters parked in: a read moves
-    /// `last_served`, and the bell must judge what is left after it. Judged
-    /// before, a bell rang for an event a read took in the same pass, or fired
-    /// with an empty batch when the read had parked first.
+    /// One pull goes first, whatever order the waiters parked in, and the
+    /// other readers of the cursor wait for its `ack`: they must judge what is
+    /// left after it, or a bell rings for an event that a pull took.
     pub(crate) fn fulfill_ready_poll_waiters(&mut self) {
+        self.fulfill_poll_waiters_at(TokioInstant::now());
+    }
+
+    /// Whether the batch of a pull still waits for its `ack`.
+    fn awaits_ack(&self, now: TokioInstant) -> bool {
+        self.unconfirmed_pull
+            .is_some_and(|pull| pull.through > self.last_served && now < pull.expires)
+    }
+
+    fn fulfill_poll_waiters_at(&mut self, now: TokioInstant) {
         let latest = self.surfaced_events.latest_seq();
-        self.serve_parked(|waiter| match waiter.baseline {
+        self.serve_parked(now, |waiter| match waiter.baseline {
             PollBaseline::Seq { after } => after < latest,
-            PollBaseline::Drain | PollBaseline::Served | PollBaseline::Watch => false,
+            PollBaseline::Drain
+            | PollBaseline::Pull
+            | PollBaseline::Served
+            | PollBaseline::Watch => false,
         });
-        // The pulls one at a time, each from the live cursor: the one served first moves it, so a
-        // second finds nothing new and stays parked instead of serving the same events again.
-        while self.surfaced_events.latest_seq() > self.last_served {
-            let Some(index) = self
+        if self.awaits_ack(now) {
+            return;
+        }
+        self.unconfirmed_pull = None;
+        if self.surfaced_events.latest_seq() > self.last_served
+            && let Some(index) = self
                 .poll_waiters
                 .iter()
-                .position(|waiter| matches!(waiter.baseline, PollBaseline::Drain))
-            else {
-                break;
-            };
+                .position(|waiter| matches!(waiter.baseline, PollBaseline::Pull))
+        {
             let waiter = self.poll_waiters.remove(index);
             let batch = self.poll_since(Some(self.last_served));
-            self.serve(waiter.baseline, batch, waiter.responder);
+            self.serve(waiter.baseline, batch, (waiter.responder, now));
+            if self.awaits_ack(now) {
+                return;
+            }
         }
         if self.surfaced_events.latest_watch_seq() > self.noticed_through {
-            self.serve_parked(|waiter| matches!(waiter.baseline, PollBaseline::Watch));
+            self.serve_parked(now, |waiter| matches!(waiter.baseline, PollBaseline::Watch));
         }
         if self.surfaced_events.latest_waking_seq() > self.last_served {
-            self.serve_parked(|waiter| matches!(waiter.baseline, PollBaseline::Served));
+            self.serve_parked(now, |waiter| {
+                matches!(waiter.baseline, PollBaseline::Served)
+            });
         }
     }
 
     /// Serve every parked waiter that `ready` picks, and keep the others parked.
-    fn serve_parked(&mut self, ready: impl Fn(&PollWaiter) -> bool) {
+    fn serve_parked(&mut self, now: TokioInstant, ready: impl Fn(&PollWaiter) -> bool) {
         if !self.poll_waiters.iter().any(&ready) {
             return; // nothing advanced; cheap fast path
         }
@@ -1036,18 +1084,23 @@ impl SurfacedState {
         for waiter in ready {
             let batch = match waiter.baseline {
                 PollBaseline::Watch => self.watch_batch(),
-                PollBaseline::Seq { .. } | PollBaseline::Drain | PollBaseline::Served => {
+                PollBaseline::Seq { .. }
+                | PollBaseline::Drain
+                | PollBaseline::Pull
+                | PollBaseline::Served => {
                     self.poll_since(Some(waiter.baseline.after(self.last_served)))
                 }
             };
-            self.serve(waiter.baseline, batch, waiter.responder);
+            self.serve(waiter.baseline, batch, (waiter.responder, now));
         }
     }
 
-    /// The earliest waiter deadline, for the loop's `sleep_until_opt` arm.
-    /// `None` (no waiters) makes that arm pend forever.
+    /// The earliest waiter deadline, or the deadline of a pull's `ack`, for the
+    /// loop's `sleep_until_opt` arm. `None` makes that arm pend forever.
     pub(crate) fn earliest_poll_deadline(&self) -> Option<TokioInstant> {
-        self.poll_waiters.iter().map(|waiter| waiter.deadline).min()
+        let waiters = self.poll_waiters.iter().map(|waiter| waiter.deadline);
+        let ack = self.unconfirmed_pull.map(|pull| pull.expires);
+        waiters.chain(ack).min()
     }
 
     /// Send the empty (timeout) result to every waiter whose deadline has
@@ -1485,14 +1538,14 @@ mod tests {
         state.take_read_targets(&key_of("me"))
     }
 
-    /// `fetch_messages(long: true)` drains and parks. The drain the loop fulfills later is the agent
-    /// reading, so it owes the sender a `read` receipt too.
+    /// `fetch_messages(long: true)` parks a pull. Its `ack` is the agent reading, so it owes the
+    /// sender a `read` receipt.
     #[tokio::test]
     async fn a_parked_long_read_owes_its_receipts_when_the_loop_serves_it() {
         let mut state = SurfacedState::new();
         let (tx, rx) = oneshot::channel::<String>();
         state.poll_or_register(PollOrRegisterParams {
-            read: PollRead::Drain { long: true },
+            read: PollRead::Pull,
             now: TokioInstant::now(),
             responder: PollResponder::Json(tx),
         });
@@ -1503,6 +1556,11 @@ mod tests {
         state.push(directed_msg_event("alice", "me", false));
         state.fulfill_ready_poll_waiters();
         rx.await.expect("the push fires the parked read");
+        assert!(
+            state.take_read_targets(&key_of("me")).is_empty(),
+            "the reader has not confirmed the batch yet"
+        );
+        state.ack(1, TokioInstant::now());
         let owed: Vec<AuthorKey> = state
             .take_read_targets(&key_of("me"))
             .iter()
@@ -1519,28 +1577,79 @@ mod tests {
         );
     }
 
-    /// A parked read whose caller went away (a cancelled or timed-out call) reads nothing when
-    /// the loop fulfills it: the cursor stays, the event stays unread, and no receipt is owed.
-    #[test]
-    fn a_read_whose_reader_went_away_marks_nothing_read() {
-        let mut state = SurfacedState::new();
+    fn park(
+        surfaced: &mut SurfacedState,
+        read: PollRead,
+        now: TokioInstant,
+    ) -> oneshot::Receiver<String> {
         let (tx, rx) = oneshot::channel::<String>();
-        state.poll_or_register(PollOrRegisterParams {
-            read: PollRead::new(Some(0), true, false),
-            now: TokioInstant::now(),
+        surfaced.poll_or_register(PollOrRegisterParams {
+            read,
+            now,
             responder: PollResponder::Json(tx),
         });
-        drop(rx);
+        rx
+    }
+
+    /// A pull whose caller went away (a cancelled call, a dead MCP server) never sends its `ack`:
+    /// the event stays unread, no receipt is owed, and the next parked reader gets it.
+    #[tokio::test]
+    async fn a_pull_that_is_never_confirmed_loses_nothing() {
+        for next in [PollRead::Pull, PollRead::Bell, PollRead::Watch] {
+            let mut state = SurfacedState::new();
+            let now = TokioInstant::now();
+            let gone = park(&mut state, PollRead::Pull, now);
+            let mut waiting = park(&mut state, next, now);
+            state.push(directed_msg_event("alice", "me", false));
+            state.fulfill_poll_waiters_at(now);
+            gone.await.expect("the abandoned pull is served first");
+            assert_eq!(state.unread(), 1, "nobody confirmed the message");
+            assert!(
+                state.take_read_targets(&key_of("me")).is_empty(),
+                "the sender must not be told it was read"
+            );
+            assert!(
+                waiting.try_recv().is_err(),
+                "{next:?} waits for the ack that may still come"
+            );
+            let given_up = now + tuning::PULL_ACK_WAIT;
+            assert_eq!(
+                state.earliest_poll_deadline(),
+                Some(given_up),
+                "the loop wakes to serve the reader that waits"
+            );
+            state.fulfill_poll_waiters_at(given_up);
+            let served = waiting.try_recv().expect("the wait for the ack is over");
+            assert!(served.contains("\"seq\":1"), "{next:?} got {served}");
+        }
+    }
+
+    /// An `ack` that comes in time leaves nothing for the readers that waited for it.
+    #[test]
+    fn a_confirmed_pull_leaves_the_other_readers_parked() {
+        let mut state = SurfacedState::new();
+        let now = TokioInstant::now();
+        let mut parked = Vec::new();
+        for read in [
+            PollRead::Pull,
+            PollRead::Pull,
+            PollRead::Bell,
+            PollRead::Watch,
+        ] {
+            parked.push(park(&mut state, read, now));
+        }
         state.push(directed_msg_event("alice", "me", false));
-        state.fulfill_ready_poll_waiters();
+        state.fulfill_poll_waiters_at(now);
+        state.ack(1, now);
+        state.fulfill_poll_waiters_at(now + tuning::PULL_ACK_WAIT);
+        let mut answered = Vec::new();
+        for reader in &mut parked {
+            answered.push(reader.try_recv().is_ok());
+        }
         assert_eq!(
-            state.last_served, 0,
-            "nobody got the batch, so nothing was read"
-        );
-        assert_eq!(state.unread(), 1, "the message still waits");
-        assert!(
-            state.take_read_targets(&key_of("me")).is_empty(),
-            "the sender must not be told it was read"
+            answered,
+            [true, false, false, false],
+            "one pull took the message, and the agent has it"
         );
     }
 
@@ -2215,7 +2324,7 @@ mod tests {
         let (bell_tx, mut bell_rx) = oneshot::channel::<String>();
         let (read_tx, read_rx) = oneshot::channel::<String>();
         let bell = (PollRead::new(None, true, false), bell_tx);
-        let read = (PollRead::Drain { long: true }, read_tx);
+        let read = (PollRead::Pull, read_tx);
         let order = if read_first {
             [read, bell]
         } else {
@@ -2561,7 +2670,7 @@ mod tests {
         );
         let (tx, _drain) = oneshot::channel::<String>();
         surfaced.poll_or_register(PollOrRegisterParams {
-            read: PollRead::Drain { long: false },
+            read: PollRead::Drain,
             now: TokioInstant::now(),
             responder: PollResponder::Json(tx),
         });
@@ -2665,7 +2774,7 @@ mod tests {
         let park = |state: &mut SurfacedState| {
             let (tx, rx) = oneshot::channel::<String>();
             state.poll_or_register(PollOrRegisterParams {
-                read: PollRead::Drain { long: true },
+                read: PollRead::Pull,
                 now: TokioInstant::now(),
                 responder: PollResponder::Json(tx),
             });

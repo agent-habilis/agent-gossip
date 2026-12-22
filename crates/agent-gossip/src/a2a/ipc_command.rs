@@ -1233,7 +1233,7 @@ mod tests {
     fn ipc_command_poll_no_after_skips_field() {
         let command = IpcCommand::Poll {
             mesh: MeshId::from("test"),
-            read: PollRead::Drain { long: false },
+            read: PollRead::Drain,
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(

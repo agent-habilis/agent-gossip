@@ -14,8 +14,12 @@ pub(crate) enum PollRead {
     /// read has served. Its output is discarded, so it marks nothing read.
     Bell,
     /// A cursor-less read: serves everything past the daemon's read cursor
-    /// and advances it, parked when `long`. The agent's own pull.
-    Drain { long: bool },
+    /// at once, and advances it.
+    Drain,
+    /// The agent's own long pull: parks until an event past the read cursor.
+    /// The caller can be gone by then, and the daemon cannot see that, so it
+    /// marks nothing read: the reader confirms what it got with an `ack`.
+    Pull,
     /// A replay from the reader's own cursor, parked when `long`. It moves no
     /// cursor: a replay must not confirm a batch a plugin still has to deliver.
     Read { after: u64, long: bool },
@@ -34,27 +38,31 @@ impl PollRead {
         match (after, long, peek) {
             (after, long, true) => Self::Peek { after, long },
             (None, true, false) => Self::Bell,
-            (None, false, false) => Self::Drain { long: false },
+            (None, false, false) => Self::Drain,
             (Some(after), long, false) => Self::Read { after, long },
         }
     }
 
     pub(crate) fn is_long(self) -> bool {
         match self {
-            Self::Bell | Self::Watch => true,
-            Self::Drain { long } | Self::Read { long, .. } | Self::Peek { long, .. } => long,
+            Self::Bell | Self::Pull | Self::Watch => true,
+            Self::Drain => false,
+            Self::Read { long, .. } | Self::Peek { long, .. } => long,
         }
     }
 
     /// Whether this is the agent or its plugin reading: it stamps the
     /// foreground clock that `peers` reports.
     pub(crate) fn is_foreground(self) -> bool {
-        matches!(self, Self::Drain { .. } | Self::Read { .. } | Self::Watch)
+        matches!(
+            self,
+            Self::Drain | Self::Pull | Self::Read { .. } | Self::Watch
+        )
     }
 
     pub(crate) fn after(self) -> Option<u64> {
         match self {
-            Self::Bell | Self::Drain { .. } | Self::Watch => None,
+            Self::Bell | Self::Drain | Self::Pull | Self::Watch => None,
             Self::Read { after, .. } => Some(after),
             Self::Peek { after, .. } => after,
         }
@@ -77,8 +85,7 @@ struct PollWire {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum WireMode {
-    /// A long cursor-less read that drains, as opposed to the bell.
-    Drain,
+    Pull,
     Watch,
 }
 
@@ -86,10 +93,8 @@ impl From<PollWire> for PollRead {
     fn from(wire: PollWire) -> Self {
         match wire.mode {
             Some(WireMode::Watch) => Self::Watch,
-            Some(WireMode::Drain) if wire.after.is_none() && !wire.peek => {
-                Self::Drain { long: wire.long }
-            }
-            Some(WireMode::Drain) | None => Self::new(wire.after, wire.long, wire.peek),
+            Some(WireMode::Pull) => Self::Pull,
+            None => Self::new(wire.after, wire.long, wire.peek),
         }
     }
 }
@@ -98,13 +103,13 @@ impl From<PollRead> for PollWire {
     fn from(read: PollRead) -> Self {
         Self {
             after: read.after(),
-            long: read.is_long() && !matches!(read, PollRead::Watch),
+            long: read.is_long() && !matches!(read, PollRead::Pull | PollRead::Watch),
             peek: matches!(read, PollRead::Peek { .. }),
             mode: match read {
                 PollRead::Watch => Some(WireMode::Watch),
-                PollRead::Drain { long: true } => Some(WireMode::Drain),
+                PollRead::Pull => Some(WireMode::Pull),
                 PollRead::Bell
-                | PollRead::Drain { long: false }
+                | PollRead::Drain
                 | PollRead::Read { .. }
                 | PollRead::Peek { .. } => None,
             },
@@ -120,8 +125,8 @@ mod tests {
     fn every_read_survives_the_wire() {
         for read in [
             PollRead::Bell,
-            PollRead::Drain { long: false },
-            PollRead::Drain { long: true },
+            PollRead::Drain,
+            PollRead::Pull,
             PollRead::Watch,
             PollRead::Read {
                 after: 7,
@@ -148,8 +153,7 @@ mod tests {
 
     #[test]
     fn a_drain_puts_nothing_on_the_wire() {
-        let json = serde_json::to_string(&PollRead::Drain { long: false })
-            .expect("a poll read serializes");
+        let json = serde_json::to_string(&PollRead::Drain).expect("a poll read serializes");
         assert_eq!(json, "{}", "absent and false fields are left out");
     }
 }

@@ -182,6 +182,19 @@ impl AgentGossipServer {
             .await
     }
 
+    /// Confirm a pull. A failed `ack` keeps the answer: the messages come again on the next fetch,
+    /// which is better than losing them.
+    async fn confirm_read(&self, daemon: &ResolvedDaemon, through: u64) {
+        let ack = IpcCommand::Ack {
+            mesh: daemon.mesh.clone(),
+            through,
+        };
+        let reply = self.bridge.send_ipc(daemon, &ack).await;
+        if let Err(error) = reply.and_then(|raw| parse_ipc_reply(&raw)) {
+            tracing::warn!(target: "agent_gossip::a2a", through, %error, "the read was not confirmed");
+        }
+    }
+
     /// Add the unread note to a finished tool call, for an agent that learns of messages only by
     /// pulling.
     async fn note_unread(&self, tool: &str, response: CallToolResponse) -> CallToolResponse {
@@ -437,12 +450,13 @@ impl AgentGossipServer {
     async fn fetch_messages(
         &self,
         Parameters(args): Parameters<FetchMessagesArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve().await?;
         // Only the agent's own cursor-less read moves the daemon's read cursor: a replay or a peek
         // must not confirm a batch that a plugin still has to deliver.
         let read = match (args.after, args.peek) {
-            (None, false) => PollRead::Drain { long: args.long },
+            (None, false) if args.long => PollRead::Pull,
             (after, peek) => PollRead::new(after, args.long, peek),
         };
         let raw = self
@@ -496,6 +510,13 @@ impl AgentGossipServer {
             .as_ref()
             .and_then(|value| value.get("seq"))
             .and_then(serde_json::Value::as_u64);
+        // The answer to a cancelled call is dropped, so its messages stay unread for the next one.
+        if read == PollRead::Pull
+            && !context.ct.is_cancelled()
+            && let Some(through) = current_seq
+        {
+            self.confirm_read(&daemon, through).await;
+        }
         ok_json(FetchMessagesResult {
             messages: entries,
             current_seq,

@@ -2061,7 +2061,8 @@ MCP SERVER
        The daemon tracks what the session read, so a bare fetch_messages()
        returns only new traffic, and nothing a plugin already delivered: a
        plugin confirms each turn it delivers, and a fetch with after or peek
-       marks nothing read.
+       marks nothing read. A long fetch that the client cancels marks nothing
+       read either: the next fetch returns what arrived meanwhile.
 
        PROMPTS
               The workflow playbooks are MCP prompts: orchestrate (argument
