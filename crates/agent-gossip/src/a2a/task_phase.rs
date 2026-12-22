@@ -37,6 +37,26 @@ pub(crate) enum WorkWait {
     OnUser,
 }
 
+/// A leg as the phase machine reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhaseLeg {
+    /// A check-in: the task is working, waiting on whom it says.
+    Checkin(Waiting),
+    /// A question for the initiator.
+    Question,
+    /// The worker's result.
+    Result,
+    /// An end.
+    End(TaskEnd),
+    /// A message into the task: the initiator's answer, approval or change request, or a note of
+    /// the worker.
+    Message,
+    /// The opening again, or a beat: liveness, which moves no phase.
+    Touch,
+    /// A state that no party sends: submitted, auth-required, unspecified.
+    Unsent,
+}
+
 /// How a task ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskEnd {
@@ -140,6 +160,55 @@ impl TaskPhase {
         }
     }
 
+    /// The phase after `leg` from `sender`, or `None` when the machine does not take the leg in
+    /// this phase: a leg of the wrong party, a step back, or any leg on an ended task.
+    ///
+    /// This is the receiving side's table, on both records: the worker's own legs and the
+    /// initiator's legs as the worker takes them in, and the worker's legs as the initiator mirrors
+    /// them. Only the worker drives the task forward and ends it with a result's fate; the
+    /// initiator answers, approves or asks for changes; either side cancels.
+    pub(crate) fn after(self, leg: PhaseLeg, sender: TaskRole) -> Option<Self> {
+        if self.is_ended() {
+            return None;
+        }
+        let from_worker = sender == TaskRole::Receiver;
+        match leg {
+            PhaseLeg::Checkin(waiting) if from_worker => Some(match waiting {
+                Waiting::Nobody => Self::Working(WorkWait::Free),
+                Waiting::User => Self::Working(WorkWait::OnUser),
+                Waiting::Initiator => Self::Parked,
+            }),
+            PhaseLeg::Question if from_worker => Some(Self::Asked),
+            PhaseLeg::Result if from_worker => Some(Self::InReview),
+            PhaseLeg::End(TaskEnd::Completed) if from_worker => {
+                Some(Self::Ended(TaskEnd::Completed))
+            }
+            PhaseLeg::End(TaskEnd::Failed) if from_worker => Some(Self::Ended(TaskEnd::Failed)),
+            // A worker that asked or handed in a result has taken the task up: it fails or
+            // cancels it from there, and never rejects it.
+            PhaseLeg::End(TaskEnd::Rejected)
+                if from_worker && !matches!(self, Self::Asked | Self::InReview) =>
+            {
+                Some(Self::Ended(TaskEnd::Rejected))
+            }
+            PhaseLeg::End(TaskEnd::Canceled(delivery)) => {
+                Some(Self::Ended(TaskEnd::Canceled(delivery)))
+            }
+            // The initiator's message answers a question, asks for changes to a result, or ends
+            // a park: the worker is on the clock again. Elsewhere it changes no phase.
+            PhaseLeg::Message if !from_worker => Some(match self {
+                Self::Asked | Self::InReview | Self::Parked => Self::Working(WorkWait::Free),
+                Self::Offered | Self::Working(_) | Self::Approved | Self::Ended(_) => self,
+            }),
+            PhaseLeg::Message | PhaseLeg::Touch => Some(self),
+            PhaseLeg::Checkin(_)
+            | PhaseLeg::Question
+            | PhaseLeg::Result
+            | PhaseLeg::End(TaskEnd::Completed | TaskEnd::Failed | TaskEnd::Rejected)
+            | PhaseLeg::Unsent => None,
+        }
+    }
+
     pub(crate) fn is_ended(self) -> bool {
         matches!(self, Self::Ended(_))
     }
@@ -167,7 +236,7 @@ impl TaskPhase {
 
 #[cfg(test)]
 mod tests {
-    use super::{TaskEnd, TaskPhase, WorkWait};
+    use super::{PhaseLeg, TaskEnd, TaskPhase, WorkWait};
     use crate::a2a::task_record::{CancelDelivery, Review, TaskRole};
     use crate::a2a::{TaskState, Waiting};
 
@@ -299,6 +368,94 @@ mod tests {
         assert!(
             !named.contains(&TaskPhase::Approved),
             "an approval is the initiator's, never a worker's snapshot"
+        );
+    }
+
+    const LEGS: [PhaseLeg; 11] = [
+        PhaseLeg::Checkin(Waiting::Nobody),
+        PhaseLeg::Checkin(Waiting::User),
+        PhaseLeg::Checkin(Waiting::Initiator),
+        PhaseLeg::Question,
+        PhaseLeg::Result,
+        PhaseLeg::End(TaskEnd::Completed),
+        PhaseLeg::End(TaskEnd::Failed),
+        PhaseLeg::End(TaskEnd::Rejected),
+        PhaseLeg::End(TaskEnd::Canceled(CancelDelivery::Confirmed)),
+        PhaseLeg::Message,
+        PhaseLeg::Touch,
+    ];
+
+    /// The transition table, written out row by row: what each party's leg does in each open
+    /// phase. An ended task takes nothing.
+    fn expected(phase: TaskPhase, leg: PhaseLeg, sender: TaskRole) -> Option<TaskPhase> {
+        use TaskPhase::{Approved, Asked, Ended, InReview, Offered, Parked, Working};
+        let asked_or_in_review = matches!(phase, Asked | InReview);
+        let row: Option<TaskPhase> = match (sender, leg) {
+            (_, PhaseLeg::Touch) | (TaskRole::Receiver, PhaseLeg::Message) => Some(phase),
+            (_, PhaseLeg::End(TaskEnd::Canceled(delivery))) => {
+                Some(Ended(TaskEnd::Canceled(delivery)))
+            }
+            (TaskRole::Receiver, PhaseLeg::Checkin(Waiting::Nobody)) => {
+                Some(Working(WorkWait::Free))
+            }
+            (TaskRole::Receiver, PhaseLeg::Checkin(Waiting::User)) => {
+                Some(Working(WorkWait::OnUser))
+            }
+            (TaskRole::Receiver, PhaseLeg::Checkin(Waiting::Initiator)) => Some(Parked),
+            (TaskRole::Receiver, PhaseLeg::Question) => Some(Asked),
+            (TaskRole::Receiver, PhaseLeg::Result) => Some(InReview),
+            (TaskRole::Receiver, PhaseLeg::End(end @ (TaskEnd::Completed | TaskEnd::Failed))) => {
+                Some(Ended(end))
+            }
+            (TaskRole::Receiver, PhaseLeg::End(TaskEnd::Rejected)) => {
+                (!asked_or_in_review).then_some(Ended(TaskEnd::Rejected))
+            }
+            (TaskRole::Initiator, PhaseLeg::Message) => Some(match phase {
+                Asked | InReview | Parked => Working(WorkWait::Free),
+                Offered | Working(_) | Approved | Ended(_) => phase,
+            }),
+            (_, PhaseLeg::Unsent) | (TaskRole::Initiator, _) => None,
+        };
+        row.filter(|_| !phase.is_ended())
+    }
+
+    #[test]
+    fn every_leg_of_either_party_in_every_phase_follows_the_table() {
+        let mut checked = 0;
+        let cases = PHASES
+            .into_iter()
+            .flat_map(|phase| LEGS.map(|leg| (phase, leg)));
+        for (phase, leg) in cases {
+            for sender in [TaskRole::Receiver, TaskRole::Initiator] {
+                assert_eq!(
+                    phase.after(leg, sender),
+                    expected(phase, leg, sender),
+                    "{phase:?} + {leg:?} from {sender:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 12 * 11 * 2, "every case was checked");
+    }
+
+    /// The losses the machine allows on the receiving side, pinned so that a change to them is a
+    /// decision: the worker is the authority on its phase, so the mirror takes its word.
+    #[test]
+    fn the_receiving_side_takes_the_worker_s_word_on_a_result_in_review() {
+        assert_eq!(
+            TaskPhase::InReview.after(PhaseLeg::Checkin(Waiting::Nobody), TaskRole::Receiver),
+            Some(TaskPhase::Working(WorkWait::Free)),
+            "a check-in after a result withdraws it; the worker's emit side refuses to send one"
+        );
+        assert_eq!(
+            TaskPhase::InReview.after(PhaseLeg::Result, TaskRole::Receiver),
+            Some(TaskPhase::InReview),
+            "a new result replaces the one in review"
+        );
+        assert_eq!(
+            TaskPhase::Approved.after(PhaseLeg::End(TaskEnd::Completed), TaskRole::Receiver),
+            Some(TaskPhase::Ended(TaskEnd::Completed)),
+            "the end an approval asked for"
         );
     }
 

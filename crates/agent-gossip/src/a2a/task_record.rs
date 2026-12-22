@@ -32,7 +32,7 @@ use super::extensions::META_SEQ;
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
-use crate::a2a::task_phase::{TaskEnd, TaskPhase};
+use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
@@ -322,6 +322,8 @@ pub(crate) struct LegInfo<'source> {
     /// Whether the leg is news, as [`Applied::news`] says. A leg that is not news changes
     /// neither the state nor a clock.
     pub news: bool,
+    /// Whom a check-in says the worker waits on; nobody for any other leg.
+    pub wait: Waiting,
 }
 
 /// The value cluster [`ingest`] needs beyond its `tasks` registry handle.
@@ -542,6 +544,14 @@ pub(crate) fn apply_leg(
         };
     }
     let taken_in = tasks.get(task_id).map_or(0, |rec| rec.peer_seq);
+    // Read before the leg moves the phase: a check-in that parks is news only when it starts a park.
+    let parked_before = tasks
+        .get(task_id)
+        .is_some_and(|rec| rec.phase() == TaskPhase::Parked);
+    let wait = facts
+        .checkin
+        .as_ref()
+        .map_or(Waiting::Nobody, |checkin| checkin.waiting);
     // Read before the leg closes the record, which clears the review: the worker's `completed` on
     // a result this node approved is the end it asked for.
     let approved_end = !mine
@@ -559,6 +569,7 @@ pub(crate) fn apply_leg(
             kind: facts.kind,
             mine,
             news: fresh,
+            wait,
         },
         now,
     );
@@ -601,7 +612,7 @@ pub(crate) fn apply_leg(
         record.applied_seq = record.applied_seq.max(seq);
     }
     let from_peer_beat = facts.kind == LegKind::Beat && !mine;
-    let checkin = record_frame_facts(tasks, task_id, &facts, (mine, fresh));
+    let checkin = record_frame_facts(tasks, task_id, &facts, (mine, fresh, parked_before));
     let finished = closed.get(task_id).is_some();
     let repair = from_peer_beat
         && tasks
@@ -657,7 +668,7 @@ fn record_frame_facts(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     task_id: &TaskId,
     facts: &Facts,
-    (mine, fresh): (bool, bool),
+    (mine, fresh, parked_before): (bool, bool, bool),
 ) -> LegNews {
     let Some(rec) = tasks.get_mut(task_id) else {
         return LegNews::Quiet;
@@ -686,19 +697,14 @@ fn record_frame_facts(
     let current = from_worker && fresh;
     let mut news = LegNews::Quiet;
     match facts.kind {
-        LegKind::Status(_) if rec.state.is_terminal() => rec.waiting = Waiting::Nobody,
+        LegKind::Status(_) if rec.state.is_terminal() => {}
         LegKind::Status(_) if current => {
-            news = checkin_news(rec, facts.checkin.as_ref());
+            news = checkin_news(rec, facts.checkin.as_ref(), parked_before);
             if let Some(capped) = &facts.text {
                 rec.status_text = Some(capped.text.clone());
                 rec.status_truncated = capped.truncated;
             }
             record_checkin(rec, facts.checkin.as_ref(), facts.seq);
-        }
-        // A delivered result answers whatever the worker waited on, and no check-in needs to
-        // say so.
-        LegKind::Artifact if current && !rec.state.is_terminal() => {
-            rec.waiting = Waiting::Nobody;
         }
         LegKind::Offer | LegKind::Text | LegKind::Beat | LegKind::Status(_) | LegKind::Artifact => {
         }
@@ -709,11 +715,11 @@ fn record_frame_facts(
 /// What a current check-in is news of, read before the record takes it in. A park that is new is
 /// news: it stops the initiator's alarm by the worker's word alone, so the initiator hears it once.
 /// A check-in that restates the park is not.
-fn checkin_news(rec: &TaskRecord, checkin: Option<&CheckinFields>) -> LegNews {
+fn checkin_news(rec: &TaskRecord, checkin: Option<&CheckinFields>, parked_before: bool) -> LegNews {
     let Some(checkin) = checkin else {
         return LegNews::Quiet;
     };
-    if checkin.waiting == Waiting::Initiator && rec.waiting != Waiting::Initiator {
+    if checkin.waiting == Waiting::Initiator && !parked_before {
         LegNews::Parked
     } else if quarter_changed(rec.last_progress, checkin.progress) {
         LegNews::QuarterMoved
@@ -722,14 +728,11 @@ fn checkin_news(rec: &TaskRecord, checkin: Option<&CheckinFields>) -> LegNews {
     }
 }
 
-/// Keep what a status leg says about the work. A check-in sets the flag, the
-/// text and the progress it carries; any other status leg clears the flag.
+/// Keep the progress a check-in carries. Whom it waits on is the phase's, which the leg moved.
 fn record_checkin(rec: &mut TaskRecord, checkin: Option<&CheckinFields>, seq: Option<u64>) {
     let Some(checkin) = checkin else {
-        rec.waiting = Waiting::Nobody;
         return;
     };
-    rec.waiting = checkin.waiting;
     if checkin.progress.is_some() {
         rec.last_progress = checkin.progress;
         // A beat that overtook this check-in may have shown a newer progress already.
@@ -1238,6 +1241,7 @@ pub(crate) fn record_own_cancel(
             kind: LegKind::Status(TaskState::Canceled),
             mine: true,
             news: true,
+            wait: Waiting::Nobody,
         },
         now,
     );
@@ -1272,6 +1276,7 @@ pub(crate) fn note_follow_up_sent(
             kind: LegKind::Text,
             mine: true,
             news: true,
+            wait: Waiting::Nobody,
         },
         now,
     );
@@ -1379,12 +1384,7 @@ pub(crate) fn apply(
     if !leg.mine && !leg.news && leg.kind != LegKind::Beat {
         return Reach::Live;
     }
-    let accepted = advance(rec, leg.kind, leg.mine);
-    // A task that this leg ended waits for no review and on no one.
-    if rec.state.is_terminal() {
-        rec.review = Review::Clear;
-        rec.waiting = Waiting::Nobody;
-    }
+    let accepted = advance(rec, leg);
     // Any leg of the peer shows that the peer is alive, accepted or not.
     rec.last_activity = now;
     if leg.mine {
@@ -1401,11 +1401,6 @@ pub(crate) fn apply(
         rec.last_notice = None;
         if leg.mine && rec.role == TaskRole::Receiver {
             rec.unanswered = None;
-        }
-        // A leg of the initiator is what a park waits for, so the worker is on the clock again,
-        // and must park again if there is still nothing to do.
-        if leg.kind == LegKind::Text && rec.waiting == Waiting::Initiator {
-            rec.waiting = Waiting::Nobody;
         }
         if leg.mine == (rec.role == TaskRole::Receiver) {
             rec.last_worker_leg = now;
@@ -1439,104 +1434,39 @@ pub(crate) enum Reach {
 /// (native A2A — the server drives its own task to terminal); the initiator only sends messages
 /// (answers / approval / change requests). `canceled` is open to both (and to the daemon's own
 /// timeout).
-fn advance(rec: &mut TaskRecord, kind: LegKind, mine: bool) -> bool {
-    let sender = if mine { rec.role } else { rec.role.opposite() };
-    let from_worker = sender == TaskRole::Receiver;
+fn advance(rec: &mut TaskRecord, leg: &LegInfo<'_>) -> bool {
+    let sender = if leg.mine {
+        rec.role
+    } else {
+        rec.role.opposite()
+    };
+    let Some(next) = rec.phase().after(phase_leg(leg.kind, leg.wait), sender) else {
+        return false;
+    };
+    rec.state = next.state();
+    rec.review = next.review();
+    rec.waiting = next.waiting();
+    true
+}
+
+/// The leg as the phase machine reads it. A cancel carries no delivery: the canceller's own path
+/// marks it unconfirmed after.
+fn phase_leg(kind: LegKind, wait: Waiting) -> PhaseLeg {
     match kind {
-        // A check-in: the worker commits (accept), resumes, or says that it works on.
-        LegKind::Status(TaskState::Working)
-            if from_worker
-                && matches!(
-                    rec.state,
-                    TaskState::Submitted | TaskState::Working | TaskState::InputRequired
-                ) =>
-        {
-            rec.state = TaskState::Working;
-            rec.review = Review::Clear;
-            true
-        }
-        // The worker asks a question → the initiator owes the answer.
-        LegKind::Status(TaskState::InputRequired)
-            if from_worker
-                && matches!(
-                    rec.state,
-                    TaskState::Submitted | TaskState::Working | TaskState::InputRequired
-                ) =>
-        {
-            rec.state = TaskState::InputRequired;
-            rec.review = Review::Clear;
-            true
-        }
-        // A message into the task (the initiator's answer / approval / change request, or the
-        // worker's own note): flip the ball to whoever now owes the reply. An initiator's message
-        // resolves an `input-required` park — the worker resumes and decides whether to complete
-        // (approval) or rework (change); the skill reads the text.
-        LegKind::Text => {
-            if sender == TaskRole::Initiator && rec.state == TaskState::InputRequired {
-                rec.state = TaskState::Working;
-                rec.review = Review::Clear;
-            }
-            true
-        }
-        // The result arrived → park for the initiator's review. From `Submitted` too: a worker may
-        // run a trivial task without an explicit accept first. From `input-required` too: a worker
-        // that was parked may send a corrected result, or ask another question, before any
-        // follow-up of the initiator.
-        LegKind::Artifact
-            if from_worker
-                && matches!(
-                    rec.state,
-                    TaskState::Submitted | TaskState::Working | TaskState::InputRequired
-                ) =>
-        {
-            rec.state = TaskState::InputRequired;
-            rec.review = Review::Awaiting;
-            true
-        }
-        // Native A2A: the worker (server) drives its own task to `completed`, after the
-        // initiator's approval message. From `Submitted` too: the legs of the worker are ordered
-        // by their seq, so a `completed` that arrives before the accept is the newest leg, and
-        // the accept that comes after it is dropped. The worker's emit side asks for the accept
-        // first; the receiver does not.
-        LegKind::Status(TaskState::Completed)
-            if from_worker
-                && matches!(
-                    rec.state,
-                    TaskState::Submitted | TaskState::Working | TaskState::InputRequired
-                ) =>
-        {
-            rec.state = TaskState::Completed;
-            true
-        }
-        LegKind::Status(TaskState::Rejected)
-            if from_worker && matches!(rec.state, TaskState::Submitted | TaskState::Working) =>
-        {
-            rec.state = TaskState::Rejected;
-            true
-        }
-        LegKind::Status(TaskState::Failed) if from_worker => {
-            rec.state = TaskState::Failed;
-            true
-        }
+        LegKind::Offer | LegKind::Beat => PhaseLeg::Touch,
+        LegKind::Text => PhaseLeg::Message,
+        LegKind::Artifact => PhaseLeg::Result,
+        LegKind::Status(TaskState::Working) => PhaseLeg::Checkin(wait),
+        LegKind::Status(TaskState::InputRequired) => PhaseLeg::Question,
+        LegKind::Status(TaskState::Completed) => PhaseLeg::End(TaskEnd::Completed),
+        LegKind::Status(TaskState::Failed) => PhaseLeg::End(TaskEnd::Failed),
+        LegKind::Status(TaskState::Rejected) => PhaseLeg::End(TaskEnd::Rejected),
         LegKind::Status(TaskState::Canceled) => {
-            rec.state = TaskState::Canceled;
-            true
+            PhaseLeg::End(TaskEnd::Canceled(CancelDelivery::Confirmed))
         }
-        // `Offer` is handled at record creation, and a `Beat` is liveness only.
-        LegKind::Offer | LegKind::Beat => true,
-        // Every other combination lands here only when its guard above failed: an
-        // out-of-order, backward or misdirected leg, conservatively ignored.
-        LegKind::Artifact
-        | LegKind::Status(
-            TaskState::Submitted
-            | TaskState::Working
-            | TaskState::InputRequired
-            | TaskState::Completed
-            | TaskState::Rejected
-            | TaskState::Failed
-            | TaskState::AuthRequired
-            | TaskState::Unspecified,
-        ) => false,
+        LegKind::Status(
+            TaskState::Submitted | TaskState::AuthRequired | TaskState::Unspecified,
+        ) => PhaseLeg::Unsent,
     }
 }
 
@@ -4391,6 +4321,7 @@ mod tests {
             kind,
             mine,
             news: true,
+            wait: Waiting::Nobody,
         }
     }
 
@@ -4412,6 +4343,7 @@ mod tests {
             kind,
             mine: false,
             news: true,
+            wait: Waiting::Nobody,
         };
 
         // We are the *initiator* — the side the attack lands on, since an
@@ -4523,6 +4455,7 @@ mod tests {
                     kind: LegKind::Offer,
                     mine: false,
                     news: true,
+                    wait: Waiting::Nobody,
                 },
                 now,
             );
@@ -4716,6 +4649,7 @@ mod tests {
                 kind: LegKind::Offer,
                 mine: false,
                 news: true,
+                wait: Waiting::Nobody,
             },
             now,
         );
@@ -4741,6 +4675,7 @@ mod tests {
             kind: LegKind::Offer,
             mine: false,
             news: true,
+            wait: Waiting::Nobody,
         };
         let live_id = "550e8400-e29b-41d4-a716-446655440001";
         let staying_id = "550e8400-e29b-41d4-a716-446655440002";
@@ -6485,6 +6420,7 @@ mod tests {
                     kind: LegKind::Offer,
                     mine: false,
                     news: true,
+                    wait: Waiting::Nobody,
                 },
                 Instant::now(),
             );
@@ -6512,6 +6448,7 @@ mod tests {
             kind: LegKind::Offer,
             mine: false,
             news: true,
+            wait: Waiting::Nobody,
         };
         let left_id = "550e8400-e29b-41d4-a716-446655440001";
         let twin_id = "550e8400-e29b-41d4-a716-446655440002";
