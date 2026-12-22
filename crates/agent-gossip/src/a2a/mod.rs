@@ -34,6 +34,7 @@ pub(crate) mod task_list_file;
 pub(crate) mod task_phase;
 pub(crate) mod task_record;
 pub(crate) mod tuning;
+pub(crate) mod unconfirmed_cancels;
 pub(crate) mod waited_ping_round;
 mod waiting;
 pub(crate) mod wire;

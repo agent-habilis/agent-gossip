@@ -1027,11 +1027,11 @@ fn completed_approval(
     let closed = app
         .closed_tasks
         .get(&task_id)
-        .filter(|closed| closed.state == crate::a2a::TaskState::Completed)?;
+        .filter(|closed| closed.end == TaskEnd::Completed)?;
     Some(serde_json::json!({ "task": {
         "id": task_id.as_str(),
         "contextId": mesh.as_str(),
-        "status": { "state": closed.state },
+        "status": { "state": closed.state() },
         "metadata": { "mesh:peer": closed.peer.as_str(), META_SEQ: closed.seq },
     }}))
 }
@@ -1158,7 +1158,7 @@ fn no_record(app: &A2aApp, task_id: &crate::a2a::TaskId) -> anyhow::Error {
     match app.closed_tasks.get(task_id) {
         Some(closed) => anyhow::anyhow!(
             "task '{task_id}' already ended as {}: nothing more can be sent on it",
-            closed.state.friendly_name()
+            closed.state().friendly_name()
         ),
         None => anyhow::anyhow!("unknown task '{task_id}'"),
     }
@@ -3967,9 +3967,10 @@ mod stamp_tests {
 mod no_record_tests {
     use habilis_network::protocol::{AuthorKey, Nickname};
 
+    use crate::a2a::TaskId;
     use crate::a2a::a2a_app::A2aApp;
-    use crate::a2a::task_record::ClosedTask;
-    use crate::a2a::{TaskId, TaskState};
+    use crate::a2a::task_phase::TaskEnd;
+    use crate::a2a::task_record::{ClosedTask, TaskRole};
 
     /// A worker that sends the end of a task its daemon already reaped learns that the task is
     /// over, not that it never existed, so it does not escalate a finished task to its user.
@@ -3982,10 +3983,9 @@ mod no_record_tests {
             ClosedTask {
                 peer_key: AuthorKey::from([0xb0; 32]),
                 peer: Nickname::from("bob"),
-                state: TaskState::Completed,
+                role: TaskRole::Initiator,
+                end: TaskEnd::Completed,
                 seq: 3,
-                owes_end: false,
-                cancel_unconfirmed: false,
             },
         );
         let ended = super::no_record(&app, &reaped).to_string();
@@ -3999,10 +3999,11 @@ mod no_record_tests {
 mod other_peers_task_tests {
     use habilis_network::protocol::{AuthorKey, Nickname};
 
+    use crate::a2a::TaskId;
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::rpc_error::PeerRef;
-    use crate::a2a::task_record::ClosedTask;
-    use crate::a2a::{TaskId, TaskState};
+    use crate::a2a::task_phase::TaskEnd;
+    use crate::a2a::task_record::{ClosedTask, TaskRole};
 
     /// A reaped task still names its party, so a cancel sent to the wrong peer says whose task it
     /// is, as it does for a task that is still held, and the right name reaches the cancel.
@@ -4015,10 +4016,9 @@ mod other_peers_task_tests {
             ClosedTask {
                 peer_key: AuthorKey::from([0xb0; 32]),
                 peer: Nickname::from("bob"),
-                state: TaskState::Completed,
+                role: TaskRole::Initiator,
+                end: TaskEnd::Completed,
                 seq: 3,
-                owes_end: false,
-                cancel_unconfirmed: false,
             },
         );
 
@@ -4277,10 +4277,9 @@ mod approval_tests {
             ClosedTask {
                 peer_key: AuthorKey::from([0xb0; 32]),
                 peer: Nickname::from("bob"),
-                state: TaskState::Completed,
+                role: TaskRole::Initiator,
+                end: TaskEnd::Completed,
                 seq: 4,
-                owes_end: false,
-                cancel_unconfirmed: false,
             },
         );
         let reaped_answer = super::completed_approval(&reaped, &approval(&gone), &bob, &mesh);

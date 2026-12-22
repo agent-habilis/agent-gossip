@@ -126,7 +126,6 @@ impl NodeDriver for A2aApp {
     }
 
     async fn on_tick(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
-        self.drain_pending_cancel_acks();
         // Clone the render sink into a local so it doesn't alias the `&mut self`
         // passed alongside it.
         let out = self.output.clone();
@@ -583,7 +582,8 @@ fn surface_receipt(message: &Authored, app: &mut A2aApp) {
         return;
     }
     if matches!(receipt.state, ReceiptState::Delivered | ReceiptState::Read) {
-        app.confirm_cancel_receipt(&receipt.ref_id, message.key());
+        app.unconfirmed_cancels
+            .confirm_receipt(&receipt.ref_id, &message.key());
     }
     let out = &app.output;
     let state = match receipt.state {
@@ -692,9 +692,8 @@ fn handle_task_leg(
         replay = !applied.news;
         checkin = applied.leg_news;
         let peer_key = message.key();
-        if !known {
-            app.closed_tasks
-                .confirm_peer_terminal(&task_id, &peer_key, message);
+        if task_record::is_end_leg(message) {
+            app.unconfirmed_cancels.confirm_ended(&task_id, &peer_key);
         }
         match applied.beat {
             Some(task_record::BeatAction::Ask) => app.ask_for_task(&task_id, &peer_key),

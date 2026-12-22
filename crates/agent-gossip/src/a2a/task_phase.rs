@@ -1,4 +1,4 @@
-use super::task_record::{CancelDelivery, Review, TaskRole};
+use super::task_record::{Review, TaskRole};
 use super::{TaskState, Waiting};
 
 /// Where a task stands, as one value: the A2A state, whether a result waits on review, and whom
@@ -70,7 +70,7 @@ impl PhaseLeg {
             Self::End(TaskEnd::Completed) => "completion",
             Self::End(TaskEnd::Failed) => "failure",
             Self::End(TaskEnd::Rejected) => "rejection",
-            Self::End(TaskEnd::Canceled(_)) => "cancel",
+            Self::End(TaskEnd::Canceled) => "cancel",
             Self::Message => "message",
             Self::Touch => "beat",
             Self::Unsent => "state that no party sends",
@@ -84,9 +84,17 @@ pub(crate) enum TaskEnd {
     Completed,
     Failed,
     Rejected,
-    /// Canceled, by either party or by the sweep. The delivery says whether a cancel of this node
-    /// still waits on proof that the peer got it.
-    Canceled(CancelDelivery),
+    /// Canceled, by either party or by the sweep.
+    Canceled,
+}
+
+impl TaskEnd {
+    /// Whether the party `role` owes its peer this end: a worker ends the task with a terminal
+    /// status, and either side ends it with a cancel. A task that the peer ended is no business of
+    /// this node to announce.
+    pub(crate) fn owed_by(self, role: TaskRole) -> bool {
+        self == Self::Canceled || role == TaskRole::Receiver
+    }
 }
 
 impl TaskPhase {
@@ -104,9 +112,7 @@ impl TaskPhase {
             (TaskState::Completed, false, Waiting::Nobody) => Some(Self::Ended(TaskEnd::Completed)),
             (TaskState::Failed, false, Waiting::Nobody) => Some(Self::Ended(TaskEnd::Failed)),
             (TaskState::Rejected, false, Waiting::Nobody) => Some(Self::Ended(TaskEnd::Rejected)),
-            (TaskState::Canceled, false, Waiting::Nobody) => {
-                Some(Self::Ended(TaskEnd::Canceled(CancelDelivery::Confirmed)))
-            }
+            (TaskState::Canceled, false, Waiting::Nobody) => Some(Self::Ended(TaskEnd::Canceled)),
             _ => None,
         }
     }
@@ -120,7 +126,7 @@ impl TaskPhase {
             Self::Ended(TaskEnd::Completed) => TaskState::Completed,
             Self::Ended(TaskEnd::Failed) => TaskState::Failed,
             Self::Ended(TaskEnd::Rejected) => TaskState::Rejected,
-            Self::Ended(TaskEnd::Canceled(_)) => TaskState::Canceled,
+            Self::Ended(TaskEnd::Canceled) => TaskState::Canceled,
         }
     }
 
@@ -180,9 +186,7 @@ impl TaskPhase {
             {
                 Some(Self::Ended(TaskEnd::Rejected))
             }
-            PhaseLeg::End(TaskEnd::Canceled(delivery)) => {
-                Some(Self::Ended(TaskEnd::Canceled(delivery)))
-            }
+            PhaseLeg::End(TaskEnd::Canceled) => Some(Self::Ended(TaskEnd::Canceled)),
             // The initiator's message answers a question, asks for changes to a result (also after
             // approving it), or ends a park: the worker is on the clock again. An approval is the
             // message plus the mark this node sets after it. Elsewhere a message changes no phase.
@@ -237,7 +241,7 @@ impl TaskPhase {
             TaskState::Completed => Self::Ended(TaskEnd::Completed),
             TaskState::Failed => Self::Ended(TaskEnd::Failed),
             TaskState::Rejected => Self::Ended(TaskEnd::Rejected),
-            TaskState::Canceled => Self::Ended(TaskEnd::Canceled(CancelDelivery::Confirmed)),
+            TaskState::Canceled => Self::Ended(TaskEnd::Canceled),
             TaskState::Submitted | TaskState::Unspecified => Self::Offered,
         }
     }
@@ -270,7 +274,7 @@ impl TaskPhase {
 #[cfg(test)]
 mod tests {
     use super::{PhaseLeg, TaskEnd, TaskPhase, WorkWait};
-    use crate::a2a::task_record::{CancelDelivery, Review, TaskRole};
+    use crate::a2a::task_record::{Review, TaskRole};
     use crate::a2a::{TaskState, Waiting};
 
     const STATES: [TaskState; 9] = [
@@ -287,7 +291,7 @@ mod tests {
     const REVIEWS: [Review; 3] = [Review::Clear, Review::Awaiting, Review::Approved];
     const WAITS: [Waiting; 3] = [Waiting::Nobody, Waiting::User, Waiting::Initiator];
 
-    const PHASES: [TaskPhase; 12] = [
+    const PHASES: [TaskPhase; 11] = [
         TaskPhase::Offered,
         TaskPhase::Working(WorkWait::Free),
         TaskPhase::Working(WorkWait::OnUser),
@@ -298,8 +302,7 @@ mod tests {
         TaskPhase::Ended(TaskEnd::Completed),
         TaskPhase::Ended(TaskEnd::Failed),
         TaskPhase::Ended(TaskEnd::Rejected),
-        TaskPhase::Ended(TaskEnd::Canceled(CancelDelivery::Confirmed)),
-        TaskPhase::Ended(TaskEnd::Canceled(CancelDelivery::Unconfirmed)),
+        TaskPhase::Ended(TaskEnd::Canceled),
     ];
 
     /// Every combination of state, review and wait: 81.
@@ -350,7 +353,7 @@ mod tests {
         PhaseLeg::End(TaskEnd::Completed),
         PhaseLeg::End(TaskEnd::Failed),
         PhaseLeg::End(TaskEnd::Rejected),
-        PhaseLeg::End(TaskEnd::Canceled(CancelDelivery::Confirmed)),
+        PhaseLeg::End(TaskEnd::Canceled),
         PhaseLeg::Message,
         PhaseLeg::Touch,
         PhaseLeg::Unsent,
@@ -363,9 +366,7 @@ mod tests {
         let asked_or_in_review = matches!(phase, Asked | InReview);
         let row: Option<TaskPhase> = match (sender, leg) {
             (_, PhaseLeg::Touch) | (TaskRole::Receiver, PhaseLeg::Message) => Some(phase),
-            (_, PhaseLeg::End(TaskEnd::Canceled(delivery))) => {
-                Some(Ended(TaskEnd::Canceled(delivery)))
-            }
+            (_, PhaseLeg::End(TaskEnd::Canceled)) => Some(Ended(TaskEnd::Canceled)),
             (TaskRole::Receiver, PhaseLeg::Checkin(Waiting::Nobody)) => {
                 Some(Working(WorkWait::Free))
             }
@@ -406,7 +407,11 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 12 * 12 * 2, "every case was checked");
+        assert_eq!(
+            checked,
+            PHASES.len() * LEGS.len() * 2,
+            "every case was checked"
+        );
     }
 
     /// The losses the machine allows on the receiving side, pinned so that a change to them is a
