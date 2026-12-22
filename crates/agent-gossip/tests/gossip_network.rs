@@ -1789,10 +1789,7 @@ fn test_topology_reports_the_cap_and_the_links() {
     );
     let mut reply = topology_reply(&mesh, &creator.nickname, "creator");
     for _ in 0..40 {
-        if reply["links"]
-            .as_array()
-            .is_some_and(|links| !links.is_empty())
-        {
+        if has_link_to(&reply, &joiner.nickname) {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -1806,15 +1803,18 @@ fn test_topology_reports_the_cap_and_the_links() {
         reply["cap"]["connected_cap"], 16,
         "the total cap is twice the flag\n{reply}"
     );
-    let links = reply["links"]
-        .as_array()
-        .unwrap_or_else(|| panic!("the daemon sent no links\n{reply}"));
     assert!(
-        links
-            .iter()
-            .any(|link| link["nickname"] == joiner.nickname.as_str()),
+        has_link_to(&reply, &joiner.nickname),
         "the creator holds a link to the joiner\n{reply}"
     );
+}
+
+/// A link names its peer only after the nickname of that peer reaches the daemon, which is later
+/// than the link itself. A poll that stops at the first link reads a link with a null nickname.
+fn has_link_to(reply: &serde_json::Value, nickname: &str) -> bool {
+    reply["links"]
+        .as_array()
+        .is_some_and(|links| links.iter().any(|link| link["nickname"] == nickname))
 }
 
 /// `topology --draw` against a live daemon joins the roster to the endpoints of
