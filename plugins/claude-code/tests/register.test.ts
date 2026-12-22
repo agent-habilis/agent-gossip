@@ -895,12 +895,13 @@ for (const hidden of [false, true]) {
   });
 }
 
-test('two refreshes at once share one run, so a slow one cannot write stale rooms', async ($, on) => {
+test('a refresh asked during a run gets one more run after it, shared by every call made meanwhile', async ($, on) => {
   let sessionCalls = 0;
+  const firstRun = deferred<ReturnType<typeof ran>>();
   on('process.run', (_$, event) => {
     if (event.argv[1] === 'session') {
       sessionCalls += 1;
-      return ran(JSON.stringify({ sessions: [] }));
+      return sessionCalls === 1 ? firstRun.promise : ran(JSON.stringify({ sessions: [] }));
     }
     return ran('');
   });
@@ -908,9 +909,13 @@ test('two refreshes at once share one run, so a slow one cannot write stale room
   on('process.hookEnv', () => ({ value: {} }));
 
   const status = { command: 'gossip-status', args: '', origin: 'user', presentation: 'command' } as never;
-  await Promise.all([$.command.run(status), $.command.run(status)]);
+  const first = $.command.run(status);
+  await Promise.resolve();
+  const later = [$.command.run(status), $.command.run(status)];
+  firstRun.resolve(ran(JSON.stringify({ sessions: [] })));
+  await Promise.all([first, ...later]);
 
-  expect(sessionCalls).toBe(1);
+  expect(sessionCalls, 'the run in flight, then one run for both calls that came during it').toBe(2);
 });
 
 /**

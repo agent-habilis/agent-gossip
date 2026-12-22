@@ -81,6 +81,8 @@ interface RuntimeState extends TaskBoard {
   /** What the header shows. A refresh replaces it whole, so the header never pairs one room with another room's role. */
   header: HeaderSnapshot;
   refreshing: Promise<void> | null;
+  /** The one run queued behind `refreshing`, shared by every call made while it runs. */
+  nextRefresh: Promise<void> | null;
 }
 
 interface HeaderSnapshot {
@@ -102,6 +104,7 @@ const runtime: RuntimeState = {
   hideTaskList: false,
   header: { room: null, graph: null },
   refreshing: null,
+  nextRefresh: null,
 };
 
 // After a binary upgrade, the installed plugin still holds the old binary's copy until the binary
@@ -304,14 +307,20 @@ async function sessionArgs($: EngineInterface): Promise<string[]> {
 /**
  * Refresh the room, 1 run at a time: a run spans several CLI calls, and 2 runs at once would let the
  * slower one write its older room and graph role over the newer. A call while a run is in flight
- * waits for that run.
+ * waits for one more run after it, since the run in flight may have read the room before the change
+ * that asked for this one.
  */
 function refreshRoom($: EngineInterface): Promise<void> {
-  if (!runtime.refreshing) {
-    runtime.refreshing = refreshRoomOnce($).finally(() => {
-      runtime.refreshing = null;
+  if (runtime.refreshing) {
+    runtime.nextRefresh ??= runtime.refreshing.catch(() => undefined).then(() => {
+      runtime.nextRefresh = null;
+      return refreshRoom($);
     });
+    return runtime.nextRefresh;
   }
+  runtime.refreshing = refreshRoomOnce($).finally(() => {
+    runtime.refreshing = null;
+  });
   return runtime.refreshing;
 }
 

@@ -77,6 +77,8 @@ interface Session {
   watcher: { key: string; controller: AbortController } | null;
   hidden: Hidden;
   refreshing: Promise<void> | null;
+  /** The one run queued behind `refreshing`, shared by every call made while it runs. */
+  nextRefresh: Promise<void> | null;
   timer: ReturnType<typeof setInterval> | null;
   ticker: ReturnType<typeof setInterval> | null;
   tick: number;
@@ -319,13 +321,21 @@ export default function agentGossip(pi: ExtensionAPI) {
     draw(current);
   }
 
-  /** One refresh at a time: a slower run would write its older room over a newer one's. */
+  /**
+   * One refresh at a time: a slower run would write its older room over a newer one's. A call while a
+   * run is in flight waits for one more run after it, since that run may predate the change.
+   */
   function refresh(current: Session): Promise<void> {
-    if (!current.refreshing) {
-      current.refreshing = refreshOnce(current).finally(() => {
-        current.refreshing = null;
+    if (current.refreshing) {
+      current.nextRefresh ??= current.refreshing.catch(() => undefined).then(() => {
+        current.nextRefresh = null;
+        return refresh(current);
       });
+      return current.nextRefresh;
     }
+    current.refreshing = refreshOnce(current).finally(() => {
+      current.refreshing = null;
+    });
     return current.refreshing;
   }
 
@@ -486,6 +496,7 @@ export default function agentGossip(pi: ExtensionAPI) {
       watcher: null,
       hidden: hiddenParts(process.env),
       refreshing: null,
+      nextRefresh: null,
       timer: null,
       ticker: null,
       tick: 0,
