@@ -1364,6 +1364,60 @@ async fn test_every_checkin_reaches_the_initiator_poll() {
     );
 }
 
+/// Through the daemon's socket, as the MCP tools and the CLI reach it: a worker that has handed in
+/// its result cannot send a check-in or a question after it, which would withdraw the result from
+/// the initiator's review. The refusal names the reason, and a new result or an end still go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_status_after_the_result_is_refused_on_the_socket() {
+    let worker_nick = "tk-handin";
+    let (creator, worker, mesh) = task_pair(worker_nick, &[], &[]);
+
+    let tid = common::cli_task_create(&mesh, &creator.nickname, worker_nick, "review");
+    await_offers(&worker, 1);
+    common::CliWorker::new(&mesh, worker_nick).checkin(&tid, "on it", "10");
+    common::cli_task_artifact(&mesh, worker_nick, &tid, "the review");
+
+    let status = |args: &[&str]| {
+        common::test_cmd()
+            .args([
+                "a2a",
+                "status",
+                "--gossip",
+                &mesh,
+                "--nickname",
+                worker_nick,
+            ])
+            .args(["--task-id", tid.as_str()])
+            .args(args)
+            .output()
+            .expect("a2a status spawns")
+    };
+    for leg in [
+        &[
+            "--state",
+            "working",
+            "--text",
+            "still here",
+            "--progress",
+            "100",
+        ][..],
+        &["--state", "input-required", "--text", "please review"][..],
+    ] {
+        let out = status(leg);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            said.contains("waits on the initiator's review"),
+            "{leg:?} after the result is refused with the reason: {said}"
+        );
+    }
+    common::cli_task_artifact(&mesh, worker_nick, &tid, "the review, again");
+    common::CliWorker::new(&mesh, worker_nick).state(&tid, "completed", Some("done"));
+}
+
 /// End to end through the real receive path: after a task closes, a later leg
 /// for it never surfaces at the initiator, first while the initiator still
 /// holds the closed record and again after its sweep reaped it. Anti-entropy

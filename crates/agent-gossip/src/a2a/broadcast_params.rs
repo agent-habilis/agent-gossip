@@ -2465,6 +2465,41 @@ async fn session_msg(
     )
 }
 
+/// A status leg that the worker's agent asked for, through MCP, the CLI or an in-process session:
+/// judged on the task's phase before it is sent. The daemon's own legs (a cancel, the completion
+/// on an approval) go to [`emit_task_status`] directly.
+///
+/// # Errors
+/// The refusal of [`agent_leg_refusal`], and the errors of [`emit_task_status`].
+pub(crate) async fn emit_agent_task_status(
+    params: TaskStatusParams<'_>,
+    state: &mut EventLoopState,
+    sender: &MeshSender,
+    out: &emission::Output,
+) -> anyhow::Result<(Authored, Vec<Decided>)> {
+    let leg = task_record::status_phase_leg(params.leg.state(), params.leg.waiting());
+    if let Some(refusal) = agent_leg_refusal(params.app, params.task_id, leg) {
+        return Err(refusal);
+    }
+    emit_task_status(params, state, sender, out).await
+}
+
+/// A result that the worker's agent asked for, judged as [`emit_agent_task_status`] judges a status.
+///
+/// # Errors
+/// The refusal of [`agent_leg_refusal`], and the errors of [`emit_task_artifact`].
+pub(crate) async fn emit_agent_task_artifact(
+    params: TaskArtifactEmitParams<'_>,
+    state: &mut EventLoopState,
+    sender: &MeshSender,
+    out: &emission::Output,
+) -> anyhow::Result<(Authored, Vec<Decided>)> {
+    if let Some(refusal) = agent_leg_refusal(params.app, params.task_id, PhaseLeg::Result) {
+        return Err(refusal);
+    }
+    emit_task_artifact(params, state, sender, out).await
+}
+
 /// Why the agent may not send `leg` on `task_id`: the task is one this node opened, or the leg has
 /// no place in the phase that the own legs still in flight will leave. A task with no record is
 /// left to the emitter, which says whether it ended or was never known.
@@ -2498,12 +2533,7 @@ async fn session_task_status(
     state: &mut EventLoopState,
 ) -> bool {
     let SessionTaskStatus(task_id, leg, response) = request;
-    let phase_leg = task_record::status_phase_leg(leg.state(), leg.waiting());
-    if let Some(refusal) = agent_leg_refusal(app, &task_id, phase_leg) {
-        let _ = response.send(Err(refusal));
-        return false;
-    }
-    let outcome = emit_task_status(
+    let outcome = emit_agent_task_status(
         TaskStatusParams {
             mesh: scope.mesh,
             author: scope.author,
@@ -2535,11 +2565,7 @@ async fn session_task_artifact(
     state: &mut EventLoopState,
 ) -> bool {
     let SessionTaskArtifact(task_id, text, file, response) = request;
-    if let Some(refusal) = agent_leg_refusal(app, &task_id, PhaseLeg::Result) {
-        let _ = response.send(Err(refusal));
-        return false;
-    }
-    let outcome = emit_task_artifact(
+    let outcome = emit_agent_task_artifact(
         TaskArtifactEmitParams {
             mesh: scope.mesh,
             author: scope.author,

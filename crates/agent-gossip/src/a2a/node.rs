@@ -1255,12 +1255,12 @@ fn ingest_remote_message(
     app: &mut A2aApp,
     context: &HandlerCtx<'_>,
 ) -> Result<Ingested, RpcError> {
-    // An approval proves that the result in review reached the initiator, so the worker's own legs
-    // of the task up to it count as delivered before the record is read: their receipt can come
-    // after the approval. Read before the leg is taken in, which hands the task back to the worker
-    // and clears the review.
+    // The worker's own legs of the task were sent before the initiator's message arrived, so they
+    // count as delivered before the record is read: their receipt can come after the answer, and a
+    // result taken in after a change request would put the task back in review behind it, where
+    // the worker could not check in. An approval proves the result arrived; a follow-up comes after
+    // it on the worker's side either way. Read before the leg is taken in.
     if let Some(task_id) = payload.task_id.as_ref()
-        && status_update_params::is_approval(payload)
         && serves_for(app, task_id, request.key)
     {
         app.settle_own_legs_of(task_id);

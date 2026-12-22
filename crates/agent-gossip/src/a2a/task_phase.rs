@@ -37,8 +37,7 @@ pub(crate) enum WorkWait {
     OnUser,
 }
 
-const ALREADY_COMPLETED: &str =
-    "the task is already completed: the initiator approved the result, and nothing is left to send";
+const ALREADY_COMPLETED: &str = "the task is already completed: nothing is left to send";
 const IN_REVIEW: &str = "your result waits on the initiator's review: send no status. The initiator approves it or follows up; a new task_artifact replaces the result, and task_status completed, failed or canceled ends the task";
 
 /// A leg as the phase machine reads it.

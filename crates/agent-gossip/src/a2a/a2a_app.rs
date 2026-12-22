@@ -453,10 +453,9 @@ impl A2aApp {
     }
 
     /// Ingest every own leg of `task_id` that waits on its delivery verdict, as delivered. Two
-    /// callers, on the worker's side only: an approval, which proves that the legs up to the
-    /// result in review reached the initiator (a leg sent after it is taken in too, which is
-    /// harmless, since the approval ends the task), and the completion that the daemon sends on the
-    /// approval, which counts at once as a cancel does. The receipt of a leg can come after the
+    /// callers, on the worker's side only: a message of the initiator, which comes after those legs
+    /// on this side (an approval also proves that the result in review reached the initiator), and
+    /// the completion that the daemon sends on the approval, which counts at once as a cancel does. The receipt of a leg can come after the
     /// peer's answer to it, and the answer must find the record where the leg put it.
     pub(crate) fn settle_own_legs_of(&mut self, task_id: &TaskId) {
         let Some(queue) = self.own_legs.remove(task_id) else {

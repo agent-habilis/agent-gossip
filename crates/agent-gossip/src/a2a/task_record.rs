@@ -1250,7 +1250,10 @@ pub(crate) fn record_own_cancel(
     task_id: &TaskId,
     now: Instant,
 ) {
-    let Some((peer_key, seq)) = tasks.get(task_id).map(|rec| (rec.peer_key, rec.seq)) else {
+    let Some((peer_key, seq, live)) = tasks
+        .get(task_id)
+        .map(|rec| (rec.peer_key, rec.seq, !rec.phase.is_ended()))
+    else {
         return;
     };
     apply(
@@ -1268,9 +1271,8 @@ pub(crate) fn record_own_cancel(
     );
     if let Some(rec) = tasks.get_mut(task_id) {
         rec.take_seq_applied(seq);
-        // The leg canceled the task unless it had ended already; a cancel that ended it is ours
-        // to deliver.
-        if let TaskPhase::Ended(TaskEnd::Canceled(_)) = rec.phase {
+        // A cancel that ended a live task is ours to deliver.
+        if live && let TaskPhase::Ended(TaskEnd::Canceled(_)) = rec.phase {
             rec.phase = TaskPhase::Ended(TaskEnd::Canceled(CancelDelivery::Unconfirmed));
         }
     }

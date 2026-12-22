@@ -17,7 +17,8 @@ use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::a2a_app::A2aResponder::Ipc;
 use crate::a2a::broadcast_params::{
     BroadcastParams, FileRef, MsgParams, StatusEcho, TaskArtifactEmitParams, TaskStatusParams,
-    emit_task_artifact, emit_task_status, live_holders, send_broadcast, send_msg, when_sent,
+    emit_agent_task_artifact, emit_agent_task_status, live_holders, send_broadcast, send_msg,
+    when_sent,
 };
 use crate::a2a::decided::Decided;
 use crate::a2a::poll_read::PollRead;
@@ -299,7 +300,7 @@ impl IpcRequest<'_> {
             sender,
             ..
         } = *context;
-        match emit_task_status(
+        match emit_agent_task_status(
             TaskStatusParams {
                 mesh,
                 author,
@@ -341,7 +342,7 @@ impl IpcRequest<'_> {
             sender,
             ..
         } = *context;
-        match emit_task_artifact(
+        match emit_agent_task_artifact(
             TaskArtifactEmitParams {
                 mesh,
                 author,
