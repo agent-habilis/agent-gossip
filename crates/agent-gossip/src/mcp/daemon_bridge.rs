@@ -84,22 +84,29 @@ impl DaemonBridge {
         self.membership.lock().await
     }
 
-    /// The live daemon of this session that answers `Info`. A session is in one room at a time.
+    /// The live daemon of this session. A session is in one room at a time.
+    ///
+    /// # Errors
+    /// The daemon runs and does not answer `Info`: it still holds the session's room, so the agent must
+    /// not hear that it is in none.
     async fn session_daemon(&self) -> Result<Option<SessionDaemon>, McpError> {
         let Some(daemon) = owned_daemons()?.into_iter().next() else {
             return Ok(None);
         };
         let in_room = info_response::live_daemons_in(&[daemon.gossip.as_str()]).await;
         // The probe asks every daemon of the room, of every session: the answer is this session's only when
-        // it names the member of the record, and the record's process still runs after the wait, so a pid
-        // that another daemon took meanwhile is not taken for this one.
+        // it names the member of the record.
         let info = in_room.into_iter().find(|info| {
             info.pid == daemon.process.pid
                 && info.nickname == daemon.nickname
                 && info.gossip == daemon.gossip
         });
-        let runs = daemon.process.life() != ProcessLife::Ended;
-        Ok(info.filter(|_| runs).map(|info| SessionDaemon {
+        // Read after the wait: the daemon can end meanwhile, and another one can take its pid.
+        if daemon.process.life() == ProcessLife::Ended {
+            return Ok(None);
+        }
+        let info = info.ok_or_else(|| unresponsive_error(&daemon))?;
+        Ok(Some(SessionDaemon {
             info,
             pubkey: daemon.pubkey,
         }))
@@ -436,6 +443,16 @@ fn owned_daemons() -> Result<Vec<OwnedDaemon>, McpError> {
     session::owned_daemons(server_session()?).map_err(|error| {
         McpError::internal_error(format!("The runtime base cannot be trusted: {error}"), None)
     })
+}
+
+fn unresponsive_error(daemon: &OwnedDaemon) -> McpError {
+    McpError::internal_error(
+        format!(
+            "this session is in gossip {} as `{}`, but its daemon (pid {}) does not answer: call again in a few seconds. If it stays so, call leave_gossip, and if that does not confirm the stop, tell the user to end that process",
+            daemon.gossip, daemon.nickname, daemon.process.pid
+        ),
+        None,
+    )
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {

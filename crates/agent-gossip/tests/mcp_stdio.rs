@@ -3529,6 +3529,59 @@ fn a_leave_of_a_daemon_that_does_not_answer_is_not_reported_as_done() {
     );
 }
 
+/// A daemon that runs and does not answer still holds the session's room. "In no gossip" would send
+/// the agent to a join, which is refused because the session is in a room.
+#[test]
+fn a_room_whose_daemon_does_not_answer_is_named_and_not_reported_as_no_room() {
+    let mut client = McpClient::spawn();
+    let (gossip, _) = client.create_and_get_mesh(9400);
+    let listed = tool_result_json(&client.tool_call(9401, "list_gossips", &serde_json::json!({})))
+        .expect("list_gossips answers");
+    let pid = listed["room"]["pid"]
+        .as_u64()
+        .expect("the room has a daemon pid")
+        .to_string();
+    let signal = |name: &str| {
+        let status = std::process::Command::new("kill")
+            .args([name, &pid])
+            .status()
+            .expect("kill is on PATH on every unix host");
+        assert!(
+            status.success(),
+            "kill {name} {pid} works on a child of this test"
+        );
+    };
+    signal("-STOP");
+    let stalled = [
+        (9402, "list_gossips", serde_json::json!({})),
+        (9403, "send_broadcast", serde_json::json!({ "text": "hi" })),
+        (
+            9404,
+            "topic_gossip",
+            serde_json::json!({ "string": "another" }),
+        ),
+    ]
+    .map(|(id, tool, args)| (tool, client.tool_call(id, tool, &args)));
+    signal("-CONT");
+    let resumed = client.tool_call(9405, "list_gossips", &serde_json::json!({}));
+
+    for (tool, response) in stalled {
+        let error = tool_error(&response)
+            .unwrap_or_else(|| panic!("{tool} must fail while the daemon is mute: {response}"));
+        for part in [gossip.as_str(), pid.as_str(), "leave_gossip"] {
+            assert!(
+                error.contains(part),
+                "{tool} names the stuck room and the way out, here {part}: {error}"
+            );
+        }
+    }
+    assert_eq!(
+        tool_result_json(&resumed).expect("list_gossips answers")["room"]["gossip"],
+        gossip.as_str(),
+        "the room is back once its daemon answers"
+    );
+}
+
 /// A runtime base that others can write may hide a room of the session, so the room tools answer the
 /// engine's refusal, which names the base, and not that the session is in no gossip.
 #[test]
