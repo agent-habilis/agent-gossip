@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde_json::value::RawValue;
 
 use super::jsonc_text::JsoncText;
 use super::mcp_entry;
@@ -48,7 +47,7 @@ impl AgyGrants {
         let mut ours: Vec<String> = Vec::new();
         for grant in allow_list(&text)? {
             if self.is_ours(&grant) {
-                ours.push(grant.text);
+                ours.push(grant);
             }
         }
         let all_wanted = self.wanted.iter().all(|grant| ours.contains(grant));
@@ -68,11 +67,12 @@ impl AgyGrants {
     /// The settings cannot be read, do not parse, or cannot be written.
     pub(crate) fn install(&self) -> Result<()> {
         let text = mcp_entry::read_optional(&self.path)?.unwrap_or_default();
-        let mut allow = self.others(&text)?;
-        for grant in &self.wanted {
-            allow.push(Grant::new(grant)?);
-        }
-        let updated = with_allow(&text, &allow)
+        let wanted: serde_json::Result<Vec<String>> =
+            self.wanted.iter().map(serde_json::to_string).collect();
+        let wanted = wanted?;
+        let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+        let updated = self
+            .edit(&text, &wanted)
             .with_context(|| format!("editing {}", self.path.display()))?;
         mcp_entry::write_atomic(&self.path, &updated)
     }
@@ -87,13 +87,12 @@ impl AgyGrants {
         let Some(text) = mcp_entry::read_optional(&self.path)? else {
             return Ok(false);
         };
-        let total = allow_list(&text)?.len();
-        let kept = self.others(&text)?;
-        if kept.len() == total {
+        if !allow_list(&text)?.iter().any(|grant| self.is_ours(grant)) {
             return Ok(false);
         }
-        let updated =
-            with_allow(&text, &kept).with_context(|| format!("editing {}", self.path.display()))?;
+        let updated = self
+            .edit(&text, &[])
+            .with_context(|| format!("editing {}", self.path.display()))?;
         if JsoncText::parse(&updated)?.is_empty() && !self.path.is_symlink() {
             std::fs::remove_file(&self.path)
                 .with_context(|| format!("removing {}", self.path.display()))?;
@@ -102,80 +101,42 @@ impl AgyGrants {
         mcp_entry::write_atomic(&self.path, &updated).map(|()| true)
     }
 
-    fn is_ours(&self, grant: &Grant) -> bool {
-        grant.text.starts_with(&self.prefix)
+    fn is_ours(&self, grant: &str) -> bool {
+        grant.starts_with(&self.prefix)
     }
 
-    /// The grants that are not ours, as the file has them.
-    fn others(&self, text: &str) -> Result<Vec<Grant>> {
-        let allow = allow_list(text)?;
-        Ok(allow
-            .into_iter()
-            .filter(|grant| !self.is_ours(grant))
-            .collect())
-    }
-}
-
-/// One entry of `permissions.allow`: its text, and the JSON it was written
-/// as, so an entry that is not ours is written back byte for byte (agy
-/// escapes `<`, `>` and `&` as `\u003c`, `\u003e` and `\u0026`, serde does not).
-struct Grant {
-    text: String,
-    raw: Box<RawValue>,
-}
-
-impl Grant {
-    fn new(text: &str) -> Result<Self> {
-        let raw = RawValue::from_string(serde_json::to_string(text)?)?;
-        Ok(Self {
-            text: text.to_owned(),
-            raw,
-        })
+    /// `text` with our grants in `permissions.allow` replaced by `add`, every
+    /// other byte as it was, comments in the list included. An empty list
+    /// goes, and so does a `permissions` left empty, so removing every grant
+    /// of ours gives back a file that had none.
+    fn edit(&self, text: &str, add: &[&str]) -> Result<String> {
+        let mut config = JsoncText::parse(text)?;
+        config.drop_from_list("permissions", "allow", |raw| {
+            let grant: Result<String, _> = serde_json::from_str(raw);
+            grant.is_ok_and(|grant| self.is_ours(&grant))
+        })?;
+        for entry in add {
+            config.push_to_list("permissions", "allow", entry)?;
+        }
+        let left = config.get("permissions", "allow")?;
+        if left
+            .as_ref()
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            config.remove("permissions", "allow")?;
+        }
+        Ok(config.into_string())
     }
 }
 
-fn allow_list(text: &str) -> Result<Vec<Grant>> {
+/// The entries of `permissions.allow`.
+fn allow_list(text: &str) -> Result<Vec<String>> {
     let config = JsoncText::parse(text)?;
     let Some(allow) = config.get_plain("permissions", "allow")? else {
         return Ok(Vec::new());
     };
-    let entries: Vec<Box<RawValue>> =
-        serde_json::from_str(&allow).context("`permissions.allow` is not a list")?;
-    entries
-        .into_iter()
-        .map(|raw| {
-            let grant: String = serde_json::from_str(raw.get())
-                .context("`permissions.allow` holds an entry that is not a string")?;
-            Ok(Grant { text: grant, raw })
-        })
-        .collect()
-}
-
-/// `text` with `permissions.allow` set to `allow`, every other byte as it
-/// was, comments included. An empty list goes, and so does a `permissions`
-/// left empty, so removing every grant of ours gives back a file that had
-/// none.
-fn with_allow(text: &str, allow: &[Grant]) -> Result<String> {
-    let mut config = JsoncText::parse(text)?;
-    if allow.is_empty() {
-        config.remove("permissions", "allow")?;
-    } else {
-        let list = raw_list(allow, config.indent(), config.newline());
-        config.set_raw("permissions", "allow", &list)?;
-    }
-    Ok(config.into_string())
-}
-
-/// The list at the depth of `permissions.allow`, each entry as it was
-/// written.
-fn raw_list(allow: &[Grant], indent: &str, newline: &str) -> String {
-    let items: Vec<&str> = allow.iter().map(|grant| grant.raw.get()).collect();
-    let item_indent = indent.repeat(3);
-    format!(
-        "[{newline}{item_indent}{}{newline}{}]",
-        items.join(&format!(",{newline}{item_indent}")),
-        indent.repeat(2)
-    )
+    serde_json::from_str(&allow).context("`permissions.allow` is not a list of strings")
 }
 
 #[cfg(test)]
@@ -296,6 +257,23 @@ mod tests {
         assert!(removed.contains("// my agy settings"), "{removed}");
         assert!(removed.contains("\"command(ls)\""), "{removed}");
         assert!(!removed.contains("gossip_agent-gossip"), "{removed}");
+    }
+
+    /// A comment inside the allow list is the person's note on their grants.
+    #[test]
+    fn a_comment_inside_the_allow_list_survives_install_and_remove() {
+        let commented = "{\n  \"permissions\": {\n    \"allow\": [\n      // work tools\n      \"mcp(foo/bar)\"\n    ]\n  }\n}\n";
+        let path = temp_settings("list-comment", Some(commented));
+        let gossip = grants(path.clone(), &["ping"]);
+        gossip.install().expect("the settings are writable");
+        let installed = std::fs::read_to_string(&path).expect("the settings were written");
+        assert!(installed.contains("// work tools"), "{installed}");
+        gossip.remove().expect("the settings are writable");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the settings were written"),
+            commented,
+            "remove undoes install exactly"
+        );
     }
 
     #[test]

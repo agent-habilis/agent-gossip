@@ -154,12 +154,62 @@ impl JsoncText {
         Ok(())
     }
 
-    pub(crate) fn indent(&self) -> &str {
-        &self.indent
+    /// Drop from the list at `container.name` each entry whose raw text
+    /// `drop` matches; every other entry keeps its bytes and its comments.
+    ///
+    /// # Errors
+    /// `container` is not an object, or `container.name` is not a list.
+    pub(crate) fn drop_from_list(
+        &mut self,
+        container: &str,
+        name: &str,
+        drop: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        // Each cut moves the bytes after it, so the list is read again after every one.
+        while let Some(list) = self.list(container, name)? {
+            let Some(index) = list
+                .members
+                .iter()
+                .position(|entry| drop(&self.text[entry.value_start..entry.value_end]))
+            else {
+                break;
+            };
+            self.cut(&list, index);
+        }
+        Ok(())
     }
 
-    pub(crate) fn newline(&self) -> &'static str {
-        self.newline
+    /// Add `entry`, raw JSON written as it is, as the last entry of the list at
+    /// `container.name`, adding the list when it is missing. Dropping it with
+    /// [`Self::drop_from_list`] gives back the text as it was.
+    ///
+    /// # Errors
+    /// `container` is not an object, or `container.name` is not a list.
+    pub(crate) fn push_to_list(&mut self, container: &str, name: &str, entry: &str) -> Result<()> {
+        let list = if let Some(list) = self.list(container, name)? {
+            list
+        } else {
+            self.set_raw(container, name, "[]")?;
+            self.list(container, name)?
+                .context("the list was just added")?
+        };
+        self.insert(&list, entry, 3);
+        Ok(())
+    }
+
+    /// The list at `container.name`, its entries as members with no key.
+    fn list(&self, container: &str, name: &str) -> Result<Option<Object>> {
+        let Some(inner) = self.container(container)? else {
+            return Ok(None);
+        };
+        let Some(index) = inner.find(name) else {
+            return Ok(None);
+        };
+        let start = inner.members[index].value_start;
+        if self.bytes().get(start) != Some(&b'[') {
+            bail!("`{container}.{name}` is not a list");
+        }
+        parse_array(&self.text, start).map(Some)
     }
 
     /// Remove `container.name`, and the container with it when that leaves it
@@ -329,6 +379,42 @@ fn parse_object(text: &str, open: usize) -> Result<Object> {
         members.push(Member {
             key,
             key_start,
+            value_start,
+            value_end,
+            comma_end,
+        });
+    }
+}
+
+/// A list as an [`Object`] whose members have no key, so [`JsoncText::insert`]
+/// and [`JsoncText::cut`] edit its entries as they edit members.
+fn parse_array(text: &str, open: usize) -> Result<Object> {
+    let bytes = text.as_bytes();
+    let mut members = Vec::new();
+    let mut at = open + 1;
+    loop {
+        at = skip_trivia(bytes, at)?;
+        if bytes.get(at) == Some(&b']') {
+            return Ok(Object {
+                open,
+                close: at,
+                members,
+            });
+        }
+        let value_start = at;
+        let value_end = value_end(bytes, value_start)?;
+        at = skip_trivia(bytes, value_end)?;
+        let comma_end = match bytes.get(at) {
+            Some(b',') => {
+                at += 1;
+                Some(at)
+            }
+            Some(b']') => None,
+            _ => bail!("the config is not valid JSON near byte {at}"),
+        };
+        members.push(Member {
+            key: String::new(),
+            key_start: value_start,
             value_start,
             value_end,
             comma_end,
@@ -740,8 +826,7 @@ mod tests {
         let before = "/**\n * my config\n */\n{\n    \"theme\": \"dark\"\n}\n";
         let mut config = JsoncText::parse(before).expect("the test config is valid JSONC");
         assert_eq!(
-            config.indent(),
-            "    ",
+            config.indent, "    ",
             "a `/**` block's one-space indent is not the file's"
         );
         config
