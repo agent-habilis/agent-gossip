@@ -37,6 +37,8 @@ allowed-duplicate-crates = [
     "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm", "windows_x86_64_msvc",
     # Two lines of `embedded-io` sit under the network stack.
     "embedded-io",
-    # `rmcp 3.12` pulls `base64` 0.23 and `syn` 3 alongside `base64` 0.22 and `syn` 2.
+    # `rmcp 3.12` pulls `base64` 0.23 alongside `base64` 0.22. The engine needs async-trait 0.1.90+ (the
+    # first that stops `double_must_use` firing on its expansion under the 2026-08-21 nightly), and both
+    # build on `syn` 3 while every other proc macro is still on `syn` 2. Build time only for `syn`.
     "base64", "syn",
 ]
