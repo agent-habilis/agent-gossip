@@ -227,6 +227,32 @@ impl Integration {
         }
     }
 
+    /// Rewrite an install that differs from this binary's, and return whether
+    /// one did. A refresh runs with nobody asking for it, so it leaves agy's
+    /// grants alone: a missing one may be one the person revoked, and only a
+    /// `plug` they run grants again.
+    ///
+    /// # Errors
+    /// As [`Self::install`].
+    pub(crate) fn refresh(&self, bin: &PlugBin) -> Result<bool> {
+        match self {
+            Integration::PluginWithGrants(plugin, _) => {
+                let differs = plugin.presence(bin) == Presence::Differs;
+                if differs {
+                    plugin.install(bin)?;
+                }
+                Ok(differs)
+            }
+            Integration::Plugin(_) | Integration::PluginWithCompanion(..) | Integration::Mcp(_) => {
+                let differs = matches!(self.presence(bin), Ok(Presence::Differs));
+                if differs {
+                    self.install(bin)?;
+                }
+                Ok(differs)
+            }
+        }
+    }
+
     /// # Errors
     /// The plugin folder or the config cannot be written, or the config does
     /// not parse.
@@ -255,13 +281,13 @@ const AGY_PLUGIN_DIR: &str = ".gemini/config/plugins/gossip";
 /// [`AGY_PLUGIN_DIR`] and the server of the plugin's `mcp_config.json`.
 const AGY_SERVER_NAME: &str = "gossip_agent-gossip";
 
-/// One state for two pieces of one integration (a plugin and its grants or its
-/// companion): set up only when both are, absent only when neither is.
-fn both(plugin: Presence, grants: Presence) -> Presence {
-    match (plugin, grants) {
+/// One state for a plugin and the piece beside it (its grants or its companion).
+/// The plugin is the integration: without it, what is left is no install.
+fn both(plugin: Presence, beside: Presence) -> Presence {
+    match (plugin, beside) {
+        (Presence::Absent, _) => Presence::Absent,
         (Presence::Matches, Presence::Matches) => Presence::Matches,
-        (Presence::Absent, Presence::Absent) => Presence::Absent,
-        (Presence::Matches | Presence::Absent | Presence::Differs, _) => Presence::Differs,
+        (Presence::Matches | Presence::Differs, _) => Presence::Differs,
     }
 }
 

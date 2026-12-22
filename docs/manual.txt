@@ -1409,7 +1409,9 @@ COMMANDS
                        {"changed":["claude-code"]}
                      The Claude Code plugin and the pi extension run it at
                      session start and ask for a reload when theirs changed,
-                     so an upgraded binary needs no manual plug. It also
+                     so an upgraded binary needs no manual plug. It never
+                     changes agy's grants: agy asks before a tool that a new
+                     version adds, until you run plug. It also
                      moves each agent that still holds the retired gossip-*
                      skills, as every other command does.
 

@@ -331,6 +331,61 @@ fn plug_sync_refreshes_only_the_install_that_differs() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// What the user took away stays away: a sync runs at session start with nobody asking for it, so it
+/// brings back no deleted plugin from what is left beside it, and gives agy no grant.
+#[test]
+fn plug_sync_restores_neither_a_deleted_plugin_nor_a_revoked_grant() {
+    let home = fresh_home("sync-removed");
+    std::fs::create_dir_all(home.join(".claude")).expect("seeding a fake claude code");
+    std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).expect("seeding a fake agy");
+    run_in(&home, &["plug"]);
+    let claude = home.join(".claude/skills/gossip");
+    let agy = home.join(".gemini/config/plugins/gossip");
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    assert!(
+        claude.is_dir() && agy.is_dir() && settings.is_file(),
+        "plug set both agents up, or the test proves nothing"
+    );
+
+    let revoked = "{}\n";
+    std::fs::write(&settings, revoked).expect("the settings are writable");
+    let module = agy.join("push.ts");
+    std::fs::write(&module, "stale").expect("the plugin folder is writable");
+    std::fs::remove_dir_all(&claude).expect("the companion stays, the plugin goes");
+    assert_eq!(
+        run_in(&home, &["plug", "--sync"]).trim(),
+        r#"{"changed":["agy"]}"#,
+        "only the plugin that is still installed is refreshed"
+    );
+    assert!(!claude.exists(), "the companion alone is no install");
+    assert_ne!(
+        std::fs::read_to_string(&module).expect("sync rewrote the module"),
+        "stale",
+        "a missing grant does not keep the plugin from its refresh"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&settings).expect("the settings are still there"),
+        revoked,
+        "a sync grants nothing"
+    );
+
+    run_in(&home, &["plug"]);
+    assert!(
+        std::fs::read_to_string(&settings)
+            .expect("plug wrote the settings")
+            .contains("mcp(gossip_agent-gossip/"),
+        "a plug that the user runs grants again"
+    );
+    std::fs::remove_dir_all(&agy).expect("the grants stay, the plugin goes");
+    assert_eq!(
+        run_in(&home, &["plug", "--sync"]).trim(),
+        r#"{"changed":[]}"#,
+        "the grants alone are no install"
+    );
+    assert!(!agy.exists(), "the deleted plugin stays deleted");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A skill of the user that happens to be named `gossip` is not ours: `plug`
 /// reports the conflict, and neither `plug` nor `plug --sync` touches the skill.
 #[test]

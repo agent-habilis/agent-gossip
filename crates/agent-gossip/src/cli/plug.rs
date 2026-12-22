@@ -53,13 +53,12 @@ pub(crate) fn sync() -> Result<()> {
     let mut changed: Vec<&str> = Vec::new();
     for agent in Agent::ALL {
         let integration = agent.integration(&home);
-        if integration.conflict().is_some()
-            || !matches!(integration.presence(&bin), Ok(Presence::Differs))
-        {
+        if integration.conflict().is_some() {
             continue;
         }
-        match integration.install(&bin) {
-            Ok(()) => changed.push(agent.label()),
+        match integration.refresh(&bin) {
+            Ok(true) => changed.push(agent.label()),
+            Ok(false) => {}
             Err(error) => warn(&format!("{}: {error:#}", agent.label())),
         }
     }
