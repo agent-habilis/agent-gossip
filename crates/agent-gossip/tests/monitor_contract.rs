@@ -1408,7 +1408,7 @@ async fn test_a_status_after_the_result_is_refused_on_the_socket() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            said.contains("waits on the initiator's review"),
+            !out.status.success() && said.contains("waits on the initiator's review"),
             "{leg:?} after the result is refused with the reason: {said}"
         );
     }

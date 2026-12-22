@@ -452,17 +452,25 @@ impl A2aApp {
         self.sent_refs.insert((ref_id.to_owned(), *to));
     }
 
-    /// Ingest every own leg of `task_id` that waits on its delivery verdict, as delivered. Two
-    /// callers, on the worker's side only: a message of the initiator, which comes after those legs
-    /// on this side (an approval also proves that the result in review reached the initiator), and
-    /// the completion that the daemon sends on the approval, which counts at once as a cancel does. The receipt of a leg can come after the
+    /// Ingest the own legs of `task_id` that wait on their delivery verdict, as delivered. Two
+    /// callers, on the worker's side only: a new message of the initiator, which comes after those
+    /// legs on this side, and the completion that the daemon sends on an approval, which counts at
+    /// once as a cancel does. A leg whose send already failed is dropped, unless `proven`: an
+    /// approval proves that the result in review reached the initiator, whatever its verdict said. The receipt of a leg can come after the
     /// peer's answer to it, and the answer must find the record where the leg put it.
-    pub(crate) fn settle_own_legs_of(&mut self, task_id: &TaskId) {
+    pub(crate) fn settle_own_legs_of(&mut self, task_id: &TaskId, proven: bool) {
         let Some(queue) = self.own_legs.remove(task_id) else {
             return;
         };
-        for QueuedLeg { leg, .. } in queue {
-            broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
+        for QueuedLeg {
+            leg, mut delivered, ..
+        } in queue
+        {
+            // A leg whose send failed never reached the peer, and its agent heard so.
+            let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
+            if proven || !failed {
+                broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
+            }
         }
     }
 
@@ -683,13 +691,26 @@ impl A2aApp {
             !is_error_reply(body)
                 && returned_task(body).is_some_and(|task| task.id == opening.task_id)
         });
+        // The answer to this node's latest leg of the task shows the worker after that leg, so it
+        // may correct the phase even with no new leg of the worker. An older answer may not: a
+        // later leg of this node moved the record since.
+        let latest = waiter.follow_up.as_ref().filter(|follow_up| {
+            self.tasks
+                .get(&follow_up.task_id)
+                .is_some_and(|rec| rec.seq == follow_up.seq)
+        });
+        let answers_latest = latest.is_some();
+        // The worker refused the approval: take it back, unless a later leg of this node already
+        // replaced it.
+        let refused = latest.filter(|follow_up| follow_up.approves && is_error_reply(body));
+        if let Some(follow_up) = refused {
+            let task_id = follow_up.task_id.clone();
+            task_record::take_back_approval(&mut self.tasks, &task_id);
+        }
         if answered {
-            self.reconcile_returned_task(from_key, body);
+            self.reconcile_returned_task(from_key, body, answers_latest);
         } else {
             self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
-        }
-        if let Some(task_id) = waiter.approval.as_ref().filter(|_| is_error_reply(body)) {
-            task_record::take_back_approval(&mut self.tasks, task_id);
         }
         waiter.responder.send_response(body);
     }
@@ -856,7 +877,7 @@ impl A2aApp {
     /// `GetTask` result is the bare `Task`) with the record that this node holds. A reply that
     /// returns no task, or a task we hold no record of, changes nothing: only dispatch opens a
     /// record on this side.
-    fn reconcile_returned_task(&mut self, peer_key: &AuthorKey, body: &str) {
+    fn reconcile_returned_task(&mut self, peer_key: &AuthorKey, body: &str, answers_latest: bool) {
         let Some(returned) = returned_task(body) else {
             return;
         };
@@ -870,6 +891,7 @@ impl A2aApp {
                 peer_key,
                 snapshot: returned.snapshot,
                 now: Instant::now(),
+                answers_latest,
             },
         );
         // A question or an end that the record had not taken in. A lost one wakes the agent of the
@@ -1109,9 +1131,15 @@ pub(crate) struct A2aWaiter {
     pub(crate) opening: Option<Opening>,
     /// The mesh of the call, for the task that a timed-out opening answers with.
     pub(crate) mesh: MeshId,
-    /// The task that this call approves, if it is an approval: an error reply takes the approval
-    /// back, so the record does not wait for an end the worker refused to make.
-    pub(crate) approval: Option<TaskId>,
+    /// The follow-up this call sends into a task this node opened, if it is one.
+    pub(crate) follow_up: Option<FollowUp>,
+}
+
+/// A follow-up in flight: its task, the `mesh:seq` it carries, and whether it approves.
+pub(crate) struct FollowUp {
+    pub(crate) task_id: TaskId,
+    pub(crate) seq: u64,
+    pub(crate) approves: bool,
 }
 
 #[cfg(test)]
@@ -1647,7 +1675,7 @@ mod tests {
             responder: A2aResponder::Typed(bob_tx),
             opening: None,
             mesh: MeshId::from("test"),
-            approval: None,
+            follow_up: None,
         });
         app.a2a_waiters.push(super::A2aWaiter {
             corr: wire::corr_id("corr-carol"),
@@ -1656,7 +1684,7 @@ mod tests {
             responder: A2aResponder::Typed(carol_tx),
             opening: None,
             mesh: MeshId::from("test"),
-            approval: None,
+            follow_up: None,
         });
 
         app.fail_a2a_waiters_for_peer((&bob_key(), &Nickname::from("bob")));
@@ -1701,7 +1729,7 @@ mod tests {
                 responder: A2aResponder::Typed(tx),
                 opening: None,
                 mesh: MeshId::from("test"),
-                approval: None,
+                follow_up: None,
             });
         }
 
@@ -1740,7 +1768,7 @@ mod tests {
             responder: A2aResponder::Typed(tx),
             opening: None,
             mesh: MeshId::from("test"),
-            approval: None,
+            follow_up: None,
         });
 
         app.fulfill_a2a_waiter(&wire::corr_id("corr-key"), &other_bob_key(), "{}");
@@ -1774,7 +1802,7 @@ mod tests {
             responder: A2aResponder::Typed(tx),
             opening: None,
             mesh: MeshId::from("test"),
-            approval: None,
+            follow_up: None,
         }
     }
 
@@ -1826,26 +1854,33 @@ mod tests {
     #[test]
     fn a_refused_approval_takes_the_mark_back() {
         let refusal = r#"{"error":{"code":-32602,"message":"no result in review"}}"#;
-        for (approves, after) in [
-            (true, TaskPhase::Working(WorkWait::Free)),
-            (false, TaskPhase::Approved),
+        // (whether the call approves, the seq it carried, the phase after the refusal)
+        for (approves, seq, after) in [
+            (true, 3, TaskPhase::Working(WorkWait::Free)),
+            (false, 3, TaskPhase::Approved),
+            (true, 2, TaskPhase::Approved),
         ] {
             let mut app = super::A2aApp::new();
             let task_id = TaskId::random();
-            let rec = TaskRecord::open(
+            let mut rec = TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
                 TaskRole::Initiator,
                 TaskPhase::Approved,
                 Instant::now(),
             );
+            rec.seq = 3;
             app.tasks.insert(task_id.clone(), rec);
             let mut parked = waiter("corr-approve");
-            parked.approval = approves.then(|| task_id.clone());
+            parked.follow_up = Some(super::FollowUp {
+                task_id: task_id.clone(),
+                seq,
+                approves,
+            });
             app.a2a_waiters.push(parked);
             fulfill(&mut app, "corr-approve", &bob_key(), refusal);
             assert_eq!(
                 app.tasks[&task_id].phase, after,
-                "only a refused approval loses its mark, so a later end wakes the agent ({approves})"
+                "only a refused approval that is this node's latest leg loses its mark ({approves}, seq {seq})"
             );
         }
     }

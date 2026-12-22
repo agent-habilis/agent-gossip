@@ -22,7 +22,9 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::Sender;
 use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 
-use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening, UnsentLeg};
+use crate::a2a::a2a_app::{
+    A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
+};
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::{META_APPROVE, META_SEQ};
 use crate::a2a::poll_read::PollRead;
@@ -980,15 +982,21 @@ async fn answer_on_this_node<'call>(
     Some(call)
 }
 
-/// The task that a `SendMessage` approves, if it is an approval.
-fn approved_task(params: &serde_json::Value) -> Option<crate::a2a::TaskId> {
+/// The follow-up that a stamped `SendMessage` sends into a task, if it is one: its task, its
+/// `mesh:seq`, and whether it approves. An opening carries seq 1 and is no follow-up.
+fn follow_up_of(params: &serde_json::Value) -> Option<FollowUp> {
     let message = &params["message"];
-    if message["metadata"][META_APPROVE] != true {
-        return None;
-    }
-    message["taskId"]
+    let task_id = message["taskId"]
         .as_str()
-        .and_then(crate::a2a::TaskId::from_uuid_str)
+        .and_then(crate::a2a::TaskId::from_uuid_str)?;
+    let seq = message["metadata"][META_SEQ]
+        .as_u64()
+        .filter(|seq| *seq > 1)?;
+    Some(FollowUp {
+        task_id,
+        seq,
+        approves: message["metadata"][META_APPROVE] == true,
+    })
 }
 
 /// The task that an approval names, when it already completed with this peer: the end that the
@@ -1014,18 +1022,18 @@ fn completed_approval(
     if let Some(rec) = app.tasks.get(&task_id) {
         let completed = rec.role == task_record::TaskRole::Initiator
             && rec.phase == TaskPhase::Ended(TaskEnd::Completed);
-        return completed.then(|| task_object(&task_id, rec, mesh));
+        return completed.then(|| serde_json::json!({ "task": task_object(&task_id, rec, mesh) }));
     }
     let closed = app
         .closed_tasks
         .get(&task_id)
         .filter(|closed| closed.state == crate::a2a::TaskState::Completed)?;
-    Some(serde_json::json!({
+    Some(serde_json::json!({ "task": {
         "id": task_id.as_str(),
         "contextId": mesh.as_str(),
         "status": { "state": closed.state },
-        "metadata": { "mesh:peer": closed.peer.as_str() },
-    }))
+        "metadata": { "mesh:peer": closed.peer.as_str(), META_SEQ: closed.seq },
+    }}))
 }
 
 /// The refusal of a cancel addressed to a peer that is not the party of the task: a mistyped name
@@ -1949,6 +1957,13 @@ fn stamp_send_message(
             .get(&named)
             .filter(|rec| rec.role == task_record::TaskRole::Initiator && rec.peer_key == peer.key)
             .ok_or_else(unheld)?;
+        // An ended task takes no more legs: a completed one answered an approval above.
+        if rec.phase.is_ended() {
+            return Err(RpcError::invalid_params(&format!(
+                "task {named} already ended as {}: nothing more can be sent on it",
+                rec.state().friendly_name()
+            )));
+        }
         // An approval completes the task without the worker's agent reading it, so it is only
         // for a result that waits on this node's review, or for one this node approved already:
         // an approval whose answer was lost is sent again.
@@ -2206,7 +2221,7 @@ pub(crate) async fn broadcast_a2a_call(
         responder,
         opening: opening.clone(),
         mesh: mesh.clone(),
-        approval: approved_task(&params),
+        follow_up: follow_up_of(&params),
     }) {
         app.drop_opening(opening.as_ref());
         unregistered.send_response(&rpc_error(-32603, "too many in-flight a2a calls"));
@@ -3815,7 +3830,7 @@ mod stamp_tests {
             responder: A2aResponder::Typed(reply_tx),
             opening: None,
             mesh: MeshId::from("test"),
-            approval: None,
+            follow_up: None,
         };
         assert!(
             app.register_a2a_waiter(parked).is_none(),
@@ -4055,6 +4070,55 @@ mod agent_leg_refusal_tests {
         (app, task_id)
     }
 
+    /// Queue a result of `task_id` as sent and waiting on its verdict; the sender gives it.
+    fn queue_result(app: &mut A2aApp, task_id: &TaskId) -> oneshot::Sender<bool> {
+        let artifact =
+            status_update_params::artifact_update(&MeshId::from("test"), task_id, "the result", 2);
+        let body =
+            status_update_params::payload_body(&artifact).expect("an artifact update serializes");
+        let frame = Message::new_frame(
+            &MeshId::from("test"),
+            &Nickname::from("alice"),
+            MessageKind::App {
+                tag: wire::app_tag(wire::ARTIFACT),
+                to: Some(AuthorKey::from([0xb0; 32])),
+                corr: None,
+            },
+            body,
+        );
+        let echo = frame.sign(&Identity::generate()).authored();
+        let (verdict, delivered) = oneshot::channel();
+        app.queue_own_leg(
+            DeliveredLeg {
+                echo,
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+        verdict
+    }
+
+    /// A message of the initiator settles the worker's legs sent before it, but not one whose send
+    /// already failed, which its agent heard of; an approval proves the result arrived, so it
+    /// settles that one too.
+    #[test]
+    fn a_failed_result_is_settled_only_by_an_approval() {
+        for (proven, after) in [
+            (false, TaskPhase::Working(WorkWait::Free)),
+            (true, TaskPhase::InReview),
+        ] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let verdict = queue_result(&mut app, &task_id);
+            let _ = verdict.send(false);
+            app.settle_own_legs_of(&task_id, proven);
+            assert_eq!(
+                app.tasks[&task_id].phase, after,
+                "a failed send never reached the initiator unless an approval proves it did ({proven})"
+            );
+        }
+    }
+
     fn checkin() -> PhaseLeg {
         task_record::status_phase_leg(TaskState::Working, Waiting::Nobody)
     }
@@ -4065,30 +4129,8 @@ mod agent_leg_refusal_tests {
     #[test]
     fn a_result_still_in_flight_refuses_the_status_sent_after_it() {
         let (mut app, task_id) = app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
-        let artifact =
-            status_update_params::artifact_update(&MeshId::from("test"), &task_id, "the result", 2);
-        let body =
-            status_update_params::payload_body(&artifact).expect("an artifact update serializes");
-        let frame = Message::new_frame(
-            &MeshId::from("test"),
-            &Nickname::from("alice"),
-            MessageKind::App {
-                tag: wire::app_tag(wire::ARTIFACT),
-                to: None,
-                corr: None,
-            },
-            body,
-        );
-        let echo = frame.sign(&Identity::generate()).authored();
         // The sender is held, so the leg stays in flight.
-        let (_held, delivered) = oneshot::channel();
-        app.queue_own_leg(
-            DeliveredLeg {
-                echo,
-                task_id: task_id.clone(),
-            },
-            delivered,
-        );
+        let _held = queue_result(&mut app, &task_id);
 
         assert_eq!(
             app.tasks[&task_id].phase,
@@ -4221,7 +4263,9 @@ mod approval_tests {
         let (app, task_id) = opened(TaskPhase::Ended(TaskEnd::Completed));
         let answer = super::completed_approval(&app, &approval(&task_id), &bob, &mesh);
         assert_eq!(
-            answer.as_ref().map(|task| task["status"]["state"].clone()),
+            answer
+                .as_ref()
+                .map(|answer| answer["task"]["status"]["state"].clone()),
             Some(serde_json::json!("TASK_STATE_COMPLETED")),
             "{answer:?}"
         );

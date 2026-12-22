@@ -12,6 +12,7 @@ import {
   pruneTasks,
   COMPLETED_TASKS_HIDE_MS,
   formatPushPrompt,
+  PARKED_CUE,
   formatTaskRow,
   layoutTaskRows,
   formatTaskSummaryHeader,
@@ -1576,6 +1577,22 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', waiting: 'initiator' }, 'room-1', 1);
   expect(row.badge).toBe('parked');
   expect(waveBand(row), 'a parked row waits, so it waves dim').toBe('dim');
+});
+
+test('a park that only a reply showed is pushed once as a park, with nothing owed', () => {
+  const room = { gossip: 'room-1', name: 'cairn-trace', nickname: 'alice' } as never;
+  const gap = {
+    event: 'task_gap',
+    seq: 3,
+    task_id: 't-2',
+    peer: 'bob-ray',
+    state: 'working',
+    waiting: 'initiator',
+    wakes: true,
+  } as never;
+  expect(formatPushPrompt(room, [gap])).toBe(
+    `💬 task parked from <bob-ray> in #cairn-trace (task_id=t-2) ${PARKED_CUE}`,
+  );
 });
 
 test('each row runs the tick at its own fixed offset, so rows do not wave in step', () => {

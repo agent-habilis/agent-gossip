@@ -341,7 +341,7 @@ mod tests {
         );
     }
 
-    const LEGS: [PhaseLeg; 11] = [
+    const LEGS: [PhaseLeg; 12] = [
         PhaseLeg::Checkin(Waiting::Nobody),
         PhaseLeg::Checkin(Waiting::User),
         PhaseLeg::Checkin(Waiting::Initiator),
@@ -353,6 +353,7 @@ mod tests {
         PhaseLeg::End(TaskEnd::Canceled(CancelDelivery::Confirmed)),
         PhaseLeg::Message,
         PhaseLeg::Touch,
+        PhaseLeg::Unsent,
     ];
 
     /// The transition table, written out row by row: what each party's leg does in each open
@@ -405,7 +406,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 12 * 11 * 2, "every case was checked");
+        assert_eq!(checked, 12 * 12 * 2, "every case was checked");
     }
 
     /// The losses the machine allows on the receiving side, pinned so that a change to them is a

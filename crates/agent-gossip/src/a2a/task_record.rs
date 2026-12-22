@@ -1137,6 +1137,9 @@ pub(crate) struct ReconcileParams<'caller> {
     pub(crate) peer_key: &'caller AuthorKey,
     pub(crate) snapshot: Snapshot,
     pub(crate) now: Instant,
+    /// Whether the snapshot answers this node's latest leg of the task, so it shows the worker
+    /// after that leg: such a snapshot may move the phase with no new leg of the worker.
+    pub(crate) answers_latest: bool,
 }
 
 /// Reconcile the **initiator**-side record of a task with the authoritative `Task` that its worker
@@ -1163,6 +1166,7 @@ pub(crate) fn reconcile_initiator(
         peer_key,
         snapshot,
         now,
+        answers_latest,
     } = params;
     let rec = tasks.get_mut(task_id)?;
     // Only from the task's own worker. The caller has already proved this response answers a call
@@ -1193,12 +1197,24 @@ pub(crate) fn reconcile_initiator(
         );
         return None;
     };
+    // A message of this node moves the worker's phase without a leg of the worker, so the answer
+    // to this node's latest leg shows a phase that the seq alone cannot tell is new: one that
+    // crossed a leg of the worker on the way, and only the worker's word can settle it. It is
+    // taken in quietly, since no leg of the worker was lost.
+    if answers_latest && snapshot.seq == Some(rec.peer_seq) {
+        if !phase.is_ended() && phase != rec.phase {
+            rec.phase = phase;
+        }
+        return None;
+    }
     let seq = snapshot.seq.filter(|seq| *seq > rec.peer_seq)?;
     rec.peer_seq = seq;
     // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
     // agent already knows. Read before the end clears the review.
     let approved_end =
         phase == TaskPhase::Ended(TaskEnd::Completed) && rec.phase == TaskPhase::Approved;
+    // A park stops this node's alarm by the worker's word alone, so a lost one is heard once too.
+    let starts_park = phase == TaskPhase::Parked && rec.phase != TaskPhase::Parked;
     if let TaskPhase::Ended(end) = phase {
         rec.close(end, now);
     } else {
@@ -1212,13 +1228,17 @@ pub(crate) fn reconcile_initiator(
         rec.shown_progress = snapshot.progress;
         rec.shown_seq = seq;
     }
-    let parked = snapshot.state == TaskState::InputRequired;
-    (parked || snapshot.state.is_terminal())
+    // An alarm raised for a wait that the worker had already ended is no longer this node's.
+    if !rec.phase.clock_runs() {
+        rec.overdue_alarms = 0;
+    }
+    let asks = snapshot.state == TaskState::InputRequired;
+    (asks || starts_park || snapshot.state.is_terminal())
         .then(|| gap_notice(task_id, rec, &snapshot, approved_end))
 }
 
-/// The notice for a snapshot that moved the task where a lost leg would have: into a question, or
-/// to its end. A snapshot in review carries no text: what the worker said last is then an older
+/// The notice for a snapshot that moved the task where a lost leg would have: into a question, a
+/// park, or its end. A snapshot in review carries no text: what the worker said last is then an older
 /// check-in, and the result that parked the task is the leg that was lost.
 fn gap_notice(
     task_id: &TaskId,
@@ -1229,14 +1249,16 @@ fn gap_notice(
     let in_review = rec.phase == TaskPhase::InReview;
     let capped = snapshot.text.as_ref().filter(|_| !in_review);
     let text = capped.map(|capped| capped.text.clone());
+    let truncated = capped.is_some_and(|capped| capped.truncated);
     GapNotice {
         task_id: task_id.clone(),
         peer: rec.peer.clone(),
         label: rec.label.clone(),
         state: snapshot.state,
         text,
-        truncated: capped.is_some_and(|capped| capped.truncated),
+        truncated,
         review: in_review,
+        waiting: rec.phase.waiting(),
         approved,
     }
 }
@@ -2626,6 +2648,7 @@ mod tests {
                     peer_key: &peer_key("calm-otter"),
                     snapshot: snapshot_at(TaskState::Completed, 9),
                     now: start,
+                    answers_latest: false,
                 },
             );
             (gap.map(|notice| notice.approved), tasks[&tid()].state())
@@ -2639,6 +2662,73 @@ mod tests {
             reconcile(Review::Clear),
             (Some(false), TaskState::Completed),
             "an end nobody asked for is news that a leg was lost"
+        );
+    }
+
+    /// A follow-up of this node that crossed the worker's result: the worker took the follow-up
+    /// after the result and works again, with no new leg, so the seq alone cannot tell. The answer
+    /// to the follow-up is this node's latest leg and settles it; an older answer does not.
+    #[test]
+    fn the_answer_to_the_latest_follow_up_settles_a_phase_that_crossed_it() {
+        let start = Instant::now();
+        for (answers_latest, after) in [
+            (true, TaskPhase::Working(WorkWait::Free)),
+            (false, TaskPhase::InReview),
+        ] {
+            let mut tasks = working_task_we_opened(start);
+            if let Some(rec) = tasks.get_mut(&tid()) {
+                rec.phase = TaskPhase::InReview;
+                rec.peer_seq = 4;
+            }
+            let notice = super::reconcile_initiator(
+                &mut tasks,
+                super::ReconcileParams {
+                    task_id: &tid(),
+                    peer_key: &peer_key("calm-otter"),
+                    snapshot: snapshot_at(TaskState::Working, 4),
+                    now: start,
+                    answers_latest,
+                },
+            );
+            assert!(notice.is_none(), "no leg of the worker was lost");
+            assert_eq!(
+                tasks[&tid()].phase,
+                after,
+                "answers latest: {answers_latest}"
+            );
+        }
+    }
+
+    /// A park that only a reply showed stops this node's alarm by the worker's word, so it is
+    /// heard once, as a park leg would be, and says that nothing is owed.
+    #[test]
+    fn a_park_that_only_a_reply_showed_raises_one_notice() {
+        let start = Instant::now();
+        let mut tasks = working_task_we_opened(start);
+        let peer_seq = tasks[&tid()].peer_seq;
+        let parked = super::Snapshot {
+            waiting: Waiting::Initiator,
+            ..snapshot_at(TaskState::Working, peer_seq + 1)
+        };
+        let notice = super::reconcile_initiator(
+            &mut tasks,
+            super::ReconcileParams {
+                task_id: &tid(),
+                peer_key: &peer_key("calm-otter"),
+                snapshot: parked,
+                now: start,
+                answers_latest: false,
+            },
+        );
+        assert_eq!(
+            tasks[&tid()].phase,
+            TaskPhase::Parked,
+            "the park is taken in"
+        );
+        assert_eq!(
+            notice.map(|notice| notice.waiting),
+            Some(Waiting::Initiator),
+            "and heard once, as a park"
         );
     }
 
@@ -2667,6 +2757,7 @@ mod tests {
                         ..snapshot_at(state, 9)
                     },
                     now: later,
+                    answers_latest: false,
                 },
             );
             let rec = &tasks[&tid()];
@@ -2700,6 +2791,7 @@ mod tests {
                 peer_key: &peer_key("calm-otter"),
                 snapshot: snapshot_at(TaskState::Completed, 9),
                 now: start,
+                answers_latest: false,
             },
         );
         assert_eq!(
@@ -3853,6 +3945,7 @@ mod tests {
                 peer_key: &peer_key("calm-otter"),
                 snapshot: snapshot_at(TaskState::Working, 9),
                 now: probe,
+                answers_latest: false,
             },
         );
         assert_eq!(
@@ -4654,6 +4747,7 @@ mod tests {
                     peer_key: &peer_key(peer),
                     snapshot: snapshot_at(state, 9),
                     now: when,
+                    answers_latest: false,
                 },
             );
         };
@@ -5230,6 +5324,7 @@ mod tests {
                 peer_key: &peer_key("calm-otter"),
                 snapshot: snapshot_at(TaskState::Failed, 9),
                 now: start,
+                answers_latest: false,
             },
         );
         assert!(
@@ -5495,6 +5590,7 @@ mod tests {
                     peer_key: &peer_key("calm-otter"),
                     snapshot: stated,
                     now: start,
+                    answers_latest: false,
                 },
             )
         };
@@ -5542,6 +5638,7 @@ mod tests {
                     peer_key: &peer_key("calm-otter"),
                     snapshot: stated,
                     now: start,
+                    answers_latest: false,
                 },
             )
         };
@@ -5958,6 +6055,7 @@ mod tests {
                 peer_key: &peer_key("calm-otter"),
                 snapshot: snapshot_at(TaskState::Working, 1),
                 now: start,
+                answers_latest: false,
             },
         );
         let answered = tasks
@@ -5983,6 +6081,7 @@ mod tests {
                     peer_key: &peer_key("calm-otter"),
                     snapshot: snapshot_at(TaskState::InputRequired, seq),
                     now: start,
+                    answers_latest: false,
                 },
             )
         };
@@ -6014,6 +6113,7 @@ mod tests {
                     peer_key: &peer_key("calm-otter"),
                     snapshot: stated,
                     now: start,
+                    answers_latest: false,
                 },
             )
         };
@@ -6452,6 +6552,7 @@ mod tests {
                 peer_key: &peer_key("calm-otter-twin"),
                 snapshot: snapshot_at(TaskState::Failed, 9),
                 now: now + Duration::from_mins(5),
+                answers_latest: false,
             },
         );
         assert_eq!(

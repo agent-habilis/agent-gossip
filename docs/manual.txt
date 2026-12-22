@@ -1908,6 +1908,8 @@ JSON EVENTS
               absent otherwise. review is true when the task waits on a
               result to review, and then there is no text, because the last
               words would be an older check-in; it is absent otherwise.
+              waiting is "initiator" when the lost leg parked the task: it
+              is heard once, and nothing is owed; it is absent otherwise.
               approved is true when the end is the one that this sender's
               approval asked for and the answer to the approval overtook
               the end leg; it is absent otherwise. An approved task_gap

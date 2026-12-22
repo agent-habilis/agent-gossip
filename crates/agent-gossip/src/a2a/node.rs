@@ -1108,8 +1108,18 @@ fn apply_remote_leg(
             });
         }
         (Some(_), _) if app.tasks.contains_key(&task_id) => LegKind::Text,
-        (Some(_) | None, _) if seq > 1 => return Err(unknown()),
-        (Some(_) | None, _) => {
+        // A task this node reaped: the caller gets how it ended, as a GetTask would, so an
+        // approval sent again after the worker forgot the task reads the end it asked for.
+        (Some(_), _) => {
+            return Ok(RemoteLeg {
+                task_id,
+                news: false,
+                label: None,
+                brief: false,
+            });
+        }
+        (None, _) if seq > 1 => return Err(unknown()),
+        (None, _) => {
             // The opening is the one registry entry a remote peer mints directly. Refusing over
             // the quota keeps `app.tasks` bounded and, just as importantly, keeps the sweep's
             // per-expiry work bounded: it awaits a sealed unicast per expired task while holding
@@ -1255,15 +1265,17 @@ fn ingest_remote_message(
     app: &mut A2aApp,
     context: &HandlerCtx<'_>,
 ) -> Result<Ingested, RpcError> {
-    // The worker's own legs of the task were sent before the initiator's message arrived, so they
-    // count as delivered before the record is read: their receipt can come after the answer, and a
-    // result taken in after a change request would put the task back in review behind it, where
-    // the worker could not check in. An approval proves the result arrived; a follow-up comes after
-    // it on the worker's side either way. Read before the leg is taken in.
+    // The worker's own legs of the task were sent before a new message of the initiator arrived,
+    // so they count as delivered before the record is read: their receipt can come after the
+    // answer, and a result taken in after a change request would put the task back in review
+    // behind it, where the worker could not check in. A replay is no new message, and a leg whose
+    // send already failed is not settled. Read before the leg is taken in.
     if let Some(task_id) = payload.task_id.as_ref()
         && serves_for(app, task_id, request.key)
+        && let Some(seq) = message_seq(payload)
+        && app.tasks.get(task_id).is_some_and(|rec| seq > rec.peer_seq)
     {
-        app.settle_own_legs_of(task_id);
+        app.settle_own_legs_of(task_id, status_update_params::is_approval(payload));
     }
     if let Some(refusal) = approval_refusal(app, payload, request.key) {
         return Err(refusal);
@@ -1389,7 +1401,7 @@ async fn complete_on_approval(
     .await;
     match emitted {
         Ok((_echo, pending)) => {
-            app.settle_own_legs_of(task_id);
+            app.settle_own_legs_of(task_id, true);
             broadcast_params::log_pending(pending, broadcast_params::FailureLog::Warn);
             true
         }
@@ -1627,6 +1639,7 @@ mod classify_tests {
                 text: None,
                 truncated: false,
                 review: false,
+                waiting: Waiting::Nobody,
                 approved,
             },
         };

@@ -298,6 +298,9 @@ pub struct GapNotice {
     /// `true` when the task waits on a result to review, which the lost leg carried.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub review: bool,
+    /// Whom the task waits on: `initiator` when the lost leg parked it, so nothing is owed.
+    #[serde(skip_serializing_if = "Waiting::is_nobody")]
+    pub waiting: Waiting,
     /// `true` when the end is the one that this sender's approval asked for, and the answer to the
     /// approval overtook the end leg: the agent already knows, so the notice only ends the row.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

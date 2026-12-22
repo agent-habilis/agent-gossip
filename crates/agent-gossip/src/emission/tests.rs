@@ -749,6 +749,7 @@ fn task_gap_event_json_shape() {
             text: Some("which port?".to_owned()),
             truncated: false,
             review: false,
+            waiting: Waiting::Nobody,
             approved: false,
         },
     };
@@ -784,6 +785,7 @@ fn task_gap_event_json_shape() {
             text: None,
             truncated: false,
             review: true,
+            waiting: Waiting::Nobody,
             approved: false,
         },
     };
@@ -809,6 +811,7 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
             text: Some("all done".to_owned()),
             truncated: false,
             review: false,
+            waiting: Waiting::Nobody,
             approved: false,
         },
     };
@@ -828,6 +831,7 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
             text: None,
             truncated: false,
             review: false,
+            waiting: Waiting::Nobody,
             approved: true,
         },
     };
