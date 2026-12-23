@@ -147,11 +147,11 @@ describe('formatPushPrompt', () => {
     const alarm = (fields: Record<string, unknown>) =>
       formatPushPrompt(room, [{ event: 'task_overdue', task_id: 'T1', peer: 'p', age_secs: 600, alarm: 1, ...fields }]);
     expect(alarm({})).toBe(
-      '💬 task overdue in #dagger (task_id=T1, alarm 1): no check-in from <p> for 10 min [check: a2a_call GetTask, then a follow-up on the task asking for a check-in]',
+      '💬 task overdue in #dagger (task_id=T1, alarm 1) [check: a2a_call GetTask, then a follow-up on the task asking for a check-in]: no check-in from <p> for 10 min',
     );
     expect(alarm({ alarm: 3, last_nudge: true })).toContain('[last automatic nudge: tell the user, and cancel only if they ask]');
     expect(alarm({ not_picked_up: true })).toContain(
-      "not picked up [send a follow-up on this task_id with the brief's key ask; never start a new task]",
+      "[send a follow-up on this task_id with the brief's key ask; never start a new task]: no check-in from <p> for 10 min, not picked up",
     );
   });
   test('names the room and the author, as the Claude Code plugin does', () => {
@@ -181,7 +181,7 @@ describe('formatPushPrompt', () => {
   });
   test('a brief names the worker tools, so a weak model answers with them and not with send_msg', () => {
     const text = formatPushPrompt(room, [{ event: 'task', kind: 'message', author: 'p', task_id: 'T1', body: 'do it' }]);
-    expect(text.endsWith(WORKER_TASK_CUE)).toBe(true);
+    expect(text).toBe(`💬 task from <p> in #dagger (task_id=T1) ${WORKER_TASK_CUE}: do it`);
   });
   test('a result names the approval and a question the reply, so the task does not stall on review', () => {
     for (const [kind, cue] of [
@@ -191,7 +191,7 @@ describe('formatPushPrompt', () => {
       const text = formatPushPrompt(room, [
         { event: 'task', kind, state: 'input-required', author: 'w', task_id: 'T2', body: 'here' },
       ]);
-      expect(text.endsWith(cue)).toBe(true);
+      expect(text.endsWith(`(task_id=T2) ${cue}: here`), 'the cue stands before the text of the peer').toBe(true);
     }
   });
 });
@@ -408,13 +408,13 @@ describe('room log lines', () => {
 });
 
 describe('the collapsed push prompt', () => {
-  test('leaves out every cue gossip-core appends for the agent, and the task id of the header', async () => {
+  test('leaves out every cue gossip-core writes for the agent, and the task id of the header', async () => {
     const gossipCore = await import('../agent-gossip/gossip-core');
     const { compactPushPrompt } = await import('../agent-gossip/prompt-summary');
     const cues = Object.entries(gossipCore).filter(([name]) => name.endsWith('_CUE'));
     expect(cues.length, 'gossip-core still names its cues *_CUE').toBeGreaterThan(0);
     for (const [name, cue] of cues) {
-      expect(compactPushPrompt(`💬 task from <p> in #room (task_id=t-1): body ${cue}`).first, name).toBe('💬 task from <p> in #room: body');
+      expect(compactPushPrompt(`💬 task from <p> in #room (task_id=t-1) ${cue}: body`).first, name).toBe('💬 task from <p> in #room: body');
     }
   });
 });

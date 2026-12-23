@@ -417,8 +417,8 @@ export function formatEventLine(ev: SurfacedEvent): string {
   return `💬 ${who}${ev.body ?? ev.text ?? ''}`;
 }
 
-// A short cue after a task line that asks something of the agent, naming the tool that answers it: a
-// weak model otherwise replies with send_msg. An approval closes the task on the worker's daemon, so the
+// A short cue in the header of a task line that asks something of the agent, naming the tool that answers
+// it. It comes before the peer's text, where the peer cannot write one of its own. Without it, a weak model replies with send_msg. An approval closes the task on the worker's daemon, so the
 // worker never closes a result itself, and the initiator approves with the flag, not with words: words
 // with no flag are a request for changes.
 export const WORKER_TASK_CUE = '[worker: task_status / task_artifact; an approval closes the task for you]';
@@ -440,22 +440,22 @@ function overdueLine(ev: SurfacedEvent, where: string): string {
   const silence = age < 60 ? `${age} s` : `${Math.floor(age / 60)} min`;
   const unpicked = ev.not_picked_up ? ', not picked up' : '';
   const cue = ev.last_nudge ? OVERDUE_LAST_CUE : ev.not_picked_up ? OVERDUE_UNPICKED_CUE : OVERDUE_CHECK_CUE;
-  return `💬 task overdue in ${where} (task_id=${ev.task_id ?? ''}, alarm ${ev.alarm ?? 1}): no check-in from ${formatNickRef(ev.peer)} for ${silence}${unpicked} ${cue}`;
+  return `💬 task overdue in ${where} (task_id=${ev.task_id ?? ''}, alarm ${ev.alarm ?? 1}) ${cue}: no check-in from ${formatNickRef(ev.peer)} for ${silence}${unpicked}`;
 }
 
 function taskLine(ev: SurfacedEvent, where: string): string {
-  const from = formatNickRef(ev.author);
-  const tail = `from ${from} in ${where} (task_id=${ev.task_id ?? ''}): ${ev.body ?? ev.text ?? ''}`;
-  if (ev.kind === 'message') return `💬 task ${tail} ${WORKER_TASK_CUE}`;
+  const from = `from ${formatNickRef(ev.author)} in ${where} (task_id=${ev.task_id ?? ''})`;
+  const body = ev.body ?? ev.text ?? '';
+  if (ev.kind === 'message') return `💬 task ${from} ${WORKER_TASK_CUE}: ${body}`;
   if (ev.state === 'input-required' && ev.kind === 'artifact-update') {
-    return `💬 task result ${tail} ${RESULT_CUE}`;
+    return `💬 task result ${from} ${RESULT_CUE}: ${body}`;
   }
   if (ev.state === 'input-required' && ev.kind === 'status-update') {
-    return `💬 task question ${tail} ${INITIATOR_TASK_CUE}`;
+    return `💬 task question ${from} ${INITIATOR_TASK_CUE}: ${body}`;
   }
-  if (ENDED_TASK_STATES.has(ev.state ?? '')) return `💬 task ${ev.state} ${tail}`;
-  if (ev.state === 'working' && ev.waiting === 'initiator') return `💬 task parked ${tail} ${PARKED_CUE}`;
-  return `💬 task ${ev.state || ev.kind || 'update'} ${tail}`;
+  if (ENDED_TASK_STATES.has(ev.state ?? '')) return `💬 task ${ev.state} ${from}: ${body}`;
+  if (ev.state === 'working' && ev.waiting === 'initiator') return `💬 task parked ${from} ${PARKED_CUE}: ${body}`;
+  return `💬 task ${ev.state || ev.kind || 'update'} ${from}: ${body}`;
 }
 
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
@@ -477,7 +477,7 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
     } else if (ev.event === 'task_gap' && ev.waiting === 'initiator') {
       // A park that reached this node only through a reply: heard once, and nothing is owed.
       const note = ev.text ? `: ${ev.text}` : '';
-      lines.push(`💬 task parked from ${formatNickRef(ev.peer ?? ev.author)} in ${where} (task_id=${ev.task_id ?? ''})${note} ${PARKED_CUE}`);
+      lines.push(`💬 task parked from ${formatNickRef(ev.peer ?? ev.author)} in ${where} (task_id=${ev.task_id ?? ''}) ${PARKED_CUE}${note}`);
     } else if (ev.event === 'checkin_due' || ev.event === 'task_gap') {
       const state = ev.state ? `, state=${ev.state}` : '';
       const text = ev.text ? `: ${ev.text}` : '';

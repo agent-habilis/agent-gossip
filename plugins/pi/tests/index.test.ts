@@ -125,7 +125,7 @@ const parked = (signal: AbortSignal | undefined) =>
 
 test('a pushed event draws a summary with the expand hint, and in full when expanded', () => {
   const render = fakePi(() => failed).renderers.get('agent-gossip');
-  const content = `💬 task from <x> in #room (task_id=abc): ${'step. '.repeat(40)}[worker: task_status / task_artifact]\nmore\nrest`;
+  const content = `💬 task from <x> in #room (task_id=abc) [worker: task_status / task_artifact]: ${'step. '.repeat(40)}\nmore\nrest`;
   const theme = { fg: (_key: string, text: string) => text };
   const textOf = (expanded: boolean) =>
     (render?.({ content }, { expanded }, theme).children ?? []).map((child) => (child as Text).text).join('\n');

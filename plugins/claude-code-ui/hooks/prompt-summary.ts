@@ -1,7 +1,6 @@
-// The cues gossip-core appends for the agent (`*_CUE`), by their first word: a bracket a peer wrote
-// at the end of a body is the peer's text and stays. A mod imports nothing outside its folder, so the
-// pi tests hold this list to gossip-core's cues.
-const AGENT_CUE = / \[(?:worker|reply|review|check|parked|last automatic nudge|send a follow-up)\b[^\]]*\]$/;
+// The task id of a header, and the cue gossip-core puts after it for the agent (`*_CUE`). The text of a peer
+// starts after the first colon, so what the peer wrote stays.
+const FOR_THE_AGENT = /^([^:]*?) \(task_id=[^)]*\)(?: \[[^\]]*\])?/;
 
 /** The collapsed form of a pushed prompt: the row it opens with, and how many rows it hides. */
 export interface PushSummary {
@@ -19,8 +18,7 @@ export function compactPushPrompt(text: string): PushSummary {
     .split('\n')
     .map((line) =>
       line
-        .replace(/ \(task_id=[^)]*\)/, '')
-        .replace(AGENT_CUE, '')
+        .replace(FOR_THE_AGENT, '$1')
         .replace(/\s+/g, ' ')
         .trim(),
     )

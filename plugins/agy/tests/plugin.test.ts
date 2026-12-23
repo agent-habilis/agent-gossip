@@ -51,7 +51,7 @@ test('a waking overdue alarm is posted with its cue, and a quiet one is not', ()
   const { waking } = splitPolledEvents(events, 'quake-mesh');
   expect(waking.map((ev) => ev.seq), 'past the last nudge the alarm asks nothing').toEqual([1]);
   expect(formatPush(room, waking), 'the agent is told how to nudge the worker').toMatch(
-    /task overdue in #dagger-tack \(task_id=t-1, alarm 1\): no check-in from <narrow-copper> for 10 min \[check: a2a_call GetTask/,
+    /task overdue in #dagger-tack \(task_id=t-1, alarm 1\) \[check: a2a_call GetTask[^\]]*\]: no check-in from <narrow-copper> for 10 min/,
   );
 });
 

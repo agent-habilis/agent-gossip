@@ -1080,9 +1080,9 @@ test('a waking task_overdue asks Claude to act, and a quiet one stays a transcri
   expect(notices.map((ev) => ev.seq), 'past the last nudge, or waiting on the user, it is only shown').toEqual([4, 5]);
 
   expect(formatPushPrompt(room, waking).split('\n')).toEqual([
-    '💬 task overdue in #cairn-trace (task_id=t-1, alarm 1): no check-in from <bob-ray> for 10 min [check: a2a_call GetTask, then a follow-up on the task asking for a check-in]',
-    '💬 task overdue in #cairn-trace (task_id=t-2, alarm 3): no check-in from <bob-ray> for 30 min [last automatic nudge: tell the user, and cancel only if they ask]',
-    "💬 task overdue in #cairn-trace (task_id=t-3, alarm 1): no check-in from <bob-ray> for 10 min, not picked up [send a follow-up on this task_id with the brief's key ask; never start a new task]",
+    '💬 task overdue in #cairn-trace (task_id=t-1, alarm 1) [check: a2a_call GetTask, then a follow-up on the task asking for a check-in]: no check-in from <bob-ray> for 10 min',
+    '💬 task overdue in #cairn-trace (task_id=t-2, alarm 3) [last automatic nudge: tell the user, and cancel only if they ask]: no check-in from <bob-ray> for 30 min',
+    "💬 task overdue in #cairn-trace (task_id=t-3, alarm 1) [send a follow-up on this task_id with the brief's key ask; never start a new task]: no check-in from <bob-ray> for 10 min, not picked up",
   ]);
 });
 
@@ -1604,7 +1604,7 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   } as never;
   const { waking } = splitPolledEvents([parked], 'alice');
   expect(formatPushPrompt(room, waking).split('\n')).toEqual([
-    '💬 task parked from <bob-ray> in #cairn-trace (task_id=t-1): standing by [parked: nothing is owed — do not answer; send a leg only when you have work for it]',
+    '💬 task parked from <bob-ray> in #cairn-trace (task_id=t-1) [parked: nothing is owed — do not answer; send a leg only when you have work for it]: standing by',
   ]);
   const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', waiting: 'initiator' }, 'room-1', 1);
   expect(row.badge).toBe('parked');
@@ -1624,7 +1624,7 @@ test('a park that only a reply showed is pushed once as a park, with nothing owe
     wakes: true,
   } as never;
   expect(formatPushPrompt(room, [gap])).toBe(
-    `💬 task parked from <bob-ray> in #cairn-trace (task_id=t-2): standing by ${PARKED_CUE}`,
+    `💬 task parked from <bob-ray> in #cairn-trace (task_id=t-2) ${PARKED_CUE}: standing by`,
   );
 });
 
