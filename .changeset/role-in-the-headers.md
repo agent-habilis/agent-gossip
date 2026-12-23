@@ -1,5 +1,5 @@
 ---
-default: patch
+default: major
 ---
 
 # Show the `role` of your meta entry in the headers
