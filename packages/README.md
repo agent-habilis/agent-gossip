@@ -57,26 +57,17 @@ no mesh-id check:
 
 ```sh
 bun test        # unit — happy-dom, milliseconds
-bun run e2e     # end-to-end — a real Chrome via agent-browse, seconds
+bun run e2e     # end-to-end — headless Chrome, about a minute
 ```
 
-The e2e suite needs a built `web/out/` and a running server, and targets
-`https://agent-gossip.localhost` (override with `E2E_BASE`). Chrome for Testing
-trusts portless's CA, so the HTTPS alias works as-is — which matters, because a
-secure context is what lets the wasm client use `crypto.subtle` and WebRTC.
+`bun run e2e` builds the site, serves it on a free port, and drives headless
+Chrome over the DevTools protocol with Bun's own WebSocket, so it needs no test
+library. It builds the bundle that ships: there is no test-only define. In its
+last section one browser creates a gossip, another joins it, and messages cross
+in both directions, so it needs the internet too. CI does not run it.
 
-Two things it does deliberately:
-
-- **Every navigation is cache-busting.** The app shell is served with
-  `max-age=60`, so a plain reload will hand back the previous build's chunk and
-  make a green run mean nothing.
-- **It builds and drives the bundle that ships.** There is no test-only define:
-  a suite that rebuilt with a seam switched on would be green against a build no
-  user ever gets. WebMCP is a precondition — an older browser fails the case with
-  "needs Chrome 150 or newer" rather than being shimmed around.
-
-The two-tab section is the acceptance test: one browser creates a gossip, another
-joins it over WebRTC, and messages cross in both directions.
+`--no-build` reuses `web/out/`. `CHROME` names another Chrome binary. The WebMCP
+cases need Chrome 150 or newer.
 
 ## Driving the page with an agent
 
@@ -99,9 +90,8 @@ claude mcp add chrome-devtools-webmcp --scope user -- \
 
 Both flags are load-bearing and neither implies the other on a browser that
 still gates the feature. **Chrome for Testing 152 ships WebMCP on by default** —
-`document.modelContext` is simply there, no flag — so `bun run e2e` drives the
-real API and the suite covers the bridge end to end. Then `navigate_page` to a
-room, `list_webmcp_tools`, `execute_webmcp_tool`.
+`document.modelContext` is simply there, no flag. Then `navigate_page` to a room,
+`list_webmcp_tools`, `execute_webmcp_tool`.
 
 Four behaviours of Chrome's implementation shape the code, and are the reason it
 looks the way it does:
@@ -116,8 +106,8 @@ looks the way it does:
 - **Unregistering is only possible through an `AbortSignal`** given at
   registration time.
 - **A tool's return value is serialized to a string.** Reading a result back
-  through `executeTool` means JSON-decoding it, and the e2e helper unwraps
-  repeatedly rather than assuming a fixed depth.
+  through `executeTool` means JSON-decoding it, repeatedly rather than to
+  an assumed fixed depth.
 
 Tools that cannot mean the same thing in a tab are refused with a reason rather
 than quietly given different semantics — `create_gossip` does not offer the
@@ -252,7 +242,7 @@ SVG cards):
 - `visage-*` / `moonspace-*` — vendored as source. See `README-vendored.md`
 - `scripts/build.ts` — runs `build:wasm` if `pkg/` is missing, then `bun run build` in `web/`
 - `scripts/build-wasm.ts` — builds `crates/agent-gossip-wasm-client` and runs `wasm-bindgen`
-- `scripts/e2e.ts` — the browser suite; `scripts/test-setup.ts` — happy-dom preload
+- `scripts/e2e/` — the browser suite; `scripts/test-setup.ts` — happy-dom preload
 - `scripts/encode-media.ts` — re-encodes `../assets/*.mp4` into `web/public/video/`
 - `Dockerfile` — `oven/bun:alpine` image
 - `docker-compose.yml` — `agent-gossip-com` + `cloudflared` services
