@@ -251,7 +251,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Create a new gossip and become its first member. A session is in one gossip at a time, so this is refused while you are in one: leave first. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and the bare gossip id `$GOSSIP` in a code span on line 3 (a harness skill can give its own join command instead) (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
+        description = "Create a new gossip and become its first member. A session is in one gossip at a time, so this is refused while you are in one: leave first. Starts a local daemon shared with the CLI and UI mods, and returns `{gossip, name, nickname, pubkey}`. After creating, reply with ONLY these plain-text lines (no code fence): `💬 created `#$NAME` and joined as `<$NICKNAME>`` on line 1, `others can join with:` on line 2, and the bare gossip id `$GOSSIP` in a code span on line 3 (add `advertising on `#$DIRECTORY`` only if advertised, and `joiners must also pass `--password=<pw>`` only if password-protected — never echo the password)."
     )]
     async fn create_gossip(
         &self,
