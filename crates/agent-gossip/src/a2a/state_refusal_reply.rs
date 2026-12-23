@@ -63,6 +63,10 @@ impl StateRefusalReply {
                 "version_exhausted",
                 "the slice can take no more writes; report it as a bug",
             ),
+            SliceError::UnsafeInteger => (
+                "unsafe_integer",
+                "write an integer above 2^53 - 1 as a string",
+            ),
             _ => ("refused", "write again later"),
         };
         Some(Self {
@@ -144,6 +148,7 @@ mod tests {
                 "blob",
             ),
             (SliceError::Reserved, "reserved_key", "`$chunks`"),
+            (SliceError::UnsafeInteger, "unsafe_integer", "as a string"),
         ];
         for (refusal, reason, way_out) in cases {
             let text = refusal.to_string();
