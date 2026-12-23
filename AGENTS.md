@@ -355,7 +355,8 @@ A release is declared by a change file and cut by merging a PR. `knope`
    tag comes from `GITHUB_TOKEN`, which does not fire `release.yml`'s
    `push: tags`. `release.yml` builds the binaries and pushes the formula bump
    to `agent-habilis/homebrew-tap`, again through the App. The formula lives
-   only in the tap; edit it there.
+   only in the tap; edit it there. When the tap already has a newer version,
+   as after a re-run of an old release, the formula stays as it is.
 
 If a second merge lands during a run, the push to `main` fails and the next
 push to `main` releases the change files that are still there. If the bump
