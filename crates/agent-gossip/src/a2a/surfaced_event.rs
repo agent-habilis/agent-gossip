@@ -620,7 +620,7 @@ fn frame_key(event: &OutputEvent) -> Option<DedupKey> {
 /// Whether a plugin's watch serves the event. A peer's heartbeat, a receipt and a peer's document
 /// merge change nothing a plugin shows (its turn, transcript, task list or header), so they neither
 /// wake a parked watch nor ride in its batch: in a busy room they would respawn the watch and refresh
-/// the header with every beat. The agent's own meta merge stays: it changes its graph role.
+/// the header with every beat. The agent's own meta merge stays: it changes its role.
 fn concerns_watch(event: &OutputEvent) -> bool {
     match event {
         OutputEvent::Presence { message, .. } => !matches!(

@@ -563,7 +563,7 @@ impl IpcRequest<'_> {
         let (response, broadcast) = state_merge_response(outcome.map_err(anyhow::Error::from));
         // Only this agent writes its own meta entry: through this IPC merge, or the localhost A2A one.
         if channel == Channel::Meta {
-            app.sync_graph_role(state);
+            app.sync_role(state);
         }
         let _ = resp_tx.send(response);
         broadcast

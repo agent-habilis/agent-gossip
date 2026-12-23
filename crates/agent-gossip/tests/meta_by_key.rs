@@ -271,18 +271,18 @@ async fn the_peer_card_route_serves_the_admitted_key_for_a_shared_nickname_and_i
 }
 
 /// `absent` goes by the key of the slice, not by what a member nests in it, even an entry under a
-/// nickname. The graph tools drop an entry in `absent`, so a live member's graph would vanish.
+/// nickname. A tool drops an entry in `absent`, so the data of a live member would vanish.
 #[test]
-fn a_graph_entry_inside_the_slice_of_a_live_member_is_not_absent() {
-    let (host, mesh) = Node::create_named("mbk-graph");
-    let member = Node::join(&mesh, "mbk-graph-m");
+fn a_nested_entry_inside_the_slice_of_a_live_member_is_not_absent() {
+    let (host, mesh) = Node::create_named("mbk-nested");
+    let member = Node::join(&mesh, "mbk-nested-m");
     common::await_peer_card_cli(&mesh, &host.nickname, &member.nickname);
     common::await_peer_card_cli(&mesh, &member.nickname, &host.nickname);
 
     common::cli_meta_report(&mesh, &member.nickname);
     let slot = common::await_meta_slot_cli(&mesh, &host.nickname, &member.nickname);
     let nick = member.nickname.clone();
-    let merge = format!(r#"{{"peers":{{"{nick}":{{"instance":"g"}}}}}}"#);
+    let merge = format!(r#"{{"peers":{{"{nick}":{{"tag":"g"}}}}}}"#);
     let mut command = common::test_cmd();
     command
         .args(["meta", "merge", "--gossip", &mesh])
@@ -295,7 +295,7 @@ fn a_graph_entry_inside_the_slice_of_a_live_member_is_not_absent() {
     loop {
         let raw = common::cli_channel_get(Channel::Meta, &mesh, &host.nickname);
         let view: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-        if view["document"][&slot]["peers"][&nick]["instance"] == "g" {
+        if view["document"][&slot]["peers"][&nick]["tag"] == "g" {
             let absent = view["absent"].as_array().expect("meta get carries absent");
             assert!(
                 !absent.iter().any(|entry| entry == slot.as_str()),
@@ -305,7 +305,7 @@ fn a_graph_entry_inside_the_slice_of_a_live_member_is_not_absent() {
         }
         assert!(
             Instant::now() < deadline,
-            "the host never saw the graph entry: {raw}"
+            "the host never saw the nested entry: {raw}"
         );
         std::thread::sleep(POLL);
     }

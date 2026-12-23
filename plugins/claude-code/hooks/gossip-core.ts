@@ -18,8 +18,8 @@ export interface RoomEntry {
   peer_count?: number;
   pid?: number;
   password?: boolean;
-  /** This agent's role in a graph, which the daemon records from its own meta entry. */
-  graph?: GraphRole;
+  /** The `role` of this agent's own meta entry, which its header shows as it is. */
+  role?: string;
   /** The daemon's task list, which the task list draws as it is. */
   tasks?: TaskRow[];
 }
@@ -130,12 +130,6 @@ export interface TaskBoard {
 
 export function emptyTaskBoard(): TaskBoard {
   return { tasks: new Map(), phase: { kind: 'open' } };
-}
-
-/** This agent's place in an agent-graph: its node, and the name of the graph instance. */
-export interface GraphRole {
-  node: string;
-  instance?: string;
 }
 
 /** The installed binary, or the one on PATH when the plugin runs from the repo, not installed. */

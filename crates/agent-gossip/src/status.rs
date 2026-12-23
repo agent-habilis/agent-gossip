@@ -60,7 +60,7 @@ pub fn home_path(path: &Path) -> String {
 }
 
 /// A path for display with `home` collapsed to `~`, and `home` itself shown as
-/// `~` alone: the form the status line and the graph tools show.
+/// `~` alone: the form the status line shows.
 #[must_use]
 pub(crate) fn home_path_in(path: &Path, home: Option<&Path>) -> String {
     let Some(rest) = home.and_then(|home| path.strip_prefix(home).ok()) else {

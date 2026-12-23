@@ -212,8 +212,8 @@ describe('task board', () => {
     const board = boardOf(row('t'));
     syncTaskBoard(board, [row('t', { state: 'completed' })], 'g1', 10);
     expect(board.phase).toEqual({ kind: 'closed', at: 10 });
-    expect(widgetLines(null, null, board, shown, 10)).toBeDefined();
-    expect(widgetLines(null, null, board, shown, 10 + COMPLETED_TASKS_HIDE_MS)).toBeUndefined();
+    expect(widgetLines(null, board, shown, 10)).toBeDefined();
+    expect(widgetLines(null, board, shown, 10 + COMPLETED_TASKS_HIDE_MS)).toBeUndefined();
   });
   test('each state reads as the side that sees it', () => {
     expect(badgeOf({ state: 'submitted', label: 'Compute 10!' })).toMatchObject({
@@ -244,24 +244,25 @@ describe('task board', () => {
 
 describe('widgetLines', () => {
   test('the header alone has no blank line under it', () => {
-    expect(widgetLines(room, { node: 'leader', instance: 'hive' }, emptyBoard(), shown, 0)).toEqual([
-      '💬 on #dagger as <me> with 3 peers · leader in graph hive',
+    expect(widgetLines({ ...room, role: 'reviewer of the docs' }, emptyBoard(), shown, 0)).toEqual([
+      '💬 on #dagger as <me> with 3 peers · reviewer of the docs',
     ]);
+    expect(widgetLines(room, emptyBoard(), shown, 0)).toEqual(['💬 on #dagger as <me> with 3 peers']);
   });
   test('a blank line separates the header from the task list', () => {
-    const lines = widgetLines(room, null, boardWithTask(), shown, 0) ?? [];
+    const lines = widgetLines(room, boardWithTask(), shown, 0) ?? [];
     expect(lines[1]).toBe('');
     expect(lines[2]).toBe('0/1 tasks done · 1 in progress');
     expect(lines[3]).toBe('🔄 <p>  working  fix');
   });
   test('AGENT_GOSSIP_HIDE_HEADER leaves only the tasks, with no blank line and the 💬 mark', () => {
-    expect(widgetLines(room, null, emptyBoard(), { header: true, taskList: false }, 0)).toBeUndefined();
-    expect(widgetLines(room, null, boardWithTask(), { header: true, taskList: false }, 0)?.[0]).toBe(
+    expect(widgetLines(room, emptyBoard(), { header: true, taskList: false }, 0)).toBeUndefined();
+    expect(widgetLines(room, boardWithTask(), { header: true, taskList: false }, 0)?.[0]).toBe(
       '💬 0/1 tasks done · 1 in progress',
     );
   });
   test('AGENT_GOSSIP_HIDE_TASK_LIST leaves only the header, with no blank line', () => {
-    expect(widgetLines(room, null, boardWithTask(), { header: false, taskList: true }, 0)).toEqual([
+    expect(widgetLines(room, boardWithTask(), { header: false, taskList: true }, 0)).toEqual([
       '💬 on #dagger as <me> with 3 peers',
     ]);
   });
@@ -278,14 +279,14 @@ describe('widgetLines', () => {
       warning: (text: string) => `<w>${text}</w>`,
       error: (text: string) => `<e>${text}</e>`,
     };
-    const rows = (widgetLines(null, null, board, shown, 0, 80, paint) ?? []).slice(1);
+    const rows = (widgetLines(null, board, shown, 0, 80, paint) ?? []).slice(1);
     const closed = rows.find((line) => line.includes('✅'));
     expect(closed).toBe('<d>✅ <q>  </d><s>done      </s><d>done</d>');
     expect(rows.find((line) => line.includes('❌'))).toBe('<d>❌ <r>  </d><e>canceled  </e><d>gone</d>');
     expect(rows.find((line) => line.includes('🔄')), 'an open row keeps its accent').toContain('<a><p></a>');
   });
   test('both hidden clears the widget', () => {
-    expect(widgetLines(room, null, boardWithTask(), { header: true, taskList: true }, 0)).toBeUndefined();
+    expect(widgetLines(room, boardWithTask(), { header: true, taskList: true }, 0)).toBeUndefined();
   });
 });
 
@@ -307,11 +308,11 @@ describe('shimmer', () => {
     error: (text: string) => `<e>${text}</e>`,
   };
   const rowsOverACycle = (board: ReturnType<typeof emptyBoard>) =>
-    Array.from({ length: 30 }, (_, tick) => (widgetLines(room, null, board, shown, 0, 80, paint, tick) ?? []).at(-1) ?? '');
+    Array.from({ length: 30 }, (_, tick) => (widgetLines(room, board, shown, 0, 80, paint, tick) ?? []).at(-1) ?? '');
   test('an open task with no bar waves a dim band', () => {
     const dimmed = { ...paint, dim: (text: string) => `<d>${text}</d>` };
     const board = boardOf(row('w', { label: 'fix' }));
-    const rows = Array.from({ length: 30 }, (_, tick) => (widgetLines(room, null, board, shown, 0, 80, dimmed, tick) ?? []).at(-1) ?? '');
+    const rows = Array.from({ length: 30 }, (_, tick) => (widgetLines(room, board, shown, 0, 80, dimmed, tick) ?? []).at(-1) ?? '');
     expect(rows.some((row) => row.includes('<d>'))).toBe(true);
     expect(rows.some((row) => row.includes('<s>') || row.includes('<w>'))).toBe(false);
   });

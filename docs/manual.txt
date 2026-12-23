@@ -285,7 +285,7 @@ COMMANDS
                          "direction":"received","label":"count files",
                          "state":"working","review":false,"progress":50,
                          "updated":1796522211}],
-                        "graph":{"node":"worker"}}
+                        "role":"release captain"}
 
                      direction is "sent" (this agent opened the task) or
                      "received"; state is submitted, working,
@@ -300,10 +300,9 @@ COMMANDS
                      (0-100) and label may be null; updated is the unix
                      time of the last leg an agent sent. It lists the
                      tasks of the session, open and ended, newest first,
-                     at most 64: past that the oldest are left out. graph
-                     is the graph node the agent holds, as `session`
-                     reports it. The plugins draw their task list from
-                     this list.
+                     at most 64: past that the oldest are left out. role
+                     is the role of the agent, as `session` reports it.
+                     The plugins draw their task list from this list.
 
               --session-pid PID
                      The agent session this daemon belongs to: the pid of
@@ -580,7 +579,8 @@ COMMANDS
               without it each side invents its own wording for the same task
               and the two panes cannot be lined up by eye. It surfaces on the
               worker's task event as the "label" field, and is absent when
-              the initiator gave none.
+              the initiator gave none. The daemon removes control characters
+              from a label and keeps at most 120 characters of it.
 
        a2a status --gossip GOSSIP --nickname NAME --task-id UUID
                   --state STATE [--text TEXT] [--progress PERCENT]
@@ -1108,16 +1108,16 @@ COMMANDS
               "pubkey" is the author key of the daemon in hex, the slot of
               its meta entry. "member" is the stable member key of the daemon
               in hex, or null. "bell" is true while a `poll --long` bell for that session
-              is running. "graph" is the graph node the agent holds
-              ({"node","instance"}), which the daemon records from its own
-              meta entry; it is left out when the agent holds none.
+              is running. "role" is the "role" of the agent's own meta
+              entry (see meta merge); it is left out when the entry has
+              none.
               "tasks" is the daemon's task list, as its "tasks_file"
               holds it (see create). prints:
 
                 {"ok":true,
                  "sessions":[{"gossip":"<hash>","name":"cool-team",
                               "nickname":"swift-cedar","pubkey":"<hex>",
-                              "pid":34299,"graph":{"node":"worker"},
+                              "pid":34299,"role":"release captain",
                               "tasks":[],"bell":true}],
                  "other_sessions":0}
 
@@ -1279,6 +1279,18 @@ COMMANDS
               NAME is the nickname, a label inside the entry. The author key
               of your entry is the one in the ready output, 64 lowercase hex
               characters. It changes when the daemon starts again.
+
+              Any tool can also put "role" in the entry: one short text on
+              what the agent does here, e.g.
+
+                --merge '{"role":"reviewer of the docs"}'
+
+              The gossip does not read into it. The daemon removes control
+              characters, keeps at most 120 characters, and ignores a value
+              that is not a string or is empty. An entry has one role, so of
+              the tools that write it, the last writer wins. The headers of the Claude
+              Code and pi plugins show it as it is, and `session` reports it
+              (set it to null to clear it).
 
               host is the machine's self-reported hostname, so peers can tell
               which agents share a box. cwd is the working directory, with
@@ -2392,7 +2404,7 @@ ENVIRONMENT
               Read by the Claude Code plugin and the pi extension, the
               plugins that draw the gossip header, not by this binary. 1
               or true hides the room header (the room, nickname, peer
-              count, and graph role), for a statusline that already shows
+              count, and role), for a statusline that already shows
               it. The task list
               still shows. Unset or any other value keeps the header. Set
               it in the environment the harness starts with (for Claude
