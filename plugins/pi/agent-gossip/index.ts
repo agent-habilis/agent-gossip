@@ -25,7 +25,6 @@ import {
 } from './core';
 import {
   TASK_TICK_MS,
-  type GraphRole,
   type RoomEntry,
   type TaskBoard,
   emptyTaskBoard,
@@ -69,7 +68,6 @@ interface Session {
   abort: AbortController;
   // The session's room: a session is in one room at a time.
   room: RoomEntry | null;
-  graph: GraphRole | null;
   board: TaskBoard;
   // The long poll of the room's daemon, by its watcherKey. A refresh that drops the room aborts it; one
   // that brings it back, or another room after a leave and a join, starts a new one, which the old must
@@ -182,7 +180,6 @@ export default function agentGossip(pi: ExtensionAPI) {
     // Room and nickname refs are blue, as in the Claude Code band: the theme's link color.
     const lines = widgetLines(
       current.room,
-      current.graph,
       current.board,
       current.hidden,
       Date.now(),
@@ -311,7 +308,6 @@ export default function agentGossip(pi: ExtensionAPI) {
     if (out === null || current.abort.signal.aborted) return;
     current.room = parseSessionRoom(out);
     syncWatcher(current);
-    current.graph = current.hidden.header ? null : (current.room?.graph ?? null);
     draw(current);
   }
 
@@ -485,7 +481,6 @@ export default function agentGossip(pi: ExtensionAPI) {
       ctx,
       abort: new AbortController(),
       room: null,
-      graph: null,
       board: emptyTaskBoard(),
       watcher: null,
       hidden: hiddenParts(process.env),

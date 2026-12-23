@@ -1,5 +1,4 @@
 import {
-  type GraphRole,
   type RoomEntry,
   type SurfacedEvent,
   type TaskBoard,
@@ -67,7 +66,6 @@ const PLAIN: Paint = {
  */
 export function widgetLines(
   room: RoomEntry | null,
-  graph: GraphRole | null,
   board: TaskBoard,
   hidden: Hidden,
   now: number,
@@ -79,9 +77,7 @@ export function widgetLines(
   if (room && !hidden.header) {
     const peers = room.peer_count ?? 1;
     const nick = room.nickname ? ` as ${paint.accent(formatNickRef(room.nickname))}` : '';
-    const role = graph
-      ? ` · ${paint.accent(graph.node)}${graph.instance ? ` in graph ${paint.accent(graph.instance)}` : ''}`
-      : '';
+    const role = room.role ? ` · ${paint.accent(room.role)}` : '';
     lines.push(
       `💬 on ${paint.accent(formatRoomRef(room, 10))}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`,
     );

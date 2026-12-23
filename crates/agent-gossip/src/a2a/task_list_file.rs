@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::a2a::status_update_params::Progress;
+use crate::a2a::status_update_params::{Progress, clean_label};
 use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
 use crate::a2a::{TaskId, Waiting};
 
@@ -26,37 +26,20 @@ pub(crate) struct TaskListFile {
     /// A digest of the task table the file holds. The daemon refreshes on every loop turn, and
     /// most turns change no task: an equal digest skips the sort and the render.
     seen: Option<u64>,
-    /// The graph node this agent holds in the room, from its own entry of the meta document. A
-    /// header shows it, and `session` reads it here: the engine rewrites the state file from what
-    /// it took at start.
-    graph: Option<GraphRole>,
+    /// The `role` of this agent's own entry of the meta document: one text of at most
+    /// `TASK_LABEL_MAX_CHARS` characters, replaced on each change. A header shows it, and
+    /// `session` reads it here: the engine rewrites the state file from what it took at start.
+    role: Option<String>,
     /// The rows of the last refresh. An ended task leaves the task table two minutes after it
     /// closes, but its row stays here until newer rows push it past [`TASK_LIST_CAP`]: a plugin
     /// draws the list from this file, and a finished task must still count as done.
     rows: Vec<Row>,
 }
 
-/// The node of an agent graph that this agent holds, and the instance of the graph.
-#[derive(Serialize, Hash, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GraphRole {
-    pub(crate) node: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) instance: Option<String>,
-}
-
-impl GraphRole {
-    /// The role in an agent's own entry of the meta document: its `node`, and the `instance` when
-    /// it names one. `None` when the entry holds no node.
-    pub(crate) fn of_entry(entry: Option<&serde_json::Value>) -> Option<Self> {
-        let text = |key: &str| -> Option<String> {
-            let value = entry?.get(key)?.as_str()?;
-            (!value.is_empty()).then(|| value.to_owned())
-        };
-        Some(Self {
-            node: text("node")?,
-            instance: text("instance"),
-        })
-    }
+/// The `role` an agent put in its own entry of the meta document, cleaned as a task label: a text
+/// for its header, which the daemon does not read into.
+pub(crate) fn role_of_entry(entry: Option<&serde_json::Value>) -> Option<String> {
+    clean_label(entry?.get("role")?.as_str()?)
 }
 
 #[derive(Serialize, Hash, Clone)]
@@ -123,15 +106,15 @@ impl TaskListFile {
             path,
             written: None,
             seen: None,
-            graph: None,
+            role: None,
             rows: Vec::new(),
         }
     }
 
-    /// Record the graph role, so the next refresh writes it when it changed.
-    pub(crate) fn set_graph(&mut self, graph: Option<GraphRole>) {
-        if self.graph != graph {
-            self.graph = graph;
+    /// Record the role, so the next refresh writes it when it changed.
+    pub(crate) fn set_role(&mut self, role: Option<String>) {
+        if self.role != role {
+            self.role = role;
             self.seen = None;
         }
     }
@@ -179,8 +162,8 @@ impl TaskListFile {
 
     /// The list as the file holds it, from the last refresh.
     pub(crate) fn document(&self) -> String {
-        match self.graph.as_ref() {
-            Some(graph) => serde_json::json!({ "tasks": self.rows, "graph": graph }).to_string(),
+        match self.role.as_ref() {
+            Some(role) => serde_json::json!({ "tasks": self.rows, "role": role }).to_string(),
             None => serde_json::json!({ "tasks": self.rows }).to_string(),
         }
     }
@@ -222,7 +205,7 @@ mod tests {
 
     use habilis_network::protocol::{Identity, Nickname};
 
-    use super::{TASK_LIST_CAP, TaskListFile};
+    use super::{TASK_LIST_CAP, TaskListFile, role_of_entry};
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting};
@@ -255,6 +238,22 @@ mod tests {
             Path::new("/tmp/daemon.tasks.json"),
             "a named state file keeps its stem"
         );
+    }
+
+    #[test]
+    fn only_a_text_with_something_to_show_is_a_role() {
+        for entry in [
+            serde_json::json!({ "role": "" }),
+            serde_json::json!({ "role": 7 }),
+            serde_json::json!({ "role": null }),
+            serde_json::json!({ "model": "x", "host": "y" }),
+        ] {
+            assert_eq!(
+                role_of_entry(Some(&entry)),
+                None,
+                "a header must stay bare for {entry}"
+            );
+        }
     }
 
     #[test]
@@ -430,6 +429,29 @@ mod tests {
         file.remove();
         assert!(!path.exists(), "a clean stop deletes the list");
         std::fs::remove_dir_all(&dir).expect("the test temp directory is writable");
+    }
+
+    #[test]
+    fn a_new_role_alone_writes_the_file_again() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-gossip-tasks-role-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
+        let path = dir.join("alice.tasks.json");
+        let mut file = TaskListFile::new(path.clone());
+        let tasks = HashMap::new();
+        file.set_role(Some("reviewer".to_owned()));
+        file.refresh(&tasks);
+
+        file.set_role(Some("release captain".to_owned()));
+        file.refresh(&tasks);
+
+        let written = std::fs::read_to_string(&path)
+            .expect("the daemon reads nothing back, so the list must be on disk");
+        assert_eq!(
+            written, r#"{"role":"release captain","tasks":[]}"#,
+            "a new role changes no task, so the role alone must reach the file"
+        );
+        std::fs::remove_dir_all(&dir).expect("the test temp directory is removable");
     }
 
     /// The monotonic clock stops while the machine sleeps, so an `Instant` of an hour ago on that

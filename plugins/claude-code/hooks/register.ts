@@ -2,7 +2,6 @@ import type { EngineInterface, On } from 'claude-code';
 
 import {
   TASK_TICK_MS,
-  type GraphRole,
   type RoomEntry,
   type SurfacedEvent,
   type TaskBoard,
@@ -78,17 +77,9 @@ interface RuntimeState extends TaskBoard {
   hideHeader: boolean;
   /** `AGENT_GOSSIP_HIDE_TASK_LIST`: the same choice for the task list under the header. */
   hideTaskList: boolean;
-  /** What the header shows. A refresh replaces it whole, so the header never pairs one room with another room's role. */
-  header: HeaderSnapshot;
   refreshing: Promise<void> | null;
   /** The one run queued behind `refreshing`, shared by every call made while it runs. */
   nextRefresh: Promise<void> | null;
-}
-
-interface HeaderSnapshot {
-  room: RoomEntry | null;
-  /** This agent's role in a graph, as the daemon records it. */
-  graph: GraphRole | null;
 }
 
 const runtime: RuntimeState = {
@@ -102,7 +93,6 @@ const runtime: RuntimeState = {
   ...emptyTaskBoard(),
   hideHeader: false,
   hideTaskList: false,
-  header: { room: null, graph: null },
   refreshing: null,
   nextRefresh: null,
 };
@@ -309,7 +299,7 @@ async function sessionArgs($: EngineInterface): Promise<string[]> {
 
 /**
  * Refresh the room, 1 run at a time: a run spans several CLI calls, and 2 runs at once would let the
- * slower one write its older room and graph role over the newer. A call while a run is in flight
+ * slower one write its older room over the newer. A call while a run is in flight
  * waits for one more run after it, since the run in flight may have read the room before the change
  * that asked for this one.
  */
@@ -335,9 +325,7 @@ async function refreshRoomOnce($: EngineInterface): Promise<void> {
   const room = parseSessionRoom(res.stdout ?? '');
   runtime.room = room;
   syncRoomWatcher($);
-  const graph = runtime.hideHeader ? null : (room?.graph ?? null);
-  runtime.header = { room, graph };
-  const fp = JSON.stringify([room && [room.gossip, room.name, room.peer_count, room.nickname], graph, room?.tasks ?? null]);
+  const fp = JSON.stringify([room && [room.gossip, room.name, room.peer_count, room.nickname, room.role], room?.tasks ?? null]);
   if (fp !== runtime.lastFingerprint) {
     runtime.lastFingerprint = fp;
     await $.ui.invalidate('ui.render');
@@ -373,17 +361,12 @@ export function rememberedToolInputs(): number {
   return toolInputs.size;
 }
 
-export function formatAbovePromptText(
-  room: RoomEntry | null,
-  graph: GraphRole | null = null,
-): string | null {
+export function formatAbovePromptText(room: RoomEntry | null): string | null {
   if (!room) return null;
   const label = formatRoomRef(room, 10);
   const peers = room.peer_count ?? 1;
   const nick = room.nickname ? ` as ${formatNickRef(room.nickname)}` : '';
-  const role = graph
-    ? ` · ${graph.node}${graph.instance ? ` in graph ${graph.instance}` : ''}`
-    : '';
+  const role = room.role ? ` · ${room.role}` : '';
   return `💬 on ${label}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`;
 }
 
@@ -444,7 +427,6 @@ export function register(on: On): void {
     toolInputs.clear();
     runtime.tasks.clear();
     runtime.room = null;
-    runtime.header = { room: null, graph: null };
     runtime.lastFingerprint = '';
     if (runtime.stopPolling) {
       runtime.stopPolling();
@@ -487,8 +469,8 @@ export function register(on: On): void {
   });
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, event, next) => {
-    // One read: a refresh during `ui.resolve` below must not mix its room with the role read before it.
-    const { room, graph } = runtime.header;
+    // One read: a refresh during `ui.resolve` below must not swap the room under the header.
+    const { room } = runtime;
     const allTasks = Array.from(runtime.tasks.values());
     const showTasks =
       !runtime.hideTaskList &&
@@ -510,13 +492,9 @@ export function register(on: On): void {
         headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [formatNickRef(room.nickname)] }));
       }
       headerChildren.push(` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`);
-      if (graph) {
+      if (room.role) {
         headerChildren.push(' · ');
-        headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [graph.node] }));
-        if (graph.instance) {
-          headerChildren.push(' in graph ');
-          headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [graph.instance] }));
-        }
+        headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [room.role] }));
       }
       rows.push(Text({ children: headerChildren }));
     }

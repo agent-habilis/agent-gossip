@@ -172,14 +172,12 @@ test('formats AbovePrompt status band only when the session is in a room', () =>
   ).toBe('💬 on #swift-cedar as <alice> with 3 peers');
 });
 
-test('the header names the graph role and instance when the agent holds a node', () => {
+test('the header shows the role of the session as it is', () => {
   const room = { gossip: 'abc123', name: 'dawn-abyss', nickname: 'equal-stoop', peer_count: 4 };
-  expect(formatAbovePromptText(room, { node: 'worker', instance: '1df4656' })).toBe(
-    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker in graph 1df4656',
+  expect(formatAbovePromptText({ ...room, role: 'reviewer of the docs' })).toBe(
+    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · reviewer of the docs',
   );
-  expect(formatAbovePromptText(room, { node: 'worker' })).toBe(
-    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker',
-  );
+  expect(formatAbovePromptText(room)).toBe('💬 on #dawn-abyss as <equal-stoop> with 4 peers');
 });
 
 test('a watch answer is read once for every harness: repeats, gaps, notices and the seq to ack', () => {
@@ -559,10 +557,15 @@ test('a task that opens and completes between two lists restarts the hide timer'
   expect(shouldHideCompletedTasks(board, now)).toBe(false);
 });
 
-function answerSessionLifecycle(on: On, env: Record<string, string> = {}): void {
+/** With `redraws`, `ui.invalidate` stays the engine's own, so a mounted band draws again as it would. */
+function answerSessionLifecycle(
+  on: On,
+  env: Record<string, string> = {},
+  { redraws = false }: { redraws?: boolean } = {},
+): void {
   on('env.get', (_$, event) => ({ value: env[event.name] }));
   on('command.register', (_$, event) => ({ value: { command: event.name } }));
-  on('ui.invalidate', () => ({ value: undefined }));
+  if (!redraws) on('ui.invalidate', () => ({ value: undefined }));
   on('session.start', (_$, event) => ({ cwd: event.cwd }));
   on('session.end', (_$, event) => ({ sessionId: event.sessionId }));
 }
@@ -666,52 +669,89 @@ async function mountBand($: Engine) {
   });
 }
 
-function answerGraphRoom(on: On, env: Record<string, string> = {}): void {
+function answerRoleRoom(
+  on: On,
+  role: () => string | undefined,
+  env: Record<string, string> = {},
+  lifecycle: { redraws?: boolean } = {},
+): void {
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
-    const argv = event.argv;
-    if (argv[1] === 'session') {
-      return ran(
-        JSON.stringify({
-          sessions: [
-            {
-              gossip: 'graphroom01',
-              name: 'dawn-abyss',
-              nickname: 'equal-stoop',
-              pubkey: 'k2',
-              peer_count: 4,
-              pid: 80,
-              graph: { node: 'worker', instance: '1df4656' },
-            },
-          ],
-        }),
-      );
-    }
-    return ran('', 1);
+    if (event.argv[1] !== 'session') return ran('', 1);
+    return ran(
+      JSON.stringify({
+        sessions: [
+          {
+            gossip: 'roleroom0001',
+            name: 'dawn-abyss',
+            nickname: 'equal-stoop',
+            pubkey: 'k2',
+            peer_count: 4,
+            pid: 80,
+            role: role(),
+          },
+        ],
+      }),
+    );
   });
-  answerSessionLifecycle(on, env);
+  answerSessionLifecycle(on, env, lifecycle);
 }
 
-test('the band header shows the graph role the session reports', async ($, on) => {
+test('the band header shows the role, its change, and its end', async ($, on) => {
   const clock = mock.clock(on);
-  answerGraphRoom(on);
+  let role: string | undefined = 'reviewer of the docs';
+  answerRoleRoom(on, () => role);
+  const drawnBand = async () => {
+    const band = await mountBand($);
+    const drawn = JSON.stringify(await band.drawn());
+    band.unmount();
+    return drawn;
+  };
+  const after = async (next: string | undefined) => {
+    role = next;
+    await clock.advance(15000);
+    await clock.settle();
+    return drawnBand();
+  };
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const first = await drawnBand();
+  const changed = await after('release captain');
+  const gone = await after(undefined);
+  await $.session.end({ sessionId: 'role' } as never);
+
+  expect(first).toContain('"reviewer of the docs"');
+  expect(changed).toContain('"release captain"');
+  expect(changed).not.toContain('reviewer of the docs');
+  expect(gone).toContain('#dawn-abyss');
+  expect(gone).not.toContain('release captain');
+  expect(gone).not.toContain(' · ');
+});
+
+test('a role change alone makes the mounted header draw again', async ($, on) => {
+  const clock = mock.clock(on);
+  let role = 'reviewer of the docs';
+  answerRoleRoom(on, () => role, {}, { redraws: true });
 
   await $.session.start({ cwd: '/tmp' } as never);
   await clock.settle();
   const band = await mountBand($);
-  const drawn = JSON.stringify(await band.drawn());
+  const before = JSON.stringify(await band.drawn());
+  role = 'release captain';
+  await clock.advance(15000);
+  await clock.settle();
+  const after = JSON.stringify(await band.drawn());
   band.unmount();
-  await $.session.end({ sessionId: 'graph' } as never);
+  await $.session.end({ sessionId: 'redraw' } as never);
 
-  expect(drawn).toContain('#dawn-abyss');
-  expect(drawn).toContain('"worker"');
-  expect(drawn).toContain(' in graph ');
-  expect(drawn).toContain('"1df4656"');
+  expect(before).toContain('"reviewer of the docs"');
+  expect(after).toContain('"release captain"');
 });
 
 test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
   const clock = mock.clock(on);
-  answerGraphRoom(on, { AGENT_GOSSIP_HIDE_HEADER: '1' });
+  answerRoleRoom(on, () => 'reviewer of the docs', { AGENT_GOSSIP_HIDE_HEADER: '1' });
 
   await $.session.start({ cwd: '/tmp' } as never);
   await clock.settle();
@@ -721,7 +761,7 @@ test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
   await $.session.end({ sessionId: 'hidden' } as never);
 
   expect(drawn).not.toContain('#dawn-abyss');
-  expect(drawn).not.toContain('1df4656');
+  expect(drawn).not.toContain('reviewer of the docs');
 });
 
 test('with the header hidden, a blank row still sits above the task list', async ($, on) => {

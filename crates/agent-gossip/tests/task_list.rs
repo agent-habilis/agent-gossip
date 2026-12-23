@@ -23,6 +23,61 @@ fn task_rows(state_file: &Path) -> Option<Vec<serde_json::Value>> {
     list["tasks"].as_array().cloned()
 }
 
+/// The task list the state file names, once the state file names one.
+fn task_list(state_file: &Path) -> Option<serde_json::Value> {
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(state_file).ok()?).ok()?;
+    let tasks_file = state["tasks_file"].as_str()?;
+    serde_json::from_str(&std::fs::read_to_string(tasks_file).ok()?).ok()
+}
+
+/// The `role` of an agent's own meta entry is in its list as soon as the merge answers, cleaned,
+/// and no other key of the entry puts one there.
+#[test]
+fn the_role_of_the_own_meta_entry_is_in_the_task_list() {
+    let _serial = common::serial_guard();
+    let state_file = state_file_in("role");
+    let path = state_file.display().to_string();
+    let (alice, mesh) = Node::create_flags("itest-role", &[("--state-file", &path)]);
+    assert!(alice.wait_ready(&mesh), "the daemon must serve a merge");
+    let merge = |entry: serde_json::Value| {
+        let output = common::cli_channel_merge(
+            agent_gossip::Channel::Meta,
+            &mesh,
+            &alice.nickname,
+            &entry.to_string(),
+        );
+        assert!(output.status.success(), "meta merge failed: {output:?}");
+        task_list(&state_file).map(|list| list["role"].clone())
+    };
+
+    let null = Some(serde_json::Value::Null);
+    assert_eq!(
+        merge(serde_json::json!({ "model": "x", "host": "y" })),
+        null,
+        "only the role key is a role"
+    );
+    assert_eq!(
+        merge(serde_json::json!({ "role": "reviews\u{7} the docs" })),
+        Some("reviews the docs".into()),
+        "a control character would garble the header"
+    );
+    assert_eq!(
+        merge(serde_json::json!({ "role": "x".repeat(500) })),
+        Some("x".repeat(120).into()),
+        "a role is one short text"
+    );
+    assert_eq!(
+        merge(serde_json::json!({ "role": null })),
+        null,
+        "a cleared role leaves the list"
+    );
+    drop(alice);
+    if let Some(dir) = state_file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A task the daemon is a party to shows in its list as soon as it opens, on both sides, with the
 /// peer, the direction and the label a status line draws.
 #[test]

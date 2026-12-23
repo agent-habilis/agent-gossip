@@ -3564,6 +3564,13 @@ fn leave_session_scope_via_decoy_parent() {
 
     let (mut decoy, decoy_pid, mesh, nickname, log) = spawn_decoy("leave-decoy");
 
+    let role = common::cli_channel_merge(
+        agent_gossip::Channel::Meta,
+        &mesh,
+        &nickname,
+        r#"{"role":"reviewer of the docs"}"#,
+    );
+
     // Read-only probe: reports the decoy's daemon, does not stop it.
     let report = session_report(&decoy_pid);
     let sessions = report["sessions"]
@@ -3622,6 +3629,13 @@ fn leave_session_scope_via_decoy_parent() {
 
     let _ = decoy.wait();
     let _ = fs::remove_file(&log);
+    // Asserted once the decoy is gone: a panic above this line leaves it running, and it holds the
+    // output pipe of the test run open.
+    assert!(role.status.success(), "meta merge failed: {role:?}");
+    assert_eq!(
+        sessions[0]["role"], "reviewer of the docs",
+        "a header reads the role from here"
+    );
 }
 
 /// Ownership is the `owner` that a daemon records from `--session-pid`, never its process tree: a
