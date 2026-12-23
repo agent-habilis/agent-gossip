@@ -191,6 +191,22 @@ impl AgentGossipServer {
             .await
     }
 
+    /// Take back the read of a cancelled call. A failure is only logged: the daemon gives the reader
+    /// up by itself, a little later.
+    async fn withdraw(&self, daemon: &ResolvedDaemon, read: PollRead) {
+        let PollRead::Pull { id } = read else {
+            return;
+        };
+        let withdraw = IpcCommand::WithdrawPull {
+            mesh: daemon.mesh.clone(),
+            id,
+        };
+        let reply = self.bridge.send_ipc(daemon, &withdraw).await;
+        if let Err(error) = reply.and_then(|raw| parse_ipc_reply(&raw)) {
+            tracing::warn!(target: "agent_gossip::a2a", %error, "the cancelled read was not withdrawn");
+        }
+    }
+
     /// Add the unread note to a finished tool call, for an agent that learns of messages only by
     /// pulling.
     async fn note_unread(&self, tool: &str, response: CallToolResponse) -> CallToolResponse {
@@ -453,19 +469,20 @@ impl AgentGossipServer {
         // Only the agent's own cursor-less read moves the daemon's read cursor: a replay or a peek
         // must not confirm a batch that a plugin still has to deliver.
         let read = match (args.after, args.peek) {
-            (None, false) if args.long => PollRead::Pull,
+            (None, false) if args.long => PollRead::Pull { id: rand::random() },
             (after, peek) => PollRead::new(after, args.long, peek),
         };
-        let raw = self
-            .bridge
-            .send_ipc(
-                &daemon,
-                &IpcCommand::Poll {
-                    mesh: daemon.mesh.clone(),
-                    read,
-                },
-            )
-            .await?;
+        let poll = IpcCommand::Poll {
+            mesh: daemon.mesh.clone(),
+            read,
+        };
+        let raw = tokio::select! {
+            raw = self.bridge.send_ipc(&daemon, &poll) => raw?,
+            () = context.ct.cancelled() => {
+                self.withdraw(&daemon, read).await;
+                return Err(McpError::internal_error("the client cancelled the call", None));
+            }
+        };
         if raw == surfaced_event::SHUTDOWN_SENTINEL || raw.trim().is_empty() {
             return ok_json(FetchMessagesResult {
                 messages: Vec::new(),
@@ -507,7 +524,7 @@ impl AgentGossipServer {
             .as_ref()
             .and_then(|value| value.get("seq"))
             .and_then(serde_json::Value::as_u64);
-        if read == PollRead::Pull
+        if matches!(read, PollRead::Pull { .. })
             && let Some(through) = current_seq
         {
             self.pulls.expect_answer(PendingPull {

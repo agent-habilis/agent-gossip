@@ -62,6 +62,10 @@ pub(crate) enum IpcCommand {
     /// newest event, owes the read receipts of what it passes, and answers where the cursor stands.
     #[serde(rename = "ack")]
     Ack { mesh: MeshId, through: u64 },
+    /// The client cancelled the call of the pull `id`. The daemon does not see that the reader of a
+    /// parked poll went away, so the MCP server says it.
+    #[serde(rename = "withdraw_pull")]
+    WithdrawPull { mesh: MeshId, id: u64 },
     /// The task list a plugin draws, as the task list file holds it, brought up to the task table
     /// first. `poll --watch` adds it to each answer, so a plugin never keeps task state of its own.
     #[serde(rename = "task_list")]
@@ -171,6 +175,7 @@ impl Addressed for IpcCommand {
             | IpcCommand::Msg { mesh, .. }
             | IpcCommand::Poll { mesh, .. }
             | IpcCommand::Ack { mesh, .. }
+            | IpcCommand::WithdrawPull { mesh, .. }
             | IpcCommand::TaskList { mesh }
             | IpcCommand::Ping { mesh, .. }
             | IpcCommand::A2aStatus { mesh, .. }
@@ -414,6 +419,14 @@ impl IpcRequest<'_> {
         receipt::send_read_receipts(app, state, context).await;
         let _ = resp_tx
             .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());
+        false
+    }
+
+    fn withdraw_pull(self, id: u64) -> bool {
+        self.app.surfaced.withdraw_pull(id);
+        let _ = self
+            .resp_tx
+            .send(serde_json::json!({ "ok": true }).to_string());
         false
     }
 
@@ -663,6 +676,7 @@ pub(crate) async fn handle_ipc_command(
         }
         IpcCommand::Poll { mesh: _, read } => request.poll(read).await,
         IpcCommand::Ack { mesh: _, through } => request.ack(through).await,
+        IpcCommand::WithdrawPull { mesh: _, id } => request.withdraw_pull(id),
         IpcCommand::TaskList { mesh: _ } => request.task_list(),
         IpcCommand::Ping { mesh: _, wait } => request.ping(wait).await,
         IpcCommand::A2aStatus {

@@ -232,8 +232,9 @@ pub(crate) fn task_timeout_secs() -> u64 {
     current().task_timeout_secs
 }
 
-/// How long the other readers of the read cursor wait for the `ack` of a pull. The reader sends it
-/// as soon as it has the batch, over a local socket, so a reader that takes longer is gone.
+/// How long the other readers of the read cursor wait for the `ack` of a pull. The MCP server
+/// sends it once the client has the answer, over two local pipes, so a reader that takes longer is
+/// gone. A client that stops reading for that long gets the batch twice, which is better than never.
 pub(crate) const PULL_ACK_WAIT: Duration = Duration::from_secs(2);
 
 /// What the daemon adds to [`PULL_ACK_WAIT`] once it sees that wait over. A handler that held the

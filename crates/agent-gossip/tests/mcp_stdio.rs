@@ -3610,6 +3610,58 @@ fn a_refused_runtime_base_is_named_by_the_room_tools() {
     }
 }
 
+/// The daemon gives each lost reader more than 2 s, so 3 of them one after the other take longer
+/// than the limit here.
+#[test]
+fn cancelled_long_fetches_do_not_hold_up_the_next_message() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9700);
+    let _ = creator.tool_call(9709, "fetch_messages", &serde_json::json!({}));
+    for parked_id in 9710..9713 {
+        creator.send_tool_call(
+            parked_id,
+            "fetch_messages",
+            &serde_json::json!({ "long": true }),
+        );
+        let _ = creator.tool_call(parked_id + 10, "gossip_info", &serde_json::json!({}));
+        creator.send(
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": parked_id }
+            })
+            .to_string(),
+        );
+    }
+    let sent = joiner.tool_call(
+        9730,
+        "send_msg",
+        &serde_json::json!({ "to": creator_nick, "text": "right away" }),
+    );
+    assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+    let started = Instant::now();
+    let mut fetch_id = 9740;
+    loop {
+        let fetched = creator.tool_call(
+            fetch_id,
+            "fetch_messages",
+            &serde_json::json!({ "long": true }),
+        );
+        if fetched.to_string().contains("right away") {
+            break;
+        }
+        assert!(
+            started.elapsed() < MSG_TIMEOUT,
+            "the message never arrived: {fetched}"
+        );
+        fetch_id += 1;
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_secs(4),
+        "the dead readers were given up one by one: {waited:?}"
+    );
+}
+
 /// The `ack` of a long fetch follows its answer, so the next read can come before the `ack` is in.
 #[test]
 fn a_read_right_after_a_long_fetch_does_not_repeat_its_messages() {
