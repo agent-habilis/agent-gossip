@@ -63,10 +63,7 @@ impl event_sink::Evictable for DirectoryEvent {
 }
 
 fn public_listing(listing: &Listing) -> MeshListing {
-    let peers = listing
-        .peers
-        .to_usize()
-        .expect("a peer count fits usize on a 64-bit host");
+    let peers: usize = listing.peers.to_usize().unwrap_or(usize::MAX);
     MeshListing {
         mesh: listing.mesh.clone(),
         name: listing.name.clone(),
