@@ -11,8 +11,10 @@ use crate::a2a::{TaskId, tuning};
 /// Back-to-back syncs of a peer send it the same cancel only this often.
 const RESEND_COOLDOWN: Duration = Duration::from_secs(10);
 
-/// How many legs of one cancel may have arrived with no proof. A peer that has it answers no copy, so the proof
-/// can be lost for good, and the syncs of that peer must not bring the cancel back for ever.
+/// How many legs of one cancel may go without proof.
+///
+/// A peer that has the cancel answers no copy of it, so the proof can be lost for good, and the
+/// syncs of that peer must not bring the cancel back for ever.
 const LEGS_MAX: usize = 8;
 
 /// The cancels of this node that no peer has confirmed, oldest first.
@@ -32,8 +34,10 @@ pub(crate) struct UnconfirmedCancels {
 struct UnconfirmedCancel {
     task_id: TaskId,
     peer_key: AuthorKey,
-    /// The frame ids of the legs that may have arrived, which a receipt names. At most [`LEGS_MAX`]:
-    /// a leg that provably did not arrive is not one.
+    /// The frame ids of the legs that may have arrived, which a receipt names. At most [`LEGS_MAX`].
+    ///
+    /// The first leg is one whatever its verdict, which nothing here follows: the next sync sends
+    /// the cancel again in any case. A later leg that provably did not arrive is not one.
     legs: Vec<String>,
     resend: Resend,
 }
@@ -78,10 +82,18 @@ impl UnconfirmedCancel {
         self.legs.len() < LEGS_MAX
     }
 
+    /// Another leg takes the place of the one in flight, whose verdict nobody reads then.
+    fn stop_following(&mut self) {
+        if let Resend::InFlight { leg, at, .. } = &mut self.resend {
+            let (leg, at) = (std::mem::take(leg), *at);
+            self.note_unproven(leg, at);
+        }
+    }
+
     /// The send of `leg` at `at` ended with no proof either way.
     fn note_unproven(&mut self, leg: String, at: Instant) {
         self.resend = Resend::Sent { at };
-        // A beat asks for the cancel whatever the count, so the list can be full here.
+        // A leg that this one replaced in flight can have filled the list.
         if self.legs.len() < LEGS_MAX {
             self.legs.push(leg);
         }
@@ -114,8 +126,11 @@ impl UnconfirmedCancels {
             .retain(|cancel| cancel.peer_key != *peer_key || !cancel.went_out_as(ref_id));
     }
 
-    /// The cancel of `task_id` went out again at `at`, as the frame `leg`. A cancel that is confirmed already, which
-    /// a beat of the peer still asks for, has nothing to follow.
+    /// The cancel of `task_id` went out again at `at`, as the frame `leg`.
+    ///
+    /// A cancel that is confirmed or forgotten, which a beat of the peer still asks for, has
+    /// nothing to follow. A leg still in flight may arrive first, and the peer then answers only
+    /// that one, so it stays listed.
     pub(crate) fn note_resent(
         &mut self,
         task_id: &TaskId,
@@ -130,6 +145,11 @@ impl UnconfirmedCancels {
             return;
         };
         let cancel = &mut self.cancels[index];
+        if !cancel.settle() {
+            self.cancels.remove(index);
+            return;
+        }
+        cancel.stop_following();
         match delivered {
             Delivered::Done => {
                 self.cancels.remove(index);
@@ -163,7 +183,8 @@ impl UnconfirmedCancels {
         self.cancels.retain(|cancel| known(&cancel.task_id));
     }
 
-    /// Take in the verdicts that arrived, and forget the cancels that went out [`LEGS_MAX`] times.
+    /// Take in the verdicts that arrived, and forget the cancels with [`LEGS_MAX`] unproven legs.
+    ///
     /// Polled, because a wait would stop the event loop.
     fn settle(&mut self) {
         self.cancels.retain_mut(UnconfirmedCancel::settle);
@@ -285,6 +306,28 @@ mod tests {
                 .due_for(&bob(), start + RESEND_COOLDOWN * 5)
                 .is_empty(),
             "bob has the cancel, before the send has a verdict"
+        );
+    }
+
+    /// A beat that the peer sent before the cancel reached it makes this node send a copy, and the
+    /// peer answers only the leg that came first.
+    #[test]
+    fn a_receipt_for_a_leg_that_a_copy_overtook_confirms_the_cancel() {
+        let start = Instant::now();
+        let (mut cancels, task_id) = one_cancel();
+        let (_first_tx, first) = oneshot::channel();
+        cancels.note_resent(&task_id, resent("leg-2", first), start);
+        let (copy_tx, copy) = oneshot::channel();
+        cancels.note_resent(&task_id, resent("leg-3", copy), start);
+        copy_tx
+            .send(SendVerdict::Unconfirmed("no answer".to_owned()))
+            .expect("the list holds the receiver");
+        cancels.confirm_receipt("leg-2", &bob());
+        assert!(
+            cancels
+                .due_for(&bob(), start + RESEND_COOLDOWN * 5)
+                .is_empty(),
+            "bob has the cancel, and the copy told him nothing new"
         );
     }
 
