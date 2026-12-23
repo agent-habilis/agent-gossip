@@ -57,3 +57,33 @@ fn a_wasm_engine_line_without_a_tag_is_a_problem() {
         "a habilis-network line with no tag must be reported, not skipped"
     );
 }
+
+const REPO: &str = "https://github.com/agent-habilis/habilis-network";
+
+fn line_with(key: &str, value: &str) -> String {
+    format!("habilis-network = {{ git = \"{REPO}\", {key} = \"{value}\" }}\n")
+}
+
+#[test]
+fn two_different_revs_are_a_problem() {
+    let problems = wasm_pin_problems(&line_with("rev", "aaaa111"), "bbbb222");
+    assert_eq!(problems.len(), 1, "a rev that differs must be reported");
+}
+
+#[test]
+fn two_different_tags_are_a_problem() {
+    let problems = wasm_pin_problems(&line_with("tag", "v0.8.5"), "v0.8.6");
+    assert_eq!(problems.len(), 1, "a tag that differs must be reported");
+}
+
+#[test]
+fn the_same_rev_is_no_problem() {
+    let problems = wasm_pin_problems(&line_with("rev", "aaaa111"), "aaaa111");
+    assert!(problems.is_empty(), "equal revs must pass: {problems:?}");
+}
+
+#[test]
+fn the_same_tag_is_no_problem() {
+    let problems = wasm_pin_problems(&line_with("tag", "v0.8.6"), "v0.8.6");
+    assert!(problems.is_empty(), "equal tags must pass: {problems:?}");
+}
