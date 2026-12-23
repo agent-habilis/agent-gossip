@@ -18,11 +18,12 @@ const byName = (name: string): ModelContextTool => {
 }
 
 /**
- * The names the CLI's stdio MCP server publishes
- * (`crates/agent-gossip/src/mcp/mod.rs`). An agent that knows one must know the
- * other, so this list is a contract rather than a convenience.
+ * The tools this page shares with the CLI's stdio MCP server
+ * (`crates/agent-gossip/src/mcp/agent_gossip_server.rs`), which also has
+ * `list_gossips`, `open_inbox` and `gossip_topology`. An agent that knows one must
+ * know the other, so this list is a contract rather than a convenience.
  */
-const CLI_TOOLS = [
+const SHARED_TOOLS = [
   'create_gossip',
   'join_gossip',
   'topic_gossip',
@@ -44,8 +45,8 @@ const CLI_TOOLS = [
   'get_meta',
 ]
 
-test('the published tools match the CLI MCP server, name for name', () => {
-  expect([...TOOLS.map((tool) => tool.name)].sort()).toEqual([...CLI_TOOLS].sort())
+test('the published tools carry the names of the CLI MCP server', () => {
+  expect([...TOOLS.map((tool) => tool.name)].sort()).toEqual([...SHARED_TOOLS].sort())
   expect(TOOLS).toHaveLength(19)
 })
 
@@ -77,7 +78,7 @@ test('registration publishes every tool and records them', async () => {
   const result = await registerAgentTools()
   expect(result.registered).toBe(true)
   expect(result.names).toHaveLength(19)
-  expect(registered.sort()).toEqual([...CLI_TOOLS].sort())
+  expect(registered.sort()).toEqual([...SHARED_TOOLS].sort())
 })
 
 test('one failing registration does not cost the others', async () => {

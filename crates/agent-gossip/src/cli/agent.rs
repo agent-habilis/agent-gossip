@@ -240,6 +240,9 @@ impl Integration {
                 refresh_plugin(plugin, bin)
             }
             Integration::PluginWithCompanion(plugin, companion) => {
+                if plugin.presence(bin) == Presence::Absent {
+                    return Ok(false);
+                }
                 let plugin_differed = refresh_plugin(plugin, bin)?;
                 let companion_differed = refresh_plugin(companion, bin)?;
                 Ok(plugin_differed || companion_differed)

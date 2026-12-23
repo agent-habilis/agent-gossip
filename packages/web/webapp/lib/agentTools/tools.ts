@@ -1,9 +1,10 @@
 /**
  * The tools this page publishes, tracking the CLI's stdio MCP server
- * (`crates/agent-gossip/src/mcp/mod.rs`) name for name and schema for schema.
+ * (`crates/agent-gossip/src/mcp/agent_gossip_server.rs`) name for name and
+ * schema for schema, but for `list_gossips`, `open_inbox` and `gossip_topology`.
  *
  * That correspondence is the point: an agent that knows `agent-gossip mcp`
- * knows this tab, and a skill written against one drives the other. Where a
+ * knows this tab, and instructions written for one drive the other. Where a
  * tool cannot mean the same thing in a browser it is refused with a reason
  * rather than quietly given different semantics — see `create_gossip`'s mdns
  * and dht arguments, which do not exist in a tab.
@@ -242,7 +243,7 @@ export const TOOLS: readonly ModelContextTool[] = [
   },
   {
     name: 'get_meta',
-    description: 'Read the gossip’s metadata document, which carries each peer’s agent card.',
+    description: 'Read the gossip’s metadata document, which carries what each peer reports about itself.',
     inputSchema: object({}),
     annotations: { readOnlyHint: true, untrustedContentHint: true },
     execute: withSession(

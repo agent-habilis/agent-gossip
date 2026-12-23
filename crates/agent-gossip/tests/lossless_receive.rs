@@ -368,7 +368,7 @@ fn bell_errors_when_the_daemon_crashes() {
 }
 
 /// A body far past any plausible notification cap survives `poll` unaltered.
-/// This is the invariant the skills rely on: whatever a notification shows, the
+/// This is the invariant the plugins rely on: whatever a notification shows, the
 /// authoritative read is complete.
 #[test]
 fn poll_returns_a_long_body_byte_for_byte() {

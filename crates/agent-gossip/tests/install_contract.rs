@@ -393,6 +393,20 @@ fn plug_sync_restores_neither_a_deleted_plugin_nor_a_revoked_grant() {
         "the grants alone are no install"
     );
     assert!(!agy.exists(), "the deleted plugin stays deleted");
+
+    let leftover = companion.join("hooks/register.ts");
+    std::fs::write(&leftover, "stale").expect("the companion folder is writable");
+    std::fs::remove_dir_all(&claude).expect("the last plug installed the plugin again");
+    assert_eq!(
+        run_in(&home, &["plug", "--sync"]).trim(),
+        r#"{"changed":[]}"#,
+        "a stale companion alone is no install"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&leftover).expect("the leftover is still there"),
+        "stale",
+        "a sync does not touch what it does not count as an install"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 

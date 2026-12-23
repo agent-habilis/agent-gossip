@@ -815,8 +815,8 @@ fn mesh_manual_returns_the_manual_without_a_session() {
 
 #[test]
 fn initialize_carries_behavioral_instructions() {
-    // The server's `instructions` is the MCP-half of the old generic skill:
-    // a capable client surfaces it at handshake, so MCP needs no skill.
+    // A capable client shows the server's `instructions` to its agent at the handshake, so the
+    // agent needs nothing installed beside the server.
     let mut client = McpClient::spawn_raw();
     client.send(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0.1"}}}"#,
@@ -2421,7 +2421,7 @@ fn mcp_2026_07_28_capabilities_prompts_and_mcp_apps() {
     for wanted in ["orchestrate", "review", "task", "receive"] {
         assert!(
             names.contains(&wanted),
-            "the {wanted} playbook replaces its skill, so a client with no skills still has it: {names:?}"
+            "a client with nothing but the server still gets the {wanted} playbook: {names:?}"
         );
     }
 
@@ -3331,7 +3331,7 @@ fn a_join_reports_the_agent_into_the_meta_channel() {
         entry["host"]
             .as_str()
             .is_some_and(|host| !host.is_empty() && !host.contains('.')),
-        "the host is the short hostname, as the skills reported it: {entry}"
+        "the host is the short hostname, with no domain: {entry}"
     );
     assert!(
         entry["cwd"].as_str().is_some_and(|cwd| !cwd.is_empty()),
@@ -3608,6 +3608,58 @@ fn a_refused_runtime_base_is_named_by_the_room_tools() {
             "{tool} names the base the engine refused, not an empty room: {error}"
         );
     }
+}
+
+/// The daemon gives each lost reader more than 2 s, so 3 of them one after the other take longer
+/// than the limit here.
+#[test]
+fn cancelled_long_fetches_do_not_hold_up_the_next_message() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9700);
+    let _ = creator.tool_call(9709, "fetch_messages", &serde_json::json!({}));
+    for parked_id in 9710..9713 {
+        creator.send_tool_call(
+            parked_id,
+            "fetch_messages",
+            &serde_json::json!({ "long": true }),
+        );
+        let _ = creator.tool_call(parked_id + 10, "gossip_info", &serde_json::json!({}));
+        creator.send(
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": parked_id }
+            })
+            .to_string(),
+        );
+    }
+    let sent = joiner.tool_call(
+        9730,
+        "send_msg",
+        &serde_json::json!({ "to": creator_nick, "text": "right away" }),
+    );
+    assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+    let started = Instant::now();
+    let mut fetch_id = 9740;
+    loop {
+        let fetched = creator.tool_call(
+            fetch_id,
+            "fetch_messages",
+            &serde_json::json!({ "long": true }),
+        );
+        if fetched.to_string().contains("right away") {
+            break;
+        }
+        assert!(
+            started.elapsed() < MSG_TIMEOUT,
+            "the message never arrived: {fetched}"
+        );
+        fetch_id += 1;
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_secs(4),
+        "the dead readers were given up one by one: {waited:?}"
+    );
 }
 
 /// The `ack` of a long fetch follows its answer, so the next read can come before the `ack` is in.

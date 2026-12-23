@@ -96,7 +96,7 @@ fn sid() -> habilis_network::protocol::MeshId {
 }
 
 /// A chat frame carrying a real A2A payload, its frame id pinned to the
-/// payload's `messageId` — the invariant `broadcast_message` establishes.
+/// payload's `messageId` — the invariant the send path establishes.
 /// The key of the test peer called `name`: a label picks the key, and two names give two keys.
 fn test_key(name: &str) -> habilis_network::protocol::AuthorKey {
     let mut bytes = [0_u8; 32];
@@ -1259,7 +1259,7 @@ mod snapshots {
     }
 
     /// A `meta` event drops the derived document: it is every peer's agent
-    /// card, ~4k tokens with four peers, and the skills read it on demand with
+    /// card, ~4k tokens with four peers, and an agent reads it on demand with
     /// `meta get`. The display stays. A meta echo with every card would make a
     /// poll after a join reach 30 KB.
     #[test]

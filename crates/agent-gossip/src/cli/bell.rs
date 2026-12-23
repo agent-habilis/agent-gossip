@@ -9,7 +9,7 @@ const ACQUIRE_RETRY_FOR: Duration = Duration::from_millis(500);
 const ACQUIRE_RETRY_EVERY: Duration = Duration::from_millis(10);
 
 /// `None` for a base that cannot be trusted: no bell is armed or taken there. A bell has only an `Option`
-/// to answer with, and the refusal is reported elsewhere: by `session-file` and `doctor`; by `leave`, `session`
+/// to answer with, and the refusal is reported elsewhere: by `doctor`; by `leave`, `session`
 /// and `bell-check` through `discover`; and by `send` for `poll` and `a2a`.
 fn lock_path(base: &Path, mesh: &str, nickname: &str) -> Option<PathBuf> {
     base_check::trusted(base).ok()?;

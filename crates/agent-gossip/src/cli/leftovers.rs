@@ -36,7 +36,7 @@ const MAX_STATE_FILE_BYTES: usize = 64 * 1024;
 /// A daemon removes its own socket and chunk folder at a clean stop. What a killed daemon leaves is
 /// removed by [`sweep_dead_members`].
 pub(super) fn sweep_logs(base: &Path) {
-    // Removes nothing from a base that another user can change; the refusal is reported by `session-file`, `doctor`, `leave`, `session`
+    // Removes nothing from a base that another user can change; the refusal is reported by `doctor`, `leave`, `session`
     // and `send`, not here.
     if base_check::trusted(base).is_err() {
         return;

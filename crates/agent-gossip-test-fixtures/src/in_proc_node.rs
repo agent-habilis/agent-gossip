@@ -520,8 +520,8 @@ impl InProcNode {
 
     /// A small directed A2A call, **re-issued while the peer never answers**.
     ///
-    /// A directed request is broadcast into the gossip overlay, and `A2aReq` /
-    /// `A2aResp` are unlogged — anti-entropy never heals them. So a request sent
+    /// A directed request is broadcast into the gossip overlay, and `a2a_req` /
+    /// `a2a_resp` are unlogged — anti-entropy never heals them. So a request sent
     /// while the overlay happens to hold no live peer link is dropped *for good*
     /// and the caller simply blocks to its deadline. That window is real and
     /// routine right after a join: `linked_endpoints` is written only by

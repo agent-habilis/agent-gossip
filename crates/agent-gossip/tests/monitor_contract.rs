@@ -1169,7 +1169,7 @@ async fn test_task_idle_timeout_after_owner_dies() {
 /// A worker that fed its own sealed status frames back into its own state
 /// machine would never advance its own record: non-terminal, it would stay
 /// sweepable, and minutes after the initiator approved the result the worker
-/// would reap its own finished task — surfacing a `task_timeout` to its skill
+/// would reap its own finished task — surfacing a `task_timeout` to its agent
 /// and broadcasting a `canceled` to the peer. This test watches the producer,
 /// not only the *initiator's* mirror, which advances because it decrypts the
 /// inbound leg.
@@ -1181,7 +1181,7 @@ async fn test_completed_task_is_never_reaped() {
     let timers = &FAST_TASK_TIMERS;
     let (creator, worker, mesh) = task_pair("tk-done", timers, timers);
 
-    // The full report-back flow, exactly as the skill drives it.
+    // The full report-back flow, exactly as an agent drives it.
     let tid = common::cli_task_create(&mesh, &creator.nickname, "tk-done", "count to three");
     await_offers(&worker, 1);
 
@@ -1235,7 +1235,7 @@ async fn test_completed_task_is_never_reaped() {
 /// three idle timeouts while both daemons live: the worker's user deciding
 /// whether to accept, the worker running one long command, and the
 /// initiator's user reviewing the result. None of them may be cancelled
-/// because the silent side's skill has been quiet for a while.
+/// because the silent side's agent has been quiet for a while.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_silent_tasks_survive_while_daemons_live() {
     let timers: &[(&str, &str)] = &[
@@ -1254,10 +1254,10 @@ async fn test_silent_tasks_survive_while_daemons_live() {
     common::CliWorker::new(&mesh, worker_nick).checkin(&review, "on it", "50");
     common::cli_task_artifact(&mesh, worker_nick, &review, "the result");
 
-    // Three idle timeouts with no skill leg from either side.
+    // Three idle timeouts with no agent leg from either side.
     tokio::time::sleep(Duration::from_secs(15)).await;
 
-    // Each task paired with the skill status legs it really carried.
+    // Each task paired with the agent's status legs it really carried.
     let tasks = [(&accept_question, 0), (&long_command, 1), (&review, 1)];
     let reaped = |node: &Node, tid: &str| {
         node.json_events()

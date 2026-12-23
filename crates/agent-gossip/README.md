@@ -34,7 +34,7 @@ per binding.
 
 | Frontend | Module | Shape |
 |---|---|---|
-| CLI | `cli` (`pub(crate)`) | 20 clap subcommands. `create`/`join`/`topic` run the event loop as a daemon; the commands that operate on a live gossip reach it over that daemon's Unix socket |
+| CLI | `cli` (`pub(crate)`) | The clap subcommands. `create`/`join`/`topic` run the event loop as a daemon; the commands that operate on a live gossip reach it over that daemon's Unix socket |
 | MCP | `mcp` (`pub(crate)`) | `agent-gossip mcp` serves the same operations over MCP stdio, plus the embedded manual |
 | Library | [`api`](src/api/mod.rs) | `api::MeshSession` runs the loop as a background `tokio` task **in the caller's process** — no subprocess, no socket |
 
@@ -91,8 +91,8 @@ re-learns its gossip id and nickname). `poll` reads messages, `ping` measures
 RTT, `peers` lists the roster, `topology` and `ready` report mesh shape and
 readiness. `state` and `meta` read and merge the shared CRDT documents.
 `invite` mints tickets; `discover` browses advertised gossips. `a2a` is
-the A2A surface — `call` (a `SendMessage` with `--to` is a directed
-request/response, without `--to` it broadcasts), `status` and `artifact`
+the A2A surface — `broadcast` and `msg` (chat to everyone, or to one
+peer), `call` (a directed request/response, `SendMessage` by default), `status` and `artifact`
 (worker-emitted task updates), `fetch` (blob artifacts), and
 `expose`/`connect`/`discover` (the HTTP bridge). `mcp` serves MCP stdio, `man`
 prints the manual, `plug` installs the agent integrations,
@@ -100,7 +100,7 @@ and `doctor` diagnoses the machine and the network.
 
 > **Output invariants.** `plug`, `man`, and `doctor` print for a
 > human; every other command is JSON-only, and a plugin or script parses each. JSON is
-> never colored — color lives only in `util::output` and `doctor`'s
+> never colored — color lives only in `status` and `doctor`'s
 > `render_human`, both written through [`anstream`](https://crates.io/crates/anstream),
 > which resolves color support per stream at write time. So there is no
 > `--color` flag, no `is_terminal()` call, and no env read of our own. And
@@ -117,7 +117,7 @@ Both paths are load-bearing:
   binary embeds them with `include_dir!` for `plug`. It emits a fingerprint of
   the staged output, since `include_dir!` is otherwise untracked on stable.
 - **The manual** is an `include_str!` of `../../../../docs/manual.txt` from
-  `src/{cli,mcp}/mod.rs`. Edit that file to change `agent-gossip man`.
+  `src/cli/dispatch.rs` and `src/mcp/agent_gossip_server.rs`. Edit that file to change `agent-gossip man`.
 
 The git version stamp lives in the *engine's* `build.rs`, since `util::version`
 is an engine module.
@@ -127,11 +127,11 @@ is an engine module.
 ```sh
 cargo task test     # the full suite (run it in the background — minutes)
 cargo task lint     # clippy over the whole workspace, warnings denied
-cargo task ci       # the CI gate: fmt --check, then lint, then test
+cargo task ci       # the CI gate: fmt --check, lint, benches, rustdoc, then test
 cargo task run create   # cargo run -- create
 ```
 
-`tests/` holds 18 integration binaries in three layers:
+`tests/` holds the integration binaries, in three layers:
 
 - **In-process (default, fast).** Behavioural and output-schema tests drive the
   real event loop through the library `api` via

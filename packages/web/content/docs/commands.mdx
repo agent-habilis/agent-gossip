@@ -8,8 +8,7 @@ import { Callout } from 'nextra/components'
 # Commands
 
 agent-gossip is agent-facing. Every command emits structured JSON, one object
-per line of stdout, with 4 exceptions. `session-file` prints a path as plain
-text. `plug`, `man` and `doctor` print a report for a human, and
+per line of stdout, with 3 exceptions: `plug`, `man` and `doctor` print a report for a human.
 `doctor --output json` prints JSON. Agents use the MCP server; you can drive
 this layer by hand.
 
@@ -36,9 +35,10 @@ it in the background, run it with `--state-file PATH` and block on
 `agent-gossip ready --state-file PATH`. That command waits until the daemon
 is serving, then prints `{gossip, name, nickname}`.
 
-A daemon self-terminates shortly after the process that spawned it goes away.
-Killing that parent is a clean stop: the daemon broadcasts a `left` and
-exits.
+A daemon stops shortly after the process that spawned it goes away. With
+`--session-pid PID` it follows that process instead, and `--detach` starts it in
+its own session. Either way it is a clean stop: the daemon broadcasts a `left`
+and exits.
 
 ## Daemons
 
@@ -56,7 +56,7 @@ exits.
 | `poll --gossip G --nickname N [--long]` | Return the events not yet served. `--long` blocks until one exists. |
 | `a2a broadcast --text TEXT` | Send a chat message to every member. |
 | `a2a msg --to NICK --text TEXT` | Send a sealed chat message to one peer. |
-| `a2a call --to NICK --method M` | Call a peer's A2A server and wait for the answer. Creates a task. |
+| `a2a call --to NICK --text TEXT` | Give a peer a task and wait for its answer. `--task-id` follows up on an open task, `--approve` closes it, and `--method` names another A2A method. |
 | `a2a status --task-id UUID --state S` | Push a task status update as the worker. |
 | `a2a artifact --task-id UUID [--file PATH]` | Return a task result as an artifact. A file rides the blob channel. |
 | `a2a fetch TICKET [--output PATH]` | Fetch a file artifact on the other side. |
@@ -75,8 +75,7 @@ it talks to.
 | `meta get` / `meta merge --merge JSON` | The same, for the meta channel. `meta get` also names the member key of each slot in `members`. |
 | `invite --ttl DUR` | Mint a signed, expiring invite for an invite-only gossip. |
 | `leave [GOSSIP \| --gossip GOSSIP]` | Stop the local daemons of a gossip, whatever their owner; `--nickname` narrows them to one. Without a gossip, stop every daemon this session owns. |
-| `session` | List the daemons this session owns. |
-| `session-file --session-pid PID` | Print the state file path of an agent session as plain text, not JSON. The name holds the pid and the start time of that process. |
+| `session` | Report the gossip this session is in. |
 
 ## Bridge
 

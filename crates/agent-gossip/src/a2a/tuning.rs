@@ -17,7 +17,7 @@ use habilis_network::util::tuning;
 
 /// How long one A2A task may go with no leg or keepalive from the other party
 /// before the daemon fails it (seconds). Both daemons beat every live task, so
-/// only a gone peer daemon trips it, never a silent skill.
+/// only a gone peer daemon trips it, never a silent agent.
 pub(crate) const TASK_TIMEOUT_SECS: u64 = 120;
 
 /// How many own task legs may wait for the outcome of their send. Each leg holds its body, up to
@@ -68,7 +68,7 @@ pub(crate) const OVERDUE_PUSHED_ALARMS: u32 = 3;
 /// `--timeout-secs` default.
 ///
 /// **Must stay above the engine's heal interval**, currently 15s
-/// (`habilis_network::util::tuning::HEAL_INTERVAL_SECS`). A directed request
+/// (`habilis_network::util::tuning::HEAL_INTERVAL`). A directed request
 /// rides the gossip overlay unlogged, so one sent while the overlay holds no
 /// live peer link is dropped outright and nothing sends it again; the
 /// sender is rescued only when the next heal tick re-bridges the pair. This sat
@@ -170,7 +170,7 @@ pub(crate) const TASKS_PER_PEER_CAP: usize = 64;
 pub(crate) const TASKS_CAP: usize = 1024;
 
 /// Max characters kept from a peer's `mesh:label`. The label is peer-controlled
-/// text a skill splices into a one-line todo subject, so an unbounded one is a
+/// text a task list draws in one row, so an unbounded one is a
 /// display flood rather than a memory one — the brief it rides is already
 /// bounded by the frame size.
 pub(crate) const TASK_LABEL_MAX_CHARS: usize = 120;
@@ -232,8 +232,9 @@ pub(crate) fn task_timeout_secs() -> u64 {
     current().task_timeout_secs
 }
 
-/// How long the other readers of the read cursor wait for the `ack` of a pull. The reader sends it
-/// as soon as it has the batch, over a local socket, so a reader that takes longer is gone.
+/// How long the other readers of the read cursor wait for the `ack` of a pull. The MCP server
+/// sends it once the client has the answer, over two local pipes, so a reader that takes longer is
+/// gone. A client that stops reading for that long gets the batch twice, which is better than never.
 pub(crate) const PULL_ACK_WAIT: Duration = Duration::from_secs(2);
 
 /// What the daemon adds to [`PULL_ACK_WAIT`] once it sees that wait over. A handler that held the

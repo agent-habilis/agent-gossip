@@ -911,7 +911,7 @@ async fn msg_forged_under_our_own_nickname_is_not_surfaced_by_a_relay() {
 ///
 /// A lookup by task id alone would credit the leg to the worker and freeze the
 /// record terminal (dropping the real worker's artifact forever), and the leg
-/// would surface to the skill as the worker's own, which is the half no state
+/// would surface to the agent as the worker's own, which is the half no state
 /// machine can undo.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bystanders_task_status_is_dropped() {

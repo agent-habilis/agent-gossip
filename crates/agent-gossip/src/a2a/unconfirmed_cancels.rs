@@ -11,8 +11,10 @@ use crate::a2a::{TaskId, tuning};
 /// Back-to-back syncs of a peer send it the same cancel only this often.
 const RESEND_COOLDOWN: Duration = Duration::from_secs(10);
 
-/// How many legs carry one cancel at most. A peer that has it answers no copy of it, so the proof
-/// can be lost for good, and the syncs of that peer must not bring the cancel back for ever.
+/// How many legs of one cancel may go without proof.
+///
+/// A peer that has the cancel answers no copy of it, so the proof can be lost for good, and the
+/// syncs of that peer must not bring the cancel back for ever.
 const LEGS_MAX: usize = 8;
 
 /// The cancels of this node that no peer has confirmed, oldest first.
@@ -32,22 +34,71 @@ pub(crate) struct UnconfirmedCancels {
 struct UnconfirmedCancel {
     task_id: TaskId,
     peer_key: AuthorKey,
-    /// The frame ids of the legs that carried it, which a receipt names. At most [`LEGS_MAX`].
-    legs: Vec<String>,
-    resend: Resend,
+    /// The legs that may have arrived. At most [`LEGS_MAX`]: a beat asks for the cancel whatever
+    /// the count, and a leg past the cap is not listed.
+    legs: Vec<Leg>,
+    /// When the cancel last went out again. `None` until then, and the next sync sends it.
+    resent_at: Option<Instant>,
 }
 
-/// Where the sending of the cancel again stands.
-enum Resend {
-    /// The next sync of the peer sends it.
-    Due,
-    /// It was sent again at `at`, and the send has no verdict yet.
-    InFlight {
-        verdict: Receiver<SendVerdict>,
-        at: Instant,
-    },
-    /// It was sent again at `at`, with no proof that the peer has it.
-    Sent { at: Instant },
+/// One frame that carried the cancel.
+struct Leg {
+    /// The frame id, which a receipt names.
+    id: String,
+    arrival: Arrival,
+}
+
+/// What this node knows of the arrival of a leg.
+enum Arrival {
+    /// The send has no verdict yet.
+    Awaited(Receiver<SendVerdict>),
+    /// Nothing will tell but a receipt. The first leg is here whatever its verdict: the next sync
+    /// sends the cancel again in any case.
+    Unknown,
+    Proven,
+    Refuted,
+}
+
+impl Leg {
+    /// Take in the verdict of the send, if it arrived.
+    fn settle(&mut self) {
+        let Arrival::Awaited(verdict) = &mut self.arrival else {
+            return;
+        };
+        self.arrival = match verdict.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(SendVerdict::Delivered) => Arrival::Proven,
+            Ok(SendVerdict::NotDelivered(_)) => Arrival::Refuted,
+            Ok(SendVerdict::Unconfirmed(_)) | Err(TryRecvError::Closed) => Arrival::Unknown,
+        };
+    }
+}
+
+impl UnconfirmedCancel {
+    /// Take in the verdicts that arrived. Answers whether the cancel stays: not once a leg is
+    /// proven, nor with [`LEGS_MAX`] legs that nothing will prove.
+    fn settle(&mut self) -> bool {
+        self.legs.iter_mut().for_each(Leg::settle);
+        self.legs
+            .retain(|leg| !matches!(leg.arrival, Arrival::Refuted));
+        let proven = self
+            .legs
+            .iter()
+            .any(|leg| matches!(leg.arrival, Arrival::Proven));
+        !proven && (self.legs.len() < LEGS_MAX || self.awaits_verdict())
+    }
+
+    fn awaits_verdict(&self) -> bool {
+        self.legs
+            .iter()
+            .any(|leg| matches!(leg.arrival, Arrival::Awaited(_)))
+    }
+
+    /// Whether a sync at `now` sends the cancel again. A send with no verdict may still arrive.
+    fn is_due(&self, now: Instant) -> bool {
+        self.resent_at
+            .is_none_or(|at| !self.awaits_verdict() && now.duration_since(at) >= RESEND_COOLDOWN)
+    }
 }
 
 impl UnconfirmedCancels {
@@ -59,8 +110,14 @@ impl UnconfirmedCancels {
         self.cancels.push_back(UnconfirmedCancel {
             task_id,
             peer_key,
-            legs: first_leg.into_iter().collect(),
-            resend: Resend::Due,
+            legs: first_leg
+                .into_iter()
+                .map(|id| Leg {
+                    id,
+                    arrival: Arrival::Unknown,
+                })
+                .collect(),
+            resent_at: None,
         });
     }
 
@@ -73,16 +130,19 @@ impl UnconfirmedCancels {
     /// `peer_key` sent a receipt for the frame `ref_id`.
     pub(crate) fn confirm_receipt(&mut self, ref_id: &str, peer_key: &AuthorKey) {
         self.cancels.retain(|cancel| {
-            cancel.peer_key != *peer_key || !cancel.legs.iter().any(|leg| leg == ref_id)
+            cancel.peer_key != *peer_key || !cancel.legs.iter().any(|leg| leg.id == ref_id)
         });
     }
 
-    /// The cancel of `task_id` went out again at `at`, as the frame `leg`. A cancel that is confirmed already, which
-    /// a beat of the peer still asks for, has nothing to follow.
+    /// The cancel of `task_id` went out again at `at`, as the frame `id`.
+    ///
+    /// A cancel that is confirmed or forgotten, which a beat of the peer still asks for, has
+    /// nothing to follow. The legs before this one stay listed: the peer answers only the one that
+    /// arrives first.
     pub(crate) fn note_resent(
         &mut self,
         task_id: &TaskId,
-        (leg, delivered): (String, Delivered),
+        (id, delivered): (String, Delivered),
         at: Instant,
     ) {
         let Some(index) = self
@@ -92,37 +152,33 @@ impl UnconfirmedCancels {
         else {
             return;
         };
-        let resend = match delivered {
+        let cancel = &mut self.cancels[index];
+        if !cancel.settle() {
+            self.cancels.remove(index);
+            return;
+        }
+        let arrival = match delivered {
             Delivered::Done => {
                 self.cancels.remove(index);
                 return;
             }
-            Delivered::Pending(verdict) => Resend::InFlight { verdict, at },
-            _ => Resend::Sent { at },
+            Delivered::Pending(verdict) => Arrival::Awaited(verdict),
+            _ => Arrival::Unknown,
         };
-        let cancel = &mut self.cancels[index];
-        cancel.resend = resend;
-        // A beat asks for the cancel whatever the count, so the list can be full here.
+        cancel.resent_at = Some(at);
         if cancel.legs.len() < LEGS_MAX {
-            cancel.legs.push(leg);
+            cancel.legs.push(Leg { id, arrival });
         }
     }
 
     /// The tasks whose cancel a sync of `peer_key` sends again now.
     pub(crate) fn due_for(&mut self, peer_key: &AuthorKey, now: Instant) -> Vec<TaskId> {
         self.settle();
-        let of_peer = self
+        let due = self
             .cancels
             .iter()
-            .filter(|cancel| cancel.peer_key == *peer_key);
-        of_peer
-            .filter(|cancel| match cancel.resend {
-                Resend::Due => true,
-                Resend::InFlight { .. } => false,
-                Resend::Sent { at } => now.duration_since(at) >= RESEND_COOLDOWN,
-            })
-            .map(|cancel| cancel.task_id.clone())
-            .collect()
+            .filter(|cancel| cancel.peer_key == *peer_key && cancel.is_due(now));
+        due.map(|cancel| cancel.task_id.clone()).collect()
     }
 
     /// Keep only the cancels of the tasks that this node still knows.
@@ -130,21 +186,9 @@ impl UnconfirmedCancels {
         self.cancels.retain(|cancel| known(&cancel.task_id));
     }
 
-    /// Take in the verdicts that arrived, and forget the cancels that went out [`LEGS_MAX`] times.
-    /// Polled, because a wait would stop the event loop.
+    /// Settle every cancel. Polled, because a wait would stop the event loop.
     fn settle(&mut self) {
-        self.cancels.retain_mut(|cancel| {
-            if let Resend::InFlight { verdict, at } = &mut cancel.resend {
-                let at = *at;
-                match verdict.try_recv() {
-                    Ok(SendVerdict::Delivered) => return false,
-                    Err(TryRecvError::Empty) => return true,
-                    Ok(SendVerdict::NotDelivered(_) | SendVerdict::Unconfirmed(_))
-                    | Err(TryRecvError::Closed) => cancel.resend = Resend::Sent { at },
-                }
-            }
-            cancel.legs.len() < LEGS_MAX
-        });
+        self.cancels.retain_mut(UnconfirmedCancel::settle);
     }
 }
 
@@ -255,9 +299,28 @@ mod tests {
         let mut cancels = UnconfirmedCancels::default();
         let task_id = TaskId::random();
         cancels.add(task_id.clone(), bob(), None);
-        let (verdict_tx, verdict) = oneshot::channel();
+        let (_verdict_tx, verdict) = oneshot::channel();
         cancels.note_resent(&task_id, resent("leg-2", verdict), start);
-        verdict_tx
+        cancels.confirm_receipt("leg-2", &bob());
+        assert!(
+            cancels
+                .due_for(&bob(), start + RESEND_COOLDOWN * 5)
+                .is_empty(),
+            "bob has the cancel, before the send has a verdict"
+        );
+    }
+
+    /// A beat that the peer sent before the cancel reached it makes this node send a copy, and the
+    /// peer answers only the leg that came first.
+    #[test]
+    fn a_receipt_for_a_leg_that_a_copy_overtook_confirms_the_cancel() {
+        let start = Instant::now();
+        let (mut cancels, task_id) = one_cancel();
+        let (_first_tx, first) = oneshot::channel();
+        cancels.note_resent(&task_id, resent("leg-2", first), start);
+        let (copy_tx, copy) = oneshot::channel();
+        cancels.note_resent(&task_id, resent("leg-3", copy), start);
+        copy_tx
             .send(SendVerdict::Unconfirmed("no answer".to_owned()))
             .expect("the list holds the receiver");
         cancels.confirm_receipt("leg-2", &bob());
@@ -265,7 +328,72 @@ mod tests {
             cancels
                 .due_for(&bob(), start + RESEND_COOLDOWN * 5)
                 .is_empty(),
-            "bob has the cancel, whatever the verdict of the send"
+            "bob has the cancel, and the copy told him nothing new"
+        );
+    }
+
+    /// The beats of a peer ask for copies while no send has a verdict yet, and every send fails.
+    #[test]
+    fn a_leg_that_a_copy_overtook_does_not_count_once_it_provably_failed() {
+        let start = Instant::now();
+        let (mut cancels, task_id) = one_cancel();
+        for _ in 0..10 {
+            let mut verdicts = Vec::new();
+            for copy in 0..LEGS_MAX - 1 {
+                let (verdict_tx, verdict) = oneshot::channel();
+                cancels.note_resent(&task_id, resent(&format!("copy-{copy}"), verdict), start);
+                verdicts.push(verdict_tx);
+            }
+            for verdict_tx in verdicts {
+                verdict_tx
+                    .send(SendVerdict::NotDelivered("no dial".to_owned()))
+                    .expect("the list holds the receiver");
+            }
+            assert_eq!(
+                cancels.due_for(&bob(), start + RESEND_COOLDOWN),
+                vec![task_id.clone()],
+                "bob never got one, so the next sync must bring it"
+            );
+        }
+    }
+
+    /// No sync read the verdict before the beat came.
+    #[test]
+    fn a_copy_for_a_cancel_that_arrived_brings_nothing_back() {
+        let start = Instant::now();
+        let (mut cancels, task_id) = one_cancel();
+        let (verdict_tx, verdict) = oneshot::channel();
+        cancels.note_resent(&task_id, resent("leg-2", verdict), start);
+        verdict_tx
+            .send(SendVerdict::Delivered)
+            .expect("the list holds the receiver");
+        let (_copy_tx, copy) = oneshot::channel();
+        cancels.note_resent(&task_id, resent("leg-3", copy), start);
+        assert!(
+            cancels.cancels.is_empty(),
+            "the verdict is the proof, whatever becomes of the copy"
+        );
+    }
+
+    #[test]
+    fn beats_past_the_cap_add_no_leg() {
+        let start = Instant::now();
+        let (mut cancels, task_id) = one_cancel();
+        let mut verdicts = Vec::new();
+        for copy in 0..10 * LEGS_MAX {
+            let (verdict_tx, verdict) = oneshot::channel();
+            cancels.note_resent(&task_id, resent(&format!("copy-{copy}"), verdict), start);
+            verdicts.push(verdict_tx);
+        }
+        assert_eq!(
+            cancels.cancels[0].legs.len(),
+            LEGS_MAX,
+            "the list is bounded"
+        );
+        drop(verdicts);
+        assert!(
+            cancels.due_for(&bob(), start + RESEND_COOLDOWN).is_empty(),
+            "nothing will prove any of them, so the syncs stop"
         );
     }
 
@@ -290,6 +418,25 @@ mod tests {
             LEGS_MAX - 1,
             "the first leg of {task_id} left at the call, and the others repeat it"
         );
+    }
+
+    #[test]
+    fn a_cancel_that_provably_did_not_arrive_keeps_going_out() {
+        let (mut cancels, task_id) = one_cancel();
+        let mut now = Instant::now();
+        for _ in 0..10 * LEGS_MAX {
+            now += RESEND_COOLDOWN;
+            assert_eq!(
+                cancels.due_for(&bob(), now),
+                vec![task_id.clone()],
+                "bob still works on the task"
+            );
+            let (verdict_tx, verdict) = oneshot::channel();
+            cancels.note_resent(&task_id, resent("copy", verdict), now);
+            verdict_tx
+                .send(SendVerdict::NotDelivered("no dial".to_owned()))
+                .expect("the list holds the receiver");
+        }
     }
 
     #[test]
