@@ -228,25 +228,26 @@ impl Integration {
     }
 
     /// Rewrite an install that differs from this binary's, and return whether
-    /// one did. A refresh runs with nobody asking for it, so it leaves agy's
-    /// grants alone: a missing one may be one the person revoked, and only a
-    /// `plug` they run grants again.
+    /// one did. A refresh runs with nobody asking for it, so it brings back
+    /// nothing the person took away: neither a grant of agy's nor a companion.
+    /// Only a `plug` they run does.
     ///
     /// # Errors
     /// As [`Self::install`].
     pub(crate) fn refresh(&self, bin: &PlugBin) -> Result<bool> {
         match self {
-            Integration::PluginWithGrants(plugin, _) => {
-                let differs = plugin.presence(bin) == Presence::Differs;
-                if differs {
-                    plugin.install(bin)?;
-                }
-                Ok(differs)
+            Integration::Plugin(plugin) | Integration::PluginWithGrants(plugin, _) => {
+                refresh_plugin(plugin, bin)
             }
-            Integration::Plugin(_) | Integration::PluginWithCompanion(..) | Integration::Mcp(_) => {
-                let differs = matches!(self.presence(bin), Ok(Presence::Differs));
+            Integration::PluginWithCompanion(plugin, companion) => {
+                let plugin_differed = refresh_plugin(plugin, bin)?;
+                let companion_differed = refresh_plugin(companion, bin)?;
+                Ok(plugin_differed || companion_differed)
+            }
+            Integration::Mcp(entry) => {
+                let differs = matches!(entry.presence(bin), Ok(Presence::Differs));
                 if differs {
-                    self.install(bin)?;
+                    entry.install(bin)?;
                 }
                 Ok(differs)
             }
@@ -272,6 +273,14 @@ impl Integration {
             Integration::Mcp(entry) => entry.install(bin),
         }
     }
+}
+
+fn refresh_plugin(plugin: &HarnessPlugin, bin: &PlugBin) -> Result<bool> {
+    let differs = plugin.presence(bin) == Presence::Differs;
+    if differs {
+        plugin.install(bin)?;
+    }
+    Ok(differs)
 }
 
 /// The folder of agy's plugin, which names its MCP server ([`AGY_SERVER_NAME`]).

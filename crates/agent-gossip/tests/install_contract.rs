@@ -357,7 +357,7 @@ fn plug_sync_restores_neither_a_deleted_plugin_nor_a_revoked_grant() {
         r#"{"changed":["agy"]}"#,
         "only the plugin that is still installed is refreshed"
     );
-    assert!(!claude.exists(), "the companion alone is no install");
+    assert!(!claude.exists(), "the plugin is gone and stays gone");
     assert_ne!(
         std::fs::read_to_string(&module).expect("sync rewrote the module"),
         "stale",
@@ -368,6 +368,16 @@ fn plug_sync_restores_neither_a_deleted_plugin_nor_a_revoked_grant() {
         revoked,
         "a sync grants nothing"
     );
+
+    run_in(&home, &["plug"]);
+    let companion = home.join(".claude/skills/gossip-ui");
+    std::fs::remove_dir_all(&companion).expect("plug installed the companion");
+    assert_eq!(
+        run_in(&home, &["plug", "--sync"]).trim(),
+        r#"{"changed":[]}"#,
+        "a plugin whose companion was deleted has nothing to refresh"
+    );
+    assert!(!companion.exists(), "the sync brought the companion back");
 
     run_in(&home, &["plug"]);
     assert!(
