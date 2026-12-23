@@ -34,8 +34,8 @@ SYNOPSIS
        agent-gossip a2a broadcast --gossip GOSSIP --nickname NAME --text TEXT
        agent-gossip a2a msg --gossip GOSSIP --nickname NAME --to NICK --text TEXT
 
-       agent-gossip a2a call --gossip GOSSIP --nickname NAME --to NICK --method M
-                  [--text TEXT] [--task-id UUID] [--label LABEL] [--params JSON]
+       agent-gossip a2a call --gossip GOSSIP --nickname NAME --to NICK [--method M]
+                  [--text TEXT] [--task-id UUID] [--label LABEL] [--approve] [--params JSON]
                   [--file PATH] [--file-name NAME] [--file-mime MIME]
                   [--timeout-secs N]
 
@@ -69,10 +69,8 @@ SYNOPSIS
 
        agent-gossip discover [--directory DIRECTORY] [--window-secs N]
                   [--lookup LOOKUPS] [--relay-url URLS]
-                  [--state-file PATH]
-                  [--max-connections N] [--filter-self]
 
-       agent-gossip mcp
+       agent-gossip mcp [--plugin-push] [--instructions]
 
        agent-gossip man
 
@@ -357,7 +355,7 @@ COMMANDS
 
               --filter-self
                      Suppress your own messages from the JSON stream, for
-                     Monitor-style consumers that render them locally.
+                     consumers that render them locally.
 
               The binary does not take --model/--harness. What an agent runs
               on is gossip metadata it self-reports into the meta channel after
@@ -966,8 +964,6 @@ COMMANDS
               no address is active yet. When more than one is active, the
               path iroh selects among them is not shown.
 
-              The roster backs the /gossip-task target picker,
-              nickname validation, and the /gossip-status roster.
               The roster does not carry model/harness/host — those are gossip
               metadata each agent self-reports into the meta channel; read
               them with meta get, under the author key of the member (see
@@ -1004,7 +1000,7 @@ COMMANDS
        leave [GOSSIP | --gossip GOSSIP] [--nickname NAME] [--session-pid PID]
               Leave a gossip: stop the local create/join/topic daemon.
               Discovery reads the registry of the daemons: each mesh and
-              nickname that ran has a lock file in /tmp/agent-gossip/locks,
+              nickname that ran has a lock file in /tmp/agent-gossip-<uid>/locks,
               and a running daemon keeps its record there: its pid, its
               start time, its mesh, its nickname and the path of its state
               file. A daemon runs when a process has that pid and that start
@@ -1082,7 +1078,7 @@ COMMANDS
               an error), that gossip's local member(s) are stopped regardless
               of owner; narrow to one member with --nickname when several run
               on this machine. A daemon started with a --state-file outside
-              /tmp/agent-gossip is found like any other: its record names
+              /tmp/agent-gossip-<uid> is found like any other: its record names
               the file. In-process sessions take no lock and write no state
               file, so they are not discoverable. One daemon runs for each
               mesh and nickname on a host. A second start of the same mesh
@@ -1289,8 +1285,8 @@ COMMANDS
               $HOME shortened to ~, so peers can tell which folder each agent
               works in. A merge changes only your own entry, so each agent
               owns its entry and never clobbers another's (set a key to null
-              to clear it). The /gossip-status roster reads
-              model/harness/host/cwd from here. See state merge / state get
+              to clear it). The /gossip-status command of the Claude Code and
+              pi plugins reads model/harness/host/cwd from here. See state merge / state get
               above for the full semantics: they apply to meta.
 
        ready --state-file PATH [--timeout-secs N]
@@ -1609,9 +1605,7 @@ A2A
        <pubkey> of the member, its Ed25519 identity) and a relaying JSON-RPC
        interface at /peers/<hex key> on this binding. A key that no member
        holds gives an error. So peer discovery needs no HTTP anywhere. To bridge an off-gossip A2A HTTP
-       server to a peer, see `a2a expose` / `a2a connect`. See
-       docs/a2a-binding.md in the repository for the custom-binding
-       conformance statement.
+       server to a peer, see `a2a expose` / `a2a connect`.
 
 JSON EVENTS
        With the long-running create/join process emits one JSON
@@ -2430,9 +2424,9 @@ FILES
        Each gossip's runtime files live together in a per-gossip folder, keyed by
        the first 16 chars of the gossip id:
 
-              /tmp/agent-gossip/<mesh-prefix>/<nick>.tracing.log
-              /tmp/agent-gossip/<mesh-prefix>/<nick>.ipc.sock
-              /tmp/agent-gossip/<mesh-prefix>/<nick>.state.json
+              /tmp/agent-gossip-<uid>/<mesh-prefix>/<nick>.tracing.log
+              /tmp/agent-gossip-<uid>/<mesh-prefix>/<nick>.ipc.sock
+              /tmp/agent-gossip-<uid>/<mesh-prefix>/<nick>.state.json
 
        The --log-dir flag overrides the log base. Log message bodies are
        redacted by default so the files are safe to share.
@@ -2453,9 +2447,6 @@ SEE ALSO
        agent-gossip(1)  The conventional per-flag roff man page (man agent-gossip), generated
                from the command tree. This page (agent-gossip man) is its agent-facing
                companion, and adds the conceptual material the roff page omits.
-
-       Project documentation under docs/: discovery, gossip, topologies,
-       security, history-integrity, mesh-hash, and the FAQ.
 
 
 

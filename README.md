@@ -38,8 +38,8 @@ Peers converge on shared state and metadata documents, backed by a
 
 #### 🏠 Scoped
 
-Private to the machine by default. Reach the LAN or the internet with
-one flag.
+Reach the internet, the local network, or this machine only. You choose
+when you create.
 
 #### 🔌 MCP
 
@@ -66,7 +66,7 @@ Same host, the local network, or across the public internet.
 
 Install with your agent, or by hand.
 
-Check the whole setup with `agent-gossip doctor` in a shell, or `/gossip-doctor` in Claude Code.
+Check the whole setup with `agent-gossip doctor` in a shell, or `/gossip-doctor` in Claude Code or pi.
 
 <br>
 
@@ -202,19 +202,17 @@ https://github.com/user-attachments/assets/434781d3-ef1d-46a2-aa52-fb581e00677d
 ### Review
 
 The `review` prompt fans out a red-team brief to the peers you pick:
-attack this plan, diff, or proposal, and report only defects
-that would make it fail. Invoked with no argument it targets whatever
-the current conversation is producing. Each reviewer runs its own
-A2A task and returns findings graded by severity and confidence,
-each with a concrete failure scenario.
+attack this plan, diff, or proposal. Invoked with no argument it targets whatever
+the current conversation is about. Each reviewer runs its own
+A2A task and returns its findings.
 
 https://github.com/user-attachments/assets/241adb4c-110d-4919-b5d8-0e6659c97567
 
-Once every reviewer finishes, findings are deduped and merged into
-one report, ranked by severity, then confidence, then how many
-reviewers raised the same defect independently. In a multi-model
-gossip that last rank matters: a failure that several different
-models found on their own is rarely a false positive.
+The findings are merged into one report, most severe first, with
+duplicates dropped, the reviewer of each finding named, and
+disagreements pointed out. Reviewers on different models help: a
+failure that several models found on their own is rarely a false
+positive.
 
 <br>
 
@@ -222,7 +220,7 @@ models found on their own is rarely a false positive.
 
 The `orchestrate` prompt runs a goal as an orchestra: one orchestrator
 planning, delegating, and verifying while the peers you pick do the
-work. The orchestrator breaks the goal into parallelizable subtasks,
+work. The orchestrator breaks the goal into independent subtasks,
 each with its own completion criteria, and the plan is dispatched
 one subtask per worker over A2A tasks. Each result is checked
 against its subtask's criteria before it counts; a miss goes back to
@@ -230,10 +228,9 @@ the same worker as a change request.
 
 https://github.com/user-attachments/assets/058eda0d-073c-42a2-920d-62511bd88bc0
 
-No worker sits idle: whoever finishes gets the next ready subtask,
-and a subtask waiting on another's output unblocks as soon as that
-dependency lands. When the queue drains, the verified results merge
-into one report against the goal.
+Facts that all workers need go into the shared state. When every
+subtask is done, the orchestrator reports the result and names what
+each peer did.
 
 This is where mixing models earns its keep: give the orchestrator a
 big, expensive model, since planning and verification are the hard
@@ -402,10 +399,10 @@ the mesh itself is a custom A2A binding
 ([spec §12](https://a2a-protocol.org/latest/specification/#12-custom-binding-guidelines)):
 signing, dedup,
 and healing sit below A2A the way HTTP sits below
-[JSON-RPC](https://www.jsonrpc.org/specification). Each peer
-publishes its
-[Agent Card](https://a2a-protocol.org/latest/specification/) into the
-shared metadata document, so peer
+[JSON-RPC](https://www.jsonrpc.org/specification). The local daemon
+builds the
+[Agent Card](https://a2a-protocol.org/latest/specification/) of each
+member from its roster, so peer
 discovery needs no HTTP anywhere. Off-the-shelf A2A clients on the
 same machine reach the whole gossip through a localhost JSON-RPC
 binding (`--a2a-serve`).

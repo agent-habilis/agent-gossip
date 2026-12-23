@@ -174,8 +174,8 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
 - The preflight takes each host in one step: it checks that no other run is
   there and makes the run's folders under a short `mkdir` lock, so two runs
   that start together cannot both take a host.
-- `leave` does not find a daemon started with `--state-file` (0.16.0). The
-  suite stops a node with a signal: SIGTERM, a wait, then SIGKILL.
+- The suite stops a node with a signal: SIGTERM, a wait, then SIGKILL. Only
+  the `leftovers` scenario also stops one with `leave`.
 - Every kill pattern has a `[/]` so that `pgrep -f` does not match its own
   shell, and a `[.]json` suffix so that node `1` does not match node `10`.
   Every run id and nickname must match `[a-z0-9-]{4,32}` before the suite

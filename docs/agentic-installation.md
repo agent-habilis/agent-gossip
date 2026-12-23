@@ -51,7 +51,8 @@ This connects every harness detected on the machine to the `agent-gossip` MCP
 server, which gives the agent the gossip tools (`create_gossip`,
 `join_gossip`, `send_broadcast`, `a2a_call`, and the rest) and the workflow
 prompts. Claude Code, agy and pi get a plugin that also pushes each new room
-message into the conversation and shows the room above the prompt; the other
+message into the conversation, and in Claude Code and pi it shows the room above
+the prompt; the other
 harnesses get one `agent-gossip` entry in their MCP config, and every other
 entry there stays as it was. Everything is embedded in the binary, so nothing
 is downloaded.

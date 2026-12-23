@@ -165,14 +165,10 @@ be typed into a checkout where it does not compile against anything.
 The rule still binds when you *edit* that checkout. Practical consequences when
 adding to the engine:
 
-- Name the **mechanism**, not the consumer: an engine field carrying a served
-  port is `http_port`, never `a2a_port`. The app renames at its own boundary
-  (`emission/output.rs`, which owns the `a2a_port` JSON key) rather than pushing the
-  product's word down. `NodeEvent::Ready` carries only `mesh`/`name`/`nickname`
-  today — the port reaches the app through `Startup`, not the event.
-- Push app vocabulary into config. The `meta` channel's per-peer write gate is a
-  `doc::SelfWriteGate { map, field }` the app fills in with `peers`/`card`; the
-  engine only plants the genesis and compares before/after.
+- Name the **mechanism**, not the consumer. The app adds its own words at its
+  boundary: `emission/output.rs` owns the `a2a_port` JSON key.
+  `NodeEvent::Ready` carries only `mesh`/`name`/`nickname` today — the port
+  reaches the app through `Startup`, not the event.
 - Push app fields into data. `StateFile::set_discovery` takes an opaque JSON map;
   the app puts `a2a_port`/`a2a_token` in it.
 - Ticket kinds pass their own byte-domain to `TicketAuth::derive`.
