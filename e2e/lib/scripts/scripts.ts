@@ -65,7 +65,7 @@ export function shellPath(p: string): string {
 }
 
 // `binDir` is the folder of the agent-gossip the run tests. It goes first on PATH, so that whatever
-// runs a bare `agent-gossip` during the run (a child, a skill) gets that build, not one the host has
+// runs a bare `agent-gossip` during the run (a child, a plugin) gets that build, not one the host has
 // installed.
 export function withBun(bun: string, script: string, binDir?: string): string {
   const path = binDir === undefined ? "" : `PATH=${shellPath(binDir)}:"$PATH"; export PATH\n`;
@@ -197,8 +197,7 @@ export function sendMsg(bin: string, gossip: GossipId, nick: SafeId, to: SafeId,
 }
 
 // Signal the daemon of one node, then wait, then SIGKILL what is left.
-// `leave` does not find a daemon started with --state-file (agent-gossip
-// 0.16.0), so the suite signals the process. The `case` skips the supervisor:
+// A signal, so that one path covers a clean stop and a crash. The `case` skips the supervisor:
 // the daemon gets the signal, and the supervisor exits after it.
 export function stopNode(runId: SafeId, nick: SafeId, signal: "TERM" | "KILL", waitSecs = 10): string {
   const pat = q(nodePattern(runId, nick));
@@ -213,8 +212,7 @@ export function stopNode(runId: SafeId, nick: SafeId, signal: "TERM" | "KILL", w
 
 // Files a node leaves behind: <nick>.* beside its state file (lock files),
 // and <nick>.* in the runtime folder /tmp/agent-gossip-<uid>/<gossip prefix>/
-// (ipc socket, tracing log, and a <nick>.chunks folder that stays even after
-// a clean SIGTERM stop in 0.16.0). Every nick starts with the run id, so
+// (ipc socket, tracing log, and a <nick>.chunks folder). Every nick starts with the run id, so
 // one glob finds them all and nothing else.
 // The runtime folder of agent-gossip on the host: shared with every other
 // agent-gossip of the same user, so the suite removes only names of its runs.

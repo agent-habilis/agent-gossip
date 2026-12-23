@@ -141,7 +141,7 @@ async fn machine_report(no_probe: bool) -> Report {
     Report::new("machine", sections)
 }
 
-/// A refused base is a failure here, not only in `session-file`: a user who runs `doctor` is looking for
+/// A refused base is a failure here: a user who runs `doctor` is looking for
 /// why gossips are missing, and under a refused base the engine lists none.
 fn runtime_dir_check(base: &Path) -> Check {
     let shown = output::home_path(base);

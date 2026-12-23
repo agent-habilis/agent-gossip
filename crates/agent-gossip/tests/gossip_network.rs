@@ -279,7 +279,7 @@ async fn test_passworded_mesh_verifies_locally_and_meshes() {
 
 /// The subprocess wire contract for `--password`: `create --password=pw`
 /// mints a passworded id; `join` without the password exits non-zero with
-/// "password-protected" under `--no-interactive`, a wrong password exits
+/// "password-protected", a wrong password exits
 /// non-zero with "wrong password", and `join --password=pw` meshes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_password_flag_wire_contract() {
@@ -460,7 +460,7 @@ fn ready_reports_a_refused_detached_start_at_once() {
     );
 }
 
-/// A retry on the state file of a start that failed is not judged by the old error. The skills
+/// A retry on the state file of a start that failed is not judged by the old error. A caller can
 /// start the daemon and `ready` together on one path, so `ready` can look before the new daemon has
 /// written anything, and the file still holds the error of the start before.
 #[test]
@@ -833,8 +833,8 @@ fn test_lookup_list_accepted() {
 
 /// A catchable termination signal must remove the `--state-file` so the
 /// shell statusline pill clears immediately on leave instead of lingering
-/// until its staleness window expires. Covers SIGTERM (what a Monitor
-/// `TaskStop` sends) and SIGHUP (a closing parent) — both must trip the
+/// until its staleness window expires. Covers SIGTERM (what a harness
+/// sends to stop a background task) and SIGHUP (a closing parent) — both must trip the
 /// graceful `shutdown()` path that deletes the file. SIGKILL is excluded:
 /// it is uncatchable, so the file legitimately survives it.
 #[test]
@@ -969,8 +969,7 @@ fn test_ready_gate_succeeds_when_serving() {
 /// heartbeat. Pointed at one path, two daemons take turns owning it, and the
 /// bell, `ready`, `session` and `leave` all resolve identity from that file —
 /// so which agent is reachable flips per heartbeat with nothing to say so.
-/// The skills derive the path from the agent's parent pid, which makes two
-/// sessions under one parent collide by construction. The second daemon must
+/// The second daemon must
 /// refuse to start, loudly, rather than join the rotation.
 #[test]
 fn second_daemon_refuses_a_state_file_already_in_use() {
@@ -1113,8 +1112,8 @@ fn test_ready_gate_waits_for_a_late_daemon() {
 }
 
 /// With no daemon ever writing the file, the gate must give up at the timeout
-/// and exit non-zero (the `failed to {create,join} mesh` contract the skills
-/// rely on).
+/// and exit non-zero (the `failed to {create,join} mesh` contract a launcher
+/// relies on).
 #[test]
 fn test_ready_gate_times_out_without_a_daemon() {
     let state_file = std::env::temp_dir().join(format!(
@@ -1641,7 +1640,7 @@ fn test_poll_long_loops_past_empty_parks() {
 /// IPC, the daemon broadcasts a probe, every peer auto-pongs, and the
 /// originator emits a `ping_report` on its own output stream listing
 /// each responder's RTT. The probe/pong never surface as chat. A short
-/// `PING_WINDOW_SECS` keeps the round fast.
+/// `--ping-window-secs` keeps the round fast.
 #[test]
 fn test_ping_reports_peer_rtt() {
     let (creator, mesh) = Node::create_flags("itest", &[("--ping-window-secs", "2")]);
@@ -3381,7 +3380,7 @@ fn leave_confirms_only_when_the_daemon_has_stopped_serving() {
 /// A topic daemon persists the raw string it was derived from: the state file
 /// and the `agent-gossip leave` report both carry it as `topic`, whole —
 /// query string and all. The derived name is lossy (`www.youtube.com/watch`
-/// for a watch URL), and the skills echo the string on join/leave.
+/// for a watch URL), and the agent echoes the string on join/leave.
 #[test]
 fn leave_report_carries_the_full_topic_string() {
     let topic = format!(
@@ -3581,7 +3580,7 @@ fn leave_session_scope_via_decoy_parent() {
         nickname.as_str(),
         "the session report names the nickname"
     );
-    // A reattached skill holds no key from the ready gate, and the meta slot of its entry is the
+    // An agent that lost its context holds no key from the ready gate, and the meta slot of its entry is the
     // hex of that key, so the session report names it.
     let pubkey: &str = sessions[0]["pubkey"]
         .as_str()

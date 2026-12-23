@@ -629,7 +629,7 @@ impl std::str::FromStr for Progress {
 /// It is a worker-pushed status or
 /// artifact frame (the frame correlation field). Neither chat tag is ever a
 /// task — a payload carrying a `taskId` is refused by [`msg_payload`] — and task
-/// `message/send` legs ride `A2aReq`/`A2aResp` (plumbing), so `None` for
+/// `message/send` legs ride `a2a_req`/`a2a_resp` (plumbing), so `None` for
 /// everything else.
 #[must_use]
 pub fn frame_task_id(frame: &Frame) -> Option<TaskId> {
@@ -738,7 +738,7 @@ mod tests {
     }
 
     /// A logical broadcast frame carrying `payload` — id already aligned to the
-    /// payload's messageId, the invariant `broadcast_message` establishes.
+    /// payload's messageId, the invariant the send path establishes.
     fn frame_for(payload: &super::Message) -> Frame {
         let body = payload_body(payload).expect("payload serializes");
         let mut frame = Frame::fixture(MessageKind::app_broadcast(wire::BROADCAST), body.as_str());

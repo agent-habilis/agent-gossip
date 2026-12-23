@@ -126,7 +126,7 @@ pub(crate) struct A2aApp {
     /// In-flight tasks this node is a party to, keyed by `task_id`
     /// (see [`crate::a2a::task_record`]). The coarse state machine + the two
     /// task timers (debounce sweep, keepalive) read/write this;
-    /// the skill owns the content. Third-party relays never insert here.
+    /// the agent owns the content. Third-party relays never insert here.
     pub tasks: HashMap<TaskId, TaskRecord>,
     /// Tasks the sweep reaped after they closed, with their peer and last
     /// state. The record goes 2 min after close, but a relay can deliver a
@@ -136,8 +136,8 @@ pub(crate) struct A2aApp {
     /// `(pubkey, id)` key the engine dedups on. The engine forgets a key after
     /// a bounded count of frames, and a relay can then deliver the line again.
     pub surfaced_chat: BoundedFifoSet<DedupKey>,
-    /// Outstanding gossip A2A RPC calls: an `A2aReq` was broadcast toward a
-    /// peer and we're waiting for its `A2aResp` (matched by `rpc_id`) or the
+    /// Outstanding gossip A2A RPC calls: an `a2a_req` was sent to a
+    /// peer and we're waiting for its `a2a_resp` (matched by `rpc_id`) or the
     /// call's deadline. Fulfilled directly by the matching response frame.
     /// Bounded by [`POLL_WAITERS_CAP`](crate::a2a::tuning::POLL_WAITERS_CAP).
     pub a2a_waiters: Vec<A2aWaiter>,

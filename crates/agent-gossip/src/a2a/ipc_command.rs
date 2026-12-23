@@ -518,7 +518,7 @@ impl IpcRequest<'_> {
             timeout_secs,
             file,
         } = call;
-        // The response arrives later (the peer's `A2aResp`, or a timeout),
+        // The response arrives later (the peer's `a2a_resp`, or a timeout),
         // so park `resp_tx` in the waiter — like the long-poll `Poll` arm —
         // and answer nothing now.
         broadcast_params::broadcast_a2a_call(

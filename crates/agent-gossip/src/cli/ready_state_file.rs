@@ -176,7 +176,7 @@ fn check(document: serde_json::Value, writer: Writer, began: u64) -> Check {
 
 /// True when a `ready: true` state-file write is recent enough to trust —
 /// `last_updated` within `READY_FRESH` of now in *either* direction. A
-/// live daemon refreshes `last_updated` every `STATE_REFRESH_SECS`, so a value
+/// live daemon refreshes `last_updated` every `STATE_REFRESH`, so a value
 /// older than the window means the writer is gone (e.g. a leftover file from a
 /// daemon killed by SIGKILL). A value far in the *future* is equally
 /// untrustworthy — a stale file whose age only looks recent because the wall

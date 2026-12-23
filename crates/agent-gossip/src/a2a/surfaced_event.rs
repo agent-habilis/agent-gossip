@@ -167,7 +167,7 @@ impl SurfacedEvents {
 
     /// The newest assigned seq, or 0 when nothing has been surfaced yet
     /// (`next_seq` starts at 1). A long-poll waiter baselines on this: a
-    /// `wait_from` of 0 on an empty ring fires only once a genuinely new event
+    /// baseline of 0 on an empty ring fires only once a genuinely new event
     /// (seq 1) lands. Climbs monotonically and is unaffected by eviction.
     pub(crate) fn latest_seq(&self) -> u64 {
         self.next_seq - 1
@@ -537,7 +537,7 @@ pub(crate) struct SurfacedState {
     /// the history `poll` / `fetch_messages` drain. Fed by the `Output` tap, so
     /// it carries the *same* events the `--output json` stream shows, transient
     /// events included. Cursored by a monotonic local `seq` — deliberately
-    /// separate from `message_log`'s cross-node `eviction_key`.
+    /// separate from any cross-node order.
     surfaced_events: SurfacedEvents,
     /// Parked long-poll waiters: blocking `poll` / `fetch_messages` calls that
     /// found the buffer empty and are waiting for a new surfaced event or their

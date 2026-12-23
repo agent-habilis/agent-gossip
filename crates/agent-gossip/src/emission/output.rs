@@ -302,8 +302,8 @@ impl Output {
     /// surfaced-ring mirror. F5: a *self*
     /// change goes to poll/UI but is **never** delivered to the api `events()`
     /// reaction channel, so an agent is never woken by its own patch (alternation
-    /// stays loop-safe without a per-consumer guard). On the CLI/Monitor path the
-    /// self-skip is the Monitor's job.
+    /// stays loop-safe without a per-consumer guard). On the CLI path the
+    /// self-skip is the consumer's job.
     pub(crate) fn state_changed(&self, params: StateChangedParams<'_>) {
         let StateChangedParams {
             channel,
@@ -352,7 +352,7 @@ impl Output {
 
     /// Emit a peer-timeout event. Distinct from `presence left` (a
     /// voluntary departure): this fires when the local heartbeat
-    /// sweeper evicts a peer silent past `ALIVE_TIMEOUT_SECS`.
+    /// sweeper evicts a peer silent past `ALIVE_TIMEOUT`.
     pub(crate) fn peer_timeout(
         &self,
         nickname: &Nickname,

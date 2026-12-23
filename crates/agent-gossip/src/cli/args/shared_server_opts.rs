@@ -13,7 +13,7 @@ use super::tuning_opts::TuningOpts;
 /// Shared options for the daemon commands.
 #[derive(Parser, Debug)]
 pub(crate) struct SharedServerOpts {
-    /// Suppress self-authored messages from stdout (for Monitor use)
+    /// Suppress self-authored messages from stdout, for a consumer that renders them itself
     #[arg(long, default_value_t = false)]
     pub filter_self: bool,
 

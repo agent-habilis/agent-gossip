@@ -193,7 +193,7 @@ pub(crate) fn parse_op(
             task_id: task_id_param(params)?,
         }),
         // The authenticated extended card. We have nothing extra to gate behind
-        // auth, so it returns the same full card `own_card` builds.
+        // auth, so it returns the same full card as `OwnCard`.
         "GetExtendedAgentCard" => Ok(A2aOp::OwnCard),
         "mesh/state.get" => Ok(A2aOp::ChannelGet {
             channel: Channel::State,

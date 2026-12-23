@@ -42,7 +42,7 @@ async fn a_multi_frame_brief_is_served_as_one_request() {
 }
 
 /// The initiator's one-line task label rides the brief as `mesh:label` and
-/// reaches the worker's skill intact, so both panes name the task the same way.
+/// reaches the worker's agent intact, so both panes name the task the same way.
 /// A brief without one is named by its first line of text, on both sides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_label_reaches_the_worker_and_falls_back_to_the_first_line() {
@@ -243,7 +243,7 @@ async fn served_state(initiator: &InProcNode, worker: &str, task_id: &TaskId) ->
 /// A status leg carries its state **in the body**, so it is the only leg kind the
 /// sealed-self-echo bug could reach — and the only one that can pin the *sharded*
 /// `ingest_own_leg` call site. A note over `MAX_MESSAGE_SIZE` splits the leg, so
-/// this drives `broadcast_task_frame`'s multipart branch, which self-ingests
+/// this drives `broadcast_directed_frame`'s multipart branch, which self-ingests
 /// separately from the single-frame one.
 ///
 /// A large *artifact* cannot substitute: the artifact ingest branch never reads
@@ -286,7 +286,7 @@ async fn own_sharded_status_leg_completes_the_workers_own_record() {
 
 /// `CancelTask` was broken by the same sealed-self-echo defect, and worse: the
 /// canceller emits a sealed `canceled` status, fed its own unreadable frame back,
-/// and never advanced its own record — then `rpc.rs` built the RPC *response*
+/// and never advanced its own record — then the daemon built the RPC *response*
 /// from that same un-advanced record. So the reply told its caller the task was
 /// not canceled, while the peer was told it was. Both halves are asserted here:
 /// the response, and the worker's record that the leg reaches.

@@ -270,9 +270,8 @@ async fn the_peer_card_route_serves_the_admitted_key_for_a_shared_nickname_and_i
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// The graph skills write the entry of a member by its nickname, inside the own slice of the
-/// member: `{"peers":{"<nick>":{...}}}`. The slice is under the key of a live member, so `absent`
-/// must not list it. An entry in `absent` is dropped by the graph tools, and the graph would vanish.
+/// `absent` goes by the key of the slice, not by what a member nests in it, even an entry under a
+/// nickname. The graph tools drop an entry in `absent`, so a live member's graph would vanish.
 #[test]
 fn a_graph_entry_inside_the_slice_of_a_live_member_is_not_absent() {
     let (host, mesh) = Node::create_named("mbk-graph");
@@ -392,7 +391,7 @@ fn the_nickname_index_finder_catches_every_spelling() {
 }
 
 /// A meta slot is the hex of an author key, and two members can share a nickname. Agent-facing
-/// text (the MCP prompts and the plugin skills) that reads the entry of a member as
+/// text (the MCP prompts and the plugin rules) that reads the entry of a member as
 /// `document.peers[<nickname>]` reads the wrong entry, or none.
 #[test]
 fn no_agent_text_joins_the_meta_document_by_nickname() {

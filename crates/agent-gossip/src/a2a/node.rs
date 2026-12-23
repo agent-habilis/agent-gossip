@@ -277,12 +277,12 @@ pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, 
 /// consumable in the next batch — but never ring the bell on their own, so a
 /// self meta report at session start cannot cost the agent a wake-up turn.
 /// The agent's own task echoes are quiet for the same reason: it already holds
-/// the id of every leg it sent, and an echo landing right after a re-arm rang
-/// the bell for nothing and made the Stop hook refuse the turn.
+/// the id of every leg it sent, and an echo landing right after a re-arm would
+/// ring the bell for nothing.
 ///
 /// A peer's routine check-in (a `working` status) is data, not news: it goes on
-/// the ring without a wake, like a receipt, and the sender's skill updates its
-/// badge on the next batch. It wakes only when its progress moves into another
+/// the ring without a wake, like a receipt, and the sender's task list updates its
+/// row on the next batch. It wakes only when its progress moves into another
 /// quarter, so the sender's row can show the move, or when it parks the task, which
 /// stops the sender's alarm and so must be heard once. An overdue alarm wakes only
 /// while it asks to act ([`OverdueNotice::asks_to_act`](crate::output_event::OverdueNotice::asks_to_act)),
@@ -656,7 +656,7 @@ fn handle_task_leg(
         // task's own counterparty. Anyone can seal to us (the key is published
         // in the meta document) and name a task id, so without this a bystander
         // both drives the record and — the part the state machine cannot
-        // defend — has its text surfaced to our skill *as the worker's result*.
+        // defend — has its text surfaced to our agent *as the worker's result*.
         // Dropping it here covers the surface as well as the machine.
         if app
             .tasks
@@ -1164,7 +1164,7 @@ fn apply_remote_leg(
     })
 }
 
-/// An incoming task message, as the skill is told about it.
+/// An incoming task message, as the agent is told about it.
 #[derive(Clone, Copy)]
 struct RemoteMessage<'caller> {
     payload: &'caller crate::a2a::Message,
@@ -1175,7 +1175,7 @@ struct RemoteMessage<'caller> {
     brief: bool,
 }
 
-/// Surface an incoming task message to our skill (a `task` event, kind:message), and keep it for
+/// Surface an incoming task message to our agent (a `task` event, kind:message), and keep it for
 /// the worker's reminder.
 fn surface_remote_message(
     app: &mut A2aApp,
@@ -1290,7 +1290,7 @@ fn ingest_remote_message(
         label: label.clone(),
         brief,
     });
-    // A replayed message changes nothing the skill has not seen, so it neither surfaces nor
+    // A replayed message changes nothing the agent has not seen, so it neither surfaces nor
     // rings the bell; the caller still gets the task snapshot.
     if news && approval.is_none() {
         let remote = RemoteMessage {
@@ -1554,8 +1554,8 @@ mod classify_tests {
     }
 
     // The agent already knows every task leg it sent: the CLI returned its id.
-    // Its echo landed right after the re-arm and rang the bell for nothing,
-    // which made the Stop hook refuse the turn. The peer's legs still wake.
+    // Its echo lands right after the re-arm and would ring the bell for nothing.
+    // The peer's legs still wake.
     #[test]
     fn no_self_task_echo_wakes_the_bell() {
         let to = Some(key("initiator"));

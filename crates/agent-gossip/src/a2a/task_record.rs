@@ -7,7 +7,7 @@
 //! advance it, a `TaskArtifactUpdate` returns the result, and the **worker's**
 //! `completed` status closes it (after the initiator's approval message). The
 //! daemon owns only the *coarse* lifecycle — state advance, the per-task idle
-//! debounce, and the per-task keepalive — while the skill owns the
+//! debounce, and the per-task keepalive — while the agent owns the
 //! *content*.
 //!
 //! The machine is **distributed** with no consensus: each party derives
@@ -1843,7 +1843,7 @@ mod tests {
     }
 
     /// Every live task is beaten once quiet past the cadence — on either side,
-    /// whoever holds the ball, however long the skill has been silent, so an
+    /// whoever holds the ball, however long the agent has been silent, so an
     /// accept question, a review, or a long build does not lose the task.
     #[test]
     fn keepalive_covers_every_live_task_past_the_cadence() {
@@ -1876,7 +1876,7 @@ mod tests {
         rec.last_sent = hour_ago;
         assert!(
             rec.should_keepalive(now, cadence),
-            "skill silence does not stop the beat"
+            "a silent agent does not stop the beat"
         );
 
         // Within the cadence ⇒ not due yet.

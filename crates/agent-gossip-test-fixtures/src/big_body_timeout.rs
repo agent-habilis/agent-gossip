@@ -5,7 +5,7 @@ use std::time::Duration;
 /// The engine keeps no log of a broadcast, so nothing sends a dropped shard again by itself. A
 /// dropped shard is recovered only by the receiver's `shard/repair` ask, and that path is
 /// deliberately lazy: the partial group has to sit idle for
-/// `REASSEMBLY_REPAIR_IDLE_SECS` (60s) *and* the check runs on a one-minute
+/// `REASSEMBLY_REPAIR_IDLE` (60s) *and* the check runs on a one-minute
 /// prune tick, so a repair round can land anywhere up to ~2 minutes out.
 ///
 /// Asserting a big body's arrival within the steady-state `MSG_TIMEOUT` (1 min)

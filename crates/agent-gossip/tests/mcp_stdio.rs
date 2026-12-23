@@ -815,8 +815,8 @@ fn mesh_manual_returns_the_manual_without_a_session() {
 
 #[test]
 fn initialize_carries_behavioral_instructions() {
-    // The server's `instructions` is the MCP-half of the old generic skill:
-    // a capable client surfaces it at handshake, so MCP needs no skill.
+    // A capable client shows the server's `instructions` to its agent at the handshake, so the
+    // agent needs nothing installed beside the server.
     let mut client = McpClient::spawn_raw();
     client.send(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0.1"}}}"#,
@@ -2421,7 +2421,7 @@ fn mcp_2026_07_28_capabilities_prompts_and_mcp_apps() {
     for wanted in ["orchestrate", "review", "task", "receive"] {
         assert!(
             names.contains(&wanted),
-            "the {wanted} playbook replaces its skill, so a client with no skills still has it: {names:?}"
+            "a client with nothing but the server still gets the {wanted} playbook: {names:?}"
         );
     }
 
@@ -3331,7 +3331,7 @@ fn a_join_reports_the_agent_into_the_meta_channel() {
         entry["host"]
             .as_str()
             .is_some_and(|host| !host.is_empty() && !host.contains('.')),
-        "the host is the short hostname, as the skills reported it: {entry}"
+        "the host is the short hostname, with no domain: {entry}"
     );
     assert!(
         entry["cwd"].as_str().is_some_and(|cwd| !cwd.is_empty()),

@@ -413,8 +413,8 @@ fn ping_report_display(peers: &[PingPeer], known: usize) -> String {
 }
 
 /// Write a line to stdout and flush immediately.
-/// Required for Monitor compatibility — piped stdout is fully buffered,
-/// so without explicit flush, events stall in an 8KB buffer.
+/// Piped stdout is fully buffered, so without an explicit flush the events
+/// stall in an 8KB buffer and their reader sees nothing.
 pub(super) fn emit(line: &str) {
     use std::io::Write;
 

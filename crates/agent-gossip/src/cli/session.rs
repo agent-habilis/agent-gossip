@@ -467,7 +467,7 @@ fn is_ready(target: &Target) -> bool {
     ready && last_updated.is_some_and(super::ready_state_file::ready_is_fresh)
 }
 
-/// The Claude Code Stop hook's probe. It answers in the hook's JSON protocol
+/// The probe for a Claude Code Stop hook. It answers in the hook's JSON protocol
 /// and returns whether it blocked, so the caller exits 3 and a shell
 /// `bell-check && echo armed` tells the truth. The hook wraps it in `|| true`:
 /// a missing binary, or one too old to know this command, never blocks a

@@ -14,7 +14,7 @@ pub(crate) struct Target {
     pub(super) mesh: String,
     pub(super) name: Option<String>,
     pub(super) nickname: String,
-    /// The author key of the daemon, hex: the slot of its meta entry. A skill that lost its
+    /// The author key of the daemon, hex: the slot of its meta entry. An agent that lost its
     /// context recovers it from the session report.
     pub(super) pubkey: Option<String>,
     /// The member key of the daemon, read when discovery found it. A daemon that stops removes its state

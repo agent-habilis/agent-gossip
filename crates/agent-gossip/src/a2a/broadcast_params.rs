@@ -660,7 +660,7 @@ pub(crate) async fn send_broadcast(
     // composed, sealed, shard-split wire body, so without this an oversized
     // input does not get refused — it gets split into ~18k frames and dies as an
     // opaque "pending outbound buffer full", or floods every peer. Same ceiling
-    // and same blob-channel advice as the RPC path (`send_rpc_frame`), so the
+    // and same blob-channel advice as the RPC path (`send_directed_rpc`), so the
     // caller-facing limit is one number regardless of which path a body takes.
     if text.as_str().len() > MAX_LOGICAL_BODY_BYTES {
         return Err(anyhow::anyhow!(
@@ -2117,8 +2117,8 @@ async fn prepare_call(
 
 /// Client side of the gossip A2A request/response: mint an `rpc_id`, park a
 /// waiter (keyed by `rpc_id` + `peer`, with `timeout`), and broadcast an
-/// `A2aReq` directed at `peer` carrying the JSON-RPC `{method, params}`. The
-/// peer serves the safe method set and replies with an `A2aResp` that the
+/// `a2a_req` directed at `peer` carrying the JSON-RPC `{method, params}`. The
+/// peer serves the safe method set and replies with an `a2a_resp` that the
 /// receive path routes into the waiter (`app.fulfill_a2a_waiter`); the
 /// waiter times out via the loop's a2a-deadline arm. Fails fast (through the
 /// responder) when `peer` isn't a current peer or the waiter registry
