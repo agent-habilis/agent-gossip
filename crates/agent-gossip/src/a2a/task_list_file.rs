@@ -246,7 +246,7 @@ mod tests {
             serde_json::json!({ "role": "" }),
             serde_json::json!({ "role": 7 }),
             serde_json::json!({ "role": null }),
-            serde_json::json!({ "node": "worker", "instance": "hive" }),
+            serde_json::json!({ "model": "x", "host": "y" }),
         ] {
             assert_eq!(
                 role_of_entry(Some(&entry)),

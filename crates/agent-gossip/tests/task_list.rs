@@ -53,7 +53,7 @@ fn the_role_of_the_own_meta_entry_is_in_the_task_list() {
 
     let null = Some(serde_json::Value::Null);
     assert_eq!(
-        merge(serde_json::json!({ "node": "worker", "instance": "hive" })),
+        merge(serde_json::json!({ "model": "x", "host": "y" })),
         null,
         "only the role key is a role"
     );
