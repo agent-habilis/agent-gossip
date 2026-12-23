@@ -1,4 +1,4 @@
-use habilis_network::{ClientIdentity, set_client_identity};
+use habilis_network::ClientIdentity;
 
 /// A value of `DO_NOT_TRACK` counts when it is non-empty after trimming and is
 /// not `0` or `false`, so `DO_NOT_TRACK=""` and `DO_NOT_TRACK=false` still send.
@@ -24,7 +24,7 @@ pub(crate) fn register_client_identity() {
     let do_not_track = std::env::var("DO_NOT_TRACK").ok();
     let identity = client_identity(env!("CARGO_PKG_VERSION"), do_not_track.as_deref());
     if let Some(identity) = identity {
-        set_client_identity(identity);
+        habilis_network::set_client_identity(identity);
     } else {
         tracing::debug!("no client identity is sent to our relays");
     }
