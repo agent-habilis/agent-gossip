@@ -731,6 +731,50 @@ test('the band header shows the title of a renamed graph', async ($, on) => {
   expect(drawn).not.toContain('1df4656');
 });
 
+test('the band header changes to the title when the graph is renamed', async ($, on) => {
+  const clock = mock.clock(on);
+  let title: string | undefined;
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    if (event.argv[1] !== 'session') return ran('', 1);
+    return ran(
+      JSON.stringify({
+        sessions: [
+          {
+            gossip: 'graphroom01',
+            name: 'dawn-abyss',
+            nickname: 'equal-stoop',
+            pubkey: 'k2',
+            peer_count: 4,
+            pid: 80,
+            graph: { node: 'worker', instance: '1df4656', title },
+          },
+        ],
+      }),
+    );
+  });
+  answerSessionLifecycle(on);
+  const drawnBand = async () => {
+    const band = await mountBand($);
+    const drawn = JSON.stringify(await band.drawn());
+    band.unmount();
+    return drawn;
+  };
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const before = await drawnBand();
+  title = 'docs team';
+  await clock.advance(15000);
+  await clock.settle();
+  const after = await drawnBand();
+  await $.session.end({ sessionId: 'rename' } as never);
+
+  expect(before).toContain('"1df4656"');
+  expect(after).toContain('"docs team"');
+  expect(after).not.toContain('1df4656');
+});
+
 test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
   const clock = mock.clock(on);
   answerGraphRoom(on, { AGENT_GOSSIP_HIDE_HEADER: '1' });

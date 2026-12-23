@@ -280,7 +280,11 @@ mod tests {
             "a rename keeps the identity"
         );
 
-        for title in [serde_json::json!(""), serde_json::Value::Null] {
+        for title in [
+            serde_json::json!(""),
+            serde_json::json!(7),
+            serde_json::Value::Null,
+        ] {
             let role = role_of(serde_json::json!({ "node": "worker", "title": title }));
             let json = serde_json::to_value(&role).expect("a role renders as JSON");
             assert_eq!(
@@ -464,6 +468,36 @@ mod tests {
         file.remove();
         assert!(!path.exists(), "a clean stop deletes the list");
         std::fs::remove_dir_all(&dir).expect("the test temp directory is writable");
+    }
+
+    #[test]
+    fn a_new_title_alone_writes_the_file_again() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-gossip-tasks-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
+        let path = dir.join("alice.tasks.json");
+        let mut file = TaskListFile::new(path.clone());
+        let tasks = HashMap::new();
+        let mut role = GraphRole {
+            node: "worker".to_owned(),
+            instance: Some("hive".to_owned()),
+            title: None,
+        };
+        file.set_graph(Some(role.clone()));
+        file.refresh(&tasks);
+
+        role.title = Some("docs team".to_owned());
+        file.set_graph(Some(role));
+        file.refresh(&tasks);
+
+        let written = std::fs::read_to_string(&path).expect("the refresh writes the file");
+        let written: serde_json::Value =
+            serde_json::from_str(&written).expect("the list renders as JSON");
+        assert_eq!(
+            written["graph"]["title"], "docs team",
+            "a rename changes no task, so the role alone must reach the file"
+        );
+        std::fs::remove_dir_all(&dir).expect("the test temp directory is removable");
     }
 
     /// The monotonic clock stops while the machine sleeps, so an `Instant` of an hour ago on that
