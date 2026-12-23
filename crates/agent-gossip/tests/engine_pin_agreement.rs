@@ -1,32 +1,36 @@
-//! The wasm client builds against the same engine tag as the app.
+//! The wasm client builds against the same engine pin as the app.
 
 const APP_MANIFEST: &str = include_str!("../../../Cargo.toml");
 const WASM_MANIFEST: &str = include_str!("../../agent-gossip-wasm-client/Cargo.toml");
 
-fn tag_of_line(line: &str) -> Option<&str> {
-    let after: &str = line.split("tag = \"").nth(1)?;
+/// A pin is a release tag, or a commit while the engine has no tag for the fix we need.
+fn pin_of_line(line: &str) -> Option<&str> {
+    let after: &str = line
+        .split("tag = \"")
+        .nth(1)
+        .or_else(|| line.split("rev = \"").nth(1))?;
     after.split('"').next()
 }
 
-fn app_engine_tag() -> &'static str {
+fn app_engine_pin() -> &'static str {
     let line: &str = APP_MANIFEST
         .lines()
         .find(|line| line.starts_with("habilis-network = "))
-        .expect("the app pins habilis-network by tag");
-    tag_of_line(line).expect("the app's habilis-network line carries a tag")
+        .expect("the app pins habilis-network by tag or rev");
+    pin_of_line(line).expect("the app's habilis-network line carries a tag or rev")
 }
 
-/// Every habilis-network line in `manifest` must carry a tag equal to `app_tag`.
-fn wasm_pin_problems(manifest: &str, app_tag: &str) -> Vec<String> {
+/// Every habilis-network line in `manifest` must carry a pin equal to `app_pin`.
+fn wasm_pin_problems(manifest: &str, app_pin: &str) -> Vec<String> {
     let mut problems = Vec::new();
     for line in manifest
         .lines()
         .filter(|line| line.contains("habilis-network"))
     {
-        match tag_of_line(line) {
-            Some(tag) if tag == app_tag => {}
-            Some(tag) => problems.push(format!("tag {tag} differs from the app's {app_tag}")),
-            None => problems.push(format!("no tag on the line: {line}")),
+        match pin_of_line(line) {
+            Some(pin) if pin == app_pin => {}
+            Some(pin) => problems.push(format!("pin {pin} differs from the app's {app_pin}")),
+            None => problems.push(format!("no pin on the line: {line}")),
         }
     }
     problems
@@ -34,8 +38,8 @@ fn wasm_pin_problems(manifest: &str, app_tag: &str) -> Vec<String> {
 
 #[test]
 fn every_habilis_network_pin_in_the_wasm_client_matches_the_app() {
-    let app_tag = app_engine_tag();
-    let problems = wasm_pin_problems(WASM_MANIFEST, app_tag);
+    let app_pin = app_engine_pin();
+    let problems = wasm_pin_problems(WASM_MANIFEST, app_pin);
     assert!(
         problems.is_empty(),
         "the wasm client pins disagree with the app: {problems:?}"
