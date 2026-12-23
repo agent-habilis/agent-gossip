@@ -3696,6 +3696,127 @@ fn a_read_right_after_a_long_fetch_does_not_repeat_its_messages() {
     }
 }
 
+/// Peek until the room of `client` holds `body`, from the call id `first_id` up. A peek moves no cursor.
+fn wait_until_peeked(client: &mut McpClient, first_id: u64, body: &str) {
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut peek_id = first_id;
+    loop {
+        let peeked = client.tool_call(
+            peek_id,
+            "fetch_messages",
+            &serde_json::json!({ "peek": true }),
+        );
+        if peeked.to_string().contains(body) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{body:?} never arrived");
+        std::thread::sleep(Duration::from_millis(20));
+        peek_id += 1;
+    }
+}
+
+/// Read the lines of `client` up to the answer of the call `id`, and say whether one of them holds `body`.
+fn answer_holds(client: &mut McpClient, id: u64, body: &str) -> bool {
+    let line_limit = Instant::now() + Duration::from_secs(20);
+    let mut holds = false;
+    loop {
+        let line = client.next_line(line_limit, "an answer to a fetch");
+        holds |= line.contains(body);
+        let answer: Option<serde_json::Value> = serde_json::from_str(line.trim()).ok();
+        let answered = answer.as_ref().and_then(|value| value.get("id"));
+        if answered.and_then(serde_json::Value::as_u64) == Some(id) {
+            return holds;
+        }
+    }
+}
+
+/// The client can cancel a one-shot `fetch_messages` at any moment, also after the daemon served it.
+/// The agent then got nothing, so the messages must stay unread for the next fetch. The moment of
+/// the cancel moves across the time that the call takes, because the loss needs the cancel to come
+/// between the serve and the answer.
+#[test]
+fn a_message_in_a_cancelled_one_shot_fetch_is_not_lost() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9400);
+    let _ = creator.tool_call(9409, "fetch_messages", &serde_json::json!({}));
+    for round in 0..24_u64 {
+        let base = 10_000 + round * 100;
+        let body = format!("keep round {round}.");
+        let sent = joiner.tool_call(
+            base,
+            "send_msg",
+            &serde_json::json!({ "to": creator_nick, "text": body }),
+        );
+        assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+        wait_until_peeked(&mut creator, base + 1, &body);
+        let cancelled_id = base + 50;
+        creator.send_tool_call(cancelled_id, "fetch_messages", &serde_json::json!({}));
+        std::thread::sleep(Duration::from_micros(round % 8 * 400));
+        creator.send(
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": cancelled_id, "reason": "the user pressed escape" }
+            })
+            .to_string(),
+        );
+        let mut got = false;
+        let mut fetch_id = base + 51;
+        let give_up = Instant::now() + Duration::from_secs(6);
+        while !got && Instant::now() < give_up {
+            creator.send_tool_call(fetch_id, "fetch_messages", &serde_json::json!({}));
+            got = answer_holds(&mut creator, fetch_id, &body);
+            fetch_id += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            got,
+            "round {round}: the cancelled fetch took the message and no answer held it"
+        );
+    }
+}
+
+/// An agent can send two `fetch_messages` calls in parallel. Each message must be in the answer of
+/// exactly one of them: the read of the second call waits until the first answer is confirmed.
+#[test]
+fn two_one_shot_fetches_in_parallel_do_not_get_the_same_message() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9500);
+    let _ = creator.tool_call(9509, "fetch_messages", &serde_json::json!({}));
+    for round in 0..12_u64 {
+        let base = 20_000 + round * 100;
+        let body = format!("only once, round {round}.");
+        let sent = joiner.tool_call(
+            base,
+            "send_msg",
+            &serde_json::json!({ "to": creator_nick, "text": body }),
+        );
+        assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+        wait_until_peeked(&mut creator, base + 1, &body);
+        let calls = [base + 50, base + 51];
+        for call in calls {
+            creator.send_tool_call(call, "fetch_messages", &serde_json::json!({}));
+        }
+        let mut answered = 0;
+        let mut holders = 0;
+        let line_limit = Instant::now() + Duration::from_secs(20);
+        while answered < calls.len() {
+            let line = creator.next_line(line_limit, "the answers to two fetches");
+            let answer: Option<serde_json::Value> = serde_json::from_str(line.trim()).ok();
+            let answered_call = answer
+                .as_ref()
+                .and_then(|value| value.get("id"))
+                .and_then(serde_json::Value::as_u64);
+            if answered_call.is_some_and(|call| calls.contains(&call)) {
+                answered += 1;
+                holders += usize::from(line.contains(&body));
+            }
+        }
+        assert_eq!(
+            holders, 1,
+            "round {round}: the message must be in the answer of exactly one of the two calls"
+        );
+    }
+}
+
 /// A cancelled `fetch_messages(long)` has no reader any more, but its read is still parked in the
 /// daemon when the next message arrives. That message must stay unread for the next fetch.
 #[test]

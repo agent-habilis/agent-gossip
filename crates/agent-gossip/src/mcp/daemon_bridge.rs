@@ -11,6 +11,7 @@ use tokio::process::Command;
 use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::poll_read::PollRead;
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::OwnedDaemon;
@@ -25,6 +26,20 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) nickname: Nickname,
     pub(crate) pubkey: Option<String>,
     pub(crate) peer_count: usize,
+    /// Whether the daemon knows the `take` read.
+    pub(crate) take: bool,
+}
+
+impl ResolvedDaemon {
+    /// The read of the agent that has no cursor and does not wait. A daemon that does not know `take`
+    /// refuses it, so it gets the drain of its own version.
+    pub(crate) fn one_shot_read(&self) -> PollRead {
+        if self.take {
+            PollRead::Take { id: rand::random() }
+        } else {
+            PollRead::Drain
+        }
+    }
 }
 
 /// What a daemon may take beyond the wait a command asks for. It answers a command in one turn of
@@ -478,6 +493,7 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
         nickname,
         pubkey,
         peer_count: info.peer_count,
+        take: info.take,
     })
 }
 
@@ -497,9 +513,43 @@ fn classify_spawn_error(detail: &str) -> McpError {
 mod tests {
     use std::time::Duration;
 
+    use habilis_network::protocol::{MeshId, Nickname};
+
+    use super::ResolvedDaemon;
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::poll_read::PollRead;
     use crate::process_ref::ProcessRef;
+
+    fn daemon(take: bool) -> ResolvedDaemon {
+        ResolvedDaemon {
+            mesh: MeshId::from("test"),
+            name: "test".to_owned(),
+            nickname: Nickname::try_new("me").expect("a plain word is a nickname"),
+            pubkey: None,
+            peer_count: 0,
+            take,
+        }
+    }
+
+    /// A session keeps its daemon across an update of the binary. A daemon of 0.20.6 answers a `take`
+    /// with a parse error, so each one-shot read of the agent fails until the session leaves the room.
+    #[test]
+    fn a_daemon_that_does_not_know_the_take_gets_a_drain() {
+        assert_eq!(
+            daemon(false).one_shot_read(),
+            PollRead::Drain,
+            "the drain is the one-shot read that a daemon of 0.20.6 knows"
+        );
+    }
+
+    #[test]
+    fn a_daemon_that_knows_the_take_gets_it() {
+        let read = daemon(true).one_shot_read();
+        assert!(
+            matches!(read, PollRead::Take { .. }),
+            "the daemon holds the batch of a take until its `ack`: {read:?}"
+        );
+    }
 
     /// The words that a POSIX shell makes of `command`.
     fn shell_words(command: &str) -> Vec<String> {
@@ -563,7 +613,7 @@ mod tests {
             ping_window_secs: 1,
             longpoll_max_ms: 1000,
         };
-        let mesh = habilis_network::protocol::MeshId::from("m");
+        let mesh = MeshId::from("m");
         let slack = super::IPC_REPLY_SLACK;
         let call = IpcCommand::A2aCall {
             mesh: mesh.clone(),

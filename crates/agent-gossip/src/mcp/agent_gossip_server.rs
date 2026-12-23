@@ -194,7 +194,7 @@ impl AgentGossipServer {
     /// Take back the read of a cancelled call. A failure is only logged: the daemon gives the reader
     /// up by itself, a little later.
     async fn withdraw(&self, daemon: &ResolvedDaemon, read: PollRead) {
-        let PollRead::Pull { id } = read else {
+        let (PollRead::Pull { id } | PollRead::Take { id }) = read else {
             return;
         };
         let withdraw = IpcCommand::WithdrawPull {
@@ -470,6 +470,7 @@ impl AgentGossipServer {
         // must not confirm a batch that a plugin still has to deliver.
         let read = match (args.after, args.peek) {
             (None, false) if args.long => PollRead::Pull { id: rand::random() },
+            (None, false) => daemon.one_shot_read(),
             (after, peek) => PollRead::new(after, args.long, peek),
         };
         let poll = IpcCommand::Poll {
@@ -524,7 +525,7 @@ impl AgentGossipServer {
             .as_ref()
             .and_then(|value| value.get("seq"))
             .and_then(serde_json::Value::as_u64);
-        if matches!(read, PollRead::Pull { .. })
+        if matches!(read, PollRead::Pull { .. } | PollRead::Take { .. })
             && let Some(through) = current_seq
         {
             self.pulls.expect_answer(PendingPull {
