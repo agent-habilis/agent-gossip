@@ -248,7 +248,11 @@ mod tests {
             serde_json::json!({ "role": null }),
             serde_json::json!({ "node": "worker", "instance": "hive" }),
         ] {
-            assert_eq!(role_of_entry(Some(&entry)), None, "no role in {entry}");
+            assert_eq!(
+                role_of_entry(Some(&entry)),
+                None,
+                "a header must stay bare for {entry}"
+            );
         }
     }
 
@@ -441,7 +445,8 @@ mod tests {
         file.set_role(Some("release captain".to_owned()));
         file.refresh(&tasks);
 
-        let written = std::fs::read_to_string(&path).expect("the refresh writes the file");
+        let written = std::fs::read_to_string(&path)
+            .expect("the daemon reads nothing back, so the list must be on disk");
         assert_eq!(
             written, r#"{"role":"release captain","tasks":[]}"#,
             "a new role changes no task, so the role alone must reach the file"
