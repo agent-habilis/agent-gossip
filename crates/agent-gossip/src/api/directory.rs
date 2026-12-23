@@ -63,12 +63,13 @@ impl event_sink::Evictable for DirectoryEvent {
 }
 
 fn public_listing(listing: &Listing) -> MeshListing {
+    let peers: usize = listing.peers.to_usize().unwrap_or(usize::MAX);
     MeshListing {
         mesh: listing.mesh.clone(),
         name: listing.name.clone(),
         public: listing.public,
         password: listing.password,
-        peers: listing.peers.to_usize().unwrap_or(usize::MAX),
+        peers,
         first_seen_unix: listing.first_seen_unix.as_secs(),
     }
 }
