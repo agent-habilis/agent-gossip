@@ -147,6 +147,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ver="${TAG#v}"
+          # Only a stable version goes to the tap: a hand-pushed `v1.0.0-rc.1`
+          # is not for `brew upgrade`, and `sort -V` puts it after `1.0.0`.
+          if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::$ver is not a stable version. The formula stays as it is."
+            exit 0
+          fi
           # A re-run of an old release can finish after a newer one. It must
           # not take the tap back: with no change here, the push below does
           # nothing. The same version goes on, so a re-run can fix checksums.
