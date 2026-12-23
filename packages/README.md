@@ -57,7 +57,17 @@ no mesh-id check:
 
 ```sh
 bun test        # unit — happy-dom, milliseconds
+bun run e2e     # end-to-end — headless Chrome, about a minute
 ```
+
+`bun run e2e` builds the site, serves it on a free port, and drives headless
+Chrome over the DevTools protocol with Bun's own WebSocket, so it needs no test
+library. It builds the bundle that ships: there is no test-only define. In its
+last section one browser creates a gossip, another joins it, and messages cross
+in both directions, so it needs the internet too. CI does not run it.
+
+`--no-build` reuses `web/out/`. `CHROME` names another Chrome binary. The WebMCP
+cases need Chrome 150 or newer.
 
 ## Driving the page with an agent
 
@@ -232,7 +242,7 @@ SVG cards):
 - `visage-*` / `moonspace-*` — vendored as source. See `README-vendored.md`
 - `scripts/build.ts` — runs `build:wasm` if `pkg/` is missing, then `bun run build` in `web/`
 - `scripts/build-wasm.ts` — builds `crates/agent-gossip-wasm-client` and runs `wasm-bindgen`
-- `scripts/test-setup.ts` — happy-dom preload
+- `scripts/e2e/` — the browser suite; `scripts/test-setup.ts` — happy-dom preload
 - `scripts/encode-media.ts` — re-encodes `../assets/*.mp4` into `web/public/video/`
 - `Dockerfile` — `oven/bun:alpine` image
 - `docker-compose.yml` — `agent-gossip-com` + `cloudflared` services
