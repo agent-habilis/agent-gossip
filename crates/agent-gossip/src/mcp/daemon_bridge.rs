@@ -295,27 +295,35 @@ impl DaemonBridge {
         )))
     }
 
-    /// Send `command` to `daemon` and wait for its reply, at most as long as the command may wait
-    /// plus [`IPC_REPLY_SLACK`]. A daemon that stops or wedges after `resolve` found it would else
-    /// hold the tool call, and the agent's turn, for ever.
     pub(crate) async fn send_ipc(
         &self,
         daemon: &ResolvedDaemon,
         command: &IpcCommand,
     ) -> Result<String, McpError> {
-        let limit = reply_limit(&self.tuning, command);
-        let reply = tokio::time::timeout(limit, send::send(command, &daemon.nickname)).await;
-        match reply {
-            Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
-            Err(_) => Err(McpError::internal_error(
-                format!(
-                    "the daemon of gossip {} did not answer in {} s",
-                    daemon.mesh,
-                    limit.as_secs()
-                ),
-                None,
-            )),
-        }
+        send_ipc(&self.tuning, daemon, command).await
+    }
+}
+
+/// Send `command` to `daemon` and wait for its reply, at most as long as the command may wait
+/// plus [`IPC_REPLY_SLACK`]. A daemon that stops or wedges after `resolve` found it would else
+/// hold the tool call, and the agent's turn, for ever.
+pub(crate) async fn send_ipc(
+    tuning: &DaemonTuning,
+    daemon: &ResolvedDaemon,
+    command: &IpcCommand,
+) -> Result<String, McpError> {
+    let limit = reply_limit(tuning, command);
+    let reply = tokio::time::timeout(limit, send::send(command, &daemon.nickname)).await;
+    match reply {
+        Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
+        Err(_) => Err(McpError::internal_error(
+            format!(
+                "the daemon of gossip {} did not answer in {} s",
+                daemon.mesh,
+                limit.as_secs()
+            ),
+            None,
+        )),
     }
 }
 

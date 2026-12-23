@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use habilis_network::protocol::{
@@ -25,6 +26,7 @@ use super::daemon_bridge::{
 use super::joined_gossip::JoinedGossip;
 use super::joined_room::JoinedRoom;
 use super::mcp_task_registry::McpTaskRegistry;
+use super::pull_confirms::{PendingPull, PullConfirms};
 use super::unread_note::UnreadNote;
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, Delivery,
@@ -54,6 +56,8 @@ pub(crate) struct AgentGossipServer {
     bridge: DaemonBridge,
     tasks: McpTaskRegistry,
     delivery: Delivery,
+    /// Shared with the transport, which the service owns for as long as it runs.
+    pulls: Arc<PullConfirms>,
 }
 
 impl AgentGossipServer {
@@ -62,7 +66,12 @@ impl AgentGossipServer {
             bridge: DaemonBridge::new(tuning),
             tasks: McpTaskRegistry::new(),
             delivery,
+            pulls: Arc::new(PullConfirms::new(tuning)),
         }
+    }
+
+    pub(crate) fn pulls(&self) -> Arc<PullConfirms> {
+        Arc::clone(&self.pulls)
     }
 
     /// Answer a create or a join: report this agent into the meta channel of the room, and hand
@@ -180,19 +189,6 @@ impl AgentGossipServer {
         drop(membership);
         self.joined(JoinedRoom::Started(result), about, launch.settle_secs)
             .await
-    }
-
-    /// Confirm a pull. A failed `ack` keeps the answer: the messages come again on the next fetch,
-    /// which is better than losing them.
-    async fn confirm_read(&self, daemon: &ResolvedDaemon, through: u64) {
-        let ack = IpcCommand::Ack {
-            mesh: daemon.mesh.clone(),
-            through,
-        };
-        let reply = self.bridge.send_ipc(daemon, &ack).await;
-        if let Err(error) = reply.and_then(|raw| parse_ipc_reply(&raw)) {
-            tracing::warn!(target: "agent_gossip::a2a", through, %error, "the read was not confirmed");
-        }
     }
 
     /// Add the unread note to a finished tool call, for an agent that learns of messages only by
@@ -452,6 +448,7 @@ impl AgentGossipServer {
         Parameters(args): Parameters<FetchMessagesArgs>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        self.pulls.settled().await;
         let daemon = self.bridge.resolve().await?;
         // Only the agent's own cursor-less read moves the daemon's read cursor: a replay or a peek
         // must not confirm a batch that a plugin still has to deliver.
@@ -510,12 +507,14 @@ impl AgentGossipServer {
             .as_ref()
             .and_then(|value| value.get("seq"))
             .and_then(serde_json::Value::as_u64);
-        // The answer to a cancelled call is dropped, so its messages stay unread for the next one.
         if read == PollRead::Pull
-            && !context.ct.is_cancelled()
             && let Some(through) = current_seq
         {
-            self.confirm_read(&daemon, through).await;
+            self.pulls.expect_answer(PendingPull {
+                request: context.id,
+                daemon,
+                through,
+            });
         }
         ok_json(FetchMessagesResult {
             messages: entries,
@@ -1147,7 +1146,7 @@ fn check_ipc_error(value: &serde_json::Value) -> Result<(), McpError> {
     Ok(())
 }
 
-fn parse_ipc_reply(raw: &str) -> Result<serde_json::Value, McpError> {
+pub(super) fn parse_ipc_reply(raw: &str) -> Result<serde_json::Value, McpError> {
     let parsed: serde_json::Value = serde_json::from_str(raw)
         .map_err(|error| McpError::internal_error(format!("parse daemon reply: {error}"), None))?;
     check_ipc_error(&parsed)?;

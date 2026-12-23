@@ -236,6 +236,10 @@ pub(crate) fn task_timeout_secs() -> u64 {
 /// as soon as it has the batch, over a local socket, so a reader that takes longer is gone.
 pub(crate) const PULL_ACK_WAIT: Duration = Duration::from_secs(2);
 
+/// What the daemon adds to [`PULL_ACK_WAIT`] once it sees that wait over. A handler that held the
+/// loop past the wait kept an `ack` queued behind it, and the loop takes that one in first.
+pub(crate) const PULL_ACK_LAST_CALL: Duration = Duration::from_millis(250);
+
 /// The slack that the backstop of a send adds to the longest send call of the engine. The engine
 /// answers by its own timers, so the backstop only has to be above them, by the time that a task needs
 /// to be scheduled.

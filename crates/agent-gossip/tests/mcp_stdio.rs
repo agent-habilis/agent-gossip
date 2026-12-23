@@ -3610,6 +3610,40 @@ fn a_refused_runtime_base_is_named_by_the_room_tools() {
     }
 }
 
+/// The `ack` of a long fetch follows its answer, so the next read can come before the `ack` is in.
+#[test]
+fn a_read_right_after_a_long_fetch_does_not_repeat_its_messages() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9600);
+    let _ = creator.tool_call(9609, "fetch_messages", &serde_json::json!({}));
+    for round in 0..10 {
+        let base = 9610 + round * 10;
+        let body = format!("message {round}.");
+        let sent = joiner.tool_call(
+            base,
+            "send_msg",
+            &serde_json::json!({ "to": creator_nick, "text": body }),
+        );
+        assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+        let deadline = Instant::now() + MSG_TIMEOUT;
+        loop {
+            let pulled = creator.tool_call(
+                base + 1,
+                "fetch_messages",
+                &serde_json::json!({ "long": true }),
+            );
+            if pulled.to_string().contains(&body) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "round {round} never arrived");
+        }
+        let again = creator.tool_call(base + 2, "fetch_messages", &serde_json::json!({}));
+        assert!(
+            !again.to_string().contains(&body),
+            "the agent got round {round} twice: {again}"
+        );
+    }
+}
+
 /// A cancelled `fetch_messages(long)` has no reader any more, but its read is still parked in the
 /// daemon when the next message arrives. That message must stay unread for the next fetch.
 #[test]
