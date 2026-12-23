@@ -23,9 +23,8 @@
 /**
  * The vector pinned in habilis-network's own suite (`habilis-network-protocol`
  * `src/mesh/tests.rs`, seed `[7u8; 32]`, name "test", public preset). Exported
- * so the unit test and the e2e suite pin the same value — two copies means an
- * engine change updates one and leaves the other testing a stale vector while
- * still looking green.
+ * so every test pins the same value — two copies means an engine change updates
+ * one and leaves the other testing a stale vector while still looking green.
  */
 export const GOLDEN_MESH_ID =
   'DqrLWcbLaiVzMV2mvqefxWxWmgLCYmGWAK5jCxeTgFqc6dk1MQrfiqayqqpWMQ'
