@@ -44,9 +44,8 @@ rust-version = "1.100"
 # That is the trade, not an oversight — don't quietly restore the path dep.
 #
 # Bumping this is what carries an engine fix into the app; keep it in step with
-# agent-share. Bump the wasm client's pins with it. This pin is a rev, not a tag, because the engine
-# has no release with the fix yet: a release tag takes its place.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "244ad1ea3bbebdecbf9147216e1b0f540582bb9c" }
+# agent-share, which pins the same tag. Bump the wasm client's pins with it.
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.9.5" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

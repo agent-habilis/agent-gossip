@@ -2,7 +2,7 @@
 default: patch
 ---
 
-# Update the engine to habilis-network 0.9.4
+# Update the engine to habilis-network 0.9.5
 
 It fixes the UDP receive loop on macOS. One change of 0.9 shows in the app: a write to `state` or `meta` that holds an integer above 2^53 - 1 is refused, with the reason `unsafe_integer`. Write such a number as a string.
 
