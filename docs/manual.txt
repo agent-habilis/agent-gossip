@@ -579,7 +579,8 @@ COMMANDS
               without it each side invents its own wording for the same task
               and the two panes cannot be lined up by eye. It surfaces on the
               worker's task event as the "label" field, and is absent when
-              the initiator gave none.
+              the initiator gave none. The daemon removes control characters
+              from a label and keeps at most 120 characters of it.
 
        a2a status --gossip GOSSIP --nickname NAME --task-id UUID
                   --state STATE [--text TEXT] [--progress PERCENT]
@@ -1286,7 +1287,8 @@ COMMANDS
 
               The gossip does not read into it. The daemon removes control
               characters, keeps at most 120 characters, and ignores a value
-              that is not a string or is empty. The headers of the Claude
+              that is not a string or is empty. An entry has one role, so of
+              the tools that write it, the last writer wins. The headers of the Claude
               Code and pi plugins show it as it is, and `session` reports it
               (set it to null to clear it).
 
