@@ -557,10 +557,15 @@ test('a task that opens and completes between two lists restarts the hide timer'
   expect(shouldHideCompletedTasks(board, now)).toBe(false);
 });
 
-function answerSessionLifecycle(on: On, env: Record<string, string> = {}): void {
+/** With `redraws`, `ui.invalidate` stays the engine's own, so a mounted band draws again as it would. */
+function answerSessionLifecycle(
+  on: On,
+  env: Record<string, string> = {},
+  { redraws = false }: { redraws?: boolean } = {},
+): void {
   on('env.get', (_$, event) => ({ value: env[event.name] }));
   on('command.register', (_$, event) => ({ value: { command: event.name } }));
-  on('ui.invalidate', () => ({ value: undefined }));
+  if (!redraws) on('ui.invalidate', () => ({ value: undefined }));
   on('session.start', (_$, event) => ({ cwd: event.cwd }));
   on('session.end', (_$, event) => ({ sessionId: event.sessionId }));
 }
@@ -664,7 +669,12 @@ async function mountBand($: Engine) {
   });
 }
 
-function answerRoleRoom(on: On, role: () => string | undefined, env: Record<string, string> = {}): void {
+function answerRoleRoom(
+  on: On,
+  role: () => string | undefined,
+  env: Record<string, string> = {},
+  lifecycle: { redraws?: boolean } = {},
+): void {
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
     if (event.argv[1] !== 'session') return ran('', 1);
@@ -684,7 +694,7 @@ function answerRoleRoom(on: On, role: () => string | undefined, env: Record<stri
       }),
     );
   });
-  answerSessionLifecycle(on, env);
+  answerSessionLifecycle(on, env, lifecycle);
 }
 
 test('the band header shows the role, its change, and its end', async ($, on) => {
@@ -717,6 +727,26 @@ test('the band header shows the role, its change, and its end', async ($, on) =>
   expect(gone).toContain('#dawn-abyss');
   expect(gone).not.toContain('release captain');
   expect(gone).not.toContain(' · ');
+});
+
+test('a role change alone makes the mounted header draw again', async ($, on) => {
+  const clock = mock.clock(on);
+  let role = 'reviewer of the docs';
+  answerRoleRoom(on, () => role, {}, { redraws: true });
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const band = await mountBand($);
+  const before = JSON.stringify(await band.drawn());
+  role = 'release captain';
+  await clock.advance(15000);
+  await clock.settle();
+  const after = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'redraw' } as never);
+
+  expect(before).toContain('"reviewer of the docs"');
+  expect(after).toContain('"release captain"');
 });
 
 test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {
