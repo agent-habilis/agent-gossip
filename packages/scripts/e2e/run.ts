@@ -241,7 +241,8 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
     await one.see('[data-status=ready]', 60_000)
     mesh = await one.evaluate<string>(`new URLSearchParams(location.search).get('mesh')`)
     assert(await isMeshId(mesh), `not a valid mesh id: ${mesh}`)
-    await two.goto(`${BASE}/app/?mesh=${mesh}`)
+    // A fixed name, so that the rows below can ask whether tab 1 still holds it.
+    await two.goto(`${BASE}/app/?mesh=${mesh}&nickname=tabtwo`)
     await Promise.all([one, two].map((tab) => tab.see('[data-peers="1"]', 90_000)))
   })
 
