@@ -296,6 +296,9 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
     let delivered = 0
     for (let round = 1; round <= RELOADS; round += 1) {
       const next = `reload${String(round).padStart(2, '0')}`
+      // A name that tab 1 does not hold is always gone, so a round without it proves nothing.
+      const held = await one.evaluate<boolean>(`document.querySelector('[data-peers]').dataset.roster.includes('${name}')`)
+      assert(held, `round ${round}: tab 1 does not hold ${name} before the reload`)
       await two.goto(`${BASE}/app/?mesh=${mesh}&nickname=${next}`)
       const gone = await until(`${name} to leave`, () => one.evaluate<boolean>(`!document.querySelector('[data-peers]').dataset.roster.includes('${name}')`), LEFT_WITHIN_MS).then(
         () => true,
