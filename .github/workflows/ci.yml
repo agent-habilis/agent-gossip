@@ -363,7 +363,7 @@ jobs:
           cargo clippy --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
           --all-targets -- -D warnings
 
-  # The browser suite of `packages/scripts/e2e.ts`: two Chrome tabs on one
+  # The browser suite of `packages/scripts/e2e/run.ts`: two Chrome tabs on one
   # gossip, with a gate on a console panic and on a first send over 12 s. The
   # runner brings Google Chrome; the suite builds the web app itself.
   browser:
@@ -387,12 +387,7 @@ jobs:
         working-directory: packages
       - name: Browser tests
         working-directory: packages
-        env:
-          E2E_BASE: http://localhost:3000
-          E2E_HEADLESS: "1"
-        run: |
-          bun web/server.ts &
-          bun scripts/e2e.ts
+        run: bun scripts/e2e/run.ts
 
   # Validate and run tests for the embedded harness plugins (Claude Code, pi, agy).
   # Both commands execute offline in a child of the `claude` CLI with no API key.
