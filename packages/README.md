@@ -64,9 +64,9 @@ bun run e2e     # end-to-end — headless Chrome, about a minute
 Chrome over the DevTools protocol with Bun's own WebSocket, so it needs no test
 library. It builds the bundle that ships: there is no test-only define. In its
 last section one browser creates a gossip, another joins it, and messages cross
-in both directions, so it needs the internet too. CI does not run it.
+in both directions, so it needs the internet too. The `browser` job of CI runs it.
 
-`--no-build` reuses `web/out/`. `CHROME` names another Chrome binary. The WebMCP
+`--no-build` reuses `web/out/`. `E2E_RELOADS` sets how many times a tab reloads in the goodbye case (default 5), and `E2E_DROP_PAGEHIDE=1` drops the `pagehide` handlers, so that case must fail. `CHROME` names another Chrome binary. The WebMCP
 cases need Chrome 150 or newer.
 
 ## Driving the page with an agent

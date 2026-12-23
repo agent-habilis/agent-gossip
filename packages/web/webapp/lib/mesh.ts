@@ -21,6 +21,11 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
   broadcast(text: string): Promise<void>
   /** Withdraws the WebMCP session and frees the wasm peer. */
   leave(): Promise<void>
+  /**
+   * Says goodbye in the stack of a `pagehide` handler, which cannot await.
+   * It ends this peer: open a new one when the page comes back from the cache.
+   */
+  goodbye(): void
 }
 
 export interface JoinOptions {
@@ -51,6 +56,10 @@ function wrap(peer: GossipPeer): Joined {
       withdraw?.()
       await peer.leave()
       peer.free()
+    },
+    goodbye: () => {
+      withdraw?.()
+      peer.goodbye()
     },
   }
 
@@ -104,12 +113,31 @@ function wrap(peer: GossipPeer): Joined {
 }
 
 /**
+ * The peer that `createMesh` made, held for the room of its mesh. The room
+ * adopts it, so a tab runs one engine for its mesh; a second engine of the same
+ * mesh in one tab is a second member that nobody asked for. At most one peer is
+ * held: a later create or join leaves it.
+ */
+let created: Joined | undefined
+
+/** A kept peer that nobody adopted. A refused leave is worth a line, not a crash. */
+function leaveKept(peer: Joined | undefined): void {
+  void peer?.leave().catch((error: unknown) => {
+    console.warn('could not leave the kept peer', error)
+  })
+}
+
+/**
  * Resolves once this peer is actually on the mesh — not once the assets
  * finished loading. The room holds its splash on this promise, so resolving
  * early would paint a composer that silently drops what is typed into it.
  */
 export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise<Joined> {
   if (!mesh) throw new Error('no gossip id in the url')
+  const adopted = created
+  created = undefined
+  if (adopted?.mesh === mesh) return adopted
+  leaveKept(adopted)
   const Peer = await loadWasm()
   return wrap(await Peer.join(mesh, options.nickname))
 }
@@ -120,5 +148,8 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
  */
 export async function createMesh(options: JoinOptions = {}): Promise<Joined> {
   const Peer = await loadWasm()
-  return wrap(await Peer.create(options.nickname))
+  const joined = wrap(await Peer.create(options.nickname))
+  leaveKept(created)
+  created = joined
+  return joined
 }

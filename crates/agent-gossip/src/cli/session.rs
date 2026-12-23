@@ -97,7 +97,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         mesh,
         nickname,
         pid: record.pid,
-        start: record.start.into(),
+        start: record.start.get(),
         path: record.state_file,
     }
 }
@@ -356,7 +356,7 @@ fn runs_now(target: &Target) -> bool {
     record.is_some_and(|record| {
         may_signal(
             (target.pid, target.start),
-            (record.pid, record.start.into()),
+            (record.pid, record.start.get()),
             record.state(),
         )
     })

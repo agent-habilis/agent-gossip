@@ -2,7 +2,7 @@ use anyhow::Result;
 use habilis_network::protocol::{DEFAULT_DIRECTORY, LookupSet, MeshName};
 use habilis_network::util::logging;
 
-use super::signal::{interrupted, sigterm_stream};
+use super::signal::{interrupted, leave_or_exit, sigterm_stream};
 use crate::tunnel::{TicketDirectory, TicketDirectoryEvent};
 
 /// Run `agent-gossip a2a discover`: browse `directory` for advertised bridges,
@@ -25,14 +25,14 @@ pub(super) async fn a2a_discover(directory: Option<MeshName>, lookups: LookupSet
     let mut sigterm = sigterm_stream();
     loop {
         tokio::select! {
-            () = interrupted(&mut sigterm) => break,
+            _ = interrupted(&mut sigterm) => break,
             received = events.recv() => match received {
                 Some(change) => println!("{}", ticket_event_json(&change)),
                 None => break,
             },
         }
     }
-    let _ = discoverer.close().await;
+    leave_or_exit(discoverer.close(), &mut sigterm).await;
     Ok(())
 }
 

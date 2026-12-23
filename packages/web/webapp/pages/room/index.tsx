@@ -5,6 +5,7 @@ import { Chrome } from '../../components/Chrome/index.tsx'
 import { Centered } from '../../components/Centered/index.tsx'
 import { Connecting } from '../../components/Connecting/index.tsx'
 import { joinMesh, type Joined } from '../../lib/mesh.ts'
+import { appendMessages } from '../../lib/messageLog.ts'
 import { meshUrl } from '../../lib/route.ts'
 import type { GossipMessage, RosterPeer } from '../../lib/agentTools/session.ts'
 
@@ -47,22 +48,51 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   // would otherwise join the same mesh a second time, with the first still up.
   let left = false
 
-  void joinMesh(mesh, { nickname }).then(
-    (peer) => {
-      if (left) {
-        void peer.leave()
-        return
-      }
-      joined = peer
-      state.value = { phase: 'ready' }
-    },
-    (error: unknown) => {
-      state.value = {
-        phase: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
-      }
-    },
-  )
+  function open() {
+    void joinMesh(mesh, { nickname }).then(
+      (peer) => {
+        if (left) {
+          void peer.leave()
+          return
+        }
+        joined = peer
+        state.value = { phase: 'ready' }
+      },
+      (error: unknown) => {
+        state.value = {
+          phase: 'failed',
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      },
+    )
+  }
+  open()
+
+  // `leave` waits on timers, and a page that unloads fires none of them: the
+  // other peers would keep this one for the 90 s of the alive timeout. The
+  // goodbye must run in the stack of the handler, with no await before it.
+  function sayGoodbye() {
+    joined?.goodbye()
+  }
+  // A page restored from the back/forward cache has the old mesh no more, and
+  // the goodbye above ended it. This one opens a new mesh in its place.
+  function reopen(event: PageTransitionEvent) {
+    if (!event.persisted || left) return
+    const ended = joined
+    joined = undefined
+    // Frees the ended peer. Its loop is gone, so this has nothing to say.
+    void ended?.leave().catch((error: unknown) => {
+      console.warn('could not free the peer that said goodbye', error)
+    })
+    state.value = { phase: 'connecting' }
+    open()
+  }
+  addEventListener('pagehide', sayGoodbye)
+  addEventListener('pageshow', reopen)
+  using _unload = disposable(() => {
+    removeEventListener('pagehide', sayGoodbye)
+    removeEventListener('pageshow', reopen)
+  })
 
   // One sampler for the whole room. Two would each see part of the picture, and
   // `messages(after)` is a cursor — a second reader would advance it past the
@@ -72,7 +102,7 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
     const fresh = joined.messages(seen)
     if (fresh.length > 0) {
       seen = fresh[fresh.length - 1]?.seq ?? seen
-      messages.value = [...messages.value, ...fresh]
+      messages.value = appendMessages(messages.value, fresh)
     }
     const fresh_roster = joined.rosterJson()
     if (fresh_roster !== rosterJson) {
@@ -95,15 +125,14 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
     void joined.broadcast(text).catch((error: unknown) => {
       // The text is already out of the composer, so silence here loses it. The
       // Rust driver reports its own send failures the same way.
-      messages.value = [
-        ...messages.value,
+      messages.value = appendMessages(messages.value, [
         {
           seq: (messages.value.at(-1)?.seq ?? 0) + 1,
           from: 'system',
           kind: 'system',
           text: `could not send: ${error instanceof Error ? error.message : String(error)}`,
         },
-      ]
+      ])
     })
   }
 
@@ -158,7 +187,13 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
         }
         actions={
           <>
-            <Text color="fgSubtle" data-status="ready" data-peers={String(roster.length)}>
+            <Text
+              color="fgSubtle"
+              data-status="ready"
+              data-peers={String(roster.length)}
+              data-nickname={joined?.nickname ?? ''}
+              data-roster={JSON.stringify(roster.map((peer) => peer.nickname))}
+            >
               {roster.length === 0 ? 'alone' : `${roster.length} peer${roster.length === 1 ? '' : 's'}`}
             </Text>
             <Button variant="primary" data-action="copy" onclick={() => void copyLink()}>

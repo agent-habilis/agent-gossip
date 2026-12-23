@@ -15,7 +15,8 @@ use std::path::PathBuf;
 ///
 /// # Panics
 ///
-/// Panics if the OS cannot report the path of the running executable.
+/// Panics if the variable is missing, which means the caller is not an
+/// integration test of `agent-gossip`.
 #[must_use]
 pub fn bin() -> PathBuf {
     let exe = std::env::current_exe().expect("path of the running test executable");

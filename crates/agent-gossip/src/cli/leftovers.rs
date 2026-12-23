@@ -138,7 +138,7 @@ fn try_lock_key_file(state_file: &Path) -> Option<File> {
 /// crashed, its identity files belong to that replacement run).
 fn has_replacement_daemon(daemon_lock: &Path, exited: (u32, u64)) -> bool {
     let record = read_record(daemon_lock).ok().flatten();
-    record.is_some_and(|record| (record.pid, u64::from(record.start)) != exited)
+    record.is_some_and(|record| (record.pid, record.start.get()) != exited)
 }
 
 /// Remove a crashed daemon's stale state file (regular file only, never a symlink) without

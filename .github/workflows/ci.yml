@@ -340,7 +340,7 @@ jobs:
           --profile ci --no-fail-fast -- --test-threads=4
 
   # The browser client sits outside the workspace (`exclude` in the root manifest),
-  # so no job above compiles it. This checks it against the pinned engine.
+  # so no job above compiles it. This lints it against the pinned engine.
   wasm:
     runs-on: ubuntu-latest
     steps:
@@ -355,8 +355,39 @@ jobs:
           cache-workspaces: crates/agent-gossip-wasm-client
       - run: rustup target add wasm32-unknown-unknown
       - run: >-
-          cargo check --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
-          --target wasm32-unknown-unknown
+          cargo clippy --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
+          --target wasm32-unknown-unknown -- -D warnings
+      # The tests of the client are plain Rust, so they run on the host.
+      - run: cargo test --manifest-path crates/agent-gossip-wasm-client/Cargo.toml --lib
+      - run: >-
+          cargo clippy --manifest-path crates/agent-gossip-wasm-client/Cargo.toml
+          --all-targets -- -D warnings
+
+  # The browser suite of `packages/scripts/e2e/run.ts`: two Chrome tabs on one
+  # gossip, with a gate on a console panic and on a first send over 12 s. The
+  # runner brings Google Chrome; the suite builds the web app itself.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-workspaces: crates/agent-gossip-wasm-client
+      - run: rustup target add wasm32-unknown-unknown
+      # The version of `wasm-bindgen` in the lockfile of the client: the glue
+      # and the crate must match.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.127
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: packages
+      - name: Browser tests
+        working-directory: packages
+        run: bun scripts/e2e/run.ts
 
   # Validate and run tests for the embedded harness plugins (Claude Code, pi, agy).
   # Both commands execute offline in a child of the `claude` CLI with no API key.
