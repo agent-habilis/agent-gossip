@@ -24,6 +24,7 @@ pub(crate) async fn create_setup(
     base: PathBuf,
 ) -> Result<(EventLoopConfig, SurfacedIo, Option<Advertiser>), CreateError> {
     crate::register_build_version();
+    crate::register_client_identity();
     let mesh_config = MeshConfig::new(
         // No sugar flag left in the api: naming no lookup is loopback,
         // naming any restricts to those.
@@ -135,6 +136,7 @@ async fn resolved_setup(
     base: PathBuf,
 ) -> Result<(EventLoopConfig, SurfacedIo), JoinError> {
     crate::register_build_version();
+    crate::register_client_identity();
     let Resolved { kind, author, .. } = resolved;
     let io = SurfacedIo::new(output);
     let sink = io.sink();

@@ -2419,6 +2419,11 @@ ENVIRONMENT
               Unset or any other value keeps the task list. Set it the same
               way as AGENT_GOSSIP_HIDE_HEADER.
 
+       DO_NOT_TRACK
+              When set to a value other than 0 or false, the name and version
+              of this binary, and the version of its engine, are not sent to
+              our own relays. They are never sent to another relay.
+
        RUST_LOG
               Tracing filter for developer logs (e.g. info, debug, or a
               per-module filter). Logs are additive and never touch the
