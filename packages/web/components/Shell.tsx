@@ -14,7 +14,6 @@ const LINKS = [
 ] as const
 
 const SIBLINGS = [
-  ['agent-graph', 'https://github.com/agent-habilis/agent-graph'],
   ['agent-inject', 'https://github.com/agent-habilis/agent-inject'],
   ['agent-share', 'https://github.com/agent-habilis/agent-share'],
   ['habilis-network', 'https://github.com/agent-habilis/habilis-network'],

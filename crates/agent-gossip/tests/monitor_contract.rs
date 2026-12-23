@@ -1945,7 +1945,7 @@ fn assert_fetches(url: &str, bytes: &[u8]) {
 /// sender offloads it over the blob channel, the worker's `message` event holds
 /// a `Part.url` ticket first, and `a2a fetch` on that ticket gets the same
 /// bytes. The text stays in `body`; `payload` holds only the parts `body`
-/// cannot show. agent-graph sends a missing graph folder back this way.
+/// cannot show.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_task_followup_carries_a_file() {
     let (creator, mesh) = Node::create_named("jtest");
@@ -1970,7 +1970,7 @@ async fn test_task_followup_carries_a_file() {
             OsStr::new("--task-id"),
             tid.as_ref(),
             OsStr::new("--text"),
-            OsStr::new("graph abc"),
+            OsStr::new("notes abc"),
             OsStr::new("--file"),
             sent.0.as_os_str(),
         ],
@@ -1983,7 +1983,7 @@ async fn test_task_followup_carries_a_file() {
     assert!(
         event["body"]
             .as_str()
-            .is_some_and(|body| body.contains("graph abc")),
+            .is_some_and(|body| body.contains("notes abc")),
         "the follow-up lost its text: {event:#?}"
     );
     let parts = event["payload"]["parts"].as_array().expect("payload parts");
@@ -2022,7 +2022,7 @@ async fn test_task_first_call_carries_a_file() {
             OsStr::new("--file"),
             sent.0.as_os_str(),
             OsStr::new("--file-name"),
-            OsStr::new("graph.tar"),
+            OsStr::new("notes.tar"),
             OsStr::new("--file-mime"),
             OsStr::new("application/x-tar"),
         ],
@@ -2044,7 +2044,7 @@ async fn test_task_first_call_carries_a_file() {
         1,
         "a file-only call sends one part: {parts:#?}"
     );
-    assert_eq!(parts[0]["filename"], "graph.tar", "{parts:#?}");
+    assert_eq!(parts[0]["filename"], "notes.tar", "{parts:#?}");
     assert_eq!(parts[0]["mediaType"], "application/x-tar", "{parts:#?}");
     assert!(
         !event["body"].as_str().unwrap_or_default().ends_with('\n'),
@@ -2234,8 +2234,8 @@ fn decline(mesh: &str, nickname: &str, task_id: &str) {
 }
 
 /// One file offered on two first calls is one blob with two owners: when the
-/// first task ends and is reaped, the second task can still fetch it. This is
-/// the graph-up case — one graph tar offered to several peers.
+/// first task ends and is reaped, the second task can still fetch it, as when one
+/// archive is offered to several peers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_same_file_on_two_tasks_outlives_the_first() {
     let fast_reap = FAST_TASK_TIMERS;
