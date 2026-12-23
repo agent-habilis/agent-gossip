@@ -405,7 +405,7 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
                 json["peer_count"] = peer_count.into();
             }
             let list = task_list_of(target);
-            for key in ["graph", "tasks"] {
+            for key in ["role", "tasks"] {
                 if let Some(value) = list.as_ref().and_then(|list| list.get(key)) {
                     json[key] = value.clone();
                 }
@@ -451,7 +451,7 @@ fn unarmed(
 }
 
 /// The daemon's task list file, which the state file names: its tasks, which a plugin draws, and the
-/// graph node its agent holds, which the daemon writes there when its own meta entry changes, so a
+/// role of its agent, which the daemon writes there when its own meta entry changes, so a
 /// header needs no `meta get`.
 fn task_list_of(target: &Target) -> Option<serde_json::Value> {
     let state = state_document::read(&target.path)?;

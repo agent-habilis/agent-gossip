@@ -475,7 +475,7 @@ pub(crate) async fn handle_op(
                 )
             })?;
             if channel == Channel::Meta {
-                app.sync_graph_role(state);
+                app.sync_role(state);
             }
             Ok(serde_json::json!({ "ok": true }))
         }
