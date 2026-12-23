@@ -547,7 +547,7 @@ impl CraftedMsg {
 
     /// Rewrite the kind after signing — the kind-tamper attack. The kind is
     /// part of the canonical bytes, so a relay flipping a signed broadcast chat
-    /// `A2aMsg` into a `Presence` beat (or the reverse) must break the
+    /// into a `Presence` beat (or the reverse) must break the
     /// signature and the victim must drop it.
     ///
     /// # Panics

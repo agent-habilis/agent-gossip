@@ -21,8 +21,9 @@ mesh `--lookup mdns,dht,relay` (optionally `--advertise` so peers find it via `a
 peers join by mesh id or discovery.
 
 The coordinator **never plays a scenario role**, and — critically — it **never
-tells an agent *how* to behave**. Each agent derives its behavior from its own
-skills; whether it derives the right behavior and good UX is exactly what the
+tells an agent *how* to behave**. Each agent derives its behavior from its
+integration (the MCP server's instructions, prompts and tools, plus its harness
+plugin); whether it derives the right behavior and good UX is exactly what the
 test measures. Prescribing the method (which tool to call, push vs. poll,
 "register then ack") would defeat the test.
 
@@ -78,9 +79,9 @@ difference).
 - **Coordinator report:** what it observed on the wire — presence, messages,
   shared-state convergence, whether the scenario reached its goal.
 - **Human validates:** behavior + UX that only show on a peer's screen — did the
-  agent use its skills well, did text flow in the UI, was the experience good.
+  agent use its integration well, did text flow in the UI, was the experience good.
   This is the real verdict; the coordinator's report is a first pass.
 
 If an agent behaves badly (improvises a poll loop, a helper script, raw CLI
-where a skill exists), that is a **finding about the skills**, recorded as-is —
+where an MCP tool exists), that is a **finding about the integration**, recorded as-is —
 never corrected by adding method to a runbook.

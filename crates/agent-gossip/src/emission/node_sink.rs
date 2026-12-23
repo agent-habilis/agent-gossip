@@ -11,8 +11,8 @@ impl habilis_network::embed::NodeSink for Output {
     fn emit(&self, event: habilis_network::embed::NodeEvent) {
         use habilis_network::embed::NodeEvent;
         match event {
-            // Bare identity: startup diagnostics (skill drift, the `--a2a-serve`
-            // port) are ours, not the engine's, and are spliced in by
+            // Bare identity: startup diagnostics (the `--a2a-serve` port)
+            // are ours, not the engine's, and are spliced in by
             // `StartupSink` for the paths that have them. Reached directly only
             // by a session with none.
             NodeEvent::Ready {
@@ -23,7 +23,6 @@ impl habilis_network::embed::NodeSink for Output {
                 mesh: &mesh,
                 name: &name,
                 nickname: &nickname,
-                drift: None,
                 a2a_port: None,
             }),
             NodeEvent::Info(message) => self.info(&message),

@@ -9,8 +9,8 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use super::simple_event::{self, emit};
 use super::{
-    CheckinNotice, GapNotice, OutputEvent, OutputMode, OverdueNotice, PingPeer, ReadyParams,
-    ReceiptParams, StateChangedParams, TaskGoneReason, TaskId,
+    CheckinNotice, GapNotice, LegNews, OutputEvent, OutputMode, OverdueNotice, PingPeer,
+    ReadyParams, ReceiptParams, StateChangedParams, TaskGoneReason, TaskId,
 };
 use crate::a2a::{node, wire};
 
@@ -54,9 +54,8 @@ pub(crate) enum Output {
 pub(crate) enum TaskOrigin {
     /// The echo of a leg that this node sent.
     Own,
-    /// A leg of the peer. `quarter_moved` says that its progress is in another quarter than the
-    /// last one that the record held, which wakes the sender.
-    Peer { quarter_moved: bool },
+    /// A leg of the peer, with what it is news of when it is a check-in.
+    Peer { news: LegNews },
 }
 
 /// The sender end of the tap that feeds the surfaced ring: a bounded channel, so a loop that does not
@@ -183,14 +182,12 @@ impl Output {
             mesh,
             name,
             nickname,
-            drift,
             a2a_port,
         } = params;
         self.dispatch(|| OutputEvent::Ready {
             mesh: mesh.clone(),
             name: name.clone(),
             nickname: nickname.clone(),
-            drift: drift.map(str::to_owned),
             a2a_port,
         });
     }
@@ -220,7 +217,7 @@ impl Output {
     }
 
     /// Surface a worker-pushed task frame (an `a2a_status` or `a2a_artifact`).
-    /// Distinct top-level `task` event (not the `message` family) so skills
+    /// Distinct top-level `task` event (not the `message` family) so clients
     /// branch on `event`. When `filter_self` is enabled, self-authored legs are
     /// suppressed.
     pub(crate) fn print_task(
@@ -229,11 +226,10 @@ impl Output {
         addressee_name: Option<&Nickname>,
         origin: TaskOrigin,
     ) {
-        let is_self = origin == TaskOrigin::Own;
-        let quarter_moved = origin
-            == TaskOrigin::Peer {
-                quarter_moved: true,
-            };
+        let (is_self, news) = match origin {
+            TaskOrigin::Own => (true, LegNews::Quiet),
+            TaskOrigin::Peer { news } => (false, news),
+        };
         // Only worker-pushed status/artifact frames surface as a `task` event.
         let MessageKind::App {
             tag, to: Some(_), ..
@@ -251,7 +247,7 @@ impl Output {
             message: Box::new(message.clone()),
             is_self,
             to_name: addressee_name.cloned(),
-            quarter_moved,
+            news,
         });
     }
 
@@ -293,7 +289,8 @@ impl Output {
         });
     }
 
-    /// A question of the worker was lost on the way. It rings the bell and is never shown.
+    /// A reply showed a question or an end that the record had not taken in. It is never shown, and
+    /// it rings the bell unless the end is the one an approval asked for.
     pub(crate) fn task_gap(&self, notice: &GapNotice) {
         self.dispatch(|| OutputEvent::TaskGap {
             notice: notice.clone(),
@@ -305,8 +302,8 @@ impl Output {
     /// surfaced-ring mirror. F5: a *self*
     /// change goes to poll/UI but is **never** delivered to the api `events()`
     /// reaction channel, so an agent is never woken by its own patch (alternation
-    /// stays loop-safe without a per-consumer guard). On the CLI/Monitor path the
-    /// self-skip is the Monitor's job.
+    /// stays loop-safe without a per-consumer guard). On the CLI path the
+    /// self-skip is the consumer's job.
     pub(crate) fn state_changed(&self, params: StateChangedParams<'_>) {
         let StateChangedParams {
             channel,
@@ -355,7 +352,7 @@ impl Output {
 
     /// Emit a peer-timeout event. Distinct from `presence left` (a
     /// voluntary departure): this fires when the local heartbeat
-    /// sweeper evicts a peer silent past `ALIVE_TIMEOUT_SECS`.
+    /// sweeper evicts a peer silent past `ALIVE_TIMEOUT`.
     pub(crate) fn peer_timeout(
         &self,
         nickname: &Nickname,
@@ -651,7 +648,7 @@ mod nickname_held_tests {
         );
     }
 
-    /// The line keeps the key order that `skills/shared/events.md` and the manual show.
+    /// The line keeps the key order that the manual shows.
     #[test]
     fn the_nickname_held_line_has_the_documented_key_order() {
         let line = super::super::simple_event::event_json(&super::OutputEvent::NicknameHeld {

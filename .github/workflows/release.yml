@@ -113,6 +113,14 @@ jobs:
           # Emit an `<archive>.sha256` sidecar per target so update-formula
           # can read the checksums without re-downloading the tarballs.
           checksum: sha256
+      # The same binary as a Claude Desktop extension: one `.mcpb` per target,
+      # since a bundle's manifest names a platform but not an architecture.
+      - name: Pack and upload the Claude Desktop extension
+        run: |
+          cargo task mcpb --binary "target/${{ matrix.target }}/release/agent-gossip" --target "${{ matrix.target }}"
+          gh release upload "$TAG" target/mcpb/*.mcpb --repo "$GITHUB_REPOSITORY" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   update-formula:
     needs: upload

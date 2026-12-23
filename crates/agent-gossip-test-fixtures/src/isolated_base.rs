@@ -23,7 +23,7 @@ fn create_new(path: &Path) -> std::io::Result<bool> {
 
 /// A runtime base that one test owns, in place of the one that every test of the process shares.
 ///
-/// Every daemon start and every `session` or `leave` sweeps the dead members of its runtime base. A test
+/// Every daemon start, `leave` and directory browse sweeps the dead members of its runtime base. A test
 /// that `SIGKILL`s a member and then asserts that its files stay would lose them to any other test that
 /// starts a daemon at the same time, so such a test takes a base of its own. [`crate::runtime_base()`] and
 /// [`crate::test_cmd()`] then name this folder on the test's thread, and the guard removes it. Take the

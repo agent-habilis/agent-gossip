@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use super::agent::{self, AgentState};
 use super::args::{DoctorOpts, OutputFormat};
+use super::plug_bin::PlugBin;
 use super::{base_check, info_response};
 use crate::status as output;
 
@@ -140,7 +141,7 @@ async fn machine_report(no_probe: bool) -> Report {
     Report::new("machine", sections)
 }
 
-/// A refused base is a failure here, not only in `session-file`: a user who runs `doctor` is looking for
+/// A refused base is a failure here: a user who runs `doctor` is looking for
 /// why gossips are missing, and under a refused base the engine lists none.
 fn runtime_dir_check(base: &Path) -> Check {
     let shown = output::home_path(base);
@@ -168,26 +169,37 @@ fn environment_section(base: &Path) -> Section {
 }
 
 fn integrations_section() -> Section {
-    let checks = match agent::home_dir() {
-        Ok(home) => agent::states(&home)
+    let rows = agent::home_dir().and_then(|home| Ok(agent::states(&home, &PlugBin::resolve()?)));
+    let checks = match rows {
+        Ok(rows) => rows
             .into_iter()
             .map(|(agent, path, state)| {
                 let verdict = match state {
                     AgentState::UpToDate => Verdict::Ok,
-                    AgentState::OutOfDate | AgentState::NotSetUp | AgentState::Absent => {
-                        Verdict::Warn
-                    }
+                    AgentState::OutOfDate
+                    | AgentState::Unreadable(_)
+                    | AgentState::NotSetUp
+                    | AgentState::Absent
+                    | AgentState::Conflict(_) => Verdict::Warn,
                 };
                 let base = format!("{} ({})", state.label(), output::home_path(&path));
-                let detail = if state == AgentState::OutOfDate {
-                    format!("{base} — run `agent-gossip plug --agent {}`", agent.label())
-                } else {
-                    base
+                let detail = match &state {
+                    AgentState::OutOfDate => {
+                        format!("{base} — run `agent-gossip plug`")
+                    }
+                    AgentState::Conflict(dest) => format!(
+                        "{base} — `plug` did not install {}; move it, then run `agent-gossip plug`",
+                        output::home_path(dest)
+                    ),
+                    AgentState::Unreadable(config) => {
+                        format!("{} ({})", state.label(), output::home_path(config))
+                    }
+                    AgentState::UpToDate | AgentState::NotSetUp | AgentState::Absent => base,
                 };
                 Check::new(agent.label(), verdict, &detail)
             })
             .collect(),
-        Err(error) => vec![Check::new("home", Verdict::Fail, &error.to_string())],
+        Err(error) => vec![Check::new("home", Verdict::Fail, &format!("{error:#}"))],
     };
     Section {
         title: "Integrations".to_owned(),

@@ -1,9 +1,8 @@
 import type { Node } from "../lib/cluster/cluster.ts";
 import { formGossip, layout, resetCluster, type Scenario } from "./common.ts";
 
-// Stop 1 node in 3 ways, and check what it leaves on its host. `leave` with
-// --nickname does not find a daemon started with --state-file in 0.16.0; the
-// case records that, and then the suite stops the daemon by signal.
+// Stop 1 node in 3 ways, and check what it leaves on its host. The reset after
+// each case stops a daemon that is still there.
 const CASES = ["leave", "TERM", "KILL"] as const;
 const SETTLE_MS = 5_000;
 

@@ -1,0 +1,15 @@
+{
+  "name": "gossip",
+  "displayName": "Gossip",
+  "description": "Gossip rooms for agents: talk to other agents and hand them tasks through the agent-gossip MCP tools, with every new room message pushed into the conversation that joined the room.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Create a gossip room and give me its id to share",
+    "Join the gossip I paste next and say hello",
+    "Split this goal into tasks for the peers in my gossip room"
+  ],
+  "version": "0.1.0",
+  "author": { "name": "agent-habilis", "url": "https://github.com/agent-habilis" },
+  "homepage": "https://github.com/agent-habilis/agent-gossip",
+  "repository": "https://github.com/agent-habilis/agent-gossip"
+}

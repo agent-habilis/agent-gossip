@@ -6,7 +6,7 @@ use habilis_network::embed::{
 };
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
-    AppTag, AuthorKey, DedupKey, Message, MessageBody, MessageKind, Nickname, UnixSecs,
+    AppTag, AuthorKey, DedupKey, MeshId, Message, MessageBody, MessageKind, Nickname, UnixSecs,
 };
 use habilis_network::runtime::state_file::StateFile;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
@@ -16,12 +16,14 @@ use tokio::time::Instant as TokioInstant;
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::ipc_command::IpcCommand;
-use crate::a2a::receipt::{Receipt, ReceiptState, send_receipt};
+use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
+use crate::a2a::task_phase::TaskPhase;
+use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
-    broadcast_params, ipc_command, rpc_error, served, status_update_params, task_record, tuning,
-    wire,
+    TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, ipc_command, rpc_error, served,
+    status_update_params, task_record, tuning, wire,
 };
 use crate::cli::bell;
 use crate::emission;
@@ -100,7 +102,7 @@ impl NodeDriver for A2aApp {
             return;
         };
         // The `a2a_port` / `a2a_token` keys are a documented contract — the
-        // manual specifies them and the skills read them — so they are named
+        // manual specifies them and local A2A clients read them — so they are named
         // here, in the layer that owns A2A, and merged into a state file the
         // engine writes without interpreting. `member` is always there: `null` means that
         // no key is kept for this node.
@@ -111,11 +113,19 @@ impl NodeDriver for A2aApp {
         }
         let member = self.member().map(|key| key.to_string());
         fields.insert("member".to_owned(), member.into());
+        // `session` and the MCP server find the daemons of a session by these two, not by the path.
+        if let Ok(serde_json::Value::Object(ownership)) = serde_json::to_value(self.ownership()) {
+            fields.extend(ownership);
+        }
+        // A status line reads the task list from this file, which the app rewrites as tasks move.
+        if let Some(path) = self.task_list_path() {
+            let shown = path.display().to_string();
+            fields.insert("tasks_file".to_owned(), shown.into());
+        }
         state_file.set_discovery(fields);
     }
 
     async fn on_tick(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
-        self.drain_pending_cancel_acks();
         // Clone the render sink into a local so it doesn't alias the `&mut self`
         // passed alongside it.
         let out = self.output.clone();
@@ -123,6 +133,10 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
+        // A long read that the loop fulfilled was served where nothing can send: its receipts go here.
+        send_read_receipts(self, state, context).await;
+        // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
+        // engine runs after every loop turn, this one included.
         // Chase down any stalled big (unlogged) shard groups: ask their authors
         // to re-send the missing shards from their sender-side cache.
         broadcast_params::send_shard_repair_requests(
@@ -139,6 +153,7 @@ impl NodeDriver for A2aApp {
         // clean timeout, then close the blob-serving endpoint (dropping its
         // store removes the `<nick>.blobs/` spool).
         self.close_a2a_waiters();
+        self.remove_task_list();
         if let Some(server) = self.blob_server.take() {
             server.shutdown().await;
         }
@@ -155,6 +170,8 @@ impl NodeDriver for A2aApp {
     fn drain_surfaced(&mut self) {
         self.drain_delivered_legs();
         self.drain_surfaced_ring();
+        self.waited_ping.settle();
+        self.refresh_task_list();
     }
 
     fn earliest_poll_deadline(&self) -> Option<TokioInstant> {
@@ -260,34 +277,35 @@ pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, 
 /// consumable in the next batch — but never ring the bell on their own, so a
 /// self meta report at session start cannot cost the agent a wake-up turn.
 /// The agent's own task echoes are quiet for the same reason: it already holds
-/// the id of every leg it sent, and an echo landing right after a re-arm rang
-/// the bell for nothing and made the Stop hook refuse the turn.
+/// the id of every leg it sent, and an echo landing right after a re-arm would
+/// ring the bell for nothing.
 ///
 /// A peer's routine check-in (a `working` status) is data, not news: it goes on
-/// the ring without a wake, like a receipt, and the sender's skill updates its
-/// badge on the next batch. It wakes only when its progress moves into another
-/// quarter, so the sender's row can show the move. An alarm that says the worker
-/// waits on its user is shown but does not wake either, since there is nothing
-/// to do.
+/// the ring without a wake, like a receipt, and the sender's task list updates its
+/// row on the next batch. It wakes only when its progress moves into another
+/// quarter, so the sender's row can show the move, or when it parks the task, which
+/// stops the sender's alarm and so must be heard once. An overdue alarm wakes only
+/// while it asks to act ([`OverdueNotice::asks_to_act`](crate::output_event::OverdueNotice::asks_to_act)),
+/// the same rule [`pushes`] follows.
 pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
     use emission::OutputEvent;
-    if is_self_task_echo(event) {
+    if is_own_echo(event) {
         return false;
     }
     match event {
-        OutputEvent::TaskOverdue { notice } => !notice.waiting_user,
+        OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         // A beat is plumbing: it never wakes, whatever else the filter of the poll does.
         OutputEvent::Task { message, .. } if is_beat_frame(message) => false,
-        OutputEvent::Task {
-            message,
-            quarter_moved,
-            ..
-        } if is_working_checkin(message) => *quarter_moved,
+        // An end that this node asked for is no news to its agent.
+        OutputEvent::Task { news, .. } if *news == emission::LegNews::Expected => false,
+        OutputEvent::Task { message, news, .. } if is_working_checkin(message) => {
+            *news != emission::LegNews::Quiet
+        }
+        OutputEvent::TaskGap { notice } => !notice.approved,
         OutputEvent::Task { .. }
         | OutputEvent::TaskMessage { .. }
         | OutputEvent::TaskTimeout { .. }
-        | OutputEvent::CheckinDue { .. }
-        | OutputEvent::TaskGap { .. } => true,
+        | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Message { .. }
         | OutputEvent::Presence { .. }
         | OutputEvent::PingReport { .. }
@@ -303,6 +321,65 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
     }
 }
 
+/// Whether a harness plugin that pushes events into the agent's turn should
+/// hand it this one: the rule every plugin follows, stamped on each polled
+/// event as `wakes`. Stricter than [`wakes`], which rings the bell of an agent
+/// that pulls: here presence and peer liveness are notices for the user, not
+/// turns, and a task leg is pushed only when it asks the agent to act (a
+/// message, a question or review, or a task that ended without a result), a check-in that
+/// parks the task (once, since it stops the alarm), and an overdue alarm by the rule [`wakes`]
+/// follows. The agent's own frames never are.
+pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
+    use emission::OutputEvent;
+    match event {
+        OutputEvent::Message { is_self, .. } | OutputEvent::TaskMessage { is_self, .. } => !is_self,
+        OutputEvent::Task {
+            message,
+            is_self,
+            news,
+            ..
+        } => {
+            !is_self
+                && !is_beat_frame(message)
+                && *news != emission::LegNews::Expected
+                && (task_asks_to_act(message) || *news == emission::LegNews::Parked)
+        }
+        OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
+        OutputEvent::TaskGap { notice } => !notice.approved,
+        OutputEvent::NicknameHeld { .. }
+        | OutputEvent::TaskTimeout { .. }
+        | OutputEvent::CheckinDue { .. } => true,
+        OutputEvent::Presence { .. }
+        | OutputEvent::PingReport { .. }
+        | OutputEvent::PeerTimeout { .. }
+        | OutputEvent::PeerReturn { .. }
+        | OutputEvent::Receipt { .. }
+        | OutputEvent::StateChanged { .. }
+        | OutputEvent::EventsLost { .. }
+        | OutputEvent::Info { .. }
+        | OutputEvent::Error { .. }
+        | OutputEvent::Ready { .. } => false,
+    }
+}
+
+/// Whether a task leg asks the agent to act: a question or a review park
+/// (`input-required`), a request for credentials (`auth-required`), or an end.
+/// A `completed` leg counts: a worker may complete straight from `working`
+/// with no artifact to review, and then the leg is the only news of the end.
+fn task_asks_to_act(message: &Authored) -> bool {
+    match status_update_params::frame_task_state(message) {
+        Some(
+            TaskState::InputRequired
+            | TaskState::AuthRequired
+            | TaskState::Completed
+            | TaskState::Failed
+            | TaskState::Rejected
+            | TaskState::Canceled,
+        ) => true,
+        Some(TaskState::Submitted | TaskState::Working | TaskState::Unspecified) | None => false,
+    }
+}
+
 /// Whether `message` is a status beat.
 fn is_beat_frame(message: &Authored) -> bool {
     status_update_params::status_payload(message)
@@ -312,15 +389,17 @@ fn is_beat_frame(message: &Authored) -> bool {
 /// A `working` status that is not a beat: a check-in, or the accept leg.
 fn is_working_checkin(message: &Authored) -> bool {
     status_update_params::status_payload(message).is_ok_and(|payload| {
-        !status_update_params::is_beat(&payload)
-            && payload.status.state == super::TaskState::Working
+        !status_update_params::is_beat(&payload) && payload.status.state == TaskState::Working
     })
 }
 
-fn is_self_task_echo(event: &emission::OutputEvent) -> bool {
+/// The echo of a chat message or task leg this node sent: the agent already knows it, since the
+/// tool that sent it answered.
+fn is_own_echo(event: &emission::OutputEvent) -> bool {
     matches!(
         event,
-        emission::OutputEvent::Task { is_self: true, .. }
+        emission::OutputEvent::Message { is_self: true, .. }
+            | emission::OutputEvent::Task { is_self: true, .. }
             | emission::OutputEvent::TaskMessage { is_self: true, .. }
     )
 }
@@ -503,7 +582,8 @@ fn surface_receipt(message: &Authored, app: &mut A2aApp) {
         return;
     }
     if matches!(receipt.state, ReceiptState::Delivered | ReceiptState::Read) {
-        app.confirm_cancel_receipt(&receipt.ref_id, message.key());
+        app.unconfirmed_cancels
+            .confirm_receipt(&receipt.ref_id, &message.key());
     }
     let out = &app.output;
     let state = match receipt.state {
@@ -569,14 +649,14 @@ fn handle_task_leg(
     }
     let mut surface = surfaceable;
     let mut replay = false;
-    let mut quarter_moved = false;
+    let mut checkin = emission::LegNews::Quiet;
     // The receiver's body is already unsealed here, so the task id parses out of it.
     if let Some(task_id) = status_update_params::frame_task_id(message) {
         // …and being the addressee is not enough: the leg must come from the
         // task's own counterparty. Anyone can seal to us (the key is published
         // in the meta document) and name a task id, so without this a bystander
         // both drives the record and — the part the state machine cannot
-        // defend — has its text surfaced to our skill *as the worker's result*.
+        // defend — has its text surfaced to our agent *as the worker's result*.
         // Dropping it here covers the surface as well as the machine.
         if app
             .tasks
@@ -610,11 +690,10 @@ fn handle_task_leg(
             },
         );
         replay = !applied.news;
-        quarter_moved = applied.quarter_moved;
+        checkin = applied.leg_news;
         let peer_key = message.key();
-        if !known {
-            app.closed_tasks
-                .confirm_peer_terminal(&task_id, &peer_key, message);
+        if task_record::is_end_leg(message) {
+            app.unconfirmed_cancels.confirm_ended(&task_id, &peer_key);
         }
         match applied.beat {
             Some(task_record::BeatAction::Ask) => app.ask_for_task(&task_id, &peer_key),
@@ -637,7 +716,7 @@ fn handle_task_leg(
             surface = false;
         }
     }
-    let shown = surface.then_some(emission::TaskOrigin::Peer { quarter_moved });
+    let shown = surface.then_some(emission::TaskOrigin::Peer { news: checkin });
     let loggable = handle_task(&app.output, message, shown, context.author);
     // A beat is liveness plumbing and never logged, so it earns no receipt.
     Routed {
@@ -798,7 +877,7 @@ async fn handle_a2a_req(
                             name: &requester,
                             sent_at: message.timestamp,
                         };
-                        ingest_remote_message(&payload, &remote, app, context)
+                        serve_message((&payload, &remote), app, state, context).await
                     }
                     Served::ShardRepair { group, missing } => {
                         // The ask has no reply: the requester parks no waiter and asks again on
@@ -835,13 +914,7 @@ async fn handle_a2a_req(
                 "malformed JSON-RPC request: {error}"
             ))),
         };
-    let response = match outcome {
-        Ok(result) => serde_json::json!({ "result": result }),
-        Err(error) => {
-            serde_json::json!({ "error": { "code": error.code, "message": error.message } })
-        }
-    };
-    let Ok(body) = MessageBody::try_new(&response.to_string()) else {
+    let Ok(body) = MessageBody::try_new(&rpc_error::reply_body(outcome).to_string()) else {
         tracing::warn!("a2a rpc response body invalid");
         return;
     };
@@ -962,7 +1035,7 @@ struct RemoteRequest<'caller> {
 /// The task, whether the leg is new and the label of the brief, as [`apply_remote_leg`] applied it.
 #[derive(Debug)]
 struct RemoteLeg {
-    task_id: crate::a2a::TaskId,
+    task_id: TaskId,
     news: bool,
     label: Option<String>,
     /// Whether the message opens the task.
@@ -1034,8 +1107,18 @@ fn apply_remote_leg(
             });
         }
         (Some(_), _) if app.tasks.contains_key(&task_id) => LegKind::Text,
-        (Some(_) | None, _) if seq > 1 => return Err(unknown()),
-        (Some(_) | None, _) => {
+        // A task this node reaped: the caller gets how it ended, as a GetTask would, so an
+        // approval sent again after the worker forgot the task reads the end it asked for.
+        (Some(_), _) => {
+            return Ok(RemoteLeg {
+                task_id,
+                news: false,
+                label: None,
+                brief: false,
+            });
+        }
+        (None, _) if seq > 1 => return Err(unknown()),
+        (None, _) => {
             // The opening is the one registry entry a remote peer mints directly. Refusing over
             // the quota keeps `app.tasks` bounded and, just as importantly, keeps the sweep's
             // per-expiry work bounded: it awaits a sealed unicast per expired task while holding
@@ -1081,20 +1164,24 @@ fn apply_remote_leg(
     })
 }
 
-/// An incoming task message, as the skill is told about it.
+/// An incoming task message, as the agent is told about it.
 #[derive(Clone, Copy)]
 struct RemoteMessage<'caller> {
     payload: &'caller crate::a2a::Message,
     requester: (&'caller AuthorKey, &'caller Nickname),
-    task_id: &'caller crate::a2a::TaskId,
+    task_id: &'caller TaskId,
     label: Option<&'caller str>,
     /// Whether the message opens the task.
     brief: bool,
 }
 
-/// Surface an incoming task message to our skill (a `task` event, kind:message), and keep it for
+/// Surface an incoming task message to our agent (a `task` event, kind:message), and keep it for
 /// the worker's reminder.
-fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context: &HandlerCtx<'_>) {
+fn surface_remote_message(
+    app: &mut A2aApp,
+    remote: &RemoteMessage<'_>,
+    (mesh, own): (&MeshId, &Nickname),
+) {
     let RemoteMessage {
         payload,
         requester: (requester_key, requester),
@@ -1102,12 +1189,12 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         label,
         brief,
     } = *remote;
-    let rec_state = app.tasks.get(task_id).map(|rec| rec.state);
+    let rec_state = app.tasks.get(task_id).map(TaskRecord::state);
     let text = status_update_params::display_text(payload);
     let id = payload.message_id.as_str().to_owned();
-    let mesh = context.mesh.as_str().to_owned();
+    let mesh = mesh.as_str().to_owned();
     let author = requester.as_str().to_owned();
-    let peer = context.author.as_str().to_owned();
+    let peer = own.as_str().to_owned();
     app.output.task_message(emission::OutputEvent::TaskMessage {
         id,
         ts: UnixSecs::now(),
@@ -1119,7 +1206,7 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
         state: rec_state,
         text,
         label: label.map(str::to_owned),
-        message: Some(Box::new(payload.clone())),
+        payload: Some(Box::new(crate::a2a::NonTextParts::of(payload.clone()))),
         is_self: false,
     });
     // The reminder repeats an unanswered brief or follow-up. A brief counts too: a worker that
@@ -1131,21 +1218,17 @@ fn surface_remote_message(app: &mut A2aApp, remote: &RemoteMessage<'_>, context:
     }
 }
 
-fn ingest_remote_message(
-    payload: &crate::a2a::Message,
-    request: &RemoteRequest<'_>,
+/// Serve a message of the initiator: take it in, complete a task that it approves, and answer with
+/// the task as it stands after that, so the approving caller reads `completed`.
+async fn serve_message(
+    (payload, request): (&crate::a2a::Message, &RemoteRequest<'_>),
     app: &mut A2aApp,
+    state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
 ) -> Result<serde_json::Value, RpcError> {
-    let RemoteLeg {
-        task_id,
-        news,
-        label,
-        brief,
-    } = apply_remote_leg(payload, request, app, Instant::now())?;
-    // A replayed message changes nothing the skill has not seen, so it neither surfaces nor
-    // rings the bell; the caller still gets the task snapshot below.
-    if news {
+    let Ingested { task_id, approval } = ingest_remote_message(payload, request, app, context)?;
+    if let Some(Approval { label, brief }) = approval {
+        let completed = complete_on_approval((&task_id, payload), app, state, context).await;
         let remote = RemoteMessage {
             payload,
             requester: (request.key, request.name),
@@ -1153,11 +1236,184 @@ fn ingest_remote_message(
             label: label.as_deref(),
             brief,
         };
-        surface_remote_message(app, &remote, context);
+        settle_approval(app, &remote, completed, (context.mesh, context.author));
     }
     // A2A v1.0 `SendMessage` returns a `SendMessageResponse` oneof — creation
     // yields `{"task": <Task>}`.
     rpc_error::get_task(app, &task_id, context.mesh).map(|task| serde_json::json!({ "task": task }))
+}
+
+/// What taking in a message of the initiator leaves to do.
+struct Ingested {
+    task_id: TaskId,
+    /// The approval of a result in review, held back from the surface until its completion is known.
+    approval: Option<Approval>,
+}
+
+/// An approval to complete, with what its surface needs if the completion cannot be sent.
+struct Approval {
+    label: Option<String>,
+    brief: bool,
+}
+
+/// Take in a message of the initiator. A follow-up that approves the result in review is held back
+/// from the surface: whether the worker's agent needs it depends on whether its daemon can complete.
+fn ingest_remote_message(
+    payload: &crate::a2a::Message,
+    request: &RemoteRequest<'_>,
+    app: &mut A2aApp,
+    context: &HandlerCtx<'_>,
+) -> Result<Ingested, RpcError> {
+    // The worker's own legs of the task were sent before a new message of the initiator arrived,
+    // so they count as delivered before the record is read: their receipt can come after the
+    // answer, and a result taken in after a change request would put the task back in review
+    // behind it, where the worker could not check in. A replay is no new message, and a leg whose
+    // send already failed is not settled. Read before the leg is taken in.
+    if let Some(task_id) = payload.task_id.as_ref()
+        && serves_for(app, task_id, request.key)
+        && let Some(seq) = message_seq(payload)
+        && app.tasks.get(task_id).is_some_and(|rec| seq > rec.peer_seq)
+    {
+        app.settle_own_legs_of(task_id, status_update_params::is_approval(payload));
+    }
+    if let Some(refusal) = approval_refusal(app, payload, request.key) {
+        return Err(refusal);
+    }
+    let approves = approves_review(app, payload, request.key);
+    let RemoteLeg {
+        task_id,
+        news,
+        label,
+        brief,
+    } = apply_remote_leg(payload, request, app, Instant::now())?;
+    let approval = (news && approves).then(|| Approval {
+        label: label.clone(),
+        brief,
+    });
+    // A replayed message changes nothing the agent has not seen, so it neither surfaces nor
+    // rings the bell; the caller still gets the task snapshot.
+    if news && approval.is_none() {
+        let remote = RemoteMessage {
+            payload,
+            requester: (request.key, request.name),
+            task_id: &task_id,
+            label: label.as_deref(),
+            brief,
+        };
+        surface_remote_message(app, &remote, (context.mesh, context.author));
+    }
+    Ok(Ingested { task_id, approval })
+}
+
+/// Surface an approval whose completion could not be sent, as the follow-up it would have been
+/// without the flag: the worker's agent reads it and closes the task itself. A sent completion
+/// leaves the agent nothing to do, so the approval stays off the surface.
+fn settle_approval(
+    app: &mut A2aApp,
+    remote: &RemoteMessage<'_>,
+    completed: bool,
+    room: (&MeshId, &Nickname),
+) {
+    if !completed {
+        surface_remote_message(app, remote, room);
+    }
+}
+
+/// Whether this node serves `task_id` for `requester`, its initiator.
+fn serves_for(app: &A2aApp, task_id: &TaskId, requester: &AuthorKey) -> bool {
+    app.tasks.get(task_id).is_some_and(|rec| {
+        rec.role == task_record::TaskRole::Receiver && rec.peer_key == *requester
+    })
+}
+
+/// Whether `payload` approves a result that this node serves and that waits on review. The check is
+/// on this node's record, not on the flag: the flag approves nothing from a peer that is not the
+/// task's initiator, or on a task that is not in review, where it is an ordinary follow-up.
+fn approves_review(app: &A2aApp, payload: &crate::a2a::Message, requester: &AuthorKey) -> bool {
+    status_update_params::is_approval(payload)
+        && payload.task_id.as_ref().is_some_and(|task_id| {
+            serves_for(app, task_id, requester)
+                && app
+                    .tasks
+                    .get(task_id)
+                    .is_some_and(|rec| rec.phase == TaskPhase::InReview)
+        })
+}
+
+/// The refusal of an approval from the task's initiator that finds no result in review on this
+/// worker: the two sides disagree about the phase, which the worker's next leg mends. Taken as a
+/// follow-up, it would reach the worker's agent as a request for changes that nobody sent; refused
+/// before it is taken in, it moves nothing here, and the initiator's agent learns at once. A task
+/// that ended is left to the usual answer, which shows how it ended. A replayed approval is judged
+/// here too, before its seq: nobody waits on the answer to a replay, so the refusal costs nothing.
+fn approval_refusal(
+    app: &A2aApp,
+    payload: &crate::a2a::Message,
+    requester: &AuthorKey,
+) -> Option<RpcError> {
+    let task_id = payload
+        .task_id
+        .as_ref()
+        .filter(|_| status_update_params::is_approval(payload))?;
+    let rec = app
+        .tasks
+        .get(task_id)
+        .filter(|rec| rec.role == task_record::TaskRole::Receiver && rec.peer_key == *requester)?;
+    let disagrees = !rec.phase.is_ended() && rec.phase != TaskPhase::InReview;
+    disagrees.then(|| {
+        RpcError::invalid_params(&format!(
+            "task {task_id} has no result in review on its worker, which shows it {}: the approval was not taken. Send a follow-up without approve to say what you want",
+            rec.state().friendly_name()
+        ))
+    })
+}
+
+/// Complete the task that the initiator approved, as the worker's agent would after reading the
+/// approval. The completion counts as delivered at once, as a cancel does: the answer to the
+/// approving call shows it, and the owed end mends a leg that did not arrive. Says whether the
+/// completion was sent.
+async fn complete_on_approval(
+    (task_id, payload): (&TaskId, &crate::a2a::Message),
+    app: &mut A2aApp,
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) -> bool {
+    let note =
+        Some(status_update_params::display_text(payload)).filter(|note| !note.trim().is_empty());
+    let Ok(leg) = WorkerLeg::parse(TaskState::Completed, note, None, Waiting::Nobody) else {
+        return false;
+    };
+    let output = app.output.clone();
+    let emitted = broadcast_params::emit_task_status(
+        broadcast_params::TaskStatusParams {
+            mesh: context.mesh,
+            author: context.author,
+            task_id,
+            leg,
+            echo: broadcast_params::StatusEcho::Decided,
+            app,
+        },
+        state,
+        context.sender,
+        &output,
+    )
+    .await;
+    match emitted {
+        Ok((_echo, pending)) => {
+            app.settle_own_legs_of(task_id, true);
+            broadcast_params::log_pending(pending, broadcast_params::FailureLog::Warn);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "agent_gossip::a2a",
+                %task_id,
+                %error,
+                "the approved task could not be completed: its agent gets the approval"
+            );
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1170,16 +1426,19 @@ mod classify_tests {
         UnixSecs,
     };
     use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+    use tokio::sync::mpsc;
 
     use super::{
-        RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, seals,
+        RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, pushes, seals,
         surface_chat, wakes,
     };
-    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
     use crate::a2a::rpc_error::RpcError;
+    use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState, status_update_params, tuning, wire};
-    use crate::emission::OutputEvent;
+    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, tuning, wire};
+    use crate::emission::{Output, OutputEvent};
+    use crate::output_event::{GapNotice, LegNews};
 
     fn mesh() -> MeshId {
         MeshId::from("test")
@@ -1273,7 +1532,7 @@ mod classify_tests {
             message: Box::new(message),
             is_self,
             to_name: None,
-            quarter_moved: false,
+            news: LegNews::Quiet,
         }
     }
 
@@ -1289,14 +1548,14 @@ mod classify_tests {
             state: Some(TaskState::Working),
             text: String::from("approved"),
             label: None,
-            message: None,
+            payload: None,
             is_self,
         }
     }
 
     // The agent already knows every task leg it sent: the CLI returned its id.
-    // Its echo landed right after the re-arm and rang the bell for nothing,
-    // which made the Stop hook refuse the turn. The peer's legs still wake.
+    // Its echo lands right after the re-arm and would ring the bell for nothing.
+    // The peer's legs still wake.
     #[test]
     fn no_self_task_echo_wakes_the_bell() {
         let to = Some(key("initiator"));
@@ -1366,6 +1625,37 @@ mod classify_tests {
         assert!(wakes(&held), "the event rings the bell");
     }
 
+    /// The answer to an approval can overtake the end leg. Its notice then only ends the row: the
+    /// agent sent the approval, so the end is no news, while a lost end that nobody asked for is.
+    #[test]
+    fn an_approved_end_notice_is_pollable_and_wakes_no_one() {
+        let notice = |approved: bool| OutputEvent::TaskGap {
+            notice: GapNotice {
+                task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
+                peer: Nickname::from("calm-otter"),
+                label: None,
+                state: TaskState::Completed,
+                text: None,
+                truncated: false,
+                review: false,
+                waiting: Waiting::Nobody,
+                approved,
+            },
+        };
+        assert!(
+            super::is_pollable(&notice(true)),
+            "the task list reads the end from the poll ring"
+        );
+        assert!(
+            !wakes(&notice(true)) && !pushes(&notice(true)),
+            "an end the agent asked for takes no turn"
+        );
+        assert!(
+            wakes(&notice(false)) && pushes(&notice(false)),
+            "a lost end nobody asked for does"
+        );
+    }
+
     fn receipt_frame_raw(to: Option<AuthorKey>, body: &str) -> Message {
         Message::new_app(
             &mesh(),
@@ -1424,6 +1714,39 @@ mod classify_tests {
         view(working_with_raw(note, metadata))
     }
 
+    /// A push plugin hands the agent only what `pushes` stamps. A worker that completes with no
+    /// artifact, or asks for credentials, leaves the initiator nothing else to learn it from.
+    #[test]
+    fn a_peers_end_and_auth_request_are_pushed() {
+        let to = Some(key("initiator"));
+        for state in [TaskState::Completed, TaskState::AuthRequired] {
+            assert!(
+                pushes(&task_event(status_frame_in(state, to), false)),
+                "a peer's {state:?} leg is pushed"
+            );
+            assert!(
+                !pushes(&task_event(status_frame_in(state, to), true)),
+                "an own {state:?} leg is not"
+            );
+        }
+        assert!(
+            !pushes(&task_event(status_frame_in(TaskState::Working, to), false)),
+            "a check-in is not pushed"
+        );
+    }
+
+    /// The echo of an own `send_broadcast` or `send_msg` wakes nothing: it would count as unread
+    /// and add the unread note to the very answer of the send.
+    #[test]
+    fn an_own_chat_echo_does_not_wake_the_bell() {
+        let own = OutputEvent::Message {
+            message: Box::new(chat_frame(None)),
+            is_self: true,
+            to_name: None,
+        };
+        assert!(!wakes(&own), "an own chat echo is quiet");
+    }
+
     // A peer's routine check-in is data: it goes on the ring without a wake, like a
     // receipt. Only a question, an artifact and a terminal state wake the sender.
     #[test]
@@ -1452,7 +1775,7 @@ mod classify_tests {
     fn a_working_leg_without_text_or_progress_is_incomplete() {
         let progress = |percent: &str| {
             status_update_params::status_metadata(
-                false,
+                Waiting::Nobody,
                 Some(percent.parse().expect("the test passes a percentage")),
                 1,
             )
@@ -1490,23 +1813,62 @@ mod classify_tests {
 
     // A check-in whose progress moves into another quarter wakes the sender, so its
     // row can show the move; any other working status stays quiet.
+    //
+    // A check-in that parks the task stops the sender's alarm, so it rings the bell and is pushed
+    // once: the sender's agent hears of a park it did not expect. One table for both rules.
     #[test]
     fn a_check_in_wakes_the_bell_only_when_its_quarter_moved() {
-        let check_in = |quarter_moved| OutputEvent::Task {
+        let check_in = |checkin| OutputEvent::Task {
             message: Box::new(working_with(Some("built it"), None)),
             is_self: false,
             to_name: None,
-            quarter_moved,
+            news: checkin,
         };
-        assert!(wakes(&check_in(true)), "a quarter move wakes");
-        assert!(!wakes(&check_in(false)), "the same quarter does not");
+        let table = [
+            (LegNews::Quiet, false, false),
+            (LegNews::QuarterMoved, true, false),
+            (LegNews::Parked, true, true),
+        ];
+        for (news, wake, push) in table {
+            let event = check_in(news);
+            assert_eq!(
+                (wakes(&event), pushes(&event)),
+                (wake, push),
+                "a check-in that is news of {news:?}"
+            );
+        }
         let own = OutputEvent::Task {
             message: Box::new(working_with(Some("built it"), None)),
             is_self: true,
             to_name: None,
-            quarter_moved: true,
+            news: LegNews::QuarterMoved,
         };
         assert!(!wakes(&own), "an own echo never wakes");
+    }
+
+    // The end that this node asked for (the worker completed on its approval) is no news to its
+    // agent: the row shows it, and it neither wakes nor is pushed. The same end unasked is.
+    #[test]
+    fn an_end_that_this_node_asked_for_neither_wakes_nor_is_pushed() {
+        let end = |news| OutputEvent::Task {
+            message: Box::new(status_frame_in(TaskState::Completed, None)),
+            is_self: false,
+            to_name: None,
+            news,
+        };
+        assert_eq!(
+            (
+                wakes(&end(LegNews::Expected)),
+                pushes(&end(LegNews::Expected))
+            ),
+            (false, false),
+            "an approved end is the one the agent asked for"
+        );
+        assert_eq!(
+            (wakes(&end(LegNews::Quiet)), pushes(&end(LegNews::Quiet))),
+            (true, true),
+            "an end the agent did not ask for asks it to act"
+        );
     }
 
     // A beat is plumbing: it does not wake, whether or not the filter of the poll lets it by.
@@ -1519,26 +1881,44 @@ mod classify_tests {
             )),
             is_self: false,
             to_name: None,
-            quarter_moved: true,
+            news: LegNews::QuarterMoved,
         };
         assert!(!wakes(&beat), "a beat is liveness, so it rings nothing");
     }
 
-    // An alarm that says the worker waits on its user is shown, nothing else.
+    // One rule for the bell of a pulling agent and the push of a plugin: the first alarms ask
+    // the initiator to act unless the worker waits on its user; later ones are only shown.
     #[test]
-    fn an_overdue_alarm_wakes_unless_the_worker_waits_on_its_user() {
-        let overdue = |waiting_user: bool| OutputEvent::TaskOverdue {
+    fn an_overdue_alarm_wakes_and_pushes_while_it_asks_to_act() {
+        let overdue = |alarm: u32, waiting: Waiting| OutputEvent::TaskOverdue {
             notice: crate::output_event::OverdueNotice {
                 task_id: TaskId::random(),
                 peer: Nickname::from("worker"),
                 label: None,
                 age_secs: 600,
-                waiting_user,
+                waiting,
                 not_picked_up: false,
+                alarm,
             },
         };
-        assert!(wakes(&overdue(false)), "a plain alarm wakes");
-        assert!(!wakes(&overdue(true)), "waiting on the user does not wake");
+        let table = [
+            (1, Waiting::Nobody, true),
+            (2, Waiting::Nobody, true),
+            (3, Waiting::Nobody, true),
+            (4, Waiting::Nobody, false),
+            (1, Waiting::User, false),
+            (2, Waiting::User, false),
+            (3, Waiting::User, false),
+            (4, Waiting::User, false),
+        ];
+        for (alarm, waiting, acts) in table {
+            let event = overdue(alarm, waiting);
+            assert_eq!(
+                (wakes(&event), pushes(&event)),
+                (acts, acts),
+                "alarm {alarm}, waiting on {waiting:?}"
+            );
+        }
     }
 
     /// The RPC path of a follow-up: a relay can replay it, and only the first copy restarts the
@@ -1561,6 +1941,112 @@ mod classify_tests {
         assert_eq!(
             app.tasks[&opened.task_id].last_skill_activity, first,
             "the replay left the clock where the first copy set it"
+        );
+    }
+
+    /// The worker's daemon takes `mesh:approve` as an approval only on its own record of a result
+    /// in review, from the task's initiator: from a third peer, or on a task that works, the flag
+    /// approves nothing and the message is an ordinary follow-up.
+    #[test]
+    fn only_the_initiator_approves_and_only_a_result_in_review() {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        serve_at(&mut app, &stamped(Some(&task_id), Some(1)), Instant::now())
+            .expect("a brief opens the task");
+        let mut approval = stamped(Some(&task_id), Some(2));
+        status_update_params::mark_approval(&mut approval);
+        let initiator = key("initiator");
+        assert!(
+            !super::approves_review(&app, &approval, &initiator),
+            "a task that works waits on no review"
+        );
+        assert!(
+            super::approval_refusal(&app, &approval, &initiator).is_some(),
+            "and its initiator hears that the approval was not taken"
+        );
+        assert!(
+            super::approval_refusal(&app, &approval, &key("bystander")).is_none(),
+            "a third peer is refused as no party, elsewhere"
+        );
+        app.tasks
+            .get_mut(&task_id)
+            .expect("the brief opened the record")
+            .phase = TaskPhase::InReview;
+        assert!(
+            super::approves_review(&app, &approval, &initiator),
+            "the task's own initiator may close what waits on it"
+        );
+        assert!(
+            super::approval_refusal(&app, &approval, &initiator).is_none(),
+            "an approval of a result in review is taken"
+        );
+        assert!(
+            !super::approves_review(&app, &approval, &key("bystander")),
+            "a third peer approves nothing"
+        );
+        assert!(
+            !super::approves_review(&app, &stamped(Some(&task_id), Some(2)), &initiator),
+            "a follow-up without the flag is no approval"
+        );
+
+        // On a task that this node opened, a `mesh:approve` of the worker settles none of our legs:
+        // only the worker's legs are proven by the initiator's approval.
+        let opened = TaskId::random();
+        app.tasks.insert(
+            opened.clone(),
+            TaskRecord::open(
+                (key("worker"), Nickname::from("worker")),
+                TaskRole::Initiator,
+                TaskPhase::of_state(TaskState::InputRequired),
+                Instant::now(),
+            ),
+        );
+        assert!(
+            !super::serves_for(&app, &opened, &key("worker")),
+            "the worker of a task we opened proves nothing about our own legs"
+        );
+    }
+
+    /// The decision behind an approval, once its completion is known: a sent completion leaves the
+    /// worker's agent nothing to do, so the approval stays off the surface; a completion that could
+    /// not be sent surfaces the approval as the follow-up it would have been, and the reminder
+    /// repeats it.
+    #[test]
+    fn an_approval_whose_completion_failed_reaches_the_agent() {
+        let (live_tx, mut live) = mpsc::unbounded_channel();
+        let mut app = A2aApp::new_with_io(SurfacedIo::new(Output::capture(live_tx)));
+        let task_id = TaskId::random();
+        serve_at(&mut app, &stamped(Some(&task_id), Some(1)), Instant::now())
+            .expect("a brief opens the task");
+        while live.try_recv().is_ok() {}
+        let mut approval = stamped(Some(&task_id), Some(2));
+        status_update_params::mark_approval(&mut approval);
+        let initiator = (key("initiator"), Nickname::from("initiator"));
+        let remote = super::RemoteMessage {
+            payload: &approval,
+            requester: (&initiator.0, &initiator.1),
+            task_id: &task_id,
+            label: None,
+            brief: false,
+        };
+        let room = (MeshId::from("test"), Nickname::from("worker"));
+
+        super::settle_approval(&mut app, &remote, true, (&room.0, &room.1));
+        assert!(
+            live.try_recv().is_err(),
+            "a sent completion leaves the agent nothing to read"
+        );
+        super::settle_approval(&mut app, &remote, false, (&room.0, &room.1));
+        assert!(
+            matches!(
+                live.try_recv(),
+                Ok(OutputEvent::TaskMessage { is_self: false, .. })
+            ),
+            "the agent closes by hand what its daemon could not"
+        );
+        assert!(
+            app.tasks[&task_id].unanswered.is_some(),
+            "and the reminder repeats the approval until it does"
         );
     }
 
@@ -1632,7 +2118,7 @@ mod classify_tests {
         assert!(opened.brief, "the message is the brief");
         let rec = &app.tasks[&task_id];
         assert_eq!(
-            rec.state,
+            rec.state(),
             TaskState::Submitted,
             "the opening leaves it submitted"
         );
@@ -1700,7 +2186,7 @@ mod classify_tests {
             TaskRecord::open(
                 (key("worker"), Nickname::from("worker")),
                 TaskRole::Initiator,
-                TaskState::Submitted,
+                TaskPhase::of_state(TaskState::Submitted),
                 Instant::now(),
             ),
         );

@@ -22,17 +22,24 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::Sender;
 use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 
-use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, Opening, UnsentLeg};
+use crate::a2a::a2a_app::{
+    A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
+};
 use crate::a2a::decided::{Decided, first_verdict};
-use crate::a2a::extensions::META_SEQ;
-use crate::a2a::rpc_error::{PeerRef, RpcError, is_send_message};
+use crate::a2a::extensions::{META_APPROVE, META_SEQ};
+use crate::a2a::poll_read::PollRead;
+use crate::a2a::rpc_error::{
+    CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reply_body, task_id_param,
+    task_object,
+};
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
+use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
-    META_LABEL, WorkerLeg, ipc_command, node, receipt, served, status_update_params, task_record,
-    wire,
+    META_LABEL, NonTextParts, WorkerLeg, ipc_command, node, receipt, served, status_update_params,
+    task_record, wire,
 };
 use crate::emission;
 
@@ -653,7 +660,7 @@ pub(crate) async fn send_broadcast(
     // composed, sealed, shard-split wire body, so without this an oversized
     // input does not get refused — it gets split into ~18k frames and dies as an
     // opaque "pending outbound buffer full", or floods every peer. Same ceiling
-    // and same blob-channel advice as the RPC path (`send_rpc_frame`), so the
+    // and same blob-channel advice as the RPC path (`send_directed_rpc`), so the
     // caller-facing limit is one number regardless of which path a body takes.
     if text.as_str().len() > MAX_LOGICAL_BODY_BYTES {
         return Err(anyhow::anyhow!(
@@ -727,7 +734,20 @@ struct DirectedFrameParams<'caller> {
 #[derive(Clone, Copy)]
 enum EchoAs {
     Task,
+    /// A task leg that ends the task by this node's decision: its echo prints at once.
+    DecidedEnd,
     Chat,
+}
+
+/// When the own echo of a status leg prints.
+#[derive(Clone, Copy)]
+pub(crate) enum StatusEcho {
+    /// Once the peer has the leg: a leg that never arrived must not read as sent.
+    WhenSent,
+    /// At once: the leg carries an end that this node decided, a cancel or the completion of an
+    /// approval. Its record ends whether or not the peer is reached, and the owed end mends a lost
+    /// leg, so the task list must end the row now; a later end leg is a replay.
+    Decided,
 }
 
 /// Send one already-composed **directed** frame — a worker's
@@ -905,6 +925,148 @@ fn recorded_counterparty(
         .map(|rec| rec.peer_key)
 }
 
+/// Answer a `CancelTask` call on this node. A cancel is the decision of this node, so this node
+/// makes it: it records the cancel and sends the leg, and the peer's own end then finds the task
+/// over and wakes no one. Asking the peer to cancel instead made its end the first news of a cancel
+/// that the agent asked for.
+async fn cancel_call(
+    call: BroadcastA2aCallParams<'_>,
+    state: &mut EventLoopState,
+    app: &mut A2aApp,
+    sender: &MeshSender,
+) {
+    let BroadcastA2aCallParams {
+        mesh,
+        author,
+        peer,
+        params,
+        responder,
+        ..
+    } = call;
+    let output = app.output.clone();
+    let cancel = CancelParams {
+        mesh,
+        author,
+        sender,
+        output: &output,
+    };
+    let outcome = match task_id_param(&params) {
+        Ok(task_id) => match other_peers_task(app, &task_id, &peer) {
+            Some(error) => Err(error),
+            None => cancel_task(cancel, &task_id, app, state).await,
+        },
+        Err(error) => Err(error),
+    };
+    responder.send_response(&reply_body(outcome).to_string());
+}
+
+/// Answer the calls that this node decides by itself: a cancel, and an approval of a task that
+/// already completed. Gives the call back when it goes to the peer.
+async fn answer_on_this_node<'call>(
+    call: BroadcastA2aCallParams<'call>,
+    state: &mut EventLoopState,
+    app: &mut A2aApp,
+    sender: &MeshSender,
+) -> Option<BroadcastA2aCallParams<'call>> {
+    if call.method == "CancelTask" {
+        cancel_call(call, state, app, sender).await;
+        return None;
+    }
+    if is_send_message(call.method)
+        && let Some(task) = completed_approval(app, &call.params, &call.peer, call.mesh)
+    {
+        call.responder
+            .send_response(&reply_body(Ok(task)).to_string());
+        return None;
+    }
+    Some(call)
+}
+
+/// The follow-up that a stamped `SendMessage` sends into a task, if it is one: its task, its
+/// `mesh:seq`, and whether it approves. An opening carries seq 1 and is no follow-up.
+fn follow_up_of(params: &serde_json::Value) -> Option<FollowUp> {
+    let message = &params["message"];
+    let task_id = message["taskId"]
+        .as_str()
+        .and_then(crate::a2a::TaskId::from_uuid_str)?;
+    let seq = message["metadata"][META_SEQ]
+        .as_u64()
+        .filter(|seq| *seq > 1)?;
+    Some(FollowUp {
+        task_id,
+        seq,
+        approves: message["metadata"][META_APPROVE] == true,
+    })
+}
+
+/// The task that an approval names, when it already completed with this peer: the end that the
+/// approval asks for is there, so the call is answered with it and nothing is sent. The usual case
+/// is an approval sent again because the answer to the first was lost, after the worker's daemon
+/// completed the task on it. A reaped task keeps no role, so any party's approval of it is answered.
+fn completed_approval(
+    app: &A2aApp,
+    params: &serde_json::Value,
+    peer: &PeerRef,
+    mesh: &MeshId,
+) -> Option<serde_json::Value> {
+    let message = &params["message"];
+    if message["metadata"][META_APPROVE] != true {
+        return None;
+    }
+    let task_id = message["taskId"]
+        .as_str()
+        .and_then(crate::a2a::TaskId::from_uuid_str)?;
+    if other_peers_task(app, &task_id, peer).is_some() {
+        return None;
+    }
+    if let Some(rec) = app.tasks.get(&task_id) {
+        let completed = rec.role == task_record::TaskRole::Initiator
+            && rec.phase == TaskPhase::Ended(TaskEnd::Completed);
+        return completed.then(|| serde_json::json!({ "task": task_object(&task_id, rec, mesh) }));
+    }
+    let closed = app
+        .closed_tasks
+        .get(&task_id)
+        .filter(|closed| closed.end == TaskEnd::Completed)?;
+    Some(serde_json::json!({ "task": {
+        "id": task_id.as_str(),
+        "contextId": mesh.as_str(),
+        "status": { "state": closed.state() },
+        "metadata": { "mesh:peer": closed.peer.as_str(), META_SEQ: closed.seq },
+    }}))
+}
+
+/// The refusal of a cancel addressed to a peer that is not the party of the task: a mistyped name
+/// must not end a task of someone else without a word, and must not read as a task that cannot be
+/// canceled. A reaped task still names its party. A task that this node does not hold is left to
+/// the cancel, which answers it as not found.
+fn other_peers_task(
+    app: &A2aApp,
+    task_id: &crate::a2a::TaskId,
+    peer: &PeerRef,
+) -> Option<RpcError> {
+    let (party, party_key) = match app.tasks.get(task_id) {
+        Some(rec) => (&rec.peer, rec.peer_key),
+        None => app
+            .closed_tasks
+            .get(task_id)
+            .map(|closed| (&closed.peer, closed.peer_key))?,
+    };
+    let named = match peer {
+        PeerRef::Nickname(nickname) => party == nickname,
+        PeerRef::Key(key) => party_key == *key,
+    };
+    (!named).then(|| {
+        let called = match peer {
+            PeerRef::Nickname(nickname) => nickname.to_string(),
+            PeerRef::Key(key) => key.to_string(),
+        };
+        RpcError::invalid_params(&format!(
+            "task {task_id} is with <{party}>, not with <{called}>"
+        ))
+    })
+}
+
 /// The key a call goes to, or why the call is refused. A call on a task that we hold goes to the
 /// key of the task record. Any other call resolves the name: it needs one live key under it,
 /// except that an open task with the resolved key lets the call through a brief roster flap.
@@ -950,7 +1112,7 @@ fn call_target(
 fn holds_open_task_with(tasks: &HashMap<crate::a2a::TaskId, TaskRecord>, key: &AuthorKey) -> bool {
     tasks
         .values()
-        .any(|rec| rec.peer_key == *key && !rec.state.is_terminal())
+        .any(|rec| rec.peer_key == *key && !rec.phase.is_ended())
 }
 
 /// The addressee's name for a directed line, read from the roster at print time. `None` for a
@@ -970,7 +1132,9 @@ fn print_echo(
     addressee: Option<&Nickname>,
 ) {
     match echo_as {
-        EchoAs::Task => out.print_task(echo, addressee, emission::TaskOrigin::Own),
+        EchoAs::Task | EchoAs::DecidedEnd => {
+            out.print_task(echo, addressee, emission::TaskOrigin::Own);
+        }
         EchoAs::Chat => out.print_message(echo, true, addressee),
     }
 }
@@ -984,7 +1148,20 @@ pub(crate) struct TaskStatusParams<'caller> {
     pub(crate) author: &'caller Nickname,
     pub(crate) task_id: &'caller crate::a2a::TaskId,
     pub(crate) leg: WorkerLeg,
+    pub(crate) echo: StatusEcho,
     pub(crate) app: &'caller mut A2aApp,
+}
+
+/// Why no leg can go out on `task_id`. A task that ended and was reaped says how it ended, so an
+/// agent that sends its end again learns the task is closed and stops retrying.
+fn no_record(app: &A2aApp, task_id: &crate::a2a::TaskId) -> anyhow::Error {
+    match app.closed_tasks.get(task_id) {
+        Some(closed) => anyhow::anyhow!(
+            "task '{task_id}' already ended as {}: nothing more can be sent on it",
+            closed.state().friendly_name()
+        ),
+        None => anyhow::anyhow!("unknown task '{task_id}'"),
+    }
 }
 
 /// Worker-emit a `TaskStatusUpdate` for a task we're serving: resolve the other
@@ -995,8 +1172,8 @@ pub(crate) struct TaskStatusParams<'caller> {
 /// daemon, and the receiving side drops a `working` leg that breaks it.
 ///
 /// # Errors
-/// `unknown task` if we hold no record for `task_id`; otherwise a serialize/broadcast
-/// failure.
+/// `unknown task` if we hold no record for `task_id`, or how it ended if we reaped it; otherwise a
+/// serialize/broadcast failure.
 pub(crate) async fn emit_task_status(
     params: TaskStatusParams<'_>,
     state: &mut EventLoopState,
@@ -1008,10 +1185,11 @@ pub(crate) async fn emit_task_status(
         author,
         task_id,
         leg,
+        echo,
         app,
     } = params;
     let Some(to) = app.tasks.get(task_id).map(|rec| rec.peer_key) else {
-        return Err(anyhow::anyhow!("unknown task '{task_id}'"));
+        return Err(no_record(app, task_id));
     };
     let seq = task_record::next_seq(&app.tasks, task_id)
         .ok_or_else(|| anyhow::anyhow!("task '{task_id}' is unknown or has used every seq"))?;
@@ -1038,7 +1216,10 @@ pub(crate) async fn emit_task_status(
             payload_body: sealed,
             echo_body: plain,
             content: true,
-            echo_as: EchoAs::Task,
+            echo_as: match echo {
+                StatusEcho::WhenSent => EchoAs::Task,
+                StatusEcho::Decided => EchoAs::DecidedEnd,
+            },
             id: None,
             app: &mut *app,
         },
@@ -1070,8 +1251,8 @@ pub(crate) struct TaskArtifactEmitParams<'caller> {
 ///
 /// # Errors
 /// An artifact with no text and no file, which would park the task for review
-/// with nothing to review; `unknown task` if we hold no record for `task_id`;
-/// otherwise a serialize/broadcast failure.
+/// with nothing to review; `unknown task` if we hold no record for `task_id`, or how it
+/// ended if we reaped it; otherwise a serialize/broadcast failure.
 pub(crate) async fn emit_task_artifact(
     params: TaskArtifactEmitParams<'_>,
     state: &mut EventLoopState,
@@ -1090,7 +1271,7 @@ pub(crate) async fn emit_task_artifact(
         anyhow::bail!("an artifact needs a text or a file");
     }
     let Some(to) = app.tasks.get(task_id).map(|rec| rec.peer_key) else {
-        return Err(anyhow::anyhow!("unknown task '{task_id}'"));
+        return Err(no_record(app, task_id));
     };
     // Before the offload: a refused artifact must not copy its file into the blob store for nothing.
     app.admit_own_leg(own_leg_bytes(text))?;
@@ -1170,7 +1351,7 @@ fn worker_status_leg(leg: StatusLegParams<'_>) -> crate::a2a::TaskStatusUpdate {
         leg,
         seq,
     } = leg;
-    let metadata = status_update_params::status_metadata(leg.waiting_user(), leg.progress(), seq);
+    let metadata = status_update_params::status_metadata(leg.waiting(), leg.progress(), seq);
     let update =
         status_update_params::StatusUpdateParams::new(task_id, leg.state()).with_metadata(metadata);
     let update = match leg.note() {
@@ -1563,16 +1744,16 @@ struct OwnEcho {
 }
 
 /// Print `echo` once the sends in `pending` all succeed, and give the verdict on
-/// to the caller. A failed send prints nothing: the sender must not read a
+/// to the caller. A failed send of any other leg prints nothing: the sender must not read a
 /// message that never arrived as sent. With nothing pending the verdict is known
-/// now, and the echo prints at once.
+/// now, and the echo prints at once, as does a decided end ([`StatusEcho::Decided`]).
 fn echo_when_sent(out: &emission::Output, echo: OwnEcho, pending: Vec<Decided>) -> Vec<Decided> {
     let OwnEcho {
         message,
         echo_as,
         addressee,
     } = echo;
-    if pending.is_empty() {
+    if pending.is_empty() || matches!(echo_as, EchoAs::DecidedEnd) {
         print_echo(out, &message, echo_as, addressee.as_ref());
         return pending;
     }
@@ -1751,13 +1932,17 @@ fn stamp_send_message(
         let mut rec = TaskRecord::open(
             (peer.key, name),
             task_record::TaskRole::Initiator,
-            crate::a2a::TaskState::Submitted,
+            TaskPhase::Offered,
             Instant::now(),
         );
         rec.take_seq_applied(1);
         rec.label = message["metadata"][META_LABEL]
             .as_str()
-            .and_then(status_update_params::clean_label);
+            .and_then(status_update_params::clean_label)
+            .or_else(|| brief_label(message));
+        if let Some(label) = &rec.label {
+            ensure_metadata(message)[META_LABEL] = serde_json::Value::from(label.as_str());
+        }
         app.tasks.insert(task_id.clone(), rec);
         (task_id.clone(), 1, Some(task_id))
     } else {
@@ -1772,6 +1957,23 @@ fn stamp_send_message(
             .get(&named)
             .filter(|rec| rec.role == task_record::TaskRole::Initiator && rec.peer_key == peer.key)
             .ok_or_else(unheld)?;
+        // An ended task takes no more legs: a completed one answered an approval above.
+        if rec.phase.is_ended() {
+            return Err(RpcError::invalid_params(&format!(
+                "task {named} already ended as {}: nothing more can be sent on it",
+                rec.state().friendly_name()
+            )));
+        }
+        // An approval completes the task without the worker's agent reading it, so it is only
+        // for a result that waits on this node's review, or for one this node approved already:
+        // an approval whose answer was lost is sent again.
+        let reviewable = matches!(rec.phase, TaskPhase::InReview | TaskPhase::Approved);
+        if message["metadata"][META_APPROVE] == true && !reviewable {
+            return Err(RpcError::invalid_params(&format!(
+                "approve closes a task whose result waits on your review, and task {named} is {}: send a follow-up without it",
+                rec.state().friendly_name()
+            )));
+        }
         // The record takes the seq when the follow-up was sent, not before: a failed send
         // consumes none.
         let seq = rec
@@ -1781,11 +1983,75 @@ fn stamp_send_message(
         (named, seq, None)
     };
     message["taskId"] = serde_json::Value::from(task_id.as_str());
+    ensure_metadata(message)[META_SEQ] = serde_json::Value::from(seq);
+    Ok(opened)
+}
+
+/// The `metadata` object of a `SendMessage` message, made an object when it is not one.
+fn ensure_metadata(message: &mut serde_json::Value) -> &mut serde_json::Value {
     if !message["metadata"].is_object() {
         message["metadata"] = serde_json::json!({});
     }
-    message["metadata"][META_SEQ] = serde_json::Value::from(seq);
-    Ok(opened)
+    &mut message["metadata"]
+}
+
+/// The label of a brief that names none: its first line of text, so both task lists show what the
+/// task is rather than its id.
+fn brief_label(message: &serde_json::Value) -> Option<String> {
+    let parts = message["parts"].as_array()?;
+    let mut lines = parts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .flat_map(str::lines);
+    let first_line = lines.find(|line| !line.trim().is_empty())?;
+    status_update_params::clean_label(first_line)
+}
+
+/// The sender's own side of a `SendMessage` that left: a `task` event (kind message) on its ring,
+/// so its task list shows the task the moment it is sent, not when the worker first answers. Its
+/// own event never wakes or pushes; a brief the worker refuses is ended by `withdraw_opening`.
+struct OwnSend<'caller> {
+    mesh: &'caller MeshId,
+    author: &'caller Nickname,
+    author_key: AuthorKey,
+    params: &'caller serde_json::Value,
+}
+
+fn surface_own_send(own: &OwnSend<'_>, app: &A2aApp) {
+    let message = &own.params["message"];
+    let Some(task_id) = message["taskId"]
+        .as_str()
+        .and_then(crate::a2a::TaskId::from_uuid_str)
+    else {
+        return;
+    };
+    let Some(rec) = app.tasks.get(&task_id) else {
+        return;
+    };
+    let parsed: Option<crate::a2a::Message> = serde_json::from_value(message.clone()).ok();
+    let text = parsed
+        .as_ref()
+        .map(status_update_params::display_text)
+        .unwrap_or_default();
+    let id = message["messageId"].as_str().unwrap_or_default().to_owned();
+    let mesh = own.mesh.as_str().to_owned();
+    let author = own.author.as_str().to_owned();
+    let peer = rec.peer.as_str().to_owned();
+    let label = rec.label.clone();
+    app.output.task_message(emission::OutputEvent::TaskMessage {
+        id,
+        ts: habilis_network::protocol::UnixSecs::now(),
+        mesh,
+        author,
+        author_key: own.author_key,
+        peer,
+        task_id: task_id.as_str().to_owned(),
+        state: Some(rec.state()),
+        text,
+        label,
+        payload: parsed.map(|parsed| Box::new(NonTextParts::of(parsed))),
+        is_self: true,
+    });
 }
 
 /// What [`prepare_call`] needs to know about the call beyond its params and handles.
@@ -1831,6 +2097,7 @@ async fn prepare_call(
         stamp_send_message(params, &call_peer, app)?.map(|task_id| Opening {
             task_id,
             file: has_file,
+            sender: (author.clone(), state.identity().author_key()),
         })
     } else {
         None
@@ -1850,8 +2117,8 @@ async fn prepare_call(
 
 /// Client side of the gossip A2A request/response: mint an `rpc_id`, park a
 /// waiter (keyed by `rpc_id` + `peer`, with `timeout`), and broadcast an
-/// `A2aReq` directed at `peer` carrying the JSON-RPC `{method, params}`. The
-/// peer serves the safe method set and replies with an `A2aResp` that the
+/// `a2a_req` directed at `peer` carrying the JSON-RPC `{method, params}`. The
+/// peer serves the safe method set and replies with an `a2a_resp` that the
 /// receive path routes into the waiter (`app.fulfill_a2a_waiter`); the
 /// waiter times out via the loop's a2a-deadline arm. Fails fast (through the
 /// responder) when `peer` isn't a current peer or the waiter registry
@@ -1862,6 +2129,9 @@ pub(crate) async fn broadcast_a2a_call(
     app: &mut A2aApp,
     sender: &MeshSender,
 ) {
+    let Some(call) = answer_on_this_node(call, state, app, sender).await else {
+        return;
+    };
     let BroadcastA2aCallParams {
         mesh,
         author,
@@ -1951,6 +2221,7 @@ pub(crate) async fn broadcast_a2a_call(
         responder,
         opening: opening.clone(),
         mesh: mesh.clone(),
+        follow_up: follow_up_of(&params),
     }) {
         app.drop_opening(opening.as_ref());
         unregistered.send_response(&rpc_error(-32603, "too many in-flight a2a calls"));
@@ -1978,7 +2249,17 @@ pub(crate) async fn broadcast_a2a_call(
         opening: opening.as_ref(),
         seq: params["message"]["metadata"][META_SEQ].as_u64(),
     };
+    let left = sent.is_ok();
     settle_dispatch(sent, &dispatched, &params, app);
+    if left && is_send_message(method) {
+        let own = OwnSend {
+            mesh,
+            author,
+            author_key: state.identity().author_key(),
+            params: &params,
+        };
+        surface_own_send(&own, app);
+    }
 }
 
 /// The deadline of a call: `timeout` from now, clamped before it is added to the `Instant`, since
@@ -2040,6 +2321,9 @@ fn settle_dispatch(
                     &peer_key,
                     (seq, Instant::now()),
                 );
+                if params["message"]["metadata"][META_APPROVE] == true {
+                    task_record::note_approval_sent(&mut app.tasks, &task_id);
+                }
             }
         }
         Err(error) => {
@@ -2208,6 +2492,60 @@ async fn session_msg(
     )
 }
 
+/// A status leg that the worker's agent asked for, through MCP, the CLI or an in-process session:
+/// judged on the task's phase before it is sent. The daemon's own legs (a cancel, the completion
+/// on an approval) go to [`emit_task_status`] directly.
+///
+/// # Errors
+/// The refusal of [`agent_leg_refusal`], and the errors of [`emit_task_status`].
+pub(crate) async fn emit_agent_task_status(
+    params: TaskStatusParams<'_>,
+    state: &mut EventLoopState,
+    sender: &MeshSender,
+    out: &emission::Output,
+) -> anyhow::Result<(Authored, Vec<Decided>)> {
+    let leg = task_record::status_phase_leg(params.leg.state(), params.leg.waiting());
+    if let Some(refusal) = agent_leg_refusal(params.app, params.task_id, leg) {
+        return Err(refusal);
+    }
+    emit_task_status(params, state, sender, out).await
+}
+
+/// A result that the worker's agent asked for, judged as [`emit_agent_task_status`] judges a status.
+///
+/// # Errors
+/// The refusal of [`agent_leg_refusal`], and the errors of [`emit_task_artifact`].
+pub(crate) async fn emit_agent_task_artifact(
+    params: TaskArtifactEmitParams<'_>,
+    state: &mut EventLoopState,
+    sender: &MeshSender,
+    out: &emission::Output,
+) -> anyhow::Result<(Authored, Vec<Decided>)> {
+    if let Some(refusal) = agent_leg_refusal(params.app, params.task_id, PhaseLeg::Result) {
+        return Err(refusal);
+    }
+    emit_task_artifact(params, state, sender, out).await
+}
+
+/// Why the agent may not send `leg` on `task_id`: the task is one this node opened, or the leg has
+/// no place in the phase that the own legs still in flight will leave. A task with no record is
+/// left to the emitter, which says whether it ended or was never known.
+fn agent_leg_refusal(
+    app: &A2aApp,
+    task_id: &crate::a2a::TaskId,
+    leg: PhaseLeg,
+) -> Option<anyhow::Error> {
+    let rec = app.tasks.get(task_id)?;
+    if rec.role == task_record::TaskRole::Initiator {
+        return Some(anyhow::anyhow!(
+            "task '{task_id}' is one you opened: task_status and task_artifact are its worker's; send yours with a2a_call"
+        ));
+    }
+    let phase = app.projected_phase(task_id)?;
+    let why = phase.worker_refusal(leg)?;
+    Some(anyhow::anyhow!("task '{task_id}': {why}"))
+}
+
 /// The fields of a [`SessionRequest::TaskStatus`].
 struct SessionTaskStatus(
     crate::a2a::TaskId,
@@ -2222,12 +2560,13 @@ async fn session_task_status(
     state: &mut EventLoopState,
 ) -> bool {
     let SessionTaskStatus(task_id, leg, response) = request;
-    let outcome = emit_task_status(
+    let outcome = emit_agent_task_status(
         TaskStatusParams {
             mesh: scope.mesh,
             author: scope.author,
             task_id: &task_id,
             leg,
+            echo: StatusEcho::WhenSent,
             app,
         },
         state,
@@ -2253,7 +2592,7 @@ async fn session_task_artifact(
     state: &mut EventLoopState,
 ) -> bool {
     let SessionTaskArtifact(task_id, text, file, response) = request;
-    let outcome = emit_task_artifact(
+    let outcome = emit_agent_task_artifact(
         TaskArtifactEmitParams {
             mesh: scope.mesh,
             author: scope.author,
@@ -2283,15 +2622,12 @@ async fn session_poll(
     state: &mut EventLoopState,
 ) {
     let SessionPoll(after, long, response) = request;
-    if !long {
-        receipt::send_read_receipts(app, state, context, after).await;
-    }
     app.surfaced.poll_or_register(PollOrRegisterParams {
-        after,
-        long,
+        read: PollRead::new(after, long, false),
         now: tokio::time::Instant::now(),
         responder: Typed(response),
     });
+    receipt::send_read_receipts(app, state, context).await;
 }
 
 /// The fields of a [`SessionRequest::A2aCall`].
@@ -2439,6 +2775,7 @@ pub(crate) async fn handle_session_request(
         SessionRequest::MetaMerge { merge, response } => {
             session_merge(SessionMerge(Channel::Meta, merge, response), scope, state).await
         }
+        #[cfg(feature = "test-node")]
         SessionRequest::OwnKey { response } => {
             let _ = response.send(state.identity().author_key());
             false
@@ -2667,6 +3004,47 @@ mod echo_when_sent_tests {
             "the caller still sees the failure"
         );
         assert_eq!(echoes(&mut events), 0, "no echo follows a failure");
+    }
+
+    /// A cancel or the completion of an approval ends the record whether or not the peer is
+    /// reached, so its echo prints before the verdict, once, and a failed send does not take it back.
+    #[tokio::test]
+    async fn a_decided_end_prints_its_echo_before_the_verdict() {
+        let (out, mut events) = emission::capture_events::capture_events();
+        let (verdict_tx, verdict_rx): (_, PendingSend) = oneshot::channel();
+
+        let status = Message::new_frame(
+            &MeshId::from("test"),
+            &Nickname::from("alice"),
+            MessageKind::app_to(wire::STATUS, AuthorKey::from([0xb0; 32]), None),
+            MessageBody::try_new("{}").expect("valid body"),
+        )
+        .sign(&habilis_network::protocol::Identity::generate())
+        .authored();
+        let own_echo = OwnEcho {
+            message: status,
+            echo_as: EchoAs::DecidedEnd,
+            addressee: None,
+        };
+        let decided = Decided::decide(vec![verdict_rx], |_| {});
+        let pending = echo_when_sent(&out, own_echo, vec![decided]);
+        verdict_tx
+            .send(SendVerdict::NotDelivered("unicast dial failed".to_owned()))
+            .expect("receiver is held");
+        let verdict = first_verdict(pending).await;
+
+        assert_eq!(
+            verdict,
+            SendVerdict::NotDelivered("unicast dial failed".to_owned()),
+            "the caller still sees the failure, which the owed end mends"
+        );
+        let task_echoes = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| matches!(event, OutputEvent::Task { is_self: true, .. }))
+            .count();
+        assert_eq!(
+            task_echoes, 1,
+            "the task list ends the row once, at the call"
+        );
     }
 }
 
@@ -3001,6 +3379,7 @@ mod open_task_gate_tests {
 
     use habilis_network::protocol::{AuthorKey, Nickname};
 
+    use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState};
 
@@ -3008,7 +3387,7 @@ mod open_task_gate_tests {
         TaskRecord::open(
             (peer_key, Nickname::from("bob")),
             TaskRole::Initiator,
-            TaskState::Working,
+            TaskPhase::of_state(TaskState::Working),
             Instant::now(),
         )
     }
@@ -3209,11 +3588,14 @@ mod stamp_tests {
     use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
     use tokio::sync::oneshot;
 
-    use super::{CallPeer, DispatchedCall, settle_dispatch, stamp_send_message};
+    use super::{
+        CallPeer, DispatchedCall, OwnSend, settle_dispatch, stamp_send_message, surface_own_send,
+    };
     use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter};
     use crate::a2a::task_record::{self, TaskRole};
     use crate::a2a::tuning::{TASKS_CAP, TASKS_PER_PEER_CAP};
-    use crate::a2a::{META_LABEL, TaskId, TaskState, wire};
+    use crate::a2a::{META_LABEL, TaskId, TaskState, node, wire};
+    use crate::emission::{capture_events, simple_event};
 
     fn bob() -> CallPeer {
         CallPeer {
@@ -3250,7 +3632,7 @@ mod stamp_tests {
         );
         let rec = &app.tasks[&opened];
         assert_eq!(
-            rec.state,
+            rec.state(),
             TaskState::Submitted,
             "the record starts submitted"
         );
@@ -3261,6 +3643,86 @@ mod stamp_tests {
             "the record keeps the label of the brief"
         );
         assert_eq!(rec.seq, 1, "the record counts the opening");
+    }
+
+    /// A brief that names no label is named by its first line of text, on the record and on the
+    /// message, so both task lists show what the task is rather than its id.
+    #[test]
+    fn a_brief_without_a_label_is_named_by_its_first_line() {
+        let mut app = A2aApp::new();
+        let mut params = send(&serde_json::json!({
+            "messageId": "m1",
+            "parts": [{ "text": "\n  Compute 10!\nReturn one number." }],
+        }));
+
+        let opened = stamp_send_message(&mut params, &bob(), &mut app)
+            .expect("an opening is admitted")
+            .expect("an opening reports the task it made");
+
+        assert_eq!(
+            app.tasks[&opened].label.as_deref(),
+            Some("Compute 10!"),
+            "the record takes the first line that has text"
+        );
+        assert_eq!(
+            params["message"]["metadata"][META_LABEL], "Compute 10!",
+            "the worker gets the same label"
+        );
+    }
+
+    /// The sender's own brief lands on its ring the moment it leaves, as a `task` event to the
+    /// worker, so its task list shows the task at once. It never wakes the agent or a plugin.
+    #[test]
+    fn a_sent_brief_surfaces_an_own_task_event_that_never_wakes() {
+        let (out, mut events) = capture_events::capture_events();
+        let mut app = A2aApp::new();
+        app.output = out;
+        let mut params = send(&serde_json::json!({
+            "messageId": "m1",
+            "role": "ROLE_USER",
+            "parts": [{ "text": "Compute 10!" }],
+        }));
+        let opened = stamp_send_message(&mut params, &bob(), &mut app)
+            .expect("an opening is admitted")
+            .expect("an opening reports the task it made");
+
+        surface_own_send(
+            &OwnSend {
+                mesh: &MeshId::from("test"),
+                author: &Nickname::from("alice"),
+                author_key: AuthorKey::from([0xa1; 32]),
+                params: &params,
+            },
+            &app,
+        );
+
+        let event = events.try_recv().expect("the brief surfaced an event");
+        let line = simple_event::event_json(&event)
+            .expect("a task event is pollable, so it has a JSON line");
+        let json: serde_json::Value =
+            serde_json::from_str(&line).expect("event_json prints one JSON object");
+        assert_eq!(
+            (json["event"].as_str(), json["kind"].as_str()),
+            (Some("task"), Some("message")),
+            "the brief is a task message, the shape the task lists track"
+        );
+        assert_eq!(json["author"], "alice", "the sender is the author");
+        assert_eq!(json["to"], "bob", "the worker is the addressee");
+        assert_eq!(
+            json["task_id"],
+            opened.as_str(),
+            "the row is keyed by the task the brief opened"
+        );
+        assert_eq!(
+            json["state"], "submitted",
+            "a brief the worker has not taken yet waits"
+        );
+        assert_eq!(
+            json["label"], "Compute 10!",
+            "the row shows the label the brief got"
+        );
+        assert!(!node::wakes(&event), "an own brief rings no bell");
+        assert!(!node::pushes(&event), "an own brief is never pushed");
     }
 
     /// Each follow-up takes the next seq once the one before it was sent, and the record holds the
@@ -3368,6 +3830,7 @@ mod stamp_tests {
             responder: A2aResponder::Typed(reply_tx),
             opening: None,
             mesh: MeshId::from("test"),
+            follow_up: None,
         };
         assert!(
             app.register_a2a_waiter(parked).is_none(),
@@ -3496,6 +3959,345 @@ mod stamp_tests {
         assert!(
             over["message"]["taskId"].is_null(),
             "the refused message is not stamped"
+        );
+    }
+}
+
+#[cfg(test)]
+mod no_record_tests {
+    use habilis_network::protocol::{AuthorKey, Nickname};
+
+    use crate::a2a::TaskId;
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::task_phase::TaskEnd;
+    use crate::a2a::task_record::{ClosedTask, TaskRole};
+
+    /// A worker that sends the end of a task its daemon already reaped learns that the task is
+    /// over, not that it never existed, so it does not escalate a finished task to its user.
+    #[test]
+    fn a_reaped_task_says_how_it_ended() {
+        let mut app = A2aApp::new();
+        let reaped = TaskId::random();
+        app.closed_tasks.insert(
+            reaped.clone(),
+            ClosedTask {
+                peer_key: AuthorKey::from([0xb0; 32]),
+                peer: Nickname::from("bob"),
+                role: TaskRole::Initiator,
+                end: TaskEnd::Completed,
+                seq: 3,
+            },
+        );
+        let ended = super::no_record(&app, &reaped).to_string();
+        assert!(ended.contains("already ended as completed"), "{ended}");
+        let never = super::no_record(&app, &TaskId::random()).to_string();
+        assert!(never.starts_with("unknown task"), "{never}");
+    }
+}
+
+#[cfg(test)]
+mod other_peers_task_tests {
+    use habilis_network::protocol::{AuthorKey, Nickname};
+
+    use crate::a2a::TaskId;
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::rpc_error::PeerRef;
+    use crate::a2a::task_phase::TaskEnd;
+    use crate::a2a::task_record::{ClosedTask, TaskRole};
+
+    /// A reaped task still names its party, so a cancel sent to the wrong peer says whose task it
+    /// is, as it does for a task that is still held, and the right name reaches the cancel.
+    #[test]
+    fn a_cancel_to_the_wrong_peer_of_a_reaped_task_names_its_party() {
+        let mut app = A2aApp::new();
+        let reaped = TaskId::random();
+        app.closed_tasks.insert(
+            reaped.clone(),
+            ClosedTask {
+                peer_key: AuthorKey::from([0xb0; 32]),
+                peer: Nickname::from("bob"),
+                role: TaskRole::Initiator,
+                end: TaskEnd::Completed,
+                seq: 3,
+            },
+        );
+
+        let refusal = super::other_peers_task(&app, &reaped, &PeerRef::Nickname("carol".into()))
+            .expect("carol is not the party of the task");
+        assert_eq!(refusal.code, -32602, "a wrong peer is a bad argument");
+        assert!(
+            refusal.message.contains("<bob>"),
+            "the refusal names the party: {}",
+            refusal.message
+        );
+        assert!(
+            super::other_peers_task(&app, &reaped, &PeerRef::Nickname("bob".into())).is_none(),
+            "the party's own name goes on to the cancel, which says the task is over"
+        );
+        assert!(
+            super::other_peers_task(&app, &reaped, &PeerRef::Key(AuthorKey::from([0xc0; 32])))
+                .is_some(),
+            "another key is refused as well"
+        );
+        assert!(
+            super::other_peers_task(&app, &reaped, &PeerRef::Key(AuthorKey::from([0xb0; 32])))
+                .is_none(),
+            "and the party's key goes on"
+        );
+    }
+}
+
+#[cfg(test)]
+mod agent_leg_refusal_tests {
+    use std::time::Instant;
+
+    use habilis_network::protocol::{AuthorKey, Identity, MeshId, Message, MessageKind, Nickname};
+    use tokio::sync::oneshot;
+
+    use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
+    use crate::a2a::task_phase::{PhaseLeg, TaskPhase, WorkWait};
+    use crate::a2a::task_record::{self, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, wire};
+
+    fn app_with(role: TaskRole, phase: TaskPhase) -> (A2aApp, TaskId) {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
+        app.tasks.insert(
+            task_id.clone(),
+            TaskRecord::open(peer, role, phase, Instant::now()),
+        );
+        (app, task_id)
+    }
+
+    /// Queue a result of `task_id` as sent and waiting on its verdict; the sender gives it.
+    fn queue_result(app: &mut A2aApp, task_id: &TaskId) -> oneshot::Sender<bool> {
+        let artifact =
+            status_update_params::artifact_update(&MeshId::from("test"), task_id, "the result", 2);
+        let body =
+            status_update_params::payload_body(&artifact).expect("an artifact update serializes");
+        let frame = Message::new_frame(
+            &MeshId::from("test"),
+            &Nickname::from("alice"),
+            MessageKind::App {
+                tag: wire::app_tag(wire::ARTIFACT),
+                to: Some(AuthorKey::from([0xb0; 32])),
+                corr: None,
+            },
+            body,
+        );
+        let echo = frame.sign(&Identity::generate()).authored();
+        let (verdict, delivered) = oneshot::channel();
+        app.queue_own_leg(
+            DeliveredLeg {
+                echo,
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+        verdict
+    }
+
+    /// A message of the initiator settles the worker's legs sent before it, but not one whose send
+    /// already failed, which its agent heard of; an approval proves the result arrived, so it
+    /// settles that one too.
+    #[test]
+    fn a_failed_result_is_settled_only_by_an_approval() {
+        for (proven, after) in [
+            (false, TaskPhase::Working(WorkWait::Free)),
+            (true, TaskPhase::InReview),
+        ] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let verdict = queue_result(&mut app, &task_id);
+            let _ = verdict.send(false);
+            app.settle_own_legs_of(&task_id, proven);
+            assert_eq!(
+                app.tasks[&task_id].phase, after,
+                "a failed send never reached the initiator unless an approval proves it did ({proven})"
+            );
+        }
+    }
+
+    fn checkin() -> PhaseLeg {
+        task_record::status_phase_leg(TaskState::Working, Waiting::Nobody)
+    }
+
+    /// The result that a worker sends in one turn with a status leg after it is still waiting on
+    /// its delivery when the status leg is asked for: the record has not taken it in yet, and the
+    /// guard must still see the task in review.
+    #[test]
+    fn a_result_still_in_flight_refuses_the_status_sent_after_it() {
+        let (mut app, task_id) = app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+        // The sender is held, so the leg stays in flight.
+        let _held = queue_result(&mut app, &task_id);
+
+        assert_eq!(
+            app.tasks[&task_id].phase,
+            TaskPhase::Working(WorkWait::Free),
+            "the record takes the result only once the initiator has it"
+        );
+        let refused =
+            super::agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("waits on the initiator's review")),
+            "{refused:?}"
+        );
+        let question = task_record::status_phase_leg(TaskState::InputRequired, Waiting::Nobody);
+        assert!(
+            super::agent_leg_refusal(&app, &task_id, question).is_some(),
+            "nor a question"
+        );
+        assert!(
+            super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_none(),
+            "a new result replaces the one in review"
+        );
+        let failed = task_record::status_phase_leg(TaskState::Failed, Waiting::Nobody);
+        assert!(
+            super::agent_leg_refusal(&app, &task_id, failed).is_none(),
+            "an end is the worker's to send"
+        );
+    }
+
+    /// The initiator's agent answers with `a2a_call`: a worker's leg on a task it opened is sent to
+    /// no one, so it is refused with the tool that does the job.
+    #[test]
+    fn a_worker_leg_on_a_task_this_node_opened_is_refused() {
+        let (app, task_id) = app_with(TaskRole::Initiator, TaskPhase::Working(WorkWait::Free));
+        let refused =
+            super::agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("is one you opened")),
+            "{refused:?}"
+        );
+    }
+
+    /// A task that ended takes nothing more, and a completion after the approval's completion
+    /// says that the task is done rather than that something failed.
+    #[test]
+    fn an_ended_task_refuses_every_leg_and_names_how_it_ended() {
+        let completed = task_record::status_phase_leg(TaskState::Completed, Waiting::Nobody);
+        let (app, task_id) = app_with(
+            TaskRole::Receiver,
+            TaskPhase::of_state(TaskState::Completed),
+        );
+        let again =
+            super::agent_leg_refusal(&app, &task_id, completed).map(|error| error.to_string());
+        assert!(
+            again
+                .as_deref()
+                .is_some_and(|why| why.contains("already completed")),
+            "{again:?}"
+        );
+        assert!(
+            super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_some(),
+            "no result after the end"
+        );
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use std::time::Instant;
+
+    use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
+
+    use super::{CallPeer, stamp_send_message};
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::rpc_error::PeerRef;
+    use crate::a2a::task_phase::{TaskEnd, TaskPhase};
+    use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState};
+
+    fn bob() -> CallPeer {
+        CallPeer {
+            key: AuthorKey::from([0xb0; 32]),
+            name: Some(Nickname::from("bob")),
+        }
+    }
+
+    fn opened(phase: TaskPhase) -> (A2aApp, TaskId) {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
+        let rec = TaskRecord::open(peer, TaskRole::Initiator, phase, Instant::now());
+        app.tasks.insert(task_id.clone(), rec);
+        (app, task_id)
+    }
+
+    fn approval(task_id: &TaskId) -> serde_json::Value {
+        serde_json::json!({ "message": {
+            "messageId": "m-approve",
+            "taskId": task_id.as_str(),
+            "metadata": { "mesh:approve": true },
+        }})
+    }
+
+    /// An approval whose answer was lost leaves this node approved with nothing to show for it:
+    /// the approval can be sent again, and only a result in review or an approved one takes it.
+    #[test]
+    fn an_approval_goes_out_from_review_and_again_from_approved_and_from_nowhere_else() {
+        for (phase, admitted) in [
+            (TaskPhase::InReview, true),
+            (TaskPhase::Approved, true),
+            (TaskPhase::Asked, false),
+            (TaskPhase::of_state(TaskState::Working), false),
+        ] {
+            let (mut app, task_id) = opened(phase);
+            let mut params = approval(&task_id);
+            let stamped = stamp_send_message(&mut params, &bob(), &mut app);
+            assert_eq!(stamped.is_ok(), admitted, "{phase:?}");
+        }
+    }
+
+    /// An approval of a task that already completed asks for the end it has: the call is answered
+    /// with the task and nothing is sent, on a live record and on a reaped one.
+    #[test]
+    fn an_approval_of_a_completed_task_is_answered_with_it() {
+        let mesh = MeshId::from("test");
+        let bob = PeerRef::Nickname(Nickname::from("bob"));
+        let (app, task_id) = opened(TaskPhase::Ended(TaskEnd::Completed));
+        let answer = super::completed_approval(&app, &approval(&task_id), &bob, &mesh);
+        assert_eq!(
+            answer
+                .as_ref()
+                .map(|answer| answer["task"]["status"]["state"].clone()),
+            Some(serde_json::json!("TASK_STATE_COMPLETED")),
+            "{answer:?}"
+        );
+
+        let (mut reaped, gone) = opened(TaskPhase::InReview);
+        reaped.tasks.remove(&gone);
+        reaped.closed_tasks.insert(
+            gone.clone(),
+            ClosedTask {
+                peer_key: AuthorKey::from([0xb0; 32]),
+                peer: Nickname::from("bob"),
+                role: TaskRole::Initiator,
+                end: TaskEnd::Completed,
+                seq: 4,
+            },
+        );
+        let reaped_answer = super::completed_approval(&reaped, &approval(&gone), &bob, &mesh);
+        assert_eq!(
+            reaped_answer.map(|end| end["task"]["metadata"]["mesh:seq"].clone()),
+            Some(serde_json::json!(4)),
+            "a reaped completed task answers too, with the seq of its end"
+        );
+
+        let (in_review, open) = opened(TaskPhase::InReview);
+        assert!(
+            super::completed_approval(&in_review, &approval(&open), &bob, &mesh).is_none(),
+            "an approval of a result in review goes to the worker"
+        );
+        let (failed, ended) = opened(TaskPhase::Ended(TaskEnd::Failed));
+        assert!(
+            super::completed_approval(&failed, &approval(&ended), &bob, &mesh).is_none(),
+            "a failed task did not end as the approval asks"
         );
     }
 }

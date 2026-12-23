@@ -1,25 +1,27 @@
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
 use habilis_network::protocol::Nickname;
-use habilis_network::runtime::state_file::{read_identity, read_session_entry};
 use habilis_network::runtime::{
-    DaemonRecord, DaemonState, read_record, registry, state_file, wait_daemon_lock,
+    DaemonRecord, DaemonState, read_record, registry, wait_daemon_lock,
 };
 use habilis_network::util::{process, tuning};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
-use super::read_member::read_member;
+use super::daemon_ownership::DaemonOwnership;
+use super::owned_daemon::OwnedDaemon;
 use super::target::Target;
-use super::{bell, leftovers};
+use super::{bell, leftovers, read_member, state_document};
+use crate::process_ref::ProcessRef;
 use crate::runtime_base;
 
 /// Seconds to wait for a signalled daemon to end before reporting it unconfirmed. Outlasts the engine's
 /// own leave budget.
-pub(super) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
+pub(crate) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
 
 /// The daemons of the runtime base that run. The registry holds a lock file for each mesh and nickname
 /// that was used, and a daemon that runs has a record in it whose pid and start name a live process.
@@ -30,31 +32,58 @@ pub(super) const LEAVE_CONFIRM_SECS: u64 = tuning::NODE_LEAVE.as_secs() + 2;
 ///
 /// The engine's error when it refuses the base (a link, a file, a folder of another user, or one that
 /// group or others can write). The error names the base and says why, and no caller reads the base after
-/// it. A base that is absent is not an error: no daemon runs there.
-fn discover(base: &Path) -> std::io::Result<Vec<Target>> {
+/// it. A base that is absent is not an error: no daemon runs there. A lock that cannot be read is skipped:
+/// a stop, which must not miss a daemon, uses [`try_discover`].
+fn discover(base: &Path) -> io::Result<Vec<Target>> {
     let locks: Vec<PathBuf> = registry(base)?.flatten().collect();
-    Ok(locks.iter().filter_map(|lock| target_of(lock)).collect())
+    let found = locks.iter().map(|lock| target_of(lock).ok().flatten());
+    Ok(found.flatten().collect())
+}
+
+/// The daemons of the runtime base that run, or the error that kept the registry from being read. A list
+/// that skipped a lock it could not read can miss a daemon that runs, so a stop must not trust it.
+fn try_discover(base: &Path) -> io::Result<Vec<Target>> {
+    let mut targets = Vec::new();
+    for lock in registry(base)? {
+        if let Some(target) = target_of(&lock?)? {
+            targets.push(target);
+        }
+    }
+    Ok(targets)
 }
 
 /// The target behind a lock file, or `None` when no daemon runs for it: the record is not written yet,
-/// or its process is gone. A record that says unknown is listed, because that daemon can run.
-fn target_of(lock: &Path) -> Option<Target> {
-    let record = read_record(lock).ok().flatten()?;
-    match record.state() {
+/// or its process is gone, or its lock was removed as the daemon ended. A record that says unknown is
+/// listed, because that daemon can run.
+fn target_of(lock: &Path) -> io::Result<Option<Target>> {
+    let record = match read_record(lock) {
+        Ok(record) => record,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    Ok(record.and_then(|record| match record.state() {
         DaemonState::Live | DaemonState::Unknown => Some(target_from(lock, record)),
         DaemonState::Gone => None,
-    }
+    }))
 }
 
 /// The target of a record, with the fields that its state file adds. A daemon that is not ready has no
-/// state file yet, and its target keeps the fields of the record alone: nobody waits for the file.
+/// state file yet, and its target keeps the fields of the record alone: nobody waits for the file. The
+/// file is read once, as a state file (see [`state_document::read`]): every daemon of the machine is read.
 fn target_from(lock: &Path, record: DaemonRecord) -> Target {
-    let entry = read_session_entry(&record.state_file);
-    let name = entry.as_ref().and_then(|entry| entry.name.clone());
-    let topic = entry.as_ref().and_then(|entry| entry.topic.clone());
-    let owner_pid = entry.and_then(|entry| entry.owner_pid);
-    let pubkey = read_identity(&record.state_file).pubkey;
-    let member = read_member(&record.state_file);
+    let document = state_document::read(&record.state_file);
+    let field = |key: &str| document.as_ref().and_then(|document| document.get(key));
+    let text = |key: &str| {
+        field(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let name = text("name");
+    let topic = text("topic");
+    let pubkey = text("pubkey");
+    let peer_count = field("peer_count").and_then(serde_json::Value::as_u64);
+    let ownership = DaemonOwnership::of(document.as_ref());
+    let member = read_member::member_of(document.as_ref());
     let mesh = record.mesh.as_str().to_owned();
     let nickname = record.nickname.as_str().to_owned();
     Target {
@@ -62,7 +91,8 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         member,
         name,
         topic,
-        owner_pid,
+        peer_count,
+        ownership,
         lock: lock.to_path_buf(),
         mesh,
         nickname,
@@ -72,14 +102,59 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     }
 }
 
-/// Whether the daemon of `anchor`'s session owns this daemon: the daemon is
-/// its descendant, or the daemon named the anchor, or one of its descendants,
-/// as its owner.
-fn owned_by(target: &Target, anchor: u32) -> bool {
-    process::ancestry_contains(target.pid, anchor)
-        || target
-            .owner_pid
-            .is_some_and(|owner| owner == anchor || process::ancestry_contains(owner, anchor))
+fn owned_by(target: &Target, session: ProcessRef) -> bool {
+    target.ownership.owner == Some(session)
+}
+
+/// The state file of the live daemon whose process is `pid`, from its record in the registry. The
+/// record is written as the daemon takes its member lock, before it serves. Only the records are read:
+/// the state file of another daemon can be a FIFO, and a read of it never returns.
+pub(crate) fn state_file_of_pid(pid: u32) -> Option<PathBuf> {
+    state_file_of_pid_in(&runtime_base(), pid)
+}
+
+fn state_file_of_pid_in(base: &Path, pid: u32) -> Option<PathBuf> {
+    registry(base).ok()?.flatten().find_map(|lock| {
+        let record = read_record(&lock).ok().flatten()?;
+        let runs = matches!(record.state(), DaemonState::Live | DaemonState::Unknown);
+        (record.pid == pid && runs).then_some(record.state_file)
+    })
+}
+
+/// The live daemons of `session`, found through the registry and the owner each state file records.
+///
+/// # Errors
+///
+/// The engine's error when it refuses the runtime base: that is not "no daemon".
+pub(crate) fn owned_daemons(session: ProcessRef) -> io::Result<Vec<OwnedDaemon>> {
+    owned_daemons_in(&runtime_base(), session)
+}
+
+/// The live daemons of `session`, or the error that kept a record from being read: a list that
+/// skipped a record can miss a daemon that runs, so a stop must not trust it.
+pub(crate) fn try_owned_daemons(session: ProcessRef) -> io::Result<Vec<OwnedDaemon>> {
+    Ok(owned_among(try_discover(&runtime_base())?, session))
+}
+
+/// The live daemons of the runtime base `base` that `session` owns.
+pub(super) fn owned_daemons_in(base: &Path, session: ProcessRef) -> io::Result<Vec<OwnedDaemon>> {
+    Ok(owned_among(discover(base)?, session))
+}
+
+fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {
+    live.into_iter()
+        .filter(|target| owned_by(target, session))
+        .map(|target| OwnedDaemon {
+            gossip: target.mesh,
+            name: target.name,
+            nickname: target.nickname,
+            pubkey: target.pubkey,
+            process: ProcessRef {
+                pid: target.pid,
+                start: target.start,
+            },
+        })
+        .collect()
 }
 
 /// Resolve a live session's mesh id from its nickname — for commands that need
@@ -89,7 +164,7 @@ fn owned_by(target: &Target, anchor: u32) -> bool {
 /// # Errors
 ///
 /// The engine's error when it refuses the runtime base: that is not "no live session".
-pub(crate) fn mesh_for_nickname(nickname: &str) -> std::io::Result<Option<String>> {
+pub(crate) fn mesh_for_nickname(nickname: &str) -> io::Result<Option<String>> {
     let live = discover(&runtime_base())?;
     let claimed = live.into_iter().find(|target| target.nickname == nickname);
     Ok(claimed.map(|target| target.mesh))
@@ -119,13 +194,13 @@ fn select_explicit(live: Vec<Target>, mesh: &str, nickname: Option<&str>) -> Vec
 
 /// The pid that names the calling session: `--session-pid`, or when it is not given this command's
 /// own parent. When an agent's Bash tool runs `agent-gossip leave` directly (not via a wrapping shell
-/// script), that parent *is* the shell whose parent is the agent — so skills pass `$PPID` explicitly
+/// script), that parent *is* the shell whose parent is the agent — so a script passes `$PPID` explicitly
 /// instead of relying on this.
 ///
-/// Pid 0 and pid 1 name no session: init is an ancestor of every process, so a daemon is "owned" by
-/// it, and a command that selected by it would stop the daemons of every session on the host. They
-/// are refused as `--owner-pid` is, and so is a parent that is unknown or is init (an orphaned shell).
-pub(super) fn session_anchor(session_pid: Option<u32>, parent: Option<u32>) -> Result<u32> {
+/// Pid 0 and pid 1 name no agent session, and neither does a parent that is unknown or is init (an
+/// orphaned shell), so all are refused. The anchor carries the start time of the process, which a
+/// daemon's recorded owner must match.
+pub(super) fn session_anchor(session_pid: Option<u32>, parent: Option<u32>) -> Result<ProcessRef> {
     let Some(pid) = session_pid.or(parent) else {
         anyhow::bail!(
             "the parent process of this command is unknown, so no session is named: pass --session-pid"
@@ -133,10 +208,11 @@ pub(super) fn session_anchor(session_pid: Option<u32>, parent: Option<u32>) -> R
     };
     if pid <= 1 {
         anyhow::bail!(
-            "session pid {pid} is init or invalid: it is an ancestor of every process, so it would select the daemons of every session. Pass the pid of the agent process"
+            "session pid {pid} is init or invalid, and no agent process: pass the pid of the agent process"
         );
     }
-    Ok(pid)
+    ProcessRef::live(pid)
+        .ok_or_else(|| anyhow::anyhow!("no live process has pid {pid}, so it names no session"))
 }
 
 fn target_json(target: &Target) -> serde_json::Value {
@@ -186,9 +262,60 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
         split_owned(live, |target| owned_by(target, anchor))
     };
 
+    let stopped = stop(matched).await;
+    let left_json: Vec<serde_json::Value> = stopped
+        .iter()
+        .map(|(target, confirmed)| {
+            let mut obj = target_json(target);
+            obj["confirmed"] = (*confirmed).into();
+            obj
+        })
+        .collect();
+
+    sweep_leftovers();
+
+    let report = serde_json::json!({
+        "ok": true,
+        "left": left_json,
+        "other_sessions": other_sessions,
+    });
+    println!("{report}");
+    Ok(())
+}
+
+/// Stop the daemon of `mesh` and `nickname` whose process is `daemon`, through its record in the registry,
+/// and answer whether the stop is confirmed. The process is the one the caller selected: a daemon that took
+/// its pid since then has another start and is not signalled. A daemon with no record runs no more, so its
+/// stop is confirmed, but a registry that cannot be read confirms nothing.
+pub(crate) async fn stop_daemon(mesh: &str, nickname: &str, daemon: ProcessRef) -> bool {
+    stop_daemon_in(&runtime_base(), mesh, nickname, daemon).await
+}
+
+async fn stop_daemon_in(base: &Path, mesh: &str, nickname: &str, daemon: ProcessRef) -> bool {
+    let Ok(live) = try_discover(base) else {
+        return false;
+    };
+    let named = live.into_iter().filter(|target| {
+        target.mesh == mesh
+            && target.nickname == nickname
+            && ProcessRef {
+                pid: target.pid,
+                start: target.start,
+            } == daemon
+    });
+    let targets: Vec<Target> = named.collect();
+    if targets.is_empty() {
+        return true;
+    }
+    stop(targets).await.iter().all(|(_, confirmed)| *confirmed)
+}
+
+/// Signal each target and wait, with 1 shared limit, until its daemon has ended. The `bool` says whether
+/// the stop is confirmed.
+async fn stop(targets: Vec<Target>) -> Vec<(Target, bool)> {
     // A failed SIGTERM (EPERM/vanished pid) is reported per entry, not a hard error: the other matches
     // must still be signalled.
-    let signalled: Vec<(Target, bool)> = matched
+    let signalled: Vec<(Target, bool)> = targets
         .into_iter()
         .map(|target| {
             // A daemon that ended on its own between the discovery and this check is gone, and
@@ -204,8 +331,8 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
     for (target, sent) in &signalled {
         waits.push(sent.then(|| wait_for_stop(target.lock.clone())));
     }
-    let mut left_json = Vec::new();
-    for ((target, _), wait) in signalled.iter().zip(waits) {
+    let mut stopped = Vec::new();
+    for ((target, _), wait) in signalled.into_iter().zip(waits) {
         let confirmed = match wait {
             Some(wait) => stopped_before(wait, deadline).await,
             None => false,
@@ -217,21 +344,9 @@ pub(crate) async fn leave(options: LeaveOpts) -> Result<()> {
                 (target.pid, target.start),
             );
         }
-        let mut obj = target_json(target);
-        obj["confirmed"] = confirmed.into();
-        left_json.push(obj);
+        stopped.push((target, confirmed));
     }
-
-    leftovers::sweep_dead_members(&base);
-    leftovers::sweep_logs(&base);
-
-    let report = serde_json::json!({
-        "ok": true,
-        "left": left_json,
-        "other_sessions": other_sessions,
-    });
-    println!("{report}");
-    Ok(())
+    stopped
 }
 
 /// Whether the record of the target says, now, that its daemon runs. The pid is signalled on this word
@@ -276,9 +391,9 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
     let SessionOpts { session_pid } = options;
     let anchor = session_anchor(*session_pid, process::parent_of(std::process::id()))?;
     let base = runtime_base();
+    // No sweep here: the plugins ask `session` every few seconds, and a sweep reads every member of the
+    // base. A daemon start and `leave` sweep instead.
     let live = discover(&base)?;
-    leftovers::sweep_dead_members(&base);
-    leftovers::sweep_logs(&base);
     let (owned, other_sessions) = owned_sessions(live, anchor);
 
     let sessions: Vec<_> = owned
@@ -286,6 +401,15 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
         .map(|target| {
             let mut json = target_json(target);
             json["bell"] = bell::is_armed(&target.mesh, &target.nickname).into();
+            if let Some(peer_count) = target.peer_count {
+                json["peer_count"] = peer_count.into();
+            }
+            let list = task_list_of(target);
+            for key in ["graph", "tasks"] {
+                if let Some(value) = list.as_ref().and_then(|list| list.get(key)) {
+                    json[key] = value.clone();
+                }
+            }
             json
         })
         .collect();
@@ -298,7 +422,17 @@ pub(crate) fn session(options: &SessionOpts) -> Result<()> {
     Ok(())
 }
 
-fn owned_sessions(live: Vec<Target>, anchor: u32) -> (Vec<Target>, usize) {
+/// Remove what killed members left in the runtime base (socket, chunk folder, stale state file) and
+/// their week-old logs. `session` runs often and never sweeps; a leave, a daemon start and a directory
+/// browse do, so a host that only leaves or browses still gets cleaned. A base another user can change is
+/// left alone.
+pub(crate) fn sweep_leftovers() {
+    let base = runtime_base();
+    leftovers::sweep_dead_members(&base);
+    leftovers::sweep_logs(&base);
+}
+
+fn owned_sessions(live: Vec<Target>, anchor: ProcessRef) -> (Vec<Target>, usize) {
     split_owned(live, |target| owned_by(target, anchor))
 }
 
@@ -316,16 +450,24 @@ fn unarmed(
     deaf.map(|target| target.nickname.as_str()).collect()
 }
 
-fn is_ready(target: &Target) -> bool {
-    state_file::read_snapshot(&target.path)
-        .ok()
-        .flatten()
-        .is_some_and(|snapshot| {
-            snapshot.ready && super::ready_state_file::ready_is_fresh(snapshot.last_updated)
-        })
+/// The daemon's task list file, which the state file names: its tasks, which a plugin draws, and the
+/// graph node its agent holds, which the daemon writes there when its own meta entry changes, so a
+/// header needs no `meta get`.
+fn task_list_of(target: &Target) -> Option<serde_json::Value> {
+    let state = state_document::read(&target.path)?;
+    let tasks_file = state.get("tasks_file")?.as_str()?;
+    state_document::read(Path::new(tasks_file))
 }
 
-/// The Claude Code Stop hook's probe. It answers in the hook's JSON protocol
+fn is_ready(target: &Target) -> bool {
+    let document = state_document::read(&target.path);
+    let field = |key: &str| document.as_ref().and_then(|document| document.get(key));
+    let ready = field("ready").and_then(serde_json::Value::as_bool) == Some(true);
+    let last_updated = field("last_updated").and_then(serde_json::Value::as_u64);
+    ready && last_updated.is_some_and(super::ready_state_file::ready_is_fresh)
+}
+
+/// The probe for a Claude Code Stop hook. It answers in the hook's JSON protocol
 /// and returns whether it blocked, so the caller exits 3 and a shell
 /// `bell-check && echo armed` tells the truth. The hook wraps it in `|| true`:
 /// a missing binary, or one too old to know this command, never blocks a
@@ -366,6 +508,7 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::mpsc;
 
     use habilis_network::runtime::DaemonState;
     use habilis_network::util::process;
@@ -373,8 +516,10 @@ mod tests {
 
     use super::{
         Target, discover, may_signal, owned_by, runs_now, select_explicit, session_anchor,
-        split_owned, unarmed,
+        split_owned, state_file_of_pid_in, stop_daemon_in, unarmed,
     };
+    use crate::cli::daemon_ownership::DaemonOwnership;
+    use crate::process_ref::ProcessRef;
 
     /// A mesh id that the engine accepts, for the records that these tests write.
     const MESH: &str = "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm";
@@ -389,9 +534,10 @@ mod tests {
             pubkey: None,
             member: serde_json::Value::Null,
             topic: None,
+            peer_count: None,
             pid,
             start: 0,
-            owner_pid: None,
+            ownership: DaemonOwnership::default(),
         }
     }
 
@@ -441,6 +587,80 @@ mod tests {
         lock
     }
 
+    /// Whether `child` ends within 1 s. A signal is delivered at once, but the process ends a moment later.
+    fn ends_soon(child: &mut std::process::Child) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if child
+                .try_wait()
+                .expect("a spawned child can be polled")
+                .is_some()
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The selected daemon ended, and a new one took its pid. The stop names the selected process, so the
+    /// new daemon is not signalled, and the stop of the selected one is confirmed: it runs no more.
+    #[tokio::test]
+    async fn a_stop_leaves_alone_a_daemon_that_took_the_pid_of_the_selected_one() {
+        let base = scratch("stop-other-start");
+        let state = base.join("x.json");
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+        let new_daemon =
+            ProcessRef::live(child.id()).expect("the child runs, so its start is readable");
+        write_record(&base, "one-two", (new_daemon.pid, new_daemon.start), &state);
+        let selected = ProcessRef {
+            start: new_daemon.start + 1,
+            ..new_daemon
+        };
+
+        let confirmed = stop_daemon_in(&base, MESH, "one-two", selected).await;
+        let ended = ends_soon(&mut child);
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            !ended,
+            "the new daemon with the pid of the selected one was signalled"
+        );
+        assert!(
+            confirmed,
+            "the selected daemon runs no more, so its stop is confirmed"
+        );
+    }
+
+    /// A registry that cannot be read says nothing about the daemon: it can still run.
+    #[tokio::test]
+    async fn a_registry_that_cannot_be_read_does_not_confirm_a_stop() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let base = scratch("stop-unreadable");
+        let locks = base.join("locks");
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o000))
+            .expect("the temp dir is owned by this user");
+        let own = ProcessRef::live(std::process::id()).expect("the test process runs");
+
+        let confirmed = stop_daemon_in(&base, MESH, "one-two", own).await;
+
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp dir is owned by this user");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            !confirmed,
+            "a stop is confirmed only by a registry that was read"
+        );
+    }
+
     #[test]
     fn unarmed_skips_unready_and_armed_sessions() {
         let owned = [
@@ -462,7 +682,7 @@ mod tests {
         let state = base.join("one-two.state.json");
         std::fs::write(
             &state,
-            r#"{"gossip":"x","pid":1,"name":"cool-team","nickname":"one-two","owner_pid":5}"#,
+            r#"{"gossip":"x","pid":1,"name":"cool-team","nickname":"one-two","owner":{"pid":5,"start":6}}"#,
         )
         .expect("the temp dir is writable");
         write_record(&base, "one-two", (std::process::id(), own_start()), &state);
@@ -479,11 +699,38 @@ mod tests {
             "the state file adds the name"
         );
         assert_eq!(
-            listed[0].owner_pid,
-            Some(5),
-            "and the owner of a detached daemon"
+            listed[0].ownership.owner,
+            Some(ProcessRef { pid: 5, start: 6 }),
+            "and the session that owns it"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The MCP server resolves a tool call's daemon from what discovery read, so a state file that
+    /// becomes a FIFO or grows after discovery is never opened by the call.
+    #[test]
+    fn an_owned_daemon_carries_the_state_file_fields_discovery_read() {
+        let base = scratch("owned-fields");
+        let state = base.join("one-two.state.json");
+        std::fs::write(
+            &state,
+            r#"{"name":"cool-team","pubkey":"ab12","owner":{"pid":5,"start":6}}"#,
+        )
+        .expect("the temp dir is writable");
+        write_record(&base, "one-two", (std::process::id(), own_start()), &state);
+
+        let listed =
+            discover(&base).expect("the scratch base is private, so the engine accepts it");
+        std::fs::remove_file(&state).expect("the temp dir is writable");
+        let owned = super::owned_among(listed, ProcessRef { pid: 5, start: 6 });
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(owned.len(), 1, "the session owns its daemon");
+        assert_eq!(
+            owned[0].pubkey.as_deref(),
+            Some("ab12"),
+            "the author key comes from discovery, not a second read of a file now gone"
+        );
     }
 
     #[test]
@@ -543,6 +790,62 @@ mod tests {
             "no daemon runs behind these files: {listed:?}"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The launcher looks up the state file of its own child while other daemons run. The state file of
+    /// another daemon can be a FIFO with no writer, and a read of it never returns, so the lookup must not
+    /// read the state files of the others.
+    #[test]
+    fn the_state_file_of_a_pid_comes_from_the_records_alone() {
+        let base = scratch("state-of-pid");
+        let fifo = base.join("other.state.json");
+        let made = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo is on PATH on every unix host");
+        assert!(made.success(), "the temp dir takes a FIFO");
+        let mut other = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+        let other_daemon =
+            ProcessRef::live(other.id()).expect("the child runs, so its start is readable");
+        write_record(
+            &base,
+            "other-one",
+            (other_daemon.pid, other_daemon.start),
+            &fifo,
+        );
+        let own_state = base.join("own.state.json");
+        write_record(
+            &base,
+            "own-one",
+            (std::process::id(), own_start()),
+            &own_state,
+        );
+
+        let (sender, found) = mpsc::channel();
+        let lookup_base = base.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(state_file_of_pid_in(&lookup_base, std::process::id()));
+        });
+        let result = found.recv_timeout(std::time::Duration::from_secs(5));
+
+        // A writer ends a read that still waits on the FIFO, so the thread of a failed run ends too. With
+        // no reader, the open fails at once instead of a wait.
+        let _ = rustix::fs::open(
+            &fifo,
+            rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK,
+            rustix::fs::Mode::empty(),
+        );
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            result.ok(),
+            Some(Some(own_state)),
+            "the lookup returns the state file of its record, whatever the state file of another daemon is"
+        );
     }
 
     #[test]
@@ -642,16 +945,18 @@ mod tests {
 
     #[test]
     fn owned_by_follows_the_recorded_owner() {
-        let own = std::process::id();
-        let parent = process::parent_of(own).expect("test process has a parent");
-        let mut detached = target("aaaa", "one-two", u32::MAX);
+        let own = ProcessRef::live(std::process::id())
+            .expect("the test process runs, so its start time is readable");
+        let mut daemon = target("aaaa", "one-two", u32::MAX);
         assert!(
-            !owned_by(&detached, own),
-            "a detached session was never claimed, so no pid can own it"
+            !owned_by(&daemon, own),
+            "a daemon that records no owner belongs to no session"
         );
-        detached.owner_pid = Some(own);
-        assert!(owned_by(&detached, own), "the owner itself");
-        assert!(owned_by(&detached, parent), "an ancestor of the owner");
+        daemon.ownership.owner = Some(own);
+        assert!(
+            owned_by(&daemon, own),
+            "the session the daemon recorded owns it"
+        );
     }
 
     #[test]
@@ -728,15 +1033,25 @@ mod tests {
 
     #[test]
     fn a_real_session_pid_is_the_anchor_and_the_flag_wins_over_the_parent() {
+        let own = std::process::id();
+        let parent = process::parent_of(own).expect("the test process has a parent");
         assert_eq!(
-            session_anchor(None, Some(500)).expect("a normal parent names the session"),
-            500,
+            session_anchor(None, Some(parent))
+                .expect("a live parent names the session")
+                .pid,
+            parent,
             "without the flag the parent names the session"
         );
         assert_eq!(
-            session_anchor(Some(700), Some(500)).expect("a normal pid names the session"),
-            700,
+            session_anchor(Some(own), Some(parent))
+                .expect("a live pid names the session")
+                .pid,
+            own,
             "the flag names the session before the parent does"
+        );
+        assert!(
+            session_anchor(Some(u32::MAX), None).is_err(),
+            "a pid with no live process names no session"
         );
     }
 }

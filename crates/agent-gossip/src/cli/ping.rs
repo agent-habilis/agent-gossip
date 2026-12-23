@@ -11,6 +11,7 @@ pub(super) async fn ping(options: PingOpts) -> Result<()> {
     let PingOpts { session } = options;
     let command = IpcCommand::Ping {
         mesh: session.gossip,
+        wait: false,
     };
     let response = super::send::send(&command, &session.nickname).await?;
     reply::accepted(&response)?;

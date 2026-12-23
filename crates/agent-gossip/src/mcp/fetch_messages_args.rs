@@ -3,10 +3,10 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct FetchMessagesArgs {
-    /// Explicit cursor override (a `seq`). Usually omit this: the server
-    /// auto-tracks the last `seq` it handed back, so repeat calls return
-    /// only new traffic (first call sees full history ~200 events). Pass an
-    /// explicit `seq` only to replay from a specific point.
+    /// Explicit cursor override (a `seq`). Usually omit this: the daemon
+    /// tracks what this session read, events a plugin already delivered
+    /// included, so repeat calls return only new traffic. Pass an explicit
+    /// `seq` only to replay from a specific point: a replay marks nothing read.
     #[serde(default)]
     pub(crate) after: Option<u64>,
     /// Long-poll: park the read until new traffic arrives, up to ~60s. An
@@ -16,4 +16,9 @@ pub(crate) struct FetchMessagesArgs {
     /// to check for new messages — to return whatever is buffered right away.
     #[serde(default)]
     pub(crate) long: bool,
+    /// Read without marking anything read: the room still counts the messages
+    /// unread and `bell_command` still rings for them. For a view beside the
+    /// agent, such as the inbox app; the agent itself omits it.
+    #[serde(default)]
+    pub(crate) peek: bool,
 }

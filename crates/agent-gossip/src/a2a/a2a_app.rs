@@ -1,14 +1,16 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use habilis_network::ops::SendVerdict;
+use habilis_network::embed::EventLoopState;
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
-use habilis_network::protocol::{AuthorKey, DedupKey, MeshId, Nickname, ShardGroup};
+use habilis_network::protocol::{
+    AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
+};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
-use habilis_network::util::cooldown::Cooldown;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender};
@@ -16,14 +18,22 @@ use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
 use crate::a2a::extensions::{
-    META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING_USER,
+    META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
+use crate::a2a::task_list_file::{GraphRole, TaskListFile};
+use crate::a2a::task_phase::{PhaseLeg, TaskPhase};
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
-use crate::a2a::{META_LABEL, TaskId, a2a_binding, broadcast_params, node, task_record, tuning};
+use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
+use crate::a2a::waited_ping_round::WaitedPingRound;
+use crate::a2a::{
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
+    tuning,
+};
+use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
 
 /// The tapped `Output` plus its surfaced-event receiver — the app's slice of the
@@ -34,14 +44,13 @@ pub(crate) struct SurfacedIo {
     surfaced_rx: mpsc::Receiver<OutputEvent>,
     tap: SurfacedTap,
     /// Startup diagnostics this product announces alongside the engine's bare
-    /// `Ready`. Both are ours: a stale skill install, and the port *we* bound.
+    /// `Ready`: the port *we* bound.
     startup: Startup,
 }
 
 /// What [`StartupSink`] splices into the engine's identity-only `Ready`.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Startup {
-    pub(crate) drift: Option<String>,
     pub(crate) a2a_port: Option<u16>,
     /// Set when the engine emits `Ready`, so that the daemon can tell an error of its start from an
     /// error of its run. The sink is owned by the engine, and the starter reads the flag.
@@ -51,10 +60,8 @@ pub(crate) struct Startup {
 /// Renders `Ready` with this product's startup diagnostics attached, and passes
 /// every other engine surfacing straight through.
 ///
-/// The engine emits mesh identity and nothing else — it has no notion of a skill
-/// install or of what we serve on localhost. It used to carry both purely to
-/// hand them back, which is why the `http_port` → `a2a_port` rename happened on
-/// the way out.
+/// The engine emits mesh identity and nothing else — it has no notion of what
+/// we serve on localhost, so the app attaches the `a2a_port` here.
 struct StartupSink {
     output: Output,
     startup: Startup,
@@ -74,7 +81,6 @@ impl habilis_network::embed::NodeSink for StartupSink {
                 mesh,
                 name,
                 nickname,
-                drift: self.startup.drift.as_deref(),
                 a2a_port: self.startup.a2a_port,
             });
             return;
@@ -96,7 +102,7 @@ impl SurfacedIo {
     }
 
     /// Attach this product's startup diagnostics to the `ready` announcement.
-    /// The in-process paths skip it — they compute no drift and bind no port.
+    /// The in-process paths skip it — they bind no port.
     pub(crate) fn set_startup(mut self, startup: Startup) -> Self {
         self.startup = startup;
         self
@@ -120,7 +126,7 @@ pub(crate) struct A2aApp {
     /// In-flight tasks this node is a party to, keyed by `task_id`
     /// (see [`crate::a2a::task_record`]). The coarse state machine + the two
     /// task timers (debounce sweep, keepalive) read/write this;
-    /// the skill owns the content. Third-party relays never insert here.
+    /// the agent owns the content. Third-party relays never insert here.
     pub tasks: HashMap<TaskId, TaskRecord>,
     /// Tasks the sweep reaped after they closed, with their peer and last
     /// state. The record goes 2 min after close, but a relay can deliver a
@@ -130,8 +136,8 @@ pub(crate) struct A2aApp {
     /// `(pubkey, id)` key the engine dedups on. The engine forgets a key after
     /// a bounded count of frames, and a relay can then deliver the line again.
     pub surfaced_chat: BoundedFifoSet<DedupKey>,
-    /// Outstanding gossip A2A RPC calls: an `A2aReq` was broadcast toward a
-    /// peer and we're waiting for its `A2aResp` (matched by `rpc_id`) or the
+    /// Outstanding gossip A2A RPC calls: an `a2a_req` was sent to a
+    /// peer and we're waiting for its `a2a_resp` (matched by `rpc_id`) or the
     /// call's deadline. Fulfilled directly by the matching response frame.
     /// Bounded by [`POLL_WAITERS_CAP`](crate::a2a::tuning::POLL_WAITERS_CAP).
     pub a2a_waiters: Vec<A2aWaiter>,
@@ -146,19 +152,10 @@ pub(crate) struct A2aApp {
     /// its blob.
     orphan_blobs: VecDeque<ContentId>,
     /// Ends owed to peers: a task that this node ended by a leg of its own, whose peer still beats
-    /// as if it never got that leg. The receive path sends them after the frame that owed one, and
-    /// the task sweep drains the whole Vec, so it holds one frame's pushes at most.
+    /// as if it never got that leg. The receive path sends them after the frame that owed one, so it
+    /// holds one frame's pushes at most.
     owed_ends: Vec<(TaskId, AuthorKey)>,
-    /// Per-task cooldown for resending owed cancel legs on peer sync, so back-to-back sync ticks
-    /// do not spam the peer.
-    sync_cancel_cooldown: Cooldown<TaskId>,
-    /// In-flight unicast delivery verdicts for sync-resent cancels, polled non-blockingly so
-    /// `send_owed_ends` never awaits `Delivered::Pending` inline on the event loop.
-    pending_cancel_acks: Vec<(TaskId, Receiver<SendVerdict>)>,
-    /// Sent `CancelTask` frame ids mapped to their task id so a worker's `ReceiptState::Delivered`
-    /// settles `CancelDelivery::Unconfirmed` without needing a redundant sync resend on healthy
-    /// cancels.
-    cancel_receipt_refs: HashMap<(String, AuthorKey), TaskId>,
+    pub(crate) unconfirmed_cancels: UnconfirmedCancels,
     /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
     /// the receive path asks each worker for its task after the frame that showed it, so the Vec
     /// holds one frame's pushes at most.
@@ -172,6 +169,11 @@ pub(crate) struct A2aApp {
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
     member: Option<AuthorKey>,
+    /// The session that owns this daemon and the MCP server that holds it, for the state file.
+    ownership: DaemonOwnership,
+    /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
+    /// state file of its own (an in-process session).
+    task_list: Option<TaskListFile>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -180,6 +182,7 @@ pub(crate) struct A2aApp {
     /// The surfaced-events ring + long-poll waiters (the `poll`/`fetch`
     /// history). Held here so the daemon engine never names its element type.
     pub(crate) surfaced: SurfacedState,
+    pub(crate) waited_ping: WaitedPingRound,
     /// Receiver end of the `Output` tap, drained into [`surfaced`](Self::surfaced)
     /// each loop iteration. `None` for a detached test `A2aApp` (no live loop).
     pub(crate) surfaced_rx: Option<mpsc::Receiver<OutputEvent>>,
@@ -314,15 +317,16 @@ impl A2aApp {
             blob_server: None,
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
-            sync_cancel_cooldown: Cooldown::new(Duration::from_secs(10)),
-            pending_cancel_acks: Vec::new(),
-            cancel_receipt_refs: HashMap::new(),
+            unconfirmed_cancels: UnconfirmedCancels::default(),
             to_ask: Vec::new(),
             a2a_port: None,
             a2a_token: None,
             member: None,
+            ownership: DaemonOwnership::default(),
+            task_list: None,
             output,
             surfaced: SurfacedState::new(),
+            waited_ping: WaitedPingRound::default(),
             surfaced_rx,
             surfaced_tap,
             own_legs: HashMap::new(),
@@ -436,6 +440,42 @@ impl A2aApp {
         self.sent_refs.insert((ref_id.to_owned(), *to));
     }
 
+    /// Ingest the own legs of `task_id` that wait on their delivery verdict, as delivered. Two
+    /// callers, on the worker's side only: a new message of the initiator, which comes after those
+    /// legs on this side, and the completion that the daemon sends on an approval, which counts at
+    /// once as a cancel does. A leg whose send already failed is dropped, unless `proven`: an
+    /// approval proves that the result in review reached the initiator, whatever its verdict said. The receipt of a leg can come after the
+    /// peer's answer to it, and the answer must find the record where the leg put it.
+    pub(crate) fn settle_own_legs_of(&mut self, task_id: &TaskId, proven: bool) {
+        let Some(queue) = self.own_legs.remove(task_id) else {
+            return;
+        };
+        for QueuedLeg {
+            leg, mut delivered, ..
+        } in queue
+        {
+            // A leg whose send failed never reached the peer, and its agent heard so. An approval
+            // proves only the result it approves, not a later leg that failed.
+            let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
+            let result = task_record::own_phase_leg(&leg.echo) == Some(PhaseLeg::Result);
+            if !failed || (proven && result) {
+                broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
+            }
+        }
+    }
+
+    /// The phase that `task_id` reaches once the own legs still waiting on their delivery are
+    /// in: where this node has taken the task, which the record learns only as the peer gets
+    /// each leg. A leg that the machine does not take leaves the phase as it is.
+    pub(crate) fn projected_phase(&self, task_id: &TaskId) -> Option<TaskPhase> {
+        let rec = self.tasks.get(task_id)?;
+        let queued = self.own_legs.get(task_id).into_iter().flatten();
+        let legs = queued.filter_map(|queued| task_record::own_phase_leg(&queued.leg.echo));
+        Some(legs.fold(rec.phase, |phase, leg| {
+            phase.after(leg, rec.role).unwrap_or(phase)
+        }))
+    }
+
     /// Ingest the own task legs that the peer got since the last call.
     pub(crate) fn drain_delivered_legs(&mut self) {
         for DeliveredLeg { echo, task_id } in self.take_delivered_legs() {
@@ -480,6 +520,55 @@ impl A2aApp {
         self.member = member;
     }
 
+    pub(crate) fn set_ownership(&mut self, ownership: DaemonOwnership) {
+        self.ownership = ownership;
+    }
+
+    pub(crate) fn ownership(&self) -> DaemonOwnership {
+        self.ownership
+    }
+
+    pub(crate) fn set_task_list(&mut self, task_list: TaskListFile) {
+        self.task_list = Some(task_list);
+    }
+
+    pub(crate) fn task_list_path(&self) -> Option<&Path> {
+        self.task_list.as_ref().map(TaskListFile::path)
+    }
+
+    /// Brings the status line's task list up to the task table; free when nothing changed.
+    pub(crate) fn refresh_task_list(&mut self) {
+        if let Some(task_list) = self.task_list.as_mut() {
+            task_list.refresh(&self.tasks);
+        }
+    }
+
+    /// The task list a plugin draws, brought up to the task table first. `None` for a daemon with
+    /// no state file, which keeps no list.
+    pub(crate) fn task_list_document(&mut self) -> Option<String> {
+        self.refresh_task_list();
+        self.task_list.as_ref().map(TaskListFile::document)
+    }
+
+    /// Record this agent's graph role from its own entry of the meta document, and write it to the
+    /// task list file at once, before the merge that changed it answers: a `session` run right after
+    /// the merge reads the file.
+    pub(crate) fn sync_graph_role(&mut self, state: &EventLoopState) {
+        let document = state.view(Channel::Meta);
+        let own = state.identity().author_key().to_string();
+        let graph = GraphRole::of_entry(document.get(own.as_str()));
+        if let Some(task_list) = self.task_list.as_mut() {
+            task_list.set_graph(graph);
+        }
+        self.refresh_task_list();
+    }
+
+    pub(crate) fn remove_task_list(&self) {
+        if let Some(task_list) = self.task_list.as_ref() {
+            task_list.remove();
+        }
+    }
+
     pub(crate) fn member(&self) -> Option<AuthorKey> {
         self.member
     }
@@ -511,13 +600,58 @@ impl A2aApp {
     /// reached or refused the task. The file of the call, held under the task id, goes to the next
     /// sweep.
     pub(crate) fn drop_opening(&mut self, opening: Option<&Opening>) {
-        let Some(Opening { task_id, file }) = opening else {
+        let Some(Opening { task_id, file, .. }) = opening else {
             return;
         };
         self.tasks.remove(task_id);
         if *file {
             self.orphan_blob(ContentId::new(task_id.as_str()));
         }
+    }
+
+    /// Take back the record of an opening whose brief was sent and surfaced, and end its own `task`
+    /// event, so the sender's task list does not keep a row for a task the worker never took.
+    fn withdraw_opening(&mut self, opening: Option<&Opening>, mesh: &MeshId) {
+        if let Some(Opening {
+            task_id,
+            sender: (author, author_key),
+            ..
+        }) = opening
+        {
+            self.surface_own_cancel(task_id, (author, author_key), mesh);
+        }
+        self.drop_opening(opening);
+    }
+
+    /// Surface an end that this node decided and that no leg carries, so the task list of its agent
+    /// ends the row.
+    pub(crate) fn surface_own_cancel(
+        &self,
+        task_id: &TaskId,
+        (author, author_key): (&Nickname, &AuthorKey),
+        mesh: &MeshId,
+    ) {
+        let Some(rec) = self.tasks.get(task_id) else {
+            return;
+        };
+        let mesh = mesh.as_str().to_owned();
+        let author = author.as_str().to_owned();
+        let peer = rec.peer.as_str().to_owned();
+        let label = rec.label.clone();
+        self.output.task_message(OutputEvent::TaskMessage {
+            id: String::new(),
+            ts: UnixSecs::now(),
+            mesh,
+            author,
+            author_key: *author_key,
+            peer,
+            task_id: task_id.as_str().to_owned(),
+            state: Some(TaskState::Canceled),
+            text: String::new(),
+            label,
+            payload: None,
+            is_self: true,
+        });
     }
 
     /// Take the parked call that `corr` names, so the caller can answer it now.
@@ -559,10 +693,30 @@ impl A2aApp {
             !is_error_reply(body)
                 && returned_task(body).is_some_and(|task| task.id == opening.task_id)
         });
+        // The answer to this node's latest leg of the task shows the worker after that leg, so it
+        // may correct the phase even with no new leg of the worker. An older answer may not: a
+        // later leg of this node moved the record since.
+        let latest = waiter.follow_up.as_ref().filter(|follow_up| {
+            self.tasks
+                .get(&follow_up.task_id)
+                .is_some_and(|rec| rec.seq == follow_up.seq)
+        });
+        // An approval's answer shows the worker before its completion, or a worker that completes
+        // by hand: it settles no phase, and the approval stays until the end.
+        let latest_task = latest
+            .filter(|follow_up| !follow_up.approves)
+            .map(|follow_up| follow_up.task_id.clone());
+        // The worker refused the approval: take it back, unless a later leg of this node already
+        // replaced it.
+        let refused = latest.filter(|follow_up| follow_up.approves && is_error_reply(body));
+        if let Some(follow_up) = refused {
+            let task_id = follow_up.task_id.clone();
+            task_record::take_back_approval(&mut self.tasks, &task_id);
+        }
         if answered {
-            self.reconcile_returned_task(from_key, body);
+            self.reconcile_returned_task(from_key, body, latest_task.as_ref());
         } else {
-            self.drop_opening(waiter.opening.as_ref());
+            self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
         }
         waiter.responder.send_response(body);
     }
@@ -606,106 +760,14 @@ impl A2aApp {
         std::mem::take(&mut self.owed_ends)
     }
 
-    /// Queue any owed `canceled` task ends for `peer_key` that are not on cooldown so the next
-    /// sync with that peer delivers a missed cancel without waiting for a 30 s beat. Cooldown is
-    /// stamped only once `send_owed_ends` actually starts delivery (`note_sync_cancel_sent`).
+    /// Owe `peer_key` the cancels that it has not confirmed, so that a sync with it delivers a
+    /// missed cancel without waiting for a 30 s beat. Answers how many are owed.
     pub(crate) fn queue_sync_cancels(&mut self, peer_key: &AuthorKey, now: Instant) -> usize {
-        self.drain_pending_cancel_acks();
-        let owed = task_record::owed_cancels_for_peer(&self.tasks, &self.closed_tasks, peer_key);
-        let mut queued = 0;
-        for task_id in owed {
-            let in_flight = self
-                .pending_cancel_acks
-                .iter()
-                .any(|(pending_id, _)| pending_id == &task_id);
-            if !in_flight && !self.sync_cancel_cooldown.on_cooldown(&task_id, now) {
-                self.owe_end(&task_id, peer_key);
-                queued += 1;
-            }
+        let due = self.unconfirmed_cancels.due_for(peer_key, now);
+        for task_id in &due {
+            self.owe_end(task_id, peer_key);
         }
-        queued
-    }
-
-    /// Record that a sync-triggered cancel resend actually started delivery, starting its
-    /// per-task cooldown window.
-    pub(crate) fn note_sync_cancel_sent(&mut self, task_id: &TaskId, now: Instant) {
-        self.sync_cancel_cooldown.note(task_id.clone(), now);
-    }
-
-    /// Track an in-flight unicast delivery verdict for a resent cancel without blocking the event
-    /// loop.
-    pub(crate) fn track_pending_cancel_ack(
-        &mut self,
-        task_id: TaskId,
-        outcome: Receiver<SendVerdict>,
-    ) {
-        self.drain_pending_cancel_acks();
-        if self.pending_cancel_acks.len() < tuning::TASKS_CAP {
-            self.pending_cancel_acks.push((task_id, outcome));
-        }
-    }
-
-    /// Record a sent `CancelTask` status frame id so a `ReceiptState::Delivered` or
-    /// `ReceiptState::Read` receipt from `peer_key` confirms cancel delivery without firing a
-    /// redundant resend on the next peer sync.
-    pub(crate) fn track_cancel_receipt(
-        &mut self,
-        msg_id: String,
-        peer_key: AuthorKey,
-        task_id: TaskId,
-    ) {
-        self.cancel_receipt_refs.retain(|_, tracked_id| {
-            let live_unconfirmed = self
-                .tasks
-                .get(tracked_id)
-                .is_some_and(|rec| rec.cancel_delivery == task_record::CancelDelivery::Unconfirmed);
-            let closed_unconfirmed = self
-                .closed_tasks
-                .get(tracked_id)
-                .is_some_and(|reaped| reaped.cancel_unconfirmed);
-            live_unconfirmed || closed_unconfirmed
-        });
-        if self.cancel_receipt_refs.len() < tuning::TASKS_CAP {
-            self.cancel_receipt_refs.insert((msg_id, peer_key), task_id);
-        }
-    }
-
-    /// Settle `CancelDelivery::Unconfirmed` when the counterparty acknowledges delivery of the
-    /// `CancelTask` status frame with a `ReceiptState::Delivered` receipt.
-    pub(crate) fn confirm_cancel_receipt(&mut self, ref_id: &str, peer_key: AuthorKey) {
-        let Some(task_id) = self
-            .cancel_receipt_refs
-            .remove(&(ref_id.to_owned(), peer_key))
-        else {
-            return;
-        };
-        if let Some(rec) = self.tasks.get_mut(&task_id) {
-            rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
-        }
-        self.closed_tasks.confirm_delivered(&task_id);
-    }
-
-    /// Non-blockingly settle any resolved unicast cancel verdicts, confirming delivery only on
-    /// `SendVerdict::Delivered`.
-    pub(crate) fn drain_pending_cancel_acks(&mut self) {
-        let mut confirmed = Vec::new();
-        self.pending_cancel_acks
-            .retain_mut(|(task_id, rx)| match rx.try_recv() {
-                Ok(SendVerdict::Delivered) => {
-                    confirmed.push(task_id.clone());
-                    false
-                }
-                Ok(_) | Err(TryRecvError::Closed) => false,
-                Err(TryRecvError::Empty) => true,
-            });
-        for task_id in confirmed {
-            if let Some(rec) = self.tasks.get_mut(&task_id) {
-                rec.cancel_delivery = task_record::CancelDelivery::Confirmed;
-            }
-            self.closed_tasks.confirm_delivered(&task_id);
-            self.cancel_receipt_refs
-                .retain(|_, tracked_id| tracked_id != &task_id);
-        }
+        due.len()
     }
 
     /// Ask the worker `peer_key` for `task_id` after this frame.
@@ -729,10 +791,17 @@ impl A2aApp {
     /// `GetTask` result is the bare `Task`) with the record that this node holds. A reply that
     /// returns no task, or a task we hold no record of, changes nothing: only dispatch opens a
     /// record on this side.
-    fn reconcile_returned_task(&mut self, peer_key: &AuthorKey, body: &str) {
+    fn reconcile_returned_task(
+        &mut self,
+        peer_key: &AuthorKey,
+        body: &str,
+        latest_task: Option<&TaskId>,
+    ) {
         let Some(returned) = returned_task(body) else {
             return;
         };
+        // Only the task that this node's latest leg went into is answered by it.
+        let answers_latest = latest_task == Some(&returned.id);
         // The worker echoes the label of the brief, so the alarm can name the task, and so can a
         // notice of a gap.
         task_record::set_label(&mut self.tasks, &returned.id, peer_key, returned.label);
@@ -743,9 +812,11 @@ impl A2aApp {
                 peer_key,
                 snapshot: returned.snapshot,
                 now: Instant::now(),
+                answers_latest,
             },
         );
-        // A question or an end that was lost on the way: the agent of the sender must hear it.
+        // A question or an end that the record had not taken in. A lost one wakes the agent of the
+        // sender; an approved end only ends the row, since the end leg after it is a replay.
         if let Some(gap) = gap {
             self.output.task_gap(&gap);
         }
@@ -806,7 +877,7 @@ impl A2aApp {
             .into_iter()
             .filter_map(|waiter| {
                 if waiter.peer_key == *peer_key {
-                    self.drop_opening(waiter.opening.as_ref());
+                    self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
                     waiter.responder.send_peer_left(peer);
                     None
                 } else {
@@ -910,14 +981,14 @@ fn returned_task(body: &str) -> Option<ReturnedTask> {
     if let Some(capped) = text.as_mut() {
         capped.truncated |= meta[META_STATUS_TRUNCATED].as_bool().unwrap_or(false);
     }
-    let waiting_user = meta[META_WAITING_USER].as_bool().unwrap_or(false);
+    let waiting = Waiting::parse_wire(meta.get(META_WAITING));
     let review = meta["mesh:review"].as_bool().unwrap_or(false);
     let snapshot = task_record::Snapshot {
         state,
         seq: meta[META_SEQ].as_u64(),
         progress: progress_of(meta),
         text,
-        waiting_user,
+        waiting,
         review,
     };
     let label = meta[META_LABEL].as_str().and_then(clean_label);
@@ -963,6 +1034,8 @@ pub(crate) struct Opening {
     pub(crate) task_id: TaskId,
     /// Whether the call attached a file, which the blob group named by the task holds.
     pub(crate) file: bool,
+    /// Who sent the brief: the author of the own `task` event that ends a withdrawn opening.
+    pub(crate) sender: (Nickname, AuthorKey),
 }
 
 /// An outstanding gossip A2A call, waiting for a response frame with a matching
@@ -979,6 +1052,15 @@ pub(crate) struct A2aWaiter {
     pub(crate) opening: Option<Opening>,
     /// The mesh of the call, for the task that a timed-out opening answers with.
     pub(crate) mesh: MeshId,
+    /// The follow-up this call sends into a task this node opened, if it is one.
+    pub(crate) follow_up: Option<FollowUp>,
+}
+
+/// A follow-up in flight: its task, the `mesh:seq` it carries, and whether it approves.
+pub(crate) struct FollowUp {
+    pub(crate) task_id: TaskId,
+    pub(crate) seq: u64,
+    pub(crate) approves: bool,
 }
 
 #[cfg(test)]
@@ -992,8 +1074,9 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
+    use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState, tuning, wire};
+    use crate::a2a::{TaskId, TaskState, node, tuning, wire};
     use crate::emission::{Output, OutputEvent};
 
     fn leg(body: &str) -> DeliveredLeg {
@@ -1092,86 +1175,6 @@ mod tests {
             app.owe_end(&task_id, &bob_key());
         }
         assert_eq!(app.take_owed_ends().len(), 1, "one beat or five, one end");
-    }
-
-    #[test]
-    fn queue_sync_cancels_resends_on_sync_and_respects_cooldown() {
-        let mut app = super::A2aApp::new();
-        let peer = bob_key();
-        let task_id = TaskId::random();
-        let start = Instant::now();
-        app.closed_tasks.insert(
-            task_id.clone(),
-            super::task_record::ClosedTask {
-                peer_key: peer,
-                peer: Nickname::from("bob"),
-                state: TaskState::Canceled,
-                seq: 3,
-                owes_end: true,
-                cancel_unconfirmed: true,
-            },
-        );
-
-        assert_eq!(
-            app.queue_sync_cancels(&peer, start),
-            1,
-            "first sync queues the missed cancel immediately"
-        );
-        assert_eq!(
-            app.take_owed_ends(),
-            vec![(task_id.clone(), peer)],
-            "the queued cancel names the task and its counterparty"
-        );
-        app.note_sync_cancel_sent(&task_id, start);
-
-        assert_eq!(
-            app.queue_sync_cancels(&peer, start + super::Duration::from_secs(2)),
-            0,
-            "a second sync within the cooldown window does not spam"
-        );
-        assert!(
-            app.take_owed_ends().is_empty(),
-            "cooldown leaves the owed-ends queue empty"
-        );
-
-        assert_eq!(
-            app.queue_sync_cancels(&peer, start + super::Duration::from_secs(11)),
-            1,
-            "after the cooldown expires, the next sync resends the cancel"
-        );
-        assert_eq!(
-            app.take_owed_ends(),
-            vec![(task_id, peer)],
-            "the post-cooldown resend queues the task again"
-        );
-    }
-
-    #[test]
-    fn confirm_cancel_receipt_prevents_redundant_sync_resend() {
-        let mut app = super::A2aApp::new();
-        let peer = bob_key();
-        let task_id = TaskId::random();
-        let start = Instant::now();
-        app.closed_tasks.insert(
-            task_id.clone(),
-            super::task_record::ClosedTask {
-                peer_key: peer,
-                peer: Nickname::from("bob"),
-                state: TaskState::Canceled,
-                seq: 3,
-                owes_end: true,
-                cancel_unconfirmed: true,
-            },
-        );
-        app.track_cancel_receipt("cancel-msg-1".to_owned(), peer, task_id);
-
-        app.confirm_cancel_receipt("cancel-msg-1", peer);
-
-        assert_eq!(
-            app.queue_sync_cancels(&peer, start),
-            0,
-            "a delivered receipt from the counterparty settles the cancel so sync does not resend"
-        );
     }
 
     #[test]
@@ -1513,6 +1516,7 @@ mod tests {
             responder: A2aResponder::Typed(bob_tx),
             opening: None,
             mesh: MeshId::from("test"),
+            follow_up: None,
         });
         app.a2a_waiters.push(super::A2aWaiter {
             corr: wire::corr_id("corr-carol"),
@@ -1521,6 +1525,7 @@ mod tests {
             responder: A2aResponder::Typed(carol_tx),
             opening: None,
             mesh: MeshId::from("test"),
+            follow_up: None,
         });
 
         app.fail_a2a_waiters_for_peer((&bob_key(), &Nickname::from("bob")));
@@ -1565,6 +1570,7 @@ mod tests {
                 responder: A2aResponder::Typed(tx),
                 opening: None,
                 mesh: MeshId::from("test"),
+                follow_up: None,
             });
         }
 
@@ -1603,6 +1609,7 @@ mod tests {
             responder: A2aResponder::Typed(tx),
             opening: None,
             mesh: MeshId::from("test"),
+            follow_up: None,
         });
 
         app.fulfill_a2a_waiter(&wire::corr_id("corr-key"), &other_bob_key(), "{}");
@@ -1636,6 +1643,7 @@ mod tests {
             responder: A2aResponder::Typed(tx),
             opening: None,
             mesh: MeshId::from("test"),
+            follow_up: None,
         }
     }
 
@@ -1647,7 +1655,7 @@ mod tests {
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
                 TaskRole::Initiator,
-                TaskState::Submitted,
+                TaskPhase::of_state(TaskState::Submitted),
                 Instant::now(),
             ),
         );
@@ -1655,6 +1663,7 @@ mod tests {
         parked.opening = Some(super::Opening {
             task_id: task_id.clone(),
             file: true,
+            sender: (Nickname::from("alice"), bob_key()),
         });
         app.a2a_waiters.push(parked);
         task_id
@@ -1678,6 +1687,43 @@ mod tests {
 
     fn fulfill(app: &mut super::A2aApp, corr: &str, key: &AuthorKey, body: &str) {
         app.fulfill_a2a_waiter(&wire::corr_id(corr), key, body);
+    }
+
+    /// The worker refused an approval it found no result in review for: the mark comes back off,
+    /// so the end that follows wakes the agent and a second approval is refused here. A refused
+    /// follow-up that was no approval leaves the record alone.
+    #[test]
+    fn a_refused_approval_takes_the_mark_back() {
+        let refusal = r#"{"error":{"code":-32602,"message":"no result in review"}}"#;
+        // (whether the call approves, the seq it carried, the phase after the refusal)
+        for (approves, seq, after) in [
+            (true, 3, TaskPhase::Working(WorkWait::Free)),
+            (false, 3, TaskPhase::Approved),
+            (true, 2, TaskPhase::Approved),
+        ] {
+            let mut app = super::A2aApp::new();
+            let task_id = TaskId::random();
+            let mut rec = TaskRecord::open(
+                (bob_key(), Nickname::from("bob")),
+                TaskRole::Initiator,
+                TaskPhase::Approved,
+                Instant::now(),
+            );
+            rec.seq = 3;
+            app.tasks.insert(task_id.clone(), rec);
+            let mut parked = waiter("corr-approve");
+            parked.follow_up = Some(super::FollowUp {
+                task_id: task_id.clone(),
+                seq,
+                approves,
+            });
+            app.a2a_waiters.push(parked);
+            fulfill(&mut app, "corr-approve", &bob_key(), refusal);
+            assert_eq!(
+                app.tasks[&task_id].phase, after,
+                "only a refused approval that is this node's latest leg loses its mark ({approves}, seq {seq})"
+            );
+        }
     }
 
     /// The worker refused the opening: the record the call made at dispatch goes, and its file
@@ -1709,6 +1755,7 @@ mod tests {
         app.a2a_waiters[0].opening = Some(super::Opening {
             task_id,
             file: false,
+            sender: (Nickname::from("alice"), bob_key()),
         });
         let refusal = serde_json::json!({ "error": { "code": -32004, "message": "full" } });
 
@@ -1758,7 +1805,7 @@ mod tests {
         fulfill(&mut app, "corr-gap", &bob_key(), &reply);
 
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::InputRequired,
             "the snapshot moved the record to where the worker is"
         );
@@ -1796,6 +1843,61 @@ mod tests {
         );
     }
 
+    /// The answer to an approval can overtake the end leg. It ends the row with one quiet notice,
+    /// and a second answer that shows the same end (a repair of the same seq) adds nothing.
+    #[test]
+    fn an_approved_answer_that_overtakes_the_end_raises_one_quiet_notice() {
+        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let task_id = dispatch_opening(&mut app, "corr-approve");
+        if let Some(rec) = app.tasks.get_mut(&task_id) {
+            rec.phase = TaskPhase::Approved;
+        }
+        let reply = task_reply_at(&task_id, "TASK_STATE_COMPLETED", 7);
+        fulfill(&mut app, "corr-approve", &bob_key(), &reply);
+        app.a2a_waiters.push(waiter("corr-repair"));
+        fulfill(&mut app, "corr-repair", &bob_key(), &reply);
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Completed,
+            "the answer closed the record"
+        );
+        app.drain_surfaced_ring();
+        let notices: Vec<(TaskState, bool, bool)> = app
+            .surfaced
+            .poll_since(None)
+            .events
+            .iter()
+            .filter_map(|item| match &item.event {
+                OutputEvent::TaskGap { notice } => {
+                    Some((notice.state, notice.approved, node::wakes(&item.event)))
+                }
+                OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Ready { .. }
+                | OutputEvent::Message { .. }
+                | OutputEvent::Presence { .. }
+                | OutputEvent::PeerTimeout { .. }
+                | OutputEvent::PeerReturn { .. }
+                | OutputEvent::Info { .. }
+                | OutputEvent::EventsLost { .. }
+                | OutputEvent::Error { .. }
+                | OutputEvent::PingReport { .. }
+                | OutputEvent::Task { .. }
+                | OutputEvent::TaskMessage { .. }
+                | OutputEvent::TaskTimeout { .. }
+                | OutputEvent::TaskOverdue { .. }
+                | OutputEvent::CheckinDue { .. }
+                | OutputEvent::Receipt { .. }
+                | OutputEvent::StateChanged { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            vec![(TaskState::Completed, true, false)],
+            "one notice ends the row, and it wakes no one"
+        );
+    }
+
     /// A worker that accepts the opening keeps the record, whatever state it reports.
     #[test]
     fn a_task_reply_keeps_the_record_of_an_opening() {
@@ -1810,7 +1912,7 @@ mod tests {
         );
 
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Submitted,
             "the record stays as the reply says"
         );
@@ -1931,7 +2033,7 @@ mod tests {
         );
 
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Submitted,
             "only a reply to a parked call is reconciled"
         );
@@ -1974,7 +2076,7 @@ mod tests {
 
         fulfill(&mut app, "corr-carol", &carol_key(), &done);
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Working,
             "carol holds no say over the task of bob"
         );
@@ -1982,7 +2084,7 @@ mod tests {
         app.a2a_waiters.push(waiter("corr-bob"));
         fulfill(&mut app, "corr-bob", &bob_key(), &done);
         assert_eq!(
-            app.tasks[&task_id].state,
+            app.tasks[&task_id].state(),
             TaskState::Completed,
             "the worker's terminal state is final truth"
         );
@@ -2027,7 +2129,7 @@ mod tests {
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
                 TaskRole::Initiator,
-                TaskState::Working,
+                TaskPhase::of_state(TaskState::Working),
                 Instant::now(),
             ),
         );
@@ -2049,6 +2151,26 @@ mod tests {
         assert_eq!(
             timeouts, 1,
             "the task that the caller knew is timed out for the peer that left, and the opening is not"
+        );
+        let surfaced = app.surfaced.poll_since(None);
+        let withdrawn = surfaced
+            .events
+            .iter()
+            .filter(|item| {
+                matches!(
+                    &item.event,
+                    OutputEvent::TaskMessage {
+                        is_self: true,
+                        state: Some(TaskState::Canceled),
+                        task_id: id,
+                        ..
+                    } if *id == task_id.as_str()
+                )
+            })
+            .count();
+        assert_eq!(
+            withdrawn, 1,
+            "the own event of the opening ends, so the sender's task list drops its row"
         );
     }
 }

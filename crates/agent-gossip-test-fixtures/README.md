@@ -8,8 +8,8 @@ polling primitives. Test code only — never compiled into the shipped binary.
 
 Each integration binary is its own compilation unit, so a shared `mod common;`
 makes every helper *that binary* does not personally call look dead. With
-eighteen binaries of wildly different appetites — `man_contract` uses one
-helper, `gossip_network` uses two dozen — that was unavoidable, and the blanket
+many binaries of wildly different appetites (one uses a single helper,
+`gossip_network` uses two dozen) that was unavoidable, and the blanket
 `#![allow(dead_code)]` it forced also hid genuinely dead helpers.
 
 A library's `pub` surface is exempt from the dead-code lint by construction. So
@@ -53,14 +53,14 @@ Use `InProcNode` unless the test's subject *is* the process boundary.
 
 The `cli_*` family shells out to `bin()` and returns parsed output:
 `cli_message`, `cli_poll`, `cli_poll_long`, `cli_peers`, `cli_ping`,
-`cli_task_create`, `cli_task_followup`, `cli_task_artifact`, `cli_task_status`,
+`cli_task_create`, `cli_task_followup`, `cli_task_artifact`,
 `cli_channel_get`, `cli_channel_merge`, plus `ipc_raw` for a hand-written
 socket line. `test_cmd()` builds the command with the per-test-process
 `--log-dir` already applied, so a test run never writes into the operator's
 default `agent-gossip/logs`.
 
-**Wait on markers, not on clocks.** `wait_until(count_fn, target, timeout)` and
-`wait_total` poll an observable count every `POLL` (250ms) until it reaches the
+**Wait on markers, not on clocks.** `wait_until(count_fn, target, timeout)`
+polls an observable count every `POLL` (250ms) until it reaches the
 target. The budgets are named by what they measure, not by a guessed duration:
 `CONNECT_TIMEOUT`, `MSG_TIMEOUT` (steady-state delivery), `RECOVERY_TIMEOUT`,
 `BIG_BODY_TIMEOUT`. A `sleep` of a fixed floor is the thing these exist to

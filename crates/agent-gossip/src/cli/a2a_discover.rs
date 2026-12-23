@@ -14,6 +14,8 @@ pub(super) async fn a2a_discover(directory: Option<MeshName>, lookups: LookupSet
     let name = directory.unwrap_or_else(|| {
         MeshName::try_new(DEFAULT_DIRECTORY).expect("the default directory name is valid")
     });
+    // A browse joins the directory under the runtime base too: it cleans up after killed members.
+    super::session::sweep_leftovers();
     let (discoverer, mut events) = TicketDirectory::open(&name, lookups).await?;
     // Route the directory session's logs to its per-member file so the JSON
     // stream stays clean.

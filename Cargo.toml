@@ -33,18 +33,19 @@ rust-version = "1.100"
 # The gossip-network engine, developed in its own repo and shared with
 # agent-share and mallorca.
 #
-# Pinned by **rev**, not a path to a sibling checkout. The path dep was faster to
-# iterate on — no push-and-bump round trip when the engine and this repo change
-# together — but it made "which habilis-network is this built against?" unanswerable
-# except by looking at what happened to be on disk. A rev states it, so every
-# consumer can be checked for agreement instead of assumed to agree.
+# Pinned by a release **tag**, not a path to a sibling checkout. The path dep was
+# faster to iterate on — no push-and-bump round trip when the engine and this repo
+# change together — but it made "which habilis-network is this built against?"
+# unanswerable except by looking at what happened to be on disk. A tag states it,
+# and `Cargo.lock` records the commit, so every consumer can be checked for
+# agreement instead of assumed to agree.
 #
-# The cost is real and deliberate: an engine change is now push-then-bump here.
+# The cost is real and deliberate: an engine change is now release-then-bump here.
 # That is the trade, not an oversight — don't quietly restore the path dep.
 #
-# Bumping this is what carries an engine fix into the app. The wasm client pins
-# it too (crates/agent-gossip-wasm-client/Cargo.toml); no other Rust crate does.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "b44434ebb009d7b0b697976c5a51373c350674c3" }
+# Bumping this is what carries an engine fix into the app; keep it in step with
+# agent-share, which pins the same tag. Bump the wasm client's pins with it.
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.8.6" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
@@ -64,7 +65,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 anyhow = "1"
 bytes = "1"
 # Cargo-style colored status output for the operator-facing commands (`plug`,
-# `unplug`, `doctor`). `anstream` resolves color support per stream at write
+# `doctor`). `anstream` resolves color support per stream at write
 # time — a pipe, a file or `NO_COLOR` gets plain bytes — so an agent capturing
 # stdout sees no ANSI without us branching on a flag or a TTY check.
 anstyle = "1"

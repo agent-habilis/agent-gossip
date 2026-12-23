@@ -1,0 +1,4 @@
+{
+  "description": "Hides the prompt rows the gossip plugin pushes",
+  "modules": ["./register.ts"]
+}

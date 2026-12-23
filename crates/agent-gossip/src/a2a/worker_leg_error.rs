@@ -19,7 +19,7 @@ impl fmt::Display for WorkerLegError {
         formatter.write_str(match self {
             Self::CheckinIncomplete => "working requires a text and a progress",
             Self::ProgressNotWorking => "progress requires state working",
-            Self::WaitingNotWorking => "waiting-on-user requires state working",
+            Self::WaitingNotWorking => "waiting-on requires state working",
             Self::NotAWorkerState => {
                 "state must be working, input-required, completed, failed, canceled or rejected"
             }

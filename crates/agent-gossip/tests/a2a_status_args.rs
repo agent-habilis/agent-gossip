@@ -22,22 +22,23 @@ fn status(state: &str, extra: &[&str]) -> std::process::Output {
         .expect("the test binary is built before the tests run")
 }
 
-/// `--waiting-on-user` only means something while a task runs. On any other
-/// state the CLI must refuse before any IPC and say why, not just that the
-/// flag is unknown.
+/// `--waiting-on` only means something while a task runs. On any other state the CLI must refuse
+/// before any IPC and say why, not just that the flag is unknown.
 #[test]
-fn waiting_on_user_with_a_state_other_than_working_fails_on_the_cli_side() {
+fn waiting_on_with_a_state_other_than_working_fails_on_the_cli_side() {
     for state in ["input-required", "completed", "failed", "canceled"] {
-        let out = status(state, &["--waiting-on-user"]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success(),
-            "the user can only be waited on while the task runs, so {state} must be refused"
-        );
-        assert!(
-            stderr.contains("waiting-on-user requires state working"),
-            "{state}: the error must name the rule, got: {stderr}"
-        );
+        for on in ["user", "initiator"] {
+            let out = status(state, &["--waiting-on", on]);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success(),
+                "a task is only waited on while it runs, so {state} must be refused"
+            );
+            assert!(
+                stderr.contains("waiting-on requires state working"),
+                "{state}: the error must name the rule, got: {stderr}"
+            );
+        }
     }
 }
 
@@ -59,10 +60,10 @@ fn progress_with_a_state_other_than_working_fails_on_the_cli_side() {
     }
 }
 
-/// `--waiting-on` is not a flag: waiting on a peer goes in `--text`, and only
-/// the user has a flag. It must not match `--waiting-on-user` as a prefix.
+/// `--waiting-on` names the user or the initiator, and nothing else: waiting on a third peer goes
+/// in `--text`.
 #[test]
-fn the_waiting_on_tag_is_an_unknown_argument() {
+fn waiting_on_a_third_peer_is_refused_by_the_parser() {
     let out = status(
         "working",
         &[
@@ -75,15 +76,18 @@ fn the_waiting_on_tag_is_an_unknown_argument() {
         ],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "--waiting-on must not be accepted");
     assert!(
-        stderr.contains("unexpected argument"),
-        "the parser must name the unknown flag, got: {stderr}"
+        !out.status.success(),
+        "--waiting-on peer must not be accepted"
+    );
+    assert!(
+        stderr.contains(r#"waiting-on is "user" or "initiator""#),
+        "the parser must name the two words, got: {stderr}"
     );
 }
 
-/// `--waiting` is not a flag either: the flag is `--waiting-on-user`, and
-/// `--waiting` must not match it as a prefix.
+/// `--waiting` is not a flag: the flag is `--waiting-on`, and `--waiting` must not match it as a
+/// prefix.
 #[test]
 fn the_waiting_flag_is_an_unknown_argument() {
     let out = status(
@@ -121,7 +125,14 @@ fn working_needs_a_text_and_a_progress_on_the_cli_side() {
     }
     let out = status(
         "working",
-        &["--text", "on it", "--progress", "50", "--waiting-on-user"],
+        &[
+            "--text",
+            "on it",
+            "--progress",
+            "50",
+            "--waiting-on",
+            "initiator",
+        ],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
