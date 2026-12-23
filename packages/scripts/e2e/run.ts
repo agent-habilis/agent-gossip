@@ -184,6 +184,10 @@ async function webmcp(tab: Browser): Promise<void> {
   })
 }
 
+/** The expression that is true when the roster of a tab has `name` as a whole entry, not as a part of another name. */
+const holds = (name: string): string =>
+  `JSON.parse(document.querySelector('[data-peers]').dataset.roster).includes(${JSON.stringify(name)})`
+
 /**
  * The kinds of the selected candidate pairs of the open peer connections of a tab, such as
  * `host/host`. A pair that goes through a relay says `relay`.
@@ -248,8 +252,8 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
 
   await test('each tab holds the other by name, and runs one engine', async () => {
     const one_name = await one.evaluate<string>(`document.querySelector('[data-peers]').dataset.nickname`)
-    await until('tab 1 holds tabtwo', () => one.evaluate<boolean>(`document.querySelector('[data-peers]').dataset.roster.includes('tabtwo')`))
-    await until('tab 2 holds tab 1', () => two.evaluate<boolean>(`document.querySelector('[data-peers]').dataset.roster.includes(${JSON.stringify(one_name)})`))
+    await until('tab 1 holds tabtwo', () => one.evaluate<boolean>(holds('tabtwo')))
+    await until('tab 2 holds tab 1', () => two.evaluate<boolean>(holds(one_name)))
     for (const [name, tab] of [['tab 1', one], ['tab 2', two]] as const) {
       const roster = await tab.evaluate<string>(`document.querySelector('[data-peers]').dataset.roster`)
       equal(JSON.parse(roster).length, 1, `roster entries in ${name}`)
@@ -297,10 +301,10 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
     for (let round = 1; round <= RELOADS; round += 1) {
       const next = `reload${String(round).padStart(2, '0')}`
       // A name that tab 1 does not hold is always gone, so a round without it proves nothing.
-      const held = await one.evaluate<boolean>(`document.querySelector('[data-peers]').dataset.roster.includes('${name}')`)
+      const held = await one.evaluate<boolean>(holds(name))
       assert(held, `round ${round}: tab 1 does not hold ${name} before the reload`)
       await two.goto(`${BASE}/app/?mesh=${mesh}&nickname=${next}`)
-      const gone = await until(`${name} to leave`, () => one.evaluate<boolean>(`!document.querySelector('[data-peers]').dataset.roster.includes('${name}')`), LEFT_WITHIN_MS).then(
+      const gone = await until(`${name} to leave`, () => one.evaluate<boolean>(`!${holds(name)}`), LEFT_WITHIN_MS).then(
         () => true,
         () => false,
       )
@@ -308,7 +312,7 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
       console.log(`        round ${round}/${RELOADS}: ${name} ${gone ? 'left' : 'stayed'}`)
       name = next
       await two.see('[data-status=ready]', 60_000)
-      await one.see(`[data-roster*="${name}"]`, 90_000)
+      await until(`tab 1 holds ${name}`, () => one.evaluate<boolean>(holds(name)), 90_000)
     }
     console.log(`        goodbye delivered ${delivered}/${RELOADS}`)
     const missed = RELOADS - delivered
