@@ -1531,13 +1531,13 @@ fn owed_end_legs(
 
 /// Build, sign, and start delivering a directed status frame without awaiting `Delivered::Pending`
 /// inline on the event loop (which would freeze the loop and deadlock `state.send_started`).
-/// `None` when the send did not start.
+/// The frame id, which a receipt names, and the outcome; `None` when the send did not start.
 async fn deliver_status(
     state: &EventLoopState,
     context: &HandlerCtx<'_>,
     peer_key: &AuthorKey,
     update: &super::TaskStatusUpdate,
-) -> Option<Delivered> {
+) -> Option<(String, Delivered)> {
     let body = status_update_params::payload_body(update).ok()?;
     let body = broadcast_params::seal_directed(state, peer_key, &body).ok()?;
     let kind = MessageKind::App {
@@ -1548,9 +1548,10 @@ async fn deliver_status(
     let message =
         Message::new_frame(context.mesh, context.author, kind, body).sign(state.identity());
     let bytes = message.serialize().ok()?;
-    habilis_network::ops::deliver(&message, bytes, state, context.sender)
+    let delivered = habilis_network::ops::deliver(&message, bytes, state, context.sender)
         .await
-        .ok()
+        .ok()?;
+    Some((message.id.as_str().to_owned(), delivered))
 }
 
 /// Send the ends that the app owes now, without waiting for the task sweep. The receive path calls
@@ -1571,9 +1572,9 @@ pub(crate) async fn send_owed_ends(
         );
         if *ended == TaskState::Canceled {
             let sent_at = Instant::now();
-            if let Some(delivered) = deliver_status(state, context, peer_key, &update).await {
-                app.unconfirmed_cancels
-                    .note_resent(task_id, delivered, sent_at);
+            if let Some(sent) = deliver_status(state, context, peer_key, &update).await {
+                app.note_sent_ref(&sent.0, peer_key);
+                app.unconfirmed_cancels.note_resent(task_id, sent, sent_at);
             }
         } else {
             let _ = broadcast_status(state, context, peer_key, &update).await;
