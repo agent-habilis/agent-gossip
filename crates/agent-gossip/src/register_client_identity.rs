@@ -32,12 +32,10 @@ pub(crate) fn register_client_identity() {
 
 #[cfg(test)]
 mod tests {
-    use super::client_identity;
-
     #[test]
     fn the_package_version_is_a_valid_identity() {
         assert!(
-            client_identity(env!("CARGO_PKG_VERSION"), None).is_some(),
+            super::client_identity(env!("CARGO_PKG_VERSION"), None).is_some(),
             "a release build must identify itself"
         );
     }
@@ -45,7 +43,7 @@ mod tests {
     #[test]
     fn a_prerelease_version_sends_nothing() {
         assert!(
-            client_identity("0.22.0-rc.1", None).is_none(),
+            super::client_identity("0.22.0-rc.1", None).is_none(),
             "the engine rejects a prerelease, so no identity goes out"
         );
     }
@@ -54,13 +52,13 @@ mod tests {
     fn do_not_track_sends_nothing() {
         for value in ["1", "true", "yes"] {
             assert!(
-                client_identity(env!("CARGO_PKG_VERSION"), Some(value)).is_none(),
+                super::client_identity(env!("CARGO_PKG_VERSION"), Some(value)).is_none(),
                 "DO_NOT_TRACK={value} must stop the identity"
             );
         }
         for value in ["0", "false", ""] {
             assert!(
-                client_identity(env!("CARGO_PKG_VERSION"), Some(value)).is_some(),
+                super::client_identity(env!("CARGO_PKG_VERSION"), Some(value)).is_some(),
                 "DO_NOT_TRACK={value:?} must not stop the identity"
             );
         }
