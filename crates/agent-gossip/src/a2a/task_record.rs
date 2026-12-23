@@ -1475,37 +1475,6 @@ fn phase_leg(kind: LegKind, wait: Waiting) -> PhaseLeg {
     }
 }
 
-/// A terminal status that this node sends to a peer: the cancel of the sweep, or the end of a
-/// task that the peer's beat shows it never got.
-struct End<'caller> {
-    task_id: &'caller TaskId,
-    peer_key: &'caller AuthorKey,
-    state: TaskState,
-    /// Why, for a cancel of the sweep.
-    reason: Option<&'caller str>,
-    /// The seq that the leg carries; none for a task that this node holds no record of.
-    seq: Option<u64>,
-}
-
-/// Send each of `ends`, so that the peer's task ends as ours did.
-async fn send_ends(state: &EventLoopState, context: &HandlerCtx<'_>, ends: Vec<End<'_>>) {
-    for end in ends {
-        let mut metadata = serde_json::json!({});
-        if let Some(reason) = end.reason {
-            metadata[META_REASON] = reason.into();
-        }
-        if let Some(seq) = end.seq {
-            metadata[META_SEQ] = seq.into();
-        }
-        let update = status_update_params::status_update(
-            context.mesh,
-            status_update_params::StatusUpdateParams::new(end.task_id, end.state)
-                .with_metadata(metadata),
-        );
-        broadcast_status(state, context, end.peer_key, &update).await;
-    }
-}
-
 /// The ends that this node owes now: for each task that a beat showed unfinished at the peer, the
 /// terminal status of the task, with the seq of the leg that ended it. A task that this node no
 /// longer holds, or did not end by a leg of its own, owes nothing.
@@ -1582,6 +1551,33 @@ pub(crate) async fn send_owed_ends(
     }
 }
 
+/// Tell the peer that the sweep canceled the task. It is a new leg, so it takes the next seq.
+async fn send_timeout_cancel(
+    state: &EventLoopState,
+    app: &mut A2aApp,
+    context: &HandlerCtx<'_>,
+    (task_id, peer_key): (&TaskId, &AuthorKey),
+) {
+    let mut metadata = serde_json::json!({});
+    metadata[META_REASON] = "timeout".into();
+    if let Some(rec) = app.tasks.get_mut(task_id) {
+        rec.take_seq_applied(rec.seq.saturating_add(1));
+        metadata[META_SEQ] = rec.applied_seq.into();
+    }
+    let update = status_update_params::status_update(
+        context.mesh,
+        status_update_params::StatusUpdateParams::new(task_id, TaskState::Canceled)
+            .with_metadata(metadata),
+    );
+    let sent = deliver_status(state, context, peer_key, &update).await;
+    let first_leg = sent.map(|(leg, _)| leg);
+    if let Some(leg) = &first_leg {
+        app.note_sent_ref(leg, peer_key);
+    }
+    app.unconfirmed_cancels
+        .add(task_id.clone(), *peer_key, first_leg);
+}
+
 /// Sweep the registry for tasks idle past the debounce timeout, then
 /// **garbage-collect** records that have been terminal longer than the
 /// timeout. Each eviction freezes the record, emits a `task_timeout` event,
@@ -1602,39 +1598,12 @@ pub(crate) async fn tick_task_sweep(
 
     for (task_id, peer_key) in &expired {
         out.task_timeout(task_id, emission::TaskGoneReason::Timeout);
-        app.unconfirmed_cancels
-            .add(task_id.clone(), *peer_key, None);
         tracing::debug!(%task_id, peer = %peer_key, "task evicted (idle-debounce timeout)");
+        send_timeout_cancel(state, app, context, (task_id, peer_key)).await;
     }
     let (tasks, closed) = (&app.tasks, &app.closed_tasks);
     app.unconfirmed_cancels
         .retain_known(|task_id| tasks.contains_key(task_id) || closed.get(task_id).is_some());
-    // The ends that the receive path owes go out with the cancels of the sweep. A cancel of the
-    // sweep is a new leg, so it takes the next seq.
-    let owed = app.take_owed_ends();
-    let owed_legs = owed_end_legs(&app.tasks, &app.closed_tasks, &owed);
-    let mut ends: Vec<End<'_>> = Vec::new();
-    for (task_id, peer_key) in &expired {
-        let seq = app.tasks.get_mut(task_id).map(|rec| {
-            rec.take_seq_applied(rec.seq.saturating_add(1));
-            rec.applied_seq
-        });
-        ends.push(End {
-            task_id,
-            peer_key,
-            state: TaskState::Canceled,
-            reason: Some("timeout"),
-            seq,
-        });
-    }
-    ends.extend(owed_legs.iter().map(|(task_id, peer_key, ended, seq)| End {
-        task_id,
-        peer_key,
-        state: *ended,
-        reason: None,
-        seq: Some(*seq),
-    }));
-    send_ends(state, context, ends).await;
 
     // A reaped task's offloaded blobs go with it — unlink their spool files
     // (the review window has long closed).

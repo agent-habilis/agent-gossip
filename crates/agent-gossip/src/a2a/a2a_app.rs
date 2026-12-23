@@ -152,8 +152,8 @@ pub(crate) struct A2aApp {
     /// its blob.
     orphan_blobs: VecDeque<ContentId>,
     /// Ends owed to peers: a task that this node ended by a leg of its own, whose peer still beats
-    /// as if it never got that leg. The receive path sends them after the frame that owed one, and
-    /// the task sweep drains the whole Vec, so it holds one frame's pushes at most.
+    /// as if it never got that leg. The receive path sends them after the frame that owed one, so it
+    /// holds one frame's pushes at most.
     owed_ends: Vec<(TaskId, AuthorKey)>,
     pub(crate) unconfirmed_cancels: UnconfirmedCancels,
     /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
