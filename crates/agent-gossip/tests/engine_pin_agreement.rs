@@ -3,13 +3,14 @@
 const APP_MANIFEST: &str = include_str!("../../../Cargo.toml");
 const WASM_MANIFEST: &str = include_str!("../../agent-gossip-wasm-client/Cargo.toml");
 
+fn value_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let after: &str = line.split(key).nth(1)?;
+    after.split('"').next()
+}
+
 /// A pin is a release tag, or a commit while the engine has no tag for the fix we need.
 fn pin_of_line(line: &str) -> Option<&str> {
-    let after: &str = line
-        .split("tag = \"")
-        .nth(1)
-        .or_else(|| line.split("rev = \"").nth(1))?;
-    after.split('"').next()
+    value_after(line, "tag = \"").or_else(|| value_after(line, "rev = \""))
 }
 
 fn app_engine_pin() -> &'static str {
