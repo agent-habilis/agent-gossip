@@ -316,8 +316,10 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
 
   await test('no tab panicked, and the room logs no console error', async () => {
     equal([...one.panics, ...two.panics].join('\n'), '', 'panics')
-    // Only the errors since the last reload of tab 2: the earlier ones were read by the rows above.
+    // The errors since the last `goto` of each tab: tab 2 went through several reloads, and a
+    // reload clears its list, so an error of an earlier page of tab 2 is not seen here.
     equal(one.errors.join('\n'), '', 'console errors of tab 1')
+    equal(two.errors.join('\n'), '', 'console errors of tab 2')
   })
 }
 
