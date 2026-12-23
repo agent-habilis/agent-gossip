@@ -1109,8 +1109,10 @@ COMMANDS
               its meta entry. "member" is the stable member key of the daemon
               in hex, or null. "bell" is true while a `poll --long` bell for that session
               is running. "graph" is the graph node the agent holds
-              ({"node","instance"}), which the daemon records from its own
-              meta entry; it is left out when the agent holds none.
+              ({"node","instance","title"}), which the daemon records from its
+              own meta entry; it is left out when the agent holds none.
+              "title" is the new name of a renamed graph, which the headers
+              show in place of "instance"; it is left out otherwise.
               "tasks" is the daemon's task list, as its "tasks_file"
               holds it (see create). prints:
 

@@ -36,17 +36,20 @@ pub(crate) struct TaskListFile {
     rows: Vec<Row>,
 }
 
-/// The node of an agent graph that this agent holds, and the instance of the graph.
+/// The node of an agent graph that this agent holds, the instance of the graph, and its new name.
 #[derive(Serialize, Hash, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GraphRole {
     pub(crate) node: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) instance: Option<String>,
+    /// The name to show for a renamed graph. `instance` stays its identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
 }
 
 impl GraphRole {
-    /// The role in an agent's own entry of the meta document: its `node`, and the `instance` when
-    /// it names one. `None` when the entry holds no node.
+    /// The role in an agent's own entry of the meta document: its `node`, and the `instance` and
+    /// `title` when it names them. `None` when the entry holds no node.
     pub(crate) fn of_entry(entry: Option<&serde_json::Value>) -> Option<Self> {
         let text = |key: &str| -> Option<String> {
             let value = entry?.get(key)?.as_str()?;
@@ -55,6 +58,7 @@ impl GraphRole {
         Some(Self {
             node: text("node")?,
             instance: text("instance"),
+            title: text("title"),
         })
     }
 }
@@ -222,7 +226,7 @@ mod tests {
 
     use habilis_network::protocol::{Identity, Nickname};
 
-    use super::{TASK_LIST_CAP, TaskListFile};
+    use super::{GraphRole, TASK_LIST_CAP, TaskListFile};
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting};
@@ -255,6 +259,36 @@ mod tests {
             Path::new("/tmp/daemon.tasks.json"),
             "a named state file keeps its stem"
         );
+    }
+
+    #[test]
+    fn a_graph_role_takes_the_title_of_a_renamed_graph() {
+        let role_of = |entry: serde_json::Value| {
+            GraphRole::of_entry(Some(&entry)).expect("the entry names a node")
+        };
+        let renamed = role_of(serde_json::json!({
+            "node": "worker", "instance": "hive", "title": "docs team"
+        }));
+        assert_eq!(
+            renamed.title.as_deref(),
+            Some("docs team"),
+            "a header shows the new name"
+        );
+        assert_eq!(
+            renamed.instance.as_deref(),
+            Some("hive"),
+            "a rename keeps the identity"
+        );
+
+        for title in [serde_json::json!(""), serde_json::Value::Null] {
+            let role = role_of(serde_json::json!({ "node": "worker", "title": title }));
+            let json = serde_json::to_value(&role).expect("a role renders as JSON");
+            assert_eq!(
+                json,
+                serde_json::json!({ "node": "worker" }),
+                "a graph never renamed has no title key"
+            );
+        }
     }
 
     #[test]
