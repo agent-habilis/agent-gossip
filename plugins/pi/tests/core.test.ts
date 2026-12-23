@@ -248,6 +248,12 @@ describe('widgetLines', () => {
       '💬 on #dagger as <me> with 3 peers · leader in graph hive',
     ]);
   });
+  test('a renamed graph is shown by its title, not its instance', () => {
+    const graph = { node: 'leader', instance: 'hive', title: 'docs team' };
+    expect(widgetLines(room, graph, emptyBoard(), shown, 0)).toEqual([
+      '💬 on #dagger as <me> with 3 peers · leader in graph docs team',
+    ]);
+  });
   test('a blank line separates the header from the task list', () => {
     const lines = widgetLines(room, null, boardWithTask(), shown, 0) ?? [];
     expect(lines[1]).toBe('');

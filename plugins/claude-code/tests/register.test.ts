@@ -182,6 +182,13 @@ test('the header names the graph role and instance when the agent holds a node',
   );
 });
 
+test('the header shows the title of a renamed graph in place of its instance', () => {
+  const room = { gossip: 'abc123', name: 'dawn-abyss', nickname: 'equal-stoop', peer_count: 4 };
+  expect(formatAbovePromptText(room, { node: 'worker', instance: '1df4656', title: 'docs team' })).toBe(
+    '💬 on #dawn-abyss as <equal-stoop> with 4 peers · worker in graph docs team',
+  );
+});
+
 test('a watch answer is read once for every harness: repeats, gaps, notices and the seq to ack', () => {
   const watched = (events: unknown[], tasks?: unknown[]) => JSON.stringify({ events, ...(tasks ? { tasks } : {}) });
   const row = { id: 't-1', peer: 'bob', direction: 'sent', state: 'working' };
@@ -666,7 +673,7 @@ async function mountBand($: Engine) {
   });
 }
 
-function answerGraphRoom(on: On, env: Record<string, string> = {}): void {
+function answerGraphRoom(on: On, env: Record<string, string> = {}, title?: string): void {
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
     const argv = event.argv;
@@ -681,7 +688,7 @@ function answerGraphRoom(on: On, env: Record<string, string> = {}): void {
               pubkey: 'k2',
               peer_count: 4,
               pid: 80,
-              graph: { node: 'worker', instance: '1df4656' },
+              graph: { node: 'worker', instance: '1df4656', title },
             },
           ],
         }),
@@ -707,6 +714,21 @@ test('the band header shows the graph role the session reports', async ($, on) =
   expect(drawn).toContain('"worker"');
   expect(drawn).toContain(' in graph ');
   expect(drawn).toContain('"1df4656"');
+});
+
+test('the band header shows the title of a renamed graph', async ($, on) => {
+  const clock = mock.clock(on);
+  answerGraphRoom(on, {}, 'docs team');
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.settle();
+  const band = await mountBand($);
+  const drawn = JSON.stringify(await band.drawn());
+  band.unmount();
+  await $.session.end({ sessionId: 'renamed' } as never);
+
+  expect(drawn).toContain('"docs team"');
+  expect(drawn).not.toContain('1df4656');
 });
 
 test('AGENT_GOSSIP_HIDE_HEADER=1 hides the header', async ($, on) => {

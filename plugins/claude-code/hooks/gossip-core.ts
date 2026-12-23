@@ -136,6 +136,12 @@ export function emptyTaskBoard(): TaskBoard {
 export interface GraphRole {
   node: string;
   instance?: string;
+  title?: string;
+}
+
+/** The name a header shows for the graph: a rename sets `title` and keeps `instance` as identity. */
+export function graphName(graph: GraphRole): string | undefined {
+  return graph.title || graph.instance;
 }
 
 /** The installed binary, or the one on PATH when the plugin runs from the repo, not installed. */

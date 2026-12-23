@@ -6,6 +6,7 @@ import {
   agentGossipBin,
   formatNickRef,
   formatRoomRef,
+  graphName,
   layoutTaskRows,
   formatTaskSummaryHeader,
   isHiddenByEnv,
@@ -79,8 +80,9 @@ export function widgetLines(
   if (room && !hidden.header) {
     const peers = room.peer_count ?? 1;
     const nick = room.nickname ? ` as ${paint.accent(formatNickRef(room.nickname))}` : '';
+    const name = graph ? graphName(graph) : undefined;
     const role = graph
-      ? ` · ${paint.accent(graph.node)}${graph.instance ? ` in graph ${paint.accent(graph.instance)}` : ''}`
+      ? ` · ${paint.accent(graph.node)}${name ? ` in graph ${paint.accent(name)}` : ''}`
       : '';
     lines.push(
       `💬 on ${paint.accent(formatRoomRef(room, 10))}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`,

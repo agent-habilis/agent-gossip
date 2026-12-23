@@ -13,6 +13,7 @@ import {
   paintSegments,
   formatGapLine,
   formatNickRef,
+  graphName,
   formatPushPrompt,
   formatRoomRef,
   formatTaskSummaryHeader,
@@ -381,9 +382,8 @@ export function formatAbovePromptText(
   const label = formatRoomRef(room, 10);
   const peers = room.peer_count ?? 1;
   const nick = room.nickname ? ` as ${formatNickRef(room.nickname)}` : '';
-  const role = graph
-    ? ` · ${graph.node}${graph.instance ? ` in graph ${graph.instance}` : ''}`
-    : '';
+  const name = graph ? graphName(graph) : undefined;
+  const role = graph ? ` · ${graph.node}${name ? ` in graph ${name}` : ''}` : '';
   return `💬 on ${label}${nick} with ${peers} ${peers === 1 ? 'peer' : 'peers'}${role}`;
 }
 
@@ -513,9 +513,10 @@ export function register(on: On): void {
       if (graph) {
         headerChildren.push(' · ');
         headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [graph.node] }));
-        if (graph.instance) {
+        const name = graphName(graph);
+        if (name) {
           headerChildren.push(' in graph ');
-          headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [graph.instance] }));
+          headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [name] }));
         }
       }
       rows.push(Text({ children: headerChildren }));
