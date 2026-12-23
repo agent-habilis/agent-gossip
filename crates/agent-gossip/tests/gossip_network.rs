@@ -3564,6 +3564,14 @@ fn leave_session_scope_via_decoy_parent() {
 
     let (mut decoy, decoy_pid, mesh, nickname, log) = spawn_decoy("leave-decoy");
 
+    let role = common::cli_channel_merge(
+        agent_gossip::Channel::Meta,
+        &mesh,
+        &nickname,
+        r#"{"role":"reviewer of the docs"}"#,
+    );
+    assert!(role.status.success(), "meta merge failed: {role:?}");
+
     // Read-only probe: reports the decoy's daemon, does not stop it.
     let report = session_report(&decoy_pid);
     let sessions = report["sessions"]
@@ -3579,6 +3587,10 @@ fn leave_session_scope_via_decoy_parent() {
         sessions[0]["nickname"],
         nickname.as_str(),
         "the session report names the nickname"
+    );
+    assert_eq!(
+        sessions[0]["role"], "reviewer of the docs",
+        "a header reads the role from here"
     );
     // An agent that lost its context holds no key from the ready gate, and the meta slot of its entry is the
     // hex of that key, so the session report names it.
