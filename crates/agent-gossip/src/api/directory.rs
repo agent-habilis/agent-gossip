@@ -68,7 +68,7 @@ fn public_listing(listing: &Listing) -> MeshListing {
         name: listing.name.clone(),
         public: listing.public,
         password: listing.password,
-        peers: listing.peers,
+        peers: listing.peers.to_usize().unwrap_or(usize::MAX),
         first_seen_unix: listing.first_seen_unix.as_secs(),
     }
 }

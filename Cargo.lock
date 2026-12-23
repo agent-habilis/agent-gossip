@@ -1689,8 +1689,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1728,8 +1728,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-chunks"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "blake3",
  "js-sys",
@@ -1741,8 +1741,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-doc"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "bs58",
  "habilis-network-chunks",
@@ -1755,8 +1755,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1770,22 +1770,23 @@ dependencies = [
  "noq-udp",
  "postcard",
  "serde",
+ "serde_json",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "habilis-network-iroh-transport-util"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "iroh",
 ]
 
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1812,8 +1813,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-logging"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "habilis-network-protocol",
  "habilis-network-util",
@@ -1823,8 +1824,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-protocol"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1848,11 +1849,12 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-util"
-version = "0.8.6"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.8.6#b44434ebb009d7b0b697976c5a51373c350674c3"
+version = "0.9.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=244ad1ea3bbebdecbf9147216e1b0f540582bb9c#244ad1ea3bbebdecbf9147216e1b0f540582bb9c"
 dependencies = [
  "libc",
  "rustix",
+ "serde",
  "tokio",
  "tracing",
  "vergen-gitcl",
@@ -3147,9 +3149,9 @@ dependencies = [
 
 [[package]]
 name = "noq-udp"
-version = "1.1.0"
+version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bde7a5d5102f1cff03d482240f0ed20551661f63663620f4b26112ed751165e9"
+checksum = "1ef64126fa6c095c0f5afb2d06d24c94e468208bff4008225980840c7add6fe3"
 dependencies = [
  "cfg_aliases",
  "libc",
