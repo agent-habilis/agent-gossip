@@ -80,6 +80,12 @@ fn run(base: &Path, args: &[&str]) -> Output {
         .expect("the binary spawns")
 }
 
+/// Run `args` as the session of this test process: a session pid must name a live process.
+fn run_as_session(base: &Path, args: &[&str]) -> Output {
+    let pid = std::process::id().to_string();
+    run(base, &[args, &["--session-pid", &pid]].concat())
+}
+
 fn stderr_of(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -89,10 +95,7 @@ fn json_of(output: &Output) -> serde_json::Value {
 }
 
 /// The refusing commands, with the key that each one reports an empty list under.
-const QUERIES: [(&[&str], &str); 2] = [
-    (&["session", "--session-pid", "4242"], "sessions"),
-    (&["leave", "--session-pid", "4242"], "left"),
-];
+const QUERIES: [(&[&str], &str); 2] = [(&["session"], "sessions"), (&["leave"], "left")];
 
 #[test]
 fn a_refused_base_fails_the_query_and_names_the_base() {
@@ -102,7 +105,7 @@ fn a_refused_base_fails_the_query_and_names_the_base() {
     let mut failures = Vec::new();
     for (label, base) in [("a link", &link), ("a folder others can write", &open)] {
         for (args, _) in QUERIES {
-            let output = run(base, args);
+            let output = run_as_session(base, args);
             let named = stderr_of(&output).contains(&base.display().to_string());
             if output.status.success() || !named {
                 failures.push(format!(
@@ -128,7 +131,7 @@ fn an_absent_or_own_private_base_reports_an_empty_list() {
     let mut failures = Vec::new();
     for (label, base) in [("an absent path", &absent), ("an own 0700 folder", &own)] {
         for (args, key) in QUERIES {
-            let output = run(base, args);
+            let output = run_as_session(base, args);
             let report = if output.status.success() {
                 json_of(&output)
             } else {
@@ -215,15 +218,13 @@ fn plant_dead_member(base: &Path) -> (PathBuf, PathBuf) {
     (socket, chunks)
 }
 
-/// The commands that sweep the dead members of their base.
-const SWEEPS: [&[&str]; 2] = [
-    &["session", "--session-pid", "4242"],
-    &["leave", "--session-pid", "4242"],
-];
+/// The command that sweeps the dead members of its base without starting a daemon. A daemon start
+/// sweeps too; `session` does not, since the plugins ask it every few seconds.
+const SWEEPS: [&[&str]; 1] = [&["leave"]];
 
 /// The files of the planted member that no longer exist, as `command path` lines.
 fn files_gone_after(base: &Path, args: &[&str], planted: &(PathBuf, PathBuf)) -> Vec<String> {
-    let _ = run(base, args);
+    let _ = run_as_session(base, args);
     let gone = [&planted.0, &planted.1]
         .into_iter()
         .filter(|path| !path.exists());
@@ -270,13 +271,12 @@ fn an_own_private_base_sweeps_the_files_of_a_dead_member() {
     }
     assert!(
         kept.is_empty(),
-        "a dead member of a private base is swept by session and by leave, socket and chunk folder: {kept:#?}"
+        "a dead member of a private base is swept by leave, socket and chunk folder: {kept:#?}"
     );
 }
 
-/// The Stop hook's probe, with the args of `skills/shared/bell-hook.yaml` (the grace is 0 so a test
-/// does not wait).
-const BELL_CHECK: &[&str] = &["bell-check", "--session-pid", "4242", "--grace-ms", "0"];
+/// The Stop hook's probe, with a grace of 0 so a test does not wait.
+const BELL_CHECK: &[&str] = &["bell-check", "--grace-ms", "0"];
 
 #[test]
 fn bell_check_under_a_refused_base_fails_names_the_base_and_blocks_nothing() {
@@ -285,7 +285,7 @@ fn bell_check_under_a_refused_base_fails_names_the_base_and_blocks_nothing() {
     let open = scratch.folder("open", 0o777);
     let mut failures = Vec::new();
     for (label, base) in [("a link", &link), ("a folder others can write", &open)] {
-        let output = run(base, BELL_CHECK);
+        let output = run_as_session(base, BELL_CHECK);
         let named = stderr_of(&output).contains(&base.display().to_string());
         // A decision on stdout would stop the agent from ending its turn.
         let silent = !String::from_utf8_lossy(&output.stdout).contains("decision");

@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use agent_gossip::a2a::status_update_params::{self, Progress};
-use agent_gossip::output_event::{OutputEvent, TaskGoneReason};
+use agent_gossip::output_event::{LegNews, OutputEvent, TaskGoneReason};
 use agent_gossip::{TaskId, TaskState};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, task_id_of, three_peers};
@@ -42,11 +42,10 @@ async fn a_multi_frame_brief_is_served_as_one_request() {
 }
 
 /// The initiator's one-line task label rides the brief as `mesh:label` and
-/// reaches the worker's skill intact, so both panes name the task the same way.
-/// A brief without one leaves the worker to compose its own — the pre-`--label`
-/// behaviour, and what a foreign A2A client still gets.
+/// reaches the worker's agent intact, so both panes name the task the same way.
+/// A brief without one is named by its first line of text, on both sides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_label_reaches_the_worker_and_is_absent_when_unset() {
+async fn task_label_reaches_the_worker_and_falls_back_to_the_first_line() {
     let alice = InProcNode::create("t-label").await;
     let mut bob = InProcNode::join(&alice.mesh, "t-label-bob").await;
     common::warm_up(&alice, &mut [&mut bob]).await;
@@ -67,12 +66,14 @@ async fn task_label_reaches_the_worker_and_is_absent_when_unset() {
 
     let mut carol = InProcNode::join(&alice.mesh, "t-label-carol").await;
     common::warm_up(&alice, &mut [&mut carol]).await;
-    alice.create_task("t-label-carol", "unlabeled brief").await;
+    alice
+        .create_task("t-label-carol", "unlabeled brief\nwith a second line")
+        .await;
     assert!(carol.wait_task_message(MSG_TIMEOUT).await, "brief surfaced");
     assert_eq!(
         carol.task_message_label(),
-        Some(None),
-        "an unlabeled brief must surface no label at all"
+        Some(Some("unlabeled brief".to_owned())),
+        "an unlabeled brief is named by its first line, so the worker's row is not its id"
     );
 
     alice.leave().await;
@@ -242,7 +243,7 @@ async fn served_state(initiator: &InProcNode, worker: &str, task_id: &TaskId) ->
 /// A status leg carries its state **in the body**, so it is the only leg kind the
 /// sealed-self-echo bug could reach — and the only one that can pin the *sharded*
 /// `ingest_own_leg` call site. A note over `MAX_MESSAGE_SIZE` splits the leg, so
-/// this drives `broadcast_task_frame`'s multipart branch, which self-ingests
+/// this drives `broadcast_directed_frame`'s multipart branch, which self-ingests
 /// separately from the single-frame one.
 ///
 /// A large *artifact* cannot substitute: the artifact ingest branch never reads
@@ -285,13 +286,17 @@ async fn own_sharded_status_leg_completes_the_workers_own_record() {
 
 /// `CancelTask` was broken by the same sealed-self-echo defect, and worse: the
 /// canceller emits a sealed `canceled` status, fed its own unreadable frame back,
-/// and never advanced its own record — then `rpc.rs` built the RPC *response*
+/// and never advanced its own record — then the daemon built the RPC *response*
 /// from that same un-advanced record. So the reply told its caller the task was
 /// not canceled, while the peer was told it was. Both halves are asserted here:
-/// the response, and the record it is served from.
+/// the response, and the worker's record that the leg reaches.
+///
+/// The caller is the canceller: its daemon records the cancel and sends the leg, so the worker's
+/// own end then finds the task over. It never surfaces on the caller as news, which would hand the
+/// agent a turn about the cancel that it has just asked for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_advances_the_cancellers_own_record_and_response() {
-    let alice = InProcNode::create("t-cancel").await;
+    let mut alice = InProcNode::create("t-cancel").await;
     let mut bob = InProcNode::join(&alice.mesh, "t-cancel-bob").await;
     common::warm_up(&alice, &mut [&mut bob]).await;
 
@@ -301,12 +306,9 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
         "bob saw the brief"
     );
 
-    // `CancelTask` is served by whoever *receives* the RPC, so alice is the
-    // canceller: she emits the `canceled` status and answers from her own record.
-    let alice_nick = alice.nickname.clone();
-    let canceled = bob
+    let canceled = alice
         .a2a_call(
-            &alice_nick,
+            "t-cancel-bob",
             "CancelTask",
             serde_json::json!({ "id": task_id.as_str() }),
         )
@@ -315,13 +317,22 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
         canceled["result"]["status"]["state"], "TASK_STATE_CANCELED",
         "CancelTask's response must report the task canceled: {canceled}"
     );
-    // And the record it was served from. Asserting bob's copy instead would prove
-    // nothing: the *peer* of a cancel always converged correctly — it is the
-    // canceller's own record that never advanced.
+    assert!(
+        bob.wait_for(MSG_TIMEOUT, |events| peer_canceled_legs(events) >= 1)
+            .await,
+        "the worker gets the cancel as a leg of its peer"
+    );
     assert_eq!(
-        served_state(&bob, &alice_nick, &task_id).await,
+        served_state(&alice, "t-cancel-bob", &task_id).await,
         "TASK_STATE_CANCELED",
-        "the canceller's own record never went terminal"
+        "the worker's record follows the cancel leg"
+    );
+    assert!(
+        !alice
+            .wait_for(Duration::from_secs(1), |events| peer_canceled_legs(events)
+                >= 1)
+            .await,
+        "an end of the worker after the caller's own cancel is no news to the caller"
     );
 
     alice.leave().await;
@@ -334,7 +345,7 @@ async fn cancel_advances_the_cancellers_own_record_and_response() {
 /// the owed end, which the canceller sends again when the worker beats on a task that it ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg() {
-    let mut alice = InProcNode::create("t-cancel-twice").await;
+    let alice = InProcNode::create("t-cancel-twice").await;
     let mut bob = InProcNode::join(&alice.mesh, "t-cancel-twice-bob").await;
     common::warm_up(&alice, &mut [&mut bob]).await;
     let task_id = task_id_of(&alice.create_task("t-cancel-twice-bob", "never mind").await);
@@ -342,11 +353,10 @@ async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg()
         bob.wait_task_message(MSG_TIMEOUT).await,
         "bob saw the brief"
     );
-    let alice_nick = alice.nickname.clone();
     let cancel = serde_json::json!({ "id": task_id.as_str() });
 
-    let first = bob
-        .a2a_call(&alice_nick, "CancelTask", cancel.clone())
+    let first = alice
+        .a2a_call("t-cancel-twice-bob", "CancelTask", cancel.clone())
         .await;
     // The canceller records the cancel at the call, so the repeat below mends a leg and not a record.
     assert_eq!(
@@ -354,20 +364,21 @@ async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg()
         "the first cancel answers from the record that it has just changed: {first}"
     );
     assert!(
-        alice
-            .wait_for(MSG_TIMEOUT, |events| canceled_legs(events) >= 1)
+        bob.wait_for(MSG_TIMEOUT, |events| peer_canceled_legs(events) >= 1)
             .await,
         "the first cancel sends its leg"
     );
-    let second = bob.a2a_call(&alice_nick, "CancelTask", cancel).await;
+    let second = alice
+        .a2a_call("t-cancel-twice-bob", "CancelTask", cancel)
+        .await;
 
     assert_eq!(
         second["error"]["code"], -32002,
         "the repeat of a cancel on a canceled task is refused as not cancelable: {second}"
     );
     assert!(
-        !alice
-            .wait_for(Duration::from_secs(1), |events| canceled_legs(events) >= 2)
+        !bob.wait_for(Duration::from_secs(1), |events| peer_canceled_legs(events)
+            >= 2)
             .await,
         "the task is over, so a refused cancel owes no leg: the owed end mends a leg that the worker missed"
     );
@@ -376,11 +387,193 @@ async fn a_second_cancel_of_a_canceled_task_is_refused_and_sends_no_second_leg()
     bob.leave().await;
 }
 
-/// How many canceled legs the node sent, counted by the echo that it prints once the peer has the
-/// leg.
-fn canceled_legs(events: &[OutputEvent]) -> usize {
+/// A cancel names the peer it is for, and a name that is not the party of the task is refused: a
+/// mistyped `to` must not end a task of another peer without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_that_names_another_peer_is_refused_and_ends_nothing() {
+    let (alice, mut bob, mut gamma) = three_peers("t-cancel-to").await;
+    common::warm_up(&alice, &mut [&mut bob, &mut gamma]).await;
+    let task_id = task_id_of(&alice.create_task(bob.nickname.as_str(), "never mind").await);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+
+    let refused = alice
+        .a2a_call(
+            gamma.nickname.as_str(),
+            "CancelTask",
+            serde_json::json!({ "id": task_id.as_str() }),
+        )
+        .await;
+
+    assert_eq!(
+        refused["error"]["code"], -32602,
+        "the cancel names a peer that is not the party of the task: {refused}"
+    );
+    assert!(
+        !bob.wait_for(Duration::from_secs(1), |events| peer_canceled_legs(events)
+            >= 1)
+            .await,
+        "a refused cancel sends no leg"
+    );
+    assert_eq!(
+        served_state(&alice, bob.nickname.as_str(), &task_id).await,
+        "TASK_STATE_SUBMITTED",
+        "the task goes on"
+    );
+
+    alice.leave().await;
+    bob.leave().await;
+    gamma.leave().await;
+}
+
+/// The approval of a follow-up, as `a2a_call` with `approve` builds it.
+fn approval(mesh: &str, task_id: &TaskId) -> serde_json::Value {
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        &agent_gossip::MeshId::from(mesh),
+        Some(task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = serde_json::json!({ "mesh:approve": true });
+    serde_json::json!({ "message": message })
+}
+
+/// An approval closes the task with no turn for either agent: the worker's daemon completes the
+/// result it holds in review without surfacing the approval to its agent, and the initiator's
+/// daemon takes the `completed` as the end it asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_closes_the_task_with_no_turn_for_either_agent() {
+    let mut alice = InProcNode::create("t-approve").await;
+    let mut bob = InProcNode::join(&alice.mesh, "t-approve-bob").await;
+    common::warm_up(&alice, &mut [&mut bob]).await;
+    let task_id = task_id_of(&alice.create_task("t-approve-bob", "build it").await);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+    bob.task_artifact(&task_id, "built").await;
+    assert!(
+        alice
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "the result waits on alice's review"
+    );
+    let briefs_seen = peer_messages(bob.events());
+
+    let approved = alice
+        .a2a_call(
+            "t-approve-bob",
+            "SendMessage",
+            approval(&alice.mesh, &task_id),
+        )
+        .await;
+    assert_eq!(
+        approved["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "the approving call reads the task closed, so its agent asks no more: {approved}"
+    );
+    assert_eq!(
+        served_state(&alice, "t-approve-bob", &task_id).await,
+        "TASK_STATE_COMPLETED",
+        "the worker's daemon completed the task"
+    );
+    let woken = |events: &[OutputEvent]| {
+        events.iter().any(|event| {
+            // The answer can overtake the end leg: its notice is then marked approved, and only
+            // ends the row.
+            let gap = matches!(event, OutputEvent::TaskGap { notice } if !notice.approved);
+            let unasked_end = matches!(
+                event,
+                OutputEvent::Task { message, is_self: false, news, .. }
+                    if *news != LegNews::Expected
+                        && status_update_params::frame_task_state(message) == Some(TaskState::Completed)
+            );
+            gap || unasked_end
+        })
+    };
+    assert!(
+        !alice.wait_for(Duration::from_secs(2), woken).await,
+        "the end is the one alice asked for, so nothing about it wakes her"
+    );
+    let quiet_ends = alice
+        .events()
+        .iter()
+        .filter(|event| {
+            let leg = matches!(
+                event,
+                OutputEvent::Task { message, is_self: false, news, .. }
+                    if *news == LegNews::Expected
+                        && status_update_params::frame_task_state(message) == Some(TaskState::Completed)
+            );
+            let notice = matches!(
+                event,
+                OutputEvent::TaskGap { notice }
+                    if notice.approved && notice.state == TaskState::Completed
+            );
+            leg || notice
+        })
+        .count();
+    assert_eq!(
+        quiet_ends, 1,
+        "alice's row ends once, by the end leg or by the answer that overtook it"
+    );
+    assert_eq!(
+        peer_messages(bob.events()),
+        briefs_seen,
+        "the approval asks bob's agent for nothing, so it does not surface"
+    );
+
+    alice.leave().await;
+    bob.leave().await;
+}
+
+/// An approval is only for a result that waits on review: on a task that works, the initiator's
+/// daemon refuses it, and nothing is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_without_a_result_in_review_is_refused() {
+    let alice = InProcNode::create("t-approve-early").await;
+    let mut bob = InProcNode::join(&alice.mesh, "t-approve-early-bob").await;
+    common::warm_up(&alice, &mut [&mut bob]).await;
+    let task_id = task_id_of(&alice.create_task("t-approve-early-bob", "build it").await);
+    assert!(
+        bob.wait_task_message(MSG_TIMEOUT).await,
+        "bob saw the brief"
+    );
+    let refused = alice
+        .a2a_call(
+            "t-approve-early-bob",
+            "SendMessage",
+            approval(&alice.mesh, &task_id),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["code"], -32602,
+        "an approval needs a result in review: {refused}"
+    );
+    assert_eq!(
+        served_state(&alice, "t-approve-early-bob", &task_id).await,
+        "TASK_STATE_SUBMITTED",
+        "the task goes on"
+    );
+
+    alice.leave().await;
+    bob.leave().await;
+}
+
+/// How many messages of its peer the node surfaced: a brief or a follow-up, which ask its agent to
+/// act.
+fn peer_messages(events: &[OutputEvent]) -> usize {
+    let is_message =
+        |event: &&OutputEvent| matches!(event, OutputEvent::TaskMessage { is_self: false, .. });
+    events.iter().filter(is_message).count()
+}
+
+/// How many canceled legs of its peer the node surfaced.
+fn peer_canceled_legs(events: &[OutputEvent]) -> usize {
     let is_canceled = |event: &&OutputEvent| {
-        matches!(event, OutputEvent::Task { message, .. }
+        matches!(event, OutputEvent::Task { message, is_self: false, .. }
             if status_update_params::frame_task_state(message)
                 == Some(TaskState::Canceled))
     };

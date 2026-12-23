@@ -23,9 +23,8 @@ a comment next to it. A few examples of what a bare `cargo test` gets wrong:
   everything except adversarial at 2, then the adversarial suite alone at 4.
 - **`test` and `lint` are `--workspace`, not `-p agent-gossip`.** The root
   manifest is virtual and pins `default-members` to the app, so an unscoped
-  invocation would silently skip the engine — which owns the wire version, every
-  crypto byte-domain, and `runtime_base()`. Scoped to the app, none of that was
-  ever tested and a stale engine snapshot stayed green.
+  invocation would silently skip the shared test harness
+  (`agent-gossip-test-fixtures`).
 - **`lint` passes `--features agent-gossip/adversarial`.** The adversarial suite
   is `required-features`-gated, so clippy skips it otherwise. The feature stays
   *qualified* because a bare feature name is ambiguous in a workspace-wide
@@ -55,6 +54,9 @@ justification travels with the command.
 - `build`: the binary. Cross-compiles with `--target <triple>` or the
   `--arch` shorthand.
 - `run`: `cargo run --` with the rest forwarded (`cargo task run create`).
+- `e2e`: the e2e suite (`e2e/run.ts`) on the build of this tree.
+- `plugin-test`: validates and tests the Claude Code plugin.
+- `mcpb`: packs a Claude Desktop extension into `target/mcpb/`.
 - `install`: `cargo install` from an absolute path, then reports what the
   installed binary *says* its version is.
 - `uninstall`: `cargo uninstall agent-gossip`.
@@ -99,7 +101,7 @@ Nothing here asks the developer to `cargo install` a toolchain first.
 
 ## Releasing
 
-Releases go through knope change files and a release PR, not this crate. See
+Releases go through knope change files, not this crate. See
 "Releasing" in [`AGENTS.md`](../../AGENTS.md).
 
 ## What it is not

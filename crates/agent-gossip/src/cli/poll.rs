@@ -5,6 +5,7 @@ use habilis_network::runtime::tuning;
 use super::args::{PollIdentity, PollOpts};
 use super::ready_state_file;
 use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::poll_read::PollRead;
 use crate::a2a::surfaced_event;
 
 pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
@@ -15,6 +16,7 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     let PollOpts {
         after,
         long,
+        watch,
         settle_secs,
         max_secs,
         ..
@@ -23,26 +25,38 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     // before the daemon has minted its identity.
     let (mesh, nickname) = match identity {
         PollIdentity::StateFile(path) => {
-            let ready =
-                ready_state_file::wait_for_ready(&path, tuning::READY_MAX.as_secs()).await?;
-            let carried = ready.identity();
+            let ready = ready_state_file::wait_for_ready(
+                &path,
+                ready_state_file::Writer::Any,
+                tuning::READY_MAX.as_secs(),
+            )
+            .await?;
             let missing = |field: &'static str| {
                 anyhow::anyhow!("state file {} carries no {field}", path.display())
             };
-            let mesh: MeshId = carried.mesh.ok_or_else(|| missing("gossip id"))?.parse()?;
-            let nick: Nickname = carried
-                .nickname
+            let mesh: MeshId = ready
+                .field("gossip")
+                .ok_or_else(|| missing("gossip id"))?
+                .parse()?;
+            let nick: Nickname = ready
+                .field("nickname")
                 .ok_or_else(|| missing("nickname"))?
                 .parse()?;
             (mesh, nick)
         }
         PollIdentity::Session { gossip, nickname } => (gossip, nickname),
     };
+    if watch {
+        return watch_once(mesh, &nickname).await;
+    }
     let bell_mesh = mesh.to_string();
     let mut bell_lock = None;
     let mut settle = settle_secs.map(std::time::Duration::from_secs);
     let max_duration = max_secs.map(std::time::Duration::from_secs);
-    let command = IpcCommand::Poll { mesh, after, long };
+    let command = IpcCommand::Poll {
+        mesh,
+        read: PollRead::new(after, long, false),
+    };
 
     loop {
         // A duplicate bell takes the lock over once the first one exits, so
@@ -97,4 +111,43 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
             tokio::time::sleep(remaining).await;
         }
     }
+}
+
+/// One watch request: the daemon answers at once when the session has news, else parks it. A batch
+/// is printed with the daemon's task list read after it, so the list holds every task leg of the
+/// batch. The shutdown marker and an error are printed as they came, so the plugin tells a stopped
+/// daemon from a quiet park. The bell lock is held meanwhile: a watching plugin is the reader
+/// `peers` reports.
+async fn watch_once(mesh: MeshId, nickname: &Nickname) -> Result<()> {
+    let _bell_lock = super::bell::acquire(mesh.as_ref(), nickname.as_str()).await;
+    let command = IpcCommand::Poll {
+        mesh: mesh.clone(),
+        read: PollRead::Watch,
+    };
+    let response = super::send::send(&command, nickname).await?;
+    anyhow::ensure!(
+        !response.is_empty(),
+        "gossip daemon closed the connection without a response (shutting down?)"
+    );
+    if !response.starts_with('[') {
+        println!("{response}");
+        return Ok(());
+    }
+    // Without a list, the plugin keeps the rows it has: an empty one would read as no tasks.
+    match task_rows(mesh, nickname).await {
+        Some(tasks) => println!(r#"{{"events":{response},"tasks":{tasks}}}"#),
+        None => println!(r#"{{"events":{response}}}"#),
+    }
+    Ok(())
+}
+
+/// The rows of the daemon's task list, as JSON. `None` when the daemon keeps no list or did not
+/// answer.
+async fn task_rows(mesh: MeshId, nickname: &Nickname) -> Option<String> {
+    let response = super::send::send(&IpcCommand::TaskList { mesh }, nickname)
+        .await
+        .ok()?;
+    let list: serde_json::Value = serde_json::from_str(&response).ok()?;
+    let rows = list.get("tasks")?;
+    rows.is_array().then(|| rows.to_string())
 }

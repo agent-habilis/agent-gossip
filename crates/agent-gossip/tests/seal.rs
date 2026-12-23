@@ -3,7 +3,7 @@
 //! it but never surfaces its content, while the addressee decrypts it through
 //! the real event loop. Broadcast stays public — every member reads it. The
 //! sealed-box crypto itself (round-trip, wrong key, tamper) is unit-tested in
-//! `src/protocol/seal.rs`.
+//! the engine.
 
 use std::time::Duration;
 

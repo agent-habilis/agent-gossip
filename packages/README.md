@@ -9,7 +9,7 @@ React) built as a static export, with **Nextra driving every route**:
 
 | route | content |
 |---|---|
-| `/` | the landing page (`web/content/index.mdx`) |
+| `/` | the landing page (`web/app/(landing)/page.tsx`) |
 | `/docs/…` | the docs, hand-written MDX under `web/content/docs/` |
 | `/app/` | the gossip web app |
 
@@ -80,13 +80,13 @@ joins it over WebRTC, and messages cross in both directions.
 
 ## Driving the page with an agent
 
-The app publishes the **same 19 tools** as `agent-gossip mcp` — same names, same
-schemas — as [WebMCP](https://webmachinelearning.github.io/webmcp/) tools, so an
-agent can drive a tab without a binary on the box. A test pins the two lists
-against each other, because the whole value is that a skill written for one
-drives the other.
+The app publishes the tools of `agent-gossip mcp`, with the same names and
+schemas, as [WebMCP](https://webmachinelearning.github.io/webmcp/) tools, so an
+agent can drive a tab without a binary on the box. It leaves out `list_gossips`,
+`open_inbox` and `gossip_topology`. A test pins the published names, because the
+whole value is that instructions written for one drive the other.
 
-Registration lives in `app/lib/agentTools/`. It is feature-detected: on a
+Registration lives in `web/webapp/lib/agentTools/`. It is feature-detected: on a
 browser without WebMCP — which today is every browser by default — it reads one
 property and does nothing.
 
@@ -239,10 +239,10 @@ SVG cards):
 
 - `web/out/` — the document root; everything served, and nothing else. Built, gitignored
 - `web/server.ts` — zero-dep static server (`Bun.serve` + `Bun.file`), with range support
-- `web/app/` — the Next routes. `layout.tsx` is the bare document shell;
-  `(site)/` adds the docs chrome; `app/` is the webapp mount point, outside that
-  group so the SPA gets the whole viewport
-- `web/content/` — the landing page and docs as MDX
+- `web/app/` — the Next routes. `(landing)/` is the landing page, `(shell)/` adds the
+  docs chrome, and `(webapp)/` is the webapp mount point, outside that group so
+  the SPA gets the whole viewport
+- `web/content/` — the docs as MDX
 - `web/public/` — the media, og image and favicon, served as-is. `public/app/`
   is the built webapp bundle, gitignored
 - `web/webapp/` — the gossip app: `main.tsx`, `pages/` (`home/` is the front

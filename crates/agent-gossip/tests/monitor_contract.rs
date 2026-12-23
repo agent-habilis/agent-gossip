@@ -1,9 +1,9 @@
 //! Integration tests for the `--output json` stdout contract.
 //!
-//! These validate the event shapes the daemon prints on stdout. The skills no
+//! These validate the event shapes the daemon prints on stdout. The agents no
 //! longer read events from that stream — they poll, because a harness that
 //! renders a background command's stdout truncates what it shows and persists
-//! what it watches (see `skills/shared/receive-loop.md`). The stream is still a
+//! what it watches. The stream is still a
 //! public wire format for anyone consuming it directly, so its shapes stay
 //! pinned here.
 //!
@@ -1169,7 +1169,7 @@ async fn test_task_idle_timeout_after_owner_dies() {
 /// A worker that fed its own sealed status frames back into its own state
 /// machine would never advance its own record: non-terminal, it would stay
 /// sweepable, and minutes after the initiator approved the result the worker
-/// would reap its own finished task — surfacing a `task_timeout` to its skill
+/// would reap its own finished task — surfacing a `task_timeout` to its agent
 /// and broadcasting a `canceled` to the peer. This test watches the producer,
 /// not only the *initiator's* mirror, which advances because it decrypts the
 /// inbound leg.
@@ -1181,7 +1181,7 @@ async fn test_completed_task_is_never_reaped() {
     let timers = &FAST_TASK_TIMERS;
     let (creator, worker, mesh) = task_pair("tk-done", timers, timers);
 
-    // The full report-back flow, exactly as the skill drives it.
+    // The full report-back flow, exactly as an agent drives it.
     let tid = common::cli_task_create(&mesh, &creator.nickname, "tk-done", "count to three");
     await_offers(&worker, 1);
 
@@ -1235,7 +1235,7 @@ async fn test_completed_task_is_never_reaped() {
 /// three idle timeouts while both daemons live: the worker's user deciding
 /// whether to accept, the worker running one long command, and the
 /// initiator's user reviewing the result. None of them may be cancelled
-/// because the silent side's skill has been quiet for a while.
+/// because the silent side's agent has been quiet for a while.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_silent_tasks_survive_while_daemons_live() {
     let timers: &[(&str, &str)] = &[
@@ -1254,10 +1254,10 @@ async fn test_silent_tasks_survive_while_daemons_live() {
     common::CliWorker::new(&mesh, worker_nick).checkin(&review, "on it", "50");
     common::cli_task_artifact(&mesh, worker_nick, &review, "the result");
 
-    // Three idle timeouts with no skill leg from either side.
+    // Three idle timeouts with no agent leg from either side.
     tokio::time::sleep(Duration::from_secs(15)).await;
 
-    // Each task paired with the skill status legs it really carried.
+    // Each task paired with the agent's status legs it really carried.
     let tasks = [(&accept_question, 0), (&long_command, 1), (&review, 1)];
     let reaped = |node: &Node, tid: &str| {
         node.json_events()
@@ -1364,17 +1364,70 @@ async fn test_every_checkin_reaches_the_initiator_poll() {
     );
 }
 
-/// End to end through the real receive path: after a task closes, a later leg
-/// for it never surfaces at the initiator, first while the initiator still
-/// holds the closed record and again after its sweep reaped it. Anti-entropy
-/// replays reach the same path.
+/// Through the daemon's socket, as the MCP tools and the CLI reach it: a worker that has handed in
+/// its result cannot send a check-in or a question after it, which would withdraw the result from
+/// the initiator's review. The refusal names the reason, and a new result or an end still go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_status_after_the_result_is_refused_on_the_socket() {
+    let worker_nick = "tk-handin";
+    let (creator, worker, mesh) = task_pair(worker_nick, &[], &[]);
+
+    let tid = common::cli_task_create(&mesh, &creator.nickname, worker_nick, "review");
+    await_offers(&worker, 1);
+    common::CliWorker::new(&mesh, worker_nick).checkin(&tid, "on it", "10");
+    common::cli_task_artifact(&mesh, worker_nick, &tid, "the review");
+
+    let status = |args: &[&str]| -> std::process::Output {
+        let mut command = common::test_cmd();
+        command.args([
+            "a2a",
+            "status",
+            "--gossip",
+            &mesh,
+            "--nickname",
+            worker_nick,
+        ]);
+        command.args(["--task-id", tid.as_str()]).args(args);
+        command.output().expect("a2a status spawns")
+    };
+    for leg in [
+        &[
+            "--state",
+            "working",
+            "--text",
+            "still here",
+            "--progress",
+            "100",
+        ][..],
+        &["--state", "input-required", "--text", "please review"][..],
+    ] {
+        let out = status(leg);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !out.status.success() && said.contains("waits on the initiator's review"),
+            "{leg:?} after the result is refused with the reason: {said}"
+        );
+    }
+    common::cli_task_artifact(&mesh, worker_nick, &tid, "the review, again");
+    common::CliWorker::new(&mesh, worker_nick).state(&tid, "completed", Some("done"));
+}
+
+/// End to end: after a task closes, the worker's daemon refuses a later leg for
+/// it, first while the initiator still holds the closed record and again after
+/// its sweep reaped it, and nothing of it surfaces at the initiator. A replay of
+/// an older leg, which no guard stops, is hidden on the receiving side; the unit
+/// tests of `task_record` cover that.
 ///
 /// The barrier is a msg, a different frame from the status legs, so the
 /// transport does not order them: a late leg delayed past it would pass
 /// vacuously. In practice the legs arrive first, and a leg on the same task,
 /// the stronger barrier, is exactly what the initiator hides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_late_leg_on_a_closed_task_is_not_surfaced() {
+async fn test_a_late_leg_on_a_closed_task_is_refused_and_never_surfaced() {
     // The initiator reaps a closed record 3 s after close; the worker keeps its
     // own for the default 2 min, so it can still send on the task. The worker
     // beats each second while the task is live, so the initiator does not read
@@ -1423,7 +1476,11 @@ async fn test_a_late_leg_on_a_closed_task_is_not_surfaced() {
             .args(["--task-id", &tid, "--state", "working", "--text", text])
             .args(["--progress", "50"]);
         let out = command.output().expect("a2a status failed to spawn");
-        assert!(out.status.success(), "late status refused: {out:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("already ended as completed"),
+            "a closed task takes no more legs, and the worker hears why: {out:?}"
+        );
     };
     // Condition 2: the initiator still holds the closed record.
     late_note("stale while closed");
@@ -1620,19 +1677,22 @@ async fn test_poll_record_matches_stream_line() {
         .find(|value| value["body"] == "parity body")
         .expect("poll should return the message");
 
-    // The poll record carries a `seq`; the stream line does not. Strip it and
-    // the two objects must be identical (same fields, same values, incl.
-    // `display` and `self`).
+    // The poll record carries `seq` and `wakes`; the stream line does not.
+    // Strip them and the two objects must be identical (same fields, same
+    // values, incl. `display` and `self`).
     assert!(poll_msg["seq"].is_u64(), "poll record must carry a seq");
-    poll_msg
-        .as_object_mut()
-        .expect(
-            "every record that poll prints is a JSON object, so a seq key can be removed from it",
-        )
-        .remove("seq");
+    assert_eq!(
+        poll_msg["wakes"], true,
+        "a peer's broadcast is handed to the agent"
+    );
+    let record = poll_msg.as_object_mut().expect(
+        "every record that poll prints is a JSON object, so its poll-only keys can be removed",
+    );
+    record.remove("seq");
+    record.remove("wakes");
     assert_eq!(
         poll_msg, stream_msg,
-        "poll record (sans seq) must byte-match the stream line"
+        "poll record (sans seq and wakes) must byte-match the stream line"
     );
 }
 

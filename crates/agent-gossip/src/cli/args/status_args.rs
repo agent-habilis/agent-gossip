@@ -1,6 +1,7 @@
 use clap::Args;
 
 use super::session_address::SessionAddress;
+use crate::a2a::Waiting;
 use crate::a2a::status_update_params::Progress;
 
 #[derive(Args, Debug)]
@@ -22,10 +23,12 @@ pub(crate) struct StatusArgs {
     /// `--state working`, rejected with any other state.
     #[arg(long)]
     pub progress: Option<Progress>,
-    /// Say that the task waits on your own user. Only valid with
-    /// `--state working`; the next check-in clears it.
-    #[arg(long)]
-    pub waiting_on_user: bool,
+    /// Say whom the task waits on: `user` (your own user) or `initiator`
+    /// (park it until the initiator's next leg, when nothing is owed to it; a
+    /// question is `--state input-required`). Only valid with `--state
+    /// working`; the next check-in clears it.
+    #[arg(long, value_parser = Waiting::parse_on)]
+    pub waiting_on: Option<Waiting>,
 }
 
 /// Parse the A2A task state a worker can send, from its friendly (kebab-case)

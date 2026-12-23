@@ -20,6 +20,8 @@ cargo-zigbuild = "0.23"
 # swarm lib a build dependency of the task runner.
 agent-gossip = { path = "../agent-gossip" }
 clap_mangen = "0.2"
+# `cargo task mcpb` fills the version, platform and binary into the bundle manifest.
+serde_json.workspace = true
 
 [lints]
 workspace = true

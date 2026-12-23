@@ -287,7 +287,7 @@ fn the_worker_leg_and_its_progress_are_public_from_api() {
         crate::a2a::TaskState::Working,
         Some("built it".to_owned()),
         Some(progress),
-        false,
+        crate::a2a::Waiting::Nobody,
     )
     .expect("a full check-in parses");
     assert_eq!(leg.progress(), Some(progress), "the leg keeps its progress");

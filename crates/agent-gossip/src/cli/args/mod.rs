@@ -6,6 +6,7 @@
 //! imperative per-command logic lives in the parent [`super`] module.
 
 pub(crate) use self::a2a_action::A2aAction;
+pub(crate) use self::ack_opts::AckOpts;
 pub(crate) use self::artifact_args::ArtifactArgs;
 pub(crate) use self::bell_check_opts::BellCheckOpts;
 pub(crate) use self::call_args::CallArgs;
@@ -26,7 +27,6 @@ pub(crate) use self::poll_identity::PollIdentity;
 pub(crate) use self::poll_opts::PollOpts;
 pub(crate) use self::ready_opts::ReadyOpts;
 pub(crate) use self::session_address::SessionAddress;
-pub(crate) use self::session_file_opts::SessionFileOpts;
 pub(crate) use self::session_opts::SessionOpts;
 pub(crate) use self::shared_server_opts::SharedServerOpts;
 pub(crate) use self::state_action::StateAction;
@@ -35,6 +35,7 @@ pub(crate) use self::topic_opts::TopicOpts;
 pub(crate) use self::topology_opts::TopologyOpts;
 
 mod a2a_action;
+mod ack_opts;
 mod artifact_args;
 mod bell_check_opts;
 mod call_args;
@@ -55,7 +56,6 @@ mod poll_opts;
 mod ready_opts;
 pub(crate) mod resolved;
 mod session_address;
-mod session_file_opts;
 mod session_opts;
 mod shared_server_opts;
 mod state_action;

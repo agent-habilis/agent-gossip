@@ -59,7 +59,7 @@ pub use self::emission::{event_json, surfaced_event_json};
 // construction (nicknames, counts, and two field-less enums), so re-exporting
 // them keeps the roster readable without widening the surface.
 pub use self::output_event::{
-    CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
+    CheckinNotice, GapNotice, LegNews, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
 };
 
 // Application-layer modules. The engine modules (protocol, gossip, daemon,
@@ -108,6 +108,8 @@ mod ensure_runtime_base;
 mod flush_log_if_pending;
 mod install_log_sink;
 mod log_filter;
+mod private_file;
+mod process_ref;
 mod product;
 #[cfg(test)]
 pub(crate) mod proptest_support;

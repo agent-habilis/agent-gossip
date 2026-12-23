@@ -38,8 +38,8 @@ allowed-duplicate-crates = [
     "lru",
     # Two lines of `embedded-io` sit under the network stack.
     "embedded-io",
-    # The engine needs async-trait 0.1.90+ (the first that stops `double_must_use` firing on its
-    # expansion under the 2026-08-21 nightly), which builds on syn 3; every other proc macro is
-    # still on syn 2. Build time only, as in the clippy.toml of habilis-network.
-    "syn",
+    # `rmcp 3.12` pulls `base64` 0.23 alongside `base64` 0.22. The engine needs async-trait 0.1.90+ (the
+    # first that stops `double_must_use` firing on its expansion under the 2026-08-21 nightly), and both
+    # build on `syn` 3 while every other proc macro is still on `syn` 2. Build time only for `syn`.
+    "base64", "syn",
 ]

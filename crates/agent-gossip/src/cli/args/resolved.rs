@@ -1,5 +1,5 @@
 use habilis_network::protocol::{
-    LookupOpts, LookupSet, RelayChoice, RelayLadder, TransportPolicy, resolve_lookups,
+    LookupOpts, RelayChoice, RelayLadder, TransportPolicy, resolve_lookups,
 };
 
 use super::lookup::{Lookup, lookup_set};
@@ -7,7 +7,6 @@ use super::transport::{Transport, transport_policy};
 use crate::policy;
 
 pub(crate) struct Resolved {
-    pub set: LookupSet,
     pub lookups: LookupOpts,
     pub transport: TransportPolicy,
 }
@@ -45,7 +44,6 @@ pub(crate) fn resolve(
         anyhow::bail!("--transport relay needs a relay lookup: add `relay` to --lookup");
     }
     Ok(Resolved {
-        set,
         lookups: resolved,
         transport,
     })

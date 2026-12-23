@@ -17,7 +17,7 @@ use habilis_network::util::tuning;
 
 /// How long one A2A task may go with no leg or keepalive from the other party
 /// before the daemon fails it (seconds). Both daemons beat every live task, so
-/// only a gone peer daemon trips it, never a silent skill.
+/// only a gone peer daemon trips it, never a silent agent.
 pub(crate) const TASK_TIMEOUT_SECS: u64 = 120;
 
 /// How many own task legs may wait for the outcome of their send. Each leg holds its body, up to
@@ -57,11 +57,18 @@ pub(crate) const TASK_SKILL_SILENCE_MAX_SECS: u64 = 24 * 60 * 60;
 /// fires at X after the last activity and the alarm at 2·X.
 pub(crate) const TASK_CHECKIN_SECS: u64 = 5 * 60;
 
+/// How many overdue alarms in a row ask the initiator's agent to act. A follow-up from the
+/// initiator's agent is what usually unsticks a quiet worker, so the first alarms ask for one;
+/// the last of them asks the agent to tell the user. Later alarms are only shown, so a worker
+/// that is gone cannot cost the initiator a turn every X forever. At X = 5 min: nudges at 10 and
+/// 20 min, the user told at 30.
+pub(crate) const OVERDUE_PUSHED_ALARMS: u32 = 3;
+
 /// How long `a2a call` waits for a directed peer response (seconds), and the
 /// `--timeout-secs` default.
 ///
 /// **Must stay above the engine's heal interval**, currently 15s
-/// (`habilis_network::util::tuning::HEAL_INTERVAL_SECS`). A directed request
+/// (`habilis_network::util::tuning::HEAL_INTERVAL`). A directed request
 /// rides the gossip overlay unlogged, so one sent while the overlay holds no
 /// live peer link is dropped outright and nothing sends it again; the
 /// sender is rescued only when the next heal tick re-bridges the pair. This sat
@@ -163,7 +170,7 @@ pub(crate) const TASKS_PER_PEER_CAP: usize = 64;
 pub(crate) const TASKS_CAP: usize = 1024;
 
 /// Max characters kept from a peer's `mesh:label`. The label is peer-controlled
-/// text a skill splices into a one-line todo subject, so an unbounded one is a
+/// text a task list draws in one row, so an unbounded one is a
 /// display flood rather than a memory one — the brief it rides is already
 /// bounded by the frame size.
 pub(crate) const TASK_LABEL_MAX_CHARS: usize = 120;
@@ -224,6 +231,15 @@ fn current() -> Tuning {
 pub(crate) fn task_timeout_secs() -> u64 {
     current().task_timeout_secs
 }
+
+/// How long the other readers of the read cursor wait for the `ack` of a pull. The MCP server
+/// sends it once the client has the answer, over two local pipes, so a reader that takes longer is
+/// gone. A client that stops reading for that long gets the batch twice, which is better than never.
+pub(crate) const PULL_ACK_WAIT: Duration = Duration::from_secs(2);
+
+/// What the daemon adds to [`PULL_ACK_WAIT`] once it sees that wait over. A handler that held the
+/// loop past the wait kept an `ack` queued behind it, and the loop takes that one in first.
+pub(crate) const PULL_ACK_LAST_CALL: Duration = Duration::from_millis(250);
 
 /// The slack that the backstop of a send adds to the longest send call of the engine. The engine
 /// answers by its own timers, so the backstop only has to be above them, by the time that a task needs

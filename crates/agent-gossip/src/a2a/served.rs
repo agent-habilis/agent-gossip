@@ -186,6 +186,7 @@ mod tests {
                 kind: Offer,
                 mine: false,
                 news: true,
+                wait: crate::a2a::Waiting::Nobody,
             },
             std::time::Instant::now(),
         );

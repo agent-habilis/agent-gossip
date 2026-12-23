@@ -6,8 +6,8 @@ use std::future::Future;
 
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-/// Resolves on SIGINT (ctrl-c) or SIGTERM — the signals a supervisor or a
-/// skill uses to stop a foreground stream.
+/// Resolves on SIGINT (ctrl-c) or SIGTERM — the signals a supervisor or an
+/// agent uses to stop a foreground stream.
 pub(super) async fn interrupted(sigterm: &mut Signal) -> SignalKind {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => SignalKind::interrupt(),
