@@ -105,6 +105,7 @@ fn a2a_binding_serves_card_rpc_and_tasks() {
     creates_a_task_at_the_relay_address_of_the_card(&pair);
     creates_and_lists_task(&pair);
     mirrors_mesh_state(&pair);
+    lists_the_role_of_a_meta_merge(&pair, &state_file);
     refuses_a_state_with_too_many_units(&pair);
     serves_extended_card(&pair);
     refuses_push_config(&pair, &card);
@@ -328,6 +329,30 @@ fn mirrors_mesh_state(pair: &BindingPair) {
         doc.as_object()
             .is_some_and(|slices| slices.values().any(|slice| slice["turn"] == "a2a")),
         "the view keeps the a2a turn in a slice: {doc}"
+    );
+}
+
+/// A header reads the role from the task list, whichever binding merged it.
+fn lists_the_role_of_a_meta_merge(pair: &BindingPair, state_file: &std::path::Path) {
+    rpc(RpcCall {
+        port: pair.port,
+        path: "/mesh",
+        token: &pair.token,
+        method: "mesh/meta.merge",
+        params: &serde_json::json!({ "merge": { "role": "reviewer of the docs" } }),
+    });
+    let read = |path: &std::path::Path| -> Value {
+        let raw = std::fs::read_to_string(path).expect("a serving daemon keeps this file");
+        serde_json::from_str(&raw).expect("the daemon writes JSON")
+    };
+    let tasks_file = read(state_file)["tasks_file"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .expect("the state file names the task list");
+    assert_eq!(
+        read(&tasks_file)["role"],
+        "reviewer of the docs",
+        "the list is written before the merge answers"
     );
 }
 
