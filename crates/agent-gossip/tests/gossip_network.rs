@@ -5296,6 +5296,22 @@ fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
         cli_poll(mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
         "the event is not in the buffer for a read from the start"
     );
+    // No news can come, so a read that waits for news says why it ends.
+    for cursor in [&[][..], &["--after", "999999"]] {
+        let mut wait = common::test_cmd();
+        wait.args(["poll", "--gossip", mesh, "--nickname", "keyed-s"]);
+        wait.args(["--long", "--max-secs", "5"]).args(cursor);
+        let waited = wait.output().expect("the test binary spawns");
+        let heard = format!(
+            "{}{}",
+            String::from_utf8_lossy(&waited.stdout),
+            String::from_utf8_lossy(&waited.stderr)
+        );
+        assert!(
+            heard.contains("replaced by a newer session"),
+            "a read with --long {cursor:?} waits for news that cannot come: {heard}"
+        );
+    }
     let named = answer
         .split_once("state file `")
         .and_then(|(_, rest)| rest.split_once('`'));

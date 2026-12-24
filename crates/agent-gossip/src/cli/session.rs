@@ -467,12 +467,14 @@ fn task_list_of(target: &Target) -> Option<serde_json::Value> {
     state_document::read(Path::new(tasks_file))
 }
 
+/// Whether the daemon of `target` serves. A replaced one gets no news, so no bell of it can ring.
 fn is_ready(target: &Target) -> bool {
     let document = state_document::read(&target.path);
     let field = |key: &str| document.as_ref().and_then(|document| document.get(key));
     let ready = field("ready").and_then(serde_json::Value::as_bool) == Some(true);
     let last_updated = field("last_updated").and_then(serde_json::Value::as_u64);
-    ready && last_updated.is_some_and(super::ready_state_file::ready_is_fresh)
+    let replaced = field("superseded_by").is_some();
+    ready && !replaced && last_updated.is_some_and(super::ready_state_file::ready_is_fresh)
 }
 
 /// The probe for a Claude Code Stop hook. It answers in the hook's JSON protocol
@@ -709,6 +711,29 @@ mod tests {
         assert!(
             !confirmed,
             "a stop is confirmed only by a registry that was read"
+        );
+    }
+
+    #[test]
+    fn a_replaced_session_needs_no_bell() {
+        let base = scratch("replaced-bell");
+        let path = base.join("node.json");
+        let mut replaced = target("m1", "replaced", 1);
+        replaced.path.clone_from(&path);
+        let now = habilis_network::protocol::UnixSecs::now().as_secs();
+        let document = |more: &str| {
+            let text = format!(r#"{{"ready":true,"last_updated":{now}{more}}}"#);
+            std::fs::write(&path, text).expect("the temp dir is writable");
+        };
+        document("");
+        assert!(
+            super::is_ready(&replaced),
+            "a node that serves needs a bell"
+        );
+        document(r#","superseded_by":5"#);
+        assert!(
+            !super::is_ready(&replaced),
+            "no news can ring a bell of a replaced node"
         );
     }
 

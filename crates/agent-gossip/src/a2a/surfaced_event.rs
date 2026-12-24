@@ -739,8 +739,23 @@ impl SurfacedState {
 
     /// Whether the agent has not read all that it will get: an unread event, or the batch of a pull that no `ack`
     /// confirmed yet, which the ring serves again when the wait for it ends.
-    pub(crate) fn owes_a_read(&self) -> bool {
+    fn owes_a_read(&self) -> bool {
         self.unread() > 0 || self.awaits_ack()
+    }
+
+    /// Whether `read` can bring nothing from a node that gets no more news: it would wait with no end, or say that
+    /// nothing is new.
+    pub(crate) fn is_spent_for(&self, read: PollRead) -> bool {
+        let latest = self.surfaced_events.latest_seq();
+        match read {
+            PollRead::Bell | PollRead::Drain | PollRead::Pull { .. } | PollRead::Take { .. } => {
+                !self.owes_a_read()
+            }
+            PollRead::Read { after, .. } => latest <= after,
+            PollRead::Peek { after, long } => long && latest <= after.unwrap_or(self.last_served),
+            // The plugin reads the replacement from the node itself.
+            PollRead::Watch => false,
+        }
     }
 
     /// Record a surfaced event in the ring (the `Output` tap drain).

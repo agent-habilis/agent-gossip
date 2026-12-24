@@ -60,11 +60,6 @@ impl PollRead {
         }
     }
 
-    /// Whether the agent itself reads here what it has not read yet.
-    pub(crate) fn is_own_read(self) -> bool {
-        matches!(self, Self::Drain | Self::Pull { .. } | Self::Take { .. })
-    }
-
     /// Whether this is the agent or its plugin reading: it stamps the
     /// foreground clock that `peers` reports.
     pub(crate) fn is_foreground(self) -> bool {

@@ -1735,7 +1735,8 @@ JSON EVENTS
               the nickname. This daemon is no member now and sends nothing
               more: each send fails and names run, the number of the newer
               run. The event comes once, and the next read of the agent fails
-              with the same words. The state file stays, with superseded_by,
+              with the same words, also a `poll --long` that has nothing
+              left to bring. `bell-check` asks for no bell of this daemon. The state file stays, with superseded_by,
               until a leave. Only your user decides to take the member
               back: ask your user first. Then leave, and join again with
               the same nickname, and with the same --state-file if you
