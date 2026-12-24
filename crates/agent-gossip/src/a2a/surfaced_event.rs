@@ -737,6 +737,12 @@ impl SurfacedState {
             .waking_after(self.last_served.max(on_its_way))
     }
 
+    /// Whether the agent has not read all that it will get: an unread event, or the batch of a pull that no `ack`
+    /// confirmed yet, which the ring serves again when the wait for it ends.
+    pub(crate) fn owes_a_read(&self) -> bool {
+        self.unread() > 0 || self.awaits_ack()
+    }
+
     /// Record a surfaced event in the ring (the `Output` tap drain).
     pub(crate) fn push(&mut self, event: OutputEvent) {
         if let Some(key) = frame_key(&event)

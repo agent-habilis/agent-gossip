@@ -451,7 +451,7 @@ impl IpcRequest<'_> {
         // A replaced daemon gets no more news. Its agent reads what it has 1 time, and then hears why, not an
         // empty read.
         if read.is_own_read()
-            && app.surfaced.unread() == 0
+            && !app.surfaced.owes_a_read()
             && let Err(refusal) = state.refuse_if_superseded()
         {
             let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));

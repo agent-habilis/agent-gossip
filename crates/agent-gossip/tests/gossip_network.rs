@@ -5437,6 +5437,85 @@ fn a_replaced_node_ends_with_the_session_of_its_agent() {
     let _ = fs::remove_file(anchor_log);
 }
 
+/// The reply of a read can be lost. A replaced daemon gets no `ack` then, so it still owes that batch, and the next
+/// read must not be refused before the daemon serves the batch again.
+#[test]
+fn a_replaced_node_serves_a_read_again_that_no_ack_confirmed() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, _) = spawn_discoverable_daemon("superseded-unacked-anchor");
+    let dir = std::env::temp_dir().join(format!("superseded-unacked-{}", std::process::id()));
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let [first_state, second_state] =
+        ["first", "second"].map(|name| dir.join(name).join("node.json"));
+    for state in [&first_state, &second_state] {
+        fs::create_dir_all(state.parent().expect("the state file has a folder"))
+            .expect("the test temp dir is writable");
+    }
+    // A short path: the control socket of the second node lives under it.
+    let other_base = PathBuf::from(format!("/tmp/ag-unacked-{}", std::process::id()));
+    let _base = RemoveDirOnDrop(other_base.clone());
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+    let stderr = tmp_log("superseded-unacked");
+    let _first = start_keyed_node_with(
+        &NodeSpec {
+            mesh: &mesh,
+            nickname: "keyed-s",
+            state: &first_state,
+        },
+        false,
+        &stderr,
+        &[],
+    );
+    copy_member(&first_state, &second_state);
+    let session = Command::new("sleep").arg("600").spawn();
+    let session = KillOnDrop::new(session.expect("a long sleep stands in for an agent process"));
+    let session_pid = session.id().to_string();
+    let mut join = common::test_cmd();
+    join.env("AGENT_GOSSIP_RUNTIME_DIR", &other_base).args([
+        "join",
+        &mesh,
+        "--nickname",
+        "keyed-s",
+        "--detach",
+    ]);
+    join.args(["--session-pid", &session_pid, "--state-file"])
+        .arg(&second_state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the second node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+
+    // `info` reads no news, so the batch of the first `take` holds the event.
+    let info = format!(r#"{{"command":"info","mesh":"{mesh}"}}"#);
+    assert!(
+        holds_within(RECOVERY_TIMEOUT, || {
+            ipc_raw(&mesh, "keyed-s", &info).contains("superseded_by")
+        }),
+        "the newer run never reached the older one"
+    );
+    let take = |id: u64| {
+        let line =
+            format!(r#"{{"command":"poll","mesh":"{mesh}","mode":{{"take":{{"id":{id}}}}}}}"#);
+        ipc_raw(&mesh, "keyed-s", &line)
+    };
+    let first_read = take(1);
+    // No `ack` follows: the reply of the first read counts as lost.
+    let second_read = take(2);
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+
+    assert!(
+        first_read.contains(r#""event":"superseded""#),
+        "the first read does not hold the event, so the test shows nothing: {first_read}"
+    );
+    assert!(
+        second_read.contains(r#""event":"superseded""#),
+        "the batch that no ack confirmed is gone: {second_read}"
+    );
+}
+
 /// A copy of the state files on another computer (here: another runtime base) takes the member. The first node
 /// must read that, and it must stop: else it sends messages that no peer takes, and its agent knows nothing of it.
 #[test]
