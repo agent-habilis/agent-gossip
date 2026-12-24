@@ -52,7 +52,8 @@ impl habilis_network::embed::NodeSink for Output {
                 document: &Arc::new(document),
                 is_self,
             }),
-            _ => {}
+            NodeEvent::Superseded { nickname, .. } => self.superseded(nickname.as_str()),
+            NodeEvent::WaitsForEarlierRun { .. } | _ => {}
         }
     }
 }

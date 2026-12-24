@@ -83,6 +83,11 @@ pub(super) enum SimpleEvent<'source> {
         /// Pre-formatted line (see [`nickname_held_display`]).
         display: String,
     },
+    Superseded {
+        nickname: &'source str,
+        /// Pre-formatted line (see [`superseded_display`]).
+        display: String,
+    },
     EventsLost {
         lost: u64,
         /// Pre-formatted line (see [`events_lost_display`]).
@@ -386,6 +391,13 @@ fn nickname_held_display(nickname: &str) -> String {
     )
 }
 
+/// `display` line for a `superseded` event.
+fn superseded_display(nickname: &str) -> String {
+    format!(
+        "`{nickname}` has a newer run elsewhere: this node is stopped and sends nothing more. Leave this gossip."
+    )
+}
+
 /// `display` line for an `events_lost` event.
 fn events_lost_display(lost: u64) -> String {
     let events = if lost == 1 {
@@ -438,6 +450,7 @@ pub(crate) fn is_visible(event: &OutputEvent) -> bool {
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::TaskOverdue { .. } => true,
         OutputEvent::Presence { message, .. } => matches!(
             &message.kind,
@@ -827,6 +840,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::PingReport { .. } => return None,
     };
@@ -905,6 +919,11 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             })
             .ok()
         }
+        OutputEvent::Superseded { nickname } => serde_json::to_string(&SimpleEvent::Superseded {
+            nickname,
+            display: superseded_display(nickname),
+        })
+        .ok(),
         OutputEvent::EventsLost { lost } => serde_json::to_string(&SimpleEvent::EventsLost {
             lost: *lost,
             display: events_lost_display(*lost),

@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 
 use crate::a2a::TaskId;
 use crate::a2a::broadcast_params::FileRef;
-use crate::a2a::ipc_command::MetaView;
+use crate::a2a::ipc_command::{MetaView, SUPERSEDED_REFUSAL};
 use crate::a2a::surfaced_event::PollBatch;
 
 /// A typed in-process request from an in-process session to the event
@@ -135,4 +135,44 @@ pub(crate) enum SessionRequest {
     ReassemblyStats {
         response: oneshot::Sender<(usize, usize, usize)>,
     },
+}
+
+impl SessionRequest {
+    /// The request, unless the node is superseded and the request acts as the member: that one is refused here.
+    /// A request that only reads comes back to be served.
+    pub(crate) fn unless_superseded(self, superseded: bool) -> Option<Self> {
+        if !superseded {
+            return Some(self);
+        }
+        let refusal = || anyhow::anyhow!(SUPERSEDED_REFUSAL);
+        match self {
+            Self::Broadcast { response, .. }
+            | Self::Msg { response, .. }
+            | Self::TaskStatus { response, .. }
+            | Self::TaskArtifact { response, .. } => {
+                let _ = response.send(Err(refusal()));
+                None
+            }
+            Self::StateMerge { response, .. } | Self::MetaMerge { response, .. } => {
+                let _ = response.send(Err(refusal()));
+                None
+            }
+            // A dropped response tells the caller that no answer comes.
+            Self::Ping { .. } | Self::A2aCall { .. } => None,
+            read @ (Self::Poll { .. }
+            | Self::Peers { .. }
+            | Self::StateGet { .. }
+            | Self::MetaGet { .. }) => Some(read),
+            #[cfg(feature = "test-node")]
+            read @ Self::OwnKey { .. } => Some(read),
+            // The hooks of the test suite act on this process, not as the member.
+            #[cfg(feature = "adversarial")]
+            hook @ (Self::InjectRaw { .. }
+            | Self::SeverGossip
+            | Self::SealKeyOf { .. }
+            | Self::ShardsResent { .. }
+            | Self::DropTaskLegs { .. }
+            | Self::ReassemblyStats { .. }) => Some(hook),
+        }
+    }
 }

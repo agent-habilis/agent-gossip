@@ -38,16 +38,22 @@ pub(crate) struct SharedServerOpts {
     #[arg(long = "a2a-serve", num_args = 0..=1, default_missing_value = "0")]
     pub a2a_serve: Option<u16>,
 
-    /// Override the session state-file path. The daemon writes
+    /// Override the session state-file path. The path is also the identity of
+    /// the member: the daemon keeps the member key beside it (`.key`,
+    /// `.run`), and a later start on the same path, in the same gossip, is the
+    /// same member. The daemon writes
     /// `{gossip, name, nickname, peer_count, ready, last_updated}` to a
     /// JSON file on every peer-set change and a ~10s heartbeat, and deletes it
     /// on clean shutdown — for external tools (e.g. a shell statusline) to
     /// render live count + liveness without IPC. Defaults to
     /// `<runtime-base>/<mesh-prefix>/<nick>.state.json` (beside the socket +
-    /// log); pass this to write elsewhere instead. `leave` and `session` find
-    /// the daemon through its record in the registry, which names this file.
-    /// If the daemon dies without cleaning up (SIGKILL, power loss), the stale
-    /// state file is swept by the next `leave`, directory browse, or daemon startup
+    /// log), in the temp folder: the system can delete the key some days
+    /// after the daemon ends (macOS: 3 days), and a reboot can delete it. A
+    /// path that you name keeps the key as long as its files exist. Do not
+    /// use 1 state file on 2 machines. `leave` and `session` find the daemon
+    /// through its record in the registry, which names this file. If the
+    /// daemon dies without cleaning up (SIGKILL, power loss), the stale state
+    /// file is swept by the next `leave`, directory browse, or daemon startup
     /// (while `.key` and `.run` stay for crash-restart); an explicit `leave`
     /// removes `.key` and `.run` once the daemon stops.
     #[arg(long)]

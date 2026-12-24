@@ -153,6 +153,7 @@ fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {
                 pid: target.pid,
                 start: target.start,
             },
+            state_file: target.path,
         })
         .collect()
 }

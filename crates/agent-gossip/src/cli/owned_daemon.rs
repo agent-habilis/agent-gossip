@@ -10,4 +10,5 @@ pub(crate) struct OwnedDaemon {
     pub(crate) nickname: String,
     pub(crate) pubkey: Option<String>,
     pub(crate) process: ProcessRef,
+    pub(crate) state_file: std::path::PathBuf,
 }

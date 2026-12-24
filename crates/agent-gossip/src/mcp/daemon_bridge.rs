@@ -28,6 +28,7 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) peer_count: usize,
     /// Whether the daemon knows the `take` read.
     pub(crate) take: bool,
+    pub(crate) state_file: PathBuf,
 }
 
 impl ResolvedDaemon {
@@ -58,6 +59,7 @@ pub(crate) struct DaemonTuning {
 struct SessionDaemon {
     info: InfoResponse,
     pubkey: Option<String>,
+    state_file: PathBuf,
 }
 
 /// What `spawn_daemon` starts and how the caller adds it to the command line of the launcher.
@@ -124,6 +126,7 @@ impl DaemonBridge {
         Ok(Some(SessionDaemon {
             info,
             pubkey: daemon.pubkey,
+            state_file: daemon.state_file,
         }))
     }
 
@@ -375,19 +378,18 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
     waits.saturating_add(IPC_REPLY_SLACK)
 }
 
+/// What the join command for a terminal of the user names.
+pub(crate) struct JoinCommand<'join> {
+    pub(crate) gossip: &'join str,
+    pub(crate) nickname: Option<&'join str>,
+    pub(crate) state_file: Option<&'join str>,
+}
+
 /// The error of a `join_gossip` with no password into a protected room. It gives the command that
 /// joins from a terminal of the user: it reads the password from stdin and starts the daemon for this
 /// session, so the room is in `list_gossips` and the password never passes through the MCP client.
-pub(crate) fn terminal_join_error(
-    gossip: &str,
-    nickname: Option<&str>,
-) -> Result<McpError, McpError> {
-    let command = terminal_join_command(
-        shell_word::this_invocation(),
-        gossip,
-        nickname,
-        server_session()?,
-    );
+pub(crate) fn terminal_join_error(join: &JoinCommand<'_>) -> Result<McpError, McpError> {
+    let command = terminal_join_command(shell_word::this_invocation(), join, server_session()?);
     Ok(McpError::invalid_params(
         format!(
             "this gossip is password-protected. The password must not pass through this chat: ask the user to run `{command}` in their own terminal, type the password (it does not show), and press Enter. The room is then in `list_gossips`."
@@ -400,15 +402,23 @@ pub(crate) fn terminal_join_error(
 /// neither on its `PATH` or in its environment.
 fn terminal_join_command(
     invocation: Vec<String>,
-    gossip: &str,
-    nickname: Option<&str>,
+    join: &JoinCommand<'_>,
     session: ProcessRef,
 ) -> String {
+    let JoinCommand {
+        gossip,
+        nickname,
+        state_file,
+    } = *join;
     let mut command = invocation;
     command.push("join".to_owned());
     if let Some(nickname) = nickname {
         command.push("--nickname".to_owned());
         command.push(nickname.to_owned());
+    }
+    if let Some(state_file) = state_file {
+        command.push("--state-file".to_owned());
+        command.push(state_file.to_owned());
     }
     command.push("--session-pid".to_owned());
     command.push(session.pid.to_string());
@@ -480,7 +490,11 @@ fn unresponsive_error(daemon: &OwnedDaemon) -> McpError {
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {
-    let SessionDaemon { info, pubkey } = daemon;
+    let SessionDaemon {
+        info,
+        pubkey,
+        state_file,
+    } = daemon;
     let mesh: MeshId = info.gossip.parse().map_err(|error| {
         McpError::internal_error(format!("invalid daemon gossip id: {error}"), None)
     })?;
@@ -494,6 +508,7 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
         pubkey,
         peer_count: info.peer_count,
         take: info.take,
+        state_file,
     })
 }
 
@@ -511,11 +526,12 @@ fn classify_spawn_error(detail: &str) -> McpError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use habilis_network::protocol::{MeshId, Nickname};
 
-    use super::ResolvedDaemon;
+    use super::{JoinCommand, ResolvedDaemon};
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::poll_read::PollRead;
     use crate::process_ref::ProcessRef;
@@ -528,6 +544,7 @@ mod tests {
             pubkey: None,
             peer_count: 0,
             take,
+            state_file: PathBuf::from("test.state.json"),
         }
     }
 
@@ -580,8 +597,11 @@ mod tests {
         ];
         let command = super::terminal_join_command(
             invocation.map(str::to_owned).to_vec(),
-            "gossip-id",
-            Some("it's-me"),
+            &JoinCommand {
+                gossip: "gossip-id",
+                nickname: Some("it's-me"),
+                state_file: Some("/tmp/my state/me.state.json"),
+            },
             session,
         );
         assert_eq!(
@@ -593,6 +613,8 @@ mod tests {
                 "join",
                 "--nickname",
                 "it's-me",
+                "--state-file",
+                "/tmp/my state/me.state.json",
                 "--session-pid",
                 "4242",
                 "--detach",

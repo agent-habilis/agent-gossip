@@ -412,6 +412,12 @@ impl Output {
         });
     }
 
+    pub(crate) fn superseded(&self, nickname: &str) {
+        self.dispatch(|| OutputEvent::Superseded {
+            nickname: nickname.to_owned(),
+        });
+    }
+
     /// Emit the result of an `agent-gossip ping` round: per-peer RTT, plus how
     /// many of the known peers responded (the responder count is just
     /// `peers.len()`). `known` is the current peer roster size.

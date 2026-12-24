@@ -195,6 +195,9 @@ impl NodeDriver for A2aApp {
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) -> bool {
+        let Some(request) = request.unless_superseded(state.superseded_by().is_some()) else {
+            return false;
+        };
         let out = self.output.clone();
         broadcast_params::handle_session_request(
             broadcast_params::SessionRequestParams {
@@ -315,6 +318,7 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::Ready { .. } => emission::simple_event::is_visible(event),
@@ -347,6 +351,7 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::TaskGap { notice } => !notice.approved,
         OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Presence { .. }
@@ -428,7 +433,8 @@ pub(crate) fn is_pollable(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
-        | OutputEvent::NicknameHeld { .. } => true,
+        | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. } => true,
         // A task liveness beat (a `Progress` widget update) is never retained;
         // the per-frame classification is the source of truth for it.
         OutputEvent::Task { message, .. } => !classify(message).beat(),

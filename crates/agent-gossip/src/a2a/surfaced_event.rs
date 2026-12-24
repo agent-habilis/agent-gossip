@@ -284,7 +284,9 @@ fn event_bytes(event: &OutputEvent) -> usize {
             text.len() + payload.as_deref().map_or(0, NonTextParts::bytes)
         }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
-        OutputEvent::NicknameHeld { nickname } => nickname.len(),
+        OutputEvent::NicknameHeld { nickname } | OutputEvent::Superseded { nickname } => {
+            nickname.len()
+        }
         OutputEvent::Ready { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
@@ -606,6 +608,7 @@ fn frame_key(event: &OutputEvent) -> Option<DedupKey> {
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
@@ -634,6 +637,7 @@ fn concerns_watch(event: &OutputEvent) -> bool {
         } => *channel == Channel::Meta && *is_self,
         OutputEvent::Receipt { .. } => false,
         OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::Ready { .. }
         | OutputEvent::Message { .. }
         | OutputEvent::PeerTimeout { .. }
@@ -693,6 +697,7 @@ fn read_target(event: &OutputEvent, me: &AuthorKey) -> Option<ReadTarget> {
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
@@ -1772,6 +1777,28 @@ mod tests {
             1,
             "the ack owes the receipt"
         );
+    }
+
+    /// A superseded node says so 1 time for each newer run. A cancelled one-shot read must not lose that event, and a
+    /// confirmed one must not bring it again.
+    #[test]
+    fn a_held_batch_keeps_the_superseded_event_until_its_ack() {
+        let mut state = SurfacedState::new();
+        let now = TokioInstant::now();
+        state.push(OutputEvent::Superseded {
+            nickname: "me".to_owned(),
+        });
+        let mut cancelled = park(&mut state, PollRead::Take { id: 1 }, now);
+        let first = cancelled.try_recv().expect("no `ack` is due");
+        assert!(first.contains("superseded"), "the take serves: {first}");
+        state.withdraw_pull(1);
+        let mut again = park(&mut state, PollRead::Take { id: 2 }, now);
+        let second = again.try_recv().expect("a withdrawn take holds nothing");
+        assert!(second.contains("superseded"), "not lost: {second}");
+        state.ack(1, now);
+        let mut after_ack = park(&mut state, PollRead::Take { id: 3 }, now);
+        let third = after_ack.try_recv().expect("no `ack` is due");
+        assert!(!third.contains("superseded"), "not repeated: {third}");
     }
 
     /// Two one-shot reads that come one after the other, such as two tool calls that an agent

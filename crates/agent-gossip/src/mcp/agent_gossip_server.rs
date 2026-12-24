@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +22,8 @@ use rmcp::{RoleServer, ServerHandler, tool, tool_router};
 use super::agent_meta::AgentMeta;
 use super::bell_command::{self, TOPIC_SETTLE_SECS};
 use super::daemon_bridge::{
-    DaemonBridge, DaemonLaunch, DaemonTuning, ResolvedDaemon, session_refusal, terminal_join_error,
+    DaemonBridge, DaemonLaunch, DaemonTuning, JoinCommand, ResolvedDaemon, session_refusal,
+    terminal_join_error,
 };
 use super::joined_gossip::JoinedGossip;
 use super::joined_room::JoinedRoom;
@@ -33,7 +35,7 @@ use super::{
     DiscoverMeshesArgs, DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult,
     JoinMeshArgs, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs, SendBroadcastArgs,
     SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult, mcp_app, ok_json,
-    parse_nickname, parse_peer, parse_task_id, parse_task_state, prompt_catalog,
+    parse_nickname, parse_peer, parse_state_file, parse_task_id, parse_task_state, prompt_catalog,
     worker_leg_message,
 };
 use crate::a2a::ipc_command::IpcCommand;
@@ -132,6 +134,7 @@ impl AgentGossipServer {
         &self,
         gossip_id: &str,
         nickname: Option<&Nickname>,
+        state_file: Option<&str>,
     ) -> Result<Option<ResolvedDaemon>, McpError> {
         let Some(daemon) = self.bridge.live().await? else {
             return refuse_if_in_a_room().map(|()| None);
@@ -144,6 +147,17 @@ impl AgentGossipServer {
                 format!(
                     "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
                     daemon.mesh, daemon.nickname
+                ),
+                None,
+            ));
+        }
+        if state_file.is_some_and(|wanted| Path::new(wanted) != daemon.state_file) {
+            return Err(McpError::invalid_params(
+                format!(
+                    "already in gossip {} as `{}` with the state file {} — leave first to rejoin with a different one",
+                    daemon.mesh,
+                    daemon.nickname,
+                    daemon.state_file.display()
                 ),
                 None,
             ));
@@ -161,7 +175,11 @@ impl AgentGossipServer {
     ) -> Result<CallToolResult, McpError> {
         let membership = self.bridge.lock_membership().await;
         if let Some(daemon) = self
-            .reuse_live(&launch.gossip_id, launch.nickname.as_ref())
+            .reuse_live(
+                &launch.gossip_id,
+                launch.nickname.as_ref(),
+                launch.state_file.as_deref(),
+            )
             .await?
         {
             drop(membership);
@@ -177,6 +195,7 @@ impl AgentGossipServer {
         if let Some(nick) = &launch.nickname {
             options.extend(["--nickname".to_owned(), nick.as_str().to_owned()]);
         }
+        options.extend(state_file_option(launch.state_file));
         let (result, _) = self
             .bridge
             .spawn_daemon(DaemonLaunch {
@@ -278,6 +297,7 @@ impl AgentGossipServer {
             })?,
         };
         let nickname = parse_nickname(args.nickname)?;
+        let state_file = parse_state_file(args.state_file)?;
         let directory: Option<MeshName> = match args.directory {
             None => None,
             // Without `advertise` the directory would be dropped, and the agent would report the
@@ -298,6 +318,7 @@ impl AgentGossipServer {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
         }
+        cli_args.extend(state_file_option(state_file));
         for item in &args.lookup {
             if let Some(value) = item.to_possible_value() {
                 cli_args.push("--lookup".to_owned());
@@ -352,10 +373,12 @@ impl AgentGossipServer {
             McpError::invalid_params(format!("invalid gossip target: {error}"), None)
         })?;
         let nickname = parse_nickname(args.nickname)?;
+        let state_file = parse_state_file(args.state_file)?;
         let gossip_id = gossip_of(target, args.password.as_deref()).await?;
         let launch = RoomLaunch {
             gossip_id,
             nickname,
+            state_file,
             subcommand: "join",
             target: &args.gossip,
             stdin_secret: args.password.as_deref(),
@@ -380,6 +403,7 @@ impl AgentGossipServer {
         let launch = RoomLaunch {
             gossip_id: derived.to_string(),
             nickname,
+            state_file: None,
             subcommand: "topic",
             target: &args.string,
             stdin_secret: None,
@@ -914,7 +938,11 @@ impl ServerHandler for AgentGossipServer {
             Ok(response) => Ok(self.note_unread(&tool, response).await),
             Err(error) => match terminal_join {
                 Some(join) if is_password_required_error(&error.message) => {
-                    Err(terminal_join_error(&join.gossip, join.nickname.as_deref())?)
+                    Err(terminal_join_error(&JoinCommand {
+                        gossip: &join.gossip,
+                        nickname: join.nickname.as_deref(),
+                        state_file: parse_state_file(join.state_file)?.as_deref(),
+                    })?)
                 }
                 Some(_) | None => Err(error),
             },
@@ -1123,6 +1151,7 @@ async fn gossip_of(target: JoinTarget, password: Option<&str>) -> Result<String,
 struct TerminalJoin {
     gossip: String,
     nickname: Option<String>,
+    state_file: Option<String>,
 }
 
 impl TerminalJoin {
@@ -1133,8 +1162,16 @@ impl TerminalJoin {
         join.password.is_none().then_some(Self {
             gossip: join.gossip,
             nickname: join.nickname,
+            state_file: join.state_file,
         })
     }
+}
+
+/// The words that hand the state file of a call to the daemon.
+fn state_file_option(state_file: Option<String>) -> impl Iterator<Item = String> {
+    state_file
+        .into_iter()
+        .flat_map(|path| ["--state-file".to_owned(), path])
 }
 
 fn is_password_required_error(message: &str) -> bool {
@@ -1147,6 +1184,7 @@ fn is_password_required_error(message: &str) -> bool {
 struct RoomLaunch<'args> {
     gossip_id: String,
     nickname: Option<Nickname>,
+    state_file: Option<String>,
     subcommand: &'static str,
     target: &'args str,
     stdin_secret: Option<&'args str>,

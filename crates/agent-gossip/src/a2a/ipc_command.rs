@@ -193,6 +193,37 @@ impl Addressed for IpcCommand {
     }
 }
 
+/// The answer to a command that a superseded daemon does not serve.
+pub(crate) const SUPERSEDED_REFUSAL: &str =
+    "this node is superseded by a newer run of the same member: leave the gossip";
+
+impl IpcCommand {
+    /// Whether the command acts as the member in the gossip: a superseded daemon refuses it. It serves the
+    /// rest, which read what it holds.
+    fn acts_as_member(&self) -> bool {
+        match self {
+            IpcCommand::Broadcast { .. }
+            | IpcCommand::Msg { .. }
+            | IpcCommand::Ping { .. }
+            | IpcCommand::A2aStatus { .. }
+            | IpcCommand::A2aArtifact { .. }
+            | IpcCommand::StateMerge { .. }
+            | IpcCommand::MetaMerge { .. }
+            | IpcCommand::Invite { .. }
+            | IpcCommand::A2aCall { .. } => true,
+            IpcCommand::Poll { .. }
+            | IpcCommand::Ack { .. }
+            | IpcCommand::WithdrawPull { .. }
+            | IpcCommand::TaskList { .. }
+            | IpcCommand::Peers { .. }
+            | IpcCommand::StateGet { .. }
+            | IpcCommand::MetaGet { .. }
+            | IpcCommand::Topology { .. }
+            | IpcCommand::Info => false,
+        }
+    }
+}
+
 /// What one IPC command is served against. Built once per command so each
 /// handler takes `self` plus its own payload.
 struct IpcRequest<'caller> {
@@ -452,7 +483,10 @@ impl IpcRequest<'_> {
         }
         if wait {
             let (tx, rx) = oneshot::channel();
-            start_ping_round(state, context, Some(tx)).await;
+            if let Err(refusal) = start_ping_round(state, context, Some(tx)).await {
+                let _ = resp_tx.send(json_error(&refusal.to_string()));
+                return false;
+            }
             app.waited_ping
                 .arm(rx, format_ping_reply, json_error("ping round canceled"));
             app.waited_ping
@@ -462,7 +496,10 @@ impl IpcRequest<'_> {
         }
         // The engine arms the round and broadcasts the first probe, and its event loop sends the
         // second. CLI/IPC consumes the round's `ping_report` event, so there is no responder.
-        start_ping_round(state, context, None).await;
+        if let Err(refusal) = start_ping_round(state, context, None).await {
+            let _ = resp_tx.send(json_error(&refusal.to_string()));
+            return false;
+        }
         tracing::debug!("IPC ping command received; round armed");
         let _ = resp_tx.send(json_ack());
         true
@@ -657,6 +694,10 @@ pub(crate) async fn handle_ipc_command(
         && cmd_mesh != context.mesh
     {
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
+        return false;
+    }
+    if state.superseded_by().is_some() && command.acts_as_member() {
+        let _ = resp_tx.send(json_error(SUPERSEDED_REFUSAL));
         return false;
     }
     let request = IpcRequest {

@@ -2704,6 +2704,18 @@ async fn inject_raw_frame(bytes: bytes::Bytes, sender: &MeshSender) -> anyhow::R
         .map_err(|err| anyhow::anyhow!("injected frame did not broadcast: {err}"))
 }
 
+/// A refused round closes `response`, so its sender sees that no round runs.
+async fn session_ping(
+    response: Sender<Vec<(Nickname, u64)>>,
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) {
+    if let Err(error) = habilis_network::ops::start_ping_round(state, context, Some(response)).await
+    {
+        tracing::debug!(target: "agent_gossip::a2a", %error, "no ping round");
+    }
+}
+
 /// Handle one typed in-process [`SessionRequest`] (in-process). `Send`
 /// broadcasts via the shared helper and echoes the canonical [`Message`]
 /// back on the oneshot; `Poll` returns the join-horizon-filtered buffer.
@@ -2788,7 +2800,7 @@ pub(crate) async fn handle_session_request(
         // through it at the deadline. The IPC `Ping` handler passes no responder
         // and emits the `ping_report` event instead.
         SessionRequest::Ping { response } => {
-            habilis_network::ops::start_ping_round(state, context, Some(response)).await;
+            session_ping(response, state, context).await;
             true
         }
         SessionRequest::A2aCall {

@@ -1818,6 +1818,7 @@ mod tests {
             .filter_map(|item| match &item.event {
                 OutputEvent::TaskGap { notice } => Some(notice.text.clone()),
                 OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Superseded { .. }
                 | OutputEvent::Ready { .. }
                 | OutputEvent::Message { .. }
                 | OutputEvent::Presence { .. }
@@ -1873,6 +1874,7 @@ mod tests {
                     Some((notice.state, notice.approved, node::wakes(&item.event)))
                 }
                 OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Superseded { .. }
                 | OutputEvent::Ready { .. }
                 | OutputEvent::Message { .. }
                 | OutputEvent::Presence { .. }

@@ -3866,3 +3866,86 @@ fn a_message_after_a_cancelled_long_fetch_is_not_lost() {
         fetch_id += 1;
     }
 }
+
+/// The state file of a call is the identity of the member: the daemon keeps its member key beside it, so a later
+/// session that gives the same path is the same member.
+#[test]
+fn create_gossip_keeps_the_member_key_beside_the_state_file_of_the_call() {
+    let mut client = McpClient::spawn();
+    let state = client.runtime_base.join("mine.state.json");
+
+    let created = client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcptest", "state_file": state }),
+    );
+
+    assert_eq!(
+        tool_error(&created),
+        None,
+        "create_gossip takes a state file"
+    );
+    assert!(
+        state.with_extension("key").exists(),
+        "the daemon keeps no member key beside the state file of the call"
+    );
+}
+
+/// `join_gossip` is idempotent for the same state file. For another one it is refused: the running daemon is the
+/// member of its own file, and an answer of success would tell the agent that it is the member of the other.
+#[test]
+fn join_gossip_takes_the_state_file_of_the_call_and_refuses_another_one_for_a_running_room() {
+    let mut creator = McpClient::spawn();
+    let mut joiner = McpClient::spawn();
+    let (mesh, _) = creator.create_and_get_mesh(20);
+    let state = joiner.runtime_base.join("mine.state.json");
+    let other = joiner.runtime_base.join("other.state.json");
+
+    let first = joiner.tool_call(
+        21,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": state }),
+    );
+    assert_eq!(
+        tool_error(&first),
+        None,
+        "a refused join leaves no member for the next steps"
+    );
+    assert!(
+        state.with_extension("key").exists(),
+        "the daemon keeps no member key beside the state file of the call"
+    );
+
+    let again = joiner.tool_call(
+        22,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": state }),
+    );
+    assert_eq!(tool_error(&again), None, "the same state file joins again");
+
+    let refused = joiner.tool_call(
+        23,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": other }),
+    );
+    let message = tool_error(&refused).expect("another state file is not the running member");
+    assert!(
+        message.contains(&state.display().to_string()) && message.contains("leave first"),
+        "the refusal does not name the file in use and the way out: {message}"
+    );
+}
+
+/// A relative path names another file when the server starts in another folder.
+#[test]
+fn a_relative_state_file_is_refused() {
+    let mut client = McpClient::spawn();
+
+    let created = client.tool_call(
+        30,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcptest", "state_file": "mine.state.json" }),
+    );
+
+    let message = tool_error(&created).expect("a relative path is refused");
+    assert!(message.contains("absolute path"), "{message}");
+}

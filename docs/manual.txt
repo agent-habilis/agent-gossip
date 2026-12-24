@@ -167,9 +167,18 @@ DESCRIPTION
 
               A node keeps its member key across a restart in these cases
               only: the state file is a path that you chose with
-              --state-file, or the run has an owner (--session-pid).
+              --state-file, or the run has an owner (--session-pid). The
+              next run on that path in the same gossip is then the same
+              member, also when a new session starts it.
               A clean leave of a run with the default state path and no
-              owner removes the key.
+              owner removes the key, and so does each other clean end of
+              that run. The `leave` command removes the key in each case.
+
+              The default state path is in the temp folder: the system can
+              delete the key some days after the run ends, and a reboot can
+              delete it. If a copy of the file starts on a second
+              machine, the newer node takes the member, and the older one
+              reads a superseded event.
 
               member proves which key a session holds. It does not prove
               that the node is the one you met before. To know that, compare
@@ -1709,6 +1718,15 @@ JSON EVENTS
               a new nickname.
 
                  {"event":"nickname_held","nickname":"word-word","display":"`word-word` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one"}
+
+       superseded
+              A newer run of this member is active elsewhere, for example a
+              copy of its state file on another computer. The newer run takes
+              the nickname. This daemon sends nothing more, and each send
+              fails. It answers poll and fetch until a leave. It is visible
+              and it wakes a parked `poll --long`.
+
+                 {"event":"superseded","nickname":"word-word","display":"`word-word` has a newer run elsewhere: this node is stopped and sends nothing more. Leave this gossip."}
 
        events_lost
               The daemon dropped events before they reached the poll history,

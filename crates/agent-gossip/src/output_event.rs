@@ -16,6 +16,13 @@ pub enum OutputEvent {
         /// The nickname that another member holds.
         nickname: String,
     },
+    /// A newer run of this member is active elsewhere, for example a copy of its state file on another
+    /// computer. This daemon sends nothing more. It answers reads until a `leave`. The stable key is
+    /// `superseded`.
+    Superseded {
+        /// The nickname of this member.
+        nickname: String,
+    },
     /// The daemon joined the mesh and is ready. First event of a session.
     Ready {
         /// The mesh the daemon joined.
