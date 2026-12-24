@@ -24,8 +24,8 @@ pub(crate) struct CreateMeshArgs {
     /// machine.
     #[serde(default)]
     pub(crate) lookup: Vec<Lookup>,
-    /// Ordered relay ladder. Requires "relay" in `lookup`; omit for the
-    /// default relay set.
+    /// Ordered relay list; a member uses the fastest one. Requires "relay"
+    /// in `lookup`; omit for the default relay list.
     #[serde(default)]
     pub(crate) relay_urls: Vec<String>,
     /// Which paths may carry mesh payload: any of "udp", "webrtc", "multihop",

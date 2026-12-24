@@ -423,7 +423,7 @@ fn declared_methods_section(mesh: &LockedMesh) -> Section {
             checks.push(Check::new(
                 "relay",
                 Verdict::Ok,
-                &format!("pinned ladder: {rungs}"),
+                &format!("pinned list: {rungs}"),
             ));
         }
         RelayChoice::Custom(ladder) => {
@@ -432,7 +432,7 @@ fn declared_methods_section(mesh: &LockedMesh) -> Section {
             checks.push(Check::new(
                 "relay",
                 Verdict::Ok,
-                &format!("custom ladder: {rungs}"),
+                &format!("custom list: {rungs}"),
             ));
         }
         _ => {}

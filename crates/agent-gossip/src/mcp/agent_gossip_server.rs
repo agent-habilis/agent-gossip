@@ -264,7 +264,7 @@ impl AgentGossipServer {
         } else {
             Some(
                 RelayLadder::from_str(&args.relay_urls.join(",")).map_err(|error| {
-                    McpError::invalid_params(format!("invalid relay ladder: {error}"), None)
+                    McpError::invalid_params(format!("invalid relay list: {error}"), None)
                 })?,
             )
         };

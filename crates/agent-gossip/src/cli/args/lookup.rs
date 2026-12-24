@@ -40,9 +40,10 @@ pub(crate) struct LookupArgs {
     #[arg(long, value_enum, value_delimiter = ',')]
     pub lookup: Vec<Lookup>,
 
-    /// Ordered, comma-separated relay ladder (the beacon homes on the first
-    /// reachable rung), e.g. `https://a.example,https://b.example`. Requires
-    /// `relay` in `--lookup`; omit for the default relay set.
+    /// Ordered, comma-separated relay list (the beacon homes on the first
+    /// reachable relay), e.g. `https://a.example,https://b.example`. A member
+    /// uses the fastest one. Requires `relay` in `--lookup`; omit for the
+    /// default relay list.
     #[arg(long, value_name = "URL[,URL…]")]
     pub relay_url: Option<RelayLadder>,
 }
