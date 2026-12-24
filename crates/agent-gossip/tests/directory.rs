@@ -8,13 +8,17 @@
 //! — runs hermetically. This is the regression guard for the directory
 //! bootstrap fix (a discoverer never co-hosts; only the advertiser does).
 
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use agent_gossip::api::{CreateConfig, MeshSession};
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, POLL, test_cmd, tmp_log};
+use habilis_network::protocol::MeshName;
+use habilis_network::util::tuning::{self, Tuning};
 
 /// Loopback directory + fast timings so the test runs in seconds:
 /// short co-host grace (advertiser becomes the directory beacon fast),
@@ -43,6 +47,158 @@ fn wait_for_line(log: &Path, needle: &str, timeout: Duration) -> Option<String> 
 fn reap(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// A discoverer of `directory` with its own log folder: each trace under `traces` is from its member of the
+/// directory, and the advertiser is the only other member there.
+fn spawn_discoverer(directory: &str, log: &Path, traces: &Path) -> common::KillOnDrop {
+    let file = File::create(log).expect("the test log directory is writable");
+    let stdout = file.try_clone().expect("the test log file handle is open");
+    let mut command = Command::new(common::bin());
+    command
+        .env("AGENT_GOSSIP_RUNTIME_DIR", common::runtime_base())
+        .env("RUST_LOG", "habilis_network=info")
+        .arg("--log-dir")
+        .arg(traces);
+    command
+        .args(["discover", "--directory", directory])
+        .args(common::flag_args(&DIR_FLAGS));
+    command
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(file));
+    let child = command
+        .spawn()
+        .expect("the test binary is built and the OS can start a child process");
+    common::KillOnDrop::new(child)
+}
+
+/// Whether a trace under `folder` holds a goodbye of another member.
+fn holds_a_left(folder: &Path) -> bool {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.into_iter().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return holds_a_left(&path);
+        }
+        let trace = fs::read_to_string(path).unwrap_or_default();
+        trace
+            .lines()
+            .any(|line| line.contains("dir=\"in\"") && line.contains("presence=left"))
+    })
+}
+
+fn waits_for_a_left(folder: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if holds_a_left(folder) {
+            return true;
+        }
+        std::thread::sleep(POLL);
+    }
+    false
+}
+
+#[test]
+fn an_advertiser_that_quits_says_goodbye_to_its_directory() {
+    let traces = std::env::temp_dir().join(format!("dir-quit-{}", std::process::id()));
+    let adv_log = tmp_log("dir-quit-adv");
+    let adv_file = File::create(&adv_log).expect("the test log directory is writable");
+    let adv_stdout = adv_file
+        .try_clone()
+        .expect("the test log file handle is open");
+    let mut advertiser_command = test_cmd();
+    advertiser_command
+        .args(["create", "--advertise", "dquit", "--nickname", "quitter"])
+        .args(common::flag_args(&DIR_FLAGS))
+        .stdout(Stdio::from(adv_stdout))
+        .stderr(Stdio::from(adv_file));
+    let advertiser: Child = advertiser_command
+        .spawn()
+        .expect("the test binary is built and the OS can start a child process");
+    let advertiser = common::KillOnDrop::new(advertiser);
+    let ready = wait_for_line(&adv_log, "\"event\":\"ready\"", CONNECT_TIMEOUT)
+        .expect("the advertiser never became ready");
+    let ready: serde_json::Value = serde_json::from_str(&ready)
+        .expect("the daemon prints exactly one JSON line when it is ready");
+    let listed_id = ready["gossip"]
+        .as_str()
+        .expect("a ready line names the gossip that the daemon made")
+        .to_string();
+
+    let disc_log = tmp_log("dir-quit-disc");
+    let discoverer = spawn_discoverer("dquit", &disc_log, &traces);
+    let found = wait_for_line(&disc_log, "\"event\":\"gossip_found\"", CONNECT_TIMEOUT);
+    assert!(
+        found.is_some_and(|line| line.contains(&listed_id)),
+        "discoverer never reported gossip_found for {listed_id}"
+    );
+
+    let left = test_cmd().args(["leave", &listed_id]).output();
+    let left = left.expect("the test binary is built and the OS can start a child process");
+    assert!(
+        left.status.success(),
+        "leave failed: {}",
+        String::from_utf8_lossy(&left.stderr)
+    );
+    let said_goodbye = waits_for_a_left(&traces, Duration::from_secs(10));
+    let trace = common::trace_log(&listed_id, "quitter");
+    drop(advertiser);
+    drop(discoverer);
+    let _ = fs::remove_dir_all(&traces);
+    let _ = fs::remove_file(&adv_log);
+    let _ = fs::remove_file(&disc_log);
+    assert!(
+        said_goodbye,
+        "a run that ends is a member of no mesh, so each one must hear from it"
+    );
+    assert!(
+        !trace.contains("without calling"),
+        "the daemon dropped an endpoint that it did not close"
+    );
+}
+
+/// A library session that leaves an advertised mesh says goodbye to its directory. The switch that lets a
+/// loopback mesh advertise is set once for this test process; each other test of this file runs its sessions in
+/// processes of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leave_of_an_advertised_session_says_goodbye_to_its_directory() {
+    let mut settings = Tuning::DEFAULTS;
+    settings.directory_private = true;
+    settings.advertise_interval = Duration::from_secs(2);
+    tuning::init(settings);
+    let directory_name = format!("dlib{}", std::process::id());
+    let traces = std::env::temp_dir().join(format!("dir-library-{}", std::process::id()));
+    let disc_log = tmp_log("dir-library-disc");
+    let discoverer = spawn_discoverer(&directory_name, &disc_log, &traces);
+    let base = std::env::temp_dir().join(format!("agp-lib-{}", std::process::id()));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&base)
+        .expect("the temp dir is writable");
+    let name = MeshName::try_new("library").expect("valid name");
+    let directory = MeshName::try_new(&directory_name).expect("valid name");
+    let config = CreateConfig::new(name).with_advertise(true);
+    let config = config.with_directory(Some(directory));
+    let session = MeshSession::create_in(config, base.clone())
+        .await
+        .expect("a private directory lets a loopback mesh advertise");
+
+    let listed_id = session.mesh_id().as_str().to_string();
+    let found = wait_for_line(&disc_log, "\"event\":\"gossip_found\"", CONNECT_TIMEOUT);
+    assert!(
+        found.is_some_and(|line| line.contains(&listed_id)),
+        "discoverer never reported gossip_found for {listed_id}"
+    );
+    session.leave().await.expect("the advertised mesh leaves");
+    let said_goodbye = waits_for_a_left(&traces, Duration::from_secs(10));
+    drop(discoverer);
+    let _ = fs::remove_dir_all(&traces);
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_file(&disc_log);
+    assert!(
+        said_goodbye,
+        "a member that left must not stay in the roster of the others"
+    );
 }
 
 #[test]
@@ -313,4 +469,115 @@ fn discover_window_exits_on_its_own() {
         panic!("discover did not exit on its own after the 30s window");
     };
     assert!(status.success(), "windowed discover exited with {status}");
+}
+
+/// A daemon that a newer run of its member replaced is no member of its mesh, so it lists the mesh no more.
+#[test]
+fn a_replaced_advertiser_lists_its_mesh_no_more() {
+    let dir = std::env::temp_dir().join(format!("dir-replaced-{}", std::process::id()));
+    let [first_state, second_state] =
+        ["first", "second"].map(|name| dir.join(name).join("node.json"));
+    for state in [&first_state, &second_state] {
+        fs::create_dir_all(state.parent().expect("the state file has a folder"))
+            .expect("the test temp dir is writable");
+    }
+    // A short path: the control socket of the second daemon lives under it.
+    let other_base = std::path::PathBuf::from(format!("/tmp/ag-ad-{}", std::process::id()));
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+
+    let adv_log = tmp_log("dir-replaced-adv");
+    let adv_file = File::create(&adv_log).expect("the test log directory is writable");
+    let adv_stdout = adv_file
+        .try_clone()
+        .expect("the test log file handle is open");
+    let mut advertiser_command = test_cmd();
+    advertiser_command
+        .args(["create", "--advertise", "dreplaced", "--nickname", "adv"])
+        .args(common::flag_args(&DIR_FLAGS));
+    advertiser_command
+        .arg("--state-file")
+        .arg(&first_state)
+        .stdout(Stdio::from(adv_stdout))
+        .stderr(Stdio::from(adv_file));
+    let advertiser: Child = advertiser_command
+        .spawn()
+        .expect("the test binary is built and the OS can start a child process");
+    let advertiser = common::KillOnDrop::new(advertiser);
+    let ready = wait_for_line(&adv_log, "\"event\":\"ready\"", CONNECT_TIMEOUT)
+        .expect("the advertiser never became ready");
+    let ready: serde_json::Value = serde_json::from_str(&ready)
+        .expect("the daemon prints exactly one JSON line when it is ready");
+    let listed_id = ready["gossip"]
+        .as_str()
+        .expect("a ready line names the gossip that the daemon made")
+        .to_string();
+
+    let traces = dir.join("discoverer");
+    let disc_log = tmp_log("dir-replaced-disc");
+    let discoverer = spawn_discoverer("dreplaced", &disc_log, &traces);
+    assert!(
+        wait_for_line(&disc_log, "\"event\":\"gossip_found\"", CONNECT_TIMEOUT)
+            .is_some_and(|line| line.contains(&listed_id)),
+        "discoverer never reported gossip_found for {listed_id}"
+    );
+
+    for extension in ["key", "run"] {
+        fs::copy(
+            first_state.with_extension(extension),
+            second_state.with_extension(extension),
+        )
+        .expect("the first daemon wrote both files before it was ready");
+    }
+    let agent = Command::new("sleep").arg("600").spawn();
+    let agent =
+        common::KillOnDrop::new(agent.expect("a long sleep stands in for an agent process"));
+    let agent_pid = agent.id().to_string();
+    let mut join_command = test_cmd();
+    join_command
+        .env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
+        .args(["join", &listed_id, "--nickname", "adv", "--detach"]);
+    join_command
+        .args(["--session-pid", &agent_pid, "--state-file"])
+        .arg(&second_state);
+    let joined = join_command
+        .output()
+        .expect("the test binary is built and the OS can start a child process");
+    assert!(
+        joined.status.success(),
+        "the second daemon did not start: {}",
+        String::from_utf8_lossy(&joined.stderr)
+    );
+    assert!(
+        wait_for_line(&adv_log, "\"event\":\"superseded\"", CONNECT_TIMEOUT).is_some(),
+        "the advertiser was never replaced"
+    );
+
+    // The second daemon lists nothing: only the replaced one could keep the listing.
+    let lost = wait_for_line(
+        &disc_log,
+        "\"event\":\"gossip_lost\"",
+        Duration::from_secs(30),
+    );
+    let said_goodbye = waits_for_a_left(&traces, Duration::from_secs(10));
+    let disc = fs::read_to_string(&disc_log).unwrap_or_default();
+    let trace = common::trace_log(&listed_id, "adv");
+    drop(advertiser);
+    drop(discoverer);
+    drop(agent);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&other_base);
+    let _ = fs::remove_file(&adv_log);
+    let _ = fs::remove_file(&disc_log);
+    assert!(
+        lost.is_some_and(|line| line.contains(&listed_id)),
+        "the replaced daemon still lists its mesh\ndisc:\n{disc}"
+    );
+    assert!(
+        said_goodbye,
+        "the directory got no goodbye of the replaced daemon"
+    );
+    assert!(
+        !trace.contains("without calling"),
+        "the replaced daemon dropped an endpoint that it did not close"
+    );
 }

@@ -181,10 +181,9 @@ async fn serve(
         app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
     }
     // Advertising (`create --advertise`): start the re-broadcast task. It
-    // reaches the directory over this mesh's own lookups. The handle is
-    // held for the session's lifetime — on the CLI the process exits (via
-    // signal) before it would drop, which tears the task down.
-    let _advertiser = advertise_directory
+    // reaches the directory over this mesh's own lookups. The app holds the
+    // handle and stops it when this run leaves its mesh.
+    app.advertiser = advertise_directory
         .zip(directory_lookups)
         .zip(live_count)
         .map(|((directory, lookups), counter)| {

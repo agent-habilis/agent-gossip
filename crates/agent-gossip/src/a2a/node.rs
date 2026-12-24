@@ -154,6 +154,11 @@ impl NodeDriver for A2aApp {
         // store removes the `<nick>.blobs/` spool).
         self.close_a2a_waiters();
         self.remove_task_list();
+        // The listing task leaves its directory beside this shutdown. Nothing waits for it, so a quit is no
+        // slower: the goodbye of the mesh, which the engine sends next, gives the task its time.
+        if let Some(advertiser) = self.advertiser.as_mut() {
+            advertiser.signal_stop();
+        }
         if let Some(server) = self.blob_server.take() {
             server.shutdown().await;
         }

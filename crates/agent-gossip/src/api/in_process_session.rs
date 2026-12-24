@@ -344,13 +344,21 @@ impl InProcessSession {
     /// (`NODE_LEAVE`): the text says so, and the node is not closed.
     pub(crate) async fn leave(self) -> Result<(), SessionError> {
         let Self {
-            node, advertiser, ..
+            node,
+            mut advertiser,
+            ..
         } = self;
-        // Stop advertising first — we're leaving, so the listing should age out
-        // rather than keep being re-broadcast while the loop winds down.
-        drop(advertiser);
-        node.leave()
+        // Before the leave of the node, so that no listing goes out meanwhile and the 2 goodbyes go together.
+        if let Some(advertiser) = advertiser.as_mut() {
+            advertiser.signal_stop();
+        }
+        let left = node
+            .leave()
             .await
-            .map_err(|error| SessionError::LeaveFailed(anyhow::Error::from(error)))
+            .map_err(|error| SessionError::LeaveFailed(anyhow::Error::from(error)));
+        if let Some(advertiser) = advertiser {
+            advertiser.stop().await;
+        }
+        left
     }
 }

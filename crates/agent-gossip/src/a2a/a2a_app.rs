@@ -34,6 +34,7 @@ use crate::a2a::{
     META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, ipc_command, node,
     task_record, tuning,
 };
+use crate::api::advertiser::Advertiser;
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{self, Output, OutputEvent, SurfacedTap};
 
@@ -199,6 +200,9 @@ pub(crate) struct A2aApp {
     task_list: Option<TaskListFile>,
     /// See [`Startup::state_file`].
     named_state_file: Option<PathBuf>,
+    /// The task that lists the mesh of `create --advertise` in a directory. It ends at the shutdown of the app: a
+    /// run that left its mesh, by a quit or because a newer run replaced it, lists it no more.
+    pub(crate) advertiser: Option<Advertiser>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -356,6 +360,7 @@ impl A2aApp {
             ownership: DaemonOwnership::default(),
             task_list: None,
             named_state_file: None,
+            advertiser: None,
             output,
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),
