@@ -175,7 +175,9 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
         return;
     };
     let pid = json.get("pid").and_then(serde_json::Value::as_u64);
-    if pid == Some(u64::from(expected_pid)) {
+    // A leave of a replaced run keeps the keys of the member only while this file is there.
+    let replaced = json.get("superseded_by").is_some();
+    if pid == Some(u64::from(expected_pid)) && !replaced {
         let _ = std::fs::remove_file(path);
         // The task list beside it goes too: its labels are the user's words.
         let _ = std::fs::remove_file(TaskListFile::beside(path));
@@ -573,6 +575,24 @@ mod tests {
             "a lock file is never removed, so that two starts keep one lock"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_sweep_keeps_the_state_file_of_a_replaced_run() {
+        let base = scratch("replaced-state-file");
+        let state_file = base.join("replaced.json");
+        std::fs::write(
+            &state_file,
+            r#"{"ready":false,"pid":2000000000,"superseded_by":5}"#,
+        )
+        .expect("writable");
+
+        super::remove_stale_state_file(&state_file, 2_000_000_000);
+
+        assert!(
+            state_file.exists(),
+            "a leave of the replaced run keeps the keys of the member only while this file is there"
+        );
     }
 
     #[test]

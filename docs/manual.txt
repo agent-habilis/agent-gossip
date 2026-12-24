@@ -1041,8 +1041,9 @@ COMMANDS
               regular file whose pid matches the dead record, and remove
               nothing when someone holds a lock, so a daemon that starts at
               that moment keeps its files. The `.key` and `.run` files stay
-              after a crash so a restart keeps its member identity. The lock
-              file of the registry stays too.
+              after a crash so a restart keeps its member identity. The state
+              file of a daemon that a newer run replaced stays too, as does
+              the lock file of the registry.
 
               A daemon stops within about 0.5 s. When a peer does not
               acknowledge the close (the peer is stopped, gone, or on a slow
