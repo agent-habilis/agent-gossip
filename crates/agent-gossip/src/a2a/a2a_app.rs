@@ -34,7 +34,7 @@ use crate::a2a::{
     tuning,
 };
 use crate::cli::daemon_ownership::DaemonOwnership;
-use crate::emission::{Output, OutputEvent, SurfacedTap};
+use crate::emission::{self, Output, OutputEvent, SurfacedTap};
 
 /// The tapped `Output` plus its surfaced-event receiver — the app's slice of the
 /// daemon's surfacing plumbing, assembled by the caller (CLI / api / MCP) from
@@ -55,6 +55,8 @@ pub(crate) struct Startup {
     /// Set when the engine emits `Ready`, so that the daemon can tell an error of its start from an
     /// error of its run. The sink is owned by the engine, and the starter reads the flag.
     pub(crate) ready_seen: Arc<AtomicBool>,
+    /// The sink is that of a CLI daemon, which says on its stderr that its start waits.
+    pub(crate) cli_daemon: bool,
 }
 
 /// Renders `Ready` with this product's startup diagnostics attached, and passes
@@ -77,12 +79,25 @@ impl habilis_network::embed::NodeSink for StartupSink {
         } = &event
         {
             self.startup.ready_seen.store(true, Ordering::Release);
-            self.output.ready(crate::emission::ReadyParams {
+            self.output.ready(emission::ReadyParams {
                 mesh,
                 name,
                 nickname,
                 a2a_port: self.startup.a2a_port,
             });
+            return;
+        }
+        if self.startup.cli_daemon
+            && let NodeEvent::WaitsForEarlierRun { held } = &event
+        {
+            use std::io::Write as _;
+
+            // A failed write of this line has no other place to go.
+            drop(writeln!(
+                std::io::stderr(),
+                "{}",
+                emission::wait_line(*held)
+            ));
             return;
         }
         self.output.emit(event);

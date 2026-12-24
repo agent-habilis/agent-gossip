@@ -9,6 +9,7 @@
 //! runs at near-release connect speeds.
 use std::collections::HashSet;
 use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -4307,6 +4308,82 @@ impl Drop for StoppedDaemon {
     fn drop(&mut self) {
         let _ = Command::new("kill").args(["-CONT", &self.0]).status();
     }
+}
+
+/// An agent that restarts at once meets the daemon of its old run while that daemon ends. The launcher says that
+/// it waits, and the join serves when the old daemon is gone.
+#[test]
+fn a_join_says_that_it_waits_for_the_earlier_daemon_and_serves_when_it_ends() {
+    let _base = common::isolated_runtime_base();
+    let _serial = serial_guard();
+    let host = launch_detached_daemon("earlier-run-host");
+    let mesh = host.identity["gossip"]
+        .as_str()
+        .expect("the identity names the gossip");
+    let dir = std::env::temp_dir().join(format!("earlier-run-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let stand_in = || {
+        KillOnDrop::new(
+            Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .expect("a long sleep stands in for the owner process"),
+        )
+    };
+    let (first_owner, next_owner) = (stand_in(), stand_in());
+    let first_owner_pid = first_owner.id().to_string();
+    let next_owner_pid = next_owner.id().to_string();
+    let join = |owner: &str| {
+        let mut command = common::test_cmd();
+        command.args(["join", mesh, "--nickname", "waiter", "--detach"]);
+        command.args(["--session-pid", owner, "--state-file"]);
+        command.arg(dir.join("waiter.json"));
+        command
+    };
+    run_launcher(&mut join(&first_owner_pid));
+    let member = member_files(&first_owner_pid);
+
+    let stopped = StoppedDaemon::new(member.pid.clone());
+    // the stopped daemon cannot see that its owner is gone, so it stays until the test ends it
+    drop(first_owner);
+    let mut command = join(&next_owner_pid);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    command.stderr(Stdio::piped());
+    let mut second = KillOnDrop::new(command.spawn().expect("the launcher spawns"));
+    let stderr = second.stderr.take().expect("the stderr is a pipe");
+    let (said, heard) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            // the test listens for the first line only
+            let _ = said.send(line);
+        }
+    });
+    let first_line = heard.recv_timeout(Duration::from_secs(20));
+    assert_eq!(
+        first_line.as_deref(),
+        Ok("waits for the earlier daemon on this state file to end"),
+        "the launcher says that it waits, while the earlier daemon still runs"
+    );
+
+    let terminated = Command::new("kill")
+        .args(["-TERM", &member.pid])
+        .status()
+        .expect("kill is on PATH on every unix host, so it spawns");
+    assert!(
+        terminated.success(),
+        "the signal reaches the stopped daemon"
+    );
+    drop(stopped);
+    let served = second.wait().expect("the second launcher can be waited on");
+    reader.join().expect("the reader ends with the pipe");
+    assert!(
+        served.success(),
+        "the join serves once the old daemon is gone"
+    );
+
+    leave_by_owner(&next_owner_pid);
+    leave_by_owner(&host.owner.id().to_string());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A stopped daemon (`SIGSTOP`) still accepts a connection and never answers. The Stop hook

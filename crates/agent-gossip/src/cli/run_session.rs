@@ -140,6 +140,7 @@ async fn serve(
     let io = SurfacedIo::new(out).set_startup(Startup {
         a2a_port: a2a_serve_port,
         ready_seen: Arc::clone(ready_seen),
+        cli_daemon: true,
     });
     let sink = io.sink();
     let mut app = A2aApp::new_with_io(io);
