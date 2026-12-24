@@ -196,14 +196,19 @@ impl Addressed for IpcCommand {
 }
 
 /// What the agent of a replaced session does to take its member back. `state_file` is the one that the daemon was
-/// started with: a default state path follows from the nickname.
-pub(crate) fn take_back_words(nickname: &str, state_file: Option<&Path>) -> String {
+/// started with: a default state path follows from the nickname. No `nickname` means that the caller does not know
+/// the one of the member.
+pub(crate) fn take_back_words(nickname: Option<&str>, state_file: Option<&Path>) -> String {
+    let nickname = nickname.map_or_else(
+        || "the nickname that it had".to_owned(),
+        |nickname| format!("the same nickname `{nickname}`"),
+    );
     let state_file = state_file.map_or_else(String::new, |path| {
         format!(" and the same state file `{}`", path.display())
     });
     // 2 agents that both obey a plain "join again" take the member from each other with no end.
     format!(
-        "ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `{nickname}`{state_file}"
+        "ask your user first. If your user agrees, leave the gossip, then join again with {nickname}{state_file}"
     )
 }
 
@@ -216,7 +221,7 @@ pub(crate) fn refusal_text(
     if let SendError::Superseded { newer_run } = refusal {
         format!(
             "this session was replaced by a newer session of the same member (run {newer_run}): to take the member back, {}",
-            take_back_words(nickname, state_file)
+            take_back_words(Some(nickname), state_file)
         )
     } else {
         refusal.to_string()

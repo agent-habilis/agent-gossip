@@ -398,7 +398,7 @@ fn nickname_held_display(nickname: &str) -> String {
 fn superseded_display(nickname: &str, run: u64, state_file: Option<&Path>) -> String {
     format!(
         "`{nickname}`: a newer session of the same member (run {run}) replaced this session, which sends nothing more. To take the member back, {}.",
-        ipc_command::take_back_words(nickname, state_file)
+        ipc_command::take_back_words(Some(nickname), state_file)
     )
 }
 

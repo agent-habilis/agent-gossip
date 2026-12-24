@@ -2,9 +2,10 @@ use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use habilis_network::runtime::{
-    EventLoopConfig, Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
+    EventLoopConfig, Resolved, SetupError, SetupKind, SetupParams, run as run_event_loop,
+    setup_mesh,
 };
 use habilis_network::util::logging;
 
@@ -13,8 +14,8 @@ use super::daemon_ownership::DaemonOwnership;
 use super::session_claim::SessionClaim;
 use super::{detach, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
-use crate::a2a::a2a_binding;
 use crate::a2a::task_list_file::TaskListFile;
+use crate::a2a::{a2a_binding, ipc_command};
 use crate::api;
 use crate::emission::{Output, OutputMode};
 use crate::process_ref::ProcessRef;
@@ -169,7 +170,9 @@ async fn serve(
     setup_params.state_file = named_state_file.clone();
     setup_params.live_count = live_count.clone();
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");
-    let config = setup_mesh(kind, setup_params).await?;
+    let config = setup_mesh(kind, setup_params)
+        .await
+        .map_err(|error| with_advice(error, named_state_file.as_deref()))?;
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase completed");
     let config = match shared.session_pid {
         Some(owner) => config.set_owner_pid(owner)?,
@@ -203,6 +206,20 @@ async fn serve(
     Box::pin(run_event_loop(config, app, None, http_rx))
         .await
         .map_err(anyhow::Error::from)
+}
+
+/// The engine says that a replaced run holds the path. What to do about it is for the app to say: its reader can
+/// be an agent, and the choice to take a member back is for its user. The refusal can come from the state file alone,
+/// so the nickname of this start can differ from the one of the member.
+fn with_advice(error: SetupError, state_file: Option<&Path>) -> anyhow::Error {
+    if matches!(error, SetupError::HolderReplaced { .. }) {
+        anyhow!(
+            "{error}. To take the member back, {}. Or use another --state-file.",
+            ipc_command::take_back_words(None, state_file)
+        )
+    } else {
+        error.into()
+    }
 }
 
 /// The state file the engine writes for this daemon: the one named by `--state-file`, else the

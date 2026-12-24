@@ -4269,6 +4269,7 @@ fn a_join_with_the_state_file_of_a_replaced_session_names_that_holder() {
         replaced.contains("a newer session of this member replaced"),
         "the holder that was replaced: {replaced}"
     );
+    assert!(replaced.contains("ask your user first"), "{replaced}");
     let copy = session.second.runtime_base.join("member.state.json");
     let beside_copy = third.tool_call(301, "join_gossip", &join(&copy));
     let current =

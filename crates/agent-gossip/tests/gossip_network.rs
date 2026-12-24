@@ -5312,24 +5312,34 @@ fn assert_a_start_beside_names_the_holder(
     let other = Command::new("sleep").arg("600").spawn();
     let other = KillOnDrop::new(other.expect("a long sleep stands in for another agent process"));
     let other_pid = other.id().to_string();
-    let beside = |base: Option<&std::path::Path>, state: &std::path::Path| {
+    let beside = |base: Option<&std::path::Path>, state: &std::path::Path, nickname: &str| {
         let mut twin = common::test_cmd();
         if let Some(base) = base {
             twin.env("AGENT_GOSSIP_RUNTIME_DIR", base);
         }
-        twin.args(["join", mesh, "--nickname", "keyed-s", "--detach"])
+        twin.args(["join", mesh, "--nickname", nickname, "--detach"])
             .args(["--session-pid", &other_pid, "--state-file"])
             .arg(state);
         let answer = twin.output().expect("the test binary spawns");
         assert!(!answer.status.success(), "2 daemons on 1 state file");
         String::from_utf8_lossy(&answer.stderr).into_owned()
     };
-    let replaced = beside(None, replaced_state);
+    let replaced = beside(None, replaced_state, "keyed-s");
     assert!(
         replaced.contains("a newer session of this member replaced"),
         "the holder that was replaced: {replaced}"
     );
-    let current = beside(Some(current_base), current_state);
+    assert!(
+        replaced.contains("ask your user first"),
+        "a start beside a replaced node lets the agent take the member by itself: {replaced}"
+    );
+    // The state file alone brings the refusal, so the node cannot know the nickname of the member.
+    let renamed = beside(None, replaced_state, "keyed-other");
+    assert!(
+        renamed.contains("ask your user first") && !renamed.contains("`keyed-other`"),
+        "the advice names a nickname that the member did not have: {renamed}"
+    );
+    let current = beside(Some(current_base), current_state, "keyed-s");
     assert!(
         current.contains("another daemon already runs") && !current.contains("replaced"),
         "the holder that is current: {current}"
