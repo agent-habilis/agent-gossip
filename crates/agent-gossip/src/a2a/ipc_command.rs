@@ -302,7 +302,7 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((msg_id, message)) => {
-                let _ = resp_tx.send(json_ok_record(&msg_id, &message));
+                let _ = resp_tx.send(json_ok_record(&msg_id, &message, state, author));
                 true
             }
             Err(error) => {
@@ -342,7 +342,11 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((msg_id, message, pending)) => {
-                respond_when_sent(resp_tx, json_ok_record(&msg_id, &message), pending);
+                respond_when_sent(
+                    resp_tx,
+                    json_ok_record(&msg_id, &message, state, author),
+                    pending,
+                );
                 true
             }
             Err(error) => {
@@ -383,7 +387,7 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((message, pending)) => {
-                let ok = json_ok_record(&message.id, &message);
+                let ok = json_ok_record(&message.id, &message, state, author);
                 respond_when_sent(resp_tx, ok, pending);
                 true
             }
@@ -425,7 +429,7 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((message, pending)) => {
-                let ok = json_ok_record(&message.id, &message);
+                let ok = json_ok_record(&message.id, &message, state, author);
                 respond_when_sent(resp_tx, ok, pending);
                 true
             }
@@ -1077,9 +1081,26 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
     serde_json::Value::Object(record)
 }
 
-/// The `msg` IPC answer: the id and the record of the message just sent.
-fn json_ok_record(id: &MessageId, message: &Authored) -> String {
-    serde_json::json!({"ok": true, "id": id, "message": message_record(message)}).to_string()
+/// The IPC answer to a send: the id and the record of the message. `refused_by` of the `peers` peers said
+/// within the alive timeout that they do not accept our nickname `own`, so the message does not reach them.
+fn json_ok_record(
+    id: &MessageId,
+    message: &Authored,
+    state: &EventLoopState,
+    own: &Nickname,
+) -> String {
+    let (refused_by, peers) = state.name_refusal(own).map_or_else(
+        || (0, state.roster_peers()),
+        |refusal| (refusal.refused_by, refusal.peers),
+    );
+    serde_json::json!({
+        "ok": true,
+        "id": id,
+        "message": message_record(message),
+        "refused_by": refused_by,
+        "peers": peers,
+    })
+    .to_string()
 }
 
 #[cfg(test)]

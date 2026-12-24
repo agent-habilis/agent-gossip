@@ -1631,6 +1631,7 @@ mod classify_tests {
     fn a_nickname_held_event_is_pollable_and_wakes_the_bell() {
         let held = OutputEvent::NicknameHeld {
             nickname: "dup".to_owned(),
+            advice: "join with a different nickname".to_owned(),
         };
         assert!(
             super::is_pollable(&held),

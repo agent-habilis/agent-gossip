@@ -1,4 +1,5 @@
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 
 use crate::socket_path;
 
@@ -14,9 +15,18 @@ use crate::socket_path;
 /// Panics if the socket connect, write, or read fails.
 #[must_use]
 pub fn ipc_raw(mesh: &str, nickname: &str, line: &str) -> String {
+    ipc_raw_at(Path::new(&socket_path(mesh, nickname)), line)
+}
+
+/// [`ipc_raw`] for the socket at `socket`, for a daemon in a runtime folder of its own.
+///
+/// # Panics
+///
+/// Panics if the socket connect, write, or read fails.
+#[must_use]
+pub fn ipc_raw_at(socket: &Path, line: &str) -> String {
     use std::io::{BufRead, BufReader, Write};
-    let mut stream =
-        UnixStream::connect(socket_path(mesh, nickname)).expect("connect to daemon socket");
+    let mut stream = UnixStream::connect(socket).expect("connect to daemon socket");
     stream
         .write_all(format!("{line}\n").as_bytes())
         .expect("write IPC command");

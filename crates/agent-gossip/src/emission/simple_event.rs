@@ -82,8 +82,7 @@ pub(super) enum SimpleEvent<'source> {
     },
     NicknameHeld {
         nickname: &'source str,
-        /// Pre-formatted line (see [`nickname_held_display`]).
-        display: String,
+        display: &'source str,
     },
     Superseded {
         nickname: &'source str,
@@ -386,12 +385,6 @@ pub(super) fn task_gap_event(notice: &GapNotice) -> SimpleEvent<'_> {
 /// `display` line for a `peer_return` event.
 fn peer_return_display(nickname: &str) -> String {
     format!("{DISPLAY_GLYPH} `<{nickname}>` came back")
-}
-
-fn nickname_held_display(nickname: &str) -> String {
-    format!(
-        "`{nickname}` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one"
-    )
 }
 
 /// `display` line for a `superseded` event.
@@ -916,13 +909,6 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
         OutputEvent::Error { message } => {
             serde_json::to_string(&SimpleEvent::Error { message }).ok()
         }
-        OutputEvent::NicknameHeld { nickname } => {
-            serde_json::to_string(&SimpleEvent::NicknameHeld {
-                nickname,
-                display: nickname_held_display(nickname),
-            })
-            .ok()
-        }
         OutputEvent::Superseded {
             nickname,
             run,
@@ -933,6 +919,13 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             display: superseded_display(nickname, *run, state_file.as_deref()),
         })
         .ok(),
+        OutputEvent::NicknameHeld { nickname, advice } => {
+            serde_json::to_string(&SimpleEvent::NicknameHeld {
+                nickname,
+                display: advice,
+            })
+            .ok()
+        }
         OutputEvent::EventsLost { lost } => serde_json::to_string(&SimpleEvent::EventsLost {
             lost: *lost,
             display: events_lost_display(*lost),

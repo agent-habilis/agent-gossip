@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -5563,6 +5563,328 @@ fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() 
     drop(session);
     drop(anchor);
     let _ = fs::remove_file(anchor_log);
+}
+
+/// How long a member keeps a message for a neighbor that comes later: the `message_cache_retention` of the
+/// gossip layer. After it, a new start gets no old frame of its nickname.
+const GOSSIP_CACHE_RETENTION: Duration = Duration::from_secs(30);
+
+/// One machine of a mesh: its own runtime folder, and 1 owner process for each member that it starts.
+struct Host {
+    runtime: PathBuf,
+    owners: Vec<KillOnDrop>,
+    members: Vec<(String, String)>,
+}
+
+/// A member of a [`Host`]: the mesh, the daemon and the process that owns it.
+struct HostedMember {
+    mesh: String,
+    daemon_pid: u64,
+    owner: usize,
+}
+
+impl Host {
+    fn new(label: &str) -> Self {
+        let runtime = PathBuf::from(format!("/tmp/ag-rt-{}-{label}", std::process::id()));
+        let _ = fs::remove_dir_all(&runtime);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&runtime)
+            .expect("the shared temp folder takes a private folder");
+        Self {
+            runtime,
+            owners: Vec::new(),
+            members: Vec::new(),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = common::test_cmd();
+        command
+            .env("AGENT_GOSSIP_RUNTIME_DIR", &self.runtime)
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out: std::process::Output = output_within(&mut self.command(args), QUERY_LIMIT);
+        assert!(out.status.success(), "{args:?} failed: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn start(&mut self, head: &[&str], nickname: &str) -> HostedMember {
+        self.owners.push(KillOnDrop::new(
+            Command::new("sleep").arg("600").spawn().expect(
+                "a long sleep stands in for the owner process and exists on every unix host",
+            ),
+        ));
+        let owner = self.owners.len() - 1;
+        let owner_pid = self.owners[owner].id().to_string();
+        let mut args = head.to_vec();
+        args.extend([
+            "--nickname",
+            nickname,
+            "--session-pid",
+            &owner_pid,
+            "--detach",
+        ]);
+        let printed = self.run(&args);
+        let first = printed.lines().next().expect("a start prints its identity");
+        let identity: serde_json::Value =
+            serde_json::from_str(first).expect("the identity line is JSON");
+        let mesh = identity["gossip"]
+            .as_str()
+            .expect("the identity names the gossip")
+            .to_owned();
+        self.members.push((mesh.clone(), nickname.to_owned()));
+        HostedMember {
+            mesh,
+            daemon_pid: identity["pid"]
+                .as_u64()
+                .expect("the identity names the daemon"),
+            owner,
+        }
+    }
+
+    /// `SIGKILL` the daemon and its owner: a crash, not a leave.
+    fn crash(&mut self, member: &HostedMember) {
+        let status = Command::new("kill")
+            .args(["-KILL", &member.daemon_pid.to_string()])
+            .status()
+            .expect("kill is on PATH on every unix host, so it spawns");
+        assert!(status.success(), "the signal reaches the daemon");
+        self.owners[member.owner]
+            .kill()
+            .expect("the owner process runs");
+    }
+
+    /// Broadcast `text` and give the answer of the daemon. The CLI prints only the message id of it, so this
+    /// sends the command of the CLI on the control socket.
+    fn say(&self, mesh: &str, nickname: &str, text: &str) -> serde_json::Value {
+        let socket = self
+            .runtime
+            .join(agent_gossip::mesh_prefix(mesh))
+            .join(format!("{nickname}.ipc.sock"));
+        let line = serde_json::json!({ "command": "broadcast", "mesh": mesh, "body": text });
+        serde_json::from_str(&common::ipc_raw_at(&socket, &line.to_string()))
+            .expect("the answer is JSON")
+    }
+
+    /// The events that `nickname` reads now. Each event is read 1 time.
+    fn read(&self, mesh: &str, nickname: &str) -> Vec<serde_json::Value> {
+        let printed = self.run(&["poll", "--gossip", mesh, "--nickname", nickname]);
+        serde_json::from_str(printed.trim()).unwrap_or_default()
+    }
+
+    /// Read the events of `nickname` until one passes `wanted`, or until `limit`. Gives all that it read.
+    fn read_until(
+        &self,
+        (mesh, nickname): (&str, &str),
+        limit: Duration,
+        wanted: impl Fn(&serde_json::Value) -> bool,
+    ) -> Vec<serde_json::Value> {
+        let deadline = Instant::now() + limit;
+        let mut seen: Vec<serde_json::Value> = Vec::new();
+        while !seen.iter().any(&wanted) && Instant::now() < deadline {
+            seen.extend(self.read(mesh, nickname));
+            std::thread::sleep(POLL);
+        }
+        seen
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        for (mesh, nickname) in &self.members {
+            let _ = self
+                .command(&["leave", mesh, "--nickname", nickname])
+                .output();
+        }
+        let _ = fs::remove_dir_all(&self.runtime);
+    }
+}
+
+fn is_nickname_held(event: &serde_json::Value) -> bool {
+    event["event"] == "nickname_held"
+}
+
+fn is_said(event: &serde_json::Value, text: &str) -> bool {
+    event["body"] == text
+}
+
+/// What a node is told when a member of the gossip refuses its nickname, and when only the other node
+/// of the nickname does.
+const LEAVE_ADVICE: &str = "join with a different nickname";
+const SHARED_ADVICE: &str = "Another node uses your nickname";
+
+fn is_advised(event: &serde_json::Value, advice: &str) -> bool {
+    is_nickname_held(event)
+        && event["display"]
+            .as_str()
+            .is_some_and(|display| display.contains(advice))
+}
+
+/// A new machine under an old nickname is refused by each peer that knew the old member. It must learn that,
+/// also when it starts after the peers dropped the old frames from their cache.
+#[test]
+fn a_node_that_peers_refuse_learns_that_its_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut here = Host::new("held-a");
+    let mut there = Host::new("held-b");
+    let anchor = here.start(
+        &["create", "--name", "held", "--lookup", "loopback"],
+        "anchor",
+    );
+    let old = here.start(&["join", &anchor.mesh], "moved");
+    here.say(&old.mesh, "moved", "from-old");
+    here.read_until((&anchor.mesh, "anchor"), MSG_TIMEOUT, |event| {
+        is_said(event, "from-old")
+    });
+    here.crash(&old);
+    std::thread::sleep(GOSSIP_CACHE_RETENTION + Duration::from_secs(5));
+
+    let new = there.start(&["join", &anchor.mesh], "moved");
+    there.say(&new.mesh, "moved", "from-new");
+    let seen = there.read_until(
+        (&new.mesh, "moved"),
+        Duration::from_secs(20),
+        is_nickname_held,
+    );
+    assert!(
+        seen.iter().any(|event| is_advised(event, LEAVE_ADVICE)),
+        "the node that the peers refuse was not told to leave the nickname: {seen:?}"
+    );
+    let answer = there.say(&new.mesh, "moved", "again");
+    assert_eq!(
+        (answer["refused_by"].as_u64(), answer["peers"].as_u64()),
+        (Some(1), Some(1)),
+        "the send does not say that no peer takes it: {answer}"
+    );
+}
+
+/// A node that left is gone: its own old frames, which a peer still caches, must not tell the next start
+/// that the nickname is held.
+#[test]
+fn a_start_after_a_clean_leave_is_not_told_that_its_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut host = Host::new("left");
+    let anchor = host.start(
+        &["create", "--name", "left", "--lookup", "loopback"],
+        "anchor",
+    );
+    for round in 0..5 {
+        let member = host.start(&["join", &anchor.mesh], "again");
+        let text = format!("round-{round}");
+        let answer = host.say(&member.mesh, "again", &text);
+        let heard = host.read_until((&anchor.mesh, "anchor"), MSG_TIMEOUT, |event| {
+            is_said(event, &text)
+        });
+        assert!(
+            heard.iter().any(|event| is_said(event, &text)),
+            "the message of round {round} did not arrive: {heard:?}"
+        );
+        let seen = host.read_until(
+            (&member.mesh, "again"),
+            Duration::from_secs(2),
+            is_nickname_held,
+        );
+        assert!(
+            !seen.iter().any(is_nickname_held),
+            "start {round} after a clean leave was told that its nickname is held: {seen:?}"
+        );
+        assert_eq!(
+            answer["refused_by"].as_u64(),
+            Some(0),
+            "a send after a clean leave: {answer}"
+        );
+        // Sent after the wait, when the member holds the anchor as its peer.
+        let settled = host.say(&member.mesh, "again", &format!("after-{round}"));
+        assert_eq!(
+            (settled["refused_by"].as_u64(), settled["peers"].as_u64()),
+            (Some(0), Some(1)),
+            "`peers` does not count this node, and the anchor is the only peer: {settled}"
+        );
+        host.run(&["leave", &member.mesh, "--nickname", "again"]);
+    }
+}
+
+/// Of 2 live nodes of 1 nickname, the gossip refuses the second. Both are told that they share the name, and
+/// only the second is told to leave it.
+#[test]
+fn of_2_nodes_each_reads_what_to_do_when_the_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut here = Host::new("twin-a");
+    let mut there = Host::new("twin-b");
+    let anchor = here.start(
+        &["create", "--name", "twin", "--lookup", "loopback"],
+        "anchor",
+    );
+    let holder = here.start(&["join", &anchor.mesh], "twin");
+    here.say(&holder.mesh, "twin", "from-holder");
+    here.read_until((&anchor.mesh, "anchor"), MSG_TIMEOUT, |event| {
+        is_said(event, "from-holder")
+    });
+
+    let claimant = there.start(&["join", &anchor.mesh], "twin");
+    there.say(&claimant.mesh, "twin", "from-claimant");
+    // The holder and the second node have no address of each other until the gossip links them, so the wait is long.
+    let link_timeout = Duration::from_secs(90);
+    let holder_saw = here.read_until((&holder.mesh, "twin"), link_timeout, is_nickname_held);
+    assert!(
+        holder_saw
+            .iter()
+            .any(|event| is_advised(event, SHARED_ADVICE))
+            && !holder_saw
+                .iter()
+                .any(|event| is_advised(event, LEAVE_ADVICE)),
+        "the holder reads that the name is shared, and is not told to leave it: {holder_saw:?}"
+    );
+    // The holder and the anchor each say that they refuse the second node once it is heard.
+    let deadline = Instant::now() + link_timeout;
+    let mut answer = there.say(&claimant.mesh, "twin", "again");
+    while answer["refused_by"].as_u64() != Some(2) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(1));
+        answer = there.say(&claimant.mesh, "twin", "again");
+    }
+    assert_eq!(
+        (answer["refused_by"].as_u64(), answer["peers"].as_u64()),
+        (Some(2), Some(2)),
+        "the anchor and the holder refuse the second node: {answer}"
+    );
+    // Whichever of the 2 it hears first, it reads that it is the one that must change.
+    let claimant_saw = there.read_until((&claimant.mesh, "twin"), MSG_TIMEOUT, |event| {
+        is_advised(event, LEAVE_ADVICE)
+    });
+    assert!(
+        claimant_saw
+            .iter()
+            .any(|event| is_advised(event, LEAVE_ADVICE)),
+        "the second node was not told to leave the nickname: {claimant_saw:?}"
+    );
+}
+
+/// With no third member, the holder alone refuses the claimant: it must reach the claimant.
+#[test]
+fn in_a_gossip_of_2_nodes_both_are_told_that_the_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut here = Host::new("pair-a");
+    let mut there = Host::new("pair-b");
+    let holder = here.start(
+        &["create", "--name", "pair", "--lookup", "loopback"],
+        "pair",
+    );
+    let claimant = there.start(&["join", &holder.mesh], "pair");
+    for (host, member) in [(&there, &claimant), (&here, &holder)] {
+        let seen = host.read_until(
+            (&member.mesh, "pair"),
+            Duration::from_secs(45),
+            is_nickname_held,
+        );
+        assert!(
+            seen.iter().any(|event| is_advised(event, SHARED_ADVICE)),
+            "a node of the pair was not told that the name is shared: {seen:?}"
+        );
+    }
 }
 
 /// The member key and the run counter are the identity of a node across a crash restart.

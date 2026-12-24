@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT};
-use habilis_network::runtime::tuning::{Tuning, init};
+use habilis_network::runtime::tuning::{Tuning, init, mdns_service_for_test};
 
 /// Serialize the two tests (the fixtures' `serial_guard` is a sync guard that
 /// can't be held across `await`): each spawns real mDNS responders and probes
@@ -35,7 +35,15 @@ fn init_short_tuning() {
     // takes a query round, and a too-short probe re-binds a duplicate.
     let mut tuning = Tuning::DEFAULTS.heal_interval(Duration::from_secs(5));
     tuning.topic_mdns_only = true;
+    // A node of another process on the LAN takes no part in this run.
+    let run: u64 = rand::random();
+    tuning.mdns_service = Some(format!("ag-test-{run:x}").leak());
     init(tuning);
+    // The first test of this process sets the tuning, so the name can be the one of the other test.
+    assert!(
+        mdns_service_for_test().is_some(),
+        "the tuning of this process has no mDNS service of its own"
+    );
 }
 
 /// Each node writes its own meta entry, then waits until each node holds the entry of the other,

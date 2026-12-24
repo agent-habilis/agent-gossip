@@ -1275,10 +1275,34 @@ fn ipc_ok_result(raw: &str) -> Result<CallToolResult, McpError> {
 
 /// The answer to a sealed send (`send_msg`, `task_status`, `task_artifact`): its id. The daemon also
 /// returns the wire record, whose body is ciphertext only the peer can read: kilobytes of noise in
-/// the model's context, so it is left out.
+/// the model's context, so it is left out. The rest of the answer stays.
 fn ipc_sent_result(raw: &str) -> Result<CallToolResult, McpError> {
-    let parsed = parse_ipc_reply(raw)?;
-    ok_json(serde_json::json!({ "ok": true, "id": parsed["id"] }))
+    let mut parsed = parse_ipc_reply(raw)?;
+    if let Some(reply) = parsed.as_object_mut() {
+        reply.remove("message");
+    }
+    ok_json(parsed)
+}
+
+#[cfg(test)]
+mod sent_result_tests {
+    /// The answer to a sealed send leaves out the record, and keeps what says that peers refuse us.
+    #[test]
+    fn the_answer_to_a_sealed_send_says_how_many_peers_refuse_us() {
+        let raw = r#"{"ok":true,"id":"a","message":{"body":"sealed"},"refused_by":1,"peers":2}"#;
+        let result = super::ipc_sent_result(raw).expect("a reply with ok true is no daemon error");
+        let wire = serde_json::to_value(&result).expect("a tool result holds plain data only");
+        let text = wire["content"][0]["text"]
+            .as_str()
+            .expect("ok_json puts the answer in 1 text block");
+        let answer: serde_json::Value =
+            serde_json::from_str(text).expect("ok_json writes the answer as JSON");
+        assert_eq!(
+            answer,
+            serde_json::json!({ "ok": true, "id": "a", "refused_by": 1, "peers": 2 }),
+            "the answer keeps all but the sealed record"
+        );
+    }
 }
 
 fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {

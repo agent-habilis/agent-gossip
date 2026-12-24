@@ -128,7 +128,7 @@ pub use self::http_get::http_get;
 pub use self::http_request::http_request;
 pub use self::in_proc_node::InProcNode;
 pub use self::init_test_tracing::init_test_tracing;
-pub use self::ipc_raw::ipc_raw;
+pub use self::ipc_raw::{ipc_raw, ipc_raw_at};
 pub(crate) use self::is_rpc_timeout::{is_rpc_timeout, unconfirmed_task_id};
 pub use self::isolated_base::{IsolatedBase, isolated_runtime_base};
 pub use self::kill_on_drop::KillOnDrop;

@@ -46,6 +46,7 @@ impl habilis_network::embed::NodeSink for Output {
             }),
             NodeEvent::Info(message) => self.info(&message),
             NodeEvent::Error(message) => self.error(&message),
+            NodeEvent::NicknameHeld(refusal) => self.nickname_held(&refusal),
             NodeEvent::PeerTimeout {
                 nickname,
                 key,

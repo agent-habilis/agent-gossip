@@ -284,9 +284,10 @@ fn event_bytes(event: &OutputEvent) -> usize {
             text.len() + payload.as_deref().map_or(0, NonTextParts::bytes)
         }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
-        OutputEvent::NicknameHeld { nickname } | OutputEvent::Superseded { nickname, .. } => {
-            nickname.len()
-        }
+        OutputEvent::NicknameHeld {
+            nickname, advice, ..
+        } => nickname.len() + advice.len(),
+        OutputEvent::Superseded { nickname, .. } => nickname.len(),
         OutputEvent::Ready { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
