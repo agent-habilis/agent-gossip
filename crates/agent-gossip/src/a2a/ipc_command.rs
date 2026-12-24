@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
@@ -194,11 +195,25 @@ impl Addressed for IpcCommand {
     }
 }
 
+/// What the agent of a replaced session does to take its member back. `state_file` is the one that the daemon was
+/// started with: a default state path follows from the nickname.
+pub(crate) fn take_back_words(nickname: &str, state_file: Option<&Path>) -> String {
+    let state_file = state_file.map_or_else(String::new, |path| {
+        format!(" and the same state file `{}`", path.display())
+    });
+    format!("leave the gossip, then join again with the same nickname `{nickname}`{state_file}")
+}
+
 /// The answer to a command that the engine refuses, in the words of the agent for a superseded daemon.
-pub(crate) fn refusal_text(refusal: &SendError) -> String {
+pub(crate) fn refusal_text(
+    refusal: &SendError,
+    nickname: &str,
+    state_file: Option<&Path>,
+) -> String {
     if let SendError::Superseded { newer_run } = refusal {
         format!(
-            "this session was replaced by a newer session of the same member (run {newer_run}): leave the gossip, then join again to take it back"
+            "this session was replaced by a newer session of the same member (run {newer_run}): to take the member back, {}",
+            take_back_words(nickname, state_file)
         )
     } else {
         refusal.to_string()
@@ -427,7 +442,7 @@ impl IpcRequest<'_> {
             && app.surfaced.unread() == 0
             && let Err(refusal) = state.refuse_if_superseded()
         {
-            let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
+            let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
             return false;
         }
         // Surfaced-events ring, seq-cursored. Each event renders to the
@@ -501,7 +516,7 @@ impl IpcRequest<'_> {
         if wait {
             let (tx, rx) = oneshot::channel();
             if let Err(refusal) = start_ping_round(state, context, Some(tx)).await {
-                let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
+                let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
                 return false;
             }
             app.waited_ping
@@ -514,7 +529,7 @@ impl IpcRequest<'_> {
         // The engine arms the round and broadcasts the first probe, and its event loop sends the
         // second. CLI/IPC consumes the round's `ping_report` event, so there is no responder.
         if let Err(refusal) = start_ping_round(state, context, None).await {
-            let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
+            let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
             return false;
         }
         tracing::debug!("IPC ping command received; round armed");
@@ -740,7 +755,7 @@ pub(crate) async fn handle_ipc_command(
     if command.acts_as_member()
         && let Err(refusal) = state.refuse_if_superseded()
     {
-        let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
+        let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
         return false;
     }
     let request = IpcRequest {

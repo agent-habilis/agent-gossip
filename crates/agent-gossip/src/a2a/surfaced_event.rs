@@ -1786,6 +1786,7 @@ mod tests {
         let mut state = SurfacedState::new();
         let now = TokioInstant::now();
         state.push(OutputEvent::Superseded {
+            state_file: None,
             nickname: "me".to_owned(),
             run: 2,
         });

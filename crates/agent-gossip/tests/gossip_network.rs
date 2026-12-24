@@ -5245,8 +5245,18 @@ fn copy_member(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
+/// `path` as the test process can name it from its own folder.
+fn relative_to_the_test_folder(path: &std::path::Path) -> PathBuf {
+    let here = std::env::current_dir().expect("a test process has a current folder");
+    let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    up.join(
+        path.strip_prefix("/")
+            .expect("the temp folder is an absolute path"),
+    )
+}
+
 /// The replaced node tells its agent what happened: in an event, at each send, and at each later read.
-fn assert_a_replaced_node_says_so(mesh: &str) {
+fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
     let told = holds_within(RECOVERY_TIMEOUT, || {
         cli_poll(mesh, "keyed-s", None).contains(r#""event":"superseded""#)
     });
@@ -5282,6 +5292,10 @@ fn assert_a_replaced_node_says_so(mesh: &str) {
         cli_poll(mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
         "the event is not in the buffer for a read from the start"
     );
+    let named = answer
+        .split_once("state file `")
+        .and_then(|(_, rest)| rest.split_once('`'));
+    PathBuf::from(named.expect("the refusal names the state file").0)
 }
 
 /// A start beside each of the 2 daemons of a member is refused, and the text says what holds the state file. It
@@ -5341,7 +5355,7 @@ fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() 
         &NodeSpec {
             mesh: &mesh,
             nickname: "keyed-s",
-            state: &first_state,
+            state: &relative_to_the_test_folder(&first_state),
         },
         false,
         &stderr,
@@ -5370,7 +5384,11 @@ fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() 
         String::from_utf8_lossy(&started.stderr)
     );
 
-    assert_a_replaced_node_says_so(&mesh);
+    let named_state = assert_a_replaced_node_says_so(&mesh);
+    assert!(
+        named_state.is_absolute(),
+        "from another folder a join with {named_state:?} takes another file"
+    );
     let second_takes = holds_within(CONNECT_TIMEOUT, || {
         let _ = common::test_cmd()
             .env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
@@ -5409,7 +5427,7 @@ fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() 
         &NodeSpec {
             mesh: &mesh,
             nickname: "keyed-s",
-            state: &first_state,
+            state: &named_state,
         },
         false,
         &stderr,

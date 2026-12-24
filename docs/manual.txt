@@ -172,7 +172,8 @@ DESCRIPTION
               member, also when a new session starts it.
               A clean leave of a run with the default state path and no
               owner removes the key, and so does each other clean end of
-              that run. The `leave` command removes the key in each case.
+              that run. The `leave` command removes the key, but not for a
+              run that a newer session of the member replaced.
 
               The default state path is in the temp folder: the system can
               delete the key some days after the run ends, and a reboot can
@@ -1726,11 +1727,13 @@ JSON EVENTS
               more: each send fails and names run, the number of the newer
               run. The event comes once, and the next read of the agent fails
               with the same words. The state file stays, with superseded_by,
-              until a leave. To take the member back, leave and join again;
-              with MCP, join_gossip is enough. Nothing joins again by itself.
+              until a leave. To take the member back, leave, then join
+              again with the same nickname, and with the same --state-file
+              if you gave one. With MCP, join_gossip alone is enough.
+              Nothing joins again by itself.
               It is visible and it wakes a parked `poll --long`.
 
-                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. Leave this gossip, then join again to take it back."}
+                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, leave the gossip, then join again with the same nickname `word-word`."}
 
        events_lost
               The daemon dropped events before they reached the poll history,

@@ -195,7 +195,10 @@ impl NodeDriver for A2aApp {
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) -> bool {
-        let Some(request) = request.unless_superseded(state.refuse_if_superseded()) else {
+        let may_send = state
+            .refuse_if_superseded()
+            .map_err(|refusal| self.refusal(&refusal, context.author));
+        let Some(request) = request.unless_superseded(may_send) else {
             return false;
         };
         let out = self.output.clone();

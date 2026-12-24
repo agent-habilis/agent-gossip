@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -412,10 +413,11 @@ impl Output {
         });
     }
 
-    pub(crate) fn superseded(&self, nickname: &str, run: u64) {
+    pub(crate) fn superseded(&self, nickname: &str, run: u64, state_file: Option<&Path>) {
         self.dispatch(|| OutputEvent::Superseded {
             nickname: nickname.to_owned(),
             run,
+            state_file: state_file.map(Path::to_path_buf),
         });
     }
 

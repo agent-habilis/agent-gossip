@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -10,6 +10,7 @@ use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
+use habilis_network::runtime::SendError;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -30,8 +31,8 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, ipc_command, node,
+    task_record, tuning,
 };
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{self, Output, OutputEvent, SurfacedTap};
@@ -57,6 +58,8 @@ pub(crate) struct Startup {
     pub(crate) ready_seen: Arc<AtomicBool>,
     /// The sink is that of a CLI daemon, which says on its stderr that its start waits.
     pub(crate) cli_daemon: bool,
+    /// The state file that the daemon was started with, which a replaced session names to take its member back.
+    pub(crate) state_file: Option<PathBuf>,
 }
 
 /// Renders `Ready` with this product's startup diagnostics attached, and passes
@@ -85,6 +88,11 @@ impl habilis_network::embed::NodeSink for StartupSink {
                 nickname,
                 a2a_port: self.startup.a2a_port,
             });
+            return;
+        }
+        if let NodeEvent::Superseded { nickname, run } = &event {
+            let state_file = self.startup.state_file.as_deref();
+            self.output.superseded(nickname.as_str(), *run, state_file);
             return;
         }
         if self.startup.cli_daemon
@@ -189,6 +197,8 @@ pub(crate) struct A2aApp {
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
     task_list: Option<TaskListFile>,
+    /// See [`Startup::state_file`].
+    named_state_file: Option<PathBuf>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -311,10 +321,16 @@ impl A2aApp {
             output,
             surfaced_rx,
             tap,
-            // Consumed by `sink()`, which the caller already built.
-            startup: _,
+            startup,
         } = io;
-        Self::with_surfacing(output, Some((surfaced_rx, tap)))
+        let mut app = Self::with_surfacing(output, Some((surfaced_rx, tap)));
+        app.named_state_file = startup.state_file;
+        app
+    }
+
+    /// The words of `refusal` for the agent of this node.
+    pub(crate) fn refusal(&self, refusal: &SendError, nickname: &Nickname) -> String {
+        ipc_command::refusal_text(refusal, nickname.as_str(), self.named_state_file.as_deref())
     }
 
     /// `tap` is the receiver and the sender of the surfacing tap, `None` for a detached test
@@ -339,6 +355,7 @@ impl A2aApp {
             member: None,
             ownership: DaemonOwnership::default(),
             task_list: None,
+            named_state_file: None,
             output,
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use habilis_network::protocol::messages::Authored;
@@ -24,6 +25,8 @@ pub enum OutputEvent {
         nickname: String,
         /// The run number of the newer run.
         run: u64,
+        /// The state file that the daemon was started with, when one was named.
+        state_file: Option<PathBuf>,
     },
     /// The daemon joined the mesh and is ready. First event of a session.
     Ready {

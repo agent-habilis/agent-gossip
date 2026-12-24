@@ -4095,6 +4095,158 @@ fn a_replaced_session_reads_it_and_still_sees_and_leaves_its_daemon() {
     );
 }
 
+/// The value in the code span that follows `label` in `text`, when the text names one.
+fn named_after(text: &str, label: &str) -> Option<String> {
+    let rest = text.split_once(&format!("{label} `"))?.1;
+    rest.split_once('`').map(|(value, _)| value.to_owned())
+}
+
+/// The agent does what the refusal says, with no other knowledge: it leaves, and joins with the values that the
+/// text names. That takes the same member back.
+#[test]
+fn an_agent_that_does_what_the_refusal_says_takes_its_member_back() {
+    for run in 0..3 {
+        let mut session = replaced_session();
+        let event = superseded_event(&mut session.first, 100);
+        let member = fs::read_to_string(&session.state).expect("the state file of the session");
+        let member: serde_json::Value = serde_json::from_str(&member).expect("a state file");
+        let sent = session.first.tool_call(
+            200,
+            "send_broadcast",
+            &serde_json::json!({ "text": "late" }),
+        );
+        let refusal = tool_error(&sent).expect("a replaced session sends nothing");
+
+        for text in [refusal.as_str(), event["display"].as_str().expect("a line")] {
+            assert_eq!(
+                named_after(text, "nickname").as_deref(),
+                Some("member"),
+                "run {run}: the text names no nickname: {text}"
+            );
+            assert_eq!(
+                named_after(text, "state file").as_deref(),
+                session.state.to_str(),
+                "run {run}: the text names no state file: {text}"
+            );
+        }
+
+        let left = session
+            .first
+            .tool_call(201, "leave_gossip", &serde_json::json!({}));
+        assert_eq!(tool_error(&left), None, "run {run}: the leave");
+        let joined = session.first.tool_call(
+            202,
+            "join_gossip",
+            &serde_json::json!({
+                "gossip": session.mesh,
+                "nickname": named_after(&refusal, "nickname"),
+                "state_file": named_after(&refusal, "state file"),
+            }),
+        );
+        assert_eq!(tool_error(&joined), None, "run {run}: the join");
+        let room = room_of(&mut session.first, 203);
+        assert_eq!(room["nickname"], "member", "run {run}: {room}");
+        let back = fs::read_to_string(&session.state).expect("the state file of the take-back");
+        let back: serde_json::Value = serde_json::from_str(&back).expect("a state file");
+        assert_eq!(
+            back["member"], member["member"],
+            "run {run}: another member"
+        );
+    }
+}
+
+/// A take-back gives the same member back, so it takes no other nickname and no other state file.
+#[test]
+fn a_replaced_session_takes_back_under_no_other_name_or_state_file() {
+    let mut session = replaced_session();
+    superseded_event(&mut session.first, 100);
+    let other_file = session.first.runtime_base.join("other.state.json");
+    let asks = [
+        serde_json::json!({ "gossip": session.mesh, "nickname": "other-name" }),
+        serde_json::json!({ "gossip": session.mesh, "state_file": other_file }),
+    ];
+    for (id, ask) in (200..).zip(asks) {
+        let refused = session.first.tool_call(id, "join_gossip", &ask);
+        let message = tool_error(&refused).unwrap_or_else(|| panic!("{ask} is served: {refused}"));
+        assert!(message.contains("leave first"), "{ask}: {message}");
+    }
+    let room = room_of(&mut session.first, 300);
+    assert_eq!(pid_of(&room), session.daemon, "the daemon was stopped");
+    assert_eq!(room["superseded_by"], session.newer, "{room}");
+}
+
+/// Each start that fails after the stop names the member, not only one that needs a password.
+#[test]
+fn a_take_back_that_fails_names_the_member_that_it_stopped() {
+    let mut session = replaced_session();
+    superseded_event(&mut session.first, 100);
+    let ask = serde_json::json!({ "gossip": session.mesh, "password": "this-room-has-none" });
+    let refused = session.first.tool_call(200, "join_gossip", &ask);
+    let message = tool_error(&refused).expect("an open room takes no password");
+    assert!(
+        !process::is_alive(session.daemon),
+        "the row needs a failure after the stop: {message}"
+    );
+    assert_eq!(
+        named_after(&message, "nickname").as_deref(),
+        Some("member"),
+        "{message}"
+    );
+    assert_eq!(
+        named_after(&message, "state file").as_deref(),
+        session.state.to_str(),
+        "{message}"
+    );
+}
+
+/// A take-back of a protected room without the password stops the replaced daemon first, and only that daemon knew
+/// the nickname and the state file. The command for the terminal of the user names both.
+#[test]
+fn a_take_back_that_needs_the_password_names_the_member_in_the_terminal_command() {
+    let mut host = McpClient::spawn();
+    let created = tool_result_json(&host.tool_call(
+        20,
+        "create_gossip",
+        &serde_json::json!({ "name": "secret-room", "nickname": "host", "password": "letmein" }),
+    ))
+    .expect("a create with a password answers");
+    let mesh = created["gossip"]
+        .as_str()
+        .expect("a created room names itself")
+        .to_owned();
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn();
+    let state = first.runtime_base.join("member.state.json");
+    let copy = second.runtime_base.join("member.state.json");
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": at, "password": "letmein" });
+    let joined = first.tool_call(21, "join_gossip", &join(&state));
+    assert_eq!(tool_error(&joined), None, "the first session joins");
+    for extension in ["key", "run"] {
+        fs::copy(
+            state.with_extension(extension),
+            copy.with_extension(extension),
+        )
+        .expect("a copy of a file of the state");
+    }
+    let taken = second.tool_call(22, "join_gossip", &join(&copy));
+    assert_eq!(tool_error(&taken), None, "the copy joins");
+    superseded_event(&mut first, 100);
+
+    let refused = first.tool_call(200, "join_gossip", &serde_json::json!({ "gossip": mesh }));
+    let message =
+        tool_error(&refused).expect("a protected room takes no join without its password");
+    let command = terminal_join_command_in(&message);
+    for (flag, value) in [
+        ("--nickname", "member"),
+        ("--state-file", state.to_str().expect("a UTF-8 path")),
+    ] {
+        assert!(
+            command.windows(2).any(|words| words == [flag, value]),
+            "without {flag} {value} the user joins as a new member: {command:?}"
+        );
+    }
+}
+
 /// Another MCP server that joins with the state file of a session is told what holds it: a replaced session, which
 /// it must not use, or the current one.
 #[test]

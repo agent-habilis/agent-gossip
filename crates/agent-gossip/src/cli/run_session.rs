@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -113,6 +113,12 @@ async fn serve(
         advertise_directory,
         ..
     } = resolved;
+    // Absolute: a replaced session names the path in texts that its agent acts on from any folder.
+    let named_state_file = shared
+        .state_file
+        .as_deref()
+        .map(path::absolute)
+        .transpose()?;
     // The advertiser reaches the directory over this mesh's own lookups
     // (only `create` advertises, so only `Create` carries them).
     let directory_lookups = if let SetupKind::Create { config, .. } = &kind {
@@ -141,6 +147,7 @@ async fn serve(
         a2a_port: a2a_serve_port,
         ready_seen: Arc::clone(ready_seen),
         cli_daemon: true,
+        state_file: named_state_file.clone(),
     });
     let sink = io.sink();
     let mut app = A2aApp::new_with_io(io);
@@ -159,7 +166,7 @@ async fn serve(
         // The CLI daemon writes its status file to the default state path, and keeps its member key and its
         // run counter there too: a restart after a crash is the same member. The in-process sessions do not.
         .keys_in_default_state(true);
-    setup_params.state_file = shared.state_file.clone();
+    setup_params.state_file = named_state_file.clone();
     setup_params.live_count = live_count.clone();
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");
     let config = setup_mesh(kind, setup_params).await?;
@@ -170,7 +177,7 @@ async fn serve(
     };
     app.set_member(config.member_key());
     app.set_ownership(ownership);
-    if let Some(state_file) = state_file_of(shared.state_file.as_deref(), &config) {
+    if let Some(state_file) = state_file_of(named_state_file.as_deref(), &config) {
         app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
     }
     // Advertising (`create --advertise`): start the re-broadcast task. It

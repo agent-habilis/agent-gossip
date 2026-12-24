@@ -1,9 +1,11 @@
+use std::path::Path;
+
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
 use serde::Serialize;
 
 use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
-use crate::a2a::{Waiting, node, status_update_params, wire};
+use crate::a2a::{Waiting, ipc_command, node, status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
@@ -393,9 +395,10 @@ fn nickname_held_display(nickname: &str) -> String {
 }
 
 /// `display` line for a `superseded` event.
-fn superseded_display(nickname: &str, run: u64) -> String {
+fn superseded_display(nickname: &str, run: u64, state_file: Option<&Path>) -> String {
     format!(
-        "`{nickname}`: a newer session of the same member (run {run}) replaced this session, which sends nothing more. Leave this gossip, then join again to take it back."
+        "`{nickname}`: a newer session of the same member (run {run}) replaced this session, which sends nothing more. To take the member back, {}.",
+        ipc_command::take_back_words(nickname, state_file)
     )
 }
 
@@ -920,14 +923,16 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             })
             .ok()
         }
-        OutputEvent::Superseded { nickname, run } => {
-            serde_json::to_string(&SimpleEvent::Superseded {
-                nickname,
-                run: *run,
-                display: superseded_display(nickname, *run),
-            })
-            .ok()
-        }
+        OutputEvent::Superseded {
+            nickname,
+            run,
+            state_file,
+        } => serde_json::to_string(&SimpleEvent::Superseded {
+            nickname,
+            run: *run,
+            display: superseded_display(nickname, *run, state_file.as_deref()),
+        })
+        .ok(),
         OutputEvent::EventsLost { lost } => serde_json::to_string(&SimpleEvent::EventsLost {
             lost: *lost,
             display: events_lost_display(*lost),

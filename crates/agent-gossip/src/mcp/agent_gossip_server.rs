@@ -128,9 +128,9 @@ impl AgentGossipServer {
     }
 
     /// The room this session is in, for a join of the room `gossip_id`: reused when it is that room
-    /// and no other nickname is asked for. A session is in one room at a time, so any other room, or
-    /// another nickname, is refused. A daemon of that room that a newer run replaced is no member of it:
-    /// the join takes it over, whatever it asks for.
+    /// and no other nickname or state file is asked for. A session is in one room at a time, so any other
+    /// room, or another nickname, is refused. A daemon of that room that a newer run replaced is no member
+    /// of it: the join takes its member back, under the same 2 values only.
     async fn reuse_live(
         &self,
         gossip_id: &str,
@@ -142,9 +142,6 @@ impl AgentGossipServer {
         };
         if daemon.mesh.as_str() != gossip_id {
             return refuse_if_in_a_room().map(|()| None);
-        }
-        if daemon.superseded_by.is_some() {
-            return Ok(Some(daemon));
         }
         if nickname.is_some_and(|wanted| *wanted != daemon.nickname) {
             return Err(McpError::invalid_params(
@@ -171,9 +168,9 @@ impl AgentGossipServer {
 
     /// Join the room `launch.gossip_id`: the session's running daemon when it is that room, or a new
     /// daemon started by `launch`. The membership lock spans the check and the start, so two joins at
-    /// once start one daemon. A replaced daemon stops first, and the new one takes its member back: it
-    /// starts on the same state file under the same nickname, unless `launch` names others. Only this call
-    /// does that. A join of its own would replace the newer session, which could then do the same, in turns.
+    /// once start one daemon. A replaced daemon stops first, and the new one takes its member back, on the
+    /// same state file under the same nickname. Only this call does that. A join of its own would replace
+    /// the newer session, which could then do the same, in turns.
     async fn join_or_reuse(
         &self,
         launch: RoomLaunch<'_>,
@@ -182,6 +179,7 @@ impl AgentGossipServer {
         let membership = self.bridge.lock_membership().await;
         let mut nickname = launch.nickname.clone();
         let mut state_file = launch.state_file.clone();
+        let mut stopped_member = None;
         if let Some(daemon) = self
             .reuse_live(
                 &launch.gossip_id,
@@ -207,6 +205,10 @@ impl AgentGossipServer {
             if let Some(error) = stopped.error {
                 return Err(McpError::internal_error(error, None));
             }
+            stopped_member = Some(StoppedMember {
+                nickname: daemon.nickname.to_string(),
+                state_file: old_state_file.to_owned(),
+            });
             nickname = nickname.or(Some(daemon.nickname));
             state_file = state_file.or_else(|| Some(old_state_file.to_owned()));
         }
@@ -223,7 +225,11 @@ impl AgentGossipServer {
                 target: Some(launch.target),
                 stdin_secret: launch.stdin_secret,
             })
-            .await?;
+            .await
+            .map_err(|error| match &stopped_member {
+                Some(member) => member.named_in(&error),
+                None => error,
+            })?;
         drop(membership);
         self.joined(JoinedRoom::Started(result), about, launch.settle_secs)
             .await
@@ -960,7 +966,11 @@ impl ServerHandler for AgentGossipServer {
         match Self::tool_router().call(tool_context).await {
             Ok(response) => Ok(self.note_unread(&tool, response).await),
             Err(error) => match terminal_join {
-                Some(join) if is_password_required_error(&error.message) => {
+                Some(mut join) if is_password_required_error(&error.message) => {
+                    if let Some(member) = StoppedMember::of(&error) {
+                        join.nickname = Some(member.nickname);
+                        join.state_file = Some(member.state_file);
+                    }
                     Err(terminal_join_error(&JoinCommand {
                         gossip: &join.gossip,
                         nickname: join.nickname.as_deref(),
@@ -1187,6 +1197,33 @@ impl TerminalJoin {
             nickname: join.nickname,
             state_file: join.state_file,
         })
+    }
+}
+
+/// The member of a replaced daemon that `join_gossip` stopped. Only that daemon knew these 2 values, so a start
+/// that fails after the stop gives them to the agent.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoppedMember {
+    nickname: String,
+    state_file: String,
+}
+
+impl StoppedMember {
+    /// `error`, which also names the member, in its text and in its data.
+    fn named_in(&self, error: &McpError) -> McpError {
+        let Self {
+            nickname,
+            state_file,
+        } = self;
+        let message = format!(
+            "{}. The replaced session is stopped: to take the member back, join again with the same nickname `{nickname}` and the same state file `{state_file}`",
+            error.message
+        );
+        McpError::new(error.code, message, serde_json::to_value(self).ok())
+    }
+
+    fn of(error: &McpError) -> Option<Self> {
+        serde_json::from_value(error.data.clone()?).ok()
     }
 }
 
