@@ -9,6 +9,7 @@ use tokio::sync::oneshot::Sender;
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::poll_read::PollRead;
+use crate::a2a::seq_base::SeqBase;
 use crate::a2a::{NonTextParts, ipc_command, tuning, wire};
 use crate::emission::OutputEvent;
 
@@ -20,7 +21,7 @@ use crate::emission::OutputEvent;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SurfacedEvent {
-    /// Strictly increasing per daemon, starting at 1; 0 means "before anything".
+    /// Strictly increasing per daemon, from a base that the daemon draws.
     pub seq: u64,
     /// The event as it was surfaced.
     pub event: OutputEvent,
@@ -49,6 +50,8 @@ pub(crate) struct SurfacedEvents {
     /// than the oldest mark gets no counts (see [`Self::byte_losses_above`]).
     evictions: VecDeque<Eviction>,
     next_seq: u64,
+    /// The draw of this daemon. Its base is the cursor before anything.
+    base: SeqBase,
     events: VecDeque<SurfacedEvent>,
     /// The size of each event in `events`, in the same order: sized once at the push, so a drop
     /// does not serialize a State document again.
@@ -73,14 +76,27 @@ impl SurfacedEvents {
             lost_to_bytes: 0,
             lost_bytes: 0,
             evictions: VecDeque::new(),
-            // seq 0 is reserved as the "before anything" cursor: the first
-            // pushed event is seq 1, so `since(Some(0))` returns the whole
-            // buffer without a spurious eviction signal.
+            // `start` is reserved as the "before anything" cursor: the first
+            // pushed event is the seq after it, so `since(Some(start))` returns
+            // the whole buffer without a spurious eviction signal.
             next_seq: 1,
+            base: SeqBase::default(),
             events: VecDeque::with_capacity(capacity.min(64)),
             sizes: VecDeque::with_capacity(capacity.min(64)),
             latest_waking_seq: 0,
         }
+    }
+
+    /// Number the events from the seq after `base`. Only a ring that holds none yet.
+    fn start_at(&mut self, base: SeqBase) {
+        self.base = base;
+        self.next_seq = base.before_first() + 1;
+        self.latest_waking_seq = base.before_first();
+    }
+
+    /// The daemon gave its last `seq`.
+    fn is_out_of_seqs(&self) -> bool {
+        self.next_seq > self.base.last()
     }
 
     /// Append an event, assigning it the next seq, evicting the oldest if over
@@ -128,8 +144,8 @@ impl SurfacedEvents {
 
     /// The events and bytes that the byte cap dropped with a seq above `after`. `None` when
     /// `after` is older than the oldest mark, because the counts are then unknown. Zero for a
-    /// cursor that the ring still holds. A cursor of 0 is "before anything": the ring never
-    /// evicts seq 0, so that reader has no gap and never asks.
+    /// cursor that the ring still holds. A reader at the base has read
+    /// nothing: it has no gap and never asks.
     pub(crate) fn byte_losses_above(&self, after: u64) -> Option<(u64, u64)> {
         if self.events.front().is_none_or(|oldest| after >= oldest.seq) {
             return Some((0, 0));
@@ -166,15 +182,14 @@ impl SurfacedEvents {
         self.events.front().map(|item| item.seq)
     }
 
-    /// The newest assigned seq, or 0 when nothing has been surfaced yet
-    /// (`next_seq` starts at 1). A long-poll waiter baselines on this: a
-    /// baseline of 0 on an empty ring fires only once a genuinely new event
-    /// (seq 1) lands. Climbs monotonically and is unaffected by eviction.
+    /// The newest assigned seq, or the base when nothing has been surfaced yet. A long-poll waiter
+    /// baselines on this: on an empty ring it fires only once a genuinely new event lands. Climbs
+    /// monotonically and is unaffected by eviction.
     pub(crate) fn latest_seq(&self) -> u64 {
         self.next_seq - 1
     }
 
-    /// The newest seq assigned to a waking event (0 when none yet). The bell's
+    /// The newest seq assigned to a waking event (the base when none yet). The bell's
     /// wake threshold — see [`SurfacedState::fulfill_ready_poll_waiters`].
     pub(crate) fn latest_waking_seq(&self) -> u64 {
         self.latest_waking_seq
@@ -210,7 +225,7 @@ impl SurfacedEvents {
     /// The oldest seq the ring holds, when events between `after` and it are gone.
     fn missed_before(&self, after: u64) -> Option<u64> {
         self.oldest_seq()
-            .filter(|oldest| after != 0 && after < oldest.saturating_sub(1))
+            .filter(|oldest| after > self.base.before_first() && after < oldest.saturating_sub(1))
     }
 
     /// The event of `seq`, while the ring holds it.
@@ -575,7 +590,7 @@ pub(crate) struct SurfacedState {
     /// Only a cursor-less immediate read and an `ack` advance it. A pull and a
     /// watch confirm with the `ack`, since the daemon cannot see whether their
     /// batch reached the agent; past the events that wake no turn, a watch
-    /// moves it by itself. In-memory only: a fresh daemon starts at 0.
+    /// moves it by itself. In-memory only: a fresh daemon starts at its base.
     last_served: u64,
     /// The pull whose `ack` is due. The other parked readers wait for it, so
     /// one event does not reach the agent twice; past its deadline the reader
@@ -726,6 +741,16 @@ fn read_target(event: &OutputEvent, me: &AuthorKey) -> Option<ReadTarget> {
 }
 
 impl SurfacedState {
+    /// The ring of a daemon that names its cursors with `base`.
+    pub(crate) fn starting(base: SeqBase) -> Self {
+        let mut state = Self::new();
+        state.surfaced_events.start_at(base);
+        state.last_served = base.before_first();
+        state.noticed_through = base.before_first();
+        state
+    }
+
+    /// A ring that nobody drew a base for: its events count from 1.
     pub(crate) fn new() -> Self {
         Self {
             surfaced_events: SurfacedEvents::new(tuning::SURFACED_EVENTS_CAP),
@@ -763,7 +788,7 @@ impl SurfacedState {
     /// nothing is new.
     pub(crate) fn is_spent_for(&self, read: PollRead) -> bool {
         let latest = self.surfaced_events.latest_seq();
-        match read {
+        match self.own_read(read) {
             PollRead::Bell | PollRead::Drain | PollRead::Pull { .. } | PollRead::Take { .. } => {
                 !self.owes_a_read()
             }
@@ -771,6 +796,25 @@ impl SurfacedState {
             PollRead::Peek { after, long } => long && latest <= after.unwrap_or(self.last_served),
             // The plugin reads the replacement from the node itself.
             PollRead::Watch => false,
+        }
+    }
+
+    /// `read` with its cursor as a cursor of this daemon. Each cursor of a reader enters here or at `ack`.
+    fn own_read(&self, read: PollRead) -> PollRead {
+        match read {
+            PollRead::Read { after, long } => PollRead::Read {
+                after: self.surfaced_events.base.own(after),
+                long,
+            },
+            PollRead::Peek { after, long } => PollRead::Peek {
+                after: after.map(|after| self.surfaced_events.base.own(after)),
+                long,
+            },
+            PollRead::Bell
+            | PollRead::Drain
+            | PollRead::Pull { .. }
+            | PollRead::Take { .. }
+            | PollRead::Watch => read,
         }
     }
 
@@ -799,6 +843,13 @@ impl SurfacedState {
         let background = !super::node::wakes(&event)
             && !concerns_watch(&event)
             && (self.watched || !document_merge);
+        if self.surfaced_events.is_out_of_seqs() {
+            tracing::error!(
+                target: "agent_gossip::a2a",
+                "the daemon has no `seq` left, so it keeps no more events for a poll: restart it"
+            );
+            return;
+        }
         let seq = self.surfaced_events.push(event);
         if background && self.last_served + 1 == seq {
             self.last_served = seq;
@@ -882,6 +933,10 @@ impl SurfacedState {
     /// read a gap. Moves the read cursor forward only, never past the newest event, and owes the
     /// read receipts of what it passes. Answers where the cursor stands.
     pub(crate) fn ack(&mut self, through: u64, now: TokioInstant) -> u64 {
+        // An `ack` of another daemon is no read and no poll of this one.
+        if !self.surfaced_events.base.gave(through) {
+            return self.last_served;
+        }
         self.last_foreground_poll = Some(now);
         let target = through.min(self.surfaced_events.latest_seq());
         self.advance_served_to(target);
@@ -1072,7 +1127,7 @@ impl SurfacedState {
         if read.is_foreground() {
             self.last_foreground_poll = Some(now);
         }
-        let baseline = match read {
+        let baseline = match self.own_read(read) {
             PollRead::Bell => PollBaseline::Served,
             PollRead::Drain => PollBaseline::Drain,
             PollRead::Pull { id } => PollBaseline::Pull { id },
@@ -1327,6 +1382,7 @@ mod tests {
         render_poll_array,
     };
     use crate::a2a::poll_read::PollRead;
+    use crate::a2a::seq_base::SeqBase;
     use crate::a2a::{TaskState, status_update_params, tuning, wire};
     use crate::emission::{LegNews, OutputEvent};
 
@@ -1849,6 +1905,147 @@ mod tests {
             state.take_read_targets(&key_of("me")).len(),
             1,
             "the ack owes the receipt"
+        );
+    }
+
+    /// The daemon after a restart draws its own base. A cursor of the daemon before has read nothing of it.
+    #[test]
+    fn a_cursor_of_another_draw_has_read_nothing() {
+        let now = TokioInstant::now();
+        let mut before = SurfacedState::starting(SeqBase::of_draw(2));
+        before.push(directed_msg_event("alice", "me", false));
+        let old = before.surfaced_events.latest_seq();
+        let mut after = SurfacedState::starting(SeqBase::of_draw(1));
+        after.push(directed_msg_event("bob", "me", false));
+        assert!(
+            old > after.surfaced_events.latest_seq(),
+            "the old cursor is above each new `seq`"
+        );
+
+        after.ack(old, now);
+        assert_eq!(
+            after.unread(),
+            1,
+            "an `ack` of the daemon before confirms nothing"
+        );
+        assert_eq!(
+            after.last_poll_secs_ago(now),
+            None,
+            "an `ack` of the daemon before is no poll of this one"
+        );
+        let read = PollRead::Read {
+            after: old,
+            long: true,
+        };
+        assert!(!after.is_spent_for(read), "there is news for that reader");
+        let mut parked = park(&mut after, read, now);
+        let heard = parked.try_recv().expect("the news is there");
+        assert!(
+            heard.contains("bob"),
+            "the read starts at the first event: {heard}"
+        );
+        assert!(
+            !heard.contains("gap"),
+            "nothing was lost from this ring: {heard}"
+        );
+    }
+
+    /// A drawn ring starts as a ring from 0 does: a receipt before the first event is passed at once, and a reader
+    /// that has read nothing gets no gap report for what the ring dropped.
+    #[test]
+    fn a_drawn_ring_starts_as_a_ring_from_zero_does() {
+        let base = SeqBase::of_draw(1);
+        let mut state = SurfacedState::starting(base);
+        state.push(OutputEvent::Receipt {
+            from: nick("alice"),
+            ref_id: "m1".to_owned(),
+            state: "read".to_owned(),
+            ts: 1,
+        });
+        assert_eq!(
+            state.last_served,
+            state.surfaced_events.latest_seq(),
+            "nothing was unread, so the receipt is passed"
+        );
+        for _ in 0..=tuning::SURFACED_EVENTS_CAP {
+            state.push(directed_msg_event("alice", "me", false));
+        }
+        assert!(
+            state
+                .poll_since(Some(base.before_first() + 1))
+                .missed_before
+                .is_some(),
+            "the ring dropped events, and a reader of the first one reads so"
+        );
+        assert_eq!(
+            state.poll_since(Some(base.before_first())).missed_before,
+            None,
+            "a reader that read nothing gets no gap report"
+        );
+    }
+
+    /// 2 daemons draw the same base 1 time in 2^20. A cursor of the one before then counts as a cursor of this one, as
+    /// each cursor did before there was a draw.
+    #[test]
+    fn a_cursor_of_an_equal_draw_counts_as_a_cursor_of_this_ring() {
+        let now = TokioInstant::now();
+        let mut before = SurfacedState::starting(SeqBase::of_draw(1));
+        before.push(directed_msg_event("alice", "me", false));
+        let old = before.surfaced_events.latest_seq();
+        let mut after = SurfacedState::starting(SeqBase::of_draw(1));
+        after.push(directed_msg_event("bob", "me", false));
+        after.ack(old, now);
+        assert_eq!(after.unread(), 0, "the ack of an equal draw counts");
+    }
+
+    /// The number after the last one of a draw is the first one of another draw, so the ring takes no more events.
+    #[test]
+    fn the_ring_takes_no_event_past_the_last_seq_of_its_draw() {
+        let base = SeqBase::of_draw(7);
+        let mut state = SurfacedState::starting(base);
+        state.surfaced_events.next_seq = base.last();
+        state.push(directed_msg_event("alice", "me", false));
+        state.push(directed_msg_event("bob", "me", false));
+        assert_eq!(
+            state.surfaced_events.latest_seq(),
+            base.last(),
+            "the event of bob got no `seq`"
+        );
+        assert_eq!(state.unread(), 1, "the ring holds the event of alice only");
+    }
+
+    /// The `ack` of a pull can come after the daemon gave up its wait and served the next one. It confirms what its own
+    /// answer carried, and nothing that came later.
+    #[tokio::test]
+    async fn a_late_ack_confirms_nothing_that_its_pull_did_not_carry() {
+        let now = TokioInstant::now();
+        let mut state = SurfacedState::starting(SeqBase::of_draw(1));
+        state.push(directed_msg_event("alice", "me", false));
+        let first_through = state.surfaced_events.latest_seq();
+        let mut first = park(&mut state, PollRead::Pull { id: 1 }, now);
+        let carried = first.try_recv().expect("there is news");
+        assert!(carried.contains("alice"), "{carried}");
+
+        let later =
+            now + tuning::PULL_ACK_WAIT + tuning::PULL_ACK_LAST_CALL + Duration::from_secs(1);
+        state.fulfill_poll_waiters_at(now + tuning::PULL_ACK_WAIT);
+        state.fulfill_poll_waiters_at(later);
+        state.push(directed_msg_event("bob", "me", false));
+        let mut second = park(&mut state, PollRead::Pull { id: 2 }, later);
+        let again = second.try_recv().expect("the first pull was given up");
+        assert!(again.contains("alice") && again.contains("bob"), "{again}");
+
+        state.ack(first_through, later);
+        assert_eq!(
+            state.unread(),
+            0,
+            "the second batch still waits for its `ack`"
+        );
+        state.withdraw_pull(2);
+        assert_eq!(
+            state.unread(),
+            1,
+            "what the first answer did not carry stays unread"
         );
     }
 

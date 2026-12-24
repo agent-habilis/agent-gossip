@@ -33,6 +33,7 @@ struct McpClient {
     /// The lines of stdout, read on their own thread so a wait can end at its deadline while the server
     /// writes nothing.
     lines: mpsc::Receiver<String>,
+    holds: mpsc::Sender<Hold>,
     runtime_base: PathBuf,
     owns_runtime_base: bool,
 }
@@ -102,11 +103,13 @@ impl McpClient {
             .take()
             .expect("the child was spawned with a piped stdout, so the handle is present");
         let (sender, lines) = mpsc::channel();
-        std::thread::spawn(move || forward_lines(stdout, &sender));
+        let (holds, held) = mpsc::channel();
+        std::thread::spawn(move || forward_lines(stdout, &sender, &held));
         McpClient {
             child,
             stdin: Some(stdin),
             lines,
+            holds,
             runtime_base,
             owns_runtime_base,
         }
@@ -116,6 +119,18 @@ impl McpClient {
     /// one that writes no whole line in time.
     fn next_line(&self, deadline: Instant, waiting_for: &str) -> String {
         line_before(&self.lines, deadline, waiting_for)
+    }
+
+    /// Stop the reader at the first bytes of the next line of stdout, so the server stays in the write
+    /// of a line that is longer than the pipe. The first receiver gets a value when those bytes are
+    /// there. The reader goes on when the sender is dropped.
+    fn hold_next_line(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (begun, has_begun) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        self.holds
+            .send(Hold { begun, released })
+            .expect("the reader thread lives as long as the server");
+        (has_begun, release)
     }
 
     /// Close stdin, as a harness that exits does, and wait for the server to end.
@@ -308,8 +323,28 @@ fn a_wait_past_its_deadline_times_out_while_lines_are_queued() {
     let _ = line_before(&lines, Instant::now(), "a response");
 }
 
-fn forward_lines(stdout: std::process::ChildStdout, sender: &mpsc::Sender<String>) {
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+/// A stop of the reader of stdout, from [`McpClient::hold_next_line`].
+struct Hold {
+    begun: mpsc::Sender<()>,
+    released: mpsc::Receiver<()>,
+}
+
+fn forward_lines(
+    stdout: std::process::ChildStdout,
+    sender: &mpsc::Sender<String>,
+    holds: &mpsc::Receiver<Hold>,
+) {
+    let mut reader = BufReader::new(stdout);
+    while reader.fill_buf().is_ok_and(|bytes| !bytes.is_empty()) {
+        if let Ok(hold) = holds.try_recv() {
+            let _ = hold.begun.send(());
+            let _ = hold.released.recv();
+        }
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            return;
+        }
+        let line = line.trim_end().to_owned();
         if sender.send(line).is_err() {
             return;
         }
@@ -1319,10 +1354,19 @@ fn fetch_messages_with_out_of_range_after_is_graceful() {
     client.create_and_get_mesh(110);
     let _ = client.tool_call(111, "send_broadcast", &serde_json::json!({ "text": "a" }));
 
+    let held = tool_result_json(&client.tool_call(
+        114,
+        "fetch_messages",
+        &serde_json::json!({ "after": FROM_START }),
+    ))
+    .expect("fetch from start");
+    let latest = held["current_seq"]
+        .as_u64()
+        .expect("the buffer holds the broadcast");
     let far_future = tool_result_json(&client.tool_call(
         112,
         "fetch_messages",
-        &serde_json::json!({ "after": 1_000_000_u64 }),
+        &serde_json::json!({ "after": latest + 1_000_000 }),
     ))
     .expect("fetch with far-future cursor");
     assert!(
@@ -4363,4 +4407,49 @@ fn a_relative_state_file_is_refused() {
 
     let message = tool_error(&created).expect("a relative path is refused");
     assert!(message.contains("absolute path"), "{message}");
+}
+
+/// The `ack` of a pull follows its answer. The daemon can restart in between, so the `ack` reaches a
+/// daemon that served no pull: it must take nothing from that one.
+#[test]
+fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
+    let mut client = McpClient::spawn();
+    let (mesh, nickname) = client.create_and_get_mesh(2);
+    let long = "x".repeat(4000);
+    for id in 10..40 {
+        let sent = client.tool_call(id, "send_broadcast", &serde_json::json!({ "text": long }));
+        assert!(tool_error(&sent).is_none(), "the message is sent: {sent}");
+    }
+
+    let (begun, release) = client.hold_next_line();
+    client.send_tool_call(50, "fetch_messages", &serde_json::json!({}));
+    begun
+        .recv_timeout(CONNECT_TIMEOUT)
+        .expect("the server writes the answer");
+
+    let mut next = McpClient::spawn_in_runtime_base(client.runtime_base.clone());
+    let left = next.tool_call(60, "leave_gossip", &serde_json::json!({}));
+    assert!(tool_error(&left).is_none(), "the daemon stops: {left}");
+    let room = serde_json::json!({ "gossip": mesh, "nickname": nickname });
+    let joined = next.tool_call(61, "join_gossip", &room);
+    assert!(
+        tool_error(&joined).is_none(),
+        "the next daemon starts: {joined}"
+    );
+    let news = serde_json::json!({ "text": "after the restart" });
+    let sent = next.tool_call(62, "send_broadcast", &news);
+    assert!(tool_error(&sent).is_none(), "the message is sent: {sent}");
+
+    drop(release);
+    let first = client.recv_until_response(50).to_string();
+    assert!(
+        first.len() > 200_000,
+        "the answer is longer than the pipe, so its ack waited for the reader: {}",
+        first.len()
+    );
+    let fetched = client.tool_call(51, "fetch_messages", &serde_json::json!({}));
+    assert!(
+        fetched.to_string().contains("after the restart"),
+        "the next daemon still owes its message: {fetched}"
+    );
 }

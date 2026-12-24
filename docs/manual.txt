@@ -813,6 +813,11 @@ COMMANDS
               performs a stateless replay of everything past SEQ for
               debugging/recovery.
 
+              A SEQ belongs to the daemon that gave it: it is a large number,
+              with no order across daemons. After a restart of the daemon, a
+              SEQ from before has read nothing: --after SEQ replays from the
+              first event, and `ack --through SEQ` does nothing.
+
        ping --gossip GOSSIP --nickname NAME
               Measure round-trip time to every peer. Short-lived and
               fire-and-forget: the command acks immediately and the daemon
@@ -2331,7 +2336,9 @@ MCP SERVER
               cursor-less call advances the implicit cursor past what it
               returned. An explicit after is a non-mutating replay: it reads
               from that seq without disturbing the implicit cursor (so a one-off
-              after:0 to inspect history won't desync the loop). A correct idle
+              after:0 to inspect history won't desync the loop). A seq belongs
+              to the daemon that gave it: an after from before a restart of the
+              daemon replays from the first event. A correct idle
               loop is simply fetch_messages(long:true) repeated — the call
               parks until traffic arrives (an empty batch at ~60s just means
               the window elapsed quietly), so no busy tick; your own sends

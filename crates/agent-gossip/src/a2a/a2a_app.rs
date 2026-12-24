@@ -23,6 +23,7 @@ use crate::a2a::extensions::{
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+use crate::a2a::seq_base::SeqBase;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
@@ -329,6 +330,7 @@ impl A2aApp {
         } = io;
         let mut app = Self::with_surfacing(output, Some((surfaced_rx, tap)));
         app.named_state_file = startup.state_file;
+        app.surfaced = SurfacedState::starting(SeqBase::drawn());
         app
     }
 

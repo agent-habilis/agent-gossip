@@ -23,6 +23,7 @@ pub(crate) mod reader_asks;
 pub(crate) mod receipt;
 pub(crate) mod repair_budget;
 pub(crate) mod rpc_error;
+pub(crate) mod seq_base;
 pub(crate) mod served;
 pub(crate) mod session_request;
 pub(crate) mod state_refusal_reply;

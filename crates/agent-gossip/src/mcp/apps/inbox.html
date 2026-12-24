@@ -112,7 +112,8 @@
     if (!room || room.gossip !== summary.gossip) {
       room = { gossip: summary.gossip, name: '', nickname: '', peers: 0, pid: null, cursor: 0, rows: [], inFlight: false };
     }
-    // A new daemon of the room numbers its events from 1 again, so the old cursor would hide them.
+    // A new daemon of the room reads a cursor of the old one as nothing read. When both drew the same base,
+    // the old cursor would hide events.
     // A join result names no pid: it leaves the cursor as it is.
     if (typeof summary.pid === 'number') {
       if (room.pid !== null && room.pid !== summary.pid) room.cursor = 0;

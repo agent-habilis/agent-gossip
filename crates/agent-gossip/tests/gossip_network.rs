@@ -5296,8 +5296,10 @@ fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
         cli_poll(mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
         "the event is not in the buffer for a read from the start"
     );
-    // No news can come, so a read that waits for news says why it ends.
-    for cursor in [&[][..], &["--after", "999999"]] {
+    // No news can come, so a read that waits for news says why it ends. A cursor past the latest event of this daemon
+    // waits for news too.
+    let ahead = (latest_seq(mesh, "keyed-s") + 999_999).to_string();
+    for cursor in [&[][..], &["--after", &ahead]] {
         let mut wait = common::test_cmd();
         wait.args(["poll", "--gossip", mesh, "--nickname", "keyed-s"]);
         wait.args(["--long", "--max-secs", "5"]).args(cursor);
@@ -5530,6 +5532,127 @@ fn a_replaced_node_serves_a_read_again_that_no_ack_confirmed() {
         second_read.contains(r#""event":"superseded""#),
         "the batch that no ack confirmed is gone: {second_read}"
     );
+}
+
+/// The `seq` of the newest event that the node of `nickname` holds.
+fn latest_seq(mesh: &str, nickname: &str) -> u64 {
+    let listed = cli_poll(mesh, nickname, Some("0"));
+    let events: Vec<serde_json::Value> =
+        serde_json::from_str(&listed).expect("a poll answers a list of events");
+    let seqs = events.iter().filter_map(|event| event["seq"].as_u64());
+    seqs.max().expect("the node holds an event")
+}
+
+/// A `seq` has a meaning in the daemon that gave it only. An `ack` or an `--after` from the daemon before, such as
+/// the late `ack` of an MCP server or of a plugin, must take nothing from the one that runs now.
+#[test]
+fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, anchor_nick) = spawn_discoverable_daemon("cursor-anchor");
+    let dir = std::env::temp_dir().join(format!("cursor-{}", std::process::id()));
+    let _folder = RemoveDirOnDrop(dir.clone());
+    fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let state = dir.join("node.json");
+    let stderr = tmp_log("cursor");
+    let spec = NodeSpec {
+        mesh: &mesh,
+        nickname: "keyed-c",
+        state: &state,
+    };
+    let say = |text: &str| {
+        let line = serde_json::json!({ "command": "broadcast", "mesh": mesh, "body": text });
+        ipc_raw(&mesh, &anchor_nick, &line.to_string())
+    };
+    // A node that has just started can miss a broadcast, so the anchor says it again until the node holds it.
+    let hears = |text: &str| {
+        holds_within(RECOVERY_TIMEOUT, || {
+            say(text);
+            holds_within(Duration::from_secs(3), || {
+                cli_poll(&mesh, "keyed-c", Some("0")).contains(text)
+            })
+        })
+    };
+
+    let first = start_keyed_node(&spec, false, &stderr);
+    for number in 0..20 {
+        assert!(
+            hears(&format!("before-{number}")),
+            "the anchor is not heard"
+        );
+    }
+    let earlier = latest_seq(&mesh, "keyed-c").to_string();
+    crash(first);
+
+    let _second = start_keyed_node(&spec, false, &stderr);
+    assert!(hears("after-restart"), "the anchor is not heard");
+    // The draw of the daemon before is random, so the case where it is the larger one is made here.
+    let later = (latest_seq(&mesh, "keyed-c") + (1 << 32)).to_string();
+    let mut wrong = Vec::new();
+    for cursor in [&earlier, &later] {
+        if !cli_poll(&mesh, "keyed-c", Some(cursor)).contains("after-restart") {
+            wrong.push(format!("`--after {cursor}` hides the news"));
+        }
+        let acked = common::test_cmd()
+            .args(["ack", "--gossip", &mesh, "--nickname", "keyed-c"])
+            .args(["--through", cursor])
+            .output()
+            .expect("the test binary spawns");
+        assert!(acked.status.success(), "the `ack` itself failed");
+    }
+    let take = format!(r#"{{"command":"poll","mesh":"{mesh}","mode":{{"take":{{"id":1}}}}}}"#);
+    if !ipc_raw(&mesh, "keyed-c", &take).contains("after-restart") {
+        wrong.push("an `ack` of another daemon marked the news as read".to_owned());
+    }
+    // A newer run takes the member. The event of that is news for the replaced node, whatever cursor a reader
+    // brings: a replaced node that counts a cursor of an earlier daemon as "all read" refuses the read.
+    let other_state = dir.join("other").join("node.json");
+    fs::create_dir_all(other_state.parent().expect("the state file has a folder"))
+        .expect("the test temp dir is writable");
+    let other_base = PathBuf::from(format!("/tmp/ag-cursor-{}", std::process::id()));
+    let _base = RemoveDirOnDrop(other_base.clone());
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+    copy_member(&state, &other_state);
+    let session = Command::new("sleep").arg("600").spawn();
+    let session = KillOnDrop::new(session.expect("a long sleep stands in for an agent process"));
+    let session_pid = session.id().to_string();
+    let mut join = common::test_cmd();
+    join.env("AGENT_GOSSIP_RUNTIME_DIR", &other_base).args([
+        "join",
+        &mesh,
+        "--nickname",
+        "keyed-c",
+        "--detach",
+    ]);
+    join.args(["--session-pid", &session_pid, "--state-file"])
+        .arg(&other_state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the newer node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let info = format!(r#"{{"command":"info","mesh":"{mesh}"}}"#);
+    assert!(
+        holds_within(RECOVERY_TIMEOUT, || {
+            ipc_raw(&mesh, "keyed-c", &info).contains("superseded_by")
+        }),
+        "the newer run never reached the older one"
+    );
+    for cursor in [&earlier, &later] {
+        let read = common::test_cmd()
+            .args(["poll", "--gossip", &mesh, "--nickname", "keyed-c"])
+            .args(["--after", cursor])
+            .output()
+            .expect("the test binary spawns");
+        if !String::from_utf8_lossy(&read.stdout).contains(r#""event":"superseded""#) {
+            wrong.push(format!(
+                "a replaced node takes `--after {cursor}` as \"all read\""
+            ));
+        }
+    }
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A copy of the state files on another computer (here: another runtime base) takes the member. The first node
