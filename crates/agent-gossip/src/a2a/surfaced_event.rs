@@ -3,12 +3,13 @@ use std::time::Duration;
 
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, DedupKey, MessageKind, PresenceSubtype};
+use habilis_network::runtime::{SendError, ipc};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::oneshot::Sender;
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::poll_read::PollRead;
-use crate::a2a::{NonTextParts, tuning, wire};
+use crate::a2a::{NonTextParts, ipc_command, tuning, wire};
 use crate::emission::OutputEvent;
 
 /// One surfaced event tagged with its daemon-local sequence number.
@@ -355,6 +356,18 @@ pub(crate) enum PollResponder {
 }
 
 impl PollResponder {
+    /// A typed reply holds no error text, so it stays empty.
+    fn send_refusal(self, refusal: &str) {
+        match self {
+            PollResponder::Json(tx) => {
+                let _ = tx.send(refusal.to_owned());
+            }
+            PollResponder::Typed(tx) => {
+                let _ = tx.send(PollBatch::default());
+            }
+        }
+    }
+
     /// Send the empty result for this transport (a timeout or a registry-full
     /// degrade — cases where "re-issue" is the right client move). Dropped
     /// receiver is fine — the client already went away.
@@ -588,6 +601,8 @@ pub(crate) struct SurfacedState {
     owed_receipts: BTreeSet<u64>,
     /// When a foreground poll last ran.
     last_foreground_poll: Option<TokioInstant>,
+    /// The reply for a read that gets nothing more, from the time that a newer run replaced this daemon.
+    replaced: Option<String>,
     /// The frames served, by the engine's dedup key (author key and id), so a copy that reaches
     /// the tap again is not a second event. The engine drops a copy it still holds; this holds the
     /// line when it does not, and keeps a replay from ringing the bell. Sized past the ring, see
@@ -723,6 +738,7 @@ impl SurfacedState {
             receipted: BTreeSet::new(),
             owed_receipts: BTreeSet::new(),
             last_foreground_poll: None,
+            replaced: None,
             served_frames: BoundedFifoSet::new(tuning::SERVED_FRAMES_CAP),
         }
     }
@@ -764,6 +780,16 @@ impl SurfacedState {
             && !self.served_frames.insert(key)
         {
             return;
+        }
+        if let OutputEvent::Superseded {
+            nickname,
+            run,
+            state_file,
+        } = &event
+        {
+            let refusal = SendError::Superseded { newer_run: *run };
+            let words = ipc_command::refusal_text(&refusal, nickname, state_file.as_deref());
+            self.replaced = Some(ipc::json_error(&words));
         }
         // A receipt or a heartbeat neither wakes the agent nor matters to a watch: when the session has
         // read everything before it, the cursor passes it at once, so a pull never serves it as news. A
@@ -1154,6 +1180,7 @@ impl SurfacedState {
             | PollBaseline::Watch => false,
         });
         self.settle_pull(now);
+        self.refuse_spent_waiters();
         if self.awaits_ack() {
             return;
         }
@@ -1177,6 +1204,30 @@ impl SurfacedState {
             self.serve_parked(now, |waiter| {
                 matches!(waiter.baseline, PollBaseline::Served)
             });
+        }
+    }
+
+    /// A replaced daemon gets no more news, so a parked read that it owes nothing to would end empty. It hears why,
+    /// as a read that comes now does. A `Seq` read that still waits has read up to the latest event.
+    fn refuse_spent_waiters(&mut self) {
+        let Some(refusal) = &self.replaced else {
+            return;
+        };
+        let owes_nothing = !self.owes_a_read();
+        let (spent, waiting): (Vec<PollWaiter>, Vec<PollWaiter>) =
+            std::mem::take(&mut self.poll_waiters)
+                .into_iter()
+                .partition(|waiter| match waiter.baseline {
+                    PollBaseline::Seq { .. } => true,
+                    PollBaseline::Drain
+                    | PollBaseline::Pull { .. }
+                    | PollBaseline::Take { .. }
+                    | PollBaseline::Served => owes_nothing,
+                    PollBaseline::Watch => false,
+                });
+        self.poll_waiters = waiting;
+        for waiter in spent {
+            waiter.responder.send_refusal(refusal);
         }
     }
 
@@ -1823,6 +1874,72 @@ mod tests {
         let mut after_ack = park(&mut state, PollRead::Take { id: 3 }, now);
         let third = after_ack.try_recv().expect("no `ack` is due");
         assert!(!third.contains("superseded"), "not repeated: {third}");
+    }
+
+    /// A replaced daemon that has served its `superseded` event to a first take, which waits for its `ack`.
+    fn replaced_with_an_unconfirmed_batch(now: TokioInstant) -> SurfacedState {
+        let mut state = SurfacedState::new();
+        state.push(OutputEvent::Superseded {
+            state_file: None,
+            nickname: "me".to_owned(),
+            run: 2,
+        });
+        let mut first = park(&mut state, PollRead::Take { id: 1 }, now);
+        let batch = first.try_recv().expect("no `ack` is due");
+        assert!(batch.contains("superseded"), "the take serves: {batch}");
+        state
+    }
+
+    /// Reads of a replaced daemon can wait together. While it still owes a read, they wait; once it owes nothing, each
+    /// one hears why, as a read that comes then does. A read that is past the latest event hears it at once, and a watch
+    /// reads the replacement from the node, so it stays.
+    #[test]
+    fn a_parked_read_of_a_replaced_daemon_hears_why_when_no_read_is_owed() {
+        for (name, second) in [
+            ("take", PollRead::Take { id: 2 }),
+            ("pull", PollRead::Pull { id: 2 }),
+            ("bell", PollRead::Bell),
+        ] {
+            let now = TokioInstant::now();
+            let mut state = replaced_with_an_unconfirmed_batch(now);
+            let latest = state.surfaced_events.latest_seq();
+            let mut parked = park(&mut state, second, now);
+            let past_all = PollRead::Read {
+                after: latest,
+                long: true,
+            };
+            let mut ahead = park(&mut state, past_all, now);
+            let mut watch = park(&mut state, PollRead::Watch, now);
+
+            state.fulfill_ready_poll_waiters();
+            assert!(
+                parked.try_recv().is_err(),
+                "{name}: the daemon still owes the batch of the first take"
+            );
+            let told = ahead.try_recv().unwrap_or_default();
+            assert!(told.contains("replaced by a newer session"), "{told:?}");
+
+            state.ack(latest, now);
+            state.fulfill_ready_poll_waiters();
+            let heard = parked.try_recv().unwrap_or_default();
+            assert!(
+                heard.contains("replaced by a newer session"),
+                "{name}: {heard:?}"
+            );
+            assert!(watch.try_recv().is_err(), "{name}: the watch stays");
+        }
+    }
+
+    /// The reply of the first take was lost, so the parked one gets the batch, not the reason.
+    #[test]
+    fn a_parked_read_of_a_replaced_daemon_gets_the_batch_that_no_ack_confirmed() {
+        let now = TokioInstant::now();
+        let mut state = replaced_with_an_unconfirmed_batch(now);
+        let mut parked = park(&mut state, PollRead::Take { id: 2 }, now);
+        state.withdraw_pull(1);
+        state.fulfill_ready_poll_waiters();
+        let reply = parked.try_recv().unwrap_or_default();
+        assert!(reply.contains(r#""event":"superseded""#), "{reply:?}");
     }
 
     /// Two one-shot reads that come one after the other, such as two tool calls that an agent
