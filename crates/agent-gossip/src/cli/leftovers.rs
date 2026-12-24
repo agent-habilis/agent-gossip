@@ -175,12 +175,13 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
         return;
     };
     let pid = json.get("pid").and_then(serde_json::Value::as_u64);
-    // A leave of a replaced run keeps the keys of the member only while this file is there.
-    let replaced = json.get("superseded_by").is_some();
-    if pid == Some(u64::from(expected_pid)) && !replaced {
-        let _ = std::fs::remove_file(path);
-        // The task list beside it goes too: its labels are the user's words.
+    if pid == Some(u64::from(expected_pid)) {
+        // The task list beside it goes: its labels are the user's words.
         let _ = std::fs::remove_file(TaskListFile::beside(path));
+        // A leave of a replaced run keeps the keys of the member only while the state file is there.
+        if json.get("superseded_by").is_none() {
+            let _ = std::fs::remove_file(path);
+        }
     }
     drop(key_lock);
 }
@@ -593,6 +594,27 @@ mod tests {
             state_file.exists(),
             "a leave of the replaced run keeps the keys of the member only while this file is there"
         );
+    }
+
+    #[test]
+    fn a_sweep_removes_the_task_list_of_a_replaced_run() {
+        let base = scratch("replaced-task-list");
+        let state_file = base.join("replaced.json");
+        std::fs::write(
+            &state_file,
+            r#"{"ready":false,"pid":2000000000,"superseded_by":5}"#,
+        )
+        .expect("writable");
+        let task_list = super::TaskListFile::beside(&state_file);
+        std::fs::write(&task_list, b"{}").expect("writable");
+
+        super::remove_stale_state_file(&state_file, 2_000_000_000);
+
+        assert!(
+            !task_list.exists(),
+            "the task list of a run that ended stays, with the words of the user"
+        );
+        assert!(state_file.exists(), "the state file of a replaced run went");
     }
 
     #[test]

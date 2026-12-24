@@ -1042,8 +1042,8 @@ COMMANDS
               nothing when someone holds a lock, so a daemon that starts at
               that moment keeps its files. The `.key` and `.run` files stay
               after a crash so a restart keeps its member identity. The state
-              file of a daemon that a newer run replaced stays too, as does
-              the lock file of the registry.
+              file of a daemon that a newer run replaced stays too, but not
+              its task list. The lock file of the registry also stays.
 
               A daemon stops within about 0.5 s. When a peer does not
               acknowledge the close (the peer is stopped, gone, or on a slow
@@ -1732,17 +1732,18 @@ JSON EVENTS
 
        superseded
               A newer run of this member is active elsewhere, for example a
-              copy of its state file on another computer. The newer run takes
-              the nickname. This daemon is no member now and sends nothing
-              more: each send fails and names run, the number of the newer
-              run. The event comes once, and the next read of the agent fails
-              with the same words, also a `poll --long` that has nothing
-              left to bring. `bell-check` asks for no bell of this daemon. The state file stays, with superseded_by,
-              until a leave. Only your user decides to take the member
-              back: ask your user first. Then leave, and join again with
-              the same nickname, and with the same --state-file if you
-              gave one. With MCP, join_gossip alone is enough. Nothing
-              joins again by itself.
+              copy of its state file on another computer. The newer run
+              takes the nickname. This daemon is no member now and sends
+              nothing more: each send fails and names run, the number of the
+              newer run. The event comes once, and the next read of the
+              agent fails with the same words, also a `poll --long` that has
+              nothing left to bring. `bell-check` asks for no bell of this
+              daemon. The state file stays, with superseded_by, also after a
+              leave, until the next join on its path writes over it. Only
+              your user decides to take the member back: ask your user
+              first. Then leave, and join again with the same nickname, and
+              with the same --state-file if you gave one. With MCP,
+              join_gossip alone is enough. Nothing joins again by itself.
               It is visible and it wakes a parked `poll --long`.
 
                  {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `word-word`."}
