@@ -1,3 +1,11 @@
+## 0.21.1 (2026-12-23)
+
+### Fixes
+
+#### Move to serde_bencode 0.2.5
+
+Version 0.2.4, which reads the messages of the Mainline DHT, had no limit on nested data, and very deep nesting could stop the process (RUSTSEC-2026-0715).
+
 ## 0.21.0 (2026-12-23)
 
 ### Breaking Changes
