@@ -129,7 +129,8 @@ impl AgentGossipServer {
 
     /// The room this session is in, for a join of the room `gossip_id`: reused when it is that room
     /// and no other nickname is asked for. A session is in one room at a time, so any other room, or
-    /// another nickname, is refused.
+    /// another nickname, is refused. A daemon of that room that a newer run replaced is no member of it:
+    /// the join takes it over, whatever it asks for.
     async fn reuse_live(
         &self,
         gossip_id: &str,
@@ -141,6 +142,9 @@ impl AgentGossipServer {
         };
         if daemon.mesh.as_str() != gossip_id {
             return refuse_if_in_a_room().map(|()| None);
+        }
+        if daemon.superseded_by.is_some() {
+            return Ok(Some(daemon));
         }
         if nickname.is_some_and(|wanted| *wanted != daemon.nickname) {
             return Err(McpError::invalid_params(
@@ -167,13 +171,17 @@ impl AgentGossipServer {
 
     /// Join the room `launch.gossip_id`: the session's running daemon when it is that room, or a new
     /// daemon started by `launch`. The membership lock spans the check and the start, so two joins at
-    /// once start one daemon.
+    /// once start one daemon. A replaced daemon stops first, and the new one takes its member back: it
+    /// starts on the same state file under the same nickname, unless `launch` names others. Only this call
+    /// does that. A join of its own would replace the newer session, which could then do the same, in turns.
     async fn join_or_reuse(
         &self,
         launch: RoomLaunch<'_>,
         about: AgentMeta,
     ) -> Result<CallToolResult, McpError> {
         let membership = self.bridge.lock_membership().await;
+        let mut nickname = launch.nickname.clone();
+        let mut state_file = launch.state_file.clone();
         if let Some(daemon) = self
             .reuse_live(
                 &launch.gossip_id,
@@ -182,20 +190,31 @@ impl AgentGossipServer {
             )
             .await?
         {
-            drop(membership);
-            return self
-                .joined(
-                    JoinedRoom::Running(daemon),
-                    about.again(),
-                    launch.settle_secs,
-                )
-                .await;
+            if daemon.superseded_by.is_none() {
+                drop(membership);
+                return self
+                    .joined(
+                        JoinedRoom::Running(daemon),
+                        about.again(),
+                        launch.settle_secs,
+                    )
+                    .await;
+            }
+            let old_state_file = daemon.state_file.to_str().ok_or_else(|| {
+                McpError::internal_error("the path of the state file is not UTF-8", None)
+            })?;
+            let stopped = self.bridge.stop_owned().await?;
+            if let Some(error) = stopped.error {
+                return Err(McpError::internal_error(error, None));
+            }
+            nickname = nickname.or(Some(daemon.nickname));
+            state_file = state_file.or_else(|| Some(old_state_file.to_owned()));
         }
         let mut options = Vec::new();
-        if let Some(nick) = &launch.nickname {
+        if let Some(nick) = &nickname {
             options.extend(["--nickname".to_owned(), nick.as_str().to_owned()]);
         }
-        options.extend(state_file_option(launch.state_file));
+        options.extend(state_file_option(state_file));
         let (result, _) = self
             .bridge
             .spawn_daemon(DaemonLaunch {
@@ -592,14 +611,18 @@ impl AgentGossipServer {
             .get("peers")
             .cloned()
             .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        ok_json(serde_json::json!({
+        let mut info = serde_json::json!({
             "gossip": mesh.gossip,
             "name": mesh.name,
             "nickname": mesh.nickname,
             "pubkey": mesh.pubkey,
             "peer_count": peer_count,
             "peers": peers,
-        }))
+        });
+        if let Some(newer) = parsed.get("superseded_by") {
+            info["superseded_by"] = newer.clone();
+        }
+        ok_json(info)
     }
 
     #[tool(

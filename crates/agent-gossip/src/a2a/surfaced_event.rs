@@ -284,7 +284,7 @@ fn event_bytes(event: &OutputEvent) -> usize {
             text.len() + payload.as_deref().map_or(0, NonTextParts::bytes)
         }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
-        OutputEvent::NicknameHeld { nickname } | OutputEvent::Superseded { nickname } => {
+        OutputEvent::NicknameHeld { nickname } | OutputEvent::Superseded { nickname, .. } => {
             nickname.len()
         }
         OutputEvent::Ready { .. }
@@ -1787,6 +1787,7 @@ mod tests {
         let now = TokioInstant::now();
         state.push(OutputEvent::Superseded {
             nickname: "me".to_owned(),
+            run: 2,
         });
         let mut cancelled = park(&mut state, PollRead::Take { id: 1 }, now);
         let first = cancelled.try_recv().expect("no `ack` is due");

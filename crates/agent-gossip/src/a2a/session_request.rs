@@ -4,11 +4,12 @@ use habilis_network::embed::RosterSnapshot;
 use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{MessageBody, Nickname};
+use habilis_network::runtime::SendError;
 use tokio::sync::oneshot;
 
 use crate::a2a::TaskId;
 use crate::a2a::broadcast_params::FileRef;
-use crate::a2a::ipc_command::{MetaView, SUPERSEDED_REFUSAL};
+use crate::a2a::ipc_command::{MetaView, refusal_text};
 use crate::a2a::surfaced_event::PollBatch;
 
 /// A typed in-process request from an in-process session to the event
@@ -140,11 +141,11 @@ pub(crate) enum SessionRequest {
 impl SessionRequest {
     /// The request, unless the node is superseded and the request acts as the member: that one is refused here.
     /// A request that only reads comes back to be served.
-    pub(crate) fn unless_superseded(self, superseded: bool) -> Option<Self> {
-        if !superseded {
+    pub(crate) fn unless_superseded(self, may_send: Result<(), SendError>) -> Option<Self> {
+        let Err(refused) = may_send else {
             return Some(self);
-        }
-        let refusal = || anyhow::anyhow!(SUPERSEDED_REFUSAL);
+        };
+        let refusal = || anyhow::anyhow!(refusal_text(&refused));
         match self {
             Self::Broadcast { response, .. }
             | Self::Msg { response, .. }

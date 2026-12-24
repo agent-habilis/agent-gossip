@@ -3935,6 +3935,261 @@ fn join_gossip_takes_the_state_file_of_the_call_and_refuses_another_one_for_a_ru
     );
 }
 
+/// A session whose member a copy of its state files then takes, on another runtime base: another computer.
+struct Replaced {
+    creator: McpClient,
+    first: McpClient,
+    second: McpClient,
+    mesh: String,
+    /// The state file of the first session.
+    state: PathBuf,
+    /// The daemon of the first session, from before the copy.
+    daemon: u32,
+    /// The run of the copy.
+    newer: u64,
+}
+
+/// The room of the session, as `list_gossips` shows it.
+fn room_of(client: &mut McpClient, id: u64) -> serde_json::Value {
+    let listed = client.tool_call(id, "list_gossips", &serde_json::json!({}));
+    tool_result_json(&listed).expect("list_gossips answers")["room"].clone()
+}
+
+fn pid_of(room: &serde_json::Value) -> u32 {
+    let pid = room["pid"].as_u64().expect("the room names its daemon");
+    u32::try_from(pid).expect("a process id fits in 32 bits")
+}
+
+/// The run that the counter beside `state` names.
+fn run_of(state: &std::path::Path) -> u64 {
+    let counter = fs::read(state.with_extension("run"))
+        .expect("a daemon writes its counter before it answers");
+    u64::from_le_bytes(counter.try_into().expect("a counter of 8 bytes"))
+}
+
+/// Read the news of `client` until it names a `superseded` event, and give that event.
+fn superseded_event(client: &mut McpClient, first_id: u64) -> serde_json::Value {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut id = first_id;
+    loop {
+        let read = client.tool_call(id, "fetch_messages", &serde_json::json!({}));
+        let batch = tool_result_json(&read)
+            .unwrap_or_else(|| panic!("no news before the superseded event: {read}"));
+        let messages = batch["messages"].as_array().cloned().unwrap_or_default();
+        if let Some(event) = messages.iter().find(|event| event["event"] == "superseded") {
+            return event.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the newer run never reached the older one"
+        );
+        std::thread::sleep(POLL);
+        id += 1;
+    }
+}
+
+fn replaced_session() -> Replaced {
+    let mut creator = McpClient::spawn();
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn();
+    let (mesh, _) = creator.create_and_get_mesh(20);
+    let state = first.runtime_base.join("member.state.json");
+    let copy = second.runtime_base.join("member.state.json");
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": at });
+    let joined = first.tool_call(21, "join_gossip", &join(&state));
+    assert_eq!(tool_error(&joined), None, "the first session joins");
+    let daemon = pid_of(&room_of(&mut first, 22));
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    for id in 1000.. {
+        let info = creator.tool_call(id, "gossip_info", &serde_json::json!({}));
+        if tool_result_json(&info).is_some_and(|info| info["peers"].to_string().contains("member"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the creator does not see the member"
+        );
+        std::thread::sleep(POLL);
+    }
+    for extension in ["key", "run"] {
+        fs::copy(
+            state.with_extension(extension),
+            copy.with_extension(extension),
+        )
+        .expect("a copy of a file of the state");
+    }
+    let taken = second.tool_call(23, "join_gossip", &join(&copy));
+    assert_eq!(tool_error(&taken), None, "the copy joins");
+    let newer = run_of(&copy);
+    Replaced {
+        creator,
+        first,
+        second,
+        mesh,
+        state,
+        daemon,
+        newer,
+    }
+}
+
+/// The text that a replaced session gets: what happened, and in which run.
+fn assert_replaced(response: &serde_json::Value, newer: u64, tool: &str) {
+    let message = tool_error(response).unwrap_or_else(|| panic!("{tool} is served: {response}"));
+    assert!(
+        message.contains("replaced by a newer session")
+            && message.contains(&format!("(run {newer})")),
+        "{tool} does not say what happened: {message}"
+    );
+}
+
+/// A session that a newer run of its member replaced reads it 1 time, then each tool that acts as the member says
+/// so. The session still sees its daemon, and `leave_gossip` ends it.
+#[test]
+fn a_replaced_session_reads_it_and_still_sees_and_leaves_its_daemon() {
+    let mut session = replaced_session();
+    let (first, newer) = (&mut session.first, session.newer);
+
+    let event = superseded_event(first, 100);
+    assert_eq!(event["run"], newer, "the event names another run: {event}");
+
+    let read = first.tool_call(200, "fetch_messages", &serde_json::json!({}));
+    assert_replaced(&read, newer, "a second fetch_messages");
+    let sent = first.tool_call(
+        201,
+        "send_broadcast",
+        &serde_json::json!({ "text": "late" }),
+    );
+    assert_replaced(&sent, newer, "send_broadcast");
+    let direct = first.tool_call(
+        202,
+        "send_msg",
+        &serde_json::json!({ "to": "nobody", "text": "late" }),
+    );
+    assert_replaced(&direct, newer, "send_msg");
+
+    let room = room_of(first, 203);
+    assert_eq!(room["superseded_by"], newer, "list_gossips: {room}");
+    assert_eq!(
+        room["peer_count"], 0,
+        "a replaced session is no member: {room}"
+    );
+    assert_eq!(pid_of(&room), session.daemon, "another daemon");
+    let info = first.tool_call(204, "gossip_info", &serde_json::json!({}));
+    let info = tool_result_json(&info).expect("gossip_info answers");
+    assert_eq!(info["superseded_by"], newer, "gossip_info: {info}");
+    assert_eq!(
+        info["peers"],
+        serde_json::json!([]),
+        "it has no peer: {info}"
+    );
+
+    let left = first.tool_call(205, "leave_gossip", &serde_json::json!({}));
+    let left = tool_result_json(&left).expect("leave_gossip answers");
+    assert_eq!(left["ok"], true, "{left}");
+    assert!(!process::is_alive(session.daemon), "the daemon still runs");
+    assert_eq!(
+        room_of(first, 206),
+        serde_json::Value::Null,
+        "the left gossip is still listed"
+    );
+}
+
+/// Another MCP server that joins with the state file of a session is told what holds it: a replaced session, which
+/// it must not use, or the current one.
+#[test]
+fn a_join_with_the_state_file_of_a_replaced_session_names_that_holder() {
+    let mut session = replaced_session();
+    superseded_event(&mut session.first, 100);
+    assert_eq!(
+        room_of(&mut session.first, 200)["superseded_by"],
+        session.newer,
+        "the first session is not marked"
+    );
+    let mut third = McpClient::spawn();
+    let mesh = session.mesh.clone();
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": at });
+
+    let refused = third.tool_call(300, "join_gossip", &join(&session.state));
+    let replaced =
+        tool_error(&refused).expect("a replaced session keeps the locks of its state file");
+    assert!(
+        replaced.contains("a newer session of this member replaced"),
+        "the holder that was replaced: {replaced}"
+    );
+    let copy = session.second.runtime_base.join("member.state.json");
+    let beside_copy = third.tool_call(301, "join_gossip", &join(&copy));
+    let current =
+        tool_error(&beside_copy).expect("the current session keeps the locks of its state file");
+    assert!(
+        current.contains("another daemon still runs") && !current.contains("replaced"),
+        "only a replaced holder is told to leave and join again: {current}"
+    );
+}
+
+/// `join_gossip` on a replaced session takes the member back with the same state file, and the other session is
+/// told. Nothing joins again on its own, so 2 sessions with 1 key do not push each other out in turns.
+#[test]
+fn only_join_gossip_takes_a_replaced_member_back() {
+    let mut session = replaced_session();
+    let event = superseded_event(&mut session.first, 100);
+    assert_eq!(event["run"], session.newer, "{event}");
+
+    // 60 s with the reads that an agent does: a join of its own would show a newer run or a new daemon.
+    for turn in 0..12 {
+        std::thread::sleep(Duration::from_secs(5));
+        let id = 200 + 10 * turn;
+        let _ = session
+            .first
+            .tool_call(id, "fetch_messages", &serde_json::json!({}));
+        let room = room_of(&mut session.first, id + 1);
+        assert_eq!(room["superseded_by"], session.newer, "turn {turn}: {room}");
+        assert_eq!(pid_of(&room), session.daemon, "turn {turn}: a new daemon");
+        let other = room_of(&mut session.second, id + 2);
+        assert_eq!(
+            other["superseded_by"],
+            serde_json::Value::Null,
+            "turn {turn}: {other}"
+        );
+    }
+
+    let joined = session.first.tool_call(
+        400,
+        "join_gossip",
+        &serde_json::json!({ "gossip": session.mesh }),
+    );
+    assert_eq!(
+        tool_error(&joined),
+        None,
+        "the replaced session joins again"
+    );
+    let room = room_of(&mut session.first, 401);
+    assert_eq!(room["superseded_by"], serde_json::Value::Null, "{room}");
+    assert_eq!(room["nickname"], "member", "another name: {room}");
+    assert_ne!(pid_of(&room), session.daemon, "no new daemon");
+    assert!(
+        !process::is_alive(session.daemon),
+        "the old daemon still runs"
+    );
+    let back = run_of(&session.state);
+    assert!(back > session.newer, "the new run is not the later one");
+
+    let told = superseded_event(&mut session.second, 500);
+    assert_eq!(told["run"], back, "{told}");
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    for id in 2000.. {
+        let info = session
+            .creator
+            .tool_call(id, "gossip_info", &serde_json::json!({}));
+        if tool_result_json(&info).is_some_and(|info| info["peers"].to_string().contains("member"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the creator lost the member");
+        std::thread::sleep(POLL);
+    }
+}
+
 /// A relative path names another file when the server starts in another folder.
 #[test]
 fn a_relative_state_file_is_refused() {

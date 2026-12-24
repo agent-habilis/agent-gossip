@@ -186,7 +186,8 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
 /// Remove the `.key` and `.run` files beside `state_file` after an explicit `agent-gossip leave`
 /// confirmed that the daemon exited cleanly. Acquires `<state>.key.lock` first (retrying briefly
 /// if the exiting process's kernel FD teardown closed `daemon_lock` ahead of `key.lock`), and
-/// aborts without removing anything if a new daemon has already started or recreated `state_file`.
+/// aborts without removing anything if a new daemon has already started or recreated `state_file`. A replaced
+/// run leaves its state file, which stops this too.
 pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exited: (u32, u64)) {
     let Some(lock_file) = open_key_lock_file(state_file) else {
         return;

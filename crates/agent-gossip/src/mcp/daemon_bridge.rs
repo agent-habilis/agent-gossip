@@ -29,6 +29,8 @@ pub(crate) struct ResolvedDaemon {
     /// Whether the daemon knows the `take` read.
     pub(crate) take: bool,
     pub(crate) state_file: PathBuf,
+    /// The newer run of its member that replaced the daemon.
+    pub(crate) superseded_by: Option<u64>,
 }
 
 impl ResolvedDaemon {
@@ -142,6 +144,7 @@ impl DaemonBridge {
                 peer_count: info.peer_count,
                 pid: info.pid,
                 unread: info.unread,
+                superseded_by: info.superseded_by,
             }
         }))
     }
@@ -280,6 +283,11 @@ impl DaemonBridge {
     /// join does, so a join at once cannot pick the daemon that this leave stops.
     pub(crate) async fn leave(&self) -> Result<LeaveResult, McpError> {
         let _membership = self.lock_membership().await;
+        self.stop_owned().await
+    }
+
+    /// Stop each daemon of this session, for a caller that holds the membership lock.
+    pub(crate) async fn stop_owned(&self) -> Result<LeaveResult, McpError> {
         let targets = match session::try_owned_daemons(server_session()?) {
             Ok(daemons) => daemons,
             Err(error) => {
@@ -509,6 +517,7 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
         peer_count: info.peer_count,
         take: info.take,
         state_file,
+        superseded_by: info.superseded_by,
     })
 }
 
@@ -545,6 +554,7 @@ mod tests {
             peer_count: 0,
             take,
             state_file: PathBuf::from("test.state.json"),
+            superseded_by: None,
         }
     }
 

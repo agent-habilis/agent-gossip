@@ -5245,6 +5245,79 @@ fn copy_member(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
+/// The replaced node tells its agent what happened: in an event, at each send, and at each later read.
+fn assert_a_replaced_node_says_so(mesh: &str) {
+    let told = holds_within(RECOVERY_TIMEOUT, || {
+        cli_poll(mesh, "keyed-s", None).contains(r#""event":"superseded""#)
+    });
+    assert!(told, "the first node reads nothing about the newer run");
+    let refused = cli_message_raw(mesh, "keyed-s", "after the copy");
+    let answer = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        answer.contains("replaced by a newer session"),
+        "the first node still sends: {answer}"
+    );
+    let later = common::test_cmd()
+        .args(["poll", "--gossip", mesh, "--nickname", "keyed-s"])
+        .output()
+        .expect("the test binary spawns");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&later.stdout),
+        String::from_utf8_lossy(&later.stderr)
+    );
+    assert!(
+        !later.status.success() && said.contains("replaced by a newer session"),
+        "a later read does not say why there is no news: {said}"
+    );
+    assert!(
+        !said.contains(r#""event":"superseded""#),
+        "a later read brings the event again"
+    );
+    assert!(
+        cli_poll(mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
+        "the event is not in the buffer for a read from the start"
+    );
+}
+
+/// A start beside each of the 2 daemons of a member is refused, and the text says what holds the state file. It
+/// comes from another session: a session is in 1 gossip at a time, which is another refusal.
+fn assert_a_start_beside_names_the_holder(
+    mesh: &str,
+    replaced_state: &std::path::Path,
+    (current_base, current_state): (&std::path::Path, &std::path::Path),
+) {
+    let other = Command::new("sleep").arg("600").spawn();
+    let other = KillOnDrop::new(other.expect("a long sleep stands in for another agent process"));
+    let other_pid = other.id().to_string();
+    let beside = |base: Option<&std::path::Path>, state: &std::path::Path| {
+        let mut twin = common::test_cmd();
+        if let Some(base) = base {
+            twin.env("AGENT_GOSSIP_RUNTIME_DIR", base);
+        }
+        twin.args(["join", mesh, "--nickname", "keyed-s", "--detach"])
+            .args(["--session-pid", &other_pid, "--state-file"])
+            .arg(state);
+        let answer = twin.output().expect("the test binary spawns");
+        assert!(!answer.status.success(), "2 daemons on 1 state file");
+        String::from_utf8_lossy(&answer.stderr).into_owned()
+    };
+    let replaced = beside(None, replaced_state);
+    assert!(
+        replaced.contains("a newer session of this member replaced"),
+        "the holder that was replaced: {replaced}"
+    );
+    let current = beside(Some(current_base), current_state);
+    assert!(
+        current.contains("another daemon already runs") && !current.contains("replaced"),
+        "the holder that is current: {current}"
+    );
+}
+
 /// A copy of the state files on another computer (here: another runtime base) takes the member. The first node
 /// must read that, and it must stop: else it sends messages that no peer takes, and its agent knows nothing of it.
 #[test]
@@ -5297,28 +5370,7 @@ fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() 
         String::from_utf8_lossy(&started.stderr)
     );
 
-    let told = holds_within(RECOVERY_TIMEOUT, || {
-        cli_poll(&mesh, "keyed-s", None).contains(r#""event":"superseded""#)
-    });
-    assert!(told, "the first node reads nothing about the newer run");
-    let refused = cli_message_raw(&mesh, "keyed-s", "after the copy");
-    let answer = format!(
-        "{}{}",
-        String::from_utf8_lossy(&refused.stdout),
-        String::from_utf8_lossy(&refused.stderr)
-    );
-    assert!(
-        answer.contains("superseded"),
-        "the first node still sends: {answer}"
-    );
-    assert!(
-        !cli_poll(&mesh, "keyed-s", None).contains(r#""event":"superseded""#),
-        "a later read brings the event again"
-    );
-    assert!(
-        cli_poll(&mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
-        "the event is not in the buffer for a read from the start"
-    );
+    assert_a_replaced_node_says_so(&mesh);
     let second_takes = holds_within(CONNECT_TIMEOUT, || {
         let _ = common::test_cmd()
             .env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
@@ -5336,8 +5388,23 @@ fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() 
     });
     assert!(second_takes, "the peer takes no message of the newer run");
 
-    // The last start wins: a restart of the first node takes the member back, and the second one is told.
-    crash(first);
+    assert_a_start_beside_names_the_holder(&mesh, &first_state, (&other_base, &second_state));
+
+    // The user leaves with the replaced node and joins again. That takes the member back, and the second one is told.
+    let left = common::test_cmd()
+        .args(["leave", "--gossip", &mesh, "--nickname", "keyed-s"])
+        .output()
+        .expect("the test binary spawns");
+    assert!(
+        left.status.success(),
+        "the replaced node did not leave: {}",
+        String::from_utf8_lossy(&left.stderr)
+    );
+    assert!(
+        first_state.with_extension("key").exists(),
+        "the leave of a replaced node removed the key of its member"
+    );
+    drop(first);
     let third = start_keyed_node_with(
         &NodeSpec {
             mesh: &mesh,

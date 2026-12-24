@@ -412,9 +412,10 @@ impl Output {
         });
     }
 
-    pub(crate) fn superseded(&self, nickname: &str) {
+    pub(crate) fn superseded(&self, nickname: &str, run: u64) {
         self.dispatch(|| OutputEvent::Superseded {
             nickname: nickname.to_owned(),
+            run,
         });
     }
 

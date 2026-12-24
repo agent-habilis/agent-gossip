@@ -30,8 +30,13 @@ pub(super) fn accepted(response: &str) -> Result<MsgResponse> {
 /// a reader of the JSON; the exit code is the scriptable signal.
 pub(super) async fn send_printed(command: &IpcCommand, nickname: &Nickname) -> Result<()> {
     let response = super::send::send(command, nickname).await?;
+    print_reply(&response)
+}
+
+/// Print the reply of a command, and exit 1 when it is a refusal.
+pub(super) fn print_reply(response: &str) -> Result<()> {
     println!("{response}");
-    if !reply_is_ok(&response)? {
+    if !reply_is_ok(response)? {
         std::process::exit(1);
     }
     Ok(())

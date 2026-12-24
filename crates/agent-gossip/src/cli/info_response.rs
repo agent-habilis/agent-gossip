@@ -19,6 +19,9 @@ pub(crate) struct InfoResponse {
     /// binary, so the reader can be newer than the daemon, and an older daemon sends no such field.
     #[serde(default)]
     pub(crate) take: bool,
+    /// The newer run of its member that replaced the daemon.
+    #[serde(default)]
+    pub(crate) superseded_by: Option<u64>,
 }
 
 /// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the connection

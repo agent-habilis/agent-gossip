@@ -97,12 +97,15 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
             println!("[]");
             return Ok(());
         }
+        // A batch is a JSON array, and a refusal of the daemon is an object.
+        if response.starts_with('{') {
+            return super::reply::print_reply(&response);
+        }
         if !(long && response == "[]") {
             println!("{response}");
             return Ok(());
         }
-        // Both empty paths render exactly `[]`; an error response is a JSON
-        // object, so it prints and exits above. Floor the cycle so a daemon
+        // Both empty paths render exactly `[]`. Floor the cycle so a daemon
         // degrading long reads to immediate empties (waiter registry full)
         // can't spin this loop hot — the unchanged cursor re-reads anything
         // that lands during the sleep.

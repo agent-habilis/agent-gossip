@@ -85,6 +85,7 @@ pub(super) enum SimpleEvent<'source> {
     },
     Superseded {
         nickname: &'source str,
+        run: u64,
         /// Pre-formatted line (see [`superseded_display`]).
         display: String,
     },
@@ -392,9 +393,9 @@ fn nickname_held_display(nickname: &str) -> String {
 }
 
 /// `display` line for a `superseded` event.
-fn superseded_display(nickname: &str) -> String {
+fn superseded_display(nickname: &str, run: u64) -> String {
     format!(
-        "`{nickname}` has a newer run elsewhere: this node is stopped and sends nothing more. Leave this gossip."
+        "`{nickname}`: a newer session of the same member (run {run}) replaced this session, which sends nothing more. Leave this gossip, then join again to take it back."
     )
 }
 
@@ -919,11 +920,14 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             })
             .ok()
         }
-        OutputEvent::Superseded { nickname } => serde_json::to_string(&SimpleEvent::Superseded {
-            nickname,
-            display: superseded_display(nickname),
-        })
-        .ok(),
+        OutputEvent::Superseded { nickname, run } => {
+            serde_json::to_string(&SimpleEvent::Superseded {
+                nickname,
+                run: *run,
+                display: superseded_display(nickname, *run),
+            })
+            .ok()
+        }
         OutputEvent::EventsLost { lost } => serde_json::to_string(&SimpleEvent::EventsLost {
             lost: *lost,
             display: events_lost_display(*lost),

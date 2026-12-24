@@ -102,6 +102,7 @@ mod tests {
                 peer_count: 0,
                 take: true,
                 state_file: std::path::PathBuf::new(),
+                superseded_by: None,
             },
             through: 1,
         }

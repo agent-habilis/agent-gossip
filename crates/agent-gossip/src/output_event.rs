@@ -22,6 +22,8 @@ pub enum OutputEvent {
     Superseded {
         /// The nickname of this member.
         nickname: String,
+        /// The run number of the newer run.
+        run: u64,
     },
     /// The daemon joined the mesh and is ready. First event of a session.
     Ready {

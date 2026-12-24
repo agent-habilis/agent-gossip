@@ -1722,11 +1722,15 @@ JSON EVENTS
        superseded
               A newer run of this member is active elsewhere, for example a
               copy of its state file on another computer. The newer run takes
-              the nickname. This daemon sends nothing more, and each send
-              fails. It answers poll and fetch until a leave. It is visible
-              and it wakes a parked `poll --long`.
+              the nickname. This daemon is no member now and sends nothing
+              more: each send fails and names run, the number of the newer
+              run. The event comes once, and the next read of the agent fails
+              with the same words. The state file stays, with superseded_by,
+              until a leave. To take the member back, leave and join again;
+              with MCP, join_gossip is enough. Nothing joins again by itself.
+              It is visible and it wakes a parked `poll --long`.
 
-                 {"event":"superseded","nickname":"word-word","display":"`word-word` has a newer run elsewhere: this node is stopped and sends nothing more. Leave this gossip."}
+                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. Leave this gossip, then join again to take it back."}
 
        events_lost
               The daemon dropped events before they reached the poll history,

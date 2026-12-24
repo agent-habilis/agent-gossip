@@ -9,6 +9,7 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
 };
+use habilis_network::runtime::SendError;
 use habilis_network::runtime::ipc::{Addressed, json_ack, json_error};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -193,9 +194,16 @@ impl Addressed for IpcCommand {
     }
 }
 
-/// The answer to a command that a superseded daemon does not serve.
-pub(crate) const SUPERSEDED_REFUSAL: &str =
-    "this node is superseded by a newer run of the same member: leave the gossip";
+/// The answer to a command that the engine refuses, in the words of the agent for a superseded daemon.
+pub(crate) fn refusal_text(refusal: &SendError) -> String {
+    if let SendError::Superseded { newer_run } = refusal {
+        format!(
+            "this session was replaced by a newer session of the same member (run {newer_run}): leave the gossip, then join again to take it back"
+        )
+    } else {
+        refusal.to_string()
+    }
+}
 
 impl IpcCommand {
     /// Whether the command acts as the member in the gossip: a superseded daemon refuses it. It serves the
@@ -413,6 +421,15 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
+        // A replaced daemon gets no more news. Its agent reads what it has 1 time, and then hears why, not an
+        // empty read.
+        if read.is_own_read()
+            && app.surfaced.unread() == 0
+            && let Err(refusal) = state.refuse_if_superseded()
+        {
+            let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
+            return false;
+        }
         // Surfaced-events ring, seq-cursored. Each event renders to the
         // *same* JSON line the live `--output json` stream emits (via
         // `surfaced_event_json`), with its `seq` flattened in so the client
@@ -484,7 +501,7 @@ impl IpcRequest<'_> {
         if wait {
             let (tx, rx) = oneshot::channel();
             if let Err(refusal) = start_ping_round(state, context, Some(tx)).await {
-                let _ = resp_tx.send(json_error(&refusal.to_string()));
+                let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
                 return false;
             }
             app.waited_ping
@@ -497,7 +514,7 @@ impl IpcRequest<'_> {
         // The engine arms the round and broadcasts the first probe, and its event loop sends the
         // second. CLI/IPC consumes the round's `ping_report` event, so there is no responder.
         if let Err(refusal) = start_ping_round(state, context, None).await {
-            let _ = resp_tx.send(json_error(&refusal.to_string()));
+            let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
             return false;
         }
         tracing::debug!("IPC ping command received; round armed");
@@ -513,6 +530,24 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
+        // A replaced daemon is no member, so it shows no peer: what it last saw is not live.
+        if let Some(newer) = state.superseded_by() {
+            let own = state
+                .roster_snapshot()
+                .own_member
+                .map(|key| key.to_string());
+            let _ = resp_tx.send(
+                serde_json::json!({
+                    "ok": true,
+                    "peers": [],
+                    "peer_count": 0,
+                    "own_member": own,
+                    "superseded_by": newer,
+                })
+                .to_string(),
+            );
+            return false;
+        }
         let HandlerCtx {
             mesh,
             author,
@@ -625,9 +660,12 @@ impl IpcRequest<'_> {
         let HandlerCtx { mesh, author, .. } = *self.context;
         // The `doctor` identity probe. `peer_count` counts the roster plus this daemon, as
         // `peers`, the state file and MCP `gossip_info` do.
-        let peer_count = self.state.roster_snapshot().count;
+        let superseded_by = self.state.superseded_by();
+        // A replaced daemon is no member, so it counts no peer.
+        let peer_count =
+            superseded_by.map_or_else(|| self.state.roster_snapshot().count, |_| 0.into());
         let unread = self.app.surfaced.unread();
-        let response = serde_json::json!({
+        let mut response = serde_json::json!({
             "ok": true,
             "gossip": mesh.as_str(),
             "name": self.name.as_str(),
@@ -639,6 +677,9 @@ impl IpcRequest<'_> {
             // A daemon before the `take` read has no such field, and refuses that read.
             "take": true,
         });
+        if let Some(newer) = superseded_by {
+            response["superseded_by"] = newer.into();
+        }
         let _ = self.resp_tx.send(response.to_string());
         false
     }
@@ -696,8 +737,10 @@ pub(crate) async fn handle_ipc_command(
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
         return false;
     }
-    if state.superseded_by().is_some() && command.acts_as_member() {
-        let _ = resp_tx.send(json_error(SUPERSEDED_REFUSAL));
+    if command.acts_as_member()
+        && let Err(refusal) = state.refuse_if_superseded()
+    {
+        let _ = resp_tx.send(json_error(&refusal_text(&refusal)));
         return false;
     }
     let request = IpcRequest {
