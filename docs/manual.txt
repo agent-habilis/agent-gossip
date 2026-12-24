@@ -1231,7 +1231,8 @@ COMMANDS
                                   write again.
                 gone_key          The key of this run is gone, because this
                                   run already left or was replaced. Leave the
-                                  gossip and join again.
+                                  gossip and join again. If a newer session
+                                  replaced this one, ask your user first.
                 malformed         The engine could not build the slice body.
                                   Report a bug.
                 wrong_channel     The write is for another channel. Use state
@@ -1727,13 +1728,14 @@ JSON EVENTS
               more: each send fails and names run, the number of the newer
               run. The event comes once, and the next read of the agent fails
               with the same words. The state file stays, with superseded_by,
-              until a leave. To take the member back, leave, then join
-              again with the same nickname, and with the same --state-file
-              if you gave one. With MCP, join_gossip alone is enough.
-              Nothing joins again by itself.
+              until a leave. Only your user decides to take the member
+              back: ask your user first. Then leave, and join again with
+              the same nickname, and with the same --state-file if you
+              gave one. With MCP, join_gossip alone is enough. Nothing
+              joins again by itself.
               It is visible and it wakes a parked `poll --long`.
 
-                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, leave the gossip, then join again with the same nickname `word-word`."}
+                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `word-word`."}
 
        events_lost
               The daemon dropped events before they reached the poll history,

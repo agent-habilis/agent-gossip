@@ -386,7 +386,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip; refused while you are in another one, since a session is in one gossip at a time: leave first. Joining a password-protected gossip without `password` answers with a command for the user to run in their own terminal, so the password does not pass through this chat: give the user that command, and once they ran it the room is in `list_gossips`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
+        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip; refused while you are in another one, since a session is in one gossip at a time: leave first. If a newer session replaced this one (`superseded_by` in `list_gossips`), this call takes the member back: ask your user first. Joining a password-protected gossip without `password` answers with a command for the user to run in their own terminal, so the password does not pass through this chat: give the user that command, and once they ran it the room is in `list_gossips`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
     )]
     async fn join_gossip(
         &self,
@@ -413,7 +413,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip; refused while you are in another one: leave first. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined topic `$TOPIC` as `<$NICKNAME>``."
+        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip; refused while you are in another one: leave first. If a newer session replaced this one (`superseded_by` in `list_gossips`), this call takes the member back: ask your user first. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined topic `$TOPIC` as `<$NICKNAME>``."
     )]
     async fn topic_gossip(
         &self,
@@ -1216,7 +1216,7 @@ impl StoppedMember {
             state_file,
         } = self;
         let message = format!(
-            "{}. The replaced session is stopped: to take the member back, join again with the same nickname `{nickname}` and the same state file `{state_file}`",
+            "{}. The replaced session is stopped: to take the member back, ask your user first, then join again with the same nickname `{nickname}` and the same state file `{state_file}`",
             error.message
         );
         McpError::new(error.code, message, serde_json::to_value(self).ok())

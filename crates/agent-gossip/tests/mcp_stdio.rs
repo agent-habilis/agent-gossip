@@ -4286,6 +4286,13 @@ fn only_join_gossip_takes_a_replaced_member_back() {
     let mut session = replaced_session();
     let event = superseded_event(&mut session.first, 100);
     assert_eq!(event["run"], session.newer, "{event}");
+    // Nothing in the software stops an agent that obeys the text: the text itself sends it to its user.
+    assert!(
+        event["display"]
+            .as_str()
+            .is_some_and(|text| text.contains("ask your user first")),
+        "{event}"
+    );
 
     // 60 s with the reads that an agent does: a join of its own would show a newer run or a new daemon.
     for turn in 0..12 {

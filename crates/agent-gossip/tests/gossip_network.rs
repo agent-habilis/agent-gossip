@@ -5271,6 +5271,10 @@ fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
         answer.contains("replaced by a newer session"),
         "the first node still sends: {answer}"
     );
+    assert!(
+        answer.contains("ask your user first"),
+        "the refusal lets the agent take the member back by itself: {answer}"
+    );
     let later = common::test_cmd()
         .args(["poll", "--gossip", mesh, "--nickname", "keyed-s"])
         .output()
@@ -5330,6 +5334,97 @@ fn assert_a_start_beside_names_the_holder(
         current.contains("another daemon already runs") && !current.contains("replaced"),
         "the holder that is current: {current}"
     );
+}
+
+/// A replaced node stays, so that its agent reads what happened. It ends with the session of that agent: else it
+/// holds the lock of its key, and each later start on its state file is refused.
+#[test]
+fn a_replaced_node_ends_with_the_session_of_its_agent() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, _) = spawn_discoverable_daemon("replaced-owner-anchor");
+    let dir = std::env::temp_dir().join(format!("replaced-owner-{}", std::process::id()));
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let [first_state, second_state] =
+        ["first", "second"].map(|name| dir.join(name).join("node.json"));
+    for state in [&first_state, &second_state] {
+        fs::create_dir_all(state.parent().expect("the state file has a folder"))
+            .expect("the test temp dir is writable");
+    }
+    let other_base = PathBuf::from(format!("/tmp/ag-owner-{}", std::process::id()));
+    let _base = RemoveDirOnDrop(other_base.clone());
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+    let stderr = tmp_log("replaced-owner");
+    let agent = || {
+        let sleeper = Command::new("sleep").arg("600").spawn();
+        KillOnDrop::new(sleeper.expect("a long sleep stands in for an agent process"))
+    };
+    let spec = NodeSpec {
+        mesh: &mesh,
+        nickname: "keyed-o",
+        state: &first_state,
+    };
+
+    let mut first_agent = agent();
+    let first_owner = first_agent.id().to_string();
+    let mut first = start_keyed_node_with(&spec, false, &stderr, &["--session-pid", &first_owner]);
+    copy_member(&first_state, &second_state);
+    let second_agent = agent();
+    let second_owner = second_agent.id().to_string();
+    let mut join = common::test_cmd();
+    join.env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
+        .args(["join", &mesh, "--nickname", "keyed-o", "--detach"])
+        .args(["--session-pid", &second_owner, "--state-file"])
+        .arg(&second_state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the second node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(
+        holds_within(RECOVERY_TIMEOUT, || {
+            cli_poll(&mesh, "keyed-o", None).contains(r#""event":"superseded""#)
+        }),
+        "the first node reads nothing about the newer run"
+    );
+    assert!(
+        first
+            .holder
+            .try_wait()
+            .expect("a child has a status")
+            .is_none(),
+        "the replaced node ended while its agent runs"
+    );
+
+    let _ = first_agent.kill();
+    let _ = first_agent.wait();
+    let deadline = Instant::now() + RECOVERY_TIMEOUT;
+    while first
+        .holder
+        .try_wait()
+        .expect("a child has a status")
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the replaced node outlives the session of its agent"
+        );
+        std::thread::sleep(POLL);
+    }
+    first.crashed = true;
+    assert!(
+        first_state.exists() && first_state.with_extension("key").exists(),
+        "the replaced node removed the files of its member"
+    );
+
+    // `start_keyed_node_with` waits for `ready`: a key lock that is still held would end the start.
+    let third_agent = agent();
+    let third_owner = third_agent.id().to_string();
+    let third = start_keyed_node_with(&spec, false, &stderr, &["--session-pid", &third_owner]);
+    crash(third);
+    drop(second_agent);
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
 }
 
 /// A copy of the state files on another computer (here: another runtime base) takes the member. The first node

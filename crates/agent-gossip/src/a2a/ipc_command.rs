@@ -201,7 +201,10 @@ pub(crate) fn take_back_words(nickname: &str, state_file: Option<&Path>) -> Stri
     let state_file = state_file.map_or_else(String::new, |path| {
         format!(" and the same state file `{}`", path.display())
     });
-    format!("leave the gossip, then join again with the same nickname `{nickname}`{state_file}")
+    // 2 agents that both obey a plain "join again" take the member from each other with no end.
+    format!(
+        "ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `{nickname}`{state_file}"
+    )
 }
 
 /// The answer to a command that the engine refuses, in the words of the agent for a superseded daemon.
