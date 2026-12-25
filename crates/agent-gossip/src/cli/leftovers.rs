@@ -502,7 +502,7 @@ mod tests {
         let state_file = base.join("session.json");
         let dead_pid = 2_000_000_000_u32;
         std::fs::write(&state_file, format!(r#"{{"pid":{dead_pid}}}"#)).expect("writable");
-        let tasks_file = base.join("session.tasks.json");
+        let tasks_file = base.join("session.json.tasks");
         std::fs::write(&tasks_file, r#"{"tasks":[]}"#).expect("writable");
         let locks = base.join("locks");
         std::fs::create_dir_all(&locks).expect("writable");
@@ -594,6 +594,28 @@ mod tests {
             state_file.exists(),
             "a leave of the replaced run keeps the keys of the member only while this file is there"
         );
+    }
+
+    #[test]
+    fn a_sweep_of_a_dead_run_keeps_the_task_list_of_a_run_with_a_near_state_file_name() {
+        let base = scratch("near-name-task-list");
+        let dead = base.join("alice.json");
+        std::fs::write(&dead, r#"{"pid":2000000000}"#).expect("writable");
+        // The list of a run with `--state-file alice.state.json`, which lives.
+        let live_list = super::TaskListFile::beside(&base.join("alice.state.json"));
+        std::fs::write(&live_list, b"{}").expect("writable");
+
+        super::remove_stale_state_file(&dead, 2_000_000_000);
+
+        assert!(
+            !dead.exists(),
+            "the sweep left the state file of the dead run"
+        );
+        assert!(
+            live_list.exists(),
+            "the sweep removed the list of the live run"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

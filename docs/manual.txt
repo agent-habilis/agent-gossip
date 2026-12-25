@@ -286,8 +286,8 @@ COMMANDS
 
                      For a status line and the plugins, the state file names the
                      daemon's task list as "tasks_file": a JSON file beside
-                     it (<nick>.tasks.json for the default <nick>.state.json,
-                     <name>.tasks.json for a named <name>.json), mode 600,
+                     it (<nick>.tasks.json for <nick>.state.json, the default,
+                     and <file name>.tasks for each other name), mode 600,
                      rewritten the moment a task changes and removed on
                      clean shutdown:
 

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -119,15 +120,22 @@ impl TaskListFile {
         }
     }
 
-    /// Where the list lives next to a state file: `<nick>.state.json` gives
-    /// `<nick>.tasks.json`, and any other `<name>.json` gives `<name>.tasks.json`.
+    /// Where the list lives next to a state file: `<nick>.state.json` gives `<nick>.tasks.json`, and
+    /// each other name `N` gives `N.tasks`. So 2 names never give 1 list, and a run cannot write
+    /// over or remove the list of another run.
     pub(crate) fn beside(state_file: &Path) -> PathBuf {
-        let name = state_file.file_name().unwrap_or_default().to_string_lossy();
-        let stem = name
-            .strip_suffix(".state.json")
-            .or_else(|| name.strip_suffix(".json"))
-            .unwrap_or(&name);
-        state_file.with_file_name(format!("{stem}.tasks.json"))
+        let name = state_file.file_name().unwrap_or_default();
+        let nick = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".state.json"));
+        let list = if let Some(nick) = nick {
+            OsString::from(format!("{nick}.tasks.json"))
+        } else {
+            let mut list = name.to_owned();
+            list.push(".tasks");
+            list
+        };
+        state_file.with_file_name(list)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -199,7 +207,9 @@ impl TaskListFile {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -235,9 +245,37 @@ mod tests {
         );
         assert_eq!(
             TaskListFile::beside(Path::new("/tmp/daemon.json")),
-            Path::new("/tmp/daemon.tasks.json"),
-            "a named state file keeps its stem"
+            Path::new("/tmp/daemon.json.tasks"),
+            "each other name keeps the whole of itself"
         );
+    }
+
+    #[test]
+    fn no_two_state_file_names_share_a_list() {
+        let utf8 = [
+            "alice.state.json",
+            "alice.json",
+            "alice",
+            "alice.tasks",
+            "alice.tasks.json",
+            "alice.state",
+            "alice.state.json.tasks",
+            "alice.state.json.state.json",
+            ".state.json",
+            ".json",
+        ];
+        // 2 names that differ only in bytes that are no UTF-8.
+        let names = utf8.iter().map(OsStr::new).chain([
+            OsStr::from_bytes(b"\xfe.json"),
+            OsStr::from_bytes(b"\xff.json"),
+        ]);
+        let mut lists = BTreeMap::new();
+        for name in names {
+            let list = TaskListFile::beside(&Path::new("/run/mesh").join(name));
+            if let Some(other) = lists.insert(list.clone(), name) {
+                panic!("{other:?} and {name:?} share the list {list:?}");
+            }
+        }
     }
 
     #[test]
