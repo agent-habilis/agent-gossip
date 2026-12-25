@@ -123,6 +123,7 @@ impl MeshSession {
         base: PathBuf,
     ) -> anyhow::Result<Self> {
         crate::register_build_version();
+        crate::register_client_identity();
         let author = nickname.unwrap_or_else(Nickname::random);
         // Directory sessions never read events: a capture would hold every one
         // for the process lifetime.

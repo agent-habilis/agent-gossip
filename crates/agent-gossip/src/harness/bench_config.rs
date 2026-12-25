@@ -36,7 +36,7 @@ impl BenchConfig {
         Self(config(LookupOpts::public_preset()))
     }
 
-    /// Public preset with a 2-rung custom relay ladder, so the encode/
+    /// Public preset with a 2-rung custom relay list, so the encode/
     /// decode path walks the variable-length relay-URL region.
     ///
     /// # Panics

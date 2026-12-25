@@ -5,7 +5,7 @@
  *
  * with a four-byte `SHA256(SHA256(payload))` tail. Bitcoin alphabet, no
  * prefix — a prefixed id is rejected engine-side too. The config starts with
- * the lookup flags (and a relay ladder when they say so), then one byte for the
+ * the lookup flags (and a relay list when they say so), then one byte for the
  * transport policy: udp 0x01, webrtc 0x02, multihop 0x04, relay 0x08. A bit
  * above those is a build this decoder does not know, and the engine refuses
  * it.

@@ -1,5 +1,5 @@
 use clap::Parser;
-use habilis_network::protocol::{LookupSet, RelayLadder, RelaySelection};
+use habilis_network::protocol::{LookupSet, RelayList, RelaySelection};
 use habilis_network::runtime::tuning::directory_private_for_test;
 use rmcp::schemars;
 use serde::Deserialize;
@@ -40,11 +40,12 @@ pub(crate) struct LookupArgs {
     #[arg(long, value_enum, value_delimiter = ',')]
     pub lookup: Vec<Lookup>,
 
-    /// Ordered, comma-separated relay ladder (the beacon homes on the first
-    /// reachable rung), e.g. `https://a.example,https://b.example`. Requires
-    /// `relay` in `--lookup`; omit for the default relay set.
+    /// Ordered, comma-separated relay list (the beacon homes on the first
+    /// reachable relay), e.g. `https://a.example,https://b.example`. A member
+    /// uses the fastest one. Requires `relay` in `--lookup`; omit for the
+    /// default relay list.
     #[arg(long, value_name = "URL[,URL…]")]
-    pub relay_url: Option<RelayLadder>,
+    pub relay_url: Option<RelayList>,
 }
 
 impl LookupArgs {
@@ -88,7 +89,7 @@ pub(crate) fn lookups_or_public(lookups: &[Lookup]) -> Vec<Lookup> {
 /// `relay_url` is given but `lookups` does not name `relay`.
 pub(crate) fn lookup_set(
     lookups: &[Lookup],
-    relay_url: Option<RelayLadder>,
+    relay_url: Option<RelayList>,
 ) -> anyhow::Result<LookupSet> {
     let relay = lookups.contains(&Lookup::Relay);
     if relay_url.is_some() && !relay {
@@ -112,7 +113,7 @@ pub(crate) fn lookup_set(
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use habilis_network::protocol::{RelayChoice, RelayLadder, RelaySelection, resolve_lookups};
+    use habilis_network::protocol::{RelayChoice, RelayList, RelaySelection, resolve_lookups};
 
     use super::{Lookup, lookup_set};
     use crate::cli::args::Cli;
@@ -142,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn lookup_relay_default_and_custom_ladder() {
+    fn lookup_relay_default_and_custom_list() {
         let bare = lookup_set(&[Lookup::Relay], None).expect("this lookup combination is valid");
         assert_eq!(
             bare.relay_lookup,
@@ -150,15 +151,15 @@ mod tests {
             "without a relay flag the relay lookup is the default"
         );
 
-        let ladder: RelayLadder = "https://a.example,https://b.example"
+        let list: RelayList = "https://a.example,https://b.example"
             .parse()
             .expect("the test literal parses");
-        let custom = lookup_set(&[Lookup::Relay], Some(ladder.clone()))
+        let custom = lookup_set(&[Lookup::Relay], Some(list.clone()))
             .expect("this lookup combination is valid");
         assert_eq!(
             custom.relay_lookup,
-            RelaySelection::Named(ladder),
-            "a custom relay ladder is kept as given"
+            RelaySelection::Named(list),
+            "a custom relay list is kept as given"
         );
     }
 
@@ -197,12 +198,12 @@ mod tests {
 
     #[test]
     fn relay_url_without_relay_lookup_errors() {
-        let ladder: RelayLadder = "https://a.example"
+        let list: RelayList = "https://a.example"
             .parse()
             .expect("the test literal parses");
         assert!(
-            lookup_set(&[Lookup::Mdns], Some(ladder)).is_err(),
-            "mdns cannot combine with a custom relay ladder"
+            lookup_set(&[Lookup::Mdns], Some(list)).is_err(),
+            "mdns cannot combine with a custom relay list"
         );
     }
 }

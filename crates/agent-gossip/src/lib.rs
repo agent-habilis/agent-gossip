@@ -36,7 +36,7 @@ pub use habilis_network::embed::{Lane, Reach, RosterEntry, RosterSnapshot};
 pub use habilis_network::protocol::{
     BodyError, Channel, IdError, JoinTarget, LookupSet, MeshId, MeshIdError, MeshName, Message,
     MessageBody, MessageId, MessageKind, NameError, Nickname, NicknameError, PresenceSubtype,
-    RelayLadder, RelayLadderError, RelaySelection,
+    RelayList, RelayListError, RelaySelection,
 };
 // Wire/runtime constants the external test + bench crates assert against; the
 // rest of `util::consts` stays engine-internal.
@@ -90,6 +90,7 @@ pub use self::flush_log_if_pending::flush_log_if_pending;
 pub use self::install_log_sink::install_log_sink;
 pub use self::log_filter::log_filter;
 pub(crate) use self::register_build_version::register_build_version;
+pub(crate) use self::register_client_identity::register_client_identity;
 pub use self::run_cli::run_cli;
 pub use self::runtime_base::runtime_base;
 pub use self::version::version;
@@ -108,6 +109,7 @@ mod product;
 #[cfg(test)]
 pub(crate) mod proptest_support;
 mod register_build_version;
+mod register_client_identity;
 mod run_cli;
 mod runtime_base;
 mod version;
