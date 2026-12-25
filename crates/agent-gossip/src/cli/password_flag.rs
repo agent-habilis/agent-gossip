@@ -1,6 +1,8 @@
+use std::str::FromStr;
+
 use anyhow::{Result, bail};
 use clap::builder::{StringValueParser, TypedValueParser};
-use habilis_network::protocol::Password;
+use habilis_network::protocol::{JoinTarget, LockedMesh, Password};
 
 /// The `default_missing_value` a bare `--password` (no `=value`) resolves to.
 /// A lone NUL can't be typed on a command line — the shell terminates the
@@ -139,6 +141,20 @@ fn validated(value: String) -> Result<Password> {
         bail!("password must not be empty");
     }
     Ok(Password::new(value))
+}
+
+/// What of a join `target` asks for a password, as an error names it: a gossip id and an invite each say so
+/// themselves. `None` for a target that needs none.
+pub(crate) fn password_requirement(target: &JoinTarget) -> Option<&'static str> {
+    match target {
+        JoinTarget::Mesh(id) => {
+            let mesh = LockedMesh::from_str(id.as_str());
+            mesh.is_ok_and(|mesh| mesh.requires_password())
+                .then_some("gossip")
+        }
+        JoinTarget::Invite(invite) => invite.requires_password().then_some("invite"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

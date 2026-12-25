@@ -47,7 +47,7 @@ use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
-use crate::cli::session;
+use crate::cli::{password_flag, session};
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
@@ -203,6 +203,9 @@ impl AgentGossipServer {
                     launch.settle_secs,
                 )
                 .await;
+        }
+        if let Some(refusal) = launch.terminal_join {
+            return Err(refusal);
         }
         let mut options = Vec::new();
         if let Some(nick) = &launch.nickname {
@@ -387,6 +390,25 @@ impl AgentGossipServer {
         })?;
         let nickname = parse_nickname(args.nickname)?;
         let state_file = parse_state_file(args.state_file)?;
+        // The MCP spec forbids a form that asks for a password, so a protected room is joined from a
+        // terminal of the user, and the password never passes through the client.
+        let locked =
+            args.password.is_none() && password_flag::password_requirement(&target).is_some();
+        let terminal_join: Option<McpError> = locked
+            .then(|| {
+                terminal_join_error(&JoinCommand {
+                    gossip: &args.gossip,
+                    nickname: nickname.as_ref().map(Nickname::as_str),
+                    state_file: state_file.as_deref(),
+                })
+            })
+            .transpose()?;
+        // A protected invite names no room before its password, so no running daemon can be reused.
+        if matches!(target, JoinTarget::Invite(_))
+            && let Some(refusal) = terminal_join
+        {
+            return Err(refusal);
+        }
         let gossip_id = gossip_of(target, args.password.as_deref()).await?;
         let launch = RoomLaunch {
             gossip_id,
@@ -396,6 +418,7 @@ impl AgentGossipServer {
             target: &args.gossip,
             stdin_secret: args.password.as_deref(),
             settle_secs: None,
+            terminal_join,
         };
         self.join_or_reuse(launch, about).await
     }
@@ -412,15 +435,17 @@ impl AgentGossipServer {
         let derived = topic::derive_topic_mesh(&args.string)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         let nickname = parse_nickname(args.nickname)?;
+        let state_file = parse_state_file(args.state_file)?;
 
         let launch = RoomLaunch {
             gossip_id: derived.to_string(),
             nickname,
-            state_file: None,
+            state_file,
             subcommand: "topic",
             target: &args.string,
             stdin_secret: None,
             settle_secs: Some(TOPIC_SETTLE_SECS),
+            terminal_join: None,
         };
         self.join_or_reuse(launch, about).await
     }
@@ -943,27 +968,10 @@ impl ServerHandler for AgentGossipServer {
             return Ok(CallToolResponse::Task(created));
         }
 
-        // The MCP spec forbids a form that asks for a password, so a protected room is joined from a
-        // terminal of the user, and the password never passes through the client.
-        let terminal_join = (request.name == "join_gossip")
-            .then(|| TerminalJoin::of(request.arguments.as_ref()))
-            .flatten();
-
         let tool = request.name.clone();
         let tool_context = ToolCallContext::new(self, request, context);
-        match Self::tool_router().call(tool_context).await {
-            Ok(response) => Ok(self.note_unread(&tool, response).await),
-            Err(error) => match terminal_join {
-                Some(join) if is_password_required_error(&error.message) => {
-                    Err(terminal_join_error(&JoinCommand {
-                        gossip: &join.gossip,
-                        nickname: join.nickname.as_deref(),
-                        state_file: parse_state_file(join.state_file)?.as_deref(),
-                    })?)
-                }
-                Some(_) | None => Err(error),
-            },
-        }
+        let response = Self::tool_router().call(tool_context).await?;
+        Ok(self.note_unread(&tool, response).await)
     }
 
     fn list_resources(
@@ -1142,8 +1150,7 @@ fn refuse_if_in_a_room() -> Result<(), McpError> {
 
 /// The gossip id a join target names. An invite hides it until it is redeemed, so it is redeemed
 /// here, before any daemon starts: a join that finds the session already in the room must answer
-/// that room, not start a second daemon into it. A protected invite without a password fails with
-/// the error the terminal join answers.
+/// that room, not start a second daemon into it.
 async fn gossip_of(target: JoinTarget, password: Option<&str>) -> Result<String, McpError> {
     if let JoinTarget::Mesh(mesh_id) = &target {
         return Ok(mesh_id.to_string());
@@ -1164,37 +1171,11 @@ async fn gossip_of(target: JoinTarget, password: Option<&str>) -> Result<String,
     Ok(mesh.to_string())
 }
 
-/// A `join_gossip` call with no `password`, as the command that joins from a terminal needs it.
-struct TerminalJoin {
-    gossip: String,
-    nickname: Option<String>,
-    state_file: Option<String>,
-}
-
-impl TerminalJoin {
-    /// Read the call as `join_gossip` reads it, so a blank password is none here too.
-    fn of(arguments: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<Self> {
-        let arguments = serde_json::Value::Object(arguments?.clone());
-        let join: JoinMeshArgs = serde_json::from_value(arguments).ok()?;
-        join.password.is_none().then_some(Self {
-            gossip: join.gossip,
-            nickname: join.nickname,
-            state_file: join.state_file,
-        })
-    }
-}
-
 /// The words that hand the state file of a call to the daemon.
 fn state_file_option(state_file: Option<String>) -> impl Iterator<Item = String> {
     state_file
         .into_iter()
         .flat_map(|path| ["--state-file".to_owned(), path])
-}
-
-fn is_password_required_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("password-protected")
-        || (lower.contains("password") && (lower.contains("require") || lower.contains("locked")))
 }
 
 /// The room a join asks for, and how it starts the room's daemon when the session is not in it yet.
@@ -1206,6 +1187,9 @@ struct RoomLaunch<'args> {
     target: &'args str,
     stdin_secret: Option<&'args str>,
     settle_secs: Option<u64>,
+    /// Set when this server cannot start the daemon, because only a terminal of the user takes the password. A
+    /// daemon that runs already is still reused.
+    terminal_join: Option<McpError>,
 }
 
 fn check_ipc_error(value: &serde_json::Value) -> Result<(), McpError> {

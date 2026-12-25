@@ -584,6 +584,114 @@ fn join_mesh_requires_the_password() {
         &serde_json::json!({ "gossip": mesh, "password": "hunter2" }),
     ))
     .expect("join with the right password must succeed");
+
+    tool_result_json(&joiner.tool_call(
+        7004,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh }),
+    ))
+    .expect("a session that is in the room asks for no password again");
+}
+
+/// A locked invite names no room before its password, so the server answers the terminal command and redeems nothing.
+#[test]
+fn a_locked_invite_without_its_password_answers_the_terminal_command() {
+    let mut joiner = McpClient::spawn();
+    let base = joiner.runtime_base.clone();
+    // The host is of another session, so it does not count as the room of the joiner.
+    let orphan = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 600 >/dev/null 2>&1 & echo $!")
+        .output()
+        .expect("sh is on every test host");
+    let host_owner: u32 = String::from_utf8_lossy(&orphan.stdout)
+        .trim()
+        .parse()
+        .expect("the shell prints the pid of the orphan sleep");
+    let owner = host_owner.to_string();
+    let host = start_cli_room(
+        &base,
+        &owner,
+        &[
+            "--name",
+            "locked-invite",
+            "--invite-only",
+            "--password=letmein",
+        ],
+    );
+    let gossip = host["gossip"]
+        .as_str()
+        .expect("the state file names the gossip");
+    let nickname = host["nickname"]
+        .as_str()
+        .expect("the state file names the host");
+    let minted = run_cli(
+        &base,
+        &["invite", "--gossip", gossip, "--nickname", nickname],
+    );
+    let minted_json: serde_json::Value =
+        serde_json::from_slice(&minted.stdout).expect("the invite command prints JSON");
+    let token = minted_json["invite"]
+        .as_str()
+        .expect("the creator holds the issuer key, so the invite is minted");
+
+    let answer = joiner.tool_call(7031, "join_gossip", &serde_json::json!({ "gossip": token }));
+    if let Some(pid) = host["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) {
+        let _ = process::terminate(pid);
+    }
+    let _ = process::terminate(host_owner);
+    let message = tool_error(&answer).expect("a locked invite takes no join without its password");
+    let command = terminal_join_command_in(&message);
+    assert!(
+        command.iter().any(|word| word == token),
+        "the user redeems the same invite: {command:?}"
+    );
+}
+
+/// The password fallback of a join is for a room that needs a password and got none. Another refusal that happens to
+/// name one, here by the path of the state file, reaches the agent as it is.
+#[test]
+fn a_refusal_of_an_open_room_is_no_password_refusal() {
+    let mut creator = McpClient::spawn();
+    let created = tool_result_json(&creator.tool_call(
+        7010,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcp-open" }),
+    ))
+    .expect("an open room for the joins below");
+    let mesh = created["gossip"].as_str().expect("mesh id").to_string();
+
+    let mut joiner = McpClient::spawn();
+    let state = joiner.runtime_base.join("password-protected.json");
+    let other = joiner.runtime_base.join("other.json");
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "state_file": at });
+    tool_result_json(&joiner.tool_call(7011, "join_gossip", &join(&state)))
+        .expect("an open room takes a join");
+
+    let refused = tool_error(&joiner.tool_call(7012, "join_gossip", &join(&other)))
+        .expect("a session holds 1 state file");
+    assert!(
+        refused.contains("leave first to rejoin with a different one"),
+        "the refusal says why: {refused}"
+    );
+}
+
+/// A refusal of a replaced session tells the agent to join again with the state file that it names, so each join tool
+/// takes one.
+#[test]
+fn topic_gossip_keeps_the_member_beside_the_given_state_file() {
+    let mut client = McpClient::spawn();
+    let state = client.runtime_base.join("topic-member.json");
+    tool_result_json(&client.tool_call(
+        7020,
+        "topic_gossip",
+        &serde_json::json!({ "string": "mcp-topic-state-file", "state_file": state }),
+    ))
+    .expect("a member whose key has a place to be");
+    assert!(
+        state.with_extension("key").exists(),
+        "the member key is beside the given state file"
+    );
 }
 
 /// A wrong argument is the caller's error (`invalid_params`, -32602), not the server's: a

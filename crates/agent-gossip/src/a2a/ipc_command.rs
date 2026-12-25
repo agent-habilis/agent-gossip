@@ -843,8 +843,7 @@ fn invite_response(state: &EventLoopState, ttl: u64) -> String {
     }
 }
 
-/// Map a state-merge outcome to its IPC response JSON and whether anything was
-/// broadcast (so the caller can refresh the heartbeat clock). `Ok` is the
+/// Map a state-merge outcome to its IPC response JSON. `Ok` is the
 /// broadcast/ack. `Err` is a refusal of the shared state (with its reason and
 /// the way out) or a transport failure.
 fn state_merge_response(outcome: anyhow::Result<()>) -> String {
