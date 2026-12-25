@@ -4219,17 +4219,17 @@ fn a_replaced_session_takes_back_under_no_other_name_or_state_file() {
     assert_eq!(room["superseded_by"], session.newer, "{room}");
 }
 
-/// Each start that fails after the stop names the member, not only one that needs a password.
+/// No argument makes `join_gossip` take a replaced member back: it stops nothing, and the refusal names the member.
 #[test]
-fn a_take_back_that_fails_names_the_member_that_it_stopped() {
+fn a_join_with_a_password_takes_no_replaced_member_back() {
     let mut session = replaced_session();
     superseded_event(&mut session.first, 100);
     let ask = serde_json::json!({ "gossip": session.mesh, "password": "this-room-has-none" });
     let refused = session.first.tool_call(200, "join_gossip", &ask);
-    let message = tool_error(&refused).expect("an open room takes no password");
+    let message = tool_error(&refused).expect("a replaced session joins nothing");
     assert!(
-        !process::is_alive(session.daemon),
-        "the row needs a failure after the stop: {message}"
+        process::is_alive(session.daemon),
+        "the join stopped the daemon: {message}"
     );
     assert_eq!(
         named_after(&message, "nickname").as_deref(),
@@ -4243,8 +4243,8 @@ fn a_take_back_that_fails_names_the_member_that_it_stopped() {
     );
 }
 
-/// A take-back of a protected room without the password stops the replaced daemon first, and only that daemon knew
-/// the nickname and the state file. The command for the terminal of the user names both.
+/// A take-back of a protected room without the password: the refusal of the replaced session names the member, and
+/// the command for the terminal of the user names both after the leave.
 #[test]
 fn a_take_back_that_needs_the_password_names_the_member_in_the_terminal_command() {
     let mut host = McpClient::spawn();
@@ -4276,7 +4276,23 @@ fn a_take_back_that_needs_the_password_names_the_member_in_the_terminal_command(
     assert_eq!(tool_error(&taken), None, "the copy joins");
     superseded_event(&mut first, 100);
 
-    let refused = first.tool_call(200, "join_gossip", &serde_json::json!({ "gossip": mesh }));
+    let replaced = first.tool_call(200, "join_gossip", &serde_json::json!({ "gossip": mesh }));
+    let replaced = tool_error(&replaced).expect("a replaced session joins nothing");
+    let left = first.tool_call(201, "leave_gossip", &serde_json::json!({}));
+    assert_eq!(
+        tool_error(&left),
+        None,
+        "the leave that the refusal asks for"
+    );
+    let refused = first.tool_call(
+        202,
+        "join_gossip",
+        &serde_json::json!({
+            "gossip": mesh,
+            "nickname": named_after(&replaced, "nickname"),
+            "state_file": named_after(&replaced, "state file"),
+        }),
+    );
     let message =
         tool_error(&refused).expect("a protected room takes no join without its password");
     let command = terminal_join_command_in(&message);
@@ -4324,10 +4340,11 @@ fn a_join_with_the_state_file_of_a_replaced_session_names_that_holder() {
     );
 }
 
-/// `join_gossip` on a replaced session takes the member back with the same state file, and the other session is
-/// told. Nothing joins again on its own, so 2 sessions with 1 key do not push each other out in turns.
+/// A replaced member comes back only when its agent leaves and joins again, which its text ties to the yes of the
+/// user. `join_gossip` alone is refused. Nothing joins again on its own, so 2 sessions with 1 key do not push each
+/// other out in turns.
 #[test]
-fn only_join_gossip_takes_a_replaced_member_back() {
+fn a_replaced_member_comes_back_only_after_a_leave() {
     let mut session = replaced_session();
     let event = superseded_event(&mut session.first, 100);
     assert_eq!(event["run"], session.newer, "{event}");
@@ -4357,17 +4374,37 @@ fn only_join_gossip_takes_a_replaced_member_back() {
         );
     }
 
-    let joined = session.first.tool_call(
+    let alone = session.first.tool_call(
         400,
         "join_gossip",
         &serde_json::json!({ "gossip": session.mesh }),
     );
+    let refusal = tool_error(&alone)
+        .unwrap_or_else(|| panic!("the join takes the member back with no leave: {alone}"));
+    assert!(refusal.contains("ask your user first"), "{refusal}");
+    let kept = room_of(&mut session.first, 401);
+    assert_eq!(pid_of(&kept), session.daemon, "the daemon was stopped");
+    assert_eq!(kept["superseded_by"], session.newer, "{kept}");
+
+    let left = session
+        .first
+        .tool_call(402, "leave_gossip", &serde_json::json!({}));
     assert_eq!(
-        tool_error(&joined),
+        tool_error(&left),
         None,
-        "the replaced session joins again"
+        "the leave that the refusal asks for"
     );
-    let room = room_of(&mut session.first, 401);
+    let joined = session.first.tool_call(
+        403,
+        "join_gossip",
+        &serde_json::json!({
+            "gossip": session.mesh,
+            "nickname": named_after(&refusal, "nickname"),
+            "state_file": named_after(&refusal, "state file"),
+        }),
+    );
+    assert_eq!(tool_error(&joined), None, "the join after the leave");
+    let room = room_of(&mut session.first, 404);
     assert_eq!(room["superseded_by"], serde_json::Value::Null, "{room}");
     assert_eq!(room["nickname"], "member", "another name: {room}");
     assert_ne!(pid_of(&room), session.daemon, "no new daemon");
