@@ -1765,6 +1765,10 @@ JSON EVENTS
               give. Nothing joins again by itself. It is visible and it wakes
               a parked `poll --long`.
 
+              state get, meta get and topology still answer, from what this
+              daemon last saw: those answers have superseded_by, and doctor
+              marks the session.
+
                  {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `word-word`."}
 
        events_lost

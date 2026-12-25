@@ -651,15 +651,29 @@ impl IpcRequest<'_> {
     }
 
     fn state_get(self) {
-        let _ = self.resp_tx.send(state_get_response(self.state));
+        let response = state_get_response(self.state);
+        self.answer_from_view(response);
     }
 
     fn meta_get(self) {
-        let _ = self.resp_tx.send(meta_get_response(self.state));
+        let response = meta_get_response(self.state);
+        self.answer_from_view(response);
     }
 
     fn topology(self) {
-        let _ = self.resp_tx.send(topology_response(self.state));
+        let response = topology_response(self.state);
+        self.answer_from_view(response);
+    }
+
+    /// A replaced daemon is no member, so what it answers from its view is what it last saw. The answer names the
+    /// newer run.
+    fn answer_from_view(self, mut answer: ViewAnswer) {
+        if let Some(newer) = self.state.superseded_by() {
+            answer.insert("superseded_by".to_owned(), newer.into());
+        }
+        let _ = self
+            .resp_tx
+            .send(serde_json::Value::Object(answer).to_string());
     }
 
     fn info(self) {
@@ -856,6 +870,14 @@ fn state_merge_response(outcome: anyhow::Result<()>) -> String {
     }
 }
 
+/// An answer from the view, as fields: `answer_from_view` can add one and writes the text once.
+type ViewAnswer = serde_json::Map<String, serde_json::Value>;
+
+fn view_answer<const N: usize>(fields: [(&str, serde_json::Value); N]) -> ViewAnswer {
+    let fields = [("ok", true.into())].into_iter().chain(fields);
+    fields.map(|(key, value)| (key.to_owned(), value)).collect()
+}
+
 /// Serialize the topology of this daemon for the `topology` IPC query:
 /// `{"ok":true,"topology":{self_id, edges:[…]},"cap":{…},"links":[…],
 /// "endpoints":[{pubkey, nickname, endpoint}]}`. `topology` is the multihop link-state
@@ -864,7 +886,7 @@ fn state_merge_response(outcome: anyhow::Result<()>) -> String {
 /// the first hop, the neighbor flag, the pinned flag and the extra flag. `endpoints` maps the
 /// endpoint ids of the edges to roster members by key. A nickname that two live members hold names
 /// no single endpoint, so it has no row.
-fn topology_response(state: &EventLoopState) -> String {
+fn topology_response(state: &EventLoopState) -> ViewAnswer {
     let snapshot = state.topology_snapshot();
     let graph = snapshot.graph.as_ref().map_or_else(
         || serde_json::json!({"self_id": "", "edges": []}),
@@ -892,14 +914,12 @@ fn topology_response(state: &EventLoopState) -> String {
     let endpoints = endpoint_entries(&candidates, &live, |nickname| {
         state.peer_endpoint(nickname).map(|id| id.to_string())
     });
-    serde_json::json!({
-        "ok": true,
-        "topology": graph,
-        "cap": cap,
-        "links": links,
-        "endpoints": endpoints,
-    })
-    .to_string()
+    view_answer([
+        ("topology", graph),
+        ("cap", cap),
+        ("links", links),
+        ("endpoints", endpoints.into()),
+    ])
 }
 
 /// A roster member, as the `endpoints` rule of the topology reply reads it.
@@ -936,10 +956,8 @@ fn endpoint_entries(
 }
 
 /// The `agent-gossip state get` response: the derived document.
-fn state_get_response(state: &EventLoopState) -> String {
-    let document = state.view(Channel::State);
-    let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
-    format!(r#"{{"ok":true,"document":{doc_json}}}"#)
+fn state_get_response(state: &EventLoopState) -> ViewAnswer {
+    view_answer([("document", state.view(Channel::State))])
 }
 
 /// The `meta` document plus the author keys whose entry no longer names a
@@ -954,18 +972,17 @@ fn state_get_response(state: &EventLoopState) -> String {
 /// into) and, worse, invites a `get` → edit → `merge` round-trip to write the
 /// trimmed view back as if it were truth. `absent` is derived, so it cannot
 /// travel that path.
-fn meta_get_response(state: &EventLoopState) -> String {
+fn meta_get_response(state: &EventLoopState) -> ViewAnswer {
     let MetaView {
         document,
         absent,
         members,
     } = meta_view(state);
-    let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
-    let absent_json = serde_json::to_string(&absent).unwrap_or_else(|_| "[]".to_owned());
-    let members_json = serde_json::to_string(&members).unwrap_or_else(|_| "{}".to_owned());
-    format!(
-        r#"{{"ok":true,"document":{doc_json},"absent":{absent_json},"members":{members_json}}}"#
-    )
+    view_answer([
+        ("document", document),
+        ("absent", absent.into()),
+        ("members", members.into_iter().collect()),
+    ])
 }
 
 /// The meta document and the slots of its `absent` entries, for the CLI and the MCP surface

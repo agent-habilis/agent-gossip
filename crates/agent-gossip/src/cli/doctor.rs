@@ -332,14 +332,22 @@ fn capability_checks(capability: &NetworkCapability) -> Vec<Check> {
 async fn active_meshes_section() -> Section {
     let mut checks = Vec::new();
     for info in info_response::live_daemons().await {
-        let detail = format!(
-            "{} · <{}> · {} {}",
-            info.gossip,
-            info.nickname,
-            info.peer_count,
-            plural(info.peer_count, "member", "members"),
-        );
-        checks.push(Check::new(&format!("#{}", info.name), Verdict::Ok, &detail));
+        let (verdict, state) = match info.superseded_by {
+            Some(_) => (
+                Verdict::Warn,
+                "replaced by a newer session, leave it".to_owned(),
+            ),
+            None => (
+                Verdict::Ok,
+                format!(
+                    "{} {}",
+                    info.peer_count,
+                    plural(info.peer_count, "member", "members")
+                ),
+            ),
+        };
+        let detail = format!("{} · <{}> · {state}", info.gossip, info.nickname);
+        checks.push(Check::new(&format!("#{}", info.name), verdict, &detail));
     }
     if checks.is_empty() {
         checks.push(Check::bare(

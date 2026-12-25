@@ -5258,6 +5258,40 @@ fn relative_to_the_test_folder(path: &std::path::Path) -> PathBuf {
     )
 }
 
+/// A replaced node is no member, so each answer from its view is what it last saw. The answer names the newer run.
+fn assert_the_views_of_a_replaced_node_name_the_newer_run(mesh: &str) {
+    let session = ["--gossip", mesh, "--nickname", "keyed-s"];
+    for command in [&["state", "get"][..], &["meta", "get"], &["topology"]] {
+        let out = common::test_cmd()
+            .args(command)
+            .args(session)
+            .output()
+            .expect("the test binary spawns");
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("{command:?} answers no JSON ({error}): {out:?}"));
+        assert!(
+            answer["superseded_by"].is_u64(),
+            "{command:?} of a replaced node does not name the newer run: {answer}"
+        );
+    }
+    let mut draw = common::test_cmd();
+    draw.arg("topology").args(session).arg("--draw");
+    let drawn = draw.output().expect("the test binary spawns");
+    assert!(
+        String::from_utf8_lossy(&drawn.stderr).contains("replaced by a newer session"),
+        "the drawing of a replaced node does not say so: {drawn:?}"
+    );
+    let report = common::test_cmd()
+        .args(["doctor", "--no-probe", "--output", "json"])
+        .output()
+        .expect("the test binary spawns");
+    let report = String::from_utf8_lossy(&report.stdout);
+    assert!(
+        report.contains("replaced by a newer session"),
+        "doctor shows a replaced node as a good one: {report}"
+    );
+}
+
 /// The replaced node tells its agent what happened: in an event, at each send, and at each later read.
 fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
     let told = holds_within(RECOVERY_TIMEOUT, || {
@@ -5721,6 +5755,8 @@ fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() 
         named_state.is_absolute(),
         "from another folder a join with {named_state:?} takes another file"
     );
+    assert_the_views_of_a_replaced_node_name_the_newer_run(&mesh);
+
     let second_takes = holds_within(CONNECT_TIMEOUT, || {
         let _ = common::test_cmd()
             .env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)

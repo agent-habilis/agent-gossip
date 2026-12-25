@@ -4236,6 +4236,20 @@ fn a_replaced_session_reads_it_and_still_sees_and_leaves_its_daemon() {
         "it has no peer: {info}"
     );
 
+    for (id, tool) in [(206, "get_state"), (207, "get_meta")] {
+        let view = first.tool_call(id, tool, &serde_json::json!({}));
+        let view = tool_result_json(&view).expect("a read of a view answers");
+        assert_eq!(view["superseded_by"], newer, "{tool}: {view}");
+    }
+    let drawn = first.tool_call(208, "gossip_topology", &serde_json::json!({}));
+    let drawn = tool_result_json(&drawn).expect("gossip_topology answers");
+    assert!(
+        drawn["warnings"]
+            .to_string()
+            .contains("replaced by a newer session"),
+        "gossip_topology: {drawn}"
+    );
+
     let left = first.tool_call(205, "leave_gossip", &serde_json::json!({}));
     let left = tool_result_json(&left).expect("leave_gossip answers");
     assert_eq!(left["ok"], true, "{left}");

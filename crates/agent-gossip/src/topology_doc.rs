@@ -55,6 +55,8 @@ pub(crate) struct TopologyDoc {
     pub edges: Vec<EdgeView>,
     /// The links that no roster row owns.
     pub orphan_links: Vec<OrphanLink>,
+    /// A newer run of this member replaced the daemon: it is no member and has no peer.
+    pub replaced: bool,
 }
 
 /// A link to an endpoint that no roster row owns. `nickname` is the one that the link carries.
@@ -77,6 +79,7 @@ impl TopologyDoc {
             let endpoint = entry.and_then(|found| found["endpoint"].as_str());
             endpoint.map(str::to_owned)
         };
+        let replaced = !peers["superseded_by"].is_null();
         let peers: Vec<PeerView> = items(&peers["peers"])
             .iter()
             .map(|row| peer_view(row, &endpoint_of))
@@ -93,6 +96,7 @@ impl TopologyDoc {
             peers,
             edges,
             orphan_links: Vec::new(),
+            replaced,
         };
         doc.take_links(items(&topology["links"]));
         doc
@@ -239,6 +243,11 @@ fn widest(texts: &[String]) -> usize {
 /// The problems of the document, one line each, `warning: ...`.
 pub(crate) fn warnings(doc: &TopologyDoc) -> Vec<String> {
     let mut lines = Vec::new();
+    if doc.replaced {
+        lines.push(
+            "warning: this session is replaced by a newer session, so it is no member".to_owned(),
+        );
+    }
     if doc.self_id.is_empty() {
         lines.push("warning: multihop is off, the mesh view is empty".to_owned());
     }

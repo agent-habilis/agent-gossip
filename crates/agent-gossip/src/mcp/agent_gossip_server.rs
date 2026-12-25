@@ -630,7 +630,7 @@ impl AgentGossipServer {
             .get("peers")
             .cloned()
             .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let mut info = serde_json::json!({
+        let info = serde_json::json!({
             "gossip": mesh.gossip,
             "name": mesh.name,
             "nickname": mesh.nickname,
@@ -638,10 +638,7 @@ impl AgentGossipServer {
             "peer_count": peer_count,
             "peers": peers,
         });
-        if let Some(newer) = parsed.get("superseded_by") {
-            info["superseded_by"] = newer.clone();
-        }
-        ok_json(info)
+        ok_json(naming_newer_run(&parsed, info))
     }
 
     #[tool(
@@ -852,7 +849,8 @@ impl AgentGossipServer {
             )
             .await?;
         let parsed = parse_ipc_reply(&raw)?;
-        ok_json(serde_json::json!({ "document": parsed["document"] }))
+        let view = serde_json::json!({ "document": parsed["document"] });
+        ok_json(naming_newer_run(&parsed, view))
     }
 
     #[tool(
@@ -885,11 +883,12 @@ impl AgentGossipServer {
             )
             .await?;
         let parsed = parse_ipc_reply(&raw)?;
-        ok_json(serde_json::json!({
+        let view = serde_json::json!({
             "document": parsed["document"],
             "absent": parsed["absent"],
             "members": parsed["members"],
-        }))
+        });
+        ok_json(naming_newer_run(&parsed, view))
     }
 
     #[tool(
@@ -917,6 +916,14 @@ impl AgentGossipServer {
             "warnings": warnings(&doc),
         }))
     }
+}
+
+/// `result`, with the newer run of the member if the daemon of `reply` names one.
+fn naming_newer_run(reply: &serde_json::Value, mut result: serde_json::Value) -> serde_json::Value {
+    if let Some(newer) = reply.get("superseded_by") {
+        result["superseded_by"] = newer.clone();
+    }
+    result
 }
 
 impl ServerHandler for AgentGossipServer {
