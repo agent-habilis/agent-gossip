@@ -252,21 +252,19 @@ fn log_unless_done(delivered: Delivered, failure_log: FailureLog) {
     }
 }
 
-/// Answer a session request once its sends have an outcome. Returns whether a send started.
+/// Answer a session request once its sends have an outcome.
 fn answer_when_sent(
     outcome: anyhow::Result<(Authored, Vec<Decided>)>,
     response: Sender<anyhow::Result<Authored>>,
-) -> bool {
+) {
     match outcome {
         Ok((message, pending)) => {
             when_sent(pending, move |verdict| {
                 let _ = response.send(verdict.map(|()| message));
             });
-            true
         }
         Err(error) => {
             let _ = response.send(Err(error));
-            false
         }
     }
 }
@@ -2442,14 +2440,13 @@ struct SessionScope<'caller> {
     output: &'caller emission::Output,
 }
 
-/// Broadcast one chat body and give the outcome to the requester. Returns
-/// whether the broadcast went out.
+/// Broadcast one chat body and give the outcome to the requester.
 async fn session_broadcast(
     body: MessageBody,
     response: Sender<anyhow::Result<Authored>>,
     scope: SessionScope<'_>,
     state: &mut EventLoopState,
-) -> bool {
+) {
     let params = BroadcastParams {
         mesh: scope.mesh,
         author: scope.author,
@@ -2458,9 +2455,7 @@ async fn session_broadcast(
     let outcome = send_broadcast(params, state, scope.sender, scope.output)
         .await
         .map(|(_id, message)| message);
-    let sent_ok = outcome.is_ok();
     let _ = response.send(outcome);
-    sent_ok
 }
 
 /// The fields of a [`SessionRequest::Msg`].
@@ -2471,7 +2466,7 @@ async fn session_msg(
     scope: SessionScope<'_>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
-) -> bool {
+) {
     let SessionMsg(to, body, response) = request;
     let outcome = send_msg(
         MsgParams {
@@ -2489,7 +2484,7 @@ async fn session_msg(
     answer_when_sent(
         outcome.map(|(_id, message, pending)| (message, pending)),
         response,
-    )
+    );
 }
 
 /// A status leg that the worker's agent asked for, through MCP, the CLI or an in-process session:
@@ -2558,7 +2553,7 @@ async fn session_task_status(
     scope: SessionScope<'_>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
-) -> bool {
+) {
     let SessionTaskStatus(task_id, leg, response) = request;
     let outcome = emit_agent_task_status(
         TaskStatusParams {
@@ -2574,7 +2569,7 @@ async fn session_task_status(
         scope.output,
     )
     .await;
-    answer_when_sent(outcome, response)
+    answer_when_sent(outcome, response);
 }
 
 /// The fields of a [`SessionRequest::TaskArtifact`].
@@ -2590,7 +2585,7 @@ async fn session_task_artifact(
     scope: SessionScope<'_>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
-) -> bool {
+) {
     let SessionTaskArtifact(task_id, text, file, response) = request;
     let outcome = emit_agent_task_artifact(
         TaskArtifactEmitParams {
@@ -2606,7 +2601,7 @@ async fn session_task_artifact(
         scope.output,
     )
     .await;
-    answer_when_sent(outcome, response)
+    answer_when_sent(outcome, response);
 }
 
 /// The fields of a [`SessionRequest::Poll`].
@@ -2667,20 +2662,13 @@ async fn session_a2a_call(
 /// A merge into one channel document and the requester's answer.
 struct SessionMerge(Channel, serde_json::Value, Sender<anyhow::Result<()>>);
 
-/// Merge into a channel document and broadcast it. Returns whether the merge
-/// went out.
-async fn session_merge(
-    request: SessionMerge,
-    scope: SessionScope<'_>,
-    state: &mut EventLoopState,
-) -> bool {
+/// Merge into a channel document and broadcast it.
+async fn session_merge(request: SessionMerge, scope: SessionScope<'_>, state: &mut EventLoopState) {
     let SessionMerge(channel, merge, response) = request;
     let merge_ctx = MergeCtx::new(scope.mesh, scope.author, scope.sender, scope.output);
     let outcome =
         broadcast_state_merge(state, StateMergeParams::new(merge_ctx, channel, merge)).await;
-    let sent = outcome.is_ok();
     let _ = response.send(outcome.map_err(anyhow::Error::from));
-    sent
 }
 
 /// One typed in-process request plus the identity + app state it's served
@@ -2719,14 +2707,12 @@ async fn session_ping(
 /// Handle one typed in-process [`SessionRequest`] (in-process). `Send`
 /// broadcasts via the shared helper and echoes the canonical [`Message`]
 /// back on the oneshot; `Poll` returns the join-horizon-filtered buffer.
-/// Returns `true` if anything was broadcast so the caller can refresh
-/// `last_sent_at` (mirrors `handle_ipc_command`).
 pub(crate) async fn handle_session_request(
     params: SessionRequestParams<'_>,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
     output: &emission::Output,
-) -> bool {
+) {
     let SessionRequestParams {
         request,
         mesh,
@@ -2743,10 +2729,10 @@ pub(crate) async fn handle_session_request(
     retain_sent_legs(app, state);
     match request {
         SessionRequest::Broadcast { body, response } => {
-            session_broadcast(body, response, scope, state).await
+            session_broadcast(body, response, scope, state).await;
         }
         SessionRequest::Msg { to, body, response } => {
-            session_msg(SessionMsg(to, body, response), scope, app, state).await
+            session_msg(SessionMsg(to, body, response), scope, app, state).await;
         }
         SessionRequest::Poll {
             after,
@@ -2754,7 +2740,6 @@ pub(crate) async fn handle_session_request(
             response,
         } => {
             session_poll(SessionPoll(after, long, response), context, app, state).await;
-            false
         }
         SessionRequest::TaskStatus {
             task_id,
@@ -2762,7 +2747,7 @@ pub(crate) async fn handle_session_request(
             response,
         } => {
             let fields = SessionTaskStatus(task_id, leg, response);
-            session_task_status(fields, scope, app, state).await
+            session_task_status(fields, scope, app, state).await;
         }
         SessionRequest::TaskArtifact {
             task_id,
@@ -2771,37 +2756,32 @@ pub(crate) async fn handle_session_request(
             response,
         } => {
             let fields = SessionTaskArtifact(task_id, text, file, response);
-            session_task_artifact(fields, scope, app, state).await
+            session_task_artifact(fields, scope, app, state).await;
         }
         SessionRequest::Peers { response } => {
             let _ = response.send(state.roster_snapshot());
-            false
         }
         SessionRequest::StateMerge { merge, response } => {
-            session_merge(SessionMerge(Channel::State, merge, response), scope, state).await
+            session_merge(SessionMerge(Channel::State, merge, response), scope, state).await;
         }
         SessionRequest::StateGet { response } => {
             let _ = response.send(state.view(Channel::State));
-            false
         }
         SessionRequest::MetaMerge { merge, response } => {
-            session_merge(SessionMerge(Channel::Meta, merge, response), scope, state).await
+            session_merge(SessionMerge(Channel::Meta, merge, response), scope, state).await;
         }
         #[cfg(feature = "test-node")]
         SessionRequest::OwnKey { response } => {
             let _ = response.send(state.identity().author_key());
-            false
         }
         SessionRequest::MetaGet { response } => {
             let _ = response.send(ipc_command::meta_view(state));
-            false
         }
         // The round carries the responder, and the engine delivers the RTT rows
         // through it at the deadline. The IPC `Ping` handler passes no responder
         // and emits the `ping_report` event instead.
         SessionRequest::Ping { response } => {
             session_ping(response, state, context).await;
-            true
         }
         SessionRequest::A2aCall {
             peer,
@@ -2812,7 +2792,6 @@ pub(crate) async fn handle_session_request(
         } => {
             let fields = SessionA2aCall(peer, method, rpc_params, timeout, response);
             session_a2a_call(fields, scope, app, state).await;
-            true
         }
         // Raw injection (adversarial only): broadcast the bytes verbatim, no
         // signing or chain stamping — a malicious/crafted message on the wire.
@@ -2821,7 +2800,6 @@ pub(crate) async fn handle_session_request(
             // The bytes go on the wire as given; see `inject_raw_frame`.
             let outcome = inject_raw_frame(bytes, scope.sender).await;
             let _ = response.send(outcome);
-            false
         }
         // Simulated stream end (adversarial only): indistinguishable from
         // the real `None` arm as far as the event loop is concerned.
@@ -2829,30 +2807,25 @@ pub(crate) async fn handle_session_request(
         SessionRequest::SeverGossip => {
             state.sever_gossip();
             tracing::warn!("gossip stream severed (adversarial); heal arm will resubscribe");
-            false
         }
         #[cfg(feature = "adversarial")]
         SessionRequest::ShardsResent { response } => {
             let _ = response.send(app.shards_resent);
-            false
         }
         #[cfg(feature = "adversarial")]
         SessionRequest::DropTaskLegs { count, response } => {
             app.legs_to_drop = count;
             let _ = response.send(());
-            false
         }
         #[cfg(feature = "adversarial")]
         SessionRequest::SealKeyOf { key, response } => {
             let _ = response.send(state.seal_key_of(&key).copied());
-            false
         }
         // Reassembly accounting snapshot (adversarial only) for the
         // shard-budget tripwires.
         #[cfg(feature = "adversarial")]
         SessionRequest::ReassemblyStats { response } => {
             let _ = response.send(state.reassembly_mut().stats());
-            false
         }
     }
 }

@@ -275,7 +275,7 @@ struct A2aCallRequest {
 }
 
 impl IpcRequest<'_> {
-    async fn broadcast(self, body: MessageBody) -> bool {
+    async fn broadcast(self, body: MessageBody) {
         let Self {
             resp_tx,
             output,
@@ -303,16 +303,14 @@ impl IpcRequest<'_> {
         {
             Ok((msg_id, message)) => {
                 let _ = resp_tx.send(json_ok_record(&msg_id, &message, state, author));
-                true
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn direct_message(self, to: Nickname, body: MessageBody) -> bool {
+    async fn direct_message(self, to: Nickname, body: MessageBody) {
         let Self {
             resp_tx,
             output,
@@ -347,16 +345,14 @@ impl IpcRequest<'_> {
                     json_ok_record(&msg_id, &message, state, author),
                     pending,
                 );
-                true
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn task_status(self, task_id: TaskId, leg: WorkerLeg) -> bool {
+    async fn task_status(self, task_id: TaskId, leg: WorkerLeg) {
         let Self {
             resp_tx,
             output,
@@ -389,16 +385,14 @@ impl IpcRequest<'_> {
             Ok((message, pending)) => {
                 let ok = json_ok_record(&message.id, &message, state, author);
                 respond_when_sent(resp_tx, ok, pending);
-                true
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn task_artifact(self, task_id: TaskId, text: String, file: Option<FileRef>) -> bool {
+    async fn task_artifact(self, task_id: TaskId, text: String, file: Option<FileRef>) {
         let Self {
             resp_tx,
             output,
@@ -431,16 +425,14 @@ impl IpcRequest<'_> {
             Ok((message, pending)) => {
                 let ok = json_ok_record(&message.id, &message, state, author);
                 respond_when_sent(resp_tx, ok, pending);
-                true
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn poll(self, read: PollRead) -> bool {
+    async fn poll(self, read: PollRead) {
         let Self {
             resp_tx,
             state,
@@ -454,34 +446,31 @@ impl IpcRequest<'_> {
             && let Err(refusal) = state.refuse_if_superseded()
         {
             let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
-            return false;
+            return;
         }
         // Surfaced-events ring, seq-cursored. Each event renders to the
         // *same* JSON line the live `--output json` stream emits (via
         // `surfaced_event_json`), with its `seq` flattened in so the client
         // advances `--after`. `poll_or_register` responds now if events are
         // buffered, else (with `long`) parks a waiter the loop fulfills
-        // on the next surfaced event or expires at the park cap. A parked
-        // waiter broadcasts nothing → `false`.
+        // on the next surfaced event or expires at the park cap.
         app.surfaced.poll_or_register(PollOrRegisterParams {
             read,
             now: tokio::time::Instant::now(),
             responder: PollResponder::Json(resp_tx),
         });
         receipt::send_read_receipts(app, state, context).await;
-        false
     }
 
-    fn task_list(self) -> bool {
+    fn task_list(self) {
         let response = self.app.task_list_document().unwrap_or_else(|| {
             serde_json::json!({ "ok": false, "error": "this daemon keeps no task list" })
                 .to_string()
         });
         let _ = self.resp_tx.send(response);
-        false
     }
 
-    async fn ack(self, through: u64) -> bool {
+    async fn ack(self, through: u64) {
         let Self {
             resp_tx,
             state,
@@ -493,18 +482,16 @@ impl IpcRequest<'_> {
         receipt::send_read_receipts(app, state, context).await;
         let _ = resp_tx
             .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());
-        false
     }
 
-    fn withdraw_pull(self, id: u64) -> bool {
+    fn withdraw_pull(self, id: u64) {
         self.app.surfaced.withdraw_pull(id);
         let _ = self
             .resp_tx
             .send(serde_json::json!({ "ok": true }).to_string());
-        false
     }
 
-    async fn ping(self, wait: bool) -> bool {
+    async fn ping(self, wait: bool) {
         let Self {
             resp_tx,
             state,
@@ -522,33 +509,32 @@ impl IpcRequest<'_> {
                 let _ = resp_tx.send(json_ack());
             }
             tracing::debug!(wait, "IPC ping command joined the waited round in flight");
-            return false;
+            return;
         }
         if wait {
             let (tx, rx) = oneshot::channel();
             if let Err(refusal) = start_ping_round(state, context, Some(tx)).await {
                 let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
-                return false;
+                return;
             }
             app.waited_ping
                 .arm(rx, format_ping_reply, json_error("ping round canceled"));
             app.waited_ping
                 .join(resp_tx, json_error("too many pings wait on this round"));
             tracing::debug!("IPC ping (wait) command received; round armed");
-            return true;
+            return;
         }
         // The engine arms the round and broadcasts the first probe, and its event loop sends the
         // second. CLI/IPC consumes the round's `ping_report` event, so there is no responder.
         if let Err(refusal) = start_ping_round(state, context, None).await {
             let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
-            return false;
+            return;
         }
         tracing::debug!("IPC ping command received; round armed");
         let _ = resp_tx.send(json_ack());
-        true
     }
 
-    async fn peers(self) -> bool {
+    async fn peers(self) {
         let Self {
             resp_tx,
             state,
@@ -572,7 +558,7 @@ impl IpcRequest<'_> {
                 })
                 .to_string(),
             );
-            return false;
+            return;
         }
         let HandlerCtx {
             mesh,
@@ -592,10 +578,9 @@ impl IpcRequest<'_> {
         )
         .await;
         respond_with_paths(state, endpoint, readers, resp_tx);
-        false
     }
 
-    async fn a2a_call(self, call: A2aCallRequest) -> bool {
+    async fn a2a_call(self, call: A2aCallRequest) {
         let Self {
             resp_tx,
             state,
@@ -635,10 +620,9 @@ impl IpcRequest<'_> {
             sender,
         )
         .await;
-        true
     }
 
-    async fn merge(self, channel: Channel, merge: serde_json::Value) -> bool {
+    async fn merge(self, channel: Channel, merge: serde_json::Value) {
         let Self {
             resp_tx,
             output,
@@ -658,31 +642,27 @@ impl IpcRequest<'_> {
             StateMergeParams::new(MergeCtx::new(mesh, author, sender, output), channel, merge),
         )
         .await;
-        let (response, broadcast) = state_merge_response(outcome.map_err(anyhow::Error::from));
+        let response = state_merge_response(outcome.map_err(anyhow::Error::from));
         // Only this agent writes its own meta entry: through this IPC merge, or the localhost A2A one.
         if channel == Channel::Meta {
             app.sync_role(state);
         }
         let _ = resp_tx.send(response);
-        broadcast
     }
 
-    fn state_get(self) -> bool {
+    fn state_get(self) {
         let _ = self.resp_tx.send(state_get_response(self.state));
-        false
     }
 
-    fn meta_get(self) -> bool {
+    fn meta_get(self) {
         let _ = self.resp_tx.send(meta_get_response(self.state));
-        false
     }
 
-    fn topology(self) -> bool {
+    fn topology(self) {
         let _ = self.resp_tx.send(topology_response(self.state));
-        false
     }
 
-    fn info(self) -> bool {
+    fn info(self) {
         let HandlerCtx { mesh, author, .. } = *self.context;
         // The `doctor` identity probe. `peer_count` counts the roster plus this daemon, as
         // `peers`, the state file and MCP `gossip_info` do.
@@ -707,12 +687,10 @@ impl IpcRequest<'_> {
             response["superseded_by"] = newer.into();
         }
         let _ = self.resp_tx.send(response.to_string());
-        false
     }
 
-    fn invite(self, ttl: u64) -> bool {
+    fn invite(self, ttl: u64) {
         let _ = self.resp_tx.send(invite_response(self.state, ttl));
-        false
     }
 }
 
@@ -738,14 +716,12 @@ fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<
     });
 }
 
-/// Returns `true` if the handler broadcast anything, so the caller
-/// can refresh `last_sent_at` for heartbeat suppression.
 pub(crate) async fn handle_ipc_command(
     request: habilis_network::embed::IpcRequest<'_, IpcCommand>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
-) -> bool {
+) {
     let command = request.command;
     let resp_tx = request.response;
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
@@ -761,13 +737,13 @@ pub(crate) async fn handle_ipc_command(
         && cmd_mesh != context.mesh
     {
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
-        return false;
+        return;
     }
     if command.acts_as_member()
         && let Err(refusal) = state.refuse_if_superseded()
     {
         let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
-        return false;
+        return;
     }
     let request = IpcRequest {
         resp_tx,
@@ -780,11 +756,11 @@ pub(crate) async fn handle_ipc_command(
     match command {
         IpcCommand::Broadcast { mesh: _, body } => {
             tracing::debug!("IPC broadcast command received");
-            request.broadcast(body).await
+            request.broadcast(body).await;
         }
         IpcCommand::Msg { mesh: _, to, body } => {
             tracing::debug!("IPC msg command received");
-            request.direct_message(to, body).await
+            request.direct_message(to, body).await;
         }
         IpcCommand::Poll { mesh: _, read } => request.poll(read).await,
         IpcCommand::Ack { mesh: _, through } => request.ack(through).await,
@@ -797,7 +773,7 @@ pub(crate) async fn handle_ipc_command(
             leg,
         } => {
             tracing::debug!(%task_id, state = ?leg.state(), "IPC a2a status command received");
-            request.task_status(task_id, leg).await
+            request.task_status(task_id, leg).await;
         }
         IpcCommand::A2aArtifact {
             mesh: _,
@@ -813,7 +789,7 @@ pub(crate) async fn handle_ipc_command(
                 name: file_name,
                 mime: file_mime,
             });
-            request.task_artifact(task_id, text, file).await
+            request.task_artifact(task_id, text, file).await;
         }
         IpcCommand::Peers { mesh: _ } => request.peers().await,
         IpcCommand::StateMerge { mesh: _, merge } => request.merge(Channel::State, merge).await,
@@ -843,7 +819,7 @@ pub(crate) async fn handle_ipc_command(
                         mime: file_mime,
                     }),
                 })
-                .await
+                .await;
         }
         IpcCommand::Info => request.info(),
         IpcCommand::Invite { mesh: _, ttl } => request.invite(ttl),
@@ -871,12 +847,12 @@ fn invite_response(state: &EventLoopState, ttl: u64) -> String {
 /// broadcast (so the caller can refresh the heartbeat clock). `Ok` is the
 /// broadcast/ack. `Err` is a refusal of the shared state (with its reason and
 /// the way out) or a transport failure.
-fn state_merge_response(outcome: anyhow::Result<()>) -> (String, bool) {
+fn state_merge_response(outcome: anyhow::Result<()>) -> String {
     match outcome {
-        Ok(()) => (json_ack(), true),
+        Ok(()) => json_ack(),
         Err(error) => match StateRefusalReply::of(&error) {
-            Some(reply) => (reply.to_response(), false),
-            None => (json_error(&error.to_string()), false),
+            Some(reply) => reply.to_response(),
+            None => json_error(&error.to_string()),
         },
     }
 }
