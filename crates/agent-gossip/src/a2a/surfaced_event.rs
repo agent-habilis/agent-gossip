@@ -200,7 +200,7 @@ impl SurfacedEvents {
     /// - `after == None` → the whole buffer (a first poll), `missed_before` none.
     /// - `after == Some(seq)` → every event with `seq > after`. `missed_before`
     ///   is `Some(oldest_retained_seq)` when `after` precedes the oldest
-    ///   retained seq *and* is not 0 — i.e. the cursor aged out, so the caller
+    ///   retained seq *and* is above the base — i.e. a cursor of this ring aged out, so the caller
     ///   missed everything below that seq and must re-baseline. The `poll`
     ///   response leads with a `gap` line saying so; it is **not** reported by
     ///   emitting an `info`, which would feed back into this very ring (see

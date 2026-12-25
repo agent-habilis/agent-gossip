@@ -1345,7 +1345,7 @@ test('a gap marker logs the loss, is not an event, and is confirmed with no turn
   await $.session.end({ sessionId: 'gap' } as never);
 
   expect(logged).toContain('💬 <bob> has joined in #gaproom00001');
-  const gapLine = logged.find((line) => line.includes('before seq 40')) ?? '';
+  const gapLine = logged.find((line) => line.includes('older events were lost')) ?? '';
   expect(gapLine).toContain('lost');
   expect(gapLine).toContain('2 events');
   expect(gapLine).toContain('900 bytes');
@@ -1467,8 +1467,8 @@ test('a gap notice is logged once while its waking batch waits for Claude', asyn
   await $.session.end({ sessionId: 'gap-retry' } as never);
 
   expect(submitted).toHaveLength(2);
-  expect(logged.filter((line) => line.includes('before seq 40'))).toHaveLength(1);
-  expect(appended.filter((line) => line.includes('before seq 40')), 'the transcript gets the notice once too').toHaveLength(1);
+  expect(logged.filter((line) => line.includes('older events were lost'))).toHaveLength(1);
+  expect(appended.filter((line) => line.includes('older events were lost')), 'the transcript gets the notice once too').toHaveLength(1);
   expect(seen.acks).toEqual([40]);
 });
 

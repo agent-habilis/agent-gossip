@@ -189,7 +189,7 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
     await harness.start();
     await advance(0);
     const lines = harness.entries.map((entry) => JSON.stringify(entry.data));
-    expect(lines.filter((line) => line.includes('the events before seq 9 were lost')), 'one line for the loss').toHaveLength(1);
+    expect(lines.filter((line) => line.includes('some older events were lost')), 'one line for the loss').toHaveLength(1);
     expect(
       harness.sent.map((message) => message.content),
       'the event after the gap still wakes the agent',
