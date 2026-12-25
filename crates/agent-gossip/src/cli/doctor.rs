@@ -18,7 +18,7 @@ use crate::status as output;
 
 /// Budget for the machine net-report (build endpoint + first completed report).
 const CAPABILITY_TIMEOUT: Duration = Duration::from_secs(6);
-/// Per-rung relay reachability budget for `--mesh` ladder probing.
+/// Per-rung relay reachability budget for `--mesh` relay probing.
 const RUNG_TIMEOUT: Duration = Duration::from_secs(2);
 /// Budget for the `--mesh` rendezvous connect-probe.
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -416,7 +416,7 @@ fn declared_methods_section(mesh: &LockedMesh) -> Section {
             checks.push(Check::new("relay", Verdict::Ok, "disabled"));
         }
         RelayChoice::Pinned => {
-            let rungs: Vec<String> = net::relay_ladder(&lookups.relay_lookup)
+            let rungs: Vec<String> = net::relay_list(&lookups.relay_lookup)
                 .map(|rung| rung.to_string())
                 .collect();
             let rungs = rungs.join(", ");
@@ -426,8 +426,8 @@ fn declared_methods_section(mesh: &LockedMesh) -> Section {
                 &format!("pinned list: {rungs}"),
             ));
         }
-        RelayChoice::Custom(ladder) => {
-            let rungs: Vec<String> = ladder.iter().map(ToString::to_string).collect();
+        RelayChoice::Custom(list) => {
+            let rungs: Vec<String> = list.iter().map(ToString::to_string).collect();
             let rungs = rungs.join(", ");
             checks.push(Check::new(
                 "relay",
@@ -494,11 +494,11 @@ async fn live_reachability_section(mesh: &Mesh) -> Section {
     let lookups = mesh.lookups();
     let mut checks = Vec::new();
 
-    // Relay rungs — show the whole ladder's health, not just the first pick.
-    let ladder: Vec<_> = net::relay_ladder(&lookups.relay_lookup).collect();
+    // Relay rungs — show the health of the whole list, not just the first pick.
+    let relays: Vec<_> = net::relay_list(&lookups.relay_lookup).collect();
     let mut first_reachable = None;
-    if !ladder.is_empty() {
-        for (rung, reachable) in net::probe_ladder(&ladder, RUNG_TIMEOUT).await {
+    if !relays.is_empty() {
+        for (rung, reachable) in net::probe_relay_list(&relays, RUNG_TIMEOUT).await {
             if reachable && first_reachable.is_none() {
                 first_reachable = Some(rung.clone());
             }

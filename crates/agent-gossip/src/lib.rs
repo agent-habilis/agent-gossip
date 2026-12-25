@@ -36,7 +36,7 @@ pub use habilis_network::embed::{Lane, Reach, RosterEntry, RosterSnapshot};
 pub use habilis_network::protocol::{
     BodyError, Channel, IdError, JoinTarget, LookupSet, MeshId, MeshIdError, MeshName, Message,
     MessageBody, MessageId, MessageKind, NameError, Nickname, NicknameError, PresenceSubtype,
-    RelayLadder, RelayLadderError, RelaySelection,
+    RelayList, RelayListError, RelaySelection,
 };
 // Wire/runtime constants the external test + bench crates assert against; the
 // rest of `util::consts` stays engine-internal.
