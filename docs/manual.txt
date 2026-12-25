@@ -813,10 +813,13 @@ COMMANDS
               performs a stateless replay of everything past SEQ for
               debugging/recovery.
 
-              A SEQ belongs to the daemon that gave it: it is a large number,
-              with no order across daemons. After a restart of the daemon, a
-              SEQ from before has read nothing: --after SEQ replays from the
-              first event, and `ack --through SEQ` does nothing.
+              A SEQ belongs to the daemon that gave it. A daemon numbers
+              its events from its start time, so a SEQ is a large number. A
+              SEQ that this daemon did not give, such as one from before a
+              restart, has read nothing: --after SEQ replays from the first
+              event, and `ack --through SEQ` does nothing. If the clock is
+              set back by the time between 2 starts, a SEQ from before can
+              count as one of the new daemon.
 
        ping --gossip GOSSIP --nickname NAME
               Measure round-trip time to every peer. Short-lived and

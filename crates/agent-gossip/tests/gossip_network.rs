@@ -5296,10 +5296,16 @@ fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
         cli_poll(mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
         "the event is not in the buffer for a read from the start"
     );
-    // No news can come, so a read that waits for news says why it ends. A cursor past the latest event of this daemon
-    // waits for news too.
-    let ahead = (latest_seq(mesh, "keyed-s") + 999_999).to_string();
-    for cursor in [&[][..], &["--after", &ahead]] {
+    // A cursor above each event is none that this daemon gave: its read starts at the first event.
+    let above = (latest_seq(mesh, "keyed-s") + 999_999).to_string();
+    assert!(
+        cli_poll(mesh, "keyed-s", Some(&above)).contains(r#""event":"superseded""#),
+        "a cursor that this daemon did not give hides the event"
+    );
+    // No news can come, so a read that waits for news says why it ends. A read after the newest event waits for
+    // news too.
+    let newest = latest_seq(mesh, "keyed-s").to_string();
+    for cursor in [&[][..], &["--after", &newest]] {
         let mut wait = common::test_cmd();
         wait.args(["poll", "--gossip", mesh, "--nickname", "keyed-s"]);
         wait.args(["--long", "--max-secs", "5"]).args(cursor);
@@ -5585,7 +5591,7 @@ fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
 
     let _second = start_keyed_node(&spec, false, &stderr);
     assert!(hears("after-restart"), "the anchor is not heard");
-    // The draw of the daemon before is random, so the case where it is the larger one is made here.
+    // The clock can be set back between the 2 starts, so a cursor above each `seq` of this run is made here.
     let later = (latest_seq(&mesh, "keyed-c") + (1 << 32)).to_string();
     let mut wrong = Vec::new();
     for cursor in [&earlier, &later] {

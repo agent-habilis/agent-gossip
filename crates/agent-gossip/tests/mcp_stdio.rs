@@ -1347,9 +1347,9 @@ fn send_empty_body_works() {
 
 #[test]
 fn fetch_messages_with_out_of_range_after_is_graceful() {
-    // A cursor past the newest seq (nothing newer) returns an empty batch
-    // without crashing; `after: 0` returns the whole buffer. Both must be
-    // well-formed arrays.
+    // A cursor past the newest seq is none that this daemon gave, so it has
+    // read nothing and returns the buffer from the first event; `after: 0`
+    // does the same. Both must be well-formed arrays.
     let mut client = McpClient::spawn();
     client.create_and_get_mesh(110);
     let _ = client.tool_call(111, "send_broadcast", &serde_json::json!({ "text": "a" }));
@@ -1369,9 +1369,9 @@ fn fetch_messages_with_out_of_range_after_is_graceful() {
         &serde_json::json!({ "after": latest + 1_000_000 }),
     ))
     .expect("fetch with far-future cursor");
-    assert!(
-        far_future["messages"].as_array().is_some_and(Vec::is_empty),
-        "a cursor past the newest seq returns an empty batch"
+    assert_eq!(
+        far_future["messages"], held["messages"],
+        "a cursor past the newest seq reads from the first event"
     );
 
     let from_start = tool_result_json(&client.tool_call(

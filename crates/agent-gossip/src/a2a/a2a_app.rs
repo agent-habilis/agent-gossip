@@ -330,7 +330,7 @@ impl A2aApp {
         } = io;
         let mut app = Self::with_surfacing(output, Some((surfaced_rx, tap)));
         app.named_state_file = startup.state_file;
-        app.surfaced = SurfacedState::starting(SeqBase::drawn());
+        app.surfaced = SurfacedState::starting(SeqBase::now());
         app
     }
 
@@ -1113,6 +1113,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
+    use crate::a2a::seq_base::SeqBase;
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, node, tuning, wire};
@@ -1157,6 +1158,19 @@ mod tests {
             queued,
             tuning::SURFACED_TAP_CAP,
             "10 times the cap was offered before one drain: the channel must not grow past the cap"
+        );
+    }
+
+    /// A run that counts from a fixed value gives the `seq` numbers of the run before it.
+    #[test]
+    fn a_new_app_numbers_its_events_from_the_clock() {
+        let before = SeqBase::now().before_first();
+        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        // No event has the `seq` 0, so the `ack` moves nothing and answers where the cursor starts.
+        let start = app.surfaced.ack(0, tokio::time::Instant::now());
+        assert!(
+            start >= before,
+            "started at {start}, the clock showed {before}"
         );
     }
 
