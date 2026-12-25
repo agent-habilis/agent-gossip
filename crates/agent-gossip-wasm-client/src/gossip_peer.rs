@@ -33,7 +33,7 @@ impl GossipPeer {
     /// # Errors
     /// Endpoint bind failure, or no reachable relay.
     pub async fn create(nickname: Option<String>) -> Result<GossipPeer, JsValue> {
-        // The relay ladder is the load-bearing leg: it is the only one a tab
+        // The relay list is the load-bearing leg: it is the only one a tab
         // has, and the rendezvous homes on it.
         let config = MeshConfig::new(
             LookupOpts::public_preset(),

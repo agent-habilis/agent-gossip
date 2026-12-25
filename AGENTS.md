@@ -139,7 +139,7 @@ than by the engine's internal topology.
 
 Those seven are not the whole surface. `lib.rs` also re-exports the `iroh` crate
 whole (the app imports `habilis_network::iroh` in eight-plus files), `async_trait`,
-`VERSION`, the relay ladders, and the two address-lookup crates. Treat the table
+`VERSION`, the relay lists, and the two address-lookup crates. Treat the table
 as the map of what a consumer normally reaches for, not as an exhaustive list of
 what is public.
 
