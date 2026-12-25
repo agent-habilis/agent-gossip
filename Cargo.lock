@@ -1689,8 +1689,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1719,6 +1719,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "signal-hook",
  "tokio",
  "tracing",
  "uuid",
@@ -1728,8 +1729,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-chunks"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "blake3",
  "js-sys",
@@ -1741,8 +1742,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-doc"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "bs58",
  "habilis-network-chunks",
@@ -1755,8 +1756,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1777,16 +1778,16 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-iroh-transport-util"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "iroh",
 ]
 
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1813,8 +1814,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-logging"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "habilis-network-protocol",
  "habilis-network-util",
@@ -1824,8 +1825,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-protocol"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1849,8 +1850,8 @@ dependencies = [
 
 [[package]]
 name = "habilis-network-util"
-version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.10.1#8c9835a2c583ef60af35625ff7cdb4e7e3bf0f4c"
+version = "0.10.2"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
 dependencies = [
  "libc",
  "rustix",
@@ -4434,6 +4435,16 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
 
 [[package]]
 name = "signal-hook-registry"
