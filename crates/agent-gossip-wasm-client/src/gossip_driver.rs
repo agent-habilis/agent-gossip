@@ -255,7 +255,7 @@ impl NodeDriver for GossipDriver {
         text: Self::Session,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
-    ) -> bool {
+    ) {
         let id = MessageId::random();
         let payload = A2aMessage {
             message_id: id.as_str(),
@@ -266,13 +266,13 @@ impl NodeDriver for GossipDriver {
             extensions: vec![wire::EXT_MESH_BROADCAST],
         };
         let Ok(json) = serde_json::to_string(&payload) else {
-            return false;
+            return;
         };
         let Ok(body) = MessageBody::try_new(&json) else {
-            return false;
+            return;
         };
         let Ok(tag) = AppTag::try_new(wire::BROADCAST) else {
-            return false;
+            return;
         };
 
         let frame = Message::new_app(
@@ -284,7 +284,7 @@ impl NodeDriver for GossipDriver {
         .sign(context.identity);
 
         let Ok(bytes) = frame.serialize() else {
-            return false;
+            return;
         };
         match deliver(&frame, bytes, state, context.sender).await {
             Ok(Delivered::Pending(pending)) => {
@@ -307,7 +307,7 @@ impl NodeDriver for GossipDriver {
             Ok(_) => {}
             Err(error) => {
                 self.inbox.push_send_failure(&error);
-                return false;
+                return;
             }
         }
 
@@ -315,7 +315,6 @@ impl NodeDriver for GossipDriver {
         // without this the sender is the one peer that cannot see what it said.
         self.inbox
             .push(self.inbox.self_nick.clone(), text, "broadcast");
-        true
     }
 }
 

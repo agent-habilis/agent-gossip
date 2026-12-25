@@ -199,12 +199,12 @@ impl NodeDriver for A2aApp {
         request: SessionRequest,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
-    ) -> bool {
+    ) {
         let may_send = state
             .refuse_if_superseded()
             .map_err(|refusal| self.refusal(&refusal, context.author));
         let Some(request) = request.unless_superseded(may_send) else {
-            return false;
+            return;
         };
         let out = self.output.clone();
         broadcast_params::handle_session_request(
@@ -218,7 +218,7 @@ impl NodeDriver for A2aApp {
             context,
             &out,
         )
-        .await
+        .await;
     }
 
     async fn handle_http(
@@ -264,8 +264,8 @@ impl NodeDriver for A2aApp {
         request: IpcRequest<'_, IpcCommand>,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
-    ) -> bool {
-        ipc_command::handle_ipc_command(request, self, state, context).await
+    ) {
+        ipc_command::handle_ipc_command(request, self, state, context).await;
     }
 }
 

@@ -24,6 +24,7 @@ use common::{
     tmp_log, trace_log, wait_until,
 };
 use habilis_network::util::process;
+use habilis_network::util::process::hangup_ignored;
 use habilis_network::util::process_start::ProcessStart;
 
 /// Heal cadence for the reliability tests, injected through the hidden
@@ -840,7 +841,9 @@ fn test_lookup_list_accepted() {
 /// it is uncatchable, so the file legitimately survives it.
 #[test]
 fn test_state_file_removed_on_signal() {
-    for signal in ["-TERM", "-HUP", "-INT"] {
+    // A run that ignores SIGHUP passes that on to the daemon, which then keeps it ignored.
+    let hangup = (!hangup_ignored()).then_some("-HUP");
+    for signal in ["-TERM", "-INT"].into_iter().chain(hangup) {
         let log = tmp_log(&format!("statefile{signal}"));
         let file = File::create(&log).expect("the test log directory is writable");
         let state_file = std::env::temp_dir().join(format!(

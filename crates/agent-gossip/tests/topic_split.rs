@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT};
-use habilis_network::runtime::tuning::{Tuning, init, mdns_service_for_test};
+use habilis_network::runtime::tuning::{Tuning, init};
 
 /// Serialize the two tests (the fixtures' `serial_guard` is a sync guard that
 /// can't be held across `await`): each spawns real mDNS responders and probes
@@ -35,15 +35,7 @@ fn init_short_tuning() {
     // takes a query round, and a too-short probe re-binds a duplicate.
     let mut tuning = Tuning::DEFAULTS.heal_interval(Duration::from_secs(5));
     tuning.topic_mdns_only = true;
-    // A node of another process on the LAN takes no part in this run.
-    let run: u64 = rand::random();
-    tuning.mdns_service = Some(format!("ag-test-{run:x}").leak());
     init(tuning);
-    // The first test of this process sets the tuning, so the name can be the one of the other test.
-    assert!(
-        mdns_service_for_test().is_some(),
-        "the tuning of this process has no mDNS service of its own"
-    );
 }
 
 /// Each node writes its own meta entry, then waits until each node holds the entry of the other,
@@ -99,7 +91,8 @@ fn mdns_lane_runnable(test: &str) -> bool {
 }
 
 /// A topic string no other run (or parallel CI runner on the same LAN — mDNS
-/// crosses process and machine boundaries) can collide with.
+/// crosses process and machine boundaries) can collide with. A mesh has its own
+/// mDNS service, named from its topic, so no other node is in the one of a run.
 fn unique_topic() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

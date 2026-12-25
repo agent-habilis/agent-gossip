@@ -1,3 +1,25 @@
+## 0.21.2 (2026-12-25)
+
+### Features
+
+#### The default relays are 3 relays of the project, and a member uses the fastest one
+
+The default relays are now `nyc-relay1`, `ams-relay1` and `sfo-relay1` under agent-habilis.com. The relays of n0 and the relays behind a tunnel are gone from the default list. A member times each relay and uses the fastest one that accepts it. A gossip that names its own relays with `--relay-url` keeps them.
+
+A member of an older release can be on a relay that is not in the new list. A member of this release finds it only when the two share a way to meet that is enabled and works: a member on a shared relay, mDNS or the DHT. With `--lookup relay`, only the first remains.
+
+For Rust users of the crate, `RelayLadder` and `RelayLadderError` are now `RelayList` and `RelayListError`.
+
+### Fixes
+
+#### Two groups that a full relay split can become one again
+
+A relay that is full refuses new members, and a member that it refuses can open a second group on another relay. The two groups now find each other and become one gossip again, when a path that the gossip allows works between them. No time is promised.
+
+#### Send the client version to our own relays
+
+agent-gossip sends `agent-gossip/<version> habilis-network/<version>` to our relays under agent-habilis.com, and to no other relay, as the auth token of the relay connection. `DO_NOT_TRACK=1` stops it.
+
 ## 0.21.1 (2026-12-23)
 
 ### Fixes

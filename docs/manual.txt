@@ -219,11 +219,11 @@ COMMANDS
                      for what the record holds.
 
               --relay-url URLS
-                     Ordered, comma-separated relay ladder, e.g.
+                     Ordered, comma-separated relay list, e.g.
                      https://a.example,https://b.example. The beacon homes on
-                     the first reachable rung. Requires relay in --lookup.
-                     --lookup relay with no --relay-url uses the default
-                     relay set.
+                     the first reachable relay, and a member uses the fastest
+                     one. Requires relay in --lookup. --lookup relay with no
+                     --relay-url uses the default relay list.
 
               --transport LIST
                      Comma-separated paths that may carry the payload (see
@@ -1360,7 +1360,7 @@ COMMANDS
                      advertiser used (see "DIRECTORIES").
 
               --relay-url URLS
-                     Ordered, comma-separated relay ladder for reaching the
+                     Ordered, comma-separated relay list for reaching the
                      directory. Requires relay in --lookup.
 
        mcp [--plugin-push] [--instructions]
@@ -1455,7 +1455,7 @@ COMMANDS
               public address, relay latency); and Active gossips (each daemon
               running on this machine, with its id, name, nickname, and size).
               With --gossip GOSSIP, decode that gossip's declared connection methods
-              (relay ladder, mDNS, DHT, or loopback ports) and live-probe which
+              (relay list, mDNS, DHT, or loopback ports) and live-probe which
               reach it, down to the direct-vs-relay path to its rendezvous.
               --no-probe skips the live network probes; --output json emits the
               structured report.
@@ -1482,17 +1482,18 @@ NETWORKING
        mdns            LAN multicast. Same-LAN reach only.
        dht             Mainline BitTorrent DHT. Public, infrastructure-free.
        relay           Rendezvous through a relay server (the relay-direct
-                       dial). Needs a relay ladder: --relay-url, or the
-                       default relay set when --relay-url is omitted. This
+                       dial). Needs a relay list: --relay-url, or the
+                       default relay list when --relay-url is omitted. This
                        is a lookup only. It does not let the relay carry
                        payload (see "TRANSPORT").
 
        --relay-url URLS
-                       Ordered, comma-separated relay ladder, e.g.
+                       Ordered, comma-separated relay list, e.g.
                        --relay-url https://a.example,https://b.example. The
-                       beacon homes on the first reachable rung. Requires
-                       relay in --lookup. --lookup relay with no --relay-url
-                       uses the default relay set.
+                       beacon homes on the first reachable relay, and a member
+                       uses the fastest one. Requires relay in --lookup.
+                       --lookup relay with no --relay-url uses the default
+                       relay list.
 
        Each lookup is sufficient on its own; combining them only adds
        reliability. Name mdns,dht,relay unless you must restrict reach. For
@@ -2365,7 +2366,7 @@ EXAMPLES
               agent-gossip create --name team --lookup mdns,dht,relay
               # share the "gossip":"3Cyr..." from the ready event
 
-       Create a public gossip with a custom relay ladder:
+       Create a public gossip with a custom relay list:
 
               agent-gossip create --name ops --lookup mdns,dht,relay \
                   --relay-url https://a.example,https://b.example
@@ -2475,6 +2476,12 @@ ENVIRONMENT
               sent and received, with their state). The header still shows.
               Unset or any other value keeps the task list. Set it the same
               way as AGENT_GOSSIP_HIDE_HEADER.
+
+       DO_NOT_TRACK
+              When set to a value other than 0 or false, the name and version
+              of this binary, and the version of its engine, are not sent to
+              our own relays. An empty or blank value does not stop them. They
+              are never sent to another relay.
 
        RUST_LOG
               Tracing filter for developer logs (e.g. info, debug, or a

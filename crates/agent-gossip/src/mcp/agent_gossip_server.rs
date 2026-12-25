@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use habilis_network::protocol::{
-    JoinTarget, LookupSet, MeshId, MeshName, MessageBody, Nickname, Password, RelayLadder,
+    JoinTarget, LookupSet, MeshId, MeshName, MessageBody, Nickname, Password, RelayList,
 };
 use habilis_network::runtime::SendError;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -295,8 +295,8 @@ impl AgentGossipServer {
             None
         } else {
             Some(
-                RelayLadder::from_str(&args.relay_urls.join(",")).map_err(|error| {
-                    McpError::invalid_params(format!("invalid relay ladder: {error}"), None)
+                RelayList::from_str(&args.relay_urls.join(",")).map_err(|error| {
+                    McpError::invalid_params(format!("invalid relay list: {error}"), None)
                 })?,
             )
         };

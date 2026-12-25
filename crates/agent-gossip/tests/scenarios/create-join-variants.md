@@ -31,7 +31,7 @@ directly**.
 ## Briefing
 
 - **Network variants** to create: public (default); private (`--lookup loopback`); mDNS-only;
-  DHT-only; relay (default ladder, and a custom relay); advertised into a
+  DHT-only; relay (default list, and a custom relay); advertised into a
   directory (public + advertise).
 - **Join forms:** by mesh id (every round); and `agent-gossip topic <string>` — a
   public mesh derived from a shared string, where two peers running the same

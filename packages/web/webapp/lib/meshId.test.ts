@@ -90,12 +90,12 @@ test('a transport bit above 0x0f is refused', async () => {
   }
 })
 
-test('the transport byte is found after a custom relay ladder', async () => {
-  // flags: mdns, dht, relay, custom ladder; one rung of 17 bytes
+test('the transport byte is found after a custom relay list', async () => {
+  // flags: mdns, dht, relay, custom list; one rung of 17 bytes
   const rung = [...new TextEncoder().encode('https://a.example')]
-  const ladder = [0x0f, 0x01, rung.length, 0x00, ...rung]
-  expect(await isMeshId(await withConfig([...ladder, 0x07]))).toBe(true)
-  expect(await isMeshId(await withConfig([...ladder, 0x20]))).toBe(false)
+  const list = [0x0f, 0x01, rung.length, 0x00, ...rung]
+  expect(await isMeshId(await withConfig([...list, 0x07]))).toBe(true)
+  expect(await isMeshId(await withConfig([...list, 0x20]))).toBe(false)
 })
 
 test('a config with no transport byte is refused', async () => {

@@ -110,7 +110,7 @@ impl TopicConfig {
 ///
 /// Built from validated domain types
 /// ([`MeshName`], [`Nickname`], [`LookupSet`]); the iroh `RelayUrl`
-/// stays hidden behind [`RelayLadder`](crate::RelayLadder) inside the
+/// stays hidden behind [`RelayList`](crate::RelayList) inside the
 /// lookups, so the surface is iroh-free.
 #[derive(Debug, Clone)]
 #[non_exhaustive]

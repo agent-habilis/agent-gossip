@@ -1,5 +1,5 @@
 use habilis_network::protocol::{
-    LookupOpts, RelayChoice, RelayLadder, TransportPolicy, resolve_lookups,
+    LookupOpts, RelayChoice, RelayList, TransportPolicy, resolve_lookups,
 };
 
 use super::lookup::{Lookup, lookup_set};
@@ -28,7 +28,7 @@ pub(crate) struct Resolved {
 /// lookup is on.
 pub(crate) fn resolve(
     lookups: &[Lookup],
-    relay_url: Option<RelayLadder>,
+    relay_url: Option<RelayList>,
     transports: &[Transport],
 ) -> anyhow::Result<Resolved> {
     let set = lookup_set(lookups, relay_url)?;
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn create_with_public_lookups_adds_relay_transport() {
         let resolved = resolve(&[Lookup::Mdns, Lookup::Dht, Lookup::Relay], None, &[])
-            .expect("the public mix has no custom relay ladder, so no lookup conflicts");
+            .expect("the public mix has no custom relay list, so no lookup conflicts");
         assert_eq!(
             resolved.transport,
             policy(true, true),
@@ -113,7 +113,7 @@ mod tests {
     #[test]
     fn create_with_lan_lookups_has_no_relay_transport() {
         let resolved = resolve(&[Lookup::Mdns, Lookup::Dht], None, &[])
-            .expect("the lan mix has no custom relay ladder, so no lookup conflicts");
+            .expect("the lan mix has no custom relay list, so no lookup conflicts");
         assert_eq!(
             resolved.transport,
             policy(true, false),
