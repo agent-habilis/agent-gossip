@@ -44,6 +44,8 @@ fn run_child(left: bool) {
                 node.session.peers().await.is_ok(),
                 "the loop of the session runs"
             );
+            // The default action ends the child with no unwind, so the parent removes the base.
+            println!("BASE {}", node.session.base().display());
             println!("REACHED");
             signal_self();
             // The session stays: its loop runs when the signal comes.
@@ -89,6 +91,13 @@ fn check(name: &str, left: bool) {
     if let Some(mut pipe) = child.stdout.take() {
         pipe.read_to_string(&mut stdout)
             .expect("the output of the child can be read");
+    }
+    // libtest can print the name of the test on the same line, before the path.
+    if let Some(base) = stdout
+        .lines()
+        .find_map(|line| line.split_once("BASE ").map(|(_, base)| base))
+    {
+        drop(std::fs::remove_dir_all(base));
     }
     assert!(
         stdout.contains("REACHED"),
