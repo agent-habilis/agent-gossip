@@ -169,7 +169,10 @@ DESCRIPTION
               only: the state file is a path that you chose with
               --state-file, or the run has an owner (--session-pid). The
               next run on that path in the same gossip is then the same
-              member, also when a new session starts it.
+              member, also when a new session starts it. The key is in the
+              state path with the extension replaced by .key, so 2 state
+              files that differ only in the extension, such as alice.json and
+              alice.toml, share 1 member key: give each node its own name.
               A clean leave of a run with the default state path and no
               owner removes the key, and so does each other clean end of
               that run. The `leave` command removes the key, but not for a
@@ -1104,7 +1107,8 @@ COMMANDS
               and nickname fails at once with "another daemon already runs
               as {nick} on mesh {id} in this runtime folder (pid {pid}): use
               another nickname", and the first daemon is not touched. Two
-              daemons on one state path cannot run either: the second fails
+              daemons on one state path cannot run either, also with another
+              extension, because they share the key file: the second fails
               at start with "another daemon still runs on this state file and
               holds the member key {path} (pid {pid}): wait for it to exit and
               retry, or use another nickname or --state-file".
@@ -2343,7 +2347,9 @@ MCP SERVER
               from that seq without disturbing the implicit cursor (so a one-off
               after:0 to inspect history won't desync the loop). A seq belongs
               to the daemon that gave it: an after from before a restart of the
-              daemon replays from the first event. A correct idle
+              daemon replays from the first event. If the clock is set back by
+              the time between 2 starts, it can count as a seq of the new
+              daemon. A correct idle
               loop is simply fetch_messages(long:true) repeated — the call
               parks until traffic arrives (an empty batch at ~60s just means
               the window elapsed quietly), so no busy tick; your own sends
