@@ -1690,7 +1690,7 @@ dependencies = [
 [[package]]
 name = "habilis-network"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1730,7 +1730,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-chunks"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "blake3",
  "js-sys",
@@ -1743,7 +1743,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-doc"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "bs58",
  "habilis-network-chunks",
@@ -1757,7 +1757,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1779,7 +1779,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-transport-util"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "iroh",
 ]
@@ -1787,7 +1787,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1815,7 +1815,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-logging"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "habilis-network-protocol",
  "habilis-network-util",
@@ -1826,7 +1826,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-protocol"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1851,7 +1851,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-util"
 version = "0.10.2"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=39a752eea2b24a2d563a976141ea18489d43358d#39a752eea2b24a2d563a976141ea18489d43358d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=80a79e3c880cd95dcd2ad4dafee9198174a48767#80a79e3c880cd95dcd2ad4dafee9198174a48767"
 dependencies = [
  "libc",
  "rustix",
