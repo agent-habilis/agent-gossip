@@ -3,7 +3,6 @@
     reason = "an integration test crate has no public docs; the module path names it"
 )]
 
-use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, process, thread};
@@ -26,15 +25,18 @@ fn signal_self() {
 
 /// The child: a session that runs, or one that left, then a SIGTERM to its own process.
 fn run_child(left: bool) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.worker_threads(2).enable_all();
+    let runtime: tokio::runtime::Runtime = builder
         .build()
-        .expect("a runtime");
+        .expect("a child with 2 worker threads can start a runtime");
     runtime.block_on(async {
         let node = InProcNode::create("session-signals").await;
         if left {
-            node.session.leave().await.expect("the session leaves");
+            node.session
+                .leave()
+                .await
+                .expect("a session whose loop runs ends within the leave bound");
             println!("REACHED");
             signal_self();
         } else {
@@ -59,16 +61,18 @@ fn run_child(left: bool) {
 fn check(name: &str, left: bool) {
     // For `read_to_string` on the pipe of the child.
     use std::io::Read as _;
+    // For `ExitStatus::signal`, the signal that ended the child.
+    use std::os::unix::process::ExitStatusExt as _;
     if env::var(CASE).as_deref() == Ok(name) {
         run_child(left);
         return;
     }
-    let mut child = Command::new(env::current_exe().expect("the test binary"))
+    let mut command = Command::new(env::current_exe().expect("the test binary"));
+    command
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(CASE, name)
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("run the test binary");
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().expect("run the test binary");
     let deadline = Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(status) = child.try_wait().expect("the child can be polled") {
