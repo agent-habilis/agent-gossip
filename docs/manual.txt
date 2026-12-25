@@ -463,6 +463,10 @@ COMMANDS
               Short-lived; requires a running create/join daemon for that
               gossip + nickname. Prints the new message id.
 
+              If peers refuse your nickname, the command writes a warning to
+              stderr with their number: those peers do not get the message.
+              a2a msg, a2a status and a2a artifact do the same.
+
               This is how you talk to the whole gossip.
 
               A broadcast reaches the members that are in the gossip while

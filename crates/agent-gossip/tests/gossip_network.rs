@@ -5987,6 +5987,24 @@ fn a_node_that_peers_refuse_learns_that_its_nickname_is_held() {
         (Some(1), Some(1)),
         "the send does not say that no peer takes it: {answer}"
     );
+    let sent = output_within(
+        &mut there.command(&[
+            "a2a",
+            "broadcast",
+            "--gossip",
+            &new.mesh,
+            "--nickname",
+            "moved",
+            "--text",
+            "from-the-cli",
+        ]),
+        QUERY_LIMIT,
+    );
+    let warned = String::from_utf8_lossy(&sent.stderr);
+    assert!(
+        sent.status.success() && warned.contains("1 of 1 peers do not accept your nickname"),
+        "the CLI send does not say that no peer takes it: {sent:?}"
+    );
 }
 
 /// A node that left is gone: its own old frames, which a peer still caches, must not tell the next start
