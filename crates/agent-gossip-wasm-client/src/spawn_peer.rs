@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use habilis_network::embed::SilentSink;
-use habilis_network::runtime::{Node, Resolved, SetupParams, SignalHandling, setup_mesh};
+use habilis_network::runtime::{Node, Resolved, SetupParams, setup_mesh};
 use wasm_bindgen::JsValue;
 
 use crate::err::err;
@@ -22,9 +22,7 @@ pub(crate) async fn spawn_peer(resolved: Resolved) -> Result<GossipPeer, JsValue
 
     let mesh_id = config.mesh_id().as_str().to_owned();
     let driver = GossipDriver::new(inbox.clone());
-    // `SignalHandling::Leave` — there are no process signals in a tab, and the
-    // engine's registration is host-only anyway.
-    let node = Node::spawn(config, driver, None, SignalHandling::Leave);
+    let node = Node::spawn(config, driver, None);
     let name = node.name().to_string();
 
     Ok(GossipPeer {

@@ -4,9 +4,7 @@ use habilis_network::embed::RosterSnapshot;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{Mesh, MeshId, MeshName, MessageBody, Nickname};
 use habilis_network::runtime::tuning::NODE_INBOUND_CAP;
-use habilis_network::runtime::{
-    CoHostPolicy, EventLoopConfig, SetupKind, SetupParams, SignalHandling, setup_mesh,
-};
+use habilis_network::runtime::{CoHostPolicy, EventLoopConfig, SetupKind, SetupParams, setup_mesh};
 use habilis_network::util::tuning::MAX_CONNECTIONS;
 use tokio::sync::{broadcast, mpsc};
 
@@ -24,6 +22,10 @@ use crate::emission::{Output, OutputEvent, PingPeer, capture_events};
 /// A live mesh membership (the public api): the shared
 /// `InProcessSession` plus the inbound broadcast and captured-event
 /// stream. Dropping it (or [`MeshSession::leave`]) winds the loop down.
+///
+/// A session registers no signal handler: the program that embeds it owns the
+/// signals of its process, and ctrl-c or SIGTERM keep their default action. To
+/// leave the mesh on one of them, listen for it and call [`MeshSession::leave`].
 
 #[derive(Debug)]
 pub struct MeshSession {
@@ -110,9 +112,7 @@ impl MeshSession {
     /// Join an already-decoded [`Mesh`] with an explicit co-host policy —
     /// the internal directory-session path (the advertiser eager-cohosts; the
     /// discover consumer never cohosts). `pub(crate)`: keeps `Mesh` off the
-    /// iroh-free surface. Directory sessions never register process signal
-    /// handlers (see `DriverMode::InProcess`) — the hosting command owns
-    /// its own lifetime, and hijacking ctrl-c would keep it alive.
+    /// iroh-free surface.
     ///
     /// # Errors
     /// Fails if endpoint/gossip setup fails.
@@ -145,41 +145,24 @@ impl MeshSession {
                 .cohost(cohost),
         )
         .await?;
-        Ok(Self::with_events_and_signals(
-            elc,
-            io,
-            SpawnEnv {
-                advertiser: None,
-                handle_signals: SignalHandling::Leave,
-            },
-            None,
-        ))
+        Ok(Self::with_env(elc, io, SpawnEnv { advertiser: None }, None))
     }
 
     /// The events presentation: a broadcast for inbound traffic plus the
     /// captured-event stream, over a freshly-spawned [`InProcessSession`]
-    /// (which pushes inbound to the broadcast). Registers the process
-    /// signal handlers (the public api default).
+    /// (which pushes inbound to the broadcast).
     fn with_events(
         elc: EventLoopConfig,
         io: SurfacedIo,
         advertiser: Option<Advertiser>,
         events_rx: mpsc::UnboundedReceiver<OutputEvent>,
     ) -> Self {
-        Self::with_events_and_signals(
-            elc,
-            io,
-            SpawnEnv {
-                advertiser,
-                handle_signals: SignalHandling::Handle,
-            },
-            Some(events_rx),
-        )
+        Self::with_env(elc, io, SpawnEnv { advertiser }, Some(events_rx))
     }
 
-    /// [`Self::with_events`] with the signal registration explicit — the
-    /// directory sessions pass `handle_signals: SignalHandling::Leave`.
-    fn with_events_and_signals(
+    /// A session over a freshly-spawned [`InProcessSession`], with the captured
+    /// event stream when `events_rx` is `Some`: the directory sessions read none.
+    fn with_env(
         elc: EventLoopConfig,
         io: SurfacedIo,
         env: SpawnEnv,
