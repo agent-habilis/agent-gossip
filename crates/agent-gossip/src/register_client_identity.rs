@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+
 use habilis_network::ClientIdentity;
 
 /// A value of `DO_NOT_TRACK` counts when it is non-empty after trimming and is
@@ -18,10 +20,15 @@ fn client_identity(version: &str, do_not_track: Option<&str>) -> Option<ClientId
     ClientIdentity::new("agent-gossip", version).ok()
 }
 
+fn do_not_track_value(value: Option<OsString>) -> Option<String> {
+    // Lossy, so that a value that is not Unicode still counts as set and opts out.
+    value.map(|value| value.to_string_lossy().into_owned())
+}
+
 /// Hand the engine the identity that it sends to our relays, once per process,
 /// before the first endpoint is built. Idempotent: the engine keeps the first.
 pub(crate) fn register_client_identity() {
-    let do_not_track = std::env::var("DO_NOT_TRACK").ok();
+    let do_not_track = do_not_track_value(std::env::var_os("DO_NOT_TRACK"));
     let identity = client_identity(env!("CARGO_PKG_VERSION"), do_not_track.as_deref());
     if let Some(identity) = identity {
         habilis_network::set_client_identity(identity);
@@ -62,5 +69,18 @@ mod tests {
                 "DO_NOT_TRACK={value:?} must not stop the identity"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_do_not_track_value_that_is_not_unicode_sends_nothing() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let raw = std::ffi::OsStr::from_bytes(b"\xff").to_os_string();
+        let value = super::do_not_track_value(Some(raw));
+        assert!(
+            super::client_identity("1.2.3", value.as_deref()).is_none(),
+            "a DO_NOT_TRACK that is set must stop the identity"
+        );
     }
 }
