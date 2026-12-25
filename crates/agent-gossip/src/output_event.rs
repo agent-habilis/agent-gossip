@@ -19,8 +19,8 @@ pub enum OutputEvent {
         /// What happened and what to do, for a person or an agent.
         advice: String,
     },
-    /// A newer run of this member is active elsewhere, for example a copy of its state file on another
-    /// computer. This daemon sends nothing more. It answers reads until a `leave`. The stable key is
+    /// A newer run of this member is active elsewhere, for example a node that uses a copy of its `.key` file on
+    /// another computer. This daemon sends nothing more. It answers reads until a `leave`. The stable key is
     /// `superseded`.
     Superseded {
         /// The nickname of this member.
