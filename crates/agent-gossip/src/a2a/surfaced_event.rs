@@ -94,8 +94,8 @@ impl SurfacedEvents {
         self.latest_waking_seq = base.before_first();
     }
 
-    /// Whether this run gave `cursor`. A cursor of a run before is below the start of this one, or above its newest
-    /// `seq` if the clock was set back.
+    /// Whether this run gave `cursor`. A cursor of another run is below the start of this one, or above its newest
+    /// `seq`.
     fn gave(&self, cursor: u64) -> bool {
         (self.base.before_first()..=self.latest_seq()).contains(&cursor)
     }
@@ -1947,10 +1947,14 @@ mod tests {
         }
     }
 
-    /// The run after a restart starts at a later clock value, or at an earlier one if the clock was set back.
+    /// The run after a restart draws its start: far above the run before, far below it, or next to it.
     #[test]
     fn a_cursor_of_the_run_before_has_read_nothing() {
-        for (earlier, later) in [(1_000_000, 2_000_000), (2_000_000, 1_000_000)] {
+        for (earlier, later) in [
+            (1_000_000, 2_000_000),
+            (2_000_000, 1_000_000),
+            (1_000_000, 999_999),
+        ] {
             let mut before = run_started_at(earlier);
             before.push(directed_msg_event("alice", "me", false));
             let mut after = run_started_at(later);
@@ -1967,9 +1971,50 @@ mod tests {
         assert_has_read_nothing(state, above);
     }
 
-    /// The ring of a run of the daemon that starts when the clock shows `start` µs.
+    /// The ring of a run of the daemon that drew `start`.
     fn run_started_at(start: u64) -> SurfacedState {
         SurfacedState::starting(SeqBase::at(start))
+    }
+
+    #[test]
+    fn a_run_at_the_highest_start_numbers_and_confirms_its_events() {
+        let highest = (1 << 52) - 1;
+        let mut state = run_started_at(highest);
+        state.push(directed_msg_event("bob", "me", false));
+        assert_eq!(
+            state.surfaced_events.latest_seq(),
+            highest + 1,
+            "the first event takes the number after the highest start, {highest}"
+        );
+
+        state.ack(highest + 1, TokioInstant::now());
+
+        assert_eq!(
+            state.unread(),
+            0,
+            "no start is too high for an `ack`: {highest}"
+        );
+    }
+
+    /// No clock has a part in the start of a run: 2 runs that start at 1 instant still number apart.
+    #[test]
+    fn a_run_takes_no_cursor_of_a_run_that_started_at_the_same_instant() {
+        let mut before = SurfacedState::starting(SeqBase::drawn());
+        let mut after = SurfacedState::starting(SeqBase::drawn());
+        for _ in 0..100 {
+            before.push(directed_msg_event("alice", "me", false));
+        }
+        for _ in 0..200 {
+            after.push(directed_msg_event("bob", "me", false));
+        }
+
+        after.ack(before.surfaced_events.latest_seq(), TokioInstant::now());
+
+        assert_eq!(
+            after.unread(),
+            200,
+            "the `ack` of the other run confirms nothing"
+        );
     }
 
     /// An `ack` that a plugin or a server owes to the run before can arrive after the restart.
@@ -2026,20 +2071,22 @@ mod tests {
         );
     }
 
-    /// The limit of a `seq` from the clock. A clock that is set back by the time between 2 starts gives the run after
-    /// the start of the run before, and a cursor of that one then counts as a cursor of this one.
+    /// A run that starts where the run before ended takes the last `seq` of that one as "nothing read".
     #[test]
-    fn a_run_at_the_same_clock_value_takes_a_cursor_of_the_run_before() {
-        let now = TokioInstant::now();
+    fn a_run_that_starts_at_the_last_seq_of_the_run_before_reads_it_as_nothing() {
         let mut before = run_started_at(1_000_000);
         before.push(directed_msg_event("alice", "me", false));
-        let mut after = run_started_at(1_000_000);
+        let old = before.surfaced_events.latest_seq();
+        let mut after = run_started_at(old);
         after.push(directed_msg_event("bob", "me", false));
-        after.ack(before.surfaced_events.latest_seq(), now);
+
+        after.ack(old, TokioInstant::now());
+
+        assert_eq!(after.unread(), 1, "nobody delivered bob");
         assert_eq!(
-            after.unread(),
-            0,
-            "an equal start gives both runs the same numbers"
+            after.poll_since(Some(old)).events.len(),
+            1,
+            "a read after {old} starts at the first event"
         );
     }
 

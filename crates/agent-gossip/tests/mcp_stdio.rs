@@ -4781,17 +4781,6 @@ fn a_relative_state_file_is_refused() {
 /// daemon that served no pull: it must take nothing from that one.
 #[test]
 fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
-    // A run numbers its events from the wall clock at its start. A clock that steps back between the 2 starts can
-    // make the 2 ranges meet, and then the `ack` is a good one in the second run: start both again.
-    let checked = (0..3).any(|_| ack_reaches_the_next_daemon());
-    assert!(
-        checked,
-        "3 times the second run did not number above the first"
-    );
-}
-
-/// Return `false`, with nothing checked, when the second run does not number above what the `ack` names.
-fn ack_reaches_the_next_daemon() -> bool {
     let mut client = McpClient::spawn();
     let (mesh, nickname) = client.create_and_get_mesh(2);
     let long = "x".repeat(4000);
@@ -4823,9 +4812,11 @@ fn ack_reaches_the_next_daemon() -> bool {
     drop(release);
     let response = client.recv_until_response(50);
     let acked = tool_result_json(&response).and_then(|page| page["current_seq"].as_u64());
-    if lowest <= acked.expect("the page names its last `seq`") {
-        return false;
-    }
+    let acked = acked.expect("the page names its last `seq`");
+    assert!(
+        acked.abs_diff(lowest) > 1 << 20,
+        "the 2 runs draw ranges that do not meet: {acked} and {lowest}"
+    );
     let first = response.to_string();
     assert!(
         first.len() > 200_000,
@@ -4837,7 +4828,6 @@ fn ack_reaches_the_next_daemon() -> bool {
         fetched.to_string().contains("after the restart"),
         "the next daemon still owes its message: {fetched}"
     );
-    true
 }
 
 /// The lowest `seq` that the daemon of `nickname` holds. The read takes nothing.

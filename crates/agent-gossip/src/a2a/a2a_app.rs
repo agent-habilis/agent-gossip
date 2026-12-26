@@ -330,7 +330,7 @@ impl A2aApp {
         } = io;
         let mut app = Self::with_surfacing(output, Some((surfaced_rx, tap)));
         app.named_state_file = startup.state_file;
-        app.surfaced = SurfacedState::starting(SeqBase::now());
+        app.surfaced = SurfacedState::starting(SeqBase::drawn());
         app
     }
 
@@ -1113,7 +1113,6 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
-    use crate::a2a::seq_base::SeqBase;
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, node, tuning, wire};
@@ -1161,16 +1160,18 @@ mod tests {
         );
     }
 
-    /// A run that counts from a fixed value gives the `seq` numbers of the run before it.
+    /// A run that counts from a fixed value, or from the clock, can give the `seq` numbers of the run before it.
     #[test]
-    fn a_new_app_numbers_its_events_from_the_clock() {
-        let before = SeqBase::now().before_first();
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
-        // No event has the `seq` 0, so the `ack` moves nothing and answers where the cursor starts.
-        let start = app.surfaced.ack(0, tokio::time::Instant::now());
+    fn a_new_app_draws_the_start_of_its_numbers() {
+        let start = || {
+            let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+            // No run gives the `seq` 0, so the `ack` moves nothing and answers where the cursor starts.
+            app.surfaced.ack(0, tokio::time::Instant::now())
+        };
+        let (first, second) = (start(), start());
         assert!(
-            start >= before,
-            "started at {start}, the clock showed {before}"
+            first.abs_diff(second) > 1 << 20,
+            "2 draws in 2^52 are this near 1 time in 2 thousand million: {first} and {second}"
         );
     }
 

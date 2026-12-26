@@ -1,18 +1,23 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use rand::rngs::OsRng;
 
-/// The `seq` before the first one of a run of the daemon: the wall clock at its start, in µs. A run gives fewer
-/// events than µs go by, so each `seq` of a run is below the start of each later run, and a cursor names the run
-/// that gave it. The number stays below 2^53, the last integer that each JSON reader holds exactly, until the year
-/// 2255.
+/// A run starts below 2 to this power. Its start and each count after it then stay below 2^53, the last integer
+/// that each JSON reader holds exactly.
+const START_BITS: u32 = 52;
+
+/// The `seq` before the first one of a run of the daemon. A run draws it from the OS, so a `seq` names the run
+/// that gave it, and no clock has a part. A number of another run falls in the range of this one with odds of
+/// about its count of events in 2^52.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SeqBase(u64);
 
 impl SeqBase {
-    pub(crate) fn now() -> Self {
-        let since_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        Self::at(u64::try_from(since_epoch.as_micros()).unwrap_or_default())
+    pub(crate) fn drawn() -> Self {
+        use rand::TryRngCore as _;
+
+        let bits = OsRng
+            .try_next_u64()
+            .expect("a host with no random bytes can also not make a member key");
+        Self::at(bits >> (u64::BITS - START_BITS))
     }
 
     pub(crate) fn at(start: u64) -> Self {
@@ -26,20 +31,19 @@ impl SeqBase {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use super::SeqBase;
+    use super::{START_BITS, SeqBase};
 
     #[test]
-    fn a_run_of_now_starts_at_the_clock() {
-        let clock = || {
-            let since_epoch = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("the clock is past 1970");
-            u64::try_from(since_epoch.as_micros()).expect("fits until the year 586912")
-        };
-        let before = clock();
-        let start = SeqBase::now().before_first();
-        assert!((before..=clock()).contains(&start), "{start}");
+    fn a_drawn_start_uses_the_range_and_leaves_room_to_count() {
+        let starts: Vec<u64> = (0..1000).map(|_| SeqBase::drawn().before_first()).collect();
+
+        assert!(
+            starts.iter().all(|start| *start < 1 << START_BITS),
+            "a run can count 2^52 events and stay below 2^53: {starts:?}"
+        );
+        assert!(
+            starts.iter().any(|start| *start >= 1 << (START_BITS - 1)),
+            "a draw from a part of the range gives 2 runs better odds to meet: {starts:?}"
+        );
     }
 }

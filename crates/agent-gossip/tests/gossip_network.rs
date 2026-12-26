@@ -5628,32 +5628,25 @@ fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
         })
     };
 
-    // A run numbers its events from the wall clock at its start. A clock that steps back between the 2 starts can
-    // make the 2 ranges meet, and then a cursor of the first run is a good one in the second: start both again.
-    let mut starts = 0;
-    let (earlier, _second) = loop {
-        let first = start_keyed_node(&spec, false, &stderr);
-        for number in 0..20 {
-            assert!(
-                hears(&format!("before-{number}")),
-                "the anchor is not heard"
-            );
-        }
-        let earlier = latest_seq(&mesh, "keyed-c");
-        crash(first);
-        let second = start_keyed_node(&spec, false, &stderr);
-        assert!(hears("after-restart"), "the anchor is not heard");
-        if first_seq(&mesh, "keyed-c") > earlier {
-            break (earlier.to_string(), second);
-        }
-        crash(second);
-        starts += 1;
+    let first = start_keyed_node(&spec, false, &stderr);
+    for number in 0..20 {
         assert!(
-            starts < 3,
-            "3 times the second run did not number above the first"
+            hears(&format!("before-{number}")),
+            "the anchor is not heard"
         );
-    };
-    // The clock can be set back between the 2 starts, so a cursor above each `seq` of this run is made here.
+    }
+    let earlier = latest_seq(&mesh, "keyed-c");
+    crash(first);
+
+    let _second = start_keyed_node(&spec, false, &stderr);
+    assert!(hears("after-restart"), "the anchor is not heard");
+    let lowest = first_seq(&mesh, "keyed-c");
+    assert!(
+        earlier.abs_diff(lowest) > 1 << 20,
+        "the 2 runs draw ranges that do not meet: {earlier} and {lowest}"
+    );
+    let earlier = earlier.to_string();
+    // The run before can draw its start below this one, so a cursor above each `seq` of this run is made here.
     let later = (latest_seq(&mesh, "keyed-c") + (1 << 32)).to_string();
     let mut wrong = Vec::new();
     for cursor in [&earlier, &later] {
