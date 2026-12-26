@@ -353,42 +353,13 @@ fn forward_lines(
     }
 }
 
-/// Stop every daemon that keeps its state in `runtime_base`. A detached daemon writes its state file at
-/// the default path, `<runtime_base>/<gossip prefix>/<nickname>.state.json`, and outlives the server
-/// while the test process, its session, runs.
-fn cleanup_spawned_daemons(runtime_base: &std::path::Path) {
-    let Ok(folders) = fs::read_dir(runtime_base) else {
-        return;
-    };
-    let gossip_folders = folders
-        .flatten()
-        .filter_map(|folder| fs::read_dir(folder.path()).ok());
-    let paths = gossip_folders.flat_map(|entries| entries.flatten().map(|entry| entry.path()));
-    let state_files = paths.filter(|path| path.to_string_lossy().ends_with(".state.json"));
-    for path in state_files {
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
-        };
-        let Some(pid) = val.get("pid").and_then(serde_json::Value::as_u64) else {
-            continue;
-        };
-        if let Ok(pid_u32) = u32::try_from(pid) {
-            let _ = process::terminate(pid_u32);
-        }
-    }
-}
-
 impl Drop for McpClient {
     fn drop(&mut self) {
-        if self.owns_runtime_base {
-            cleanup_spawned_daemons(&self.runtime_base);
-        }
+        // The server first: a server that still runs can start a daemon after the records are read.
         let _ = self.child.kill();
         let _ = self.child.wait();
         if self.owns_runtime_base {
+            common::stop_daemons_of(&self.runtime_base);
             let _ = fs::remove_dir_all(&self.runtime_base);
         }
     }
@@ -3043,7 +3014,7 @@ fn a_room_outlives_its_mcp_server_and_the_next_server_adopts_it() {
     let adopted = listed["room"]["gossip"] == gossip.as_str();
     let left = tool_result_json(&second.tool_call(12, "leave_gossip", &serde_json::json!({})));
     drop(second);
-    cleanup_spawned_daemons(&runtime_base);
+    common::stop_daemons_of(&runtime_base);
     let _ = fs::remove_dir_all(&runtime_base);
 
     assert!(
