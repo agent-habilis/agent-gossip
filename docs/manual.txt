@@ -284,7 +284,7 @@ COMMANDS
                      the start fails, names the file, and leaves it as it
                      is. A `leave` or a sweep removes no file there that no
                      run wrote. PATH must not end in .key, .key.lock, .run,
-                     .run.lock or .run.tmp. `leave` and `session`
+                     .run.lock, .run.tmp, .tasks or .tasks.json. `leave` and `session`
                      read the registry of the daemons, not this file, to find
                      a running daemon. A stale file whose pid is gone (SIGKILL,
                      power loss) is swept by the next `leave`, directory

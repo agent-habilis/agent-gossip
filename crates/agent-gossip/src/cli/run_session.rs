@@ -130,6 +130,7 @@ async fn serve(
     };
     // The task list is the one file of the app beside the state path: the engine checks the others.
     if let Some(state_file) = state_file_before_setup(named_state_file.as_deref(), &kind, &author) {
+        TaskListFile::check_state_name(&state_file)?;
         TaskListFile::check(&TaskListFile::beside(&state_file))?;
     }
     let out = Output::new(OutputMode::Json, shared.filter_self);

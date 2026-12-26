@@ -365,12 +365,15 @@ fn a_start_takes_no_file_that_another_run_uses_as_its_list_or_state_file() {
     let base = scratch.base();
     let (state, list) = (scratch.file("t.json"), scratch.file("t.json.tasks"));
 
-    // the state file of a run is at the list path of the next one
-    let (mut holder, gossip) = serving(create(&base, &list));
+    // a copy of the state file of another run is at the list path of the next one
+    let other = scratch.file("s.json");
+    let (mut holder, gossip) = serving(create(&base, &other));
+    fs::copy(&other, &list).expect("a snapshot at the list path");
     refused_naming(&base, &state, &list);
-    let kept = fs::read_to_string(&list).expect("the state file of the holder stays");
+    let kept = fs::read_to_string(&list).expect("the copy stays");
     assert!(kept.contains("\"ready\""), "still a snapshot: {kept}");
     leave(&base, &gossip, &mut holder);
+    fs::remove_file(&list).expect("the copy");
 
     // the list of a run is at the state path of the next one
     let (mut list_holder, list_gossip) = serving(create(&base, &state));
@@ -416,7 +419,10 @@ fn a_start_writes_through_no_link_at_the_state_path() {
 
 #[test]
 fn a_start_refuses_a_state_path_that_a_run_uses_for_another_file() {
-    for name in ["x.key", "x.run", "x.key.lock", "x.run.lock", "x.run.tmp"] {
+    let beside_the_engine = ["x.key", "x.run", "x.key.lock", "x.run.lock", "x.run.tmp"];
+    // the names of a task list, which a file system that takes no note of case holds as 1 file
+    let beside_the_app = ["x.tasks", "x.tasks.json", "x.TASKS"];
+    for name in beside_the_engine.into_iter().chain(beside_the_app) {
         let scratch = Scratch::new("own-name");
         match create(&scratch.base(), &scratch.file(name)) {
             Start::Serves {

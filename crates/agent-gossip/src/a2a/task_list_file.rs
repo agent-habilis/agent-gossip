@@ -20,6 +20,9 @@ pub(crate) const TASK_LIST_CAP: usize = 64;
 /// A longer file is no list: a list of [`TASK_LIST_CAP`] rows is far below it.
 const TASK_LIST_READ_BOUND: u64 = 1024 * 1024;
 
+/// The endings of the names of task lists: after a nickname, and after each other name of a state file.
+const LIST_ENDINGS: [&str; 2] = [".tasks.json", ".tasks"];
+
 /// The task list of a daemon, kept for a status line beside the state file and named in it as
 /// `tasks_file`. The engine writes the state file on its own schedule and takes the app's fields
 /// only once, at start, so a list that changes with every leg lives in a file of its own, which
@@ -129,18 +132,36 @@ impl TaskListFile {
     /// each other name `N` gives `N.tasks`. So 2 names never give 1 list, and a run cannot write
     /// over or remove the list of another run.
     pub(crate) fn beside(state_file: &Path) -> PathBuf {
+        let [after_a_nick, after_a_name] = LIST_ENDINGS;
         let name = state_file.file_name().unwrap_or_default();
         let nick = name
             .to_str()
             .and_then(|name| name.strip_suffix(".state.json"));
         let list = if let Some(nick) = nick {
-            OsString::from(format!("{nick}.tasks.json"))
+            OsString::from(format!("{nick}{after_a_nick}"))
         } else {
             let mut list = name.to_owned();
-            list.push(".tasks");
+            list.push(after_a_name);
             list
         };
         state_file.with_file_name(list)
+    }
+
+    /// Refuses a state path with the name of a task list, so that no run takes the list of another run as its
+    /// state file.
+    pub(crate) fn check_state_name(state_file: &Path) -> anyhow::Result<()> {
+        let name = state_file.file_name().unwrap_or_default();
+        let name = name.as_encoded_bytes().to_ascii_lowercase();
+        let is_a_list_name = LIST_ENDINGS
+            .iter()
+            .any(|ending| name.ends_with(ending.as_bytes()));
+        anyhow::ensure!(
+            !is_a_list_name,
+            "{} has the name of a file that a run keeps beside a state file, and a start replaces only a file that \
+             a run wrote: use another state file, or move this one away",
+            state_file.display()
+        );
+        Ok(())
     }
 
     /// Refuses a file at `path` that no run made: a run writes over its task list and removes it.
