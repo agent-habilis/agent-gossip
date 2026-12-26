@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
@@ -9,6 +10,7 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
 };
+use habilis_network::runtime::SendError;
 use habilis_network::runtime::ipc::{Addressed, json_ack, json_error};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -21,12 +23,14 @@ use crate::a2a::broadcast_params::{
     when_sent,
 };
 use crate::a2a::decided::Decided;
+use crate::a2a::ipc_frame::{IPC_VERSION, IpcFrame, info_answer, other_version};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
 use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
+use crate::cli::info_response::InfoResponse;
 use crate::emission;
 
 /// Command sent from CLI to the running server over IPC. App-side because its
@@ -193,6 +197,66 @@ impl Addressed for IpcCommand {
     }
 }
 
+/// What the agent of a replaced session does to take its member back. `state_file` is the one that the daemon was
+/// started with: a default state path follows from the nickname. No `nickname` means that the caller does not know
+/// the one of the member.
+pub(crate) fn take_back_words(nickname: Option<&str>, state_file: Option<&Path>) -> String {
+    let nickname = nickname.map_or_else(
+        || "the nickname that it had".to_owned(),
+        |nickname| format!("the same nickname `{nickname}`"),
+    );
+    let state_file = state_file.map_or_else(String::new, |path| {
+        format!(" and the same state file `{}`", path.display())
+    });
+    // 2 agents that both obey a plain "join again" take the member from each other with no end.
+    format!(
+        "ask your user first. If your user agrees, leave the gossip, then join again with {nickname}{state_file}"
+    )
+}
+
+/// The answer to a command that the engine refuses, in the words of the agent for a superseded daemon.
+pub(crate) fn refusal_text(
+    refusal: &SendError,
+    nickname: &str,
+    state_file: Option<&Path>,
+) -> String {
+    if let SendError::Superseded { newer_run } = refusal {
+        format!(
+            "this session was replaced by a newer session of the same member (run {newer_run}): to take the member back, {}",
+            take_back_words(Some(nickname), state_file)
+        )
+    } else {
+        refusal.to_string()
+    }
+}
+
+impl IpcCommand {
+    /// Whether the command acts as the member in the gossip: a superseded daemon refuses it. It serves the
+    /// rest, which read what it holds.
+    fn acts_as_member(&self) -> bool {
+        match self {
+            IpcCommand::Broadcast { .. }
+            | IpcCommand::Msg { .. }
+            | IpcCommand::Ping { .. }
+            | IpcCommand::A2aStatus { .. }
+            | IpcCommand::A2aArtifact { .. }
+            | IpcCommand::StateMerge { .. }
+            | IpcCommand::MetaMerge { .. }
+            | IpcCommand::Invite { .. }
+            | IpcCommand::A2aCall { .. } => true,
+            IpcCommand::Poll { .. }
+            | IpcCommand::Ack { .. }
+            | IpcCommand::WithdrawPull { .. }
+            | IpcCommand::TaskList { .. }
+            | IpcCommand::Peers { .. }
+            | IpcCommand::StateGet { .. }
+            | IpcCommand::MetaGet { .. }
+            | IpcCommand::Topology { .. }
+            | IpcCommand::Info => false,
+        }
+    }
+}
+
 /// What one IPC command is served against. Built once per command so each
 /// handler takes `self` plus its own payload.
 struct IpcRequest<'caller> {
@@ -213,7 +277,7 @@ struct A2aCallRequest {
 }
 
 impl IpcRequest<'_> {
-    async fn broadcast(self, body: MessageBody) -> bool {
+    async fn broadcast(self, body: MessageBody) {
         let Self {
             resp_tx,
             output,
@@ -240,17 +304,15 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((msg_id, message)) => {
-                let _ = resp_tx.send(json_ok_record(&msg_id, &message));
-                true
+                let _ = resp_tx.send(json_ok_record(&msg_id, &message, state, author));
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn direct_message(self, to: Nickname, body: MessageBody) -> bool {
+    async fn direct_message(self, to: Nickname, body: MessageBody) {
         let Self {
             resp_tx,
             output,
@@ -280,17 +342,19 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((msg_id, message, pending)) => {
-                respond_when_sent(resp_tx, json_ok_record(&msg_id, &message), pending);
-                true
+                respond_when_sent(
+                    resp_tx,
+                    json_ok_record(&msg_id, &message, state, author),
+                    pending,
+                );
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn task_status(self, task_id: TaskId, leg: WorkerLeg) -> bool {
+    async fn task_status(self, task_id: TaskId, leg: WorkerLeg) {
         let Self {
             resp_tx,
             output,
@@ -321,18 +385,16 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((message, pending)) => {
-                let ok = json_ok_record(&message.id, &message);
+                let ok = json_ok_record(&message.id, &message, state, author);
                 respond_when_sent(resp_tx, ok, pending);
-                true
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn task_artifact(self, task_id: TaskId, text: String, file: Option<FileRef>) -> bool {
+    async fn task_artifact(self, task_id: TaskId, text: String, file: Option<FileRef>) {
         let Self {
             resp_tx,
             output,
@@ -363,18 +425,16 @@ impl IpcRequest<'_> {
         .await
         {
             Ok((message, pending)) => {
-                let ok = json_ok_record(&message.id, &message);
+                let ok = json_ok_record(&message.id, &message, state, author);
                 respond_when_sent(resp_tx, ok, pending);
-                true
             }
             Err(error) => {
                 let _ = resp_tx.send(json_error(&error.to_string()));
-                false
             }
         }
     }
 
-    async fn poll(self, read: PollRead) -> bool {
+    async fn poll(self, read: PollRead) {
         let Self {
             resp_tx,
             state,
@@ -382,32 +442,37 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
+        // A replaced daemon gets no more news. Its agent reads what it has 1 time, and then hears why, not an
+        // empty read or a wait with no end.
+        if app.surfaced.is_spent_for(read)
+            && let Err(refusal) = state.refuse_if_superseded()
+        {
+            let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
+            return;
+        }
         // Surfaced-events ring, seq-cursored. Each event renders to the
         // *same* JSON line the live `--output json` stream emits (via
         // `surfaced_event_json`), with its `seq` flattened in so the client
         // advances `--after`. `poll_or_register` responds now if events are
         // buffered, else (with `long`) parks a waiter the loop fulfills
-        // on the next surfaced event or expires at the park cap. A parked
-        // waiter broadcasts nothing → `false`.
+        // on the next surfaced event or expires at the park cap.
         app.surfaced.poll_or_register(PollOrRegisterParams {
             read,
             now: tokio::time::Instant::now(),
             responder: PollResponder::Json(resp_tx),
         });
         receipt::send_read_receipts(app, state, context).await;
-        false
     }
 
-    fn task_list(self) -> bool {
+    fn task_list(self) {
         let response = self.app.task_list_document().unwrap_or_else(|| {
             serde_json::json!({ "ok": false, "error": "this daemon keeps no task list" })
                 .to_string()
         });
         let _ = self.resp_tx.send(response);
-        false
     }
 
-    async fn ack(self, through: u64) -> bool {
+    async fn ack(self, through: u64) {
         let Self {
             resp_tx,
             state,
@@ -419,18 +484,16 @@ impl IpcRequest<'_> {
         receipt::send_read_receipts(app, state, context).await;
         let _ = resp_tx
             .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());
-        false
     }
 
-    fn withdraw_pull(self, id: u64) -> bool {
+    fn withdraw_pull(self, id: u64) {
         self.app.surfaced.withdraw_pull(id);
         let _ = self
             .resp_tx
             .send(serde_json::json!({ "ok": true }).to_string());
-        false
     }
 
-    async fn ping(self, wait: bool) -> bool {
+    async fn ping(self, wait: bool) {
         let Self {
             resp_tx,
             state,
@@ -448,27 +511,32 @@ impl IpcRequest<'_> {
                 let _ = resp_tx.send(json_ack());
             }
             tracing::debug!(wait, "IPC ping command joined the waited round in flight");
-            return false;
+            return;
         }
         if wait {
             let (tx, rx) = oneshot::channel();
-            start_ping_round(state, context, Some(tx)).await;
+            if let Err(refusal) = start_ping_round(state, context, Some(tx)).await {
+                let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
+                return;
+            }
             app.waited_ping
                 .arm(rx, format_ping_reply, json_error("ping round canceled"));
             app.waited_ping
                 .join(resp_tx, json_error("too many pings wait on this round"));
             tracing::debug!("IPC ping (wait) command received; round armed");
-            return true;
+            return;
         }
         // The engine arms the round and broadcasts the first probe, and its event loop sends the
         // second. CLI/IPC consumes the round's `ping_report` event, so there is no responder.
-        start_ping_round(state, context, None).await;
+        if let Err(refusal) = start_ping_round(state, context, None).await {
+            let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
+            return;
+        }
         tracing::debug!("IPC ping command received; round armed");
         let _ = resp_tx.send(json_ack());
-        true
     }
 
-    async fn peers(self) -> bool {
+    async fn peers(self) {
         let Self {
             resp_tx,
             state,
@@ -476,6 +544,24 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
+        // A replaced daemon is no member, so it shows no peer: what it last saw is not live.
+        if let Some(newer) = state.superseded_by() {
+            let own = state
+                .roster_snapshot()
+                .own_member
+                .map(|key| key.to_string());
+            let _ = resp_tx.send(
+                serde_json::json!({
+                    "ok": true,
+                    "peers": [],
+                    "peer_count": 0,
+                    "own_member": own,
+                    "superseded_by": newer,
+                })
+                .to_string(),
+            );
+            return;
+        }
         let HandlerCtx {
             mesh,
             author,
@@ -494,10 +580,9 @@ impl IpcRequest<'_> {
         )
         .await;
         respond_with_paths(state, endpoint, readers, resp_tx);
-        false
     }
 
-    async fn a2a_call(self, call: A2aCallRequest) -> bool {
+    async fn a2a_call(self, call: A2aCallRequest) {
         let Self {
             resp_tx,
             state,
@@ -537,10 +622,9 @@ impl IpcRequest<'_> {
             sender,
         )
         .await;
-        true
     }
 
-    async fn merge(self, channel: Channel, merge: serde_json::Value) -> bool {
+    async fn merge(self, channel: Channel, merge: serde_json::Value) {
         let Self {
             resp_tx,
             output,
@@ -560,53 +644,71 @@ impl IpcRequest<'_> {
             StateMergeParams::new(MergeCtx::new(mesh, author, sender, output), channel, merge),
         )
         .await;
-        let (response, broadcast) = state_merge_response(outcome.map_err(anyhow::Error::from));
+        let response = state_merge_response(
+            outcome.map_err(anyhow::Error::from),
+            refusal_counts(state, author),
+        );
         // Only this agent writes its own meta entry: through this IPC merge, or the localhost A2A one.
         if channel == Channel::Meta {
             app.sync_role(state);
         }
         let _ = resp_tx.send(response);
-        broadcast
     }
 
-    fn state_get(self) -> bool {
-        let _ = self.resp_tx.send(state_get_response(self.state));
-        false
+    fn state_get(self) {
+        let response = state_get_response(self.state);
+        self.answer_from_view(response);
     }
 
-    fn meta_get(self) -> bool {
-        let _ = self.resp_tx.send(meta_get_response(self.state));
-        false
+    fn meta_get(self) {
+        let response = meta_get_response(self.state);
+        self.answer_from_view(response);
     }
 
-    fn topology(self) -> bool {
-        let _ = self.resp_tx.send(topology_response(self.state));
-        false
+    fn topology(self) {
+        let response = topology_response(self.state);
+        self.answer_from_view(response);
     }
 
-    fn info(self) -> bool {
+    /// A replaced daemon is no member, so what it answers from its view is what it last saw. The answer names the
+    /// newer run.
+    fn answer_from_view(self, mut answer: ViewAnswer) {
+        if let Some(newer) = self.state.superseded_by() {
+            answer.insert("superseded_by".to_owned(), newer.into());
+        }
+        let _ = self
+            .resp_tx
+            .send(serde_json::Value::Object(answer).to_string());
+    }
+
+    fn info(self) {
         let HandlerCtx { mesh, author, .. } = *self.context;
         // The `doctor` identity probe. `peer_count` counts the roster plus this daemon, as
         // `peers`, the state file and MCP `gossip_info` do.
-        let peer_count = self.state.roster_snapshot().count;
+        let superseded_by = self.state.superseded_by();
+        // A replaced daemon is no member, so it counts no peer.
+        let peer_count =
+            superseded_by.map_or_else(|| self.state.roster_snapshot().count, |_| 0.into());
         let unread = self.app.surfaced.unread();
-        let response = serde_json::json!({
-            "ok": true,
-            "gossip": mesh.as_str(),
-            "name": self.name.as_str(),
-            "nickname": author.as_str(),
-            "peer_count": peer_count,
+        let gossip = mesh.as_str().to_owned();
+        let name = self.name.as_str().to_owned();
+        let nickname = author.as_str().to_owned();
+        let info = InfoResponse {
+            gossip,
+            name,
+            nickname,
+            peer_count: peer_count.to_usize().unwrap_or(usize::MAX),
             // The daemon answering, not the pid some file claims.
-            "pid": std::process::id(),
-            "unread": unread,
-        });
-        let _ = self.resp_tx.send(response.to_string());
-        false
+            pid: std::process::id(),
+            unread,
+            superseded_by,
+            ipc: Some(u64::from(IPC_VERSION)),
+        };
+        let _ = self.resp_tx.send(info_answer(&info));
     }
 
-    fn invite(self, ttl: u64) -> bool {
+    fn invite(self, ttl: u64) {
         let _ = self.resp_tx.send(invite_response(self.state, ttl));
-        false
     }
 }
 
@@ -632,16 +734,21 @@ fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<
     });
 }
 
-/// Returns `true` if the handler broadcast anything, so the caller
-/// can refresh `last_sent_at` for heartbeat suppression.
 pub(crate) async fn handle_ipc_command(
-    request: habilis_network::embed::IpcRequest<'_, IpcCommand>,
+    request: habilis_network::embed::IpcRequest<'_, IpcFrame>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
-) -> bool {
-    let command = request.command;
+) {
     let resp_tx = request.response;
+    let command = match request.command {
+        IpcFrame::Command(command) => command,
+        IpcFrame::OtherVersion(theirs) => {
+            let refusal = other_version(Some(u64::from(IPC_VERSION)), theirs);
+            let _ = resp_tx.send(json_error(&refusal));
+            return;
+        }
+    };
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
     let output = &app.output.clone();
     app.drain_delivered_legs();
@@ -655,7 +762,13 @@ pub(crate) async fn handle_ipc_command(
         && cmd_mesh != context.mesh
     {
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
-        return false;
+        return;
+    }
+    if command.acts_as_member()
+        && let Err(refusal) = state.refuse_if_superseded()
+    {
+        let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
+        return;
     }
     let request = IpcRequest {
         resp_tx,
@@ -668,11 +781,11 @@ pub(crate) async fn handle_ipc_command(
     match command {
         IpcCommand::Broadcast { mesh: _, body } => {
             tracing::debug!("IPC broadcast command received");
-            request.broadcast(body).await
+            request.broadcast(body).await;
         }
         IpcCommand::Msg { mesh: _, to, body } => {
             tracing::debug!("IPC msg command received");
-            request.direct_message(to, body).await
+            request.direct_message(to, body).await;
         }
         IpcCommand::Poll { mesh: _, read } => request.poll(read).await,
         IpcCommand::Ack { mesh: _, through } => request.ack(through).await,
@@ -685,7 +798,7 @@ pub(crate) async fn handle_ipc_command(
             leg,
         } => {
             tracing::debug!(%task_id, state = ?leg.state(), "IPC a2a status command received");
-            request.task_status(task_id, leg).await
+            request.task_status(task_id, leg).await;
         }
         IpcCommand::A2aArtifact {
             mesh: _,
@@ -701,7 +814,7 @@ pub(crate) async fn handle_ipc_command(
                 name: file_name,
                 mime: file_mime,
             });
-            request.task_artifact(task_id, text, file).await
+            request.task_artifact(task_id, text, file).await;
         }
         IpcCommand::Peers { mesh: _ } => request.peers().await,
         IpcCommand::StateMerge { mesh: _, merge } => request.merge(Channel::State, merge).await,
@@ -731,7 +844,7 @@ pub(crate) async fn handle_ipc_command(
                         mime: file_mime,
                     }),
                 })
-                .await
+                .await;
         }
         IpcCommand::Info => request.info(),
         IpcCommand::Invite { mesh: _, ttl } => request.invite(ttl),
@@ -755,18 +868,30 @@ fn invite_response(state: &EventLoopState, ttl: u64) -> String {
     }
 }
 
-/// Map a state-merge outcome to its IPC response JSON and whether anything was
-/// broadcast (so the caller can refresh the heartbeat clock). `Ok` is the
+/// Map a state-merge outcome to its IPC response JSON. `Ok` is the
 /// broadcast/ack. `Err` is a refusal of the shared state (with its reason and
 /// the way out) or a transport failure.
-fn state_merge_response(outcome: anyhow::Result<()>) -> (String, bool) {
+fn state_merge_response(
+    outcome: anyhow::Result<()>,
+    (refused_by, peers): (usize, usize),
+) -> String {
     match outcome {
-        Ok(()) => (json_ack(), true),
+        Ok(()) => {
+            serde_json::json!({ "ok": true, "refused_by": refused_by, "peers": peers }).to_string()
+        }
         Err(error) => match StateRefusalReply::of(&error) {
-            Some(reply) => (reply.to_response(), false),
-            None => (json_error(&error.to_string()), false),
+            Some(reply) => reply.to_response(),
+            None => json_error(&error.to_string()),
         },
     }
+}
+
+/// An answer from the view, as fields: `answer_from_view` can add one and writes the text once.
+type ViewAnswer = serde_json::Map<String, serde_json::Value>;
+
+fn view_answer<const N: usize>(fields: [(&str, serde_json::Value); N]) -> ViewAnswer {
+    let fields = [("ok", true.into())].into_iter().chain(fields);
+    fields.map(|(key, value)| (key.to_owned(), value)).collect()
 }
 
 /// Serialize the topology of this daemon for the `topology` IPC query:
@@ -777,7 +902,7 @@ fn state_merge_response(outcome: anyhow::Result<()>) -> (String, bool) {
 /// the first hop, the neighbor flag, the pinned flag and the extra flag. `endpoints` maps the
 /// endpoint ids of the edges to roster members by key. A nickname that two live members hold names
 /// no single endpoint, so it has no row.
-fn topology_response(state: &EventLoopState) -> String {
+fn topology_response(state: &EventLoopState) -> ViewAnswer {
     let snapshot = state.topology_snapshot();
     let graph = snapshot.graph.as_ref().map_or_else(
         || serde_json::json!({"self_id": "", "edges": []}),
@@ -805,14 +930,12 @@ fn topology_response(state: &EventLoopState) -> String {
     let endpoints = endpoint_entries(&candidates, &live, |nickname| {
         state.peer_endpoint(nickname).map(|id| id.to_string())
     });
-    serde_json::json!({
-        "ok": true,
-        "topology": graph,
-        "cap": cap,
-        "links": links,
-        "endpoints": endpoints,
-    })
-    .to_string()
+    view_answer([
+        ("topology", graph),
+        ("cap", cap),
+        ("links", links),
+        ("endpoints", endpoints.into()),
+    ])
 }
 
 /// A roster member, as the `endpoints` rule of the topology reply reads it.
@@ -849,10 +972,8 @@ fn endpoint_entries(
 }
 
 /// The `agent-gossip state get` response: the derived document.
-fn state_get_response(state: &EventLoopState) -> String {
-    let document = state.view(Channel::State);
-    let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
-    format!(r#"{{"ok":true,"document":{doc_json}}}"#)
+fn state_get_response(state: &EventLoopState) -> ViewAnswer {
+    view_answer([("document", state.view(Channel::State))])
 }
 
 /// The `meta` document plus the author keys whose entry no longer names a
@@ -867,18 +988,17 @@ fn state_get_response(state: &EventLoopState) -> String {
 /// into) and, worse, invites a `get` → edit → `merge` round-trip to write the
 /// trimmed view back as if it were truth. `absent` is derived, so it cannot
 /// travel that path.
-fn meta_get_response(state: &EventLoopState) -> String {
+fn meta_get_response(state: &EventLoopState) -> ViewAnswer {
     let MetaView {
         document,
         absent,
         members,
     } = meta_view(state);
-    let doc_json = serde_json::to_string(&document).unwrap_or_else(|_| "null".to_owned());
-    let absent_json = serde_json::to_string(&absent).unwrap_or_else(|_| "[]".to_owned());
-    let members_json = serde_json::to_string(&members).unwrap_or_else(|_| "{}".to_owned());
-    format!(
-        r#"{{"ok":true,"document":{doc_json},"absent":{absent_json},"members":{members_json}}}"#
-    )
+    view_answer([
+        ("document", document),
+        ("absent", absent.into()),
+        ("members", members.into_iter().collect()),
+    ])
 }
 
 /// The meta document and the slots of its `absent` entries, for the CLI and the MCP surface
@@ -968,9 +1088,31 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
     serde_json::Value::Object(record)
 }
 
-/// The `msg` IPC answer: the id and the record of the message just sent.
-fn json_ok_record(id: &MessageId, message: &Authored) -> String {
-    serde_json::json!({"ok": true, "id": id, "message": message_record(message)}).to_string()
+/// How many of the peers said within the alive timeout that they do not accept our nickname `own`, so what we
+/// send does not reach them, and how many peers there are.
+fn refusal_counts(state: &EventLoopState, own: &Nickname) -> (usize, usize) {
+    state.name_refusal(own).map_or_else(
+        || (0, state.roster_peers()),
+        |refusal| (refusal.refused_by, refusal.peers),
+    )
+}
+
+/// The IPC answer to a send: the id and the record of the message, with its [`refusal_counts`].
+fn json_ok_record(
+    id: &MessageId,
+    message: &Authored,
+    state: &EventLoopState,
+    own: &Nickname,
+) -> String {
+    let (refused_by, peers) = refusal_counts(state, own);
+    serde_json::json!({
+        "ok": true,
+        "id": id,
+        "message": message_record(message),
+        "refused_by": refused_by,
+        "peers": peers,
+    })
+    .to_string()
 }
 
 #[cfg(test)]

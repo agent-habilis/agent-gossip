@@ -78,6 +78,46 @@ fn the_role_of_the_own_meta_entry_is_in_the_task_list() {
     }
 }
 
+/// 2 daemons whose state file names differ only in their end keep a list each.
+#[test]
+fn two_runs_with_near_state_file_names_keep_a_task_list_each() {
+    let _serial = common::serial_guard();
+    let first_state = state_file_in("near").with_file_name("alice.state.json");
+    let second_state = first_state.with_file_name("alice.json");
+    let first_path = first_state.display().to_string();
+    let second_path = second_state.display().to_string();
+    let (first, mesh) = Node::create_flags("itest-nearnames", &[("--state-file", &first_path)]);
+    let second = Node::join_flags(&mesh, "nearnames-second", &[("--state-file", &second_path)]);
+    assert!(first.wait_ready(&mesh), "the first daemon must serve");
+    assert!(second.wait_ready(&mesh), "the second daemon must serve");
+
+    for (node, role) in [(&first, "first"), (&second, "second")] {
+        let output = common::cli_channel_merge(
+            agent_gossip::Channel::Meta,
+            &mesh,
+            &node.nickname,
+            &serde_json::json!({ "role": role }).to_string(),
+        );
+        assert!(output.status.success(), "meta merge failed: {output:?}");
+    }
+
+    let role_of = |state_file: &Path| task_list(state_file).map(|list| list["role"].clone());
+    assert_eq!(
+        role_of(&second_state),
+        Some("second".into()),
+        "the list of the second daemon"
+    );
+    assert_eq!(
+        role_of(&first_state),
+        Some("first".into()),
+        "the second daemon wrote over the list of the first"
+    );
+    drop((first, second));
+    if let Some(dir) = first_state.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A task the daemon is a party to shows in its list as soon as it opens, on both sides, with the
 /// peer, the direction and the label a status line draws.
 #[test]

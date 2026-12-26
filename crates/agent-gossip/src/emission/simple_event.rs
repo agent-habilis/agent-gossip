@@ -1,9 +1,11 @@
+use std::path::Path;
+
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
 use serde::Serialize;
 
 use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
-use crate::a2a::{Waiting, node, status_update_params, wire};
+use crate::a2a::{Waiting, ipc_command, node, status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
@@ -80,7 +82,12 @@ pub(super) enum SimpleEvent<'source> {
     },
     NicknameHeld {
         nickname: &'source str,
-        /// Pre-formatted line (see [`nickname_held_display`]).
+        display: &'source str,
+    },
+    Superseded {
+        nickname: &'source str,
+        run: u64,
+        /// Pre-formatted line (see [`superseded_display`]).
         display: String,
     },
     EventsLost {
@@ -380,9 +387,11 @@ fn peer_return_display(nickname: &str) -> String {
     format!("{DISPLAY_GLYPH} `<{nickname}>` came back")
 }
 
-fn nickname_held_display(nickname: &str) -> String {
+/// `display` line for a `superseded` event.
+fn superseded_display(nickname: &str, run: u64, state_file: Option<&Path>) -> String {
     format!(
-        "`{nickname}` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one"
+        "`{nickname}`: a newer session of the same member (run {run}) replaced this session, which sends nothing more. To take the member back, {}.",
+        ipc_command::take_back_words(Some(nickname), state_file)
     )
 }
 
@@ -438,6 +447,7 @@ pub(crate) fn is_visible(event: &OutputEvent) -> bool {
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::TaskOverdue { .. } => true,
         OutputEvent::Presence { message, .. } => matches!(
             &message.kind,
@@ -827,6 +837,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::PingReport { .. } => return None,
     };
@@ -898,10 +909,20 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
         OutputEvent::Error { message } => {
             serde_json::to_string(&SimpleEvent::Error { message }).ok()
         }
-        OutputEvent::NicknameHeld { nickname } => {
+        OutputEvent::Superseded {
+            nickname,
+            run,
+            state_file,
+        } => serde_json::to_string(&SimpleEvent::Superseded {
+            nickname,
+            run: *run,
+            display: superseded_display(nickname, *run, state_file.as_deref()),
+        })
+        .ok(),
+        OutputEvent::NicknameHeld { nickname, advice } => {
             serde_json::to_string(&SimpleEvent::NicknameHeld {
                 nickname,
-                display: nickname_held_display(nickname),
+                display: advice,
             })
             .ok()
         }

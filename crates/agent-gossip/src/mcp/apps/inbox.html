@@ -112,12 +112,9 @@
     if (!room || room.gossip !== summary.gossip) {
       room = { gossip: summary.gossip, name: '', nickname: '', peers: 0, pid: null, cursor: 0, rows: [], inFlight: false };
     }
-    // A new daemon of the room numbers its events from 1 again, so the old cursor would hide them.
-    // A join result names no pid: it leaves the cursor as it is.
-    if (typeof summary.pid === 'number') {
-      if (room.pid !== null && room.pid !== summary.pid) room.cursor = 0;
-      room.pid = summary.pid;
-    }
+    // The cursor stays when the pid changes: a seq names its daemon, so a new daemon reads an old one as nothing
+    // read. A join result names no pid.
+    if (typeof summary.pid === 'number') room.pid = summary.pid;
     room.name = summary.name || room.name;
     room.nickname = summary.nickname || room.nickname;
     if (typeof summary.peer_count === 'number') room.peers = summary.peer_count;

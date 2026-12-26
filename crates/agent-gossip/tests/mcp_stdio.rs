@@ -6,6 +6,8 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, MSG_TIMEOUT, POLL, flag_args, test_cmd, tmp_log};
-use habilis_network::util::process;
+use habilis_network::util::{self, process};
 
 static RUNTIME_BASE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -33,6 +35,7 @@ struct McpClient {
     /// The lines of stdout, read on their own thread so a wait can end at its deadline while the server
     /// writes nothing.
     lines: mpsc::Receiver<String>,
+    holds: mpsc::Sender<Hold>,
     runtime_base: PathBuf,
     owns_runtime_base: bool,
 }
@@ -102,11 +105,13 @@ impl McpClient {
             .take()
             .expect("the child was spawned with a piped stdout, so the handle is present");
         let (sender, lines) = mpsc::channel();
-        std::thread::spawn(move || forward_lines(stdout, &sender));
+        let (holds, held) = mpsc::channel();
+        std::thread::spawn(move || forward_lines(stdout, &sender, &held));
         McpClient {
             child,
             stdin: Some(stdin),
             lines,
+            holds,
             runtime_base,
             owns_runtime_base,
         }
@@ -116,6 +121,18 @@ impl McpClient {
     /// one that writes no whole line in time.
     fn next_line(&self, deadline: Instant, waiting_for: &str) -> String {
         line_before(&self.lines, deadline, waiting_for)
+    }
+
+    /// Stop the reader at the first bytes of the next line of stdout, so the server stays in the write
+    /// of a line that is longer than the pipe. The first receiver gets a value when those bytes are
+    /// there. The reader goes on when the sender is dropped.
+    fn hold_next_line(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (begun, has_begun) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        self.holds
+            .send(Hold { begun, released })
+            .expect("the reader thread lives as long as the server");
+        (has_begun, release)
     }
 
     /// Close stdin, as a harness that exits does, and wait for the server to end.
@@ -308,50 +325,41 @@ fn a_wait_past_its_deadline_times_out_while_lines_are_queued() {
     let _ = line_before(&lines, Instant::now(), "a response");
 }
 
-fn forward_lines(stdout: std::process::ChildStdout, sender: &mpsc::Sender<String>) {
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+/// A stop of the reader of stdout, from [`McpClient::hold_next_line`].
+struct Hold {
+    begun: mpsc::Sender<()>,
+    released: mpsc::Receiver<()>,
+}
+
+fn forward_lines(
+    stdout: std::process::ChildStdout,
+    sender: &mpsc::Sender<String>,
+    holds: &mpsc::Receiver<Hold>,
+) {
+    let mut reader = BufReader::new(stdout);
+    while reader.fill_buf().is_ok_and(|bytes| !bytes.is_empty()) {
+        if let Ok(hold) = holds.try_recv() {
+            let _ = hold.begun.send(());
+            let _ = hold.released.recv();
+        }
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            return;
+        }
+        let line = line.trim_end().to_owned();
         if sender.send(line).is_err() {
             return;
         }
     }
 }
 
-/// Stop every daemon that keeps its state in `runtime_base`. A detached daemon writes its state file at
-/// the default path, `<runtime_base>/<gossip prefix>/<nickname>.state.json`, and outlives the server
-/// while the test process, its session, runs.
-fn cleanup_spawned_daemons(runtime_base: &std::path::Path) {
-    let Ok(folders) = fs::read_dir(runtime_base) else {
-        return;
-    };
-    let gossip_folders = folders
-        .flatten()
-        .filter_map(|folder| fs::read_dir(folder.path()).ok());
-    let paths = gossip_folders.flat_map(|entries| entries.flatten().map(|entry| entry.path()));
-    let state_files = paths.filter(|path| path.to_string_lossy().ends_with(".state.json"));
-    for path in state_files {
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
-        };
-        let Some(pid) = val.get("pid").and_then(serde_json::Value::as_u64) else {
-            continue;
-        };
-        if let Ok(pid_u32) = u32::try_from(pid) {
-            let _ = process::terminate(pid_u32);
-        }
-    }
-}
-
 impl Drop for McpClient {
     fn drop(&mut self) {
-        if self.owns_runtime_base {
-            cleanup_spawned_daemons(&self.runtime_base);
-        }
+        // The server first: a server that still runs can start a daemon after the records are read.
         let _ = self.child.kill();
         let _ = self.child.wait();
         if self.owns_runtime_base {
+            common::stop_daemons_of(&self.runtime_base);
             let _ = fs::remove_dir_all(&self.runtime_base);
         }
     }
@@ -549,6 +557,146 @@ fn join_mesh_requires_the_password() {
         &serde_json::json!({ "gossip": mesh, "password": "hunter2" }),
     ))
     .expect("join with the right password must succeed");
+
+    tool_result_json(&joiner.tool_call(
+        7004,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh }),
+    ))
+    .expect("a session that is in the room asks for no password again");
+}
+
+/// A locked invite names no room before its password, so the server answers the terminal command and redeems nothing.
+#[test]
+fn a_locked_invite_without_its_password_answers_the_terminal_command() {
+    let mut joiner = McpClient::spawn();
+    let base = joiner.runtime_base.clone();
+    // The host is of another session, so it does not count as the room of the joiner.
+    let orphan = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 600 >/dev/null 2>&1 & echo $!")
+        .output()
+        .expect("sh is on every test host");
+    let host_owner: u32 = String::from_utf8_lossy(&orphan.stdout)
+        .trim()
+        .parse()
+        .expect("the shell prints the pid of the orphan sleep");
+    let owner = host_owner.to_string();
+    let host = start_cli_room(
+        &base,
+        &owner,
+        &[
+            "--name",
+            "locked-invite",
+            "--invite-only",
+            "--password=letmein",
+        ],
+    );
+    let gossip = host["gossip"]
+        .as_str()
+        .expect("the state file names the gossip");
+    let nickname = host["nickname"]
+        .as_str()
+        .expect("the state file names the host");
+    let minted = run_cli(
+        &base,
+        &["invite", "--gossip", gossip, "--nickname", nickname],
+    );
+    let minted_json: serde_json::Value =
+        serde_json::from_slice(&minted.stdout).expect("the invite command prints JSON");
+    let token = minted_json["invite"]
+        .as_str()
+        .expect("the creator holds the issuer key, so the invite is minted");
+
+    let answer = joiner.tool_call(7031, "join_gossip", &serde_json::json!({ "gossip": token }));
+    if let Some(pid) = host["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) {
+        let _ = process::terminate(pid);
+    }
+    let _ = process::terminate(host_owner);
+    let message = tool_error(&answer).expect("a locked invite takes no join without its password");
+    let command = terminal_join_command_in(&message);
+    assert!(
+        command.iter().any(|word| word == token),
+        "the user redeems the same invite: {command:?}"
+    );
+}
+
+/// The password fallback of a join is for a room that needs a password and got none. Another refusal that happens to
+/// name one, here by the path of the state file, reaches the agent as it is.
+#[test]
+fn a_refusal_of_an_open_room_is_no_password_refusal() {
+    let mut creator = McpClient::spawn();
+    let created = tool_result_json(&creator.tool_call(
+        7010,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcp-open" }),
+    ))
+    .expect("an open room for the joins below");
+    let mesh = created["gossip"].as_str().expect("mesh id").to_string();
+
+    let mut joiner = McpClient::spawn();
+    let state = joiner.runtime_base.join("password-protected.json");
+    let other = joiner.runtime_base.join("other.json");
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "state_file": at });
+    tool_result_json(&joiner.tool_call(7011, "join_gossip", &join(&state)))
+        .expect("an open room takes a join");
+
+    let refused = tool_error(&joiner.tool_call(7012, "join_gossip", &join(&other)))
+        .expect("a session holds 1 state file");
+    assert!(
+        refused.contains("leave first to rejoin with a different one"),
+        "the refusal says why: {refused}"
+    );
+}
+
+/// The refusal of a file that no run made reaches the agent in the words of the CLI, and the file stays.
+#[test]
+fn a_join_writes_over_no_file_at_its_state_file_that_no_run_made() {
+    let mut creator = McpClient::spawn();
+    let created = tool_result_json(&creator.tool_call(
+        7040,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcp-foreign" }),
+    ))
+    .expect("a room for the join below");
+    let mesh = created["gossip"].as_str().expect("mesh id").to_string();
+    let mut joiner = McpClient::spawn();
+    let notes = joiner.runtime_base.join("notes.txt");
+    let written = "keep me: a file that no run wrote\n";
+    fs::write(&notes, written).expect("the runtime base is writable");
+
+    let refused = tool_error(&joiner.tool_call(
+        7041,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": notes }),
+    ))
+    .expect("a join that would write over the file");
+
+    assert!(
+        refused.contains("a start replaces only a file")
+            && refused.contains(&notes.display().to_string()),
+        "the refusal names the file and says why: {refused}"
+    );
+    let kept = fs::read_to_string(&notes).expect("the file is there");
+    assert_eq!(kept, written, "the words of the user are not lost");
+}
+
+/// A refusal of a replaced session tells the agent to join again with the state file that it names, so each join tool
+/// takes one.
+#[test]
+fn topic_gossip_keeps_the_member_beside_the_given_state_file() {
+    let mut client = McpClient::spawn();
+    let state = client.runtime_base.join("topic-member.json");
+    tool_result_json(&client.tool_call(
+        7020,
+        "topic_gossip",
+        &serde_json::json!({ "string": "mcp-topic-state-file", "state_file": state }),
+    ))
+    .expect("a member whose key has a place to be");
+    assert!(
+        state.with_extension("key").exists(),
+        "the member key is beside the given state file"
+    );
 }
 
 /// A wrong argument is the caller's error (`invalid_params`, -32602), not the server's: a
@@ -1312,22 +1460,31 @@ fn send_empty_body_works() {
 
 #[test]
 fn fetch_messages_with_out_of_range_after_is_graceful() {
-    // A cursor past the newest seq (nothing newer) returns an empty batch
-    // without crashing; `after: 0` returns the whole buffer. Both must be
-    // well-formed arrays.
+    // A cursor past the newest seq is none that this daemon gave, so it has
+    // read nothing and returns the buffer from the first event; `after: 0`
+    // does the same. Both must be well-formed arrays.
     let mut client = McpClient::spawn();
     client.create_and_get_mesh(110);
     let _ = client.tool_call(111, "send_broadcast", &serde_json::json!({ "text": "a" }));
 
+    let held = tool_result_json(&client.tool_call(
+        114,
+        "fetch_messages",
+        &serde_json::json!({ "after": FROM_START }),
+    ))
+    .expect("fetch from start");
+    let latest = held["current_seq"]
+        .as_u64()
+        .expect("the buffer holds the broadcast");
     let far_future = tool_result_json(&client.tool_call(
         112,
         "fetch_messages",
-        &serde_json::json!({ "after": 1_000_000_u64 }),
+        &serde_json::json!({ "after": latest + 1_000_000 }),
     ))
     .expect("fetch with far-future cursor");
-    assert!(
-        far_future["messages"].as_array().is_some_and(Vec::is_empty),
-        "a cursor past the newest seq returns an empty batch"
+    assert_eq!(
+        far_future["messages"], held["messages"],
+        "a cursor past the newest seq reads from the first event"
     );
 
     let from_start = tool_result_json(&client.tool_call(
@@ -2857,7 +3014,7 @@ fn a_room_outlives_its_mcp_server_and_the_next_server_adopts_it() {
     let adopted = listed["room"]["gossip"] == gossip.as_str();
     let left = tool_result_json(&second.tool_call(12, "leave_gossip", &serde_json::json!({})));
     drop(second);
-    cleanup_spawned_daemons(&runtime_base);
+    common::stop_daemons_of(&runtime_base);
     let _ = fs::remove_dir_all(&runtime_base);
 
     assert!(
@@ -3529,6 +3686,142 @@ fn a_leave_of_a_daemon_that_does_not_answer_is_not_reported_as_done() {
     );
 }
 
+/// The IPC socket of the 1 daemon that keeps its state in `runtime_base`.
+fn socket_of(runtime_base: &std::path::Path) -> PathBuf {
+    let is_socket = |path: &PathBuf| path.to_string_lossy().ends_with(".ipc.sock");
+    let folders = fs::read_dir(runtime_base).expect("the daemon made its folders");
+    let rooms = folders
+        .flatten()
+        .filter_map(|folder| fs::read_dir(folder.path()).ok());
+    let mut paths = rooms.flat_map(|files| files.flatten().map(|file| file.path()));
+    paths
+        .find(is_socket)
+        .expect("the daemon of the room has a socket")
+}
+
+/// Take the place of the daemon at its socket: each request reads the daemon's own `info` after
+/// `change`. Gives the request lines that reach that place.
+fn answer_info_as(
+    runtime_base: &std::path::Path,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> mpsc::Receiver<String> {
+    let socket = socket_of(runtime_base);
+    let mut stream = UnixStream::connect(&socket).expect("the daemon listens at its socket");
+    stream
+        .write_all(b"{\"command\":\"info\"}\n")
+        .and_then(|()| stream.shutdown(Shutdown::Write))
+        .expect("the daemon takes the request");
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .expect("the daemon answers");
+    let mut info: serde_json::Value =
+        serde_json::from_str(&line).expect("a daemon answers with 1 line of JSON");
+    change(&mut info);
+
+    fs::remove_file(&socket).expect("the socket of the daemon can be moved out of the way");
+    let listener = UnixListener::bind(&socket).expect("the path is free");
+    let (reached, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        for mut connection in listener.incoming().flatten() {
+            let mut request = String::new();
+            if BufReader::new(&connection).read_line(&mut request).is_ok() {
+                // The test can end its read of the requests before the last client goes.
+                let _ = reached.send(request.trim_end().to_owned());
+                // A probe that stopped waiting has closed its end.
+                let _ = writeln!(connection, "{info}");
+            }
+        }
+    });
+    requests
+}
+
+/// A daemon of the next IPC number. Gives the number of this build and the other one.
+fn answer_as_the_next_version(runtime_base: &std::path::Path) -> (u64, u64) {
+    let mut numbers = None;
+    answer_info_as(runtime_base, |info| {
+        let ours = info["ipc"].as_u64().expect("a daemon names its IPC number");
+        info["ipc"] = (ours + 1).into();
+        numbers = Some((ours, ours + 1));
+    });
+    numbers.expect("the change ran once, on the answer of the real daemon")
+}
+
+/// A daemon with no number in its `info` cannot refuse a request, so the CLI reads the number first and
+/// sends that daemon no command: a write must not run on a daemon that can read it another way.
+#[test]
+fn the_cli_sends_no_command_to_a_daemon_that_names_no_number() {
+    let mut client = McpClient::spawn();
+    let (gossip, nickname) = client.create_and_get_mesh(9360);
+    let requests = answer_info_as(&client.runtime_base, |info| {
+        info.as_object_mut()
+            .expect("`info` answers with named fields, so 1 can be taken out")
+            .remove("ipc");
+    });
+    let refusal = serde_json::json!({
+        "ok": false,
+        "error": "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again",
+    });
+    let session = ["--gossip", &gossip, "--nickname", &nickname];
+
+    for command in [
+        &["peers"][..],
+        &["state", "merge", "--merge", r#"{"turn":"b"}"#][..],
+    ] {
+        let args: Vec<&str> = command.iter().copied().chain(session).collect();
+        let output = run_cli(&client.runtime_base, &args);
+
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {output:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).ok(),
+            Some(refusal.clone()),
+            "{command:?}: {output:?}"
+        );
+    }
+    let reached: Vec<String> = requests.try_iter().collect();
+    assert!(
+        reached.iter().all(|line| line == r#"{"command":"info"}"#),
+        "only `info` reaches the daemon: {reached:?}"
+    );
+}
+
+/// A daemon of another version gets 1 line that names the cure, and the cure works: a leave signals the
+/// daemon and does not ask it for its number.
+#[test]
+fn a_daemon_of_another_version_is_named_and_can_be_left() {
+    let mut client = McpClient::spawn();
+    let (gossip, _) = client.create_and_get_mesh(9350);
+    let (ours, other) = answer_as_the_next_version(&client.runtime_base);
+    let refusal = format!(
+        "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {ours}): leave the gossip, then join it again"
+    );
+
+    let sent = client.tool_call(9351, "send_broadcast", &serde_json::json!({ "text": "x" }));
+    let joined = client.tool_call(
+        9352,
+        "join_gossip",
+        &serde_json::json!({ "gossip": gossip }),
+    );
+    let left = client.tool_call(9353, "leave_gossip", &serde_json::json!({}));
+
+    assert_eq!(
+        tool_error(&sent).as_deref(),
+        Some(refusal.as_str()),
+        "{sent}"
+    );
+    assert_eq!(
+        tool_error(&joined).as_deref(),
+        Some(refusal.as_str()),
+        "{joined}"
+    );
+    assert_eq!(
+        tool_result_json(&left),
+        Some(serde_json::json!({ "ok": true })),
+        "{left}"
+    );
+    assert!(room_of(&mut client, 9354).is_null(), "the daemon ended");
+}
+
 /// A daemon that runs and does not answer still holds the session's room. "In no gossip" would send
 /// the agent to a join, which is refused because the session is in a room.
 #[test]
@@ -3696,6 +3989,127 @@ fn a_read_right_after_a_long_fetch_does_not_repeat_its_messages() {
     }
 }
 
+/// Peek until the room of `client` holds `body`, from the call id `first_id` up. A peek moves no cursor.
+fn wait_until_peeked(client: &mut McpClient, first_id: u64, body: &str) {
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut peek_id = first_id;
+    loop {
+        let peeked = client.tool_call(
+            peek_id,
+            "fetch_messages",
+            &serde_json::json!({ "peek": true }),
+        );
+        if peeked.to_string().contains(body) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{body:?} never arrived");
+        std::thread::sleep(Duration::from_millis(20));
+        peek_id += 1;
+    }
+}
+
+/// Read the lines of `client` up to the answer of the call `id`, and say whether one of them holds `body`.
+fn answer_holds(client: &mut McpClient, id: u64, body: &str) -> bool {
+    let line_limit = Instant::now() + Duration::from_secs(20);
+    let mut holds = false;
+    loop {
+        let line = client.next_line(line_limit, "an answer to a fetch");
+        holds |= line.contains(body);
+        let answer: Option<serde_json::Value> = serde_json::from_str(line.trim()).ok();
+        let answered = answer.as_ref().and_then(|value| value.get("id"));
+        if answered.and_then(serde_json::Value::as_u64) == Some(id) {
+            return holds;
+        }
+    }
+}
+
+/// The client can cancel a one-shot `fetch_messages` at any moment, also after the daemon served it.
+/// The agent then got nothing, so the messages must stay unread for the next fetch. The moment of
+/// the cancel moves across the time that the call takes, because the loss needs the cancel to come
+/// between the serve and the answer.
+#[test]
+fn a_message_in_a_cancelled_one_shot_fetch_is_not_lost() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9400);
+    let _ = creator.tool_call(9409, "fetch_messages", &serde_json::json!({}));
+    for round in 0..24_u64 {
+        let base = 10_000 + round * 100;
+        let body = format!("keep round {round}.");
+        let sent = joiner.tool_call(
+            base,
+            "send_msg",
+            &serde_json::json!({ "to": creator_nick, "text": body }),
+        );
+        assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+        wait_until_peeked(&mut creator, base + 1, &body);
+        let cancelled_id = base + 50;
+        creator.send_tool_call(cancelled_id, "fetch_messages", &serde_json::json!({}));
+        std::thread::sleep(Duration::from_micros(round % 8 * 400));
+        creator.send(
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": cancelled_id, "reason": "the user pressed escape" }
+            })
+            .to_string(),
+        );
+        let mut got = false;
+        let mut fetch_id = base + 51;
+        let give_up = Instant::now() + Duration::from_secs(6);
+        while !got && Instant::now() < give_up {
+            creator.send_tool_call(fetch_id, "fetch_messages", &serde_json::json!({}));
+            got = answer_holds(&mut creator, fetch_id, &body);
+            fetch_id += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            got,
+            "round {round}: the cancelled fetch took the message and no answer held it"
+        );
+    }
+}
+
+/// An agent can send two `fetch_messages` calls in parallel. Each message must be in the answer of
+/// exactly one of them: the read of the second call waits until the first answer is confirmed.
+#[test]
+fn two_one_shot_fetches_in_parallel_do_not_get_the_same_message() {
+    let (mut creator, mut joiner, _mesh, creator_nick) = create_pair(9500);
+    let _ = creator.tool_call(9509, "fetch_messages", &serde_json::json!({}));
+    for round in 0..12_u64 {
+        let base = 20_000 + round * 100;
+        let body = format!("only once, round {round}.");
+        let sent = joiner.tool_call(
+            base,
+            "send_msg",
+            &serde_json::json!({ "to": creator_nick, "text": body }),
+        );
+        assert!(tool_error(&sent).is_none(), "the msg leaves: {sent}");
+        wait_until_peeked(&mut creator, base + 1, &body);
+        let calls = [base + 50, base + 51];
+        for call in calls {
+            creator.send_tool_call(call, "fetch_messages", &serde_json::json!({}));
+        }
+        let mut answered = 0;
+        let mut holders = 0;
+        let line_limit = Instant::now() + Duration::from_secs(20);
+        while answered < calls.len() {
+            let line = creator.next_line(line_limit, "the answers to two fetches");
+            let answer: Option<serde_json::Value> = serde_json::from_str(line.trim()).ok();
+            let answered_call = answer
+                .as_ref()
+                .and_then(|value| value.get("id"))
+                .and_then(serde_json::Value::as_u64);
+            if answered_call.is_some_and(|call| calls.contains(&call)) {
+                answered += 1;
+                holders += usize::from(line.contains(&body));
+            }
+        }
+        assert_eq!(
+            holders, 1,
+            "round {round}: the message must be in the answer of exactly one of the two calls"
+        );
+    }
+}
+
 /// A cancelled `fetch_messages(long)` has no reader any more, but its read is still parked in the
 /// daemon when the next message arrives. That message must stay unread for the next fetch.
 #[test]
@@ -3744,4 +4158,696 @@ fn a_message_after_a_cancelled_long_fetch_is_not_lost() {
         );
         fetch_id += 1;
     }
+}
+
+/// The state file of a call is the identity of the member: the daemon keeps its member key beside it, so a later
+/// session that gives the same path is the same member.
+#[test]
+fn create_gossip_keeps_the_member_key_beside_the_state_file_of_the_call() {
+    let mut client = McpClient::spawn();
+    let state = client.runtime_base.join("mine.state.json");
+
+    let created = client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcptest", "state_file": state }),
+    );
+
+    assert_eq!(
+        tool_error(&created),
+        None,
+        "create_gossip takes a state file"
+    );
+    assert!(
+        state.with_extension("key").exists(),
+        "the daemon keeps no member key beside the state file of the call"
+    );
+}
+
+/// `join_gossip` is idempotent for the same state file. For another one it is refused: the running daemon is the
+/// member of its own file, and an answer of success would tell the agent that it is the member of the other.
+#[test]
+fn join_gossip_takes_the_state_file_of_the_call_and_refuses_another_one_for_a_running_room() {
+    let mut creator = McpClient::spawn();
+    let mut joiner = McpClient::spawn();
+    let (mesh, _) = creator.create_and_get_mesh(20);
+    let state = joiner.runtime_base.join("mine.state.json");
+    let other = joiner.runtime_base.join("other.state.json");
+
+    let first = joiner.tool_call(
+        21,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": state }),
+    );
+    assert_eq!(
+        tool_error(&first),
+        None,
+        "a refused join leaves no member for the next steps"
+    );
+    assert!(
+        state.with_extension("key").exists(),
+        "the daemon keeps no member key beside the state file of the call"
+    );
+
+    let again = joiner.tool_call(
+        22,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": state }),
+    );
+    assert_eq!(tool_error(&again), None, "the same state file joins again");
+
+    let refused = joiner.tool_call(
+        23,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": other }),
+    );
+    let message = tool_error(&refused).expect("another state file is not the running member");
+    assert!(
+        message.contains(&state.display().to_string()) && message.contains("leave first"),
+        "the refusal does not name the file in use and the way out: {message}"
+    );
+}
+
+/// A session whose member a copy of its state files then takes, on another runtime base: another computer.
+struct Replaced {
+    creator: McpClient,
+    first: McpClient,
+    second: McpClient,
+    mesh: String,
+    /// The state file of the first session.
+    state: PathBuf,
+    /// The daemon of the first session, from before the copy.
+    daemon: u32,
+    /// The run of the copy.
+    newer: u64,
+}
+
+/// The room of the session, as `list_gossips` shows it.
+fn room_of(client: &mut McpClient, id: u64) -> serde_json::Value {
+    let listed = client.tool_call(id, "list_gossips", &serde_json::json!({}));
+    tool_result_json(&listed).expect("list_gossips answers")["room"].clone()
+}
+
+fn pid_of(room: &serde_json::Value) -> u32 {
+    let pid = room["pid"].as_u64().expect("the room names its daemon");
+    u32::try_from(pid).expect("a process id fits in 32 bits")
+}
+
+/// The run that the counter beside `state` names.
+fn run_of(state: &std::path::Path) -> u64 {
+    let counter = fs::read(state.with_extension("run"))
+        .expect("a daemon writes its counter before it answers");
+    u64::from_le_bytes(counter.try_into().expect("a counter of 8 bytes"))
+}
+
+/// Read the news of `client` until it names a `superseded` event, and give that event.
+fn superseded_event(client: &mut McpClient, first_id: u64) -> serde_json::Value {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut id = first_id;
+    loop {
+        let read = client.tool_call(id, "fetch_messages", &serde_json::json!({}));
+        let batch = tool_result_json(&read)
+            .unwrap_or_else(|| panic!("no news before the superseded event: {read}"));
+        let messages = batch["messages"].as_array().cloned().unwrap_or_default();
+        if let Some(event) = messages.iter().find(|event| event["event"] == "superseded") {
+            return event.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the newer run never reached the older one"
+        );
+        std::thread::sleep(POLL);
+        id += 1;
+    }
+}
+
+/// The state file of the first session of a [`Replaced`].
+enum StatePath {
+    /// The join names it with `state_file`.
+    Named,
+    /// The join names none, so it follows from the room and the nickname.
+    Default,
+}
+
+fn replaced_session() -> Replaced {
+    replaced_session_at(&StatePath::Named)
+}
+
+fn replaced_session_at(path: &StatePath) -> Replaced {
+    let mut creator = McpClient::spawn();
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn();
+    let (mesh, _) = creator.create_and_get_mesh(20);
+    let (state, first_join) = match path {
+        StatePath::Named => {
+            let state = first.runtime_base.join("member.state.json");
+            let ask =
+                serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": state });
+            (state, ask)
+        }
+        StatePath::Default => (
+            util::mesh_runtime_dir(&first.runtime_base, &mesh).join("member.state.json"),
+            serde_json::json!({ "gossip": mesh, "nickname": "member" }),
+        ),
+    };
+    let copy = second.runtime_base.join("member.state.json");
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": at });
+    let joined = first.tool_call(21, "join_gossip", &first_join);
+    assert_eq!(tool_error(&joined), None, "the first session joins");
+    let daemon = pid_of(&room_of(&mut first, 22));
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    for id in 1000.. {
+        let info = creator.tool_call(id, "gossip_info", &serde_json::json!({}));
+        if tool_result_json(&info).is_some_and(|info| info["peers"].to_string().contains("member"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the creator does not see the member"
+        );
+        std::thread::sleep(POLL);
+    }
+    for extension in ["key", "run"] {
+        fs::copy(
+            state.with_extension(extension),
+            copy.with_extension(extension),
+        )
+        .expect("a copy of a file of the state");
+    }
+    let taken = second.tool_call(23, "join_gossip", &join(&copy));
+    assert_eq!(tool_error(&taken), None, "the copy joins");
+    let newer = run_of(&copy);
+    Replaced {
+        creator,
+        first,
+        second,
+        mesh,
+        state,
+        daemon,
+        newer,
+    }
+}
+
+/// The text that a replaced session gets: what happened, and in which run.
+fn assert_replaced(response: &serde_json::Value, newer: u64, tool: &str) {
+    let message = tool_error(response).unwrap_or_else(|| panic!("{tool} is served: {response}"));
+    assert!(
+        message.contains("replaced by a newer session")
+            && message.contains(&format!("(run {newer})")),
+        "{tool} does not say what happened: {message}"
+    );
+}
+
+/// A session that a newer run of its member replaced reads it 1 time, then each tool that acts as the member says
+/// so. The session still sees its daemon, and `leave_gossip` ends it.
+#[test]
+fn a_replaced_session_reads_it_and_still_sees_and_leaves_its_daemon() {
+    let mut session = replaced_session();
+    let (first, newer) = (&mut session.first, session.newer);
+
+    let event = superseded_event(first, 100);
+    assert_eq!(event["run"], newer, "the event names another run: {event}");
+
+    let read = first.tool_call(200, "fetch_messages", &serde_json::json!({}));
+    assert_replaced(&read, newer, "a second fetch_messages");
+    let sent = first.tool_call(
+        201,
+        "send_broadcast",
+        &serde_json::json!({ "text": "late" }),
+    );
+    assert_replaced(&sent, newer, "send_broadcast");
+    let direct = first.tool_call(
+        202,
+        "send_msg",
+        &serde_json::json!({ "to": "nobody", "text": "late" }),
+    );
+    assert_replaced(&direct, newer, "send_msg");
+
+    let room = room_of(first, 203);
+    assert_eq!(room["superseded_by"], newer, "list_gossips: {room}");
+    assert_eq!(
+        room["peer_count"], 0,
+        "a replaced session is no member: {room}"
+    );
+    assert_eq!(pid_of(&room), session.daemon, "another daemon");
+    let info = first.tool_call(204, "gossip_info", &serde_json::json!({}));
+    let info = tool_result_json(&info).expect("gossip_info answers");
+    assert_eq!(info["superseded_by"], newer, "gossip_info: {info}");
+    assert_eq!(
+        info["peers"],
+        serde_json::json!([]),
+        "it has no peer: {info}"
+    );
+
+    for (id, tool) in [(206, "get_state"), (207, "get_meta")] {
+        let view = first.tool_call(id, tool, &serde_json::json!({}));
+        let view = tool_result_json(&view).expect("a read of a view answers");
+        assert_eq!(view["superseded_by"], newer, "{tool}: {view}");
+    }
+    let drawn = first.tool_call(208, "gossip_topology", &serde_json::json!({}));
+    let drawn = tool_result_json(&drawn).expect("gossip_topology answers");
+    assert!(
+        drawn["warnings"]
+            .to_string()
+            .contains("replaced by a newer session"),
+        "gossip_topology: {drawn}"
+    );
+
+    let left = first.tool_call(205, "leave_gossip", &serde_json::json!({}));
+    let left = tool_result_json(&left).expect("leave_gossip answers");
+    assert_eq!(left["ok"], true, "{left}");
+    assert!(!process::is_alive(session.daemon), "the daemon still runs");
+    assert_eq!(
+        room_of(first, 206),
+        serde_json::Value::Null,
+        "the left gossip is still listed"
+    );
+}
+
+/// The value in the code span that follows `label` in `text`, when the text names one.
+fn named_after(text: &str, label: &str) -> Option<String> {
+    let rest = text.split_once(&format!("{label} `"))?.1;
+    rest.split_once('`').map(|(value, _)| value.to_owned())
+}
+
+/// The agent does what the refusal says, with no other knowledge: it leaves, and joins with the values that the
+/// text names. That takes the same member back.
+#[test]
+fn an_agent_that_does_what_the_refusal_says_takes_its_member_back() {
+    for run in 0..3 {
+        let mut session = replaced_session();
+        let event = superseded_event(&mut session.first, 100);
+        let member = fs::read_to_string(&session.state).expect("the state file of the session");
+        let member: serde_json::Value = serde_json::from_str(&member).expect("a state file");
+        let sent = session.first.tool_call(
+            200,
+            "send_broadcast",
+            &serde_json::json!({ "text": "late" }),
+        );
+        let refusal = tool_error(&sent).expect("a replaced session sends nothing");
+
+        for text in [refusal.as_str(), event["display"].as_str().expect("a line")] {
+            assert_eq!(
+                named_after(text, "nickname").as_deref(),
+                Some("member"),
+                "run {run}: the text names no nickname: {text}"
+            );
+            assert_eq!(
+                named_after(text, "state file").as_deref(),
+                session.state.to_str(),
+                "run {run}: the text names no state file: {text}"
+            );
+        }
+
+        let left = session
+            .first
+            .tool_call(201, "leave_gossip", &serde_json::json!({}));
+        assert_eq!(tool_error(&left), None, "run {run}: the leave");
+        let joined = session.first.tool_call(
+            202,
+            "join_gossip",
+            &serde_json::json!({
+                "gossip": session.mesh,
+                "nickname": named_after(&refusal, "nickname"),
+                "state_file": named_after(&refusal, "state file"),
+            }),
+        );
+        assert_eq!(tool_error(&joined), None, "run {run}: the join");
+        let room = room_of(&mut session.first, 203);
+        assert_eq!(room["nickname"], "member", "run {run}: {room}");
+        let back = fs::read_to_string(&session.state).expect("the state file of the take-back");
+        let back: serde_json::Value = serde_json::from_str(&back).expect("a state file");
+        assert_eq!(
+            back["member"], member["member"],
+            "run {run}: another member"
+        );
+    }
+}
+
+/// A default state path follows from the nickname, so the words that take the member back name none. An agent that
+/// obeys them takes the same member back.
+#[test]
+fn a_replaced_session_with_the_default_state_file_is_told_no_path() {
+    let mut session = replaced_session_at(&StatePath::Default);
+    superseded_event(&mut session.first, 100);
+    let member_of_the_state = || {
+        let state =
+            fs::read_to_string(&session.state).expect("a daemon writes it before it answers");
+        let state: serde_json::Value = serde_json::from_str(&state).expect("a daemon writes JSON");
+        state["member"].clone()
+    };
+    let member = member_of_the_state();
+    let ask = serde_json::json!({ "gossip": session.mesh, "nickname": "member" });
+
+    let refused = session.first.tool_call(200, "join_gossip", &ask);
+
+    let message = tool_error(&refused).expect("a replaced session joins nothing");
+    assert_eq!(
+        named_after(&message, "nickname").as_deref(),
+        Some("member"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("state file"),
+        "a default path needs no name: {message}"
+    );
+    let left = session
+        .first
+        .tool_call(201, "leave_gossip", &serde_json::json!({}));
+    assert_eq!(
+        tool_error(&left),
+        None,
+        "the first step that the words name"
+    );
+    let joined = session.first.tool_call(202, "join_gossip", &ask);
+    assert_eq!(
+        tool_error(&joined),
+        None,
+        "a nickname is all the words give"
+    );
+    assert_eq!(
+        member_of_the_state(),
+        member,
+        "the join took another member"
+    );
+}
+
+/// A take-back gives the same member back, so it takes no other nickname and no other state file.
+#[test]
+fn a_replaced_session_takes_back_under_no_other_name_or_state_file() {
+    let mut session = replaced_session();
+    superseded_event(&mut session.first, 100);
+    let other_file = session.first.runtime_base.join("other.state.json");
+    let asks = [
+        serde_json::json!({ "gossip": session.mesh, "nickname": "other-name" }),
+        serde_json::json!({ "gossip": session.mesh, "state_file": other_file }),
+    ];
+    for (id, ask) in (200..).zip(asks) {
+        let refused = session.first.tool_call(id, "join_gossip", &ask);
+        let message = tool_error(&refused).unwrap_or_else(|| panic!("{ask} is served: {refused}"));
+        assert!(message.contains("leave first"), "{ask}: {message}");
+    }
+    let room = room_of(&mut session.first, 300);
+    assert_eq!(pid_of(&room), session.daemon, "the daemon was stopped");
+    assert_eq!(room["superseded_by"], session.newer, "{room}");
+}
+
+/// No argument makes `join_gossip` take a replaced member back: it stops nothing, and the refusal names the member.
+#[test]
+fn a_join_with_a_password_takes_no_replaced_member_back() {
+    let mut session = replaced_session();
+    superseded_event(&mut session.first, 100);
+    let ask = serde_json::json!({ "gossip": session.mesh, "password": "this-room-has-none" });
+    let refused = session.first.tool_call(200, "join_gossip", &ask);
+    let message = tool_error(&refused).expect("a replaced session joins nothing");
+    assert!(
+        process::is_alive(session.daemon),
+        "the join stopped the daemon: {message}"
+    );
+    assert_eq!(
+        named_after(&message, "nickname").as_deref(),
+        Some("member"),
+        "{message}"
+    );
+    assert_eq!(
+        named_after(&message, "state file").as_deref(),
+        session.state.to_str(),
+        "{message}"
+    );
+}
+
+/// A take-back of a protected room without the password: the refusal of the replaced session names the member, and
+/// the command for the terminal of the user names both after the leave.
+#[test]
+fn a_take_back_that_needs_the_password_names_the_member_in_the_terminal_command() {
+    let mut host = McpClient::spawn();
+    let created = tool_result_json(&host.tool_call(
+        20,
+        "create_gossip",
+        &serde_json::json!({ "name": "secret-room", "nickname": "host", "password": "letmein" }),
+    ))
+    .expect("a create with a password answers");
+    let mesh = created["gossip"]
+        .as_str()
+        .expect("a created room names itself")
+        .to_owned();
+    let mut first = McpClient::spawn();
+    let mut second = McpClient::spawn();
+    let state = first.runtime_base.join("member.state.json");
+    let copy = second.runtime_base.join("member.state.json");
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": at, "password": "letmein" });
+    let joined = first.tool_call(21, "join_gossip", &join(&state));
+    assert_eq!(tool_error(&joined), None, "the first session joins");
+    for extension in ["key", "run"] {
+        fs::copy(
+            state.with_extension(extension),
+            copy.with_extension(extension),
+        )
+        .expect("a copy of a file of the state");
+    }
+    let taken = second.tool_call(22, "join_gossip", &join(&copy));
+    assert_eq!(tool_error(&taken), None, "the copy joins");
+    superseded_event(&mut first, 100);
+
+    let replaced = first.tool_call(200, "join_gossip", &serde_json::json!({ "gossip": mesh }));
+    let replaced = tool_error(&replaced).expect("a replaced session joins nothing");
+    let left = first.tool_call(201, "leave_gossip", &serde_json::json!({}));
+    assert_eq!(
+        tool_error(&left),
+        None,
+        "the leave that the refusal asks for"
+    );
+    let refused = first.tool_call(
+        202,
+        "join_gossip",
+        &serde_json::json!({
+            "gossip": mesh,
+            "nickname": named_after(&replaced, "nickname"),
+            "state_file": named_after(&replaced, "state file"),
+        }),
+    );
+    let message =
+        tool_error(&refused).expect("a protected room takes no join without its password");
+    let command = terminal_join_command_in(&message);
+    for (flag, value) in [
+        ("--nickname", "member"),
+        ("--state-file", state.to_str().expect("a UTF-8 path")),
+    ] {
+        assert!(
+            command.windows(2).any(|words| words == [flag, value]),
+            "without {flag} {value} the user joins as a new member: {command:?}"
+        );
+    }
+}
+
+/// Another MCP server that joins with the state file of a session is told what holds it: a replaced session, which
+/// it must not use, or the current one.
+#[test]
+fn a_join_with_the_state_file_of_a_replaced_session_names_that_holder() {
+    let mut session = replaced_session();
+    superseded_event(&mut session.first, 100);
+    assert_eq!(
+        room_of(&mut session.first, 200)["superseded_by"],
+        session.newer,
+        "the first session is not marked"
+    );
+    let mut third = McpClient::spawn();
+    let mesh = session.mesh.clone();
+    let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": at });
+
+    let refused = third.tool_call(300, "join_gossip", &join(&session.state));
+    let replaced =
+        tool_error(&refused).expect("a replaced session keeps the locks of its state file");
+    assert!(
+        replaced.contains("a newer session of this member replaced"),
+        "the holder that was replaced: {replaced}"
+    );
+    assert!(replaced.contains("ask your user first"), "{replaced}");
+    let copy = session.second.runtime_base.join("member.state.json");
+    let beside_copy = third.tool_call(301, "join_gossip", &join(&copy));
+    let current =
+        tool_error(&beside_copy).expect("the current session keeps the locks of its state file");
+    assert!(
+        current.contains("another daemon still runs") && !current.contains("replaced"),
+        "only a replaced holder is told to leave and join again: {current}"
+    );
+}
+
+/// A replaced member comes back only when its agent leaves and joins again, which its text ties to the yes of the
+/// user. `join_gossip` alone is refused. Nothing joins again on its own, so 2 sessions with 1 key do not push each
+/// other out in turns.
+#[test]
+fn a_replaced_member_comes_back_only_after_a_leave() {
+    let mut session = replaced_session();
+    let event = superseded_event(&mut session.first, 100);
+    assert_eq!(event["run"], session.newer, "{event}");
+    // Nothing in the software stops an agent that obeys the text: the text itself sends it to its user.
+    assert!(
+        event["display"]
+            .as_str()
+            .is_some_and(|text| text.contains("ask your user first")),
+        "{event}"
+    );
+
+    // 60 s with the reads that an agent does: a join of its own would show a newer run or a new daemon.
+    for turn in 0..12 {
+        std::thread::sleep(Duration::from_secs(5));
+        let id = 200 + 10 * turn;
+        let _ = session
+            .first
+            .tool_call(id, "fetch_messages", &serde_json::json!({}));
+        let room = room_of(&mut session.first, id + 1);
+        assert_eq!(room["superseded_by"], session.newer, "turn {turn}: {room}");
+        assert_eq!(pid_of(&room), session.daemon, "turn {turn}: a new daemon");
+        let other = room_of(&mut session.second, id + 2);
+        assert_eq!(
+            other["superseded_by"],
+            serde_json::Value::Null,
+            "turn {turn}: {other}"
+        );
+    }
+
+    let alone = session.first.tool_call(
+        400,
+        "join_gossip",
+        &serde_json::json!({ "gossip": session.mesh }),
+    );
+    let refusal = tool_error(&alone)
+        .unwrap_or_else(|| panic!("the join takes the member back with no leave: {alone}"));
+    assert!(refusal.contains("ask your user first"), "{refusal}");
+    let kept = room_of(&mut session.first, 401);
+    assert_eq!(pid_of(&kept), session.daemon, "the daemon was stopped");
+    assert_eq!(kept["superseded_by"], session.newer, "{kept}");
+
+    let left = session
+        .first
+        .tool_call(402, "leave_gossip", &serde_json::json!({}));
+    assert_eq!(
+        tool_error(&left),
+        None,
+        "the leave that the refusal asks for"
+    );
+    let joined = session.first.tool_call(
+        403,
+        "join_gossip",
+        &serde_json::json!({
+            "gossip": session.mesh,
+            "nickname": named_after(&refusal, "nickname"),
+            "state_file": named_after(&refusal, "state file"),
+        }),
+    );
+    assert_eq!(tool_error(&joined), None, "the join after the leave");
+    let room = room_of(&mut session.first, 404);
+    assert_eq!(room["superseded_by"], serde_json::Value::Null, "{room}");
+    assert_eq!(room["nickname"], "member", "another name: {room}");
+    assert_ne!(pid_of(&room), session.daemon, "no new daemon");
+    assert!(
+        !process::is_alive(session.daemon),
+        "the old daemon still runs"
+    );
+    let back = run_of(&session.state);
+    assert!(back > session.newer, "the new run is not the later one");
+
+    let told = superseded_event(&mut session.second, 500);
+    assert_eq!(told["run"], back, "{told}");
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    for id in 2000.. {
+        let info = session
+            .creator
+            .tool_call(id, "gossip_info", &serde_json::json!({}));
+        if tool_result_json(&info).is_some_and(|info| info["peers"].to_string().contains("member"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the creator lost the member");
+        std::thread::sleep(POLL);
+    }
+}
+
+/// A relative path names another file when the server starts in another folder.
+#[test]
+fn a_relative_state_file_is_refused() {
+    let mut client = McpClient::spawn();
+
+    let created = client.tool_call(
+        30,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcptest", "state_file": "mine.state.json" }),
+    );
+
+    let message = tool_error(&created).expect("a relative path is refused");
+    assert!(message.contains("absolute path"), "{message}");
+}
+
+/// The `ack` of a pull follows its answer. The daemon can restart in between, so the `ack` reaches a
+/// daemon that served no pull: it must take nothing from that one.
+#[test]
+fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
+    let mut client = McpClient::spawn();
+    let (mesh, nickname) = client.create_and_get_mesh(2);
+    let long = "x".repeat(4000);
+    for id in 10..40 {
+        let sent = client.tool_call(id, "send_broadcast", &serde_json::json!({ "text": long }));
+        assert!(tool_error(&sent).is_none(), "the message is sent: {sent}");
+    }
+
+    let (begun, release) = client.hold_next_line();
+    client.send_tool_call(50, "fetch_messages", &serde_json::json!({}));
+    begun
+        .recv_timeout(CONNECT_TIMEOUT)
+        .expect("the server writes the answer");
+
+    let mut next = McpClient::spawn_in_runtime_base(client.runtime_base.clone());
+    let left = next.tool_call(60, "leave_gossip", &serde_json::json!({}));
+    assert!(tool_error(&left).is_none(), "the daemon stops: {left}");
+    let room = serde_json::json!({ "gossip": mesh, "nickname": nickname });
+    let joined = next.tool_call(61, "join_gossip", &room);
+    assert!(
+        tool_error(&joined).is_none(),
+        "the next daemon starts: {joined}"
+    );
+    let news = serde_json::json!({ "text": "after the restart" });
+    let sent = next.tool_call(62, "send_broadcast", &news);
+    assert!(tool_error(&sent).is_none(), "the message is sent: {sent}");
+    let lowest = first_seq(&client.runtime_base, &mesh, &nickname);
+
+    drop(release);
+    let response = client.recv_until_response(50);
+    let acked = tool_result_json(&response).and_then(|page| page["current_seq"].as_u64());
+    let acked = acked.expect("the page names its last `seq`");
+    assert!(
+        acked.abs_diff(lowest) > 1 << 20,
+        "the 2 runs draw ranges that do not meet: {acked} and {lowest}"
+    );
+    let first = response.to_string();
+    assert!(
+        first.len() > 200_000,
+        "the answer is longer than the pipe, so its ack waited for the reader: {}",
+        first.len()
+    );
+    let fetched = client.tool_call(51, "fetch_messages", &serde_json::json!({}));
+    assert!(
+        fetched.to_string().contains("after the restart"),
+        "the next daemon still owes its message: {fetched}"
+    );
+}
+
+/// The lowest `seq` that the daemon of `nickname` holds. The read takes nothing.
+fn first_seq(runtime_base: &std::path::Path, mesh: &str, nickname: &str) -> u64 {
+    let mut poll = test_cmd();
+    poll.arg("--runtime-base").arg(runtime_base).args([
+        "poll",
+        "--gossip",
+        mesh,
+        "--nickname",
+        nickname,
+        "--after",
+        "0",
+    ]);
+    let listed = poll.output().expect("the test binary spawns");
+    let events: Vec<serde_json::Value> =
+        serde_json::from_slice(&listed.stdout).expect("a poll answers a list of events");
+    let seqs = events.iter().filter_map(|event| event["seq"].as_u64());
+    seqs.min().expect("the daemon holds an event")
 }

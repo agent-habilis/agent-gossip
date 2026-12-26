@@ -18,6 +18,7 @@
 //! sent from the same node after the injection — so absence means "dropped",
 //! never "not yet arrived".
 
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use agent_gossip::a2a::status_update_params::Progress;
@@ -26,7 +27,7 @@ use agent_gossip::harness::test_key::{self, CraftedMsg, SliceParams};
 use agent_gossip::{Channel, OutputEvent};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, POLL};
-use habilis_network::protocol::AuthorKey;
+use habilis_network::protocol::{AuthorKey, PresenceSubtype};
 use habilis_network::util::tuning;
 use habilis_network::x25519_dalek::PublicKey;
 use serde_json::json;
@@ -1624,4 +1625,65 @@ async fn cross_author_group_reuse_cannot_corrupt_a_genuine_body() {
     );
     victim.leave().await;
     attacker.leave().await;
+}
+
+/// A superseded node says goodbye for its old session. A peer that does not get the proof of the newer run (here:
+/// the peer that sends it, which reads none of its own frames) then drops that session at once, and not at its
+/// quiet timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_superseded_node_says_goodbye_to_a_peer_without_the_newer_proof() {
+    let mut observer = InProcNode::create("adv-superseded").await;
+    let mesh = observer.mesh.clone();
+    let dir = std::env::temp_dir().join(format!("adv-superseded-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let state = dir.join("node.json");
+    let session = Command::new("sleep").arg("600").spawn();
+    let session = common::KillOnDrop::new(session.expect("a long sleep stands in for an agent"));
+    let session_pid = session.id().to_string();
+    let mut join = common::test_cmd();
+    join.args(["join", mesh.as_str(), "--nickname", "keyed-s", "--detach"])
+        .args(["--session-pid", &session_pid, "--state-file"])
+        .arg(&state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(
+        observer
+            .wait_presence("keyed-s", PresenceSubtype::Joined, MSG_TIMEOUT)
+            .await,
+        "the node did not arrive"
+    );
+    let key = std::fs::read(state.with_extension("key")).expect("the member key of the node");
+    let seed: [u8; 32] = key[..32]
+        .try_into()
+        .expect("the key file starts with its seed");
+    let run = std::fs::read(state.with_extension("run"))
+        .expect("a node that arrived has written it before");
+    let run = u64::from_le_bytes(run.as_slice().try_into().expect("a run of 8 bytes"));
+
+    // A new session in each round: a frame that was sent once is dropped as seen when it comes again.
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut left = false;
+    while !left && Instant::now() < deadline {
+        for frame in
+            test_key::newer_run_frames(observer.session.mesh_id(), "keyed-s", &seed, run + 1)
+        {
+            observer
+                .session
+                .inject_raw(frame)
+                .await
+                .expect("the observer stays in the mesh for the whole test");
+        }
+        left = observer
+            .wait_presence("keyed-s", PresenceSubtype::Left, Duration::from_secs(2))
+            .await;
+    }
+
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(left, "the old session is still in the roster of the peer");
+    observer.leave().await;
 }

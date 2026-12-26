@@ -31,7 +31,7 @@ impl StateRefusalReply {
             ),
             SliceError::GoneKey => (
                 "gone_key",
-                "the key of this run is gone, because this run already left or was replaced: leave the gossip and join again",
+                "the key of this run is gone, because this run already left or was replaced: leave the gossip and join again. If a newer session replaced this one, ask your user first",
             ),
             SliceError::Malformed => (
                 "malformed",

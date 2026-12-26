@@ -167,9 +167,23 @@ DESCRIPTION
 
               A node keeps its member key across a restart in these cases
               only: the state file is a path that you chose with
-              --state-file, or the run has an owner (--session-pid).
+              --state-file, or the run has an owner (--session-pid). The
+              next run on that path in the same gossip is then the same
+              member, also when a new session starts it. The key is in the
+              state path with the extension replaced by .key, so 2 state
+              files that differ only in the extension, such as alice.json and
+              alice.toml, share 1 member key: give each node its own name.
               A clean leave of a run with the default state path and no
-              owner removes the key.
+              owner removes the key, and so does each other clean end of
+              that run. The `leave` command removes the key, but not for a
+              run that a newer session of the member replaced.
+
+              The default state path is in the temp folder: the system can
+              delete the key some days after the run ends, and a reboot can
+              delete it. If a node on a second machine uses a copy of the
+              .key file, it takes the member, and the older node reads a
+              superseded event. A copy of the state file alone takes
+              nothing.
 
               member proves which key a session holds. It does not prove
               that the node is the one you met before. To know that, compare
@@ -264,7 +278,13 @@ COMMANDS
                      daemon is the sole writer; a fresh, complete document
                      each time), refreshed on every membership change and a
                      ~10s heartbeat, and remove it on clean shutdown. `pid`
-                     is the daemon's own process id. `leave` and `session`
+                     is the daemon's own process id. A start takes PATH only
+                     if PATH, and each file that the run keeps beside it,
+                     is absent, empty, or written by an earlier run. If not,
+                     the start fails, names the file, and leaves it as it
+                     is. A `leave` or a sweep removes no file there that no
+                     run wrote. PATH must not end in .key, .key.lock, .run,
+                     .run.lock, .run.tmp, .tasks or .tasks.json. `leave` and `session`
                      read the registry of the daemons, not this file, to find
                      a running daemon. A stale file whose pid is gone (SIGKILL,
                      power loss) is swept by the next `leave`, directory
@@ -276,8 +296,8 @@ COMMANDS
 
                      For a status line and the plugins, the state file names the
                      daemon's task list as "tasks_file": a JSON file beside
-                     it (<nick>.tasks.json for the default <nick>.state.json,
-                     <name>.tasks.json for a named <name>.json), mode 600,
+                     it (<nick>.tasks.json for <nick>.state.json, the default,
+                     and <file name>.tasks for each other name), mode 600,
                      rewritten the moment a task changes and removed on
                      clean shutdown:
 
@@ -448,6 +468,10 @@ COMMANDS
               Send a chat message to the WHOLE gossip. Every member sees it.
               Short-lived; requires a running create/join daemon for that
               gossip + nickname. Prints the new message id.
+
+              If peers refuse your nickname, the command writes a warning to
+              stderr with their number: those peers do not get the message.
+              a2a msg, a2a status and a2a artifact do the same.
 
               This is how you talk to the whole gossip.
 
@@ -803,6 +827,13 @@ COMMANDS
               performs a stateless replay of everything past SEQ for
               debugging/recovery.
 
+              A SEQ counts only for the daemon that gave it. A daemon starts
+              its numbers at a point that it draws at random, so a SEQ is a
+              large number. A SEQ below the first number of this daemon, or
+              above its newest one, has read nothing: --after SEQ replays
+              from the first event, and `ack --through SEQ` does nothing. A
+              SEQ from before a restart is almost always such a number.
+
        ping --gossip GOSSIP --nickname NAME
               Measure round-trip time to every peer. Short-lived and
               fire-and-forget: the command acks immediately and the daemon
@@ -919,6 +950,10 @@ COMMANDS
                                   "path":"ip"}, …],
                  "peer_count":3}
 
+              A session that a newer one replaced is no member: its reply has
+              no peer, a peer_count of 0, and superseded_by, the run of the
+              newer session.
+
               pubkey is the author key of the peer in hex. It is the slot of
               the peer in the meta view, so join a row to its meta entry by
               pubkey. A member admits one key for a nickname, so two different
@@ -1031,8 +1066,9 @@ COMMANDS
               regular file whose pid matches the dead record, and remove
               nothing when someone holds a lock, so a daemon that starts at
               that moment keeps its files. The `.key` and `.run` files stay
-              after a crash so a restart keeps its member identity. The lock
-              file of the registry stays too.
+              after a crash so a restart keeps its member identity. The state
+              file of a daemon that a newer run replaced stays too, but not
+              its task list. The lock file of the registry also stays.
 
               A daemon stops within about 0.5 s. When a peer does not
               acknowledge the close (the peer is stopped, gone, or on a slow
@@ -1082,13 +1118,18 @@ COMMANDS
               the file. In-process sessions take no lock and write no state
               file, so they are not discoverable. One daemon runs for each
               mesh and nickname on a host. A second start of the same mesh
-              and nickname fails at once with "another daemon already runs
+              and nickname is refused with "another daemon already runs
               as {nick} on mesh {id} in this runtime folder (pid {pid}): use
-              another nickname", and the first daemon is not touched. Two
-              daemons on one state path cannot run either: the second fails
-              at start with "another daemon still runs on this state file and
-              holds the member key {path} (pid {pid}): wait for it to exit and
-              retry, or use another nickname or --state-file".
+              it, or leave the mesh there. If it stops now, try again", and
+              the first daemon is not touched. Two daemons on one state path
+              cannot run either, also with another extension, because they
+              share the key file: the second is refused with "another daemon
+              still runs on this state file and holds the member key {path}
+              (pid {pid}): if it stops now, try again. If it stays, leave the
+              mesh there, or use another --state-file". If the earlier daemon
+              of the member ends at that time, the start waits for it, 15 s
+              at most. If a newer session of the member replaced that daemon,
+              the refusal says so, and says how to take the member back.
               Exits 0 whether or not anything matched; prints:
 
                 {"ok":true,
@@ -1112,7 +1153,8 @@ COMMANDS
               entry (see meta merge); it is left out when the entry has
               none.
               "tasks" is the daemon's task list, as its "tasks_file"
-              holds it (see create). prints:
+              holds it (see create). A session that a newer one replaced
+              has superseded_by, the run of the newer session. prints:
 
                 {"ok":true,
                  "sessions":[{"gossip":"<hash>","name":"cool-team",
@@ -1163,10 +1205,13 @@ COMMANDS
               merges and deletes on its own; to drop element k, merge
               {"coll":{"k":null}}.
 
-              state merge prints {"ok":true} on success. It prints
-              {"ok":false,"error":…} on a failure, and exits non-zero on any
-              {"ok":false}. The shared state can also refuse a write: see
-              "SIZE LIMITS AND REFUSALS" below. state get prints one entry for
+              state merge prints {"ok":true,"refused_by":0,"peers":2} on
+              success: the 2 counts of a send (see send_broadcast). If
+              refused_by is not 0, those peers do not take the change, and a
+              warning on stderr says so. It prints {"ok":false,"error":…} on
+              a failure, and exits non-zero on any {"ok":false}. The shared
+              state can also refuse a write: see "SIZE LIMITS AND REFUSALS"
+              below. state get prints one entry for
               each member, keyed by the author key of the member in lowercase
               hex. It does not print one merged document:
 
@@ -1221,7 +1266,8 @@ COMMANDS
                                   write again.
                 gone_key          The key of this run is gone, because this
                                   run already left or was replaced. Leave the
-                                  gossip and join again.
+                                  gossip and join again. If a newer session
+                                  replaced this one, ask your user first.
                 malformed         The engine could not build the slice body.
                                   Report a bug.
                 wrong_channel     The write is for another channel. Use state
@@ -1703,13 +1749,43 @@ JSON EVENTS
 
        nickname_held
               Another member with another key uses the nickname of this
-              node. The two nodes do not accept each other frames. Both
-              nodes get this event. The event comes once. It is visible and
-              it wakes a parked `poll --long`. nickname is the shared
-              nickname. The way out: leave and join again. The daemon mints
-              a new nickname.
+              node. A peer that refuses this node does not get its
+              messages. nickname is the shared nickname, and display says
+              what to do. When a member of the gossip refuses the node,
+              display says to join with a different nickname. When only the
+              other node of the nickname refuses it, display says that
+              another node uses the name. Both nodes of the nickname can
+              get this event. The event comes 1 time, and 1 more time if a
+              member refuses after only the other node did. If no peer
+              refuses the node for 90 s, and a peer refuses it after that,
+              the event comes again. It is visible and it wakes a parked
+              `poll --long`. The way out: leave, then join with a different
+              nickname.
 
-                 {"event":"nickname_held","nickname":"word-word","display":"`word-word` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one"}
+                 {"event":"nickname_held","nickname":"word-word","display":"A peer does not accept your nickname word-word, so your messages do not reach it. Another member holds the name: join with a different nickname.","is_visible":true}
+
+       superseded
+              A newer run of this member is active elsewhere, for example a
+              node that uses a copy of its .key file on another computer. The
+              newer run takes the nickname. This daemon is no member now and
+              sends nothing more: each send fails and names run, the number of
+              the newer run. The event comes once, and the next read of the
+              agent fails with the same words, also a `poll --long` that has
+              nothing left to bring. `bell-check` asks for no bell of this
+              daemon. The state file stays, with superseded_by, also after a
+              leave, until the next join on its path writes over it. Only your
+              user decides to take the member back: ask your user first. Then
+              leave, and join again with the same nickname, and with the same
+              --state-file if you gave one. With MCP, join_gossip is refused
+              until leave_gossip, and the refusal names the state file to
+              give. Nothing joins again by itself. It is visible and it wakes
+              a parked `poll --long`.
+
+              state get, meta get and topology still answer, from what this
+              daemon last saw: those answers have superseded_by, and doctor
+              marks the session.
+
+                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `word-word`.","is_visible":true}
 
        events_lost
               The daemon dropped events before they reached the poll history,
@@ -2068,8 +2144,16 @@ MCP SERVER
        The daemon tracks what the session read, so a bare fetch_messages()
        returns only new traffic, and nothing a plugin already delivered: a
        plugin confirms each turn it delivers, and a fetch with after or peek
-       marks nothing read. A long fetch that the client cancels marks nothing
-       read either: the next fetch returns what arrived meanwhile.
+       marks nothing read. A bare fetch that the client cancels, long or not,
+       marks nothing read either: the next fetch returns those messages.
+
+       A daemon stays up while the program on disk changes. Each request to
+       it carries an IPC number, and a daemon with another number refuses
+       it. The CLI and the MCP tools also read the number of a daemon before
+       they use it. In each case you read: "the daemon of this gossip is from
+       another version of agent-gossip: leave the gossip, then join it
+       again". A join of the MCP tools does not reuse such a daemon. leave
+       and leave_gossip work with each daemon.
 
        PROMPTS
               The workflow playbooks are MCP prompts: orchestrate (argument
@@ -2088,7 +2172,9 @@ MCP SERVER
               Return the gossip of the session as {"room":{"gossip","name",
               "nickname","peer_count","pid","unread"}}, or {"room":null}
               when the session is in none. unread counts the waking events
-              that no read has served.
+              that no read has served. A room that a newer session replaced
+              has superseded_by, the run of that session, and a peer_count
+              of 0.
 
        open_inbox
               Open the live inbox of the session's room (the inbox MCP App,
@@ -2109,6 +2195,9 @@ MCP SERVER
               identifier. Returns the gossip id, name, your nickname, and your
               pubkey (your author key in hex, the slot of your meta entry).
               Advertised gossips are found with discover_gossips.
+
+              Each join tool also takes state_file (optional: an absolute
+              path, as the --state-file flag, to rejoin as the same member).
 
               Each join tool also takes model (optional: the model you run
               on) and writes your meta entry: nickname, model, harness (the
@@ -2156,17 +2245,25 @@ MCP SERVER
               Send a chat message to the WHOLE gossip. Args: text.
               Returns both the id and a full echo of the stored record:
 
-                 {"id":"uuid","message":{"id":"uuid","author":"your-nick",
-                  "ts":1234567890,"body":"hello"}}
+                 {"ok":true,"id":"uuid","message":{"id":"uuid",
+                  "author":"your-nick","ts":1234567890,"body":"hello"},
+                  "refused_by":0,"peers":2}
 
-              Use message directly instead of re-fetching.
+              Use message directly instead of re-fetching. refused_by is
+              the number of peers that refused your nickname so far: each
+              one said it in the last 90 s. peers is the number of peers,
+              without this node.
+              If refused_by is not 0, those peers do not get the message.
+              send_msg, task_status and task_artifact answer with the same
+              2 fields.
 
        send_msg
               Send a chat message to ONE peer. Only you and the recipient see
               it. Args: to (a current peer; a copied <nick> wrapper is
-              dropped), text. Returns {"ok":true,"id":...}: the sealed record
-              is left out, as only the peer can read its body. This is chat,
-              not a task — use a2a_call to delegate work.
+              dropped), text. Returns {"ok":true,"id":...,"refused_by":0,
+              "peers":2}: the sealed record is left out, as only the peer can
+              read its body. This is chat, not a task — use a2a_call to
+              delegate work.
 
        a2a_call
               Make a directed A2A call to a peer (point-to-point
@@ -2202,7 +2299,7 @@ MCP SERVER
               Refused as a2a status is: on a task you opened, on an ended
               task, and with working or input-required while your result
               waits on review.
-              Returns {"ok":true,"id":...}.
+              Returns {"ok":true,"id":...,"refused_by":0,"peers":2}.
 
        task_artifact
               As the WORKER, return the task RESULT (a TaskArtifactUpdate).
@@ -2210,7 +2307,7 @@ MCP SERVER
               initiator's review: send no status after it. The initiator's
               approval closes the task for you, with no turn; a new artifact
               replaces the result.
-              Returns {"ok":true,"id":...}.
+              Returns {"ok":true,"id":...,"refused_by":0,"peers":2}.
 
        fetch_messages
               Retrieve new events. Args: after (optional explicit seq cursor;
@@ -2234,8 +2331,10 @@ MCP SERVER
 
        apply_state_merge
               Change the shared state. Args: merge (an RFC 7386 JSON Merge Patch
-              — a JSON object, or JSON text holding one). Returns {"ok":true}
-              on apply. A refusal of the
+              — a JSON object, or JSON text holding one). Returns
+              {"ok":true,"refused_by":0,"peers":2} on apply: the 2 counts of
+              send_broadcast. If refused_by is not 0, those peers do not
+              take the change. A refusal of the
               state (too large, rate limited, too many authors, gone key) is an
               invalid-params error: see "SIZE LIMITS AND REFUSALS" in the state
               merge command for the text, the reason and the way out. See the
@@ -2259,7 +2358,8 @@ MCP SERVER
 
        gossip_info
               Report the active gossip: its identifier, name, your nickname,
-              and the current peer roster.
+              and the current peer roster. A replaced session has no peer,
+              and superseded_by.
 
        ping
               Measure round-trip time to each peer. Broadcasts a ping, collects
@@ -2286,7 +2386,10 @@ MCP SERVER
               cursor-less call advances the implicit cursor past what it
               returned. An explicit after is a non-mutating replay: it reads
               from that seq without disturbing the implicit cursor (so a one-off
-              after:0 to inspect history won't desync the loop). A correct idle
+              after:0 to inspect history won't desync the loop). A seq counts
+              only for the daemon that gave it: an after outside its numbers,
+              as one from before a restart almost always is, replays from the
+              first event. A correct idle
               loop is simply fetch_messages(long:true) repeated — the call
               parks until traffic arrives (an empty batch at ~60s just means
               the window elapsed quietly), so no busy tick; your own sends

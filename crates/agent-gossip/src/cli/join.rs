@@ -1,7 +1,5 @@
-use std::str::FromStr;
-
 use anyhow::Result;
-use habilis_network::protocol::{JoinTarget, LockedMesh, Nickname};
+use habilis_network::protocol::{JoinTarget, Nickname};
 use habilis_network::runtime::JoinParams;
 
 use super::args::SharedServerOpts;
@@ -20,22 +18,11 @@ pub(super) async fn join(
         super::password_flag::resolve_password_with_stdin(password_flag, shared.password_stdin)?;
     let stdin_secret = password.as_ref().map(|secret| secret.as_str().to_owned());
     // A protected id/invite with the flag absent is a hard error naming the
-    // requirement (there is no interactive prompt). Both join-target variants
-    // can be password-protected (a mesh id or an invite), so classify
-    // either before erroring.
-    if password.is_none() {
-        let requires: Option<&str> = match &target {
-            JoinTarget::Mesh(id) => {
-                let mesh = LockedMesh::from_str(id.as_str());
-                mesh.is_ok_and(|mesh| mesh.requires_password())
-                    .then_some("gossip")
-            }
-            JoinTarget::Invite(invite) => invite.requires_password().then_some("invite"),
-            _ => None,
-        };
-        if let Some(what) = requires {
-            password = Some(super::password_flag::require_password(what)?);
-        }
+    // requirement (there is no interactive prompt).
+    if password.is_none()
+        && let Some(what) = super::password_flag::password_requirement(&target)
+    {
+        password = Some(super::password_flag::require_password(what)?);
     }
     // `join` never advertises — that is a create-time decision.
     let resolved = JoinParams::new(target, nickname, password).resolve()?;

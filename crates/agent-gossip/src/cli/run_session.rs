@@ -1,20 +1,22 @@
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
+use habilis_network::protocol::Nickname;
 use habilis_network::runtime::{
-    EventLoopConfig, Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
+    EventLoopConfig, Resolved, SetupError, SetupKind, SetupParams, run as run_event_loop,
+    setup_mesh,
 };
-use habilis_network::util::logging;
+use habilis_network::util::{logging, mesh_runtime_dir};
 
 use super::args::SharedServerOpts;
 use super::daemon_ownership::DaemonOwnership;
 use super::session_claim::SessionClaim;
-use super::{detach, leftovers, start_failure};
+use super::{detach, leftovers, owned_daemon, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
-use crate::a2a::a2a_binding;
 use crate::a2a::task_list_file::TaskListFile;
+use crate::a2a::{a2a_binding, ipc_command};
 use crate::api;
 use crate::emission::{Output, OutputMode};
 use crate::process_ref::ProcessRef;
@@ -113,6 +115,12 @@ async fn serve(
         advertise_directory,
         ..
     } = resolved;
+    // Absolute: a replaced session names the path in texts that its agent acts on from any folder.
+    let named_state_file = shared
+        .state_file
+        .as_deref()
+        .map(path::absolute)
+        .transpose()?;
     // The advertiser reaches the directory over this mesh's own lookups
     // (only `create` advertises, so only `Create` carries them).
     let directory_lookups = if let SetupKind::Create { config, .. } = &kind {
@@ -120,6 +128,11 @@ async fn serve(
     } else {
         None
     };
+    // The task list is the one file of the app beside the state path: the engine checks the others.
+    if let Some(state_file) = state_file_before_setup(named_state_file.as_deref(), &kind, &author) {
+        TaskListFile::check_state_name(&state_file)?;
+        TaskListFile::check(&TaskListFile::beside(&state_file))?;
+    }
     let out = Output::new(OutputMode::Json, shared.filter_self);
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
@@ -140,6 +153,8 @@ async fn serve(
     let io = SurfacedIo::new(out).set_startup(Startup {
         a2a_port: a2a_serve_port,
         ready_seen: Arc::clone(ready_seen),
+        cli_daemon: true,
+        state_file: named_state_file.clone(),
     });
     let sink = io.sink();
     let mut app = A2aApp::new_with_io(io);
@@ -158,10 +173,12 @@ async fn serve(
         // The CLI daemon writes its status file to the default state path, and keeps its member key and its
         // run counter there too: a restart after a crash is the same member. The in-process sessions do not.
         .keys_in_default_state(true);
-    setup_params.state_file = shared.state_file.clone();
+    setup_params.state_file = named_state_file.clone();
     setup_params.live_count = live_count.clone();
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");
-    let config = setup_mesh(kind, setup_params).await?;
+    let config = setup_mesh(kind, setup_params)
+        .await
+        .map_err(|error| with_advice(error, named_state_file.as_deref()))?;
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase completed");
     let config = match shared.session_pid {
         Some(owner) => config.set_owner_pid(owner)?,
@@ -169,14 +186,13 @@ async fn serve(
     };
     app.set_member(config.member_key());
     app.set_ownership(ownership);
-    if let Some(state_file) = state_file_of(shared.state_file.as_deref(), &config) {
+    if let Some(state_file) = state_file_of(named_state_file.as_deref(), &config) {
         app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
     }
     // Advertising (`create --advertise`): start the re-broadcast task. It
-    // reaches the directory over this mesh's own lookups. The handle is
-    // held for the session's lifetime — on the CLI the process exits (via
-    // signal) before it would drop, which tears the task down.
-    let _advertiser = advertise_directory
+    // reaches the directory over this mesh's own lookups. The app holds the
+    // handle and stops it when this run leaves its mesh.
+    app.advertiser = advertise_directory
         .zip(directory_lookups)
         .zip(live_count)
         .map(|((directory, lookups), counter)| {
@@ -198,6 +214,37 @@ async fn serve(
         .map_err(anyhow::Error::from)
 }
 
+/// The engine says that a replaced run holds the path. What to do about it is for the app to say: its reader can
+/// be an agent, and the choice to take a member back is for its user. The refusal can come from the state file alone,
+/// so the nickname of this start can differ from the one of the member.
+fn with_advice(error: SetupError, state_file: Option<&Path>) -> anyhow::Error {
+    if matches!(error, SetupError::HolderReplaced { .. }) {
+        anyhow!(
+            "{error}. To take the member back, {}. Or use another --state-file.",
+            ipc_command::take_back_words(None, state_file)
+        )
+    } else {
+        error.into()
+    }
+}
+
+/// [`state_file_of`] before the setup. A `create` with no named file has none: its mesh is new, so no file is
+/// at its default path.
+fn state_file_before_setup(
+    named: Option<&Path>,
+    kind: &SetupKind,
+    author: &Nickname,
+) -> Option<PathBuf> {
+    if let Some(named) = named {
+        return Some(named.to_path_buf());
+    }
+    let (SetupKind::Join { mesh, .. } | SetupKind::Topic { mesh, .. }) = kind else {
+        return None;
+    };
+    let mesh_dir = mesh_runtime_dir(&crate::runtime_base(), &mesh.to_string());
+    Some(owned_daemon::default_state_file(&mesh_dir, author.as_str()))
+}
+
 /// The state file the engine writes for this daemon: the one named by `--state-file`, else the
 /// default `<mesh folder>/<nickname>.state.json`. `None` when the mesh folder cannot be made, and
 /// then the daemon keeps no task list either.
@@ -206,7 +253,10 @@ fn state_file_of(named: Option<&Path>, config: &EventLoopConfig) -> Option<PathB
         return Some(named.to_path_buf());
     }
     let mesh_dir = crate::ensure_mesh_runtime_dir(config.mesh_id().as_str()).ok()?;
-    Some(mesh_dir.join(format!("{}.state.json", config.author())))
+    Some(owned_daemon::default_state_file(
+        &mesh_dir,
+        config.author().as_str(),
+    ))
 }
 
 #[cfg(test)]

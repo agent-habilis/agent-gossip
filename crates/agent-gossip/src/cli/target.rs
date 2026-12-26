@@ -25,6 +25,8 @@ pub(crate) struct Target {
     pub(super) topic: Option<String>,
     /// The peers the daemon counted at its last write of the state file.
     pub(super) peer_count: Option<u64>,
+    /// The newer run of its member that replaced the daemon, as its state file says.
+    pub(super) superseded_by: Option<u64>,
     pub(super) pid: u32,
     /// The start time of the process, from the record that discovery read. A pid that a new process
     /// takes later has another start, so a signal needs both.

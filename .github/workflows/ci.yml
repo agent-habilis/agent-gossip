@@ -379,3 +379,5 @@ jobs:
         run: claude plugin test plugins/claude-code-ui
       - name: Run the pi extension and agy plugin tests
         run: bun test plugins/pi/tests plugins/agy/tests
+      - name: Run the MCP inbox page tests
+        run: bun test crates/agent-gossip/src/mcp/apps

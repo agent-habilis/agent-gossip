@@ -100,6 +100,8 @@ mod tests {
                 nickname: Nickname::try_new("me").expect("a plain word is a nickname"),
                 pubkey: None,
                 peer_count: 0,
+                state_file: std::path::PathBuf::new(),
+                superseded_by: None,
             },
             through: 1,
         }

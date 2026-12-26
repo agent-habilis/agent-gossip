@@ -124,17 +124,17 @@ test("a slow room refresh is not sent again before it ends", () => {
   expect(host.calls("list_gossips").length).toBe(2);
 });
 
-test("a new daemon of the room resets the cursor", () => {
+test("a new daemon of the room gets the cursor of the old one, which names that daemon", () => {
   const host = started(7);
   host.tick(4000);
   host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [], current_seq: 50 }));
   expect(host.inbox.room().cursor).toBe(50);
   host.tick(11000);
   host.reply(host.calls("list_gossips").at(-1)!, host.tool({ room: { gossip: "g1", name: "room", nickname: "me", peer_count: 1, pid: 8 } }));
-  expect(host.inbox.room().cursor).toBe(0);
+  expect(host.inbox.room().cursor).toBe(50);
 });
 
-test("the reply of the old daemon does not move the reset cursor", () => {
+test("the reply of the old daemon does not move the cursor", () => {
   const host = started(7);
   host.tick(4000);
   const stale = host.calls("fetch_messages")[0];
@@ -142,6 +142,16 @@ test("the reply of the old daemon does not move the reset cursor", () => {
   host.reply(stale, host.tool({ messages: [], current_seq: 50 }));
   expect(host.inbox.room().cursor).toBe(0);
   expect(host.inbox.room().inFlight).toBe(false);
+});
+
+test("an event of the new daemon is not fetched again when its pid comes later", () => {
+  const host = started(7);
+  host.tick(4000);
+  // Daemon 8 took the place of daemon 7 and answers this poll, and the page does not know it yet.
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [{ type: "msg", display: "hi" }], current_seq: 900 }));
+  host.deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: host.tool({ room: { gossip: "g1", pid: 8 } }) });
+  host.tick(4000);
+  expect(host.calls("fetch_messages").at(-1)!.params.arguments.after).toBe(900);
 });
 
 test("the first poll of a joined room counts when list_gossips names its pid meanwhile", () => {

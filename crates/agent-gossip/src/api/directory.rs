@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::time::Instant;
 
 use habilis_network::ops::directory::{self, Listing, ListingChange, Listings};
@@ -7,11 +6,11 @@ use habilis_network::protocol::{
     resolve_lookups,
 };
 use habilis_network::runtime::{CoHostPolicy, tuning};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::directory_error::DirectoryError;
-use super::{DIRECTORY_ADVERTISER_COHOST, MeshSession, event_sink};
+use super::{DIRECTORY_ADVERTISER_COHOST, DirectoryRoute, MeshSession, event_sink};
 use crate::a2a::status_update_params;
 
 // ── Directory (directory consumer) ─────────────────────────────────────
@@ -104,15 +103,19 @@ impl Drop for Collector {
 }
 
 /// Join `directory` over `lookups` and broadcast `next_ad()` into it at every
-/// advertise interval, until the future is dropped. The directory session writes its files in `base`,
-/// the runtime base of the call that created the advertised mesh. A directory-join failure
+/// advertise interval, until `stopped` resolves, and then leave it. The directory session writes its files
+/// in the base of `route`, the runtime base of the call that created the advertised mesh. A directory-join failure
 /// logs and ends it: whatever the ad lists is unaffected, only unlisted.
 pub(crate) async fn advertise(
-    directory: MeshName,
-    lookups: LookupOpts,
-    base: PathBuf,
+    route: DirectoryRoute,
     mut next_ad: impl FnMut() -> MessageBody + Send,
+    mut stopped: oneshot::Receiver<()>,
 ) {
+    let DirectoryRoute {
+        directory,
+        lookups,
+        base,
+    } = route;
     let mesh = directory::directory_mesh(&directory, lookups);
     // Co-host the directory rendezvous from t=0 so a beacon exists
     // before any discoverer subscribes (a `Deferred` advertiser would
@@ -133,7 +136,11 @@ pub(crate) async fn advertise(
         };
     let mut ticker = tokio::time::interval(tuning::advertise_interval());
     loop {
-        ticker.tick().await;
+        tokio::select! {
+            biased;
+            _ = &mut stopped => break,
+            _ = ticker.tick() => {}
+        }
         if let Err(error) = session.broadcast(next_ad()).await {
             tracing::debug!(
                 target: "agent_gossip::directory",
@@ -141,6 +148,10 @@ pub(crate) async fn advertise(
                 "directory advertise: re-broadcast failed (will retry next tick)"
             );
         }
+    }
+    // A member that ends says goodbye. A drop of the session aborts its node, and the others wait for a timeout.
+    if let Err(error) = session.leave().await {
+        tracing::warn!(target: "agent_gossip::directory", %error, "directory advertise: leave failed");
     }
 }
 

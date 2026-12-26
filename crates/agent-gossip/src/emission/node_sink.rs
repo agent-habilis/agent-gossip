@@ -1,6 +1,25 @@
 use std::sync::Arc;
 
+use habilis_network::embed::HeldByEarlierRun;
+
 use super::{Output, PingPeer, ReadyParams, StateChangedParams};
+
+/// The lines of a start that waits for an earlier daemon, by what that daemon holds. A `--detach` launcher reads
+/// them from the stderr of its daemon.
+const WAITS_ON_STATE_FILE: &str = "waits for the earlier daemon on this state file to end";
+const WAITS_ON_NICKNAME: &str = "waits for the earlier daemon of this nickname to end";
+
+pub(crate) fn wait_line(held: HeldByEarlierRun) -> &'static str {
+    if held == HeldByEarlierRun::StateFile {
+        WAITS_ON_STATE_FILE
+    } else {
+        WAITS_ON_NICKNAME
+    }
+}
+
+pub(crate) fn is_wait_line(line: &str) -> bool {
+    line == WAITS_ON_STATE_FILE || line == WAITS_ON_NICKNAME
+}
 
 /// The app renders the engine's generic
 /// [`NodeEvent`](habilis_network::embed::NodeEvent)s by mapping each onto the
@@ -27,6 +46,7 @@ impl habilis_network::embed::NodeSink for Output {
             }),
             NodeEvent::Info(message) => self.info(&message),
             NodeEvent::Error(message) => self.error(&message),
+            NodeEvent::NicknameHeld(refusal) => self.nickname_held(&refusal),
             NodeEvent::PeerTimeout {
                 nickname,
                 key,
@@ -52,6 +72,10 @@ impl habilis_network::embed::NodeSink for Output {
                 document: &Arc::new(document),
                 is_self,
             }),
+            NodeEvent::Superseded { nickname, run } => {
+                self.superseded(nickname.as_str(), run, None);
+            }
+            NodeEvent::WaitsForEarlierRun { held } => self.info(wait_line(held)),
             _ => {}
         }
     }

@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use habilis_network::runtime::ForeignFile;
+use habilis_network::runtime::state_file::check_own_file;
 use serde::Serialize;
 
 use crate::a2a::status_update_params::{Progress, clean_label};
@@ -13,6 +16,12 @@ use crate::a2a::{TaskId, Waiting};
 /// list from it and count the tasks of a session's work in it. Past this many the oldest rows are
 /// left out.
 pub(crate) const TASK_LIST_CAP: usize = 64;
+
+/// A longer file is no list: a list of [`TASK_LIST_CAP`] rows is far below it.
+const TASK_LIST_READ_BOUND: u64 = 1024 * 1024;
+
+/// The endings of the names of task lists: after a nickname, and after each other name of a state file.
+const LIST_ENDINGS: [&str; 2] = [".tasks.json", ".tasks"];
 
 /// The task list of a daemon, kept for a status line beside the state file and named in it as
 /// `tasks_file`. The engine writes the state file on its own schedule and takes the app's fields
@@ -119,15 +128,59 @@ impl TaskListFile {
         }
     }
 
-    /// Where the list lives next to a state file: `<nick>.state.json` gives
-    /// `<nick>.tasks.json`, and any other `<name>.json` gives `<name>.tasks.json`.
+    /// Where the list lives next to a state file: `<nick>.state.json` gives `<nick>.tasks.json`, and
+    /// each other name `N` gives `N.tasks`. So 2 names never give 1 list, and a run cannot write
+    /// over or remove the list of another run.
     pub(crate) fn beside(state_file: &Path) -> PathBuf {
-        let name = state_file.file_name().unwrap_or_default().to_string_lossy();
-        let stem = name
-            .strip_suffix(".state.json")
-            .or_else(|| name.strip_suffix(".json"))
-            .unwrap_or(&name);
-        state_file.with_file_name(format!("{stem}.tasks.json"))
+        let [after_a_nick, after_a_name] = LIST_ENDINGS;
+        let name = state_file.file_name().unwrap_or_default();
+        let nick = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".state.json"));
+        let list = if let Some(nick) = nick {
+            OsString::from(format!("{nick}{after_a_nick}"))
+        } else {
+            let mut list = name.to_owned();
+            list.push(after_a_name);
+            list
+        };
+        state_file.with_file_name(list)
+    }
+
+    /// Refuses a state path with the name of a task list, so that no run takes the list of another run as its
+    /// state file.
+    pub(crate) fn check_state_name(state_file: &Path) -> anyhow::Result<()> {
+        let name = state_file.file_name().unwrap_or_default();
+        let name = name.as_encoded_bytes().to_ascii_lowercase();
+        let is_a_list_name = LIST_ENDINGS
+            .iter()
+            .any(|ending| name.ends_with(ending.as_bytes()));
+        anyhow::ensure!(
+            !is_a_list_name,
+            "{} has the name of a file that a run keeps beside a state file, and a start replaces only a file that \
+             a run wrote: use another state file, or move this one away",
+            state_file.display()
+        );
+        Ok(())
+    }
+
+    /// Refuses a file at `path` that no run made: a run writes over its task list and removes it.
+    pub(crate) fn check(path: &Path) -> Result<(), ForeignFile> {
+        use std::io::Read as _;
+
+        check_own_file(path, |file| {
+            if file.metadata()?.len() > TASK_LIST_READ_BOUND {
+                return Ok(false);
+            }
+            let mut bytes = Vec::new();
+            file.take(TASK_LIST_READ_BOUND).read_to_end(&mut bytes)?;
+            // A write of the list is not synced, so a power loss can leave zeros at its length.
+            if bytes.iter().all(|byte| *byte == 0) {
+                return Ok(true);
+            }
+            let document = serde_json::from_slice::<serde_json::Value>(&bytes);
+            Ok(document.is_ok_and(|document| document["tasks"].is_array()))
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -199,16 +252,34 @@ impl TaskListFile {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use habilis_network::protocol::{Identity, Nickname};
 
-    use super::{TASK_LIST_CAP, TaskListFile, role_of_entry};
+    use super::{TASK_LIST_CAP, TASK_LIST_READ_BOUND, TaskListFile, role_of_entry};
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting};
+
+    #[test]
+    fn a_list_of_zeros_is_a_list_that_a_run_wrote() {
+        let path = std::env::temp_dir().join(format!("ag-list-zeros-{}", std::process::id()));
+        std::fs::write(&path, [0_u8; 64]).expect("writable");
+        let checked = TaskListFile::check(&path);
+        let too_long = usize::try_from(TASK_LIST_READ_BOUND + 1).expect("a small bound");
+        std::fs::write(&path, vec![0_u8; too_long]).expect("writable");
+        let longer_than_a_list = TaskListFile::check(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(longer_than_a_list.is_err(), "a longer file is no list");
+        assert!(
+            checked.is_ok(),
+            "a write of the list is not synced: {checked:?}"
+        );
+    }
 
     fn record(role: TaskRole, state: TaskState, label: &str, at: Instant) -> TaskRecord {
         let peer = (
@@ -235,9 +306,37 @@ mod tests {
         );
         assert_eq!(
             TaskListFile::beside(Path::new("/tmp/daemon.json")),
-            Path::new("/tmp/daemon.tasks.json"),
-            "a named state file keeps its stem"
+            Path::new("/tmp/daemon.json.tasks"),
+            "each other name keeps the whole of itself"
         );
+    }
+
+    #[test]
+    fn no_two_state_file_names_share_a_list() {
+        let utf8 = [
+            "alice.state.json",
+            "alice.json",
+            "alice",
+            "alice.tasks",
+            "alice.tasks.json",
+            "alice.state",
+            "alice.state.json.tasks",
+            "alice.state.json.state.json",
+            ".state.json",
+            ".json",
+        ];
+        // 2 names that differ only in bytes that are no UTF-8.
+        let names = utf8.iter().map(OsStr::new).chain([
+            OsStr::from_bytes(b"\xfe.json"),
+            OsStr::from_bytes(b"\xff.json"),
+        ]);
+        let mut lists = BTreeMap::new();
+        for name in names {
+            let list = TaskListFile::beside(&Path::new("/run/mesh").join(name));
+            if let Some(other) = lists.insert(list.clone(), name) {
+                panic!("{other:?} and {name:?} share the list {list:?}");
+            }
+        }
     }
 
     #[test]

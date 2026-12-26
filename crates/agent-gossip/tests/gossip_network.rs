@@ -9,7 +9,8 @@
 //! runs at near-release connect speeds.
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::os::unix::fs::symlink;
+use std::io::{BufRead as _, BufReader};
+use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -23,6 +24,7 @@ use common::{
     tmp_log, trace_log, wait_until,
 };
 use habilis_network::util::process;
+use habilis_network::util::process::hangup_ignored;
 use habilis_network::util::process_start::ProcessStart;
 
 /// Heal cadence for the reliability tests, injected through the hidden
@@ -839,7 +841,9 @@ fn test_lookup_list_accepted() {
 /// it is uncatchable, so the file legitimately survives it.
 #[test]
 fn test_state_file_removed_on_signal() {
-    for signal in ["-TERM", "-HUP", "-INT"] {
+    // A run that ignores SIGHUP passes that on to the daemon, which then keeps it ignored.
+    let hangup = (!hangup_ignored()).then_some("-HUP");
+    for signal in ["-TERM", "-INT"].into_iter().chain(hangup) {
         let log = tmp_log(&format!("statefile{signal}"));
         let file = File::create(&log).expect("the test log directory is writable");
         let state_file = std::env::temp_dir().join(format!(
@@ -3189,7 +3193,7 @@ fn a_daemon_with_no_state_file_keeps_its_member_key_in_the_default_state_path() 
     let bytes = held.expect("the daemon kept no member key beside its default state file");
     assert!(
         bytes.len() >= 40,
-        "the key file holds the seed and the owner start"
+        "the key file holds the seed, 8 bytes and the last run"
     );
     assert_eq!(
         mode.ok(),
@@ -3208,7 +3212,8 @@ fn a_member_key_file_that_others_can_read_stops_the_daemon_and_names_the_file() 
     fs::create_dir_all(&dir).expect("a temp folder");
     let state = dir.join("session.json");
     let key = state.with_extension("key");
-    fs::write(&key, [3u8; 40]).expect("the folder of the test is writable");
+    fs::write(&key, [[3u8; 32].as_slice(), &[0; 8]].concat())
+        .expect("the folder of the test is writable");
     fs::set_permissions(&key, fs::Permissions::from_mode(0o644))
         .expect("the owner can widen the mode, so that others can read the file");
 
@@ -4309,6 +4314,82 @@ impl Drop for StoppedDaemon {
     }
 }
 
+/// An agent that restarts at once meets the daemon of its old run while that daemon ends. The launcher says that
+/// it waits, and the join serves when the old daemon is gone.
+#[test]
+fn a_join_says_that_it_waits_for_the_earlier_daemon_and_serves_when_it_ends() {
+    let _base = common::isolated_runtime_base();
+    let _serial = serial_guard();
+    let host = launch_detached_daemon("earlier-run-host");
+    let mesh = host.identity["gossip"]
+        .as_str()
+        .expect("the identity names the gossip");
+    let dir = std::env::temp_dir().join(format!("earlier-run-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let stand_in = || {
+        KillOnDrop::new(
+            Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .expect("a long sleep stands in for the owner process"),
+        )
+    };
+    let (first_owner, next_owner) = (stand_in(), stand_in());
+    let first_owner_pid = first_owner.id().to_string();
+    let next_owner_pid = next_owner.id().to_string();
+    let join = |owner: &str| {
+        let mut command = common::test_cmd();
+        command.args(["join", mesh, "--nickname", "waiter", "--detach"]);
+        command.args(["--session-pid", owner, "--state-file"]);
+        command.arg(dir.join("waiter.json"));
+        command
+    };
+    run_launcher(&mut join(&first_owner_pid));
+    let member = member_files(&first_owner_pid);
+
+    let stopped = StoppedDaemon::new(member.pid.clone());
+    // the stopped daemon cannot see that its owner is gone, so it stays until the test ends it
+    drop(first_owner);
+    let mut command = join(&next_owner_pid);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    command.stderr(Stdio::piped());
+    let mut second = KillOnDrop::new(command.spawn().expect("the launcher spawns"));
+    let stderr = second.stderr.take().expect("the stderr is a pipe");
+    let (said, heard) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            // the test listens for the first line only
+            let _ = said.send(line);
+        }
+    });
+    let first_line = heard.recv_timeout(Duration::from_secs(20));
+    assert_eq!(
+        first_line.as_deref(),
+        Ok("waits for the earlier daemon on this state file to end"),
+        "the launcher says that it waits, while the earlier daemon still runs"
+    );
+
+    let terminated = Command::new("kill")
+        .args(["-TERM", &member.pid])
+        .status()
+        .expect("kill is on PATH on every unix host, so it spawns");
+    assert!(
+        terminated.success(),
+        "the signal reaches the stopped daemon"
+    );
+    drop(stopped);
+    let served = second.wait().expect("the second launcher can be waited on");
+    reader.join().expect("the reader ends with the pipe");
+    assert!(
+        served.success(),
+        "the join serves once the old daemon is gone"
+    );
+
+    leave_by_owner(&next_owner_pid);
+    leave_by_owner(&host.owner.id().to_string());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A stopped daemon (`SIGSTOP`) still accepts a connection and never answers. The Stop hook
 /// runs `session` discovery at the end of every turn, so it must not wait for such a daemon.
 #[test]
@@ -4898,18 +4979,10 @@ fn a_session_pid_of_init_is_refused_and_stops_nothing() {
     );
 }
 
-/// The kept member key of a state file, as raw bytes: the seed, then the start time of its owner (0 when the
-/// key is bound to none). The tests compare bytes and never print them.
+/// The kept member key of a state file, as raw bytes: the seed first. The tests compare bytes and never print
+/// them.
 fn kept_key(state: &std::path::Path) -> Vec<u8> {
     fs::read(state.with_extension("key")).unwrap_or_default()
-}
-
-/// The start time of the owner that the key is bound to, and 0 when it is bound to none.
-fn owner_start(key: &[u8]) -> u64 {
-    let tail = key
-        .get(32..40)
-        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok());
-    tail.map_or(0, u64::from_le_bytes)
 }
 
 fn same_member(first: &[u8], second: &[u8]) -> bool {
@@ -5044,7 +5117,7 @@ fn crash(mut node: KeyedNode) {
 }
 
 /// A state file that the user chose, outside the session folder, keeps its member after a restart under
-/// another parent: the e2e case, where every start has its own `sh` wrapper. No owner is bound.
+/// another parent: the e2e case, where every start has its own `sh` wrapper.
 #[test]
 fn a_state_file_that_the_user_chose_keeps_its_member_under_another_parent() {
     let _serial = serial_guard();
@@ -5081,14 +5154,1064 @@ fn a_state_file_that_the_user_chose_keeps_its_member_under_another_parent() {
         same_member(&before, &after),
         "a restart under a new wrapper of a path that the user chose is the same member"
     );
-    assert_eq!(
-        owner_start(&before),
-        0,
-        "no owner is bound to a path that the user chose"
-    );
     let _ = fs::remove_dir_all(&dir);
     drop(anchor);
     let _ = fs::remove_file(anchor_log);
+}
+
+/// An agent that restarts is a new process, so its daemon has a new owner. On the same state path it is the same
+/// member, and a peer that holds its nickname takes its messages. The peer keeps the nickname of the killed daemon
+/// much longer than the wait of this test, so a restart as another member sends nothing that the peer takes.
+#[test]
+fn a_new_session_on_the_same_state_path_is_the_same_member_and_a_peer_takes_its_messages() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, anchor_nick) = spawn_discoverable_daemon("rejoin-anchor");
+    let dir = std::env::temp_dir().join(format!("rejoin-new-session-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let state = dir.join("node.json");
+    let stderr = tmp_log("rejoin-new-session");
+    let spec = NodeSpec {
+        mesh: &mesh,
+        nickname: "keyed-r",
+        state: &state,
+    };
+    let session = || {
+        let sleeper = Command::new("sleep").arg("600").spawn();
+        KillOnDrop::new(sleeper.expect("a long sleep stands in for an agent process"))
+    };
+    // Each send has its own text: a frame that the gossip layer keeps from before cannot pass for a new one.
+    let anchor_takes = |label: &str, limit: Duration| {
+        let deadline = Instant::now() + limit;
+        for attempt in 0_u32.. {
+            let _ = cli_message(&mesh, "keyed-r", &format!("{label} {attempt}"));
+            std::thread::sleep(POLL);
+            if cli_poll(&mesh, &anchor_nick, None).contains(label) {
+                return true;
+            }
+            if Instant::now() > deadline {
+                break;
+            }
+        }
+        false
+    };
+
+    let mut first_session = session();
+    let first_owner = first_session.id().to_string();
+    let first = start_keyed_node_with(&spec, false, &stderr, &["--session-pid", &first_owner]);
+    let before = kept_key(&state);
+    assert!(
+        anchor_takes("before-the-restart", CONNECT_TIMEOUT),
+        "the peer takes no message of the first run"
+    );
+    crash(first);
+    let _ = first_session.kill();
+    let _ = first_session.wait();
+
+    let second_session = session();
+    let second_owner = second_session.id().to_string();
+    let second = start_keyed_node_with(&spec, false, &stderr, &["--session-pid", &second_owner]);
+    let taken = anchor_takes("after-the-restart", Duration::from_secs(30));
+    let after = kept_key(&state);
+    crash(second);
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+
+    assert!(
+        taken,
+        "the peer refuses each message of the restarted agent"
+    );
+    assert!(
+        same_member(&before, &after),
+        "the restarted agent is another member"
+    );
+}
+
+/// Whether `check` holds before `limit` ends. It asks again each `POLL`.
+fn holds_within(limit: Duration, check: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if check() {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Copy the member of the state file `from` next to `to`: its key and its run count.
+fn copy_member(from: &std::path::Path, to: &std::path::Path) {
+    for extension in ["key", "run"] {
+        fs::copy(from.with_extension(extension), to.with_extension(extension))
+            .expect("a copy of a file of the state");
+    }
+}
+
+/// `path` as the test process can name it from its own folder.
+fn relative_to_the_test_folder(path: &std::path::Path) -> PathBuf {
+    let here = std::env::current_dir().expect("a test process has a current folder");
+    let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    up.join(
+        path.strip_prefix("/")
+            .expect("the temp folder is an absolute path"),
+    )
+}
+
+/// A replaced node is no member, so each answer from its view is what it last saw. The answer names the newer run.
+fn assert_the_views_of_a_replaced_node_name_the_newer_run(mesh: &str) {
+    let session = ["--gossip", mesh, "--nickname", "keyed-s"];
+    for command in [&["state", "get"][..], &["meta", "get"], &["topology"]] {
+        let out = common::test_cmd()
+            .args(command)
+            .args(session)
+            .output()
+            .expect("the test binary spawns");
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("{command:?} answers no JSON ({error}): {out:?}"));
+        assert!(
+            answer["superseded_by"].is_u64(),
+            "{command:?} of a replaced node does not name the newer run: {answer}"
+        );
+    }
+    let mut draw = common::test_cmd();
+    draw.arg("topology").args(session).arg("--draw");
+    let drawn = draw.output().expect("the test binary spawns");
+    assert!(
+        String::from_utf8_lossy(&drawn.stderr).contains("replaced by a newer session"),
+        "the drawing of a replaced node does not say so: {drawn:?}"
+    );
+    let report = common::test_cmd()
+        .args(["doctor", "--no-probe", "--output", "json"])
+        .output()
+        .expect("the test binary spawns");
+    let report = String::from_utf8_lossy(&report.stdout);
+    assert!(
+        report.contains("replaced by a newer session"),
+        "doctor shows a replaced node as a good one: {report}"
+    );
+}
+
+/// The replaced node tells its agent what happened: in an event, at each send, and at each later read.
+fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
+    let told = holds_within(RECOVERY_TIMEOUT, || {
+        cli_poll(mesh, "keyed-s", None).contains(r#""event":"superseded""#)
+    });
+    assert!(told, "the first node reads nothing about the newer run");
+    let refused = cli_message_raw(mesh, "keyed-s", "after the copy");
+    let answer = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        answer.contains("replaced by a newer session"),
+        "the first node still sends: {answer}"
+    );
+    assert!(
+        answer.contains("ask your user first"),
+        "the refusal lets the agent take the member back by itself: {answer}"
+    );
+    let later = common::test_cmd()
+        .args(["poll", "--gossip", mesh, "--nickname", "keyed-s"])
+        .output()
+        .expect("the test binary spawns");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&later.stdout),
+        String::from_utf8_lossy(&later.stderr)
+    );
+    assert!(
+        !later.status.success() && said.contains("replaced by a newer session"),
+        "a later read does not say why there is no news: {said}"
+    );
+    assert!(
+        !said.contains(r#""event":"superseded""#),
+        "a later read brings the event again"
+    );
+    assert!(
+        cli_poll(mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
+        "the event is not in the buffer for a read from the start"
+    );
+    // A cursor above each event is none that this daemon gave: its read starts at the first event.
+    let above = (latest_seq(mesh, "keyed-s") + 999_999).to_string();
+    assert!(
+        cli_poll(mesh, "keyed-s", Some(&above)).contains(r#""event":"superseded""#),
+        "a cursor that this daemon did not give hides the event"
+    );
+    // No news can come, so a read that waits for news says why it ends. A read after the newest event waits for
+    // news too.
+    let newest = latest_seq(mesh, "keyed-s").to_string();
+    for cursor in [&[][..], &["--after", &newest]] {
+        let mut wait = common::test_cmd();
+        wait.args(["poll", "--gossip", mesh, "--nickname", "keyed-s"]);
+        wait.args(["--long", "--max-secs", "5"]).args(cursor);
+        let waited = wait.output().expect("the test binary spawns");
+        let heard = format!(
+            "{}{}",
+            String::from_utf8_lossy(&waited.stdout),
+            String::from_utf8_lossy(&waited.stderr)
+        );
+        assert!(
+            heard.contains("replaced by a newer session"),
+            "a read with --long {cursor:?} waits for news that cannot come: {heard}"
+        );
+    }
+    let named = answer
+        .split_once("state file `")
+        .and_then(|(_, rest)| rest.split_once('`'));
+    PathBuf::from(named.expect("the refusal names the state file").0)
+}
+
+/// A start beside each of the 2 daemons of a member is refused, and the text says what holds the state file. It
+/// comes from another session: a session is in 1 gossip at a time, which is another refusal.
+fn assert_a_start_beside_names_the_holder(
+    mesh: &str,
+    replaced_state: &std::path::Path,
+    (current_base, current_state): (&std::path::Path, &std::path::Path),
+) {
+    let other = Command::new("sleep").arg("600").spawn();
+    let other = KillOnDrop::new(other.expect("a long sleep stands in for another agent process"));
+    let other_pid = other.id().to_string();
+    let beside = |base: Option<&std::path::Path>, state: &std::path::Path, nickname: &str| {
+        let mut twin = common::test_cmd();
+        if let Some(base) = base {
+            twin.env("AGENT_GOSSIP_RUNTIME_DIR", base);
+        }
+        twin.args(["join", mesh, "--nickname", nickname, "--detach"])
+            .args(["--session-pid", &other_pid, "--state-file"])
+            .arg(state);
+        let answer = twin.output().expect("the test binary spawns");
+        assert!(!answer.status.success(), "2 daemons on 1 state file");
+        String::from_utf8_lossy(&answer.stderr).into_owned()
+    };
+    let replaced = beside(None, replaced_state, "keyed-s");
+    assert!(
+        replaced.contains("a newer session of this member replaced"),
+        "the holder that was replaced: {replaced}"
+    );
+    assert!(
+        replaced.contains("ask your user first"),
+        "a start beside a replaced node lets the agent take the member by itself: {replaced}"
+    );
+    // The state file alone brings the refusal, so the node cannot know the nickname of the member.
+    let renamed = beside(None, replaced_state, "keyed-other");
+    assert!(
+        renamed.contains("ask your user first") && !renamed.contains("`keyed-other`"),
+        "the advice names a nickname that the member did not have: {renamed}"
+    );
+    let current = beside(Some(current_base), current_state, "keyed-s");
+    assert!(
+        current.contains("another daemon already runs") && !current.contains("replaced"),
+        "the holder that is current: {current}"
+    );
+}
+
+/// A replaced node stays, so that its agent reads what happened. It ends with the session of that agent: else it
+/// holds the lock of its key, and each later start on its state file is refused.
+#[test]
+fn a_replaced_node_ends_with_the_session_of_its_agent() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, _) = spawn_discoverable_daemon("replaced-owner-anchor");
+    let dir = std::env::temp_dir().join(format!("replaced-owner-{}", std::process::id()));
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let [first_state, second_state] =
+        ["first", "second"].map(|name| dir.join(name).join("node.json"));
+    for state in [&first_state, &second_state] {
+        fs::create_dir_all(state.parent().expect("the state file has a folder"))
+            .expect("the test temp dir is writable");
+    }
+    let other_base = PathBuf::from(format!("/tmp/ag-owner-{}", std::process::id()));
+    let _base = RemoveDirOnDrop(other_base.clone());
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+    let stderr = tmp_log("replaced-owner");
+    let agent = || {
+        let sleeper = Command::new("sleep").arg("600").spawn();
+        KillOnDrop::new(sleeper.expect("a long sleep stands in for an agent process"))
+    };
+    let spec = NodeSpec {
+        mesh: &mesh,
+        nickname: "keyed-o",
+        state: &first_state,
+    };
+
+    let mut first_agent = agent();
+    let first_owner = first_agent.id().to_string();
+    let mut first = start_keyed_node_with(&spec, false, &stderr, &["--session-pid", &first_owner]);
+    copy_member(&first_state, &second_state);
+    let second_agent = agent();
+    let second_owner = second_agent.id().to_string();
+    let mut join = common::test_cmd();
+    join.env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
+        .args(["join", &mesh, "--nickname", "keyed-o", "--detach"])
+        .args(["--session-pid", &second_owner, "--state-file"])
+        .arg(&second_state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the second node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(
+        holds_within(RECOVERY_TIMEOUT, || {
+            cli_poll(&mesh, "keyed-o", None).contains(r#""event":"superseded""#)
+        }),
+        "the first node reads nothing about the newer run"
+    );
+    assert!(
+        first
+            .holder
+            .try_wait()
+            .expect("a child has a status")
+            .is_none(),
+        "the replaced node ended while its agent runs"
+    );
+
+    let _ = first_agent.kill();
+    let _ = first_agent.wait();
+    let deadline = Instant::now() + RECOVERY_TIMEOUT;
+    while first
+        .holder
+        .try_wait()
+        .expect("a child has a status")
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the replaced node outlives the session of its agent"
+        );
+        std::thread::sleep(POLL);
+    }
+    first.crashed = true;
+    assert!(
+        first_state.exists() && first_state.with_extension("key").exists(),
+        "the replaced node removed the files of its member"
+    );
+
+    // `start_keyed_node_with` waits for `ready`: a key lock that is still held would end the start.
+    let third_agent = agent();
+    let third_owner = third_agent.id().to_string();
+    let third = start_keyed_node_with(&spec, false, &stderr, &["--session-pid", &third_owner]);
+    crash(third);
+    drop(second_agent);
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+}
+
+/// The reply of a read can be lost. A replaced daemon gets no `ack` then, so it still owes that batch, and the next
+/// read must not be refused before the daemon serves the batch again.
+#[test]
+fn a_replaced_node_serves_a_read_again_that_no_ack_confirmed() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, _) = spawn_discoverable_daemon("superseded-unacked-anchor");
+    let dir = std::env::temp_dir().join(format!("superseded-unacked-{}", std::process::id()));
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let [first_state, second_state] =
+        ["first", "second"].map(|name| dir.join(name).join("node.json"));
+    for state in [&first_state, &second_state] {
+        fs::create_dir_all(state.parent().expect("the state file has a folder"))
+            .expect("the test temp dir is writable");
+    }
+    // A short path: the control socket of the second node lives under it.
+    let other_base = PathBuf::from(format!("/tmp/ag-unacked-{}", std::process::id()));
+    let _base = RemoveDirOnDrop(other_base.clone());
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+    let stderr = tmp_log("superseded-unacked");
+    let _first = start_keyed_node_with(
+        &NodeSpec {
+            mesh: &mesh,
+            nickname: "keyed-s",
+            state: &first_state,
+        },
+        false,
+        &stderr,
+        &[],
+    );
+    copy_member(&first_state, &second_state);
+    let session = Command::new("sleep").arg("600").spawn();
+    let session = KillOnDrop::new(session.expect("a long sleep stands in for an agent process"));
+    let session_pid = session.id().to_string();
+    let mut join = common::test_cmd();
+    join.env("AGENT_GOSSIP_RUNTIME_DIR", &other_base).args([
+        "join",
+        &mesh,
+        "--nickname",
+        "keyed-s",
+        "--detach",
+    ]);
+    join.args(["--session-pid", &session_pid, "--state-file"])
+        .arg(&second_state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the second node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+
+    // `info` reads no news, so the batch of the first `take` holds the event.
+    let info = format!(r#"{{"command":"info","mesh":"{mesh}"}}"#);
+    assert!(
+        holds_within(RECOVERY_TIMEOUT, || {
+            ipc_raw(&mesh, "keyed-s", &info).contains("superseded_by")
+        }),
+        "the newer run never reached the older one"
+    );
+    let take = |id: u64| {
+        let line =
+            format!(r#"{{"command":"poll","mesh":"{mesh}","mode":{{"take":{{"id":{id}}}}}}}"#);
+        ipc_raw(&mesh, "keyed-s", &line)
+    };
+    let first_read = take(1);
+    // No `ack` follows: the reply of the first read counts as lost.
+    let second_read = take(2);
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+
+    assert!(
+        first_read.contains(r#""event":"superseded""#),
+        "the first read does not hold the event, so the test shows nothing: {first_read}"
+    );
+    assert!(
+        second_read.contains(r#""event":"superseded""#),
+        "the batch that no ack confirmed is gone: {second_read}"
+    );
+}
+
+/// The `seq` of the newest event that the node of `nickname` holds.
+fn latest_seq(mesh: &str, nickname: &str) -> u64 {
+    let seqs = held_seqs(mesh, nickname);
+    seqs.into_iter().max().expect("the node holds an event")
+}
+
+fn first_seq(mesh: &str, nickname: &str) -> u64 {
+    let seqs = held_seqs(mesh, nickname);
+    seqs.into_iter().min().expect("the node holds an event")
+}
+
+fn held_seqs(mesh: &str, nickname: &str) -> Vec<u64> {
+    let listed = cli_poll(mesh, nickname, Some("0"));
+    let events: Vec<serde_json::Value> =
+        serde_json::from_str(&listed).expect("a poll answers a list of events");
+    events
+        .iter()
+        .filter_map(|event| event["seq"].as_u64())
+        .collect()
+}
+
+/// A `seq` has a meaning in the daemon that gave it only. An `ack` or an `--after` from the daemon before, such as
+/// the late `ack` of an MCP server or of a plugin, must take nothing from the one that runs now.
+#[test]
+fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, anchor_nick) = spawn_discoverable_daemon("cursor-anchor");
+    let dir = std::env::temp_dir().join(format!("cursor-{}", std::process::id()));
+    let _folder = RemoveDirOnDrop(dir.clone());
+    fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let state = dir.join("node.json");
+    let stderr = tmp_log("cursor");
+    let spec = NodeSpec {
+        mesh: &mesh,
+        nickname: "keyed-c",
+        state: &state,
+    };
+    let say = |text: &str| {
+        let line = serde_json::json!({ "command": "broadcast", "mesh": mesh, "body": text });
+        ipc_raw(&mesh, &anchor_nick, &line.to_string())
+    };
+    // A node that has just started can miss a broadcast, so the anchor says it again until the node holds it.
+    let hears = |text: &str| {
+        holds_within(RECOVERY_TIMEOUT, || {
+            say(text);
+            holds_within(Duration::from_secs(3), || {
+                cli_poll(&mesh, "keyed-c", Some("0")).contains(text)
+            })
+        })
+    };
+
+    let first = start_keyed_node(&spec, false, &stderr);
+    for number in 0..20 {
+        assert!(
+            hears(&format!("before-{number}")),
+            "the anchor is not heard"
+        );
+    }
+    let earlier = latest_seq(&mesh, "keyed-c");
+    crash(first);
+
+    let _second = start_keyed_node(&spec, false, &stderr);
+    assert!(hears("after-restart"), "the anchor is not heard");
+    let lowest = first_seq(&mesh, "keyed-c");
+    assert!(
+        earlier.abs_diff(lowest) > 1 << 20,
+        "the 2 runs draw ranges that do not meet: {earlier} and {lowest}"
+    );
+    let earlier = earlier.to_string();
+    // The run before can draw its start below this one, so a cursor above each `seq` of this run is made here.
+    let later = (latest_seq(&mesh, "keyed-c") + (1 << 32)).to_string();
+    let mut wrong = Vec::new();
+    for cursor in [&earlier, &later] {
+        if !cli_poll(&mesh, "keyed-c", Some(cursor)).contains("after-restart") {
+            wrong.push(format!("`--after {cursor}` hides the news"));
+        }
+        let acked = common::test_cmd()
+            .args(["ack", "--gossip", &mesh, "--nickname", "keyed-c"])
+            .args(["--through", cursor])
+            .output()
+            .expect("the test binary spawns");
+        assert!(acked.status.success(), "the `ack` itself failed");
+    }
+    let take = format!(r#"{{"command":"poll","mesh":"{mesh}","mode":{{"take":{{"id":1}}}}}}"#);
+    if !ipc_raw(&mesh, "keyed-c", &take).contains("after-restart") {
+        wrong.push("an `ack` of another daemon marked the news as read".to_owned());
+    }
+    // A newer run takes the member. The event of that is news for the replaced node, whatever cursor a reader
+    // brings: a replaced node that counts a cursor of an earlier daemon as "all read" refuses the read.
+    let other_state = dir.join("other").join("node.json");
+    fs::create_dir_all(other_state.parent().expect("the state file has a folder"))
+        .expect("the test temp dir is writable");
+    let other_base = PathBuf::from(format!("/tmp/ag-cursor-{}", std::process::id()));
+    let _base = RemoveDirOnDrop(other_base.clone());
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+    copy_member(&state, &other_state);
+    let session = Command::new("sleep").arg("600").spawn();
+    let session = KillOnDrop::new(session.expect("a long sleep stands in for an agent process"));
+    let session_pid = session.id().to_string();
+    let mut join = common::test_cmd();
+    join.env("AGENT_GOSSIP_RUNTIME_DIR", &other_base).args([
+        "join",
+        &mesh,
+        "--nickname",
+        "keyed-c",
+        "--detach",
+    ]);
+    join.args(["--session-pid", &session_pid, "--state-file"])
+        .arg(&other_state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the newer node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let info = format!(r#"{{"command":"info","mesh":"{mesh}"}}"#);
+    assert!(
+        holds_within(RECOVERY_TIMEOUT, || {
+            ipc_raw(&mesh, "keyed-c", &info).contains("superseded_by")
+        }),
+        "the newer run never reached the older one"
+    );
+    for cursor in [&earlier, &later] {
+        let read = common::test_cmd()
+            .args(["poll", "--gossip", &mesh, "--nickname", "keyed-c"])
+            .args(["--after", cursor])
+            .output()
+            .expect("the test binary spawns");
+        if !String::from_utf8_lossy(&read.stdout).contains(r#""event":"superseded""#) {
+            wrong.push(format!(
+                "a replaced node takes `--after {cursor}` as \"all read\""
+            ));
+        }
+    }
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A copy of the state files on another computer (here: another runtime base) takes the member. The first node
+/// must read that, and it must stop: else it sends messages that no peer takes, and its agent knows nothing of it.
+#[test]
+fn a_node_that_a_copy_of_its_state_file_supersedes_reads_it_and_sends_nothing() {
+    let _serial = serial_guard();
+    let (anchor, anchor_log, mesh, anchor_nick) = spawn_discoverable_daemon("superseded-anchor");
+    let dir = std::env::temp_dir().join(format!("superseded-copy-{}", std::process::id()));
+    let _folder = RemoveDirOnDrop(dir.clone());
+    let [first_state, second_state] =
+        ["first", "second"].map(|name| dir.join(name).join("node.json"));
+    for state in [&first_state, &second_state] {
+        fs::create_dir_all(state.parent().expect("the state file has a folder"))
+            .expect("the test temp dir is writable");
+    }
+    // A short path: the control socket of the second node lives under it.
+    let other_base = PathBuf::from(format!("/tmp/ag-copy-{}", std::process::id()));
+    let _base = RemoveDirOnDrop(other_base.clone());
+    habilis_network::util::ensure_runtime_base(&other_base).expect("a private runtime base");
+    let stderr = tmp_log("superseded-copy");
+    let first = start_keyed_node_with(
+        &NodeSpec {
+            mesh: &mesh,
+            nickname: "keyed-s",
+            state: &relative_to_the_test_folder(&first_state),
+        },
+        false,
+        &stderr,
+        &[],
+    );
+    assert!(
+        holds_within(CONNECT_TIMEOUT, || {
+            let _ = cli_message(&mesh, "keyed-s", "of the first node");
+            cli_poll(&mesh, &anchor_nick, None).contains("of the first node")
+        }),
+        "the peer takes no message of the first node"
+    );
+    copy_member(&first_state, &second_state);
+    let session = Command::new("sleep").arg("600").spawn();
+    let session = KillOnDrop::new(session.expect("a long sleep stands in for an agent process"));
+    let session_pid = session.id().to_string();
+    let mut join = common::test_cmd();
+    join.env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
+        .args(["join", &mesh, "--nickname", "keyed-s", "--detach"])
+        .args(["--session-pid", &session_pid, "--state-file"])
+        .arg(&second_state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the second node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+
+    let named_state = assert_a_replaced_node_says_so(&mesh);
+    assert!(
+        named_state.is_absolute(),
+        "from another folder a join with {named_state:?} takes another file"
+    );
+    assert_the_views_of_a_replaced_node_name_the_newer_run(&mesh);
+
+    let second_takes = holds_within(CONNECT_TIMEOUT, || {
+        let _ = common::test_cmd()
+            .env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
+            .args([
+                "a2a",
+                "broadcast",
+                "--gossip",
+                &mesh,
+                "--nickname",
+                "keyed-s",
+            ])
+            .args(["--text", "of the second node"])
+            .output();
+        cli_poll(&mesh, &anchor_nick, None).contains("of the second node")
+    });
+    assert!(second_takes, "the peer takes no message of the newer run");
+
+    assert_a_start_beside_names_the_holder(&mesh, &first_state, (&other_base, &second_state));
+
+    // The user leaves with the replaced node and joins again. That takes the member back, and the second one is told.
+    let left = common::test_cmd()
+        .args(["leave", "--gossip", &mesh, "--nickname", "keyed-s"])
+        .output()
+        .expect("the test binary spawns");
+    assert!(
+        left.status.success(),
+        "the replaced node did not leave: {}",
+        String::from_utf8_lossy(&left.stderr)
+    );
+    assert!(
+        first_state.with_extension("key").exists(),
+        "the leave of a replaced node removed the key of its member"
+    );
+    drop(first);
+    let third = start_keyed_node_with(
+        &NodeSpec {
+            mesh: &mesh,
+            nickname: "keyed-s",
+            state: &named_state,
+        },
+        false,
+        &stderr,
+        &[],
+    );
+    let third_takes = holds_within(CONNECT_TIMEOUT, || {
+        let _ = cli_message(&mesh, "keyed-s", "of the restarted node");
+        cli_poll(&mesh, &anchor_nick, None).contains("of the restarted node")
+    });
+    assert!(
+        third_takes,
+        "the peer takes no message of the restarted node"
+    );
+    let second_told = holds_within(RECOVERY_TIMEOUT, || {
+        let out = common::test_cmd()
+            .env("AGENT_GOSSIP_RUNTIME_DIR", &other_base)
+            .args(["poll", "--gossip", &mesh, "--nickname", "keyed-s"])
+            .output();
+        out.is_ok_and(|out| {
+            String::from_utf8_lossy(&out.stdout).contains(r#""event":"superseded""#)
+        })
+    });
+    assert!(
+        second_told,
+        "the second node reads nothing about the restart"
+    );
+    crash(third);
+    drop(session);
+    drop(anchor);
+    let _ = fs::remove_file(anchor_log);
+}
+
+/// How long a member keeps a message for a neighbor that comes later: the `message_cache_retention` of the
+/// gossip layer. After it, a new start gets no old frame of its nickname.
+const GOSSIP_CACHE_RETENTION: Duration = Duration::from_secs(30);
+
+/// One machine of a mesh: its own runtime folder, and 1 owner process for each member that it starts.
+struct Host {
+    runtime: PathBuf,
+    owners: Vec<KillOnDrop>,
+    members: Vec<(String, String)>,
+}
+
+/// A member of a [`Host`]: the mesh, the daemon and the process that owns it.
+struct HostedMember {
+    mesh: String,
+    daemon_pid: u64,
+    owner: usize,
+}
+
+impl Host {
+    fn new(label: &str) -> Self {
+        let runtime = PathBuf::from(format!("/tmp/ag-rt-{}-{label}", std::process::id()));
+        let _ = fs::remove_dir_all(&runtime);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&runtime)
+            .expect("the shared temp folder takes a private folder");
+        Self {
+            runtime,
+            owners: Vec::new(),
+            members: Vec::new(),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = common::test_cmd();
+        command
+            .env("AGENT_GOSSIP_RUNTIME_DIR", &self.runtime)
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out: std::process::Output = output_within(&mut self.command(args), QUERY_LIMIT);
+        assert!(out.status.success(), "{args:?} failed: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn start(&mut self, head: &[&str], nickname: &str) -> HostedMember {
+        self.owners.push(KillOnDrop::new(
+            Command::new("sleep").arg("600").spawn().expect(
+                "a long sleep stands in for the owner process and exists on every unix host",
+            ),
+        ));
+        let owner = self.owners.len() - 1;
+        let owner_pid = self.owners[owner].id().to_string();
+        let mut args = head.to_vec();
+        args.extend([
+            "--nickname",
+            nickname,
+            "--session-pid",
+            &owner_pid,
+            "--detach",
+        ]);
+        let printed = self.run(&args);
+        let first = printed.lines().next().expect("a start prints its identity");
+        let identity: serde_json::Value =
+            serde_json::from_str(first).expect("the identity line is JSON");
+        let mesh = identity["gossip"]
+            .as_str()
+            .expect("the identity names the gossip")
+            .to_owned();
+        self.members.push((mesh.clone(), nickname.to_owned()));
+        HostedMember {
+            mesh,
+            daemon_pid: identity["pid"]
+                .as_u64()
+                .expect("the identity names the daemon"),
+            owner,
+        }
+    }
+
+    /// `SIGKILL` the daemon and its owner: a crash, not a leave.
+    fn crash(&mut self, member: &HostedMember) {
+        let status = Command::new("kill")
+            .args(["-KILL", &member.daemon_pid.to_string()])
+            .status()
+            .expect("kill is on PATH on every unix host, so it spawns");
+        assert!(status.success(), "the signal reaches the daemon");
+        self.owners[member.owner]
+            .kill()
+            .expect("the owner process runs");
+    }
+
+    /// Broadcast `text` and give the answer of the daemon. The CLI prints only the message id of it, so this
+    /// sends the command of the CLI on the control socket.
+    fn say(&self, mesh: &str, nickname: &str, text: &str) -> serde_json::Value {
+        let socket = self
+            .runtime
+            .join(agent_gossip::mesh_prefix(mesh))
+            .join(format!("{nickname}.ipc.sock"));
+        let line = serde_json::json!({ "command": "broadcast", "mesh": mesh, "body": text });
+        serde_json::from_str(&common::ipc_raw_at(&socket, &line.to_string()))
+            .expect("the answer is JSON")
+    }
+
+    /// The events that `nickname` reads now. Each event is read 1 time.
+    fn read(&self, mesh: &str, nickname: &str) -> Vec<serde_json::Value> {
+        let printed = self.run(&["poll", "--gossip", mesh, "--nickname", nickname]);
+        serde_json::from_str(printed.trim()).unwrap_or_default()
+    }
+
+    /// Read the events of `nickname` until one passes `wanted`, or until `limit`. Gives all that it read.
+    fn read_until(
+        &self,
+        (mesh, nickname): (&str, &str),
+        limit: Duration,
+        wanted: impl Fn(&serde_json::Value) -> bool,
+    ) -> Vec<serde_json::Value> {
+        let deadline = Instant::now() + limit;
+        let mut seen: Vec<serde_json::Value> = Vec::new();
+        while !seen.iter().any(&wanted) && Instant::now() < deadline {
+            seen.extend(self.read(mesh, nickname));
+            std::thread::sleep(POLL);
+        }
+        seen
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        for (mesh, nickname) in &self.members {
+            let _ = self
+                .command(&["leave", mesh, "--nickname", nickname])
+                .output();
+        }
+        let _ = fs::remove_dir_all(&self.runtime);
+    }
+}
+
+fn is_nickname_held(event: &serde_json::Value) -> bool {
+    event["event"] == "nickname_held"
+}
+
+fn is_said(event: &serde_json::Value, text: &str) -> bool {
+    event["body"] == text
+}
+
+/// What a node is told when a member of the gossip refuses its nickname, and when only the other node
+/// of the nickname does.
+const LEAVE_ADVICE: &str = "join with a different nickname";
+const SHARED_ADVICE: &str = "Another node uses your nickname";
+
+fn is_advised(event: &serde_json::Value, advice: &str) -> bool {
+    is_nickname_held(event)
+        && event["display"]
+            .as_str()
+            .is_some_and(|display| display.contains(advice))
+}
+
+/// A new machine under an old nickname is refused by each peer that knew the old member. It must learn that,
+/// also when it starts after the peers dropped the old frames from their cache.
+#[test]
+fn a_node_that_peers_refuse_learns_that_its_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut here = Host::new("held-a");
+    let mut there = Host::new("held-b");
+    let anchor = here.start(
+        &["create", "--name", "held", "--lookup", "loopback"],
+        "anchor",
+    );
+    let old = here.start(&["join", &anchor.mesh], "moved");
+    here.say(&old.mesh, "moved", "from-old");
+    here.read_until((&anchor.mesh, "anchor"), MSG_TIMEOUT, |event| {
+        is_said(event, "from-old")
+    });
+    here.crash(&old);
+    std::thread::sleep(GOSSIP_CACHE_RETENTION + Duration::from_secs(5));
+
+    let new = there.start(&["join", &anchor.mesh], "moved");
+    there.say(&new.mesh, "moved", "from-new");
+    let seen = there.read_until(
+        (&new.mesh, "moved"),
+        Duration::from_secs(20),
+        is_nickname_held,
+    );
+    assert!(
+        seen.iter().any(|event| is_advised(event, LEAVE_ADVICE)),
+        "the node that the peers refuse was not told to leave the nickname: {seen:?}"
+    );
+    let answer = there.say(&new.mesh, "moved", "again");
+    assert_eq!(
+        (answer["refused_by"].as_u64(), answer["peers"].as_u64()),
+        (Some(1), Some(1)),
+        "the send does not say that no peer takes it: {answer}"
+    );
+    let sent = output_within(
+        &mut there.command(&[
+            "a2a",
+            "broadcast",
+            "--gossip",
+            &new.mesh,
+            "--nickname",
+            "moved",
+            "--text",
+            "from-the-cli",
+        ]),
+        QUERY_LIMIT,
+    );
+    let warned = String::from_utf8_lossy(&sent.stderr);
+    assert!(
+        sent.status.success() && warned.contains("1 of 1 peers do not accept your nickname"),
+        "the CLI send does not say that no peer takes it: {sent:?}"
+    );
+    for channel in ["state", "meta"] {
+        let merged = output_within(
+            &mut there.command(&[
+                channel,
+                "merge",
+                "--gossip",
+                &new.mesh,
+                "--nickname",
+                "moved",
+                "--merge",
+                r#"{"moved":"here"}"#,
+            ]),
+            QUERY_LIMIT,
+        );
+        let taken: serde_json::Value =
+            serde_json::from_slice(&merged.stdout).expect("a merge prints its reply");
+        assert_eq!(
+            (taken["refused_by"].as_u64(), taken["peers"].as_u64()),
+            (Some(1), Some(1)),
+            "a change that no peer takes is told like a message that no peer takes: {merged:?}"
+        );
+        let told = String::from_utf8_lossy(&merged.stderr);
+        assert!(
+            told.contains("1 of 1 peers do not accept your nickname"),
+            "a reader of the terminal does not read the JSON: {merged:?}"
+        );
+    }
+}
+
+/// A node that left is gone: its own old frames, which a peer still caches, must not tell the next start
+/// that the nickname is held.
+#[test]
+fn a_start_after_a_clean_leave_is_not_told_that_its_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut host = Host::new("left");
+    let anchor = host.start(
+        &["create", "--name", "left", "--lookup", "loopback"],
+        "anchor",
+    );
+    for round in 0..5 {
+        let member = host.start(&["join", &anchor.mesh], "again");
+        let text = format!("round-{round}");
+        let answer = host.say(&member.mesh, "again", &text);
+        let heard = host.read_until((&anchor.mesh, "anchor"), MSG_TIMEOUT, |event| {
+            is_said(event, &text)
+        });
+        assert!(
+            heard.iter().any(|event| is_said(event, &text)),
+            "the message of round {round} did not arrive: {heard:?}"
+        );
+        let seen = host.read_until(
+            (&member.mesh, "again"),
+            Duration::from_secs(2),
+            is_nickname_held,
+        );
+        assert!(
+            !seen.iter().any(is_nickname_held),
+            "start {round} after a clean leave was told that its nickname is held: {seen:?}"
+        );
+        assert_eq!(
+            answer["refused_by"].as_u64(),
+            Some(0),
+            "a send after a clean leave: {answer}"
+        );
+        // Sent after the wait, when the member holds the anchor as its peer.
+        let settled = host.say(&member.mesh, "again", &format!("after-{round}"));
+        assert_eq!(
+            (settled["refused_by"].as_u64(), settled["peers"].as_u64()),
+            (Some(0), Some(1)),
+            "`peers` does not count this node, and the anchor is the only peer: {settled}"
+        );
+        host.run(&["leave", &member.mesh, "--nickname", "again"]);
+    }
+}
+
+/// Of 2 live nodes of 1 nickname, the gossip refuses the second. Both are told that they share the name, and
+/// only the second is told to leave it.
+#[test]
+fn of_2_nodes_each_reads_what_to_do_when_the_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut here = Host::new("twin-a");
+    let mut there = Host::new("twin-b");
+    let anchor = here.start(
+        &["create", "--name", "twin", "--lookup", "loopback"],
+        "anchor",
+    );
+    let holder = here.start(&["join", &anchor.mesh], "twin");
+    here.say(&holder.mesh, "twin", "from-holder");
+    here.read_until((&anchor.mesh, "anchor"), MSG_TIMEOUT, |event| {
+        is_said(event, "from-holder")
+    });
+
+    let claimant = there.start(&["join", &anchor.mesh], "twin");
+    there.say(&claimant.mesh, "twin", "from-claimant");
+    // The holder and the second node have no address of each other until the gossip links them, so the wait is long.
+    let link_timeout = Duration::from_secs(90);
+    let holder_saw = here.read_until((&holder.mesh, "twin"), link_timeout, is_nickname_held);
+    assert!(
+        holder_saw
+            .iter()
+            .any(|event| is_advised(event, SHARED_ADVICE))
+            && !holder_saw
+                .iter()
+                .any(|event| is_advised(event, LEAVE_ADVICE)),
+        "the holder reads that the name is shared, and is not told to leave it: {holder_saw:?}"
+    );
+    // The holder and the anchor each say that they refuse the second node once it is heard.
+    let deadline = Instant::now() + link_timeout;
+    let mut answer = there.say(&claimant.mesh, "twin", "again");
+    while answer["refused_by"].as_u64() != Some(2) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(1));
+        answer = there.say(&claimant.mesh, "twin", "again");
+    }
+    assert_eq!(
+        (answer["refused_by"].as_u64(), answer["peers"].as_u64()),
+        (Some(2), Some(2)),
+        "the anchor and the holder refuse the second node: {answer}"
+    );
+    // Whichever of the 2 it hears first, it reads that it is the one that must change.
+    let claimant_saw = there.read_until((&claimant.mesh, "twin"), MSG_TIMEOUT, |event| {
+        is_advised(event, LEAVE_ADVICE)
+    });
+    assert!(
+        claimant_saw
+            .iter()
+            .any(|event| is_advised(event, LEAVE_ADVICE)),
+        "the second node was not told to leave the nickname: {claimant_saw:?}"
+    );
+}
+
+/// With no third member, the holder alone refuses the claimant: it must reach the claimant.
+#[test]
+fn in_a_gossip_of_2_nodes_both_are_told_that_the_nickname_is_held() {
+    let _serial = serial_guard();
+    let mut here = Host::new("pair-a");
+    let mut there = Host::new("pair-b");
+    let holder = here.start(
+        &["create", "--name", "pair", "--lookup", "loopback"],
+        "pair",
+    );
+    let claimant = there.start(&["join", &holder.mesh], "pair");
+    for (host, member) in [(&there, &claimant), (&here, &holder)] {
+        let seen = host.read_until(
+            (&member.mesh, "pair"),
+            Duration::from_secs(45),
+            is_nickname_held,
+        );
+        assert!(
+            seen.iter().any(|event| is_advised(event, SHARED_ADVICE)),
+            "a node of the pair was not told that the name is shared: {seen:?}"
+        );
+    }
 }
 
 /// The member key and the run counter are the identity of a node across a crash restart.
@@ -5858,6 +6981,29 @@ fn test_mass_leave_leaves_no_ghosts() {
             roster["peer_count"], 2,
             "ghosts in the roster of {}: {roster}",
             observer.nickname
+        );
+    }
+}
+
+/// A daemon reads the IPC number of a request before its command. A request of another number runs nothing and reads
+/// the cure, also when the daemon does not know the command.
+#[test]
+fn a_request_of_another_ipc_number_is_refused_before_its_command_is_read() {
+    let _serial = serial_guard();
+    let (creator, mesh) = Node::create();
+    let socket = socket_path(&mesh, &creator.nickname);
+    let lines = [
+        r#"{"ipc":999999,"command":"a_command_of_a_later_version"}"#.to_owned(),
+        format!(r#"{{"ipc":999999,"command":"peers","mesh":"{mesh}"}}"#),
+        format!(r#"{{"command":"peers","mesh":"{mesh}"}}"#),
+    ];
+
+    for line in lines {
+        let answer = common::ipc_bytes_at(socket.as_ref(), &line);
+        assert!(
+            answer.contains(r#""ok":false"#)
+                && answer.contains("leave the gossip, then join it again"),
+            "a request of another number is refused with the cure: {line} read {answer}"
         );
     }
 }

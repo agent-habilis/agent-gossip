@@ -82,6 +82,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     let topic = text("topic");
     let pubkey = text("pubkey");
     let peer_count = field("peer_count").and_then(serde_json::Value::as_u64);
+    let superseded_by = field("superseded_by").and_then(serde_json::Value::as_u64);
     let ownership = DaemonOwnership::of(document.as_ref());
     let member = read_member::member_of(document.as_ref());
     let mesh = record.mesh.as_str().to_owned();
@@ -92,6 +93,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         name,
         topic,
         peer_count,
+        superseded_by,
         ownership,
         lock: lock.to_path_buf(),
         mesh,
@@ -153,6 +155,7 @@ fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {
                 pid: target.pid,
                 start: target.start,
             },
+            state_file: target.path,
         })
         .collect()
 }
@@ -230,6 +233,9 @@ fn target_json(target: &Target) -> serde_json::Value {
         obj.insert("topic".into(), topic.clone().into());
     }
     obj.insert("pid".into(), target.pid.into());
+    if let Some(newer) = target.superseded_by {
+        obj.insert("superseded_by".into(), newer.into());
+    }
     serde_json::Value::Object(obj)
 }
 
@@ -337,7 +343,9 @@ async fn stop(targets: Vec<Target>) -> Vec<(Target, bool)> {
             Some(wait) => stopped_before(wait, deadline).await,
             None => false,
         };
-        if confirmed {
+        // A replaced daemon leaves the identity of its path: the member lives on in the newer run. The fact is read
+        // before the signal, because another command can sweep the state file once the daemon is gone.
+        if confirmed && target.superseded_by.is_none() {
             leftovers::remove_clean_leave_keys(
                 &target.path,
                 &target.lock,
@@ -459,12 +467,14 @@ fn task_list_of(target: &Target) -> Option<serde_json::Value> {
     state_document::read(Path::new(tasks_file))
 }
 
+/// Whether the daemon of `target` serves. A replaced one gets no news, so no bell of it can ring.
 fn is_ready(target: &Target) -> bool {
     let document = state_document::read(&target.path);
     let field = |key: &str| document.as_ref().and_then(|document| document.get(key));
     let ready = field("ready").and_then(serde_json::Value::as_bool) == Some(true);
     let last_updated = field("last_updated").and_then(serde_json::Value::as_u64);
-    ready && last_updated.is_some_and(super::ready_state_file::ready_is_fresh)
+    let replaced = field("superseded_by").is_some();
+    ready && !replaced && last_updated.is_some_and(super::ready_state_file::ready_is_fresh)
 }
 
 /// The probe for a Claude Code Stop hook. It answers in the hook's JSON protocol
@@ -516,7 +526,7 @@ mod tests {
 
     use super::{
         Target, discover, may_signal, owned_by, runs_now, select_explicit, session_anchor,
-        split_owned, state_file_of_pid_in, stop_daemon_in, unarmed,
+        split_owned, state_file_of_pid_in, stop, stop_daemon_in, unarmed,
     };
     use crate::cli::daemon_ownership::DaemonOwnership;
     use crate::process_ref::ProcessRef;
@@ -535,6 +545,7 @@ mod tests {
             member: serde_json::Value::Null,
             topic: None,
             peer_count: None,
+            superseded_by: None,
             pid,
             start: 0,
             ownership: DaemonOwnership::default(),
@@ -637,6 +648,60 @@ mod tests {
         );
     }
 
+    /// The files beside `state` that hold the identity of its member.
+    fn write_identity_files(state: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // a seed and 8 bytes of zeros, the run 1, and the line of a holder
+        let key = [[7_u8; 32].as_slice(), [0; 8].as_slice()].concat();
+        let run = 1_u64.to_le_bytes();
+        let files = [
+            ("key", key.as_slice()),
+            ("run", &run),
+            ("key.lock", b"1 1\n"),
+        ];
+        for (extension, contents) in files {
+            let path = state.with_extension(extension);
+            std::fs::write(&path, contents).expect("the temp dir is writable");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("an own file");
+        }
+    }
+
+    /// The member of a replaced daemon lives on in the newer run, so the stop keeps the identity of its path, and the
+    /// next start there takes the member back. No state file is at the path here: another command can have swept it.
+    #[tokio::test]
+    async fn the_stop_of_a_replaced_daemon_keeps_the_identity_of_its_path() {
+        for (superseded_by, kept) in [(Some(7), true), (None, false)] {
+            let base = scratch("stop-replaced");
+            let state = base.join("x.json");
+            write_identity_files(&state);
+            let mut child = Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("sleep is on PATH on every unix host");
+            let daemon =
+                ProcessRef::live(child.id()).expect("the child runs, so its start is readable");
+            let lock = write_record(&base, "one-two", (daemon.pid, daemon.start), &state);
+            let selected = Target {
+                path: state.clone(),
+                lock,
+                start: daemon.start,
+                superseded_by,
+                ..target(MESH, "one-two", daemon.pid)
+            };
+
+            let confirmed = stop(vec![selected]).await[0].1;
+            let key = state.with_extension("key").exists();
+
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&base);
+            assert!(confirmed, "a daemon that did not end keeps each file");
+            assert_eq!(key, kept, "replaced by {superseded_by:?}: the key file");
+        }
+    }
+
     /// A registry that cannot be read says nothing about the daemon: it can still run.
     #[tokio::test]
     async fn a_registry_that_cannot_be_read_does_not_confirm_a_stop() {
@@ -658,6 +723,29 @@ mod tests {
         assert!(
             !confirmed,
             "a stop is confirmed only by a registry that was read"
+        );
+    }
+
+    #[test]
+    fn a_replaced_session_needs_no_bell() {
+        let base = scratch("replaced-bell");
+        let path = base.join("node.json");
+        let mut replaced = target("m1", "replaced", 1);
+        replaced.path.clone_from(&path);
+        let now = habilis_network::protocol::UnixSecs::now().as_secs();
+        let document = |more: &str| {
+            let text = format!(r#"{{"ready":true,"last_updated":{now}{more}}}"#);
+            std::fs::write(&path, text).expect("the temp dir is writable");
+        };
+        document("");
+        assert!(
+            super::is_ready(&replaced),
+            "a node that serves needs a bell"
+        );
+        document(r#","superseded_by":5"#);
+        assert!(
+            !super::is_ready(&replaced),
+            "no news can ring a bell of a replaced node"
         );
     }
 

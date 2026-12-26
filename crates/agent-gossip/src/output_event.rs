@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use habilis_network::protocol::messages::Authored;
@@ -10,11 +11,24 @@ use crate::a2a::{TaskId, TaskState, Waiting, tuning};
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum OutputEvent {
-    /// Another member with another key uses our nickname: the two nodes do not accept each other's
-    /// frames, and both get this event. The stable key is `nickname_held`.
+    /// Peers refuse our nickname: another member with another key uses it, so our messages do not reach
+    /// them. 2 nodes that claim 1 nickname both get this event. The stable key is `nickname_held`.
     NicknameHeld {
-        /// The nickname that another member holds.
+        /// Our nickname, which another member uses.
         nickname: String,
+        /// What happened and what to do, for a person or an agent.
+        advice: String,
+    },
+    /// A newer run of this member is active elsewhere, for example a node that uses a copy of its `.key` file on
+    /// another computer. This daemon sends nothing more. It answers reads until a `leave`. The stable key is
+    /// `superseded`.
+    Superseded {
+        /// The nickname of this member.
+        nickname: String,
+        /// The run number of the newer run.
+        run: u64,
+        /// The state file that the daemon was started with, when one was named.
+        state_file: Option<PathBuf>,
     },
     /// The daemon joined the mesh and is ready. First event of a session.
     Ready {

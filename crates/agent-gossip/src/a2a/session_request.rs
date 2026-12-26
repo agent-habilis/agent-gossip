@@ -136,3 +136,44 @@ pub(crate) enum SessionRequest {
         response: oneshot::Sender<(usize, usize, usize)>,
     },
 }
+
+impl SessionRequest {
+    /// The request, unless the node is superseded and the request acts as the member: that one is refused here.
+    /// A request that only reads comes back to be served.
+    pub(crate) fn unless_superseded(self, may_send: Result<(), String>) -> Option<Self> {
+        let Err(refused) = may_send else {
+            return Some(self);
+        };
+        let refusal = || anyhow::anyhow!(refused.clone());
+        match self {
+            Self::Broadcast { response, .. }
+            | Self::Msg { response, .. }
+            | Self::TaskStatus { response, .. }
+            | Self::TaskArtifact { response, .. } => {
+                let _ = response.send(Err(refusal()));
+                None
+            }
+            Self::StateMerge { response, .. } | Self::MetaMerge { response, .. } => {
+                let _ = response.send(Err(refusal()));
+                None
+            }
+            // Not reached: only the in-process session sends these, and it keeps no member key, so no newer run
+            // replaces it. A dropped response would tell the caller no reason.
+            Self::Ping { .. } | Self::A2aCall { .. } => None,
+            read @ (Self::Poll { .. }
+            | Self::Peers { .. }
+            | Self::StateGet { .. }
+            | Self::MetaGet { .. }) => Some(read),
+            #[cfg(feature = "test-node")]
+            read @ Self::OwnKey { .. } => Some(read),
+            // The hooks of the test suite act on this process, not as the member.
+            #[cfg(feature = "adversarial")]
+            hook @ (Self::InjectRaw { .. }
+            | Self::SeverGossip
+            | Self::SealKeyOf { .. }
+            | Self::ShardsResent { .. }
+            | Self::DropTaskLegs { .. }
+            | Self::ReassemblyStats { .. }) => Some(hook),
+        }
+    }
+}

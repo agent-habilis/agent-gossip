@@ -2,11 +2,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use habilis_network::util::tuning;
 use tokio::time::Instant;
 
 use super::args::SharedServerOpts;
 use super::print_ready_identity::print_ready_identity;
 use super::{ready_state_file, session};
+use crate::emission;
 
 /// The folder under the runtime base for the stderr of a daemon while its launcher waits. The file is
 /// the launch's own: it holds the reason of a failed start, and the launcher removes it once the daemon
@@ -77,18 +79,27 @@ async fn serves(
 ) -> Result<ready_state_file::ReadyStateFile> {
     // The daemon writes its state file where it would in the foreground, beside its member key, so a
     // relaunch with the same nickname is the same member. Its record in the registry names the file.
+    use std::io::Write as _;
+
+    let mut deadline = deadline;
+    let mut limit = READY_TIMEOUT;
+    let mut waits = false;
     let state_file = loop {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(failed_start(stderr_file, status));
+        }
+        if !waits && let Some(line) = wait_line_of(stderr_file) {
+            waits = true;
+            drop(writeln!(std::io::stderr(), "{line}"));
+            // The wait for the earlier daemon does not take from the time to start.
+            deadline += tuning::earlier_run_wait();
+            limit += tuning::earlier_run_wait();
         }
         if let Some(path) = session::state_file_of_pid(child.id()) {
             break path;
         }
         if Instant::now() >= deadline {
-            anyhow::bail!(
-                "the daemon did not start within {} s",
-                READY_TIMEOUT.as_secs()
-            );
+            anyhow::bail!("the daemon did not start within {} s", limit.as_secs());
         }
         tokio::time::sleep(CHECK_EVERY).await;
     };
@@ -180,10 +191,25 @@ fn daemon_args(
     options
 }
 
+/// The line of a daemon that waits for an earlier one, when it wrote it.
+fn wait_line_of(stderr_file: &Path) -> Option<String> {
+    let written = std::fs::read_to_string(stderr_file).ok()?;
+    written
+        .lines()
+        .find(|line| emission::is_wait_line(line))
+        .map(str::to_owned)
+}
+
 /// The error of a daemon that ended before it served: what it wrote on stderr, or its exit status.
 fn failed_start(stderr_file: &Path, status: std::process::ExitStatus) -> anyhow::Error {
     let written = std::fs::read_to_string(stderr_file).unwrap_or_default();
-    let reason = written.trim();
+    // The launcher forwarded the wait line when it came, so the reason does not repeat it.
+    let said: Vec<&str> = written
+        .lines()
+        .filter(|line| !emission::is_wait_line(line))
+        .collect();
+    let reason = said.join("\n");
+    let reason = reason.trim();
     if reason.is_empty() {
         anyhow::anyhow!("the daemon exited ({status}) before it was ready")
     } else {
@@ -207,8 +233,9 @@ mod tests {
     use std::process::Command;
     use std::time::Duration;
 
-    use habilis_network::util::process;
+    use habilis_network::embed::HeldByEarlierRun;
     use habilis_network::util::process_start::ProcessStart;
+    use habilis_network::util::{process, tuning};
     use tokio::time::Instant;
 
     /// The caller gets a failure and no identity, so a daemon that starts later serves nobody.
@@ -239,6 +266,33 @@ mod tests {
         assert!(
             matches!(left, ProcessStart::Gone),
             "the launcher ends and reaps the child of a failed start: {left:?}"
+        );
+    }
+
+    /// The wait for an earlier daemon makes the limit longer, and the error names the limit that ran out.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_that_waited_for_an_earlier_daemon_names_the_longer_limit() {
+        let stderr_file =
+            std::env::temp_dir().join(format!("detach-waits-{}.stderr", std::process::id()));
+        let wait = crate::emission::wait_line(HeldByEarlierRun::StateFile);
+        std::fs::write(&stderr_file, format!("{wait}\n")).expect("the temp folder is writable");
+        let child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep is on PATH on every unix host");
+
+        let started =
+            super::serve_or_end(child, &stderr_file, Instant::now() + super::READY_TIMEOUT).await;
+
+        let _ = std::fs::remove_file(&stderr_file);
+        let limit = super::READY_TIMEOUT + tuning::earlier_run_wait();
+        assert_eq!(
+            started.err().map(|error| error.to_string()),
+            Some(format!(
+                "the daemon did not start within {} s",
+                limit.as_secs()
+            )),
+            "a user who reads a shorter limit looks for the fault in the wrong place"
         );
     }
 

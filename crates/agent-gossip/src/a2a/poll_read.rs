@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 /// a foreground read stamps the foreground clock, and only a drain (or an
 /// `ack`) moves the daemon's read cursor and owes `read` receipts.
 ///
+/// The agent never drains: its answer can be lost after the daemon served it,
+/// so each of its cursor-less reads is confirmed with an `ack`.
+///
 /// On the IPC wire it stays optional fields (`after`, `long`, `peek`, `mode`),
 /// each left out when absent or false.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +24,11 @@ pub(crate) enum PollRead {
     /// marks nothing read: the reader confirms what it got with an `ack`. The
     /// `id` is the reader's own, to withdraw the pull when its call is cancelled.
     Pull { id: u64 },
+    /// The agent's own one-shot read: a pull that does not wait for an event. It
+    /// serves what is past the read cursor, also when that is nothing, as soon
+    /// as no batch waits for its `ack`. It marks nothing read for the same
+    /// reason, and has the same `ack` and the same `id`.
+    Take { id: u64 },
     /// A replay from the reader's own cursor, parked when `long`. It moves no
     /// cursor: a replay must not confirm a batch a plugin still has to deliver.
     Read { after: u64, long: bool },
@@ -47,7 +55,7 @@ impl PollRead {
     pub(crate) fn is_long(self) -> bool {
         match self {
             Self::Bell | Self::Pull { .. } | Self::Watch => true,
-            Self::Drain => false,
+            Self::Drain | Self::Take { .. } => false,
             Self::Read { long, .. } | Self::Peek { long, .. } => long,
         }
     }
@@ -57,13 +65,13 @@ impl PollRead {
     pub(crate) fn is_foreground(self) -> bool {
         matches!(
             self,
-            Self::Drain | Self::Pull { .. } | Self::Read { .. } | Self::Watch
+            Self::Drain | Self::Pull { .. } | Self::Take { .. } | Self::Read { .. } | Self::Watch
         )
     }
 
     pub(crate) fn after(self) -> Option<u64> {
         match self {
-            Self::Bell | Self::Drain | Self::Pull { .. } | Self::Watch => None,
+            Self::Bell | Self::Drain | Self::Pull { .. } | Self::Take { .. } | Self::Watch => None,
             Self::Read { after, .. } => Some(after),
             Self::Peek { after, .. } => after,
         }
@@ -87,6 +95,7 @@ struct PollWire {
 #[serde(rename_all = "lowercase")]
 enum WireMode {
     Pull { id: u64 },
+    Take { id: u64 },
     Watch,
 }
 
@@ -95,6 +104,7 @@ impl From<PollWire> for PollRead {
         match wire.mode {
             Some(WireMode::Watch) => Self::Watch,
             Some(WireMode::Pull { id }) => Self::Pull { id },
+            Some(WireMode::Take { id }) => Self::Take { id },
             None => Self::new(wire.after, wire.long, wire.peek),
         }
     }
@@ -109,6 +119,7 @@ impl From<PollRead> for PollWire {
             mode: match read {
                 PollRead::Watch => Some(WireMode::Watch),
                 PollRead::Pull { id } => Some(WireMode::Pull { id }),
+                PollRead::Take { id } => Some(WireMode::Take { id }),
                 PollRead::Bell
                 | PollRead::Drain
                 | PollRead::Read { .. }
@@ -128,6 +139,7 @@ mod tests {
             PollRead::Bell,
             PollRead::Drain,
             PollRead::Pull { id: u64::MAX },
+            PollRead::Take { id: u64::MAX },
             PollRead::Watch,
             PollRead::Read {
                 after: 7,

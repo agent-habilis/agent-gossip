@@ -1,6 +1,8 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use habilis_network::embed::NameRefusal;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MessageKind, Nickname};
 use tokio::sync::mpsc;
@@ -402,13 +404,24 @@ impl Output {
 
     /// Print an error line.
     pub(crate) fn error(&self, message: &str) {
-        if let Some(nickname) = nickname_held_key(message) {
-            self.dispatch(|| OutputEvent::NicknameHeld {
-                nickname: nickname.to_owned(),
-            });
-        }
         self.dispatch(|| OutputEvent::Error {
             message: message.to_owned(),
+        });
+    }
+
+    pub(crate) fn superseded(&self, nickname: &str, run: u64, state_file: Option<&Path>) {
+        self.dispatch(|| OutputEvent::Superseded {
+            nickname: nickname.to_owned(),
+            run,
+            state_file: state_file.map(Path::to_path_buf),
+        });
+    }
+
+    /// Print that peers refuse our nickname.
+    pub(crate) fn nickname_held(&self, refusal: &NameRefusal) {
+        self.dispatch(|| OutputEvent::NicknameHeld {
+            nickname: refusal.nickname.to_string(),
+            advice: refusal.to_string(),
         });
     }
 
@@ -621,44 +634,20 @@ fn print_json_line(event: &OutputEvent) {
     }
 }
 
-/// The nickname that the gate's error names as held by another member, if `line` is that error.
-/// A caller matches the event on the stable key `nickname_held`, not on these words.
-pub(crate) fn nickname_held_key(line: &str) -> Option<&str> {
-    line.strip_prefix("The nickname ")?
-        .split_once(" is held by another member")
-        .map(|(nickname, _)| nickname)
-}
-
 #[cfg(test)]
 mod nickname_held_tests {
-    /// The gate's error names the held nickname with a stable key, so an agent can match the
-    /// event on the key and not on the words.
-    #[test]
-    fn the_gate_error_maps_to_the_nickname_held_key() {
-        let line = "The nickname calm-otter is held by another member with another key. The two nodes do not accept the frames of each other";
-        assert_eq!(
-            super::nickname_held_key(line),
-            Some("calm-otter"),
-            "the held nickname is read from the engine's gate error"
-        );
-        assert_eq!(
-            super::nickname_held_key("some other error"),
-            None,
-            "other errors are not this event"
-        );
-    }
-
     /// The line keeps the key order that the manual shows.
     #[test]
     fn the_nickname_held_line_has_the_documented_key_order() {
         let line = super::super::simple_event::event_json(&super::OutputEvent::NicknameHeld {
             nickname: "calm-otter".to_owned(),
+            advice: "A peer does not accept your nickname calm-otter.".to_owned(),
         })
         .expect("the event has a JSON line");
         assert_eq!(
             line,
-            r#"{"event":"nickname_held","nickname":"calm-otter","display":"`calm-otter` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one","is_visible":true}"#,
-            "the keys come as event, nickname, display"
+            r#"{"event":"nickname_held","nickname":"calm-otter","display":"A peer does not accept your nickname calm-otter.","is_visible":true}"#,
+            "the keys come as event, nickname, display, is_visible"
         );
     }
 
@@ -667,6 +656,7 @@ mod nickname_held_tests {
     fn the_nickname_held_line_has_a_display_line() {
         let line = super::super::simple_event::event_json(&super::OutputEvent::NicknameHeld {
             nickname: "calm-otter".to_owned(),
+            advice: "Another node uses your nickname calm-otter.".to_owned(),
         })
         .expect("the event has a JSON line");
         let value: serde_json::Value =

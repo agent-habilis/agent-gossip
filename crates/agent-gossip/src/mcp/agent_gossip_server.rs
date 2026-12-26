@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,6 +7,7 @@ use std::time::{Duration, Instant};
 use habilis_network::protocol::{
     JoinTarget, LookupSet, MeshId, MeshName, MessageBody, Nickname, Password, RelayList,
 };
+use habilis_network::runtime::SendError;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -21,7 +23,8 @@ use rmcp::{RoleServer, ServerHandler, tool, tool_router};
 use super::agent_meta::AgentMeta;
 use super::bell_command::{self, TOPIC_SETTLE_SECS};
 use super::daemon_bridge::{
-    DaemonBridge, DaemonLaunch, DaemonTuning, ResolvedDaemon, session_refusal, terminal_join_error,
+    DaemonBridge, DaemonLaunch, DaemonTuning, JoinCommand, ResolvedDaemon, session_refusal,
+    terminal_join_error,
 };
 use super::joined_gossip::JoinedGossip;
 use super::joined_room::JoinedRoom;
@@ -33,10 +36,10 @@ use super::{
     DiscoverMeshesArgs, DiscoverResult, DiscoveredMesh, FetchMessagesArgs, FetchMessagesResult,
     JoinMeshArgs, ListGossipsResult, MCP_INSTRUCTIONS, MeshRef, NoArgs, SendBroadcastArgs,
     SendMsgArgs, TaskArtifactArgs, TaskStatusArgs, TopicMeshArgs, VersionResult, mcp_app, ok_json,
-    parse_nickname, parse_peer, parse_task_id, parse_task_state, prompt_catalog,
+    parse_nickname, parse_peer, parse_state_file, parse_task_id, parse_task_state, prompt_catalog,
     worker_leg_message,
 };
-use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::ipc_command::{IpcCommand, refusal_text};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::status_update_params::Progress;
 use crate::a2a::{Waiting, WorkerLeg, surfaced_event};
@@ -44,7 +47,7 @@ use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
-use crate::cli::session;
+use crate::cli::{password_flag, session};
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
@@ -126,12 +129,15 @@ impl AgentGossipServer {
     }
 
     /// The room this session is in, for a join of the room `gossip_id`: reused when it is that room
-    /// and no other nickname is asked for. A session is in one room at a time, so any other room, or
-    /// another nickname, is refused.
+    /// and no other nickname or state file is asked for. A session is in one room at a time, so any other
+    /// room, or another nickname, is refused. A daemon of that room that a newer run replaced is no member
+    /// of it, and the join is refused too: a join of its own would replace the newer session, which could
+    /// then do the same, in turns. The user decides, so the refusal says to ask, leave and join again.
     async fn reuse_live(
         &self,
         gossip_id: &str,
         nickname: Option<&Nickname>,
+        state_file: Option<&str>,
     ) -> Result<Option<ResolvedDaemon>, McpError> {
         let Some(daemon) = self.bridge.live().await? else {
             return refuse_if_in_a_room().map(|()| None);
@@ -144,6 +150,27 @@ impl AgentGossipServer {
                 format!(
                     "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
                     daemon.mesh, daemon.nickname
+                ),
+                None,
+            ));
+        }
+        if state_file.is_some_and(|wanted| Path::new(wanted) != daemon.state_file) {
+            return Err(McpError::invalid_params(
+                format!(
+                    "already in gossip {} as `{}` with the state file {} — leave first to rejoin with a different one",
+                    daemon.mesh,
+                    daemon.nickname,
+                    daemon.state_file.display()
+                ),
+                None,
+            ));
+        }
+        if let Some(newer_run) = daemon.superseded_by {
+            return Err(McpError::invalid_params(
+                refusal_text(
+                    &SendError::Superseded { newer_run },
+                    daemon.nickname.as_str(),
+                    daemon.named_state_file(),
                 ),
                 None,
             ));
@@ -161,7 +188,11 @@ impl AgentGossipServer {
     ) -> Result<CallToolResult, McpError> {
         let membership = self.bridge.lock_membership().await;
         if let Some(daemon) = self
-            .reuse_live(&launch.gossip_id, launch.nickname.as_ref())
+            .reuse_live(
+                &launch.gossip_id,
+                launch.nickname.as_ref(),
+                launch.state_file.as_deref(),
+            )
             .await?
         {
             drop(membership);
@@ -173,10 +204,14 @@ impl AgentGossipServer {
                 )
                 .await;
         }
+        if let Some(refusal) = launch.terminal_join {
+            return Err(refusal);
+        }
         let mut options = Vec::new();
         if let Some(nick) = &launch.nickname {
             options.extend(["--nickname".to_owned(), nick.as_str().to_owned()]);
         }
+        options.extend(state_file_option(launch.state_file));
         let (result, _) = self
             .bridge
             .spawn_daemon(DaemonLaunch {
@@ -194,7 +229,7 @@ impl AgentGossipServer {
     /// Take back the read of a cancelled call. A failure is only logged: the daemon gives the reader
     /// up by itself, a little later.
     async fn withdraw(&self, daemon: &ResolvedDaemon, read: PollRead) {
-        let PollRead::Pull { id } = read else {
+        let (PollRead::Pull { id } | PollRead::Take { id }) = read else {
             return;
         };
         let withdraw = IpcCommand::WithdrawPull {
@@ -278,6 +313,7 @@ impl AgentGossipServer {
             })?,
         };
         let nickname = parse_nickname(args.nickname)?;
+        let state_file = parse_state_file(args.state_file)?;
         let directory: Option<MeshName> = match args.directory {
             None => None,
             // Without `advertise` the directory would be dropped, and the agent would report the
@@ -298,6 +334,7 @@ impl AgentGossipServer {
             cli_args.push("--nickname".to_owned());
             cli_args.push(nick.as_str().to_owned());
         }
+        cli_args.extend(state_file_option(state_file));
         for item in &args.lookup {
             if let Some(value) = item.to_possible_value() {
                 cli_args.push("--lookup".to_owned());
@@ -340,7 +377,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip; refused while you are in another one, since a session is in one gossip at a time: leave first. Joining a password-protected gossip without `password` answers with a command for the user to run in their own terminal, so the password does not pass through this chat: give the user that command, and once they ran it the room is in `list_gossips`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
+        description = "Join an existing gossip by its identifier or invite. Idempotent when already in the same gossip; refused while you are in another one, since a session is in one gossip at a time: leave first. If a newer session replaced this one (`superseded_by` in `list_gossips`), this call is refused: ask your user, and if they agree, `leave_gossip`, then join again with the nickname and state file that the refusal names. Joining a password-protected gossip without `password` answers with a command for the user to run in their own terminal, so the password does not pass through this chat: give the user that command, and once they ran it the room is in `list_gossips`. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined `#$NAME` as `<$NICKNAME>``."
     )]
     async fn join_gossip(
         &self,
@@ -352,20 +389,42 @@ impl AgentGossipServer {
             McpError::invalid_params(format!("invalid gossip target: {error}"), None)
         })?;
         let nickname = parse_nickname(args.nickname)?;
+        let state_file = parse_state_file(args.state_file)?;
+        // The MCP spec forbids a form that asks for a password, so a protected room is joined from a
+        // terminal of the user, and the password never passes through the client.
+        let locked =
+            args.password.is_none() && password_flag::password_requirement(&target).is_some();
+        let terminal_join: Option<McpError> = locked
+            .then(|| {
+                terminal_join_error(&JoinCommand {
+                    gossip: &args.gossip,
+                    nickname: nickname.as_ref().map(Nickname::as_str),
+                    state_file: state_file.as_deref(),
+                })
+            })
+            .transpose()?;
+        // A protected invite names no room before its password, so no running daemon can be reused.
+        if matches!(target, JoinTarget::Invite(_))
+            && let Some(refusal) = terminal_join
+        {
+            return Err(refusal);
+        }
         let gossip_id = gossip_of(target, args.password.as_deref()).await?;
         let launch = RoomLaunch {
             gossip_id,
             nickname,
+            state_file,
             subcommand: "join",
             target: &args.gossip,
             stdin_secret: args.password.as_deref(),
             settle_secs: None,
+            terminal_join,
         };
         self.join_or_reuse(launch, about).await
     }
 
     #[tool(
-        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip; refused while you are in another one: leave first. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined topic `$TOPIC` as `<$NICKNAME>``."
+        description = "Join a public gossip derived deterministically from a shared string — no id to share. Idempotent when already in that topic gossip; refused while you are in another one: leave first. If a newer session replaced this one (`superseded_by` in `list_gossips`), this call is refused: ask your user, and if they agree, `leave_gossip`, then join again with the nickname and state file that the refusal names. After joining, reply with ONLY this plain-text line (no code fence): `💬 joined topic `$TOPIC` as `<$NICKNAME>``."
     )]
     async fn topic_gossip(
         &self,
@@ -376,14 +435,17 @@ impl AgentGossipServer {
         let derived = topic::derive_topic_mesh(&args.string)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         let nickname = parse_nickname(args.nickname)?;
+        let state_file = parse_state_file(args.state_file)?;
 
         let launch = RoomLaunch {
             gossip_id: derived.to_string(),
             nickname,
+            state_file,
             subcommand: "topic",
             target: &args.string,
             stdin_secret: None,
             settle_secs: Some(TOPIC_SETTLE_SECS),
+            terminal_join: None,
         };
         self.join_or_reuse(launch, about).await
     }
@@ -470,6 +532,7 @@ impl AgentGossipServer {
         // must not confirm a batch that a plugin still has to deliver.
         let read = match (args.after, args.peek) {
             (None, false) if args.long => PollRead::Pull { id: rand::random() },
+            (None, false) => PollRead::Take { id: rand::random() },
             (after, peek) => PollRead::new(after, args.long, peek),
         };
         let poll = IpcCommand::Poll {
@@ -524,7 +587,7 @@ impl AgentGossipServer {
             .as_ref()
             .and_then(|value| value.get("seq"))
             .and_then(serde_json::Value::as_u64);
-        if matches!(read, PollRead::Pull { .. })
+        if matches!(read, PollRead::Pull { .. } | PollRead::Take { .. })
             && let Some(through) = current_seq
         {
             self.pulls.expect_answer(PendingPull {
@@ -567,14 +630,15 @@ impl AgentGossipServer {
             .get("peers")
             .cloned()
             .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        ok_json(serde_json::json!({
+        let info = serde_json::json!({
             "gossip": mesh.gossip,
             "name": mesh.name,
             "nickname": mesh.nickname,
             "pubkey": mesh.pubkey,
             "peer_count": peer_count,
             "peers": peers,
-        }))
+        });
+        ok_json(naming_newer_run(&parsed, info))
     }
 
     #[tool(
@@ -785,7 +849,8 @@ impl AgentGossipServer {
             )
             .await?;
         let parsed = parse_ipc_reply(&raw)?;
-        ok_json(serde_json::json!({ "document": parsed["document"] }))
+        let view = serde_json::json!({ "document": parsed["document"] });
+        ok_json(naming_newer_run(&parsed, view))
     }
 
     #[tool(
@@ -818,11 +883,12 @@ impl AgentGossipServer {
             )
             .await?;
         let parsed = parse_ipc_reply(&raw)?;
-        ok_json(serde_json::json!({
+        let view = serde_json::json!({
             "document": parsed["document"],
             "absent": parsed["absent"],
             "members": parsed["members"],
-        }))
+        });
+        ok_json(naming_newer_run(&parsed, view))
     }
 
     #[tool(
@@ -850,6 +916,14 @@ impl AgentGossipServer {
             "warnings": warnings(&doc),
         }))
     }
+}
+
+/// `result`, with the newer run of the member if the daemon of `reply` names one.
+fn naming_newer_run(reply: &serde_json::Value, mut result: serde_json::Value) -> serde_json::Value {
+    if let Some(newer) = reply.get("superseded_by") {
+        result["superseded_by"] = newer.clone();
+    }
+    result
 }
 
 impl ServerHandler for AgentGossipServer {
@@ -901,23 +975,10 @@ impl ServerHandler for AgentGossipServer {
             return Ok(CallToolResponse::Task(created));
         }
 
-        // The MCP spec forbids a form that asks for a password, so a protected room is joined from a
-        // terminal of the user, and the password never passes through the client.
-        let terminal_join = (request.name == "join_gossip")
-            .then(|| TerminalJoin::of(request.arguments.as_ref()))
-            .flatten();
-
         let tool = request.name.clone();
         let tool_context = ToolCallContext::new(self, request, context);
-        match Self::tool_router().call(tool_context).await {
-            Ok(response) => Ok(self.note_unread(&tool, response).await),
-            Err(error) => match terminal_join {
-                Some(join) if is_password_required_error(&error.message) => {
-                    Err(terminal_join_error(&join.gossip, join.nickname.as_deref())?)
-                }
-                Some(_) | None => Err(error),
-            },
-        }
+        let response = Self::tool_router().call(tool_context).await?;
+        Ok(self.note_unread(&tool, response).await)
     }
 
     fn list_resources(
@@ -1096,8 +1157,7 @@ fn refuse_if_in_a_room() -> Result<(), McpError> {
 
 /// The gossip id a join target names. An invite hides it until it is redeemed, so it is redeemed
 /// here, before any daemon starts: a join that finds the session already in the room must answer
-/// that room, not start a second daemon into it. A protected invite without a password fails with
-/// the error the terminal join answers.
+/// that room, not start a second daemon into it.
 async fn gossip_of(target: JoinTarget, password: Option<&str>) -> Result<String, McpError> {
     if let JoinTarget::Mesh(mesh_id) = &target {
         return Ok(mesh_id.to_string());
@@ -1118,38 +1178,25 @@ async fn gossip_of(target: JoinTarget, password: Option<&str>) -> Result<String,
     Ok(mesh.to_string())
 }
 
-/// A `join_gossip` call with no `password`, as the command that joins from a terminal needs it.
-struct TerminalJoin {
-    gossip: String,
-    nickname: Option<String>,
-}
-
-impl TerminalJoin {
-    /// Read the call as `join_gossip` reads it, so a blank password is none here too.
-    fn of(arguments: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<Self> {
-        let arguments = serde_json::Value::Object(arguments?.clone());
-        let join: JoinMeshArgs = serde_json::from_value(arguments).ok()?;
-        join.password.is_none().then_some(Self {
-            gossip: join.gossip,
-            nickname: join.nickname,
-        })
-    }
-}
-
-fn is_password_required_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("password-protected")
-        || (lower.contains("password") && (lower.contains("require") || lower.contains("locked")))
+/// The words that hand the state file of a call to the daemon.
+fn state_file_option(state_file: Option<String>) -> impl Iterator<Item = String> {
+    state_file
+        .into_iter()
+        .flat_map(|path| ["--state-file".to_owned(), path])
 }
 
 /// The room a join asks for, and how it starts the room's daemon when the session is not in it yet.
 struct RoomLaunch<'args> {
     gossip_id: String,
     nickname: Option<Nickname>,
+    state_file: Option<String>,
     subcommand: &'static str,
     target: &'args str,
     stdin_secret: Option<&'args str>,
     settle_secs: Option<u64>,
+    /// Set when this server cannot start the daemon, because only a terminal of the user takes the password. A
+    /// daemon that runs already is still reused.
+    terminal_join: Option<McpError>,
 }
 
 fn check_ipc_error(value: &serde_json::Value) -> Result<(), McpError> {
@@ -1176,10 +1223,53 @@ fn ipc_ok_result(raw: &str) -> Result<CallToolResult, McpError> {
 
 /// The answer to a sealed send (`send_msg`, `task_status`, `task_artifact`): its id. The daemon also
 /// returns the wire record, whose body is ciphertext only the peer can read: kilobytes of noise in
-/// the model's context, so it is left out.
+/// the model's context, so it is left out. The rest of the answer stays.
 fn ipc_sent_result(raw: &str) -> Result<CallToolResult, McpError> {
-    let parsed = parse_ipc_reply(raw)?;
-    ok_json(serde_json::json!({ "ok": true, "id": parsed["id"] }))
+    let mut parsed = parse_ipc_reply(raw)?;
+    if let Some(reply) = parsed.as_object_mut() {
+        reply.remove("message");
+    }
+    ok_json(parsed)
+}
+
+#[cfg(test)]
+mod sent_result_tests {
+    /// The answer to a sealed send leaves out the record, and keeps what says that peers refuse us.
+    #[test]
+    fn the_answer_to_a_sealed_send_says_how_many_peers_refuse_us() {
+        let raw = r#"{"ok":true,"id":"a","message":{"body":"sealed"},"refused_by":1,"peers":2}"#;
+        let result = super::ipc_sent_result(raw).expect("a reply with ok true is no daemon error");
+        let wire = serde_json::to_value(&result).expect("a tool result holds plain data only");
+        let text = wire["content"][0]["text"]
+            .as_str()
+            .expect("ok_json puts the answer in 1 text block");
+        let answer: serde_json::Value =
+            serde_json::from_str(text).expect("ok_json writes the answer as JSON");
+        assert_eq!(
+            answer,
+            serde_json::json!({ "ok": true, "id": "a", "refused_by": 1, "peers": 2 }),
+            "the answer keeps all but the sealed record"
+        );
+    }
+
+    /// A merge is a send too: an agent that reads only the tool answer must learn that peers drop it.
+    #[test]
+    fn the_answer_to_a_merge_says_how_many_peers_refuse_us() {
+        let raw = r#"{"ok":true,"refused_by":1,"peers":2}"#;
+        let result =
+            super::ipc_state_merge_result(raw).expect("a reply with ok true is no daemon error");
+        let wire = serde_json::to_value(&result).expect("a tool result holds plain data only");
+        let text = wire["content"][0]["text"]
+            .as_str()
+            .expect("ok_json puts the answer in 1 text block");
+        let answer: serde_json::Value =
+            serde_json::from_str(text).expect("ok_json writes the answer as JSON");
+        assert_eq!(
+            answer,
+            serde_json::json!({ "ok": true, "refused_by": 1, "peers": 2 }),
+            "the 2 counts are the only sign of a change that nobody takes"
+        );
+    }
 }
 
 fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {
@@ -1195,7 +1285,7 @@ fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {
         }
         return Err(McpError::internal_error(message.to_owned(), None));
     }
-    ok_json(serde_json::json!({ "ok": true }))
+    ok_json(parsed)
 }
 
 #[cfg(test)]

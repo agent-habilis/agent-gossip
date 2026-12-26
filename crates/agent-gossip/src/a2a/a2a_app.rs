@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -10,6 +10,7 @@ use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
+use habilis_network::runtime::SendError;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -22,6 +23,7 @@ use crate::a2a::extensions::{
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+use crate::a2a::seq_base::SeqBase;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
@@ -30,11 +32,12 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, ipc_command, node,
+    task_record, tuning,
 };
+use crate::api::advertiser::Advertiser;
 use crate::cli::daemon_ownership::DaemonOwnership;
-use crate::emission::{Output, OutputEvent, SurfacedTap};
+use crate::emission::{self, Output, OutputEvent, SurfacedTap};
 
 /// The tapped `Output` plus its surfaced-event receiver — the app's slice of the
 /// daemon's surfacing plumbing, assembled by the caller (CLI / api / MCP) from
@@ -55,6 +58,10 @@ pub(crate) struct Startup {
     /// Set when the engine emits `Ready`, so that the daemon can tell an error of its start from an
     /// error of its run. The sink is owned by the engine, and the starter reads the flag.
     pub(crate) ready_seen: Arc<AtomicBool>,
+    /// The sink is that of a CLI daemon, which says on its stderr that its start waits.
+    pub(crate) cli_daemon: bool,
+    /// The state file that the daemon was started with, which a replaced session names to take its member back.
+    pub(crate) state_file: Option<PathBuf>,
 }
 
 /// Renders `Ready` with this product's startup diagnostics attached, and passes
@@ -77,12 +84,30 @@ impl habilis_network::embed::NodeSink for StartupSink {
         } = &event
         {
             self.startup.ready_seen.store(true, Ordering::Release);
-            self.output.ready(crate::emission::ReadyParams {
+            self.output.ready(emission::ReadyParams {
                 mesh,
                 name,
                 nickname,
                 a2a_port: self.startup.a2a_port,
             });
+            return;
+        }
+        if let NodeEvent::Superseded { nickname, run } = &event {
+            let state_file = self.startup.state_file.as_deref();
+            self.output.superseded(nickname.as_str(), *run, state_file);
+            return;
+        }
+        if self.startup.cli_daemon
+            && let NodeEvent::WaitsForEarlierRun { held } = &event
+        {
+            use std::io::Write as _;
+
+            // A failed write of this line has no other place to go.
+            drop(writeln!(
+                std::io::stderr(),
+                "{}",
+                emission::wait_line(*held)
+            ));
             return;
         }
         self.output.emit(event);
@@ -174,6 +199,11 @@ pub(crate) struct A2aApp {
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
     task_list: Option<TaskListFile>,
+    /// See [`Startup::state_file`].
+    named_state_file: Option<PathBuf>,
+    /// The task that lists the mesh of `create --advertise` in a directory. It ends at the shutdown of the app: a
+    /// run that left its mesh, by a quit or because a newer run replaced it, lists it no more.
+    pub(crate) advertiser: Option<Advertiser>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -296,10 +326,17 @@ impl A2aApp {
             output,
             surfaced_rx,
             tap,
-            // Consumed by `sink()`, which the caller already built.
-            startup: _,
+            startup,
         } = io;
-        Self::with_surfacing(output, Some((surfaced_rx, tap)))
+        let mut app = Self::with_surfacing(output, Some((surfaced_rx, tap)));
+        app.named_state_file = startup.state_file;
+        app.surfaced = SurfacedState::starting(SeqBase::drawn());
+        app
+    }
+
+    /// The words of `refusal` for the agent of this node.
+    pub(crate) fn refusal(&self, refusal: &SendError, nickname: &Nickname) -> String {
+        ipc_command::refusal_text(refusal, nickname.as_str(), self.named_state_file.as_deref())
     }
 
     /// `tap` is the receiver and the sender of the surfacing tap, `None` for a detached test
@@ -324,6 +361,8 @@ impl A2aApp {
             member: None,
             ownership: DaemonOwnership::default(),
             task_list: None,
+            named_state_file: None,
+            advertiser: None,
             output,
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),
@@ -1121,6 +1160,21 @@ mod tests {
         );
     }
 
+    /// A run that counts from a fixed value, or from the clock, can give the `seq` numbers of the run before it.
+    #[test]
+    fn a_new_app_draws_the_start_of_its_numbers() {
+        let start = || {
+            let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+            // No run gives the `seq` 0, so the `ack` moves nothing and answers where the cursor starts.
+            app.surfaced.ack(0, tokio::time::Instant::now())
+        };
+        let (first, second) = (start(), start());
+        assert!(
+            first.abs_diff(second) > 1 << 20,
+            "2 draws in 2^52 are this near 1 time in 2 thousand million: {first} and {second}"
+        );
+    }
+
     #[test]
     fn the_ring_gets_one_marker_that_counts_the_events_the_tap_dropped() {
         let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
@@ -1818,6 +1872,7 @@ mod tests {
             .filter_map(|item| match &item.event {
                 OutputEvent::TaskGap { notice } => Some(notice.text.clone()),
                 OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Superseded { .. }
                 | OutputEvent::Ready { .. }
                 | OutputEvent::Message { .. }
                 | OutputEvent::Presence { .. }
@@ -1873,6 +1928,7 @@ mod tests {
                     Some((notice.state, notice.approved, node::wakes(&item.event)))
                 }
                 OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Superseded { .. }
                 | OutputEvent::Ready { .. }
                 | OutputEvent::Message { .. }
                 | OutputEvent::Presence { .. }

@@ -91,7 +91,8 @@ fn mdns_lane_runnable(test: &str) -> bool {
 }
 
 /// A topic string no other run (or parallel CI runner on the same LAN — mDNS
-/// crosses process and machine boundaries) can collide with.
+/// crosses process and machine boundaries) can collide with. A mesh has its own
+/// mDNS service, named from its topic, so no other node is in the one of a run.
 fn unique_topic() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
