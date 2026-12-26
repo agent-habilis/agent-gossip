@@ -1754,9 +1754,8 @@ JSON EVENTS
               member refuses after only the other node did. If no peer
               refuses the node for 90 s, and a peer refuses it after that,
               the event comes again. It is visible and it wakes a parked
-              `poll --long`. A peer of an older version does not say that
-              it refuses a node. The way out: leave, then join with a
-              different nickname.
+              `poll --long`. The way out: leave, then join with a different
+              nickname.
 
                  {"event":"nickname_held","nickname":"word-word","display":"A peer does not accept your nickname word-word, so your messages do not reach it. Another member holds the name: join with a different nickname.","is_visible":true}
 

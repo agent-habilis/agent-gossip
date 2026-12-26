@@ -1283,8 +1283,8 @@ mod sent_result_tests {
 
 #[cfg(test)]
 mod ipc_reply_tests {
-    /// The reply that a daemon of 0.20.6 gave to the one-shot read of this server. A session keeps its daemon
-    /// across an update of the program.
+    /// A session keeps its daemon across an update of the program. The agent needs the cure, and the parse error
+    /// of the daemon does not give it.
     #[test]
     fn a_daemon_that_does_not_know_a_request_is_named_as_older() {
         let raw = r#"{"ok":false,"error":"parse error: unknown variant `take`, expected `pull` or `watch`"}"#;
