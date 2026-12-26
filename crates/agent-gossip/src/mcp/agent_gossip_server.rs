@@ -532,7 +532,7 @@ impl AgentGossipServer {
         // must not confirm a batch that a plugin still has to deliver.
         let read = match (args.after, args.peek) {
             (None, false) if args.long => PollRead::Pull { id: rand::random() },
-            (None, false) => daemon.one_shot_read(),
+            (None, false) => PollRead::Take { id: rand::random() },
             (after, peek) => PollRead::new(after, args.long, peek),
         };
         let poll = IpcCommand::Poll {
@@ -1199,12 +1199,21 @@ struct RoomLaunch<'args> {
     terminal_join: Option<McpError>,
 }
 
+/// This server sends only requests of its own version, so a daemon that does not know one is older than it.
+const UNKNOWN_REQUEST: &str = "parse error: unknown variant ";
+const OLDER_DAEMON: &str = "the daemon of this gossip is older than this MCP server, so it does not know this request: leave the gossip, then join it again";
+
 fn check_ipc_error(value: &serde_json::Value) -> Result<(), McpError> {
     if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
         let message = value
             .get("error")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("daemon request failed");
+        let message = if message.starts_with(UNKNOWN_REQUEST) {
+            OLDER_DAEMON
+        } else {
+            message
+        };
         return Err(McpError::internal_error(message.to_owned(), None));
     }
     Ok(())
@@ -1249,6 +1258,24 @@ mod sent_result_tests {
             answer,
             serde_json::json!({ "ok": true, "id": "a", "refused_by": 1, "peers": 2 }),
             "the answer keeps all but the sealed record"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ipc_reply_tests {
+    /// The reply that a daemon of 0.20.6 gave to the one-shot read of this server. A session keeps its daemon
+    /// across an update of the program.
+    #[test]
+    fn a_daemon_that_does_not_know_a_request_is_named_as_older() {
+        let raw = r#"{"ok":false,"error":"parse error: unknown variant `take`, expected `pull` or `watch`"}"#;
+
+        let error = super::parse_ipc_reply(raw).expect_err("a refusal is an error");
+
+        assert_eq!(
+            error.message,
+            "the daemon of this gossip is older than this MCP server, so it does not know this request: leave the gossip, then join it again",
+            "an agent reads the cure, not the parse error of an older daemon"
         );
     }
 }

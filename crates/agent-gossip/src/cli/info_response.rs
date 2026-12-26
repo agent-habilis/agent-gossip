@@ -15,10 +15,6 @@ pub(crate) struct InfoResponse {
     pub(crate) pid: u32,
     /// Waking events no foreground read has served.
     pub(crate) unread: usize,
-    /// Whether the daemon knows the `take` read. A session keeps its daemon across an update of the
-    /// binary, so the reader can be newer than the daemon, and an older daemon sends no such field.
-    #[serde(default)]
-    pub(crate) take: bool,
     /// The newer run of its member that replaced the daemon.
     #[serde(default)]
     pub(crate) superseded_by: Option<u64>,
@@ -77,16 +73,6 @@ async fn probe(path: &Path) -> Option<InfoResponse> {
 mod tests {
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
-
-    use super::InfoResponse;
-
-    /// The answer that a daemon of 0.20.6 writes: it has no `take` field.
-    #[test]
-    fn an_answer_with_no_take_field_is_a_daemon_that_does_not_know_it() {
-        let answer = r#"{"ok":true,"gossip":"g","name":"n","nickname":"me","peer_count":1,"pid":7,"unread":0}"#;
-        let info: InfoResponse = serde_json::from_str(answer).expect("the answer of 0.20.6 parses");
-        assert!(!info.take, "no field means that the daemon refuses a take");
-    }
 
     /// The socket of a daemon whose event loop spins: the kernel completes the connection from the listen
     /// queue, and no code ever reads the request.

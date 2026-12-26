@@ -694,8 +694,6 @@ impl IpcRequest<'_> {
             // The daemon answering, not the pid some file claims.
             "pid": std::process::id(),
             "unread": unread,
-            // A daemon before the `take` read has no such field, and refuses that read.
-            "take": true,
         });
         if let Some(newer) = superseded_by {
             response["superseded_by"] = newer.into();
