@@ -5579,11 +5579,23 @@ fn a_replaced_node_serves_a_read_again_that_no_ack_confirmed() {
 
 /// The `seq` of the newest event that the node of `nickname` holds.
 fn latest_seq(mesh: &str, nickname: &str) -> u64 {
+    let seqs = held_seqs(mesh, nickname);
+    seqs.into_iter().max().expect("the node holds an event")
+}
+
+fn first_seq(mesh: &str, nickname: &str) -> u64 {
+    let seqs = held_seqs(mesh, nickname);
+    seqs.into_iter().min().expect("the node holds an event")
+}
+
+fn held_seqs(mesh: &str, nickname: &str) -> Vec<u64> {
     let listed = cli_poll(mesh, nickname, Some("0"));
     let events: Vec<serde_json::Value> =
         serde_json::from_str(&listed).expect("a poll answers a list of events");
-    let seqs = events.iter().filter_map(|event| event["seq"].as_u64());
-    seqs.max().expect("the node holds an event")
+    events
+        .iter()
+        .filter_map(|event| event["seq"].as_u64())
+        .collect()
 }
 
 /// A `seq` has a meaning in the daemon that gave it only. An `ack` or an `--after` from the daemon before, such as
@@ -5616,18 +5628,31 @@ fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
         })
     };
 
-    let first = start_keyed_node(&spec, false, &stderr);
-    for number in 0..20 {
+    // A run numbers its events from the wall clock at its start. A clock that steps back between the 2 starts can
+    // make the 2 ranges meet, and then a cursor of the first run is a good one in the second: start both again.
+    let mut starts = 0;
+    let (earlier, _second) = loop {
+        let first = start_keyed_node(&spec, false, &stderr);
+        for number in 0..20 {
+            assert!(
+                hears(&format!("before-{number}")),
+                "the anchor is not heard"
+            );
+        }
+        let earlier = latest_seq(&mesh, "keyed-c");
+        crash(first);
+        let second = start_keyed_node(&spec, false, &stderr);
+        assert!(hears("after-restart"), "the anchor is not heard");
+        if first_seq(&mesh, "keyed-c") > earlier {
+            break (earlier.to_string(), second);
+        }
+        crash(second);
+        starts += 1;
         assert!(
-            hears(&format!("before-{number}")),
-            "the anchor is not heard"
+            starts < 3,
+            "3 times the second run did not number above the first"
         );
-    }
-    let earlier = latest_seq(&mesh, "keyed-c").to_string();
-    crash(first);
-
-    let _second = start_keyed_node(&spec, false, &stderr);
-    assert!(hears("after-restart"), "the anchor is not heard");
+    };
     // The clock can be set back between the 2 starts, so a cursor above each `seq` of this run is made here.
     let later = (latest_seq(&mesh, "keyed-c") + (1 << 32)).to_string();
     let mut wrong = Vec::new();

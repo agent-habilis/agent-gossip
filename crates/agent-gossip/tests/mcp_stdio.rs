@@ -4727,6 +4727,17 @@ fn a_relative_state_file_is_refused() {
 /// daemon that served no pull: it must take nothing from that one.
 #[test]
 fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
+    // A run numbers its events from the wall clock at its start. A clock that steps back between the 2 starts can
+    // make the 2 ranges meet, and then the `ack` is a good one in the second run: start both again.
+    let checked = (0..3).any(|_| ack_reaches_the_next_daemon());
+    assert!(
+        checked,
+        "3 times the second run did not number above the first"
+    );
+}
+
+/// Return `false`, with nothing checked, when the second run does not number above what the `ack` names.
+fn ack_reaches_the_next_daemon() -> bool {
     let mut client = McpClient::spawn();
     let (mesh, nickname) = client.create_and_get_mesh(2);
     let long = "x".repeat(4000);
@@ -4753,9 +4764,15 @@ fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
     let news = serde_json::json!({ "text": "after the restart" });
     let sent = next.tool_call(62, "send_broadcast", &news);
     assert!(tool_error(&sent).is_none(), "the message is sent: {sent}");
+    let lowest = first_seq(&client.runtime_base, &mesh, &nickname);
 
     drop(release);
-    let first = client.recv_until_response(50).to_string();
+    let response = client.recv_until_response(50);
+    let acked = tool_result_json(&response).and_then(|page| page["current_seq"].as_u64());
+    if lowest <= acked.expect("the page names its last `seq`") {
+        return false;
+    }
+    let first = response.to_string();
     assert!(
         first.len() > 200_000,
         "the answer is longer than the pipe, so its ack waited for the reader: {}",
@@ -4766,4 +4783,24 @@ fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
         fetched.to_string().contains("after the restart"),
         "the next daemon still owes its message: {fetched}"
     );
+    true
+}
+
+/// The lowest `seq` that the daemon of `nickname` holds. The read takes nothing.
+fn first_seq(runtime_base: &std::path::Path, mesh: &str, nickname: &str) -> u64 {
+    let mut poll = test_cmd();
+    poll.arg("--runtime-base").arg(runtime_base).args([
+        "poll",
+        "--gossip",
+        mesh,
+        "--nickname",
+        nickname,
+        "--after",
+        "0",
+    ]);
+    let listed = poll.output().expect("the test binary spawns");
+    let events: Vec<serde_json::Value> =
+        serde_json::from_slice(&listed.stdout).expect("a poll answers a list of events");
+    let seqs = events.iter().filter_map(|event| event["seq"].as_u64());
+    seqs.min().expect("the daemon holds an event")
 }
