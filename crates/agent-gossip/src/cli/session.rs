@@ -650,9 +650,21 @@ mod tests {
 
     /// The files beside `state` that hold the identity of its member.
     fn write_identity_files(state: &Path) {
-        for extension in ["key", "run", "key.lock"] {
-            std::fs::write(state.with_extension(extension), b"x")
-                .expect("the temp dir is writable");
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // a seed and 8 bytes of zeros, the run 1, and the line of a holder
+        let key = [[7_u8; 32].as_slice(), [0; 8].as_slice()].concat();
+        let run = 1_u64.to_le_bytes();
+        let files = [
+            ("key", key.as_slice()),
+            ("run", &run),
+            ("key.lock", b"1 1\n"),
+        ];
+        for (extension, contents) in files {
+            let path = state.with_extension(extension);
+            std::fs::write(&path, contents).expect("the temp dir is writable");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("an own file");
         }
     }
 

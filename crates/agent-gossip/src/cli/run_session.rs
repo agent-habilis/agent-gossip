@@ -3,11 +3,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, anyhow, bail};
+use habilis_network::protocol::Nickname;
 use habilis_network::runtime::{
     EventLoopConfig, Resolved, SetupError, SetupKind, SetupParams, run as run_event_loop,
     setup_mesh,
 };
-use habilis_network::util::logging;
+use habilis_network::util::{logging, mesh_runtime_dir};
 
 use super::args::SharedServerOpts;
 use super::daemon_ownership::DaemonOwnership;
@@ -127,6 +128,10 @@ async fn serve(
     } else {
         None
     };
+    // The task list is the one file of the app beside the state path: the engine checks the others.
+    if let Some(state_file) = state_file_before_setup(named_state_file.as_deref(), &kind, &author) {
+        TaskListFile::check(&TaskListFile::beside(&state_file))?;
+    }
     let out = Output::new(OutputMode::Json, shared.filter_self);
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
@@ -220,6 +225,23 @@ fn with_advice(error: SetupError, state_file: Option<&Path>) -> anyhow::Error {
     } else {
         error.into()
     }
+}
+
+/// [`state_file_of`] before the setup. A `create` with no named file has none: its mesh is new, so no file is
+/// at its default path.
+fn state_file_before_setup(
+    named: Option<&Path>,
+    kind: &SetupKind,
+    author: &Nickname,
+) -> Option<PathBuf> {
+    if let Some(named) = named {
+        return Some(named.to_path_buf());
+    }
+    let (SetupKind::Join { mesh, .. } | SetupKind::Topic { mesh, .. }) = kind else {
+        return None;
+    };
+    let mesh_dir = mesh_runtime_dir(&crate::runtime_base(), &mesh.to_string());
+    Some(owned_daemon::default_state_file(&mesh_dir, author.as_str()))
 }
 
 /// The state file the engine writes for this daemon: the one named by `--state-file`, else the

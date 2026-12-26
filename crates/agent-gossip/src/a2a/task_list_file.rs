@@ -4,6 +4,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use habilis_network::runtime::ForeignFile;
+use habilis_network::runtime::state_file::check_own_file;
 use serde::Serialize;
 
 use crate::a2a::status_update_params::{Progress, clean_label};
@@ -14,6 +16,9 @@ use crate::a2a::{TaskId, Waiting};
 /// list from it and count the tasks of a session's work in it. Past this many the oldest rows are
 /// left out.
 pub(crate) const TASK_LIST_CAP: usize = 64;
+
+/// A longer file is no list: a list of [`TASK_LIST_CAP`] rows is far below it.
+const TASK_LIST_READ_BOUND: u64 = 1024 * 1024;
 
 /// The task list of a daemon, kept for a status line beside the state file and named in it as
 /// `tasks_file`. The engine writes the state file on its own schedule and takes the app's fields
@@ -138,6 +143,25 @@ impl TaskListFile {
         state_file.with_file_name(list)
     }
 
+    /// Refuses a file at `path` that no run made: a run writes over its task list and removes it.
+    pub(crate) fn check(path: &Path) -> Result<(), ForeignFile> {
+        use std::io::Read as _;
+
+        check_own_file(path, |file| {
+            if file.metadata()?.len() > TASK_LIST_READ_BOUND {
+                return Ok(false);
+            }
+            let mut bytes = Vec::new();
+            file.take(TASK_LIST_READ_BOUND).read_to_end(&mut bytes)?;
+            // A write of the list is not synced, so a power loss can leave zeros at its length.
+            if bytes.iter().all(|byte| *byte == 0) {
+                return Ok(true);
+            }
+            let document = serde_json::from_slice::<serde_json::Value>(&bytes);
+            Ok(document.is_ok_and(|document| document["tasks"].is_array()))
+        })
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -215,10 +239,26 @@ mod tests {
 
     use habilis_network::protocol::{Identity, Nickname};
 
-    use super::{TASK_LIST_CAP, TaskListFile, role_of_entry};
+    use super::{TASK_LIST_CAP, TASK_LIST_READ_BOUND, TaskListFile, role_of_entry};
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting};
+
+    #[test]
+    fn a_list_of_zeros_is_a_list_that_a_run_wrote() {
+        let path = std::env::temp_dir().join(format!("ag-list-zeros-{}", std::process::id()));
+        std::fs::write(&path, [0_u8; 64]).expect("writable");
+        let checked = TaskListFile::check(&path);
+        let too_long = usize::try_from(TASK_LIST_READ_BOUND + 1).expect("a small bound");
+        std::fs::write(&path, vec![0_u8; too_long]).expect("writable");
+        let longer_than_a_list = TaskListFile::check(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(longer_than_a_list.is_err(), "a longer file is no list");
+        assert!(
+            checked.is_ok(),
+            "a write of the list is not synced: {checked:?}"
+        );
+    }
 
     fn record(role: TaskRole, state: TaskState, label: &str, at: Instant) -> TaskRecord {
         let peer = (

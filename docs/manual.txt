@@ -278,7 +278,13 @@ COMMANDS
                      daemon is the sole writer; a fresh, complete document
                      each time), refreshed on every membership change and a
                      ~10s heartbeat, and remove it on clean shutdown. `pid`
-                     is the daemon's own process id. `leave` and `session`
+                     is the daemon's own process id. A start takes PATH only
+                     if PATH, and each file that the run keeps beside it,
+                     is absent, empty, or written by an earlier run. If not,
+                     the start fails, names the file, and leaves it as it
+                     is. A `leave` or a sweep removes no file there that no
+                     run wrote. PATH must not end in .key, .key.lock, .run,
+                     .run.lock or .run.tmp. `leave` and `session`
                      read the registry of the daemons, not this file, to find
                      a running daemon. A stale file whose pid is gone (SIGKILL,
                      power loss) is swept by the next `leave`, directory

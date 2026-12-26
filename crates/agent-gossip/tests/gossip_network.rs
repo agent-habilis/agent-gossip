@@ -3212,7 +3212,8 @@ fn a_member_key_file_that_others_can_read_stops_the_daemon_and_names_the_file() 
     fs::create_dir_all(&dir).expect("a temp folder");
     let state = dir.join("session.json");
     let key = state.with_extension("key");
-    fs::write(&key, [3u8; 40]).expect("the folder of the test is writable");
+    fs::write(&key, [[3u8; 32].as_slice(), &[0; 8]].concat())
+        .expect("the folder of the test is writable");
     fs::set_permissions(&key, fs::Permissions::from_mode(0o644))
         .expect("the owner can widen the mode, so that others can read the file");
 

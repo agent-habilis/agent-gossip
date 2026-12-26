@@ -26,11 +26,15 @@ fn serving(state_file: &Path) -> bool {
 }
 
 /// Put the error of a start that failed into `state_file`, as a snapshot that is not ready, for
-/// `ready`: the same file and the same freshness rule as a daemon that serves. Takes a non-blocking
+/// `ready`: the same file and the same freshness rule as a daemon that serves. A file there that no run
+/// made stays as it is: this write has no start before it that checked the path. Takes a non-blocking
 /// exclusive lock on `<state>.key.lock` before checking `serving` and renaming so a racing live
 /// starter or serving daemon is never overwritten. A write that fails changes nothing for the
 /// caller: `ready` then waits its limit, as it did before.
 pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
+    if state_file::check_state_file(state_file).is_err() {
+        return;
+    }
     let euid = rustix::process::geteuid().as_raw();
     let named_parent = state_file
         .parent()

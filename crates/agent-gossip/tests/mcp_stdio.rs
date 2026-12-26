@@ -678,6 +678,38 @@ fn a_refusal_of_an_open_room_is_no_password_refusal() {
     );
 }
 
+/// The refusal of a file that no run made reaches the agent in the words of the CLI, and the file stays.
+#[test]
+fn a_join_writes_over_no_file_at_its_state_file_that_no_run_made() {
+    let mut creator = McpClient::spawn();
+    let created = tool_result_json(&creator.tool_call(
+        7040,
+        "create_gossip",
+        &serde_json::json!({ "name": "mcp-foreign" }),
+    ))
+    .expect("a room for the join below");
+    let mesh = created["gossip"].as_str().expect("mesh id").to_string();
+    let mut joiner = McpClient::spawn();
+    let notes = joiner.runtime_base.join("notes.txt");
+    let written = "keep me: a file that no run wrote\n";
+    fs::write(&notes, written).expect("the runtime base is writable");
+
+    let refused = tool_error(&joiner.tool_call(
+        7041,
+        "join_gossip",
+        &serde_json::json!({ "gossip": mesh, "state_file": notes }),
+    ))
+    .expect("a join that would write over the file");
+
+    assert!(
+        refused.contains("a start replaces only a file")
+            && refused.contains(&notes.display().to_string()),
+        "the refusal names the file and says why: {refused}"
+    );
+    let kept = fs::read_to_string(&notes).expect("the file is there");
+    assert_eq!(kept, written, "the words of the user are not lost");
+}
+
 /// A refusal of a replaced session tells the agent to join again with the state file that it names, so each join tool
 /// takes one.
 #[test]
