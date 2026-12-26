@@ -827,12 +827,12 @@ COMMANDS
               performs a stateless replay of everything past SEQ for
               debugging/recovery.
 
-              A SEQ belongs to the daemon that gave it. A daemon starts
+              A SEQ counts only for the daemon that gave it. A daemon starts
               its numbers at a point that it draws at random, so a SEQ is a
-              large number. A SEQ that this daemon did not give, below its
-              first one or above its newest one, such as one from before a
-              restart, has read nothing: --after SEQ replays from the first
-              event, and `ack --through SEQ` does nothing.
+              large number. A SEQ below the first number of this daemon, or
+              above its newest one, has read nothing: --after SEQ replays
+              from the first event, and `ack --through SEQ` does nothing. A
+              SEQ from before a restart is almost always such a number.
 
        ping --gossip GOSSIP --nickname NAME
               Measure round-trip time to every peer. Short-lived and
@@ -2386,9 +2386,10 @@ MCP SERVER
               cursor-less call advances the implicit cursor past what it
               returned. An explicit after is a non-mutating replay: it reads
               from that seq without disturbing the implicit cursor (so a one-off
-              after:0 to inspect history won't desync the loop). A seq belongs
-              to the daemon that gave it: an after from before a restart of the
-              daemon replays from the first event. A correct idle
+              after:0 to inspect history won't desync the loop). A seq counts
+              only for the daemon that gave it: an after outside its numbers,
+              as one from before a restart almost always is, replays from the
+              first event. A correct idle
               loop is simply fetch_messages(long:true) repeated — the call
               parks until traffic arrives (an empty batch at ~60s just means
               the window elapsed quietly), so no busy tick; your own sends

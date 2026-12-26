@@ -94,8 +94,8 @@ impl SurfacedEvents {
         self.latest_waking_seq = base.before_first();
     }
 
-    /// Whether this run gave `cursor`. A cursor of another run is below the start of this one, or above its newest
-    /// `seq`.
+    /// Whether `cursor` is in the range of the numbers of this run. A cursor of another run is in it only by chance:
+    /// see [`SeqBase`].
     fn gave(&self, cursor: u64) -> bool {
         (self.base.before_first()..=self.latest_seq()).contains(&cursor)
     }
