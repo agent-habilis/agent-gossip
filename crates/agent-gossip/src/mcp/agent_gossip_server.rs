@@ -1260,6 +1260,25 @@ mod sent_result_tests {
             "the answer keeps all but the sealed record"
         );
     }
+
+    /// A merge is a send too: an agent that reads only the tool answer must learn that peers drop it.
+    #[test]
+    fn the_answer_to_a_merge_says_how_many_peers_refuse_us() {
+        let raw = r#"{"ok":true,"refused_by":1,"peers":2}"#;
+        let result =
+            super::ipc_state_merge_result(raw).expect("a reply with ok true is no daemon error");
+        let wire = serde_json::to_value(&result).expect("a tool result holds plain data only");
+        let text = wire["content"][0]["text"]
+            .as_str()
+            .expect("ok_json puts the answer in 1 text block");
+        let answer: serde_json::Value =
+            serde_json::from_str(text).expect("ok_json writes the answer as JSON");
+        assert_eq!(
+            answer,
+            serde_json::json!({ "ok": true, "refused_by": 1, "peers": 2 }),
+            "the 2 counts are the only sign of a change that nobody takes"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1293,7 +1312,7 @@ fn ipc_state_merge_result(raw: &str) -> Result<CallToolResult, McpError> {
         }
         return Err(McpError::internal_error(message.to_owned(), None));
     }
-    ok_json(serde_json::json!({ "ok": true }))
+    ok_json(parsed)
 }
 
 #[cfg(test)]

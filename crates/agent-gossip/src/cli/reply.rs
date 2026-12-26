@@ -30,6 +30,13 @@ pub(super) fn accepted(response: &str) -> Result<MsgResponse> {
 /// a reader of the JSON; the exit code is the scriptable signal.
 pub(super) async fn send_printed(command: &IpcCommand, nickname: &Nickname) -> Result<()> {
     let response = super::send::send(command, nickname).await?;
+    // Only the reply to a merge counts who refuses us. In the reply to `peers`, `peers` is the roster.
+    if matches!(
+        command,
+        IpcCommand::StateMerge { .. } | IpcCommand::MetaMerge { .. }
+    ) {
+        super::finish_send::warn_if_refused(&response)?;
+    }
     print_reply(&response)
 }
 

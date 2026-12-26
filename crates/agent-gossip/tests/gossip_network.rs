@@ -6041,6 +6041,33 @@ fn a_node_that_peers_refuse_learns_that_its_nickname_is_held() {
         sent.status.success() && warned.contains("1 of 1 peers do not accept your nickname"),
         "the CLI send does not say that no peer takes it: {sent:?}"
     );
+    for channel in ["state", "meta"] {
+        let merged = output_within(
+            &mut there.command(&[
+                channel,
+                "merge",
+                "--gossip",
+                &new.mesh,
+                "--nickname",
+                "moved",
+                "--merge",
+                r#"{"moved":"here"}"#,
+            ]),
+            QUERY_LIMIT,
+        );
+        let taken: serde_json::Value =
+            serde_json::from_slice(&merged.stdout).expect("a merge prints its reply");
+        assert_eq!(
+            (taken["refused_by"].as_u64(), taken["peers"].as_u64()),
+            (Some(1), Some(1)),
+            "a change that no peer takes is told like a message that no peer takes: {merged:?}"
+        );
+        let told = String::from_utf8_lossy(&merged.stderr);
+        assert!(
+            told.contains("1 of 1 peers do not accept your nickname"),
+            "a reader of the terminal does not read the JSON: {merged:?}"
+        );
+    }
 }
 
 /// A node that left is gone: its own old frames, which a peer still caches, must not tell the next start

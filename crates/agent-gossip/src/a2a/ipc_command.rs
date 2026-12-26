@@ -642,7 +642,10 @@ impl IpcRequest<'_> {
             StateMergeParams::new(MergeCtx::new(mesh, author, sender, output), channel, merge),
         )
         .await;
-        let response = state_merge_response(outcome.map_err(anyhow::Error::from));
+        let response = state_merge_response(
+            outcome.map_err(anyhow::Error::from),
+            refusal_counts(state, author),
+        );
         // Only this agent writes its own meta entry: through this IPC merge, or the localhost A2A one.
         if channel == Channel::Meta {
             app.sync_role(state);
@@ -858,9 +861,14 @@ fn invite_response(state: &EventLoopState, ttl: u64) -> String {
 /// Map a state-merge outcome to its IPC response JSON. `Ok` is the
 /// broadcast/ack. `Err` is a refusal of the shared state (with its reason and
 /// the way out) or a transport failure.
-fn state_merge_response(outcome: anyhow::Result<()>) -> String {
+fn state_merge_response(
+    outcome: anyhow::Result<()>,
+    (refused_by, peers): (usize, usize),
+) -> String {
     match outcome {
-        Ok(()) => json_ack(),
+        Ok(()) => {
+            serde_json::json!({ "ok": true, "refused_by": refused_by, "peers": peers }).to_string()
+        }
         Err(error) => match StateRefusalReply::of(&error) {
             Some(reply) => reply.to_response(),
             None => json_error(&error.to_string()),
@@ -1070,18 +1078,23 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
     serde_json::Value::Object(record)
 }
 
-/// The IPC answer to a send: the id and the record of the message. `refused_by` of the `peers` peers said
-/// within the alive timeout that they do not accept our nickname `own`, so the message does not reach them.
+/// How many of the peers said within the alive timeout that they do not accept our nickname `own`, so what we
+/// send does not reach them, and how many peers there are.
+fn refusal_counts(state: &EventLoopState, own: &Nickname) -> (usize, usize) {
+    state.name_refusal(own).map_or_else(
+        || (0, state.roster_peers()),
+        |refusal| (refusal.refused_by, refusal.peers),
+    )
+}
+
+/// The IPC answer to a send: the id and the record of the message, with its [`refusal_counts`].
 fn json_ok_record(
     id: &MessageId,
     message: &Authored,
     state: &EventLoopState,
     own: &Nickname,
 ) -> String {
-    let (refused_by, peers) = state.name_refusal(own).map_or_else(
-        || (0, state.roster_peers()),
-        |refusal| (refusal.refused_by, refusal.peers),
-    );
+    let (refused_by, peers) = refusal_counts(state, own);
     serde_json::json!({
         "ok": true,
         "id": id,

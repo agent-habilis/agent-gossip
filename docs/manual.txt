@@ -1200,10 +1200,13 @@ COMMANDS
               merges and deletes on its own; to drop element k, merge
               {"coll":{"k":null}}.
 
-              state merge prints {"ok":true} on success. It prints
-              {"ok":false,"error":…} on a failure, and exits non-zero on any
-              {"ok":false}. The shared state can also refuse a write: see
-              "SIZE LIMITS AND REFUSALS" below. state get prints one entry for
+              state merge prints {"ok":true,"refused_by":0,"peers":2} on
+              success: the 2 counts of a send (see send_broadcast). If
+              refused_by is not 0, those peers do not take the change, and a
+              warning on stderr says so. It prints {"ok":false,"error":…} on
+              a failure, and exits non-zero on any {"ok":false}. The shared
+              state can also refuse a write: see "SIZE LIMITS AND REFUSALS"
+              below. state get prints one entry for
               each member, keyed by the author key of the member in lowercase
               hex. It does not print one merged document:
 
@@ -2316,8 +2319,10 @@ MCP SERVER
 
        apply_state_merge
               Change the shared state. Args: merge (an RFC 7386 JSON Merge Patch
-              — a JSON object, or JSON text holding one). Returns {"ok":true}
-              on apply. A refusal of the
+              — a JSON object, or JSON text holding one). Returns
+              {"ok":true,"refused_by":0,"peers":2} on apply: the 2 counts of
+              send_broadcast. If refused_by is not 0, those peers do not
+              take the change. A refusal of the
               state (too large, rate limited, too many authors, gone key) is an
               invalid-params error: see "SIZE LIMITS AND REFUSALS" in the state
               merge command for the text, the reason and the way out. See the
