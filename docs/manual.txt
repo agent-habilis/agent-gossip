@@ -2142,6 +2142,13 @@ MCP SERVER
        marks nothing read. A bare fetch that the client cancels, long or not,
        marks nothing read either: the next fetch returns those messages.
 
+       A daemon stays up while the program on disk changes. Each request to
+       it carries an IPC number. A daemon with another number refuses the
+       request: "the daemon of this gossip is from another version of
+       agent-gossip: leave the gossip, then join it again". The MCP tools
+       give the same line for such a daemon, and a join does not reuse it.
+       leave and leave_gossip work with each daemon.
+
        PROMPTS
               The workflow playbooks are MCP prompts: orchestrate (argument
               goal), review (argument target), task (argument task) and

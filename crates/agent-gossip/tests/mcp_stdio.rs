@@ -6,6 +6,8 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -3679,6 +3681,88 @@ fn a_leave_of_a_daemon_that_does_not_answer_is_not_reported_as_done() {
         Some(serde_json::json!({ "ok": true })),
         "a daemon that still runs is not left: {response}"
     );
+}
+
+/// The IPC socket of the 1 daemon that keeps its state in `runtime_base`.
+fn socket_of(runtime_base: &std::path::Path) -> PathBuf {
+    let is_socket = |path: &PathBuf| path.to_string_lossy().ends_with(".ipc.sock");
+    let folders = fs::read_dir(runtime_base).expect("the daemon made its folders");
+    let rooms = folders
+        .flatten()
+        .filter_map(|folder| fs::read_dir(folder.path()).ok());
+    let mut paths = rooms.flat_map(|files| files.flatten().map(|file| file.path()));
+    paths
+        .find(is_socket)
+        .expect("the daemon of the room has a socket")
+}
+
+/// Take the place of the daemon at its socket, as a daemon of the next IPC number: each request gets
+/// the answer to its `info`. Returns the number of this build, then the number that the socket names.
+fn answer_as_the_next_version(runtime_base: &std::path::Path) -> (u64, u64) {
+    let socket = socket_of(runtime_base);
+    let mut stream = UnixStream::connect(&socket).expect("the daemon listens at its socket");
+    stream
+        .write_all(b"{\"command\":\"info\"}\n")
+        .and_then(|()| stream.shutdown(Shutdown::Write))
+        .expect("the daemon takes the request");
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .expect("the daemon answers");
+    let mut info: serde_json::Value =
+        serde_json::from_str(&line).expect("a daemon answers with 1 line of JSON");
+    let ours = info["ipc"].as_u64().expect("a daemon names its IPC number");
+    info["ipc"] = (ours + 1).into();
+
+    fs::remove_file(&socket).expect("the socket of the daemon can be moved out of the way");
+    let listener = UnixListener::bind(&socket).expect("the path is free");
+    std::thread::spawn(move || {
+        for mut connection in listener.incoming().flatten() {
+            let mut request = String::new();
+            if BufReader::new(&connection).read_line(&mut request).is_ok() {
+                // A probe that stopped waiting has closed its end.
+                let _ = writeln!(connection, "{info}");
+            }
+        }
+    });
+    (ours, ours + 1)
+}
+
+/// A daemon of another version gets 1 line that names the cure, and the cure works: a leave signals the
+/// daemon and does not ask it for its number.
+#[test]
+fn a_daemon_of_another_version_is_named_and_can_be_left() {
+    let mut client = McpClient::spawn();
+    let (gossip, _) = client.create_and_get_mesh(9350);
+    let (ours, other) = answer_as_the_next_version(&client.runtime_base);
+    let refusal = format!(
+        "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {ours}): leave the gossip, then join it again"
+    );
+
+    let sent = client.tool_call(9351, "send_broadcast", &serde_json::json!({ "text": "x" }));
+    let joined = client.tool_call(
+        9352,
+        "join_gossip",
+        &serde_json::json!({ "gossip": gossip }),
+    );
+    let left = client.tool_call(9353, "leave_gossip", &serde_json::json!({}));
+
+    assert_eq!(
+        tool_error(&sent).as_deref(),
+        Some(refusal.as_str()),
+        "{sent}"
+    );
+    assert_eq!(
+        tool_error(&joined).as_deref(),
+        Some(refusal.as_str()),
+        "{joined}"
+    );
+    assert_eq!(
+        tool_result_json(&left),
+        Some(serde_json::json!({ "ok": true })),
+        "{left}"
+    );
+    assert!(room_of(&mut client, 9354).is_null(), "the daemon ended");
 }
 
 /// A daemon that runs and does not answer still holds the session's room. "In no gossip" would send

@@ -16,6 +16,7 @@ pub(crate) mod decided;
 mod extensions;
 mod frame_payload_error;
 pub(crate) mod ipc_command;
+pub(crate) mod ipc_frame;
 mod model;
 pub(crate) mod node;
 pub(crate) mod poll_read;

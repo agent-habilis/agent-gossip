@@ -1,8 +1,10 @@
 use anyhow::Result;
 use habilis_network::protocol::Nickname;
 use habilis_network::runtime::ipc;
-use habilis_network::runtime::ipc::{Addressed, IpcError};
-use serde::Serialize;
+use habilis_network::runtime::ipc::IpcError;
+
+use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::ipc_frame::Numbered;
 
 /// [`habilis_network::runtime::ipc::send`] with this CLI's remedy appended.
 ///
@@ -11,11 +13,8 @@ use serde::Serialize;
 /// names. Rebuilt into a single message rather than an `anyhow` context layer:
 /// context prepends, which would invert the fact-then-remedy order the operator
 /// reads (and that `--output json`'s stderr contract pins).
-pub(crate) async fn send<Payload>(command: &Payload, nickname: &Nickname) -> Result<String>
-where
-    Payload: Serialize + Addressed,
-{
-    ipc::send(&crate::runtime_base(), command, nickname)
+pub(crate) async fn send(command: &IpcCommand, nickname: &Nickname) -> Result<String> {
+    ipc::send(&crate::runtime_base(), &Numbered::new(command), nickname)
         .await
         .map_err(|error| {
             let IpcError::NoDaemon(no_daemon) = error else {

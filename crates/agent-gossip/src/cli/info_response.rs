@@ -6,7 +6,7 @@ use habilis_network::runtime::ipc;
 
 use crate::a2a::ipc_command::IpcCommand;
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct InfoResponse {
     pub(crate) gossip: String,
     pub(crate) name: String,
@@ -16,8 +16,11 @@ pub(crate) struct InfoResponse {
     /// Waking events no foreground read has served.
     pub(crate) unread: usize,
     /// The newer run of its member that replaced the daemon.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) superseded_by: Option<u64>,
+    /// The IPC number of the daemon. With none or with another one, the MCP server does not use the daemon.
+    #[serde(default)]
+    pub(crate) ipc: Option<u64>,
 }
 
 /// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the connection

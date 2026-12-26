@@ -6965,3 +6965,26 @@ fn test_mass_leave_leaves_no_ghosts() {
         );
     }
 }
+
+/// A daemon reads the IPC number of a request before its command. A request of another number runs nothing and reads
+/// the cure, also when the daemon does not know the command.
+#[test]
+fn a_request_of_another_ipc_number_is_refused_before_its_command_is_read() {
+    let _serial = serial_guard();
+    let (creator, mesh) = Node::create();
+    let socket = socket_path(&mesh, &creator.nickname);
+    let lines = [
+        r#"{"ipc":999999,"command":"a_command_of_a_later_version"}"#.to_owned(),
+        format!(r#"{{"ipc":999999,"command":"peers","mesh":"{mesh}"}}"#),
+        format!(r#"{{"command":"peers","mesh":"{mesh}"}}"#),
+    ];
+
+    for line in lines {
+        let answer = common::ipc_bytes_at(socket.as_ref(), &line);
+        assert!(
+            answer.contains(r#""ok":false"#)
+                && answer.contains("leave the gossip, then join it again"),
+            "a request of another number is refused with the cure: {line} read {answer}"
+        );
+    }
+}

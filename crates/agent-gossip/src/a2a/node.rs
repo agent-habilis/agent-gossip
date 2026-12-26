@@ -15,7 +15,7 @@ use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::extensions::META_SEQ;
-use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::ipc_frame::IpcFrame;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::session_request::SessionRequest;
@@ -95,7 +95,7 @@ impl NodeApp for A2aApp {
 impl NodeDriver for A2aApp {
     type Session = SessionRequest;
     type Http = A2aRequest;
-    type Ipc = IpcCommand;
+    type Ipc = IpcFrame;
 
     fn init_state_file(&self, state_file: Option<&StateFile>) {
         let Some(state_file) = state_file else {
@@ -261,7 +261,7 @@ impl NodeDriver for A2aApp {
 
     async fn handle_ipc(
         &mut self,
-        request: IpcRequest<'_, IpcCommand>,
+        request: IpcRequest<'_, IpcFrame>,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) {

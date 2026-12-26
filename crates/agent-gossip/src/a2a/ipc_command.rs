@@ -23,12 +23,14 @@ use crate::a2a::broadcast_params::{
     when_sent,
 };
 use crate::a2a::decided::Decided;
+use crate::a2a::ipc_frame::{IPC_VERSION, IpcFrame, info_answer, other_version};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
 use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
+use crate::cli::info_response::InfoResponse;
 use crate::emission;
 
 /// Command sent from CLI to the running server over IPC. App-side because its
@@ -688,20 +690,21 @@ impl IpcRequest<'_> {
         let peer_count =
             superseded_by.map_or_else(|| self.state.roster_snapshot().count, |_| 0.into());
         let unread = self.app.surfaced.unread();
-        let mut response = serde_json::json!({
-            "ok": true,
-            "gossip": mesh.as_str(),
-            "name": self.name.as_str(),
-            "nickname": author.as_str(),
-            "peer_count": peer_count,
+        let gossip = mesh.as_str().to_owned();
+        let name = self.name.as_str().to_owned();
+        let nickname = author.as_str().to_owned();
+        let info = InfoResponse {
+            gossip,
+            name,
+            nickname,
+            peer_count: peer_count.to_usize().unwrap_or(usize::MAX),
             // The daemon answering, not the pid some file claims.
-            "pid": std::process::id(),
-            "unread": unread,
-        });
-        if let Some(newer) = superseded_by {
-            response["superseded_by"] = newer.into();
-        }
-        let _ = self.resp_tx.send(response.to_string());
+            pid: std::process::id(),
+            unread,
+            superseded_by,
+            ipc: Some(u64::from(IPC_VERSION)),
+        };
+        let _ = self.resp_tx.send(info_answer(&info));
     }
 
     fn invite(self, ttl: u64) {
@@ -732,13 +735,20 @@ fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<
 }
 
 pub(crate) async fn handle_ipc_command(
-    request: habilis_network::embed::IpcRequest<'_, IpcCommand>,
+    request: habilis_network::embed::IpcRequest<'_, IpcFrame>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
 ) {
-    let command = request.command;
     let resp_tx = request.response;
+    let command = match request.command {
+        IpcFrame::Command(command) => command,
+        IpcFrame::OtherVersion(theirs) => {
+            let refusal = other_version(Some(u64::from(IPC_VERSION)), theirs);
+            let _ = resp_tx.send(json_error(&refusal));
+            return;
+        }
+    };
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
     let output = &app.output.clone();
     app.drain_delivered_legs();

@@ -11,6 +11,7 @@ use tokio::process::Command;
 use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::ipc_frame::{IPC_VERSION, other_version};
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::{self, OwnedDaemon};
@@ -143,12 +144,13 @@ impl DaemonBridge {
         }))
     }
 
-    /// The room of this session, if it is in one.
+    /// The room of this session, if it is in one, for a tool that acts in it or a join that reuses it.
     pub(crate) async fn live(&self) -> Result<Option<ResolvedDaemon>, McpError> {
-        self.session_daemon()
-            .await?
-            .map(resolved_from_info)
-            .transpose()
+        let Some(daemon) = self.session_daemon().await? else {
+            return Ok(None);
+        };
+        refuse_other_version(&daemon.info)?;
+        resolved_from_info(daemon).map(Some)
     }
 
     /// The room of this session, for a tool that acts in it.
@@ -491,6 +493,15 @@ fn unresponsive_error(daemon: &OwnedDaemon) -> McpError {
     )
 }
 
+/// A daemon of another version refuses each request, or reads it with other rules.
+fn refuse_other_version(info: &InfoResponse) -> Result<(), McpError> {
+    let own = Some(u64::from(IPC_VERSION));
+    if info.ipc == own {
+        return Ok(());
+    }
+    Err(McpError::internal_error(other_version(info.ipc, own), None))
+}
+
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {
     let SessionDaemon {
         info,
@@ -528,11 +539,60 @@ fn classify_spawn_error(detail: &str) -> McpError {
 
 #[cfg(test)]
 mod tests {
+    fn info_of(ipc: Option<u64>) -> InfoResponse {
+        InfoResponse {
+            gossip: "test".to_owned(),
+            name: "name".to_owned(),
+            nickname: "nickname".to_owned(),
+            peer_count: 1,
+            pid: 1,
+            unread: 0,
+            superseded_by: None,
+            ipc,
+        }
+    }
+
+    fn refusal_of(ipc: Option<u64>) -> Option<String> {
+        super::refuse_other_version(&info_of(ipc))
+            .err()
+            .map(|error| error.message.into_owned())
+    }
+
+    #[test]
+    fn a_daemon_with_no_ipc_number_is_not_used() {
+        assert_eq!(
+            refusal_of(None).as_deref(),
+            Some(
+                "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again"
+            ),
+            "a daemon that names no number is one of another version"
+        );
+    }
+
+    #[test]
+    fn a_daemon_with_another_ipc_number_is_not_used() {
+        let other = u64::from(IPC_VERSION) + 1;
+        let expected = format!(
+            "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {IPC_VERSION}): leave the gossip, then join it again"
+        );
+
+        assert_eq!(
+            refusal_of(Some(other)),
+            Some(expected),
+            "the line names both numbers"
+        );
+        assert_eq!(
+            refusal_of(Some(u64::from(IPC_VERSION))),
+            None,
+            "a daemon of our own number is used"
+        );
+    }
+
     use std::time::Duration;
 
     use habilis_network::protocol::MeshId;
 
-    use super::JoinCommand;
+    use super::{IPC_VERSION, InfoResponse, JoinCommand};
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::poll_read::PollRead;
     use crate::process_ref::ProcessRef;
