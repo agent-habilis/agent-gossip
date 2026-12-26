@@ -23,6 +23,19 @@ pub(crate) fn explicit() -> Option<PathBuf> {
     explicit_of(OVERRIDE.get(), variable.as_deref())
 }
 
+/// Fail on a relative variable. The engine ignores it with no word, so the command would read and
+/// write the daemons of the default base, and not those of the base that the caller named.
+pub(crate) fn refuse_relative_variable() -> anyhow::Result<()> {
+    let name = habilis_network::util::runtime_base_env_var(PRODUCT);
+    match std::env::var_os(&name) {
+        Some(value) if !value.is_empty() && Path::new(&value).is_relative() => {
+            let shown = Path::new(&value).display();
+            anyhow::bail!("`{name}` must be an absolute path, not `{shown}`")
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The engine ignores a relative or empty variable, so it is no override.
 fn explicit_of(flag: Option<&PathBuf>, variable: Option<&OsStr>) -> Option<PathBuf> {
     flag.cloned().or_else(|| {

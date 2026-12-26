@@ -2516,7 +2516,8 @@ ENVIRONMENT
        AGENT_GOSSIP_RUNTIME_DIR
               Absolute directory path overriding the default runtime base
               (where sockets, logs, registry locks, and default state files
-              live). Ignored if empty or relative. Useful for isolating
+              live). A relative path is refused: the command fails (man and
+              --help still work). Ignored if empty. Useful for isolating
               tests or parallel runs from live user sessions.
 
        AGENT_GOSSIP_DEFAULT_ROOM
