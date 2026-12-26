@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "habilis-network"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1331,7 +1331,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-chunks"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "blake3",
  "js-sys",
@@ -1344,7 +1344,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-doc"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "bs58",
  "habilis-network-chunks",
@@ -1358,7 +1358,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1380,7 +1380,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-transport-util"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "iroh",
 ]
@@ -1388,7 +1388,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1416,7 +1416,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-logging"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "habilis-network-protocol",
  "habilis-network-util",
@@ -1426,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-protocol"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1451,7 +1451,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-util"
 version = "0.10.1"
-source = "git+https://github.com/agent-habilis/habilis-network?rev=0250296ae8a1685b6794acb51a9655256ffe1ef3#0250296ae8a1685b6794acb51a9655256ffe1ef3"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b#a899d7fd7d01f5ddbbfd8a0a237e7fe4d1590c7b"
 dependencies = [
  "serde",
  "tokio",
