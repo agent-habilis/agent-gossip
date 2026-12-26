@@ -945,6 +945,10 @@ COMMANDS
                                   "path":"ip"}, …],
                  "peer_count":3}
 
+              A session that a newer one replaced is no member: its reply has
+              no peer, a peer_count of 0, and superseded_by, the run of the
+              newer session.
+
               pubkey is the author key of the peer in hex. It is the slot of
               the peer in the meta view, so join a row to its meta entry by
               pubkey. A member admits one key for a nickname, so two different
@@ -1109,14 +1113,18 @@ COMMANDS
               the file. In-process sessions take no lock and write no state
               file, so they are not discoverable. One daemon runs for each
               mesh and nickname on a host. A second start of the same mesh
-              and nickname fails at once with "another daemon already runs
+              and nickname is refused with "another daemon already runs
               as {nick} on mesh {id} in this runtime folder (pid {pid}): use
-              another nickname", and the first daemon is not touched. Two
-              daemons on one state path cannot run either, also with another
-              extension, because they share the key file: the second fails
-              at start with "another daemon still runs on this state file and
-              holds the member key {path} (pid {pid}): wait for it to exit and
-              retry, or use another nickname or --state-file".
+              it, or leave the mesh there. If it stops now, try again", and
+              the first daemon is not touched. Two daemons on one state path
+              cannot run either, also with another extension, because they
+              share the key file: the second is refused with "another daemon
+              still runs on this state file and holds the member key {path}
+              (pid {pid}): if it stops now, try again. If it stays, leave the
+              mesh there, or use another --state-file". If the earlier daemon
+              of the member ends at that time, the start waits for it, 15 s
+              at most. If a newer session of the member replaced that daemon,
+              the refusal says so, and says how to take the member back.
               Exits 0 whether or not anything matched; prints:
 
                 {"ok":true,
@@ -1140,7 +1148,8 @@ COMMANDS
               entry (see meta merge); it is left out when the entry has
               none.
               "tasks" is the daemon's task list, as its "tasks_file"
-              holds it (see create). prints:
+              holds it (see create). A session that a newer one replaced
+              has superseded_by, the run of the newer session. prints:
 
                 {"ok":true,
                  "sessions":[{"gossip":"<hash>","name":"cool-team",
@@ -1769,7 +1778,7 @@ JSON EVENTS
               daemon last saw: those answers have superseded_by, and doctor
               marks the session.
 
-                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `word-word`."}
+                 {"event":"superseded","nickname":"word-word","run":1798036000000000,"display":"`word-word`: a newer session of the same member (run 1798036000000000) replaced this session, which sends nothing more. To take the member back, ask your user first. If your user agrees, leave the gossip, then join again with the same nickname `word-word`.","is_visible":true}
 
        events_lost
               The daemon dropped events before they reached the poll history,
@@ -2128,8 +2137,8 @@ MCP SERVER
        The daemon tracks what the session read, so a bare fetch_messages()
        returns only new traffic, and nothing a plugin already delivered: a
        plugin confirms each turn it delivers, and a fetch with after or peek
-       marks nothing read. A long fetch that the client cancels marks nothing
-       read either: the next fetch returns what arrived meanwhile.
+       marks nothing read. A bare fetch that the client cancels, long or not,
+       marks nothing read either: the next fetch returns those messages.
 
        PROMPTS
               The workflow playbooks are MCP prompts: orchestrate (argument
@@ -2148,7 +2157,9 @@ MCP SERVER
               Return the gossip of the session as {"room":{"gossip","name",
               "nickname","peer_count","pid","unread"}}, or {"room":null}
               when the session is in none. unread counts the waking events
-              that no read has served.
+              that no read has served. A room that a newer session replaced
+              has superseded_by, the run of that session, and a peer_count
+              of 0.
 
        open_inbox
               Open the live inbox of the session's room (the inbox MCP App,
@@ -2169,6 +2180,9 @@ MCP SERVER
               identifier. Returns the gossip id, name, your nickname, and your
               pubkey (your author key in hex, the slot of your meta entry).
               Advertised gossips are found with discover_gossips.
+
+              Each join tool also takes state_file (optional: an absolute
+              path, as the --state-file flag, to rejoin as the same member).
 
               Each join tool also takes model (optional: the model you run
               on) and writes your meta entry: nickname, model, harness (the
@@ -2327,7 +2341,8 @@ MCP SERVER
 
        gossip_info
               Report the active gossip: its identifier, name, your nickname,
-              and the current peer roster.
+              and the current peer roster. A replaced session has no peer,
+              and superseded_by.
 
        ping
               Measure round-trip time to each peer. Broadcasts a ping, collects
