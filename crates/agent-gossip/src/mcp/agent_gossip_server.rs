@@ -170,7 +170,7 @@ impl AgentGossipServer {
                 refusal_text(
                     &SendError::Superseded { newer_run },
                     daemon.nickname.as_str(),
-                    Some(&daemon.state_file),
+                    daemon.named_state_file(),
                 ),
                 None,
             ));

@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use habilis_network::protocol::{MeshId, Nickname};
-use habilis_network::util::process;
 use habilis_network::util::tuning::PING_WINDOW;
+use habilis_network::util::{self, process};
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
@@ -13,7 +13,7 @@ use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
-use crate::cli::owned_daemon::OwnedDaemon;
+use crate::cli::owned_daemon::{self, OwnedDaemon};
 use crate::cli::plug_bin::PlugBin;
 use crate::cli::{password_flag, send, session, session_claim};
 use crate::process_ref::{ProcessLife, ProcessRef};
@@ -28,6 +28,15 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) state_file: PathBuf,
     /// The newer run of its member that replaced the daemon.
     pub(crate) superseded_by: Option<u64>,
+}
+
+impl ResolvedDaemon {
+    /// The state file that the words of a take-back must name. A default path follows from the nickname.
+    pub(crate) fn named_state_file(&self) -> Option<&Path> {
+        let folder = util::mesh_runtime_dir(&crate::runtime_base(), self.mesh.as_str());
+        let default = owned_daemon::default_state_file(&folder, self.nickname.as_str());
+        (self.state_file != default).then_some(self.state_file.as_path())
+    }
 }
 
 /// What a daemon may take beyond the wait a command asks for. It answers a command in one turn of

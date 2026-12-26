@@ -12,7 +12,7 @@ use habilis_network::util::logging;
 use super::args::SharedServerOpts;
 use super::daemon_ownership::DaemonOwnership;
 use super::session_claim::SessionClaim;
-use super::{detach, leftovers, start_failure};
+use super::{detach, leftovers, owned_daemon, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::task_list_file::TaskListFile;
 use crate::a2a::{a2a_binding, ipc_command};
@@ -230,7 +230,10 @@ fn state_file_of(named: Option<&Path>, config: &EventLoopConfig) -> Option<PathB
         return Some(named.to_path_buf());
     }
     let mesh_dir = crate::ensure_mesh_runtime_dir(config.mesh_id().as_str()).ok()?;
-    Some(mesh_dir.join(format!("{}.state.json", config.author())))
+    Some(owned_daemon::default_state_file(
+        &mesh_dir,
+        config.author().as_str(),
+    ))
 }
 
 #[cfg(test)]

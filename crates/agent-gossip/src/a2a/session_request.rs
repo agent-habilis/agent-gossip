@@ -157,7 +157,8 @@ impl SessionRequest {
                 let _ = response.send(Err(refusal()));
                 None
             }
-            // A dropped response tells the caller that no answer comes.
+            // Not reached: only the in-process session sends these, and it keeps no member key, so no newer run
+            // replaces it. A dropped response would tell the caller no reason.
             Self::Ping { .. } | Self::A2aCall { .. } => None,
             read @ (Self::Poll { .. }
             | Self::Peers { .. }

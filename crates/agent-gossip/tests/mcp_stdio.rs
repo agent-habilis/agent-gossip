@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, MSG_TIMEOUT, POLL, flag_args, test_cmd, tmp_log};
-use habilis_network::util::process;
+use habilis_network::util::{self, process};
 
 static RUNTIME_BASE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -4140,15 +4140,38 @@ fn superseded_event(client: &mut McpClient, first_id: u64) -> serde_json::Value 
     }
 }
 
+/// The state file of the first session of a [`Replaced`].
+enum StatePath {
+    /// The join names it with `state_file`.
+    Named,
+    /// The join names none, so it follows from the room and the nickname.
+    Default,
+}
+
 fn replaced_session() -> Replaced {
+    replaced_session_at(&StatePath::Named)
+}
+
+fn replaced_session_at(path: &StatePath) -> Replaced {
     let mut creator = McpClient::spawn();
     let mut first = McpClient::spawn();
     let mut second = McpClient::spawn();
     let (mesh, _) = creator.create_and_get_mesh(20);
-    let state = first.runtime_base.join("member.state.json");
+    let (state, first_join) = match path {
+        StatePath::Named => {
+            let state = first.runtime_base.join("member.state.json");
+            let ask =
+                serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": state });
+            (state, ask)
+        }
+        StatePath::Default => (
+            util::mesh_runtime_dir(&first.runtime_base, &mesh).join("member.state.json"),
+            serde_json::json!({ "gossip": mesh, "nickname": "member" }),
+        ),
+    };
     let copy = second.runtime_base.join("member.state.json");
     let join = |at: &std::path::Path| serde_json::json!({ "gossip": mesh, "nickname": "member", "state_file": at });
-    let joined = first.tool_call(21, "join_gossip", &join(&state));
+    let joined = first.tool_call(21, "join_gossip", &first_join);
     assert_eq!(tool_error(&joined), None, "the first session joins");
     let daemon = pid_of(&room_of(&mut first, 22));
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -4319,6 +4342,54 @@ fn an_agent_that_does_what_the_refusal_says_takes_its_member_back() {
             "run {run}: another member"
         );
     }
+}
+
+/// A default state path follows from the nickname, so the words that take the member back name none. An agent that
+/// obeys them takes the same member back.
+#[test]
+fn a_replaced_session_with_the_default_state_file_is_told_no_path() {
+    let mut session = replaced_session_at(&StatePath::Default);
+    superseded_event(&mut session.first, 100);
+    let member_of_the_state = || {
+        let state =
+            fs::read_to_string(&session.state).expect("a daemon writes it before it answers");
+        let state: serde_json::Value = serde_json::from_str(&state).expect("a daemon writes JSON");
+        state["member"].clone()
+    };
+    let member = member_of_the_state();
+    let ask = serde_json::json!({ "gossip": session.mesh, "nickname": "member" });
+
+    let refused = session.first.tool_call(200, "join_gossip", &ask);
+
+    let message = tool_error(&refused).expect("a replaced session joins nothing");
+    assert_eq!(
+        named_after(&message, "nickname").as_deref(),
+        Some("member"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("state file"),
+        "a default path needs no name: {message}"
+    );
+    let left = session
+        .first
+        .tool_call(201, "leave_gossip", &serde_json::json!({}));
+    assert_eq!(
+        tool_error(&left),
+        None,
+        "the first step that the words name"
+    );
+    let joined = session.first.tool_call(202, "join_gossip", &ask);
+    assert_eq!(
+        tool_error(&joined),
+        None,
+        "a nickname is all the words give"
+    );
+    assert_eq!(
+        member_of_the_state(),
+        member,
+        "the join took another member"
+    );
 }
 
 /// A take-back gives the same member back, so it takes no other nickname and no other state file.
