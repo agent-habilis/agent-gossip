@@ -18,7 +18,7 @@ pub(crate) struct InfoResponse {
     /// The newer run of its member that replaced the daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) superseded_by: Option<u64>,
-    /// The IPC number of the daemon. With none or with another one, the MCP server does not use the daemon.
+    /// The IPC number of the daemon. With none or with another one, no client uses the daemon.
     #[serde(default)]
     pub(crate) ipc: Option<u64>,
 }

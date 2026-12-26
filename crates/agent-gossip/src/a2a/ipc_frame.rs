@@ -72,6 +72,13 @@ pub(crate) fn other_version(daemon: Option<u64>, caller: Option<u64>) -> String 
     )
 }
 
+/// The refusal of a client for a daemon whose `info` names `daemon`, or `None` when it can use it. A daemon
+/// with no number cannot refuse a request, so no client asks for work before it judged the number.
+pub(crate) fn refusal_to_use(daemon: Option<u64>) -> Option<String> {
+    let own = Some(u64::from(IPC_VERSION));
+    (daemon != own).then(|| other_version(daemon, own))
+}
+
 /// The line that answers `info`.
 pub(crate) fn info_answer(info: &InfoResponse) -> String {
     let mut answer = serde_json::json!(info);

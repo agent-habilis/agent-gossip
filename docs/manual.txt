@@ -2143,11 +2143,12 @@ MCP SERVER
        marks nothing read either: the next fetch returns those messages.
 
        A daemon stays up while the program on disk changes. Each request to
-       it carries an IPC number. A daemon with another number refuses the
-       request: "the daemon of this gossip is from another version of
-       agent-gossip: leave the gossip, then join it again". The MCP tools
-       give the same line for such a daemon, and a join does not reuse it.
-       leave and leave_gossip work with each daemon.
+       it carries an IPC number, and a daemon with another number refuses
+       it. The CLI and the MCP tools also read the number of a daemon before
+       they use it. In each case you read: "the daemon of this gossip is from
+       another version of agent-gossip: leave the gossip, then join it
+       again". A join of the MCP tools does not reuse such a daemon. leave
+       and leave_gossip work with each daemon.
 
        PROMPTS
               The workflow playbooks are MCP prompts: orchestrate (argument

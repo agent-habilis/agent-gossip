@@ -11,7 +11,7 @@ use tokio::process::Command;
 use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
-use crate::a2a::ipc_frame::{IPC_VERSION, other_version};
+use crate::a2a::ipc_frame;
 use crate::a2a::tuning::LONGPOLL_MAX_MS;
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::{self, OwnedDaemon};
@@ -335,7 +335,9 @@ pub(crate) async fn send_ipc(
     command: &IpcCommand,
 ) -> Result<String, McpError> {
     let limit = reply_limit(tuning, command);
-    let reply = tokio::time::timeout(limit, send::send(command, &daemon.nickname)).await;
+    // `live` judged the number of each resolved daemon.
+    let reply =
+        tokio::time::timeout(limit, send::send_to_resolved(command, &daemon.nickname)).await;
     match reply {
         Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
         Err(_) => Err(McpError::internal_error(
@@ -495,11 +497,9 @@ fn unresponsive_error(daemon: &OwnedDaemon) -> McpError {
 
 /// A daemon of another version refuses each request, or reads it with other rules.
 fn refuse_other_version(info: &InfoResponse) -> Result<(), McpError> {
-    let own = Some(u64::from(IPC_VERSION));
-    if info.ipc == own {
-        return Ok(());
-    }
-    Err(McpError::internal_error(other_version(info.ipc, own), None))
+    ipc_frame::refusal_to_use(info.ipc).map_or(Ok(()), |refusal| {
+        Err(McpError::internal_error(refusal, None))
+    })
 }
 
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {
@@ -592,8 +592,9 @@ mod tests {
 
     use habilis_network::protocol::MeshId;
 
-    use super::{IPC_VERSION, InfoResponse, JoinCommand};
+    use super::{InfoResponse, JoinCommand};
     use crate::a2a::ipc_command::IpcCommand;
+    use crate::a2a::ipc_frame::IPC_VERSION;
     use crate::a2a::poll_read::PollRead;
     use crate::process_ref::ProcessRef;
 

@@ -3696,9 +3696,12 @@ fn socket_of(runtime_base: &std::path::Path) -> PathBuf {
         .expect("the daemon of the room has a socket")
 }
 
-/// Take the place of the daemon at its socket, as a daemon of the next IPC number: each request gets
-/// the answer to its `info`. Returns the number of this build, then the number that the socket names.
-fn answer_as_the_next_version(runtime_base: &std::path::Path) -> (u64, u64) {
+/// Take the place of the daemon at its socket: each request reads the daemon's own `info` after
+/// `change`. Gives the request lines that reach that place.
+fn answer_info_as(
+    runtime_base: &std::path::Path,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> mpsc::Receiver<String> {
     let socket = socket_of(runtime_base);
     let mut stream = UnixStream::connect(&socket).expect("the daemon listens at its socket");
     stream
@@ -3711,21 +3714,72 @@ fn answer_as_the_next_version(runtime_base: &std::path::Path) -> (u64, u64) {
         .expect("the daemon answers");
     let mut info: serde_json::Value =
         serde_json::from_str(&line).expect("a daemon answers with 1 line of JSON");
-    let ours = info["ipc"].as_u64().expect("a daemon names its IPC number");
-    info["ipc"] = (ours + 1).into();
+    change(&mut info);
 
     fs::remove_file(&socket).expect("the socket of the daemon can be moved out of the way");
     let listener = UnixListener::bind(&socket).expect("the path is free");
+    let (reached, requests) = mpsc::channel();
     std::thread::spawn(move || {
         for mut connection in listener.incoming().flatten() {
             let mut request = String::new();
             if BufReader::new(&connection).read_line(&mut request).is_ok() {
+                // The test can end its read of the requests before the last client goes.
+                let _ = reached.send(request.trim_end().to_owned());
                 // A probe that stopped waiting has closed its end.
                 let _ = writeln!(connection, "{info}");
             }
         }
     });
-    (ours, ours + 1)
+    requests
+}
+
+/// A daemon of the next IPC number. Gives the number of this build and the other one.
+fn answer_as_the_next_version(runtime_base: &std::path::Path) -> (u64, u64) {
+    let mut numbers = None;
+    answer_info_as(runtime_base, |info| {
+        let ours = info["ipc"].as_u64().expect("a daemon names its IPC number");
+        info["ipc"] = (ours + 1).into();
+        numbers = Some((ours, ours + 1));
+    });
+    numbers.expect("the change ran once, on the answer of the real daemon")
+}
+
+/// A daemon with no number in its `info` cannot refuse a request, so the CLI reads the number first and
+/// sends that daemon no command: a write must not run on a daemon that can read it another way.
+#[test]
+fn the_cli_sends_no_command_to_a_daemon_that_names_no_number() {
+    let mut client = McpClient::spawn();
+    let (gossip, nickname) = client.create_and_get_mesh(9360);
+    let requests = answer_info_as(&client.runtime_base, |info| {
+        info.as_object_mut()
+            .expect("`info` answers with named fields, so 1 can be taken out")
+            .remove("ipc");
+    });
+    let refusal = serde_json::json!({
+        "ok": false,
+        "error": "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again",
+    });
+    let session = ["--gossip", &gossip, "--nickname", &nickname];
+
+    for command in [
+        &["peers"][..],
+        &["state", "merge", "--merge", r#"{"turn":"b"}"#][..],
+    ] {
+        let args: Vec<&str> = command.iter().copied().chain(session).collect();
+        let output = run_cli(&client.runtime_base, &args);
+
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {output:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).ok(),
+            Some(refusal.clone()),
+            "{command:?}: {output:?}"
+        );
+    }
+    let reached: Vec<String> = requests.try_iter().collect();
+    assert!(
+        reached.iter().all(|line| line == r#"{"command":"info"}"#),
+        "only `info` reaches the daemon: {reached:?}"
+    );
 }
 
 /// A daemon of another version gets 1 line that names the cure, and the cure works: a leave signals the
