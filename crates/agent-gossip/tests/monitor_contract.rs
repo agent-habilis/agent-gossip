@@ -1677,10 +1677,13 @@ async fn test_poll_record_matches_stream_line() {
         .find(|value| value["body"] == "parity body")
         .expect("poll should return the message");
 
-    // The poll record carries `seq` and `wakes`; the stream line does not.
+    // The poll record carries `cursor` and `wakes`; the stream line does not.
     // Strip them and the two objects must be identical (same fields, same
     // values, incl. `display` and `self`).
-    assert!(poll_msg["seq"].is_u64(), "poll record must carry a seq");
+    assert!(
+        poll_msg["cursor"].is_string(),
+        "poll record must carry a cursor"
+    );
     assert_eq!(
         poll_msg["wakes"], true,
         "a peer's broadcast is handed to the agent"
@@ -1688,11 +1691,11 @@ async fn test_poll_record_matches_stream_line() {
     let record = poll_msg.as_object_mut().expect(
         "every record that poll prints is a JSON object, so its poll-only keys can be removed",
     );
-    record.remove("seq");
+    record.remove("cursor");
     record.remove("wakes");
     assert_eq!(
         poll_msg, stream_msg,
-        "poll record (sans seq and wakes) must byte-match the stream line"
+        "poll record (sans cursor and wakes) must byte-match the stream line"
     );
 }
 
@@ -1733,7 +1736,10 @@ fn test_ping_report_is_pollable() {
     }
     let report = report.expect("ping_report should be drainable via poll");
 
-    assert!(report["seq"].is_u64(), "pollable ping_report carries a seq");
+    assert!(
+        report["cursor"].is_string(),
+        "pollable ping_report carries a cursor"
+    );
     assert!(
         report["display"]
             .as_str()

@@ -16,6 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use agent_gossip::Cursor;
 use agent_gossip_test_fixtures as common;
 use common::{
     CONNECT_TIMEOUT, ChatMessage, InProcNode, KillOnDrop, MSG_TIMEOUT, Node, POLL, PresenceSubtype,
@@ -1302,10 +1303,14 @@ fn test_poll_returns_messages() {
         .iter()
         .find(|event| event["body"].as_str() == Some("hello from poll test"))
         .expect("first message not found");
-    assert!(
-        first["seq"].is_u64(),
-        "poll record must carry a seq: {first}"
-    );
+    let cursor_of = |event: &serde_json::Value| -> Cursor {
+        event["cursor"]
+            .as_str()
+            .expect("every polled event carries a cursor")
+            .parse()
+            .expect("the daemon writes cursors that read back")
+    };
+    let first_cursor = cursor_of(first);
     assert_eq!(
         first["event"], "message",
         "the first poll event is a message"
@@ -1320,12 +1325,8 @@ fn test_poll_returns_messages() {
     );
     assert_eq!(first["self"], true, "joiner authored it → self:true");
 
-    // Poll with `--after <seq>` of the first message → excludes it, keeps the
-    // second (the unified seq cursor).
-    let first_seq = first["seq"]
-        .as_u64()
-        .expect("the poll report stamps every message with a numeric cursor");
-    let after_json = cli_poll(&mesh, &joiner.nickname, Some(&first_seq.to_string()));
+    // Poll with `--after <cursor>` of the first message → excludes it, keeps the second.
+    let after_json = cli_poll(&mesh, &joiner.nickname, Some(&first_cursor.to_string()));
     let after: Vec<serde_json::Value> = serde_json::from_str(&after_json).unwrap_or_else(|error| {
         panic!("failed to parse after-poll JSON: {error}\nraw: {after_json}")
     });
@@ -1335,20 +1336,17 @@ fn test_poll_returns_messages() {
         .collect();
     assert!(
         !after_bodies.contains(&"hello from poll test"),
-        "--after should exclude events at/before the referenced seq"
+        "--after should exclude events at/before the referenced cursor"
     );
     assert!(
         after_bodies.contains(&"second message"),
         "second message missing from --after poll: {after_bodies:?}"
     );
-    // Every returned seq is strictly greater than the cursor.
+    // Every returned event is newer than the cursor.
     for event in &after {
         assert!(
-            event["seq"]
-                .as_u64()
-                .expect("every polled event carries a numeric seq")
-                > first_seq,
-            "--after must only return events with seq > cursor: {event}"
+            cursor_of(event).seq() > first_cursor.seq(),
+            "--after must only return events newer than the cursor: {event}"
         );
     }
 }
@@ -1532,8 +1530,11 @@ fn poll_cursor(mesh: &str, nickname: &str) -> Option<String> {
     let baseline = cli_poll(mesh, nickname, None);
     let baseline: Vec<serde_json::Value> =
         serde_json::from_str(&baseline).expect("the binary prints valid JSON for this command");
-    let seqs = baseline.iter().filter_map(|event| event["seq"].as_u64());
-    seqs.max().map(|seq| seq.to_string())
+    let newest = baseline
+        .iter()
+        .rev()
+        .find_map(|event| event["cursor"].as_str());
+    newest.map(str::to_owned)
 }
 
 /// The wire single-park contract: a raw `{"command":"poll",...,"long":true}`
@@ -1547,7 +1548,7 @@ fn test_ipc_poll_long_park_times_out_empty() {
     std::thread::sleep(Duration::from_secs(2)); // presence settles
 
     let after = poll_cursor(&mesh, &creator.nickname);
-    let cursor = after.map_or(String::new(), |seq| format!("\"after\":{seq},"));
+    let cursor = after.map_or(String::new(), |seq| format!("\"after\":\"{seq}\","));
     let line = format!("{{\"command\":\"poll\",\"mesh\":\"{mesh}\",{cursor}\"long\":true}}");
     let started = Instant::now();
     let response = ipc_raw(&mesh, &creator.nickname, &line);
@@ -5331,18 +5332,19 @@ fn assert_a_replaced_node_says_so(mesh: &str) -> PathBuf {
         "a later read brings the event again"
     );
     assert!(
-        cli_poll(mesh, "keyed-s", Some("0")).contains(r#""event":"superseded""#),
+        cli_poll(mesh, "keyed-s", Some("start")).contains(r#""event":"superseded""#),
         "the event is not in the buffer for a read from the start"
     );
     // A cursor above each event is none that this daemon gave: its read starts at the first event.
-    let above = (latest_seq(mesh, "keyed-s") + 999_999).to_string();
+    let latest = latest_cursor(mesh, "keyed-s");
+    let above = format!("{}.{}", latest.daemon(), latest.seq() + 999_999);
     assert!(
         cli_poll(mesh, "keyed-s", Some(&above)).contains(r#""event":"superseded""#),
         "a cursor that this daemon did not give hides the event"
     );
     // No news can come, so a read that waits for news says why it ends. A read after the newest event waits for
     // news too.
-    let newest = latest_seq(mesh, "keyed-s").to_string();
+    let newest = latest_cursor(mesh, "keyed-s").to_string();
     for cursor in [&[][..], &["--after", &newest]] {
         let mut wait = common::test_cmd();
         wait.args(["poll", "--gossip", mesh, "--nickname", "keyed-s"]);
@@ -5579,27 +5581,21 @@ fn a_replaced_node_serves_a_read_again_that_no_ack_confirmed() {
 }
 
 /// The `seq` of the newest event that the node of `nickname` holds.
-fn latest_seq(mesh: &str, nickname: &str) -> u64 {
-    let seqs = held_seqs(mesh, nickname);
-    seqs.into_iter().max().expect("the node holds an event")
-}
-
-fn first_seq(mesh: &str, nickname: &str) -> u64 {
-    let seqs = held_seqs(mesh, nickname);
-    seqs.into_iter().min().expect("the node holds an event")
-}
-
-fn held_seqs(mesh: &str, nickname: &str) -> Vec<u64> {
-    let listed = cli_poll(mesh, nickname, Some("0"));
+fn latest_cursor(mesh: &str, nickname: &str) -> Cursor {
+    let listed = cli_poll(mesh, nickname, Some("start"));
     let events: Vec<serde_json::Value> =
         serde_json::from_str(&listed).expect("a poll answers a list of events");
-    events
+    let newest = events
         .iter()
-        .filter_map(|event| event["seq"].as_u64())
-        .collect()
+        .rev()
+        .find_map(|event| event["cursor"].as_str());
+    newest
+        .expect("the node holds an event")
+        .parse()
+        .expect("the daemon writes cursors that read back")
 }
 
-/// A `seq` has a meaning in the daemon that gave it only. An `ack` or an `--after` from the daemon before, such as
+/// A cursor has a meaning in the daemon that gave it only. An `ack` or an `--after` from the daemon before, such as
 /// the late `ack` of an MCP server or of a plugin, must take nothing from the one that runs now.
 #[test]
 fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
@@ -5624,7 +5620,7 @@ fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
         holds_within(RECOVERY_TIMEOUT, || {
             say(text);
             holds_within(Duration::from_secs(3), || {
-                cli_poll(&mesh, "keyed-c", Some("0")).contains(text)
+                cli_poll(&mesh, "keyed-c", Some("start")).contains(text)
             })
         })
     };
@@ -5636,23 +5632,30 @@ fn a_cursor_of_an_earlier_daemon_takes_nothing_from_the_next_one() {
             "the anchor is not heard"
         );
     }
-    let earlier = latest_seq(&mesh, "keyed-c");
+    let earlier = latest_cursor(&mesh, "keyed-c");
     crash(first);
 
     let _second = start_keyed_node(&spec, false, &stderr);
     assert!(hears("after-restart"), "the anchor is not heard");
-    let lowest = first_seq(&mesh, "keyed-c");
-    assert!(
-        earlier.abs_diff(lowest) > 1 << 20,
-        "the 2 runs draw ranges that do not meet: {earlier} and {lowest}"
-    );
+    // The number of `earlier` must name an event of this run too, so that only the daemon of it keeps it apart.
+    let mut number = 0;
+    while latest_cursor(&mesh, "keyed-c").seq() <= earlier.seq() {
+        assert!(hears(&format!("again-{number}")), "the anchor is not heard");
+        number += 1;
+    }
+    let newest = latest_cursor(&mesh, "keyed-c");
+    assert_ne!(earlier.daemon(), newest.daemon(), "the 2 runs have 2 names");
     let earlier = earlier.to_string();
-    // The run before can draw its start below this one, so a cursor above each `seq` of this run is made here.
-    let later = (latest_seq(&mesh, "keyed-c") + (1 << 32)).to_string();
+    // A number above each event of this run, under the name of this run.
+    let later = format!("{}.{}", newest.daemon(), newest.seq() + (1 << 32));
     let mut wrong = Vec::new();
     for cursor in [&earlier, &later] {
-        if !cli_poll(&mesh, "keyed-c", Some(cursor)).contains("after-restart") {
+        let listed = cli_poll(&mesh, "keyed-c", Some(cursor));
+        if !listed.contains("after-restart") {
             wrong.push(format!("`--after {cursor}` hides the news"));
+        }
+        if listed.contains(r#""event":"other_daemon""#) != (cursor == &earlier) {
+            wrong.push(format!("`--after {cursor}` names the daemon wrong"));
         }
         let acked = common::test_cmd()
             .args(["ack", "--gossip", &mesh, "--nickname", "keyed-c"])

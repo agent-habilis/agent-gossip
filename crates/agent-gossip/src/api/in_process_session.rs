@@ -11,6 +11,7 @@ use super::advertiser::Advertiser;
 use super::session_error::SessionError;
 use super::spawn_env::SpawnEnv;
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
+use crate::a2a::after::After;
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::session_request::SessionRequest;
@@ -119,8 +120,8 @@ impl InProcessSession {
             .await
     }
 
-    /// Poll the surfaced-event history after the `after` seq cursor
-    /// (join-horizon filtered). Returns the seq-tagged surfaced events — the
+    /// Poll the surfaced-event history after `after`
+    /// (join-horizon filtered). Returns the surfaced events with their cursors — the
     /// same events the live stream shows, ready to render via
     /// [`crate::emission::surfaced_event_json`].
     ///
@@ -128,7 +129,7 @@ impl InProcessSession {
     /// Fails if the event loop has stopped or dropped the response.
     pub(crate) async fn fetch(
         &self,
-        after: Option<u64>,
+        after: Option<After>,
         long: bool,
     ) -> Result<PollBatch, SessionError> {
         self.call(|response| SessionRequest::Poll {

@@ -39,6 +39,8 @@ use super::{
     parse_nickname, parse_peer, parse_state_file, parse_task_id, parse_task_state, prompt_catalog,
     worker_leg_message,
 };
+use crate::a2a::after::After;
+use crate::a2a::cursor::Cursor;
 use crate::a2a::ipc_command::{IpcCommand, refusal_text};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::status_update_params::Progress;
@@ -519,7 +521,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Return buffered events from your gossip. The daemon tracks what this session read, events a plugin already delivered included, so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching."
+        description = "Return buffered events from your gossip. The daemon tracks what this session read, events a plugin already delivered included, so repeat cursor-less calls return only new traffic. Pass `after`, a `cursor` or `start`, to replay; pass `long: true` to long-poll while actively watching."
     )]
     async fn fetch_messages(
         &self,
@@ -530,7 +532,15 @@ impl AgentGossipServer {
         let daemon = self.bridge.resolve().await?;
         // Only the agent's own cursor-less read moves the daemon's read cursor: a replay or a peek
         // must not confirm a batch that a plugin still has to deliver.
-        let read = match (args.after, args.peek) {
+        let after = args
+            .after
+            .as_deref()
+            .map(str::parse::<After>)
+            .transpose()
+            .map_err(|error| {
+                McpError::invalid_params(format!("`after` is `start` or a cursor: {error}"), None)
+            })?;
+        let read = match (after, args.peek) {
             (None, false) if args.long => PollRead::Pull { id: rand::random() },
             (None, false) => PollRead::Take { id: rand::random() },
             (after, peek) => PollRead::new(after, args.long, peek),
@@ -549,7 +559,8 @@ impl AgentGossipServer {
         if raw == surfaced_event::SHUTDOWN_SENTINEL || raw.trim().is_empty() {
             return ok_json(FetchMessagesResult {
                 messages: Vec::new(),
-                current_seq: None,
+                current_cursor: None,
+                other_daemon: false,
                 missed_before: None,
                 lost_to_bytes: None,
                 lost_bytes: None,
@@ -564,31 +575,14 @@ impl AgentGossipServer {
                 None,
             ));
         }
-        let mut entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(&raw)
-            .map_err(|error| {
+        let entries: Vec<Box<serde_json::value::RawValue>> =
+            serde_json::from_str(&raw).map_err(|error| {
                 McpError::internal_error(format!("parse poll reply: {error}"), None)
             })?;
-        let mut missed_before: Option<u64> = None;
-        let mut lost_to_bytes: Option<u64> = None;
-        let mut lost_bytes: Option<u64> = None;
-        if let Some(first) = entries.first()
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(first.get())
-            && val.get("event").and_then(serde_json::Value::as_str) == Some("gap")
-        {
-            missed_before = val.get("missed_before").and_then(serde_json::Value::as_u64);
-            lost_to_bytes = val.get("lost_to_bytes").and_then(serde_json::Value::as_u64);
-            lost_bytes = val.get("lost_bytes").and_then(serde_json::Value::as_u64);
-            entries.remove(0);
-        }
-        let last_item = entries.last();
-        let last_parsed =
-            last_item.and_then(|item| serde_json::from_str::<serde_json::Value>(item.get()).ok());
-        let current_seq: Option<u64> = last_parsed
-            .as_ref()
-            .and_then(|value| value.get("seq"))
-            .and_then(serde_json::Value::as_u64);
+        let result = fetch_result(entries);
+        // A pull and a take send no `after`, so the cursor of their answer is that of its last event.
         if matches!(read, PollRead::Pull { .. } | PollRead::Take { .. })
-            && let Some(through) = current_seq
+            && let Some(through) = result.current_cursor
         {
             self.pulls.expect_answer(PendingPull {
                 request: context.id,
@@ -596,13 +590,7 @@ impl AgentGossipServer {
                 through,
             });
         }
-        ok_json(FetchMessagesResult {
-            messages: entries,
-            current_seq,
-            missed_before,
-            lost_to_bytes,
-            lost_bytes,
-        })
+        ok_json(result)
     }
 
     #[tool(description = "Return your gossip's id, nickname, peer count, and live peer roster.")]
@@ -1221,6 +1209,60 @@ fn ipc_ok_result(raw: &str) -> Result<CallToolResult, McpError> {
     ok_json(parse_ipc_reply(raw)?)
 }
 
+/// The result of a fetch from the entries of a poll answer, which the lines about the batch lead.
+fn fetch_result(mut entries: Vec<Box<serde_json::value::RawValue>>) -> FetchMessagesResult {
+    let marker = entries
+        .first()
+        .filter(|first| marker_of(first) == Some("other_daemon"));
+    let other_daemon = marker.is_some();
+    let position = marker
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line.get()).ok())
+        .and_then(|line| cursor_of(&line, "cursor"));
+    if other_daemon {
+        entries.remove(0);
+    }
+    let mut missed_before: Option<Cursor> = None;
+    let mut lost_to_bytes: Option<u64> = None;
+    let mut lost_bytes: Option<u64> = None;
+    if let Some(first) = entries.first()
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(first.get())
+        && val.get("event").and_then(serde_json::Value::as_str) == Some("gap")
+    {
+        missed_before = cursor_of(&val, "missed_before");
+        lost_to_bytes = val.get("lost_to_bytes").and_then(serde_json::Value::as_u64);
+        lost_bytes = val.get("lost_bytes").and_then(serde_json::Value::as_u64);
+        entries.remove(0);
+    }
+    let last_item = entries.last();
+    let last_parsed =
+        last_item.and_then(|item| serde_json::from_str::<serde_json::Value>(item.get()).ok());
+    let shown = last_parsed
+        .as_ref()
+        .and_then(|value| cursor_of(value, "cursor"));
+    FetchMessagesResult {
+        messages: entries,
+        current_cursor: shown.or(position),
+        other_daemon,
+        missed_before,
+        lost_to_bytes,
+        lost_bytes,
+    }
+}
+
+/// The `event` of an entry of a poll answer that is no event of the gossip, or `None` for one that is no object.
+fn marker_of(entry: &serde_json::value::RawValue) -> Option<&str> {
+    #[derive(serde::Deserialize)]
+    struct Marker<'entry> {
+        event: Option<&'entry str>,
+    }
+    serde_json::from_str::<Marker<'_>>(entry.get()).ok()?.event
+}
+
+/// The cursor in the field `name` of an entry of a poll answer.
+fn cursor_of(entry: &serde_json::Value, name: &str) -> Option<Cursor> {
+    entry.get(name)?.as_str()?.parse().ok()
+}
+
 /// The answer to a sealed send (`send_msg`, `task_status`, `task_artifact`): its id. The daemon also
 /// returns the wire record, whose body is ciphertext only the peer can read: kilobytes of noise in
 /// the model's context, so it is left out. The rest of the answer stays.
@@ -1269,6 +1311,24 @@ mod sent_result_tests {
             serde_json::json!({ "ok": true, "refused_by": 1, "peers": 2 }),
             "the 2 counts are the only sign of a change that nobody takes"
         );
+    }
+}
+
+#[cfg(test)]
+mod fetch_result_tests {
+    /// A daemon that surfaced nothing yet still names a position, so the next fetch of its reader waits.
+    #[test]
+    fn an_answer_with_the_other_daemon_line_alone_names_its_cursor() {
+        let raw = r#"[{"event":"other_daemon","cursor":"000000000000001f.0"}]"#;
+        let entries = serde_json::from_str(raw).expect("a poll answers an array");
+        let result = super::fetch_result(entries);
+        assert!(result.other_daemon, "{result:?}");
+        assert!(
+            result.messages.is_empty(),
+            "the line is no message: {result:?}"
+        );
+        let current = result.current_cursor.map(|cursor| cursor.to_string());
+        assert_eq!(current.as_deref(), Some("000000000000001f.0"), "{result:?}");
     }
 }
 

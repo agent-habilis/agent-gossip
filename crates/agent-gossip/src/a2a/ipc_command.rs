@@ -22,6 +22,7 @@ use crate::a2a::broadcast_params::{
     emit_agent_task_artifact, emit_agent_task_status, live_holders, send_broadcast, send_msg,
     when_sent,
 };
+use crate::a2a::cursor::Cursor;
 use crate::a2a::decided::Decided;
 use crate::a2a::ipc_frame::{IPC_VERSION, IpcFrame, info_answer, other_version};
 use crate::a2a::poll_read::PollRead;
@@ -54,7 +55,7 @@ pub(crate) enum IpcCommand {
     #[serde(rename = "poll")]
     Poll {
         mesh: MeshId,
-        /// Which read: the seq cursor (`after`; the per-event `seq` in the
+        /// Which read: where it starts (`after`; the `cursor` of an event in the
         /// response is the value to pass next), whether it parks (`long`),
         /// and whether it marks anything read (`peek`). Each is left off the
         /// wire when absent or false.
@@ -65,13 +66,13 @@ pub(crate) enum IpcCommand {
     /// watch batch, or read its gap. The daemon moves its read cursor forward only, never past its
     /// newest event, owes the read receipts of what it passes, and answers where the cursor stands.
     #[serde(rename = "ack")]
-    Ack { mesh: MeshId, through: u64 },
+    Ack { mesh: MeshId, through: Cursor },
     /// The client cancelled the call of the pull `id`. The daemon does not see that the reader of a
     /// parked poll went away, so the MCP server says it.
     #[serde(rename = "withdraw_pull")]
     WithdrawPull { mesh: MeshId, id: u64 },
     /// The task list a plugin draws, as the task list file holds it, brought up to the task table
-    /// first. `poll --watch` adds it to each answer, so a plugin never keeps task state of its own.
+    /// first. `poll --push` adds it to each answer, so a plugin never keeps task state of its own.
     #[serde(rename = "task_list")]
     TaskList { mesh: MeshId },
     /// Arm an RTT round: the daemon broadcasts a ping probe, collects
@@ -450,9 +451,9 @@ impl IpcRequest<'_> {
             let _ = resp_tx.send(json_error(&app.refusal(&refusal, context.author)));
             return;
         }
-        // Surfaced-events ring, seq-cursored. Each event renders to the
+        // Surfaced-events ring. Each event renders to the
         // *same* JSON line the live `--output json` stream emits (via
-        // `surfaced_event_json`), with its `seq` flattened in so the client
+        // `surfaced_event_json`), with its `cursor` flattened in so the client
         // advances `--after`. `poll_or_register` responds now if events are
         // buffered, else (with `long`) parks a waiter the loop fulfills
         // on the next surfaced event or expires at the park cap.
@@ -472,7 +473,7 @@ impl IpcRequest<'_> {
         let _ = self.resp_tx.send(response);
     }
 
-    async fn ack(self, through: u64) {
+    async fn ack(self, through: Cursor) {
         let Self {
             resp_tx,
             state,
@@ -480,10 +481,15 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
+        let other_daemon = app.surfaced.is_of_another_daemon(through);
         let read_through = app.surfaced.ack(through, tokio::time::Instant::now());
         receipt::send_read_receipts(app, state, context).await;
-        let _ = resp_tx
-            .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());
+        let mut reply = serde_json::json!({ "ok": true, "read_through": read_through });
+        if other_daemon {
+            // The `ack` confirmed nothing, and the reply says why.
+            reply["other_daemon"] = true.into();
+        }
+        let _ = resp_tx.send(reply.to_string());
     }
 
     fn withdraw_pull(self, id: u64) {
@@ -1123,6 +1129,7 @@ mod tests {
         EndpointCandidate, IpcCommand, MeshId, MessageBody, Nickname, TaskId, WorkerLeg,
         endpoint_entries,
     };
+    use crate::a2a::after::After;
     use crate::a2a::poll_read::PollRead;
     use crate::a2a::{TaskState, Waiting};
 
@@ -1265,7 +1272,7 @@ mod tests {
     fn ipc_command_poll_round_trip() {
         let command = IpcCommand::Poll {
             mesh: MeshId::from("test"),
-            read: PollRead::new(Some(42), false, false),
+            read: PollRead::new(Some(After::Start), false, false),
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         // `long: false` is skipped on the wire, keeping the format byte-stable
@@ -1278,7 +1285,7 @@ mod tests {
         };
         assert_eq!(
             read,
-            PollRead::new(Some(42), false, false),
+            PollRead::new(Some(After::Start), false, false),
             "the after cursor is kept and absent long deserializes to false"
         );
     }

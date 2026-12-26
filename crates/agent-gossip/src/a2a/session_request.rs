@@ -7,6 +7,7 @@ use habilis_network::protocol::{MessageBody, Nickname};
 use tokio::sync::oneshot;
 
 use crate::a2a::TaskId;
+use crate::a2a::after::After;
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::surfaced_event::PollBatch;
@@ -28,7 +29,7 @@ pub(crate) enum SessionRequest {
         response: oneshot::Sender<Result<Authored>>,
     },
     Poll {
-        after: Option<u64>,
+        after: Option<After>,
         /// Long-poll: park the read up to the server cap, returning early on
         /// the first new event. `false` is an immediate read.
         long: bool,

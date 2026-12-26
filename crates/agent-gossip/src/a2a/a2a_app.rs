@@ -23,7 +23,6 @@ use crate::a2a::extensions::{
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
-use crate::a2a::seq_base::SeqBase;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
@@ -330,7 +329,6 @@ impl A2aApp {
         } = io;
         let mut app = Self::with_surfacing(output, Some((surfaced_rx, tap)));
         app.named_state_file = startup.state_file;
-        app.surfaced = SurfacedState::starting(SeqBase::drawn());
         app
     }
 
@@ -1160,19 +1158,18 @@ mod tests {
         );
     }
 
-    /// A run that counts from a fixed value, or from the clock, can give the `seq` numbers of the run before it.
+    /// 2 daemons with 1 name in their cursors would take the cursors of each other.
     #[test]
-    fn a_new_app_draws_the_start_of_its_numbers() {
-        let start = || {
+    fn a_new_app_draws_its_daemon_id() {
+        let first_cursor = || {
             let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
-            // No run gives the `seq` 0, so the `ack` moves nothing and answers where the cursor starts.
-            app.surfaced.ack(0, tokio::time::Instant::now())
+            app.output.peer_return(&Nickname::from("alice"), &bob_key());
+            app.drain_surfaced_ring();
+            let events = app.surfaced.poll_since(None).events;
+            events.first().expect("the event is in the ring").cursor
         };
-        let (first, second) = (start(), start());
-        assert!(
-            first.abs_diff(second) > 1 << 20,
-            "2 draws in 2^52 are this near 1 time in 2 thousand million: {first} and {second}"
-        );
+        let (first, second) = (first_cursor(), first_cursor());
+        assert_ne!(first.daemon(), second.daemon(), "{first} and {second}");
     }
 
     #[test]

@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { askText, pusherCommand, shouldAsk, stepFor } from '../hooks/pre-invocation.ts';
 import { pusherArgs } from '../lib/detach.ts';
 import { formatPush } from '../lib/events.ts';
-import { agentGossipBin, maxSeqOf, splitPolledEvents } from '../lib/gossip-core.ts';
+import { agentGossipBin, splitPolledEvents } from '../lib/gossip-core.ts';
 import { Pusher } from '../push.ts';
 import {
   findAgyPid,
@@ -23,21 +23,23 @@ import {
   writeJsonAtomic,
 } from '../lib/host.ts';
 
+/** A cursor of the mock daemon: the event `seq` of it. */
+const at = (seq: number) => `000000000000000a.${seq}`;
+
 const room = { gossip: 'abcdefghijklmnopqrstuvwxyz', name: 'dagger-tack', nickname: 'quake-mesh' };
 
 test("the daemon's verdict wakes the agent, never on its own echo or presence", () => {
   const events = [
-    { seq: 1, event: 'message', author: 'narrow-copper', body: 'hi', wakes: true },
-    { seq: 2, event: 'message', author: 'quake-mesh', body: 'my own echo', wakes: true },
-    { seq: 3, event: 'presence', type: 'presence', display: 'joined', wakes: true },
-    { seq: 4, event: 'message', author: 'other', body: 'hidden', is_visible: false, wakes: false },
+    { cursor: at(1), event: 'message', author: 'narrow-copper', body: 'hi', wakes: true },
+    { cursor: at(2), event: 'message', author: 'quake-mesh', body: 'my own echo', wakes: true },
+    { cursor: at(3), event: 'presence', type: 'presence', display: 'joined', wakes: true },
+    { cursor: at(4), event: 'message', author: 'other', body: 'hidden', is_visible: false, wakes: false },
   ];
-  expect(splitPolledEvents(events, 'quake-mesh').waking.map((ev) => ev.seq), 'only the peer message asks something of the agent').toEqual([1]);
-  expect(maxSeqOf(events, 0), 'the cursor passes every event, waking or not').toBe(4);
+  expect(splitPolledEvents(events, 'quake-mesh').waking.map((ev) => ev.cursor), 'only the peer message asks something of the agent').toEqual([at(1)]);
 });
 
 test('the pushed text names the room, the sender and how to answer', () => {
-  const text = formatPush(room, [{ seq: 1, event: 'message', author: 'narrow-copper', body: 'review please' }]);
+  const text = formatPush(room, [{ cursor: at(1), event: 'message', author: 'narrow-copper', body: 'review please' }]);
   expect(text, 'the agent sees who said what, and where').toMatch(/^💬 in #dagger-tack, <narrow-copper>: review please$/m);
   expect(text, 'the agent sees where').toMatch(/new in #dagger-tack\. You are <quake-mesh> there\./);
   expect(text, 'the agent knows how to answer').toMatch(/agent-gossip MCP tools/);
@@ -45,19 +47,19 @@ test('the pushed text names the room, the sender and how to answer', () => {
 
 test('a waking overdue alarm is posted with its cue, and a quiet one is not', () => {
   const events = [
-    { seq: 1, event: 'task_overdue', task_id: 't-1', peer: 'narrow-copper', age_secs: 600, alarm: 1, wakes: true },
-    { seq: 2, event: 'task_overdue', task_id: 't-1', peer: 'narrow-copper', age_secs: 2415, alarm: 4, wakes: false },
+    { cursor: at(1), event: 'task_overdue', task_id: 't-1', peer: 'narrow-copper', age_secs: 600, alarm: 1, wakes: true },
+    { cursor: at(2), event: 'task_overdue', task_id: 't-1', peer: 'narrow-copper', age_secs: 2415, alarm: 4, wakes: false },
   ];
   const { waking } = splitPolledEvents(events, 'quake-mesh');
-  expect(waking.map((ev) => ev.seq), 'past the last nudge the alarm asks nothing').toEqual([1]);
+  expect(waking.map((ev) => ev.cursor), 'past the last nudge the alarm asks nothing').toEqual([at(1)]);
   expect(formatPush(room, waking), 'the agent is told how to nudge the worker').toMatch(
     /task overdue in #dagger-tack \(task_id=t-1, alarm 1\) \[check: a2a_call GetTask[^\]]*\]: no check-in from <narrow-copper> for 10 min/,
   );
 });
 
 test('a gap is posted with the batch, since the lost events may have asked something of the agent', () => {
-  const gap = { event: 'gap', missed_before: 40 };
-  const withEvents = formatPush(room, [{ seq: 41, event: 'message', author: 'narrow-copper', body: 'hi' }], gap);
+  const gap = { event: 'gap', missed_before: at(40) };
+  const withEvents = formatPush(room, [{ cursor: at(41), event: 'message', author: 'narrow-copper', body: 'hi' }], gap);
   expect(withEvents.split('\n')[0], 'the loss comes first').toBe('💬 #dagger-tack: some older events were lost');
   expect(withEvents, 'the events follow it').toMatch(/<narrow-copper>: hi/);
   const alone = formatPush(room, [], gap);
@@ -237,10 +239,10 @@ test('a brief sent before the pusher started is posted and confirmed once the po
       acks.push(args[args.indexOf('--through') + 1] ?? '');
       return { ok: true, stdout: '{"ok":true}' };
     }
-    if (args.includes('--watch')) {
+    if (args.includes('--push')) {
       watches += 1;
       if (watches === 1) {
-        return { ok: true, stdout: JSON.stringify({ events: [{ seq: 4, event: 'message', author: 'lead', body: 'start', wakes: true }] }) };
+        return { ok: true, stdout: JSON.stringify({ events: [{ cursor: at(4), event: 'message', author: 'lead', body: 'start', wakes: true }], confirm: at(4) }) };
       }
       return parkedPoll(signal);
     }
@@ -251,14 +253,14 @@ test('a brief sent before the pusher started is posted and confirmed once the po
   pusher.stop();
   expect(sent, 'the early brief reaches the conversation').toHaveLength(1);
   expect(sent[0]).toMatch(/<lead>: start/);
-  expect(acks, 'the daemon marks it read once the post landed').toEqual(['4']);
+  expect(acks, 'the daemon marks it read once the post landed').toEqual([at(4)]);
 });
 
 test('the pusher outlives the daemon of its room, to watch the room the agy process joins next', async () => {
   const joined = { gossip: 'goneroom0001', nickname: 'me', pid: 8 };
   const { pusher } = testPusher(async (args) => {
     if (args[0] === 'session') return { ok: true, stdout: JSON.stringify({ sessions: [joined] }) };
-    if (args.includes('--watch')) return { ok: true, stdout: '{"shutdown":true}' };
+    if (args.includes('--push')) return { ok: true, stdout: '{"shutdown":true}' };
     return { ok: true, stdout: '[]' };
   });
   void pusher.run();
@@ -292,7 +294,7 @@ test('a daemon that dies with no shutdown answer frees the pusher for the next r
   const polled: string[] = [];
   const { pusher } = testPusher(async (args) => {
     if (args[0] === 'session') return session;
-    if (args.includes('--watch')) polled.push(args[args.indexOf('--gossip') + 1] ?? '');
+    if (args.includes('--push')) polled.push(args[args.indexOf('--gossip') + 1] ?? '');
     return { ok: false, stdout: '' };
   });
   try {

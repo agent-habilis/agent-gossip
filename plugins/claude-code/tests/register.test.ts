@@ -42,6 +42,17 @@ import {
   rememberToolInput,
 } from '../hooks/register';
 
+/** A cursor of the mock daemon: the event `seq` of it. */
+const at = (seq: number) => `000000000000000a.${seq}`;
+
+/** The `confirm` that the daemon puts in a watch answer with these events. */
+const confirmOf = (events: unknown[]) => {
+  const rows = events as { cursor?: string; missed_before?: string }[];
+  const newest = rows.findLast((row) => row.cursor)?.cursor;
+  const gap = rows.find((row) => row.missed_before)?.missed_before;
+  return newest ?? (gap ? at(Number(gap.split('.')[1]) - 1) : null);
+};
+
 const DEFAULT_SCROLL = {
   offset: 0,
   total: 0,
@@ -180,32 +191,33 @@ test('the header shows the role of the session as it is', () => {
   expect(formatAbovePromptText(room)).toBe('💬 on #dawn-abyss as <equal-stoop> with 4 peers');
 });
 
-test('a watch answer is read once for every harness: repeats, gaps, notices and the seq to ack', () => {
-  const watched = (events: unknown[], tasks?: unknown[]) => JSON.stringify({ events, ...(tasks ? { tasks } : {}) });
+test('a watch answer is read once for every harness: repeats, gaps, notices and the cursor to ack', () => {
+  const watched = (events: unknown[], tasks?: unknown[]) =>
+    JSON.stringify({ events, confirm: confirmOf(events), ...(tasks ? { tasks } : {}) });
   const row = { id: 't-1', peer: 'bob', direction: 'sent', state: 'working' };
   const answer = watched(
     [
-      { event: 'gap', missed_before: 10 },
-      { seq: 11, event: 'message', type: 'presence', subtype: 'joined', author: 'bob', display: '💬 <bob> has joined' },
-      { seq: 12, event: 'message', type: 'msg', author: 'bob', to: 'alice', display: '💬 <bob> → <alice>: hi', wakes: true, repeat: true },
+      { event: 'gap', missed_before: at(10) },
+      { cursor: at(11), event: 'message', type: 'presence', subtype: 'joined', author: 'bob', display: '💬 <bob> has joined' },
+      { cursor: at(12), event: 'message', type: 'msg', author: 'bob', to: 'alice', display: '💬 <bob> → <alice>: hi', wakes: true, repeat: true },
     ],
     [row],
   );
   const batch = readWatchAnswer(answer, 'alice');
   expect(batch?.tasks, "the daemon's task list comes with the events").toEqual([row]);
-  expect(batch?.gap?.missed_before, 'a gap reported for the first time is logged').toBe(10);
-  expect(batch?.fresh.map((ev) => ev.seq), 'a repeat is not applied or logged again').toEqual([11]);
-  expect(batch?.waking.map((ev) => ev.seq), 'a turn still to deliver stays in the turn').toEqual([12]);
-  expect(batch?.through, 'the ack covers the batch').toBe(12);
+  expect(batch?.gap?.missed_before, 'a gap reported for the first time is logged').toBe(at(10));
+  expect(batch?.fresh.map((ev) => ev.cursor), 'a repeat is not applied or logged again').toEqual([at(11)]);
+  expect(batch?.waking.map((ev) => ev.cursor), 'a turn still to deliver stays in the turn').toEqual([at(12)]);
+  expect(batch?.confirm, 'the ack covers the batch').toBe(at(12));
   expect(batch?.roomChanged, 'a join changes the header').toBe(true);
 
-  const gapOnly = readWatchAnswer(watched([{ event: 'gap', missed_before: 40 }]), 'alice');
+  const gapOnly = readWatchAnswer(watched([{ event: 'gap', missed_before: at(40) }]), 'alice');
   expect(gapOnly?.tasks, 'an answer with no list leaves the task list as it is').toBeNull();
-  expect(gapOnly?.through, 'a gap alone is confirmed up to the seq before it').toBe(39);
+  expect(gapOnly?.confirm, 'a gap alone is confirmed up to the event before it').toBe(at(39));
   expect(gapOnly?.ackWithoutTurn, 'a gap is confirmed with no turn').toBe(true);
-  const repeatedGap = readWatchAnswer(watched([{ event: 'gap', missed_before: 40, repeat: true }]), 'alice');
+  const repeatedGap = readWatchAnswer(watched([{ event: 'gap', missed_before: at(40), repeat: true }]), 'alice');
   expect(repeatedGap?.gap, 'a gap reported before is not logged again').toBeNull();
-  expect(repeatedGap?.anyGap?.missed_before, 'a harness that posts the gap in its turn still sees it').toBe(40);
+  expect(repeatedGap?.anyGap?.missed_before, 'a harness that posts the gap in its turn still sees it').toBe(at(40));
 
   expect(readWatchAnswer('{"shutdown":true}', 'alice')?.shutdown, 'a stopped daemon ends the watch').toBe(true);
   expect(readWatchAnswer('{"ok":false,"error":"x"}', 'alice'), 'an error is no batch: the loop retries').toBeNull();
@@ -252,28 +264,28 @@ test('only the events the daemon marks as waking, and none of this agent, start 
   const inbound = splitPolledEvents(
     [
       {
-        seq: 1,
+        cursor: at(1),
         event: 'message',
         author: 'wager-honey',
         display: '💬️ <wager-honey>: my own echo',
         wakes: true,
       },
       {
-        seq: 2,
+        cursor: at(2),
         event: 'message',
         author: 'apex-raven',
         display: '💬️ <apex-raven> → <wager-honey>: hi',
         wakes: true,
       },
       {
-        seq: 3,
+        cursor: at(3),
         event: 'receipt',
         author: 'apex-raven',
         is_visible: false,
         wakes: false,
       },
       {
-        seq: 4,
+        cursor: at(4),
         event: 'task',
         author: 'apex-raven',
         task_id: 't-1',
@@ -283,7 +295,7 @@ test('only the events the daemon marks as waking, and none of this agent, start 
         wakes: false,
       },
       {
-        seq: 5,
+        cursor: at(5),
         event: 'task',
         author: 'apex-raven',
         task_id: 't-1',
@@ -306,18 +318,18 @@ test('only the events the daemon marks as waking, and none of this agent, start 
 
 test("a peer that took this agent's nickname still wakes it: the daemon's self wins over the name", () => {
   const events = [
-    { seq: 1, event: 'message', author: 'wager-honey', body: 'from another key', self: false, wakes: true },
-    { seq: 2, event: 'message', author: 'wager-honey', body: 'my own echo', self: true, wakes: true },
-    { seq: 3, event: 'task', author: 'wager-honey', task_id: 't-9', kind: 'message', body: 'brief', self: false, wakes: true },
+    { cursor: at(1), event: 'message', author: 'wager-honey', body: 'from another key', self: false, wakes: true },
+    { cursor: at(2), event: 'message', author: 'wager-honey', body: 'my own echo', self: true, wakes: true },
+    { cursor: at(3), event: 'task', author: 'wager-honey', task_id: 't-9', kind: 'message', body: 'brief', self: false, wakes: true },
   ];
-  expect(splitPolledEvents(events, 'wager-honey').waking.map((ev) => ev.seq)).toEqual([1, 3]);
+  expect(splitPolledEvents(events, 'wager-honey').waking.map((ev) => ev.cursor)).toEqual([at(1), at(3)]);
 });
 
 test('presence is a notice for the transcript even when the daemon marks it as waking', () => {
   const { notices, waking } = splitPolledEvents(
     [
       {
-        seq: 1,
+        cursor: at(1),
         event: 'message',
         type: 'presence',
         author: 'canopy-alloy',
@@ -326,7 +338,7 @@ test('presence is a notice for the transcript even when the daemon marks it as w
         wakes: true,
       },
       {
-        seq: 2,
+        cursor: at(2),
         event: 'message',
         type: 'msg',
         author: 'canopy-alloy',
@@ -780,7 +792,8 @@ test('with the header hidden, a blank row still sits above the task list', async
       if (longPolls > 1) return ran('', 1);
       return ran(
         JSON.stringify({
-          events: [{ seq: 1, event: 'task', task_id: 't-8', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false }],
+          confirm: at(1),
+          events: [{ cursor: at(1), event: 'task', task_id: 't-8', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false }],
           tasks: [{ id: 't-8', peer: 'lead', direction: 'received', state: 'submitted', label: 'count files' }],
         }),
       );
@@ -908,7 +921,8 @@ for (const hidden of [false, true]) {
         if (longPolls === 1) {
           return ran(
             JSON.stringify({
-              events: [{ seq: 1, event: 'task', task_id: 't-9', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false }],
+              confirm: at(1),
+              events: [{ cursor: at(1), event: 'task', task_id: 't-9', author: 'lead', to: 'alice', kind: 'message', label: 'count files', self: false }],
               tasks: [{ id: 't-9', peer: 'lead', direction: 'received', state: 'submitted', label: 'count files' }],
             }),
           );
@@ -960,14 +974,14 @@ test('a refresh asked during a run gets one more run after it, shared by every c
 });
 
 /**
- * A daemon for the watch loop: each `poll --watch` gets the next answer of `answers` (a batch, or a
+ * A daemon for the watch loop: each `poll --push` gets the next answer of `answers` (a batch, or a
  * promise to settle later), then the empty answer of a quiet park; each `ack` is recorded.
  */
 function answerWatch(
   on: On,
   room: Record<string, unknown> | (() => Record<string, unknown> | null),
   answers: Array<unknown[] | { events: unknown[]; tasks?: TaskRow[] } | Promise<ReturnType<typeof ran>>>,
-  seen: { watches: number; acks: number[] },
+  seen: { watches: number; acks: string[] },
 ): void {
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
   on('process.run', (_$, event) => {
@@ -976,14 +990,15 @@ function answerWatch(
       const current = typeof room === 'function' ? room() : room;
       return ran(JSON.stringify({ sessions: current ? [current] : [] }));
     }
-    if (argv[1] === 'poll' && argv.includes('--watch')) {
+    if (argv[1] === 'poll' && argv.includes('--push')) {
       const answer = answers[seen.watches];
       seen.watches += 1;
       if (answer instanceof Promise) return answer;
-      return ran(JSON.stringify(Array.isArray(answer) ? { events: answer } : (answer ?? { events: [] })));
+      const batch = Array.isArray(answer) ? { events: answer } : (answer ?? { events: [] });
+      return ran(JSON.stringify({ ...batch, confirm: confirmOf(batch.events) }));
     }
     if (argv[1] === 'ack') {
-      seen.acks.push(Number(argv[argv.indexOf('--through') + 1]));
+      seen.acks.push(argv[argv.indexOf('--through') + 1] ?? '');
       return ran('{"ok":true}');
     }
     return ran('');
@@ -993,9 +1008,9 @@ function answerWatch(
 test('a room joined mid-session delivers its first brief, with no seed to swallow it', async ($, on) => {
   const clock = mock.clock(on);
   let joined = false;
-  const seen = { watches: 0, acks: [] as number[] };
+  const seen = { watches: 0, acks: [] as string[] };
   const submitted: string[] = [];
-  const brief = { seq: 2, event: 'message', type: 'msg', author: 'lead', display: '💬 <lead> → <alice>: your part', wakes: true };
+  const brief = { cursor: at(2), event: 'message', type: 'msg', author: 'lead', display: '💬 <lead> → <alice>: your part', wakes: true };
   answerWatch(on, () => (joined ? { gossip: 'lateroom0001', nickname: 'alice', pid: 79 } : null), [[brief]], seen);
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
@@ -1011,14 +1026,14 @@ test('a room joined mid-session delivers its first brief, with no seed to swallo
 
   expect(submitted).toHaveLength(1);
   expect(submitted[0]).toContain('your part');
-  expect(seen.acks, 'the delivered turn is confirmed').toEqual([2]);
+  expect(seen.acks, 'the delivered turn is confirmed').toEqual([at(2)]);
 });
 
 test('a waking batch that Claude Code drops is not confirmed', async ($, on) => {
   const clock = mock.clock(on);
-  const seen = { watches: 0, acks: [] as number[] };
+  const seen = { watches: 0, acks: [] as string[] };
   const submitted: string[] = [];
-  const hi = { seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true };
+  const hi = { cursor: at(3), event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true };
   answerWatch(on, { gossip: 'droproom0001', nickname: 'alice', pid: 78 }, [[hi]], seen);
   on('prompt.submit', (_$, event) => {
     submitted.push(event.text);
@@ -1039,7 +1054,7 @@ test('a waking batch that Claude Code drops is not confirmed', async ($, on) => 
 test('a task that a peer ends as completed, failed, rejected or canceled wakes Claude', () => {
   const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
   const ended = ['completed', 'failed', 'rejected', 'canceled'].map((state, index) => ({
-    seq: index + 1,
+    cursor: at(index + 1),
     event: 'task',
     author: 'bob-ray',
     task_id: `t-${state}`,
@@ -1062,9 +1077,9 @@ test('a task that a peer ends as completed, failed, rejected or canceled wakes C
 test('task_timeout, checkin_due and task_gap wake Claude with a readable line', () => {
   const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
   const events = [
-    { seq: 1, event: 'task_timeout', task_id: 't-1', reason: 'peer-left', is_visible: false, wakes: true },
+    { cursor: at(1), event: 'task_timeout', task_id: 't-1', reason: 'peer-left', is_visible: false, wakes: true },
     {
-      seq: 2,
+      cursor: at(2),
       event: 'checkin_due',
       task_id: 't-2',
       peer: 'carol-fen',
@@ -1073,7 +1088,7 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
       wakes: true,
     },
     {
-      seq: 3,
+      cursor: at(3),
       event: 'task_gap',
       task_id: 't-3',
       peer: 'dave-oak',
@@ -1099,7 +1114,7 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
 test('a waking task_overdue asks Claude to act, and a quiet one stays a transcript line', () => {
   const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
   const overdue = (seq: number, fields: Record<string, unknown>) => ({
-    seq,
+    cursor: at(seq),
     event: 'task_overdue',
     task_id: `t-${seq}`,
     peer: 'bob-ray',
@@ -1116,8 +1131,8 @@ test('a waking task_overdue asks Claude to act, and a quiet one stays a transcri
     overdue(5, { alarm: 1, waiting: 'user', wakes: false }),
   ];
   const { notices, waking } = splitPolledEvents(events, 'alice');
-  expect(waking.map((ev) => ev.seq)).toEqual([1, 2, 3]);
-  expect(notices.map((ev) => ev.seq), 'past the last nudge, or waiting on the user, it is only shown').toEqual([4, 5]);
+  expect(waking.map((ev) => ev.cursor)).toEqual([at(1), at(2), at(3)]);
+  expect(notices.map((ev) => ev.cursor), 'past the last nudge, or waiting on the user, it is only shown').toEqual([at(4), at(5)]);
 
   expect(formatPushPrompt(room, waking).split('\n')).toEqual([
     '💬 task overdue in #cairn-trace (task_id=t-1, alarm 1) [check: a2a_call GetTask, then a follow-up on the task asking for a check-in]: no check-in from <bob-ray> for 10 min',
@@ -1130,7 +1145,7 @@ test('nickname_held wakes Claude and events_lost is logged', () => {
   const { notices, waking } = splitPolledEvents(
     [
       {
-        seq: 1,
+        cursor: at(1),
         event: 'nickname_held',
         nickname: 'calm-otter',
         display: '`calm-otter` is held by another member',
@@ -1138,7 +1153,7 @@ test('nickname_held wakes Claude and events_lost is logged', () => {
         wakes: true,
       },
       {
-        seq: 2,
+        cursor: at(2),
         event: 'events_lost',
         lost: 9,
         display: '💬️ 9 events were lost before the poll history',
@@ -1153,7 +1168,7 @@ test('nickname_held wakes Claude and events_lost is logged', () => {
 });
 
 test('an approved task_gap takes no turn', () => {
-  const gap = { seq: 1, event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'completed', approved: true, is_visible: false, wakes: false };
+  const gap = { cursor: at(1), event: 'task_gap', task_id: 't-1', peer: 'bob-ray', state: 'completed', approved: true, is_visible: false, wakes: false };
   const { notices, waking } = splitPolledEvents([gap] as never, 'alice');
   expect([notices.length, waking.length], 'the agent sent the approval, so the end is no news').toEqual([0, 0]);
 });
@@ -1296,7 +1311,7 @@ test('a watcher whose room left and came back stops, and leaves its successor ru
   await $.command.run(status);
   await clock.settle();
   firstLongPoll.resolve(
-    ran(JSON.stringify({ events: [{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true }] })),
+    ran(JSON.stringify({ events: [{ cursor: at(5), event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true }], confirm: at(5) })),
   );
   await clock.settle();
   const pollsBeforeRetry = longPolls;
@@ -1310,7 +1325,7 @@ test('a watcher whose room left and came back stops, and leaves its successor ru
 
 test('a gap marker logs the loss, is not an event, and is confirmed with no turn', async ($, on) => {
   const clock = mock.clock(on);
-  const seen = { watches: 0, acks: [] as number[] };
+  const seen = { watches: 0, acks: [] as string[] };
   const logged: string[] = [];
   const appended: string[] = [];
   const submitted: string[] = [];
@@ -1319,8 +1334,8 @@ test('a gap marker logs the loss, is not an event, and is confirmed with no turn
     { gossip: 'gaproom00001', nickname: 'alice', pid: 93 },
     [
       [
-        { event: 'gap', missed_before: 40, lost_to_bytes: 2, lost_bytes: 900 },
-        { seq: 40, event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
+        { event: 'gap', missed_before: at(40), lost_to_bytes: 2, lost_bytes: 900 },
+        { cursor: at(40), event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
       ],
     ],
     seen,
@@ -1351,15 +1366,15 @@ test('a gap marker logs the loss, is not an event, and is confirmed with no turn
   expect(gapLine).toContain('900 bytes');
   expect(submitted).toEqual([]);
   expect(appended).toEqual([gapLine, '💬 <bob> has joined in #gaproom00001']);
-  expect(seen.acks, 'the gap is confirmed through the batch, so the daemon stops reporting it').toEqual([40]);
+  expect(seen.acks, 'the gap is confirmed through the batch, so the daemon stops reporting it').toEqual([at(40)]);
 });
 
 test('a dropped batch is submitted again and confirmed once Claude takes it', async ($, on) => {
   const clock = mock.clock(on);
-  const seen = { watches: 0, acks: [] as number[] };
+  const seen = { watches: 0, acks: [] as string[] };
   const submitted: string[] = [];
   const hi = (repeat: boolean) => ({
-    seq: 3, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true, ...(repeat ? { repeat } : {}),
+    cursor: at(3), event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true, ...(repeat ? { repeat } : {}),
   });
   answerWatch(on, { gossip: 'takeroom0001', nickname: 'alice', pid: 94 }, [[hi(false)], [hi(true)]], seen);
   on('prompt.submit', (_$, event) => {
@@ -1374,7 +1389,7 @@ test('a dropped batch is submitted again and confirmed once Claude takes it', as
   await $.session.end({ sessionId: 'take' } as never);
 
   expect(submitted, 'the repeat of the dropped turn is delivered').toHaveLength(2);
-  expect(seen.acks, 'only the turn that entered is confirmed').toEqual([3]);
+  expect(seen.acks, 'only the turn that entered is confirmed').toEqual([at(3)]);
 });
 
 test('a watcher logs presence and events_lost lines and does not wake Claude', async ($, on) => {
@@ -1395,8 +1410,8 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
       return ran(
         JSON.stringify({
           events: [
-            { seq: 1, event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
-            { seq: 2, event: 'events_lost', lost: 9, display: '💬️ 9 events were lost before the poll history' },
+            { cursor: at(1), event: 'message', type: 'presence', author: 'bob', display: '💬 <bob> has joined' },
+            { cursor: at(2), event: 'events_lost', lost: 9, display: '💬️ 9 events were lost before the poll history' },
           ],
         }),
       );
@@ -1430,19 +1445,19 @@ test('a watcher logs presence and events_lost lines and does not wake Claude', a
 
 test('a gap notice is logged once while its waking batch waits for Claude', async ($, on) => {
   const clock = mock.clock(on);
-  const seen = { watches: 0, acks: [] as number[] };
+  const seen = { watches: 0, acks: [] as string[] };
   const logged: string[] = [];
   const appended: string[] = [];
   const submitted: string[] = [];
   const hi = (repeat: boolean) => ({
-    seq: 40, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true, ...(repeat ? { repeat } : {}),
+    cursor: at(40), event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: hi', wakes: true, ...(repeat ? { repeat } : {}),
   });
   answerWatch(
     on,
     { gossip: 'gapretry0001', nickname: 'alice', pid: 96 },
     [
-      [{ event: 'gap', missed_before: 40 }, hi(false)],
-      [{ event: 'gap', missed_before: 40, repeat: true }, hi(true)],
+      [{ event: 'gap', missed_before: at(40) }, hi(false)],
+      [{ event: 'gap', missed_before: at(40), repeat: true }, hi(true)],
     ],
     seen,
   );
@@ -1469,14 +1484,14 @@ test('a gap notice is logged once while its waking batch waits for Claude', asyn
   expect(submitted).toHaveLength(2);
   expect(logged.filter((line) => line.includes('older events were lost'))).toHaveLength(1);
   expect(appended.filter((line) => line.includes('older events were lost')), 'the transcript gets the notice once too').toHaveLength(1);
-  expect(seen.acks).toEqual([40]);
+  expect(seen.acks).toEqual([at(40)]);
 });
 
 test('a watcher of a room that left delivers nothing when its watch answers late', async ($, on) => {
   const clock = mock.clock(on);
   let room: 'a' | 'b' = 'a';
   const lateA = deferred<ReturnType<typeof ran>>();
-  const seen = { watches: 0, acks: [] as number[] };
+  const seen = { watches: 0, acks: [] as string[] };
   const submitted: string[] = [];
   answerWatch(
     on,
@@ -1500,7 +1515,7 @@ test('a watcher of a room that left delivers nothing when its watch answers late
   await $.command.run(status);
   await clock.settle();
   lateA.resolve(
-    ran(JSON.stringify({ events: [{ seq: 5, event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: late', wakes: true }] })),
+    ran(JSON.stringify({ events: [{ cursor: at(5), event: 'message', type: 'msg', author: 'bob', display: '💬 <bob> → <alice>: late', wakes: true }], confirm: at(5) })),
   );
   await clock.settle();
   await $.session.end({ sessionId: 'revoke-first' } as never);
@@ -1511,9 +1526,9 @@ test('a watcher of a room that left delivers nothing when its watch answers late
 
 test("a dropped batch that comes back as a repeat is submitted, and the task list keeps the daemon's order", async ($, on) => {
   const clock = mock.clock(on);
-  const seen = { watches: 0, acks: [] as number[] };
+  const seen = { watches: 0, acks: [] as string[] };
   const brief = (seq: number, taskId: string, label: string, repeat = false) => ({
-    seq, event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true,
+    cursor: at(seq), event: 'task', task_id: taskId, author: 'bob', to: 'alice', kind: 'message', label, self: false, wakes: true,
     ...(repeat ? { repeat } : {}),
   });
   // The second answer brings alpha back alone, as a repeat: the list still ranks gamma, the newer, first.
@@ -1564,7 +1579,7 @@ test('a new session starts with no task of the last one, even when its first loo
     }
     // The daemon serves the stale brief once: a watch never shows a quiet event twice.
     const first = !sessionFails && !staleServed;
-    if (argv[1] === 'poll' && argv.includes('--watch') && first) {
+    if (argv[1] === 'poll' && argv.includes('--push') && first) {
       staleServed = true;
       const stale = { id: 't-old', peer: 'bob', direction: 'received', state: 'working', label: 'stale' };
       return ran(JSON.stringify({ events: [], tasks: [stale] }));
@@ -1632,7 +1647,7 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   const room = { gossip: 'room-1', name: 'cairn-trace', nickname: 'alice' } as never;
   const parked = {
     event: 'task',
-    seq: 1,
+    cursor: at(1),
     task_id: 't-1',
     author: 'bob-ray',
     kind: 'status-update',
@@ -1655,7 +1670,7 @@ test('a park that only a reply showed is pushed once as a park, with nothing owe
   const room = { gossip: 'room-1', name: 'cairn-trace', nickname: 'alice' } as never;
   const gap = {
     event: 'task_gap',
-    seq: 3,
+    cursor: at(3),
     task_id: 't-2',
     peer: 'bob-ray',
     state: 'working',

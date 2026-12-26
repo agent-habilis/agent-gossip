@@ -563,7 +563,7 @@ mod tests {
         assert_eq!(
             refusal_of(None).as_deref(),
             Some(
-                "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again"
+                "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again, and restart the session of your agent"
             ),
             "a daemon that names no number is one of another version"
         );
@@ -573,7 +573,7 @@ mod tests {
     fn a_daemon_with_another_ipc_number_is_not_used() {
         let other = u64::from(IPC_VERSION) + 1;
         let expected = format!(
-            "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {IPC_VERSION}): leave the gossip, then join it again"
+            "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {IPC_VERSION}): leave the gossip, then join it again, and restart the session of your agent"
         );
 
         assert_eq!(
@@ -593,6 +593,7 @@ mod tests {
     use habilis_network::protocol::MeshId;
 
     use super::{InfoResponse, JoinCommand};
+    use crate::a2a::after::After;
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::ipc_frame::IPC_VERSION;
     use crate::a2a::poll_read::PollRead;
@@ -684,7 +685,7 @@ mod tests {
         );
         let long = IpcCommand::Poll {
             mesh: mesh.clone(),
-            read: PollRead::new(Some(0), true, false),
+            read: PollRead::new(Some(After::Start), true, false),
         };
         assert!(
             super::reply_limit(&tuning, &long) >= Duration::from_secs(60) + slack,

@@ -18,6 +18,7 @@ use super::join_config::{CreateConfig, JoinConfig, TopicConfig};
 use super::session_error::SessionError;
 use super::spawn_env::{SpawnEnv, create_setup, join_setup, topic_setup};
 use crate::a2a::a2a_app::SurfacedIo;
+use crate::a2a::after::After;
 use crate::a2a::surfaced_event::PollBatch;
 use crate::emission::{Output, OutputEvent, PingPeer, capture_events};
 
@@ -290,12 +291,12 @@ impl MeshSession {
         self.core.meta_get().await.map(|view| view.document)
     }
 
-    /// Poll the surfaced-event history after the `after` seq cursor (`None`
+    /// Poll the surfaced-event history after `after` (`None`
     /// for the full buffered window). Join-horizon filtered. A pull
     /// alternative to the [`MeshSession::messages`] live subscription that
     /// surfaces *every* event kind (chat, presence, task legs, and the
     /// transient `ping_report` / `peer_timeout` / … events), each tagged with
-    /// its surfacing `seq` — pass the last returned `seq` as the next `after`.
+    /// its cursor — pass the last returned `cursor` as the next `after`.
     ///
     /// `long` long-polls: when the buffer is empty, park the read up to the
     /// server cap (~60s), returning early on the first new event — an empty
@@ -303,14 +304,14 @@ impl MeshSession {
     /// again. `false` is the immediate read.
     ///
     /// Check `PollBatch::missed_before`: when
-    /// set, the cursor aged out of the ring and every event below that seq was
+    /// set, the cursor aged out of the ring and every event before it was
     /// lost. Re-baseline on the returned window.
     ///
     /// # Errors
     /// Fails if the event loop has stopped or dropped the response.
     pub async fn fetch(
         &self,
-        after: Option<u64>,
+        after: Option<After>,
         // true long-polls up to the server cap when the buffer is empty; false reads at once.
         long: bool,
     ) -> Result<PollBatch, SessionError> {

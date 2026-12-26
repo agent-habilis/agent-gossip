@@ -749,7 +749,7 @@ COMMANDS
               transient events (ping_report, peer_timeout/return,
               task_timeout, task_overdue, checkin_due, task_gap) — each carrying its pre-built display
               string, its is_visible print decision, its self flag, a
-              leading seq, and wakes after it: whether a harness plugin
+              leading cursor, and wakes after it: whether a harness plugin
               that pushes events into the agent's turn hands it this one
               (a message or task message from a peer, a task that asks
               for input or review or ended without a result, a task
@@ -762,13 +762,13 @@ COMMANDS
 
               The daemon tracks the read cursor. A plain poll returns
               everything it has not yet served to a plain poll and remembers
-              where you are — no sequence numbers to carry between calls. If
+              where you are — no cursor to carry between calls. If
               unread events aged out of the ring before being served, the
               response leads with
 
-                  {"event":"gap","missed_before":SEQ}
+                  {"event":"gap","missed_before":"CURSOR"}
 
-              — every event below that seq was evicted unread and is gone;
+              — every event before that cursor was evicted unread and is gone;
               the daemon re-baselines automatically. When the ring also
               dropped events because it held too many bytes of body, the
               line adds "lost_to_bytes":EVENTS,"lost_bytes":BYTES: how many
@@ -823,16 +823,26 @@ COMMANDS
 
               Each member keeps the most recent ~1000 surfaced events; a single
               poll returns at most that many. Only events from your join onward
-              are surfaced (see "JOIN HORIZON"). A hidden --after SEQ flag
-              performs a stateless replay of everything past SEQ for
-              debugging/recovery.
+              are surfaced (see "JOIN HORIZON"). A hidden --after flag
+              performs a stateless replay for debugging/recovery: it takes a
+              cursor, or start for the first event that the daemon holds. When
+              events after the cursor aged out, the answer leads with the gap
+              line; start names no position, so it gets none.
 
-              A SEQ counts only for the daemon that gave it. A daemon starts
-              its numbers at a point that it draws at random, so a SEQ is a
-              large number. A SEQ below the first number of this daemon, or
-              above its newest one, has read nothing: --after SEQ replays
-              from the first event, and `ack --through SEQ` does nothing. A
-              SEQ from before a restart is almost always such a number.
+              A cursor is DAEMON.SEQ, such as 9f3c0a6b51d2e874.12: 16 hex
+              digits that the daemon draws at its start and that name it, and
+              the number of the event at that daemon, counted from 1; 0 is the
+              position before the first one. No other form is taken. A cursor
+              of another daemon, as one from before a restart, has read
+              nothing: --after replays from the first event that the daemon
+              holds, and the answer leads with a line
+              {"event":"other_daemon","cursor":CURSOR}, whose cursor the next
+              read can wait on. `ack --through` confirms nothing and answers
+              with "other_daemon":true. `ack --through` of position 0 also
+              confirms nothing, and is no error. A cursor of this daemon with a
+              number above its newest event is one that the daemon did not give:
+              --after replays from the first event that it holds, with no such
+              line, and `ack --through` of it confirms nothing.
 
        ping --gossip GOSSIP --nickname NAME
               Measure round-trip time to every peer. Short-lived and
@@ -1790,7 +1800,7 @@ JSON EVENTS
        events_lost
               The daemon dropped events before they reached the poll history,
               because a burst was larger than its feed channel. It takes the
-              place of the lost events in the history, so it has a seq. lost
+              place of the lost events in the history, so it has a cursor. lost
               is how many events were dropped. display is the line to show.
 
                  {"event":"events_lost","lost":9216,
@@ -2152,8 +2162,15 @@ MCP SERVER
        it. The CLI and the MCP tools also read the number of a daemon before
        they use it. In each case you read: "the daemon of this gossip is from
        another version of agent-gossip: leave the gossip, then join it
-       again". A join of the MCP tools does not reuse such a daemon. leave
-       and leave_gossip work with each daemon.
+       again, and restart the session of your agent". A join of the MCP
+       tools does not reuse such a daemon. leave and leave_gossip work with
+       each daemon.
+
+       After you replace the program, restart each open agent session: its
+       plugin and its tools are those of the program that started it. A
+       plugin that does not match the program shows a notice that says so,
+       about 1 each minute, until you restart the session.
+       An agy session that was open at the time gets no notice.
 
        PROMPTS
               The workflow playbooks are MCP prompts: orchestrate (argument
@@ -2310,8 +2327,8 @@ MCP SERVER
               Returns {"ok":true,"id":...,"refused_by":0,"peers":2}.
 
        fetch_messages
-              Retrieve new events. Args: after (optional explicit seq cursor;
-              usually omit and let the server track it); long (optional
+              Retrieve new events. Args: after (optional: the cursor of an
+              event, or start; usually omit and let the server track it); long (optional
               long-poll — park the read until new traffic arrives, up to the
               server's ~60s cap, instead of an immediate read; an empty batch
               at the cap just means the window elapsed quietly — call again);
@@ -2320,14 +2337,15 @@ MCP SERVER
               rings for them; for a view beside the agent, such as the inbox
               app). Returns:
 
-                 {"messages":[ ... ],"current_seq":<int-or-null>}
+                 {"messages":[ ... ],"current_cursor":<string-or-null>}
 
               Each entry is the same event object the live stream emits (chat,
               presence, task legs, and the transient events), carrying its
-              display, self flag, and seq. current_seq is the newest seq in the
-              batch (null when empty) — pass it as the next after, or just let
-              the implicit cursor track it. alive heartbeats are filtered out;
-              your own sends DO surface once (self:true), like the live stream.
+              display, self flag, and cursor. current_cursor is the newest cursor
+              in the batch (null when empty, unless "other_daemon" is set) —
+              pass it as the next after, or let the implicit cursor track it.
+              alive heartbeats are filtered out; your own sends DO surface once
+              (self:true), like the live stream.
 
        apply_state_merge
               Change the shared state. Args: merge (an RFC 7386 JSON Merge Patch
@@ -2385,13 +2403,15 @@ MCP SERVER
               ~200). Subsequent calls with no after: only new traffic — the
               cursor-less call advances the implicit cursor past what it
               returned. An explicit after is a non-mutating replay: it reads
-              from that seq without disturbing the implicit cursor (so a one-off
-              after:0 to inspect history won't desync the loop). A seq counts
-              only for the daemon that gave it: an after outside its numbers,
-              as one from before a restart almost always is, replays from the
-              first event. A correct idle
-              loop is simply fetch_messages(long:true) repeated — the call
-              parks until traffic arrives (an empty batch at ~60s just means
+              from there without disturbing the implicit cursor (so a one-off
+              after:"start" to inspect history will not desync the loop). A
+              cursor counts only for the daemon that gave it: the answer to a
+              cursor of another daemon, as one from before a restart, has
+              "other_daemon":true, replays from the first event that the daemon
+              holds, and names a current_cursor of this daemon also with no
+              event, for the next read to wait on. A correct
+              idle loop is simply fetch_messages(long:true) repeated — the
+              call parks until traffic arrives (an empty batch at ~60s means
               the window elapsed quietly), so no busy tick; your own sends
               surface once with self:true (skip them if you don't want the echo).
 

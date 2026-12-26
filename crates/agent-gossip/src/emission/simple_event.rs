@@ -5,6 +5,7 @@ use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, Prese
 use serde::Serialize;
 
 use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
+use crate::a2a::cursor::Cursor;
 use crate::a2a::{Waiting, ipc_command, node, status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
@@ -716,25 +717,27 @@ pub(super) fn format_state_json(
     )
 }
 
-/// Render a `seq`-tagged surfaced event to the exact stream JSON line.
+/// Render a surfaced event with its cursor to the exact stream JSON line.
 ///
-/// The daemon-local `seq` is flattened in as a leading field so a `poll` client can
-/// advance its `--after` cursor, then `wakes`: whether a harness plugin that
+/// The `cursor` is flattened in as a leading field so a `poll` client can
+/// give it back as `--after`, then `wakes`: whether a harness plugin that
 /// pushes events into the agent's turn should hand it this one (see
 /// `a2a::node::pushes`), so no plugin keeps its own copy of that rule.
 /// The body after them is byte-identical to the live `--output json` line for
 /// the same event (same [`event_json`] renderer) — the parity guarantee `poll`
 /// rests on. `None` for events that produce no JSON line.
 #[must_use]
-pub fn surfaced_event_json(seq: u64, event: &OutputEvent) -> Option<String> {
+pub fn surfaced_event_json(cursor: Cursor, event: &OutputEvent) -> Option<String> {
     let line = event_json(event)?;
     // `line` is a JSON object string starting with `{`. Splice the two fields
-    // right after the opening brace so `seq` leads and the rest is unchanged.
+    // right after the opening brace so `cursor` leads and the rest is unchanged.
     // (Re-parsing to a Value would reorder keys; the wire format pins order.)
     let rest = line.strip_prefix('{')?;
     let sep = if rest.starts_with('}') { "" } else { "," };
     let wakes = node::pushes(event);
-    Some(format!("{{\"seq\":{seq},\"wakes\":{wakes}{sep}{rest}"))
+    Some(format!(
+        "{{\"cursor\":\"{cursor}\",\"wakes\":{wakes}{sep}{rest}"
+    ))
 }
 
 /// Render an [`OutputEvent`] to the exact JSON line the daemon writes in `--output json` mode.

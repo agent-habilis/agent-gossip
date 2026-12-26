@@ -1,5 +1,6 @@
 //! Integration tests for read receipts and the reader bell of a peer.
 
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures as common;
@@ -40,7 +41,7 @@ fn receipts(mesh: &str, nickname: &str, after: Option<&str>) -> Vec<(String, Str
 fn wait_for_read_receipt(mesh: &str, nickname: &str, id: &str) -> bool {
     let deadline = Instant::now() + MSG_TIMEOUT;
     while Instant::now() < deadline {
-        if receipts(mesh, nickname, Some("0"))
+        if receipts(mesh, nickname, Some("start"))
             .iter()
             .any(|(seen, state)| seen == id && state == "read")
         {
@@ -66,7 +67,7 @@ fn poll_until_served(mesh: &str, nickname: &str, after: Option<&str>, body: &str
 }
 
 fn reads_of(mesh: &str, nickname: &str, id: &str) -> usize {
-    receipts(mesh, nickname, Some("0"))
+    receipts(mesh, nickname, Some("start"))
         .iter()
         .filter(|(seen, state)| seen == id && state == "read")
         .count()
@@ -132,7 +133,7 @@ fn a_re_read_with_after_sends_no_second_read_receipt() {
         "the first message gets its read receipt"
     );
 
-    let _ = cli_poll(&mesh, &bob.nickname, Some("0"));
+    let _ = cli_poll(&mesh, &bob.nickname, Some("start"));
     // Barrier: a later msg, read after the re-read. Its read receipt is sent
     // after any second receipt the re-read could have caused.
     let barrier = msg_id(&mesh, &alice.nickname, &bob.nickname, "barrier");
@@ -230,8 +231,9 @@ fn a_peer_that_does_not_answer_gets_no_reader_and_peers_stays_fast() {
 
 /// Counts from seq 0, so the count does not depend on what was served before.
 fn poll_len(mesh: &str, nickname: &str) -> usize {
-    let events: Vec<serde_json::Value> = serde_json::from_str(&cli_poll(mesh, nickname, Some("0")))
-        .expect("poll prints a JSON array");
+    let events: Vec<serde_json::Value> =
+        serde_json::from_str(&cli_poll(mesh, nickname, Some("start")))
+            .expect("poll prints a JSON array");
     events.len()
 }
 
@@ -272,4 +274,48 @@ async fn a_parked_in_process_fetch_counts_as_a_bell() {
         Some(serde_json::Value::Bool(true)),
         "a parked in-process fetch must read as bell:true, got {seen:?}"
     );
+}
+
+/// A plugin that is older than the program calls `poll --watch`. Its session reads no other answer, so the
+/// call asks the daemon for nothing: the notice is all, and each event stays unread.
+#[test]
+fn a_watch_call_gets_a_restart_notice_and_reads_nothing() {
+    let (alice, bob, mesh) = pair("rl-watch");
+    msg_id(&mesh, &alice.nickname, &bob.nickname, "for-bob");
+    poll_until_served(&mesh, &bob.nickname, Some("start"), "for-bob");
+
+    let started = Instant::now();
+    let calls = [bob.nickname.as_str(), "nobody-runs-this"].map(|nickname| {
+        let mut call = common::test_cmd();
+        call.args(["poll", "--gossip", &mesh, "--nickname", nickname, "--watch"]);
+        call.stdout(Stdio::piped())
+            .spawn()
+            .expect("the test binary spawns")
+    });
+    let answers = calls.map(|call| call.wait_with_output().expect("the call ends"));
+    let waited = started.elapsed();
+
+    assert!(
+        cli_poll(&mesh, &bob.nickname, None).contains("for-bob"),
+        "the watch call took the news of the daemon"
+    );
+    assert!(
+        waited >= Duration::from_secs(60),
+        "an old plugin calls again at once, so the call waits: {waited:?}"
+    );
+    for answer in answers {
+        assert!(
+            answer.status.success(),
+            "an old plugin takes the notice from a clean exit only: {answer:?}"
+        );
+        let line: serde_json::Value =
+            serde_json::from_slice(&answer.stdout).expect("the plugin parses the whole answer");
+        let events = line["events"]
+            .as_array()
+            .expect("the plugin walks the lines of a watch");
+        assert_eq!(events.len(), 1, "the notice alone: {line}");
+        assert_eq!(events[0]["event"], "events_lost", "{line}");
+        let shown = events[0]["display"].as_str().unwrap_or_default();
+        assert!(shown.contains("restart this session"), "{line}");
+    }
 }

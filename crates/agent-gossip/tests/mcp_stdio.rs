@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use agent_gossip::Cursor;
 use agent_gossip_test_fixtures as common;
 use common::{CONNECT_TIMEOUT, MSG_TIMEOUT, POLL, flag_args, test_cmd, tmp_log};
 use habilis_network::util::{self, process};
@@ -24,7 +25,7 @@ static RUNTIME_BASE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// buffered log and, being an *explicit* override, never advances the
 /// session's implicit cursor — the only way tests can inspect every event
 /// without disturbing cursor state.
-const FROM_START: u64 = 0;
+const FROM_START: &str = "start";
 
 /// Wrapper that spawns the binary, streams a conversation, and
 /// collects responses keyed by id. Tests drive it synchronously.
@@ -1460,8 +1461,8 @@ fn send_empty_body_works() {
 
 #[test]
 fn fetch_messages_with_out_of_range_after_is_graceful() {
-    // A cursor past the newest seq is none that this daemon gave, so it has
-    // read nothing and returns the buffer from the first event; `after: 0`
+    // A cursor past the newest event is none that this daemon gave, so it has
+    // read nothing and returns the buffer from the first event; `after: "start"`
     // does the same. Both must be well-formed arrays.
     let mut client = McpClient::spawn();
     client.create_and_get_mesh(110);
@@ -1473,18 +1474,27 @@ fn fetch_messages_with_out_of_range_after_is_graceful() {
         &serde_json::json!({ "after": FROM_START }),
     ))
     .expect("fetch from start");
-    let latest = held["current_seq"]
-        .as_u64()
-        .expect("the buffer holds the broadcast");
+    let latest: Cursor = held["current_cursor"]
+        .as_str()
+        .expect("the buffer holds the broadcast")
+        .parse()
+        .expect("the server writes cursors that read back");
+    let above = format!("{}.{}", latest.daemon(), latest.seq() + 1_000_000);
     let far_future = tool_result_json(&client.tool_call(
         112,
         "fetch_messages",
-        &serde_json::json!({ "after": latest + 1_000_000 }),
+        &serde_json::json!({ "after": above }),
     ))
     .expect("fetch with far-future cursor");
     assert_eq!(
         far_future["messages"], held["messages"],
-        "a cursor past the newest seq reads from the first event"
+        "a cursor past the newest event reads from the first one"
+    );
+
+    let bare = client.tool_call(115, "fetch_messages", &serde_json::json!({ "after": "7" }));
+    assert!(
+        bare.to_string().contains("`after` is `start` or a cursor"),
+        "a bare number is refused: {bare}"
     );
 
     let from_start = tool_result_json(&client.tool_call(
@@ -1497,6 +1507,28 @@ fn fetch_messages_with_out_of_range_after_is_graceful() {
         from_start["messages"].is_array(),
         "fetch from the start must return a messages array, got {from_start}"
     );
+}
+
+#[test]
+fn fetch_messages_says_that_another_daemon_gave_the_cursor() {
+    let mut client = McpClient::spawn();
+    client.create_and_get_mesh(120);
+    let stale: Cursor = "0123456789abcdef.1"
+        .parse()
+        .expect("its daemon id is one that no start is likely to draw");
+    let answer = tool_result_json(&client.tool_call(
+        121,
+        "fetch_messages",
+        &serde_json::json!({ "after": stale.to_string() }),
+    ))
+    .expect("a stale cursor is no error");
+    assert_eq!(answer["other_daemon"], true, "{answer}");
+    let current: Cursor = answer["current_cursor"]
+        .as_str()
+        .expect("with no cursor the caller would ask with its stale one again")
+        .parse()
+        .expect("the server writes cursors that read back");
+    assert_ne!(current.daemon(), stale.daemon(), "it is of this daemon");
 }
 
 #[test]
@@ -1581,7 +1613,7 @@ fn fetch_messages_cursor_returns_only_new_since_last_call() {
         &serde_json::json!({ "after": FROM_START }),
     ))
     .expect("baseline fetch");
-    let before_seq = baseline["current_seq"].as_u64().unwrap_or(0);
+    let before = baseline["current_cursor"].as_str().unwrap_or(FROM_START);
 
     for (index, body) in ["one", "two", "three"].iter().enumerate() {
         client.tool_call(
@@ -1596,7 +1628,7 @@ fn fetch_messages_cursor_returns_only_new_since_last_call() {
     let replay = tool_result_json(&client.tool_call(
         211,
         "fetch_messages",
-        &serde_json::json!({ "after": before_seq }),
+        &serde_json::json!({ "after": before }),
     ))
     .expect("explicit replay");
     let replayed = replay["messages"]
@@ -1612,19 +1644,21 @@ fn fetch_messages_cursor_returns_only_new_since_last_call() {
             .all(|body| bodies.contains(body)),
         "explicit after must replay the three self-sends, got {bodies:?}"
     );
-    let cursor = replay["current_seq"]
-        .as_u64()
-        .expect("current_seq should be set when batch non-empty");
+    let cursor: Cursor = replay["current_cursor"]
+        .as_str()
+        .expect("current_cursor should be set when batch non-empty")
+        .parse()
+        .expect("the server writes cursors that read back");
     let all_events = replay["messages"]
         .as_array()
         .expect("the JSON field is an array in this test");
+    let newest_in_batch = all_events
+        .last()
+        .expect("the list has an element in this test");
     assert_eq!(
-        all_events
-            .last()
-            .expect("the list has an element in this test")["seq"]
-            .as_u64(),
-        Some(cursor),
-        "current_seq must match the last event's seq in the batch"
+        newest_in_batch["cursor"].as_str(),
+        Some(cursor.to_string().as_str()),
+        "current_cursor must match the last event's cursor in the batch"
     );
 
     // Send one more, then fetch with the cursor → only the new message.
@@ -1649,9 +1683,13 @@ fn fetch_messages_cursor_returns_only_new_since_last_call() {
                 .iter()
                 .any(|event| event["body"].as_str() == Some("four"));
             if surfaced_four {
-                break second["current_seq"]
-                    .as_u64()
-                    .expect("the JSON field is a number in this test");
+                let named = second["current_cursor"]
+                    .as_str()
+                    .expect("the JSON field is a string in this test");
+                let newest: Cursor = named
+                    .parse()
+                    .expect("the server writes cursors that read back");
+                break newest;
             }
             assert!(
                 Instant::now() < deadline,
@@ -1661,12 +1699,12 @@ fn fetch_messages_cursor_returns_only_new_since_last_call() {
         }
     };
     assert!(
-        cursor2 > cursor,
-        "current_seq must advance past the old cursor"
+        cursor2.seq() > cursor.seq(),
+        "current_cursor must advance past the old cursor"
     );
 
     // Fetch again with the new cursor — nothing newer, empty batch,
-    // null current_seq.
+    // null current_cursor.
     let third = tool_result_json(&client.tool_call(
         222,
         "fetch_messages",
@@ -1681,9 +1719,9 @@ fn fetch_messages_cursor_returns_only_new_since_last_call() {
         "fetch with up-to-date cursor should be empty, got {msgs3:?}"
     );
     assert!(
-        third["current_seq"].is_null(),
-        "empty batch → null current_seq, got: {}",
-        third["current_seq"]
+        third["current_cursor"].is_null(),
+        "empty batch → null current_cursor, got: {}",
+        third["current_cursor"]
     );
 }
 
@@ -3760,7 +3798,7 @@ fn the_cli_sends_no_command_to_a_daemon_that_names_no_number() {
     });
     let refusal = serde_json::json!({
         "ok": false,
-        "error": "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again",
+        "error": "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again, and restart the session of your agent",
     });
     let session = ["--gossip", &gossip, "--nickname", &nickname];
 
@@ -3793,7 +3831,7 @@ fn a_daemon_of_another_version_is_named_and_can_be_left() {
     let (gossip, _) = client.create_and_get_mesh(9350);
     let (ours, other) = answer_as_the_next_version(&client.runtime_base);
     let refusal = format!(
-        "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {ours}): leave the gossip, then join it again"
+        "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {ours}): leave the gossip, then join it again, and restart the session of your agent"
     );
 
     let sent = client.tool_call(9351, "send_broadcast", &serde_json::json!({ "text": "x" }));
@@ -4810,16 +4848,17 @@ fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
     let news = serde_json::json!({ "text": "after the restart" });
     let sent = next.tool_call(62, "send_broadcast", &news);
     assert!(tool_error(&sent).is_none(), "the message is sent: {sent}");
-    let lowest = first_seq(&client.runtime_base, &mesh, &nickname);
+    let lowest = first_cursor(&client.runtime_base, &mesh, &nickname);
 
     drop(release);
     let response = client.recv_until_response(50);
-    let acked = tool_result_json(&response).and_then(|page| page["current_seq"].as_u64());
-    let acked = acked.expect("the page names its last `seq`");
-    assert!(
-        acked.abs_diff(lowest) > 1 << 20,
-        "the 2 runs draw ranges that do not meet: {acked} and {lowest}"
-    );
+    let page = tool_result_json(&response).expect("the parked fetch has a page");
+    let acked: Cursor = page["current_cursor"]
+        .as_str()
+        .expect("the page names its last cursor")
+        .parse()
+        .expect("the server writes cursors that read back");
+    assert_ne!(acked.daemon(), lowest.daemon(), "the 2 runs have 2 names");
     let first = response.to_string();
     assert!(
         first.len() > 200_000,
@@ -4833,8 +4872,8 @@ fn an_ack_that_reaches_the_next_daemon_takes_nothing_from_it() {
     );
 }
 
-/// The lowest `seq` that the daemon of `nickname` holds. The read takes nothing.
-fn first_seq(runtime_base: &std::path::Path, mesh: &str, nickname: &str) -> u64 {
+/// The first event that the daemon of `nickname` holds. The read takes nothing.
+fn first_cursor(runtime_base: &std::path::Path, mesh: &str, nickname: &str) -> Cursor {
     let mut poll = test_cmd();
     poll.arg("--runtime-base").arg(runtime_base).args([
         "poll",
@@ -4843,11 +4882,14 @@ fn first_seq(runtime_base: &std::path::Path, mesh: &str, nickname: &str) -> u64 
         "--nickname",
         nickname,
         "--after",
-        "0",
+        "start",
     ]);
     let listed = poll.output().expect("the test binary spawns");
     let events: Vec<serde_json::Value> =
         serde_json::from_slice(&listed.stdout).expect("a poll answers a list of events");
-    let seqs = events.iter().filter_map(|event| event["seq"].as_u64());
-    seqs.min().expect("the daemon holds an event")
+    let first = events.iter().find_map(|event| event["cursor"].as_str());
+    first
+        .expect("the daemon holds an event")
+        .parse()
+        .expect("the daemon writes cursors that read back")
 }

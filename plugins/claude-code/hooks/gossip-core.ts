@@ -24,7 +24,7 @@ export interface RoomEntry {
   tasks?: TaskRow[];
 }
 
-/** One row of a daemon's task list, as `session` and `poll --watch` report it, newest first. */
+/** One row of a daemon's task list, as `session` and `poll --push` report it, newest first. */
 export interface TaskRow {
   id: string;
   peer: string;
@@ -60,7 +60,8 @@ export interface MetaSlot {
 
 /** One event of a `poll` answer. */
 export interface SurfacedEvent {
-  seq?: number;
+  /** Names the daemon and the event: what `poll --after` and `ack` take. */
+  cursor?: string;
   event?: string;
   type?: string;
   subtype?: string;
@@ -97,8 +98,8 @@ export interface SurfacedEvent {
   not_picked_up?: boolean;
   nickname?: string;
   lost?: number;
-  /** A `gap` marker: the events before this seq aged out of the daemon's ring. */
-  missed_before?: number;
+  /** A `gap` marker: the events before this cursor aged out of the daemon's ring. */
+  missed_before?: string;
   lost_to_bytes?: number;
   lost_bytes?: number;
 }
@@ -277,14 +278,14 @@ export function parseEventArray(stdout: string | null | undefined): SurfacedEven
 
 /**
  * A poll answer cut into its `gap` marker, which leads the answer when the cursor aged out of the
- * daemon's ring, and its events. The marker has no seq: it is a statement about missing events, not
+ * daemon's ring, and its events. The marker has no cursor: it is a statement about missing events, not
  * one of them.
  */
 export function splitGap(answer: readonly SurfacedEvent[]): { gap: SurfacedEvent | null; events: SurfacedEvent[] } {
   return answer[0]?.event === 'gap' ? { gap: answer[0], events: answer.slice(1) } : { gap: null, events: [...answer] };
 }
 
-/** The line that reports a `gap` marker: events that the reader did not get are gone. No seq: a seq means nothing to a user. */
+/** The line that reports a `gap` marker: events that the reader did not get are gone. No cursor: a cursor means nothing to a user. */
 export function formatGapLine(room: { name?: string; gossip?: string }, gap: SurfacedEvent): string {
   const bytes =
     typeof gap.lost_to_bytes === 'number' && typeof gap.lost_bytes === 'number'
@@ -293,15 +294,7 @@ export function formatGapLine(room: { name?: string; gossip?: string }, gap: Sur
   return `💬 ${formatRoomRef(room)}: some older events were lost${bytes}`;
 }
 
-export function maxSeqOf(events: readonly (SurfacedEvent | null)[], floor: number): number {
-  let maxSeq = floor;
-  for (const ev of events) {
-    if (typeof ev?.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq;
-  }
-  return maxSeq;
-}
-
-/** What one `poll --watch` answer asks of a plugin, read the same way by every harness. */
+/** What one `poll --push` answer asks of a plugin, read the same way by every harness. */
 export interface WatchBatch {
   /** The daemon stopped: the room ended. */
   shutdown: boolean;
@@ -315,8 +308,8 @@ export interface WatchBatch {
   notices: SurfacedEvent[];
   /** The events to deliver as one turn, repeats included: a turn waits until it entered. */
   waking: SurfacedEvent[];
-  /** The seq to `ack` once the turn entered: the newest event, or the seq before a gap. */
-  through: number;
+  /** What to `ack` once the turn entered, as the daemon names it, or `null` with nothing to confirm. */
+  confirm: string | null;
   /** A gap is confirmed by an `ack` even with no turn: the daemon moves past notices by itself. */
   ackWithoutTurn: boolean;
   /** An event that can change the header: a peer came or went, or a meta document changed. */
@@ -332,7 +325,7 @@ function changesRoom(ev: SurfacedEvent, ownNickname: string | undefined): boolea
   return ev.event === 'meta' && isOwn(ev, ownNickname);
 }
 
-/** The answer of `poll --watch` as a batch, or `null` when it is not one: an error waits and retries. */
+/** The answer of `poll --push` as a batch, or `null` when it is not one: an error waits and retries. */
 export function readWatchAnswer(stdout: string | null | undefined, ownNickname: string | undefined): WatchBatch | null {
   const trimmed = (stdout ?? '').trim();
   if (trimmed === '{"shutdown":true}') {
@@ -343,15 +336,15 @@ export function readWatchAnswer(stdout: string | null | undefined, ownNickname: 
       fresh: [],
       notices: [],
       waking: [],
-      through: 0,
+      confirm: null,
       ackWithoutTurn: false,
       roomChanged: true,
       tasks: null,
     };
   }
-  let parsed: { events?: unknown; tasks?: unknown } | null;
+  let parsed: { events?: unknown; confirm?: unknown; tasks?: unknown } | null;
   try {
-    parsed = JSON.parse(trimmed) as { events?: unknown; tasks?: unknown } | null;
+    parsed = JSON.parse(trimmed) as { events?: unknown; confirm?: unknown; tasks?: unknown } | null;
   } catch {
     return null;
   }
@@ -359,7 +352,6 @@ export function readWatchAnswer(stdout: string | null | undefined, ownNickname: 
   const answer = parsed.events as SurfacedEvent[];
   const { gap, events } = splitGap(answer);
   const fresh = events.filter((ev) => !ev.repeat);
-  const missedBefore = typeof gap?.missed_before === 'number' ? gap.missed_before : 0;
   return {
     shutdown: false,
     gap: gap && !gap.repeat ? gap : null,
@@ -367,7 +359,7 @@ export function readWatchAnswer(stdout: string | null | undefined, ownNickname: 
     fresh,
     notices: splitPolledEvents(fresh, ownNickname).notices,
     waking: splitPolledEvents(events, ownNickname).waking,
-    through: maxSeqOf(events, Math.max(0, missedBefore - 1)),
+    confirm: typeof parsed.confirm === 'string' ? parsed.confirm : null,
     ackWithoutTurn: gap !== null,
     roomChanged: fresh.some((ev) => changesRoom(ev, ownNickname)),
     tasks: Array.isArray(parsed.tasks) ? (parsed.tasks as TaskRow[]) : null,
@@ -376,12 +368,12 @@ export function readWatchAnswer(stdout: string | null | undefined, ownNickname: 
 
 /** The argv of one watch of a room's daemon. */
 export function watchArgs(room: { gossip: string; nickname: string }): string[] {
-  return ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--watch'];
+  return ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--push'];
 }
 
-/** The argv that confirms the session read a room's events up to `through`. */
-export function ackArgs(room: { gossip: string; nickname: string }, through: number): string[] {
-  return ['ack', '--gossip', room.gossip, '--nickname', room.nickname, '--through', String(through)];
+/** The argv that confirms the session read a room's events up to `confirm`. */
+export function ackArgs(room: { gossip: string; nickname: string }, confirm: string): string[] {
+  return ['ack', '--gossip', room.gossip, '--nickname', room.nickname, '--through', confirm];
 }
 
 /**

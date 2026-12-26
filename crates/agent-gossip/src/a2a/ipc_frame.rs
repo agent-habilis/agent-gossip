@@ -11,7 +11,7 @@ use crate::cli::info_response::InfoResponse;
 /// The number of the IPC: the requests of [`IpcCommand`] and the answers of the daemon. It moves only when they
 /// change. The test `the_wire_of_the_ipc_has_this_number` fails for a changed request and a changed info answer.
 /// Move it by hand for a changed field of another answer: no test sees that.
-pub(crate) const IPC_VERSION: u32 = 1;
+pub(crate) const IPC_VERSION: u32 = 2;
 
 /// A request as a client writes it.
 #[derive(Serialize)]
@@ -68,7 +68,7 @@ pub(crate) fn other_version(daemon: Option<u64>, caller: Option<u64>) -> String 
             format!(" (the daemon has IPC {daemon}, this program has IPC {caller})")
         });
     format!(
-        "the daemon of this gossip is from another version of agent-gossip{numbers}: leave the gossip, then join it again"
+        "the daemon of this gossip is from another version of agent-gossip{numbers}: leave the gossip, then join it again, and restart the session of your agent"
     )
 }
 
@@ -93,6 +93,7 @@ mod tests {
     use habilis_network::protocol::{MeshId, MessageBody, Nickname};
 
     use super::{IPC_VERSION, IpcFrame, Numbered, info_answer};
+    use crate::a2a::after::After;
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::poll_read::PollRead;
     use crate::a2a::{TaskId, TaskState, Waiting, WorkerLeg};
@@ -115,11 +116,11 @@ mod tests {
             PollRead::Pull { id: 1 },
             PollRead::Take { id: 1 },
             PollRead::Read {
-                after: 1,
+                after: "0000000000000001.1".parse().expect("a cursor"),
                 long: true,
             },
             PollRead::Peek {
-                after: Some(1),
+                after: Some(After::Start),
                 long: true,
             },
             PollRead::Watch,
@@ -143,7 +144,7 @@ mod tests {
             },
             IpcCommand::Ack {
                 mesh: mesh.clone(),
-                through: 1,
+                through: "0000000000000001.1".parse().expect("a cursor"),
             },
             IpcCommand::WithdrawPull {
                 mesh: mesh.clone(),

@@ -32,6 +32,9 @@ import {
   syncTaskBoard,
 } from '../agent-gossip/gossip-core';
 
+/** A cursor of the mock daemon: the event `seq` of it. */
+const at = (seq: number) => `000000000000000a.${seq}`;
+
 const room = { gossip: 'g1', name: 'dagger', nickname: 'me', pubkey: 'pk-me', peer_count: 3 };
 const emptyBoard = (): TaskBoard => emptyTaskBoard();
 const shown = { header: false, taskList: false };
@@ -111,12 +114,12 @@ describe('formatToolSummary', () => {
 describe('splitPolledEvents', () => {
   test("the daemon's verdict decides what wakes the agent, and its own events never do", () => {
     const events = [
-      { seq: 1, event: 'message', author: 'peer', body: 'hi', wakes: true },
-      { seq: 2, event: 'message', author: 'me', body: 'echo', wakes: true },
-      { seq: 3, event: 'task', task_id: 't', state: 'working', author: 'p', wakes: false },
-      { seq: 4, event: 'checkin_due', task_id: 't', is_visible: false, wakes: true },
+      { cursor: at(1), event: 'message', author: 'peer', body: 'hi', wakes: true },
+      { cursor: at(2), event: 'message', author: 'me', body: 'echo', wakes: true },
+      { cursor: at(3), event: 'task', task_id: 't', state: 'working', author: 'p', wakes: false },
+      { cursor: at(4), event: 'checkin_due', task_id: 't', is_visible: false, wakes: true },
     ];
-    expect(splitPolledEvents(events, 'me').waking.map((ev) => ev.seq)).toEqual([1, 4]);
+    expect(splitPolledEvents(events, 'me').waking.map((ev) => ev.cursor)).toEqual([at(1), at(4)]);
   });
   test('a broadcast wakes the agent even when it names another peer, and presence is a notice', () => {
     const { notices, waking } = splitPolledEvents(
@@ -132,13 +135,13 @@ describe('splitPolledEvents', () => {
   test('an overdue alarm wakes the agent only while the daemon says so, else it is a notice', () => {
     const { notices, waking } = splitPolledEvents(
       [
-        { seq: 1, event: 'task_overdue', task_id: 'o', peer: 'p', alarm: 1, display: 'a', wakes: true },
-        { seq: 2, event: 'task_overdue', task_id: 'o', peer: 'p', alarm: 4, display: 'b', wakes: false },
+        { cursor: at(1), event: 'task_overdue', task_id: 'o', peer: 'p', alarm: 1, display: 'a', wakes: true },
+        { cursor: at(2), event: 'task_overdue', task_id: 'o', peer: 'p', alarm: 4, display: 'b', wakes: false },
       ],
       'me',
     );
-    expect(waking.map((ev) => ev.seq)).toEqual([1]);
-    expect(notices.map((ev) => ev.seq)).toEqual([2]);
+    expect(waking.map((ev) => ev.cursor)).toEqual([at(1)]);
+    expect(notices.map((ev) => ev.cursor)).toEqual([at(2)]);
   });
 });
 

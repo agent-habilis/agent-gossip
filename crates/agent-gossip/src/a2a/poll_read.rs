@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::a2a::after::After;
+
 /// What one `poll` / `fetch_messages` read is. It decides where the read
 /// starts, whether it parks, and whether it counts as the agent reading: only
 /// a foreground read stamps the foreground clock, and only a drain (or an
@@ -31,11 +33,11 @@ pub(crate) enum PollRead {
     Take { id: u64 },
     /// A replay from the reader's own cursor, parked when `long`. It moves no
     /// cursor: a replay must not confirm a batch a plugin still has to deliver.
-    Read { after: u64, long: bool },
+    Read { after: After, long: bool },
     /// Serves like a read and marks nothing read: the cursor, the bell and the
     /// senders' `read` receipts stay as they were. For a reader beside the
     /// agent, such as the inbox app. No `after` starts at the daemon's cursor.
-    Peek { after: Option<u64>, long: bool },
+    Peek { after: Option<After>, long: bool },
     /// A plugin's push watch: the events its session has not confirmed, each
     /// shown event only once unless it is a turn still to deliver. Moves the
     /// shown mark, never the read cursor: the plugin confirms with an `ack`.
@@ -43,7 +45,7 @@ pub(crate) enum PollRead {
 }
 
 impl PollRead {
-    pub(crate) fn new(after: Option<u64>, long: bool, peek: bool) -> Self {
+    pub(crate) fn new(after: Option<After>, long: bool, peek: bool) -> Self {
         match (after, long, peek) {
             (after, long, true) => Self::Peek { after, long },
             (None, true, false) => Self::Bell,
@@ -69,7 +71,7 @@ impl PollRead {
         )
     }
 
-    pub(crate) fn after(self) -> Option<u64> {
+    pub(crate) fn after(self) -> Option<After> {
         match self {
             Self::Bell | Self::Drain | Self::Pull { .. } | Self::Take { .. } | Self::Watch => None,
             Self::Read { after, .. } => Some(after),
@@ -81,7 +83,7 @@ impl PollRead {
 #[derive(Serialize, Deserialize)]
 struct PollWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    after: Option<u64>,
+    after: Option<After>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     long: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -132,6 +134,7 @@ impl From<PollRead> for PollWire {
 #[cfg(test)]
 mod tests {
     use super::PollRead;
+    use crate::a2a::after::After;
 
     #[test]
     fn every_read_survives_the_wire() {
@@ -142,15 +145,15 @@ mod tests {
             PollRead::Take { id: u64::MAX },
             PollRead::Watch,
             PollRead::Read {
-                after: 7,
+                after: After::Start,
                 long: false,
             },
             PollRead::Read {
-                after: 7,
+                after: After::Start,
                 long: true,
             },
             PollRead::Peek {
-                after: Some(3),
+                after: Some(After::Start),
                 long: true,
             },
             PollRead::Peek {

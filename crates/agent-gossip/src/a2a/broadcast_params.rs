@@ -25,6 +25,7 @@ use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 use crate::a2a::a2a_app::{
     A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
 };
+use crate::a2a::after::After;
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::{META_APPROVE, META_SEQ};
 use crate::a2a::poll_read::PollRead;
@@ -2605,7 +2606,7 @@ async fn session_task_artifact(
 }
 
 /// The fields of a [`SessionRequest::Poll`].
-struct SessionPoll(Option<u64>, bool, Sender<PollBatch>);
+struct SessionPoll(Option<After>, bool, Sender<PollBatch>);
 
 /// Same policy as the CLI/IPC `Poll` arm: respond now if events are buffered,
 /// else (with `long`) park a typed waiter the loop fulfills/expires. A parked
