@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use habilis_network::embed::JoinStall;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MeshId, MeshName, Nickname, UnixSecs};
 
@@ -18,6 +19,17 @@ pub enum OutputEvent {
         nickname: String,
         /// What happened and what to do, for a person or an agent.
         advice: String,
+    },
+    /// This node joined and has no link to a member, with the cause that the engine reads. It comes
+    /// again only when the cause changes, and never after the first link. The stable key is
+    /// `join_stalled`.
+    JoinStalled {
+        /// Why there is no link.
+        cause: JoinStall,
+        /// The node joined a topic, where it can be the first member.
+        topic: bool,
+        /// A plugin hands its agent this one as a turn. 1 event of a run has it at most.
+        turn: bool,
     },
     /// A newer run of this member is active elsewhere, for example a node that uses a copy of its `.key` file on
     /// another computer. This daemon sends nothing more. It answers reads until a `leave`. The stable key is

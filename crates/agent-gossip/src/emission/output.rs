@@ -1,8 +1,8 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use habilis_network::embed::NameRefusal;
+use habilis_network::embed::{JoinStall, NameRefusal};
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MessageKind, Nickname};
 use tokio::sync::mpsc;
@@ -38,6 +38,7 @@ pub(crate) enum Output {
         mode: OutputMode,
         filter_self: bool,
         tap: Option<SurfacedTap>,
+        stall_turn_given: Arc<AtomicBool>,
     },
     /// Push structured events into an in-process channel (the api
     /// facade / tests). Mode-agnostic: every event is captured.
@@ -48,6 +49,7 @@ pub(crate) enum Output {
     Capture {
         tx: UnboundedSender<OutputEvent>,
         tap: Option<SurfacedTap>,
+        stall_turn_given: Arc<AtomicBool>,
     },
 }
 
@@ -102,6 +104,7 @@ impl Output {
             mode,
             filter_self,
             tap: None,
+            stall_turn_given: Arc::default(),
         }
     }
 
@@ -116,13 +119,25 @@ impl Output {
     pub(crate) fn set_tap(self, tap: SurfacedTap) -> Self {
         match self {
             Output::Stream {
-                mode, filter_self, ..
+                mode,
+                filter_self,
+                stall_turn_given,
+                ..
             } => Output::Stream {
                 mode,
                 filter_self,
                 tap: Some(tap),
+                stall_turn_given,
             },
-            Output::Capture { tx, .. } => Output::Capture { tx, tap: Some(tap) },
+            Output::Capture {
+                tx,
+                stall_turn_given,
+                ..
+            } => Output::Capture {
+                tx,
+                tap: Some(tap),
+                stall_turn_given,
+            },
         }
     }
 
@@ -132,12 +147,17 @@ impl Output {
             mode: OutputMode::Silent,
             filter_self: false,
             tap: None,
+            stall_turn_given: Arc::default(),
         }
     }
 
     /// Capture every event into `tx` (the library API / in-process tests).
     pub(crate) fn capture(tx: UnboundedSender<OutputEvent>) -> Self {
-        Self::Capture { tx, tap: None }
+        Self::Capture {
+            tx,
+            tap: None,
+            stall_turn_given: Arc::default(),
+        }
     }
 
     fn filters_self(&self) -> bool {
@@ -423,6 +443,21 @@ impl Output {
             nickname: refusal.nickname.to_string(),
             advice: refusal.to_string(),
         });
+    }
+
+    /// Print why this node has no link to a member yet. The first cause that asks for an act gives
+    /// the agent of a plugin its 1 turn. "Nobody answered" on a topic asks for none, since this node
+    /// can be the first member.
+    pub(crate) fn join_stalled(&self, cause: JoinStall, topic: bool) {
+        let (Self::Stream {
+            stall_turn_given, ..
+        }
+        | Self::Capture {
+            stall_turn_given, ..
+        }) = self;
+        let asks = !(topic && cause == JoinStall::NobodyAnswered);
+        let turn = asks && !stall_turn_given.swap(true, Ordering::Relaxed);
+        self.dispatch(|| OutputEvent::JoinStalled { cause, topic, turn });
     }
 
     /// Emit the result of an `agent-gossip ping` round: per-peer RTT, plus how

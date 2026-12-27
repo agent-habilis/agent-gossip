@@ -328,6 +328,7 @@ fn event_bytes(event: &OutputEvent) -> usize {
         OutputEvent::Ready { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }
@@ -688,6 +689,7 @@ fn frame_key(event: &OutputEvent) -> Option<DedupKey> {
         | OutputEvent::Ready { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
@@ -725,6 +727,7 @@ fn concerns_watch(event: &OutputEvent) -> bool {
         | OutputEvent::Message { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::Error { .. }
@@ -777,6 +780,7 @@ fn read_target(event: &OutputEvent, me: &AuthorKey) -> Option<ReadTarget> {
         | OutputEvent::Presence { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }

@@ -37,7 +37,7 @@ addressed to one peer — its `to` names the recipient — or `type:\"presence\"
 with `subtype:\"joined\"/\"left\"/\"alive\"` \
 on presence). Everything else is discriminated by `event` directly \
 (`state`, `task`, `task_progress`, `ping_report`, `peer_timeout`, \
-`peer_return`, `info`, `error`, `ready`, …). Most entries also carry `self` \
+`peer_return`, `join_stalled`, `info`, `error`, `ready`, …). Most entries also carry `self` \
 (true if you authored it) and a pre-built `display` string. You rarely branch on these \
 yourself — prefer `display` (below); the rules here say only what to skip vs. \
 surface.
@@ -55,7 +55,7 @@ and any entry with `self:true` EXCEPT your own chat (a `type:\"broadcast\"` or \
 `type:\"msg\"` with `self:true` is your outbound message echoed back — emit its \
 `display`; that echo is the send confirmation). Show (emit `display` verbatim): \
 a peer's `type:\"broadcast\"` or `type:\"msg\"`, \
-a `type:\"presence\"` joined/left, `event:\"peer_timeout\"`, `event:\"peer_return\"`, \
+a `type:\"presence\"` joined/left, `event:\"peer_timeout\"`, `event:\"peer_return\"`, `event:\"join_stalled\"`, \
 and `event:\"ping_report\"` (its `display` is the full RTT table). Drive, do not \
 print: an `event:\"task\"` (see TASKS); `event:\"task_progress\"` is a \
 widget beat, never a chat line.

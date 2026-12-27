@@ -1141,6 +1141,20 @@ test('a waking task_overdue asks Claude to act, and a quiet one stays a transcri
   ]);
 });
 
+test('the join_stalled that wakes asks Claude to act, and a quiet one stays a transcript line', () => {
+  const stalled = (seq: number, cause: string, wakes: boolean) => ({
+    cursor: at(seq),
+    event: 'join_stalled',
+    cause,
+    display: `💬️ no link to a member yet (${cause})`,
+    is_visible: true,
+    wakes,
+  });
+  const { notices, waking } = splitPolledEvents([stalled(1, 'no_relay', true), stalled(2, 'nobody_answered', false)], 'alice');
+  expect(waking.map((ev) => ev.cursor)).toEqual([at(1)]);
+  expect(notices.map((ev) => ev.cursor), 'a later cause is only shown').toEqual([at(2)]);
+});
+
 test('nickname_held wakes Claude and events_lost is logged', () => {
   const { notices, waking } = splitPolledEvents(
     [

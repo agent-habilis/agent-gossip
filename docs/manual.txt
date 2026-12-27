@@ -1774,6 +1774,19 @@ JSON EVENTS
 
                  {"event":"nickname_held","nickname":"word-word","display":"A peer does not accept your nickname word-word, so your messages do not reach it. Another member holds the name: join with a different nickname.","is_visible":true}
 
+       join_stalled
+              This node joined and has no link to a member for 20 s. cause
+              is no_relay (no relay connection), nobody_answered (no member
+              or beacon was reached) or no_path (a member answered, and no
+              allowed path came up). display says what to check. The event
+              comes again only when the cause changes, and never after the
+              first link. The creator of a gossip does not get it. It is
+              visible and it wakes a parked `poll --long`. A plugin gives its
+              agent 1 turn for it, and shows a later cause as a line. On a
+              topic, nobody_answered is a line only.
+
+                 {"event":"join_stalled","cause":"no_relay","display":"💬️ No link to a member yet: this node has no relay connection. Check the network, the firewall and the relay address.","is_visible":true}
+
        superseded
               A newer run of this member is active elsewhere, for example a
               node that uses a copy of its .key file on another computer. The

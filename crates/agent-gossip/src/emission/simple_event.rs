@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use habilis_network::embed::JoinStall;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
 use serde::Serialize;
@@ -84,6 +85,11 @@ pub(super) enum SimpleEvent<'source> {
     NicknameHeld {
         nickname: &'source str,
         display: &'source str,
+    },
+    JoinStalled {
+        cause: JoinStall,
+        /// Pre-formatted line (see [`join_stalled_display`]).
+        display: String,
     },
     Superseded {
         nickname: &'source str,
@@ -388,6 +394,11 @@ fn peer_return_display(nickname: &str) -> String {
     format!("{DISPLAY_GLYPH} `<{nickname}>` came back")
 }
 
+/// `display` line for a `join_stalled` event.
+fn join_stalled_display(cause: JoinStall, topic: bool) -> String {
+    format!("{DISPLAY_GLYPH} {}", cause.message(topic))
+}
+
 /// `display` line for a `superseded` event.
 fn superseded_display(nickname: &str, run: u64, state_file: Option<&Path>) -> String {
     format!(
@@ -448,6 +459,7 @@ pub(crate) fn is_visible(event: &OutputEvent) -> bool {
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::Superseded { .. }
         | OutputEvent::TaskOverdue { .. } => true,
         OutputEvent::Presence { message, .. } => matches!(
@@ -840,6 +852,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::Superseded { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::PingReport { .. } => return None,
@@ -926,6 +939,13 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             serde_json::to_string(&SimpleEvent::NicknameHeld {
                 nickname,
                 display: advice,
+            })
+            .ok()
+        }
+        OutputEvent::JoinStalled { cause, topic, .. } => {
+            serde_json::to_string(&SimpleEvent::JoinStalled {
+                cause: *cause,
+                display: join_stalled_display(*cause, *topic),
             })
             .ok()
         }

@@ -325,6 +325,7 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::Superseded { .. }
         | OutputEvent::Info { .. }
@@ -358,6 +359,7 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         }
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::TaskGap { notice } => !notice.approved,
+        OutputEvent::JoinStalled { turn, .. } => *turn,
         OutputEvent::NicknameHeld { .. }
         | OutputEvent::Superseded { .. }
         | OutputEvent::TaskTimeout { .. }
@@ -433,6 +435,7 @@ pub(crate) fn is_pollable(event: &emission::OutputEvent) -> bool {
         | OutputEvent::PingReport { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }
         | OutputEvent::CheckinDue { .. }

@@ -1875,6 +1875,7 @@ mod tests {
                 | OutputEvent::Presence { .. }
                 | OutputEvent::PeerTimeout { .. }
                 | OutputEvent::PeerReturn { .. }
+                | OutputEvent::JoinStalled { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
                 | OutputEvent::Error { .. }
@@ -1931,6 +1932,7 @@ mod tests {
                 | OutputEvent::Presence { .. }
                 | OutputEvent::PeerTimeout { .. }
                 | OutputEvent::PeerReturn { .. }
+                | OutputEvent::JoinStalled { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
                 | OutputEvent::Error { .. }

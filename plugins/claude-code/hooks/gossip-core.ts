@@ -237,10 +237,10 @@ export function isOwn(ev: SurfacedEvent, ownNickname: string | undefined): boole
   return Boolean(ownNickname) && ev.author === ownNickname;
 }
 
-// An overdue alarm asks the initiator's agent to act only while the daemon says it wakes: past its
-// last nudge, or about a worker that waits on its user, it is a line for the user.
+// An overdue alarm and a stalled join ask the agent to act only while the daemon says they wake: past
+// that, such an event is a line for the user.
 function isNotice(ev: SurfacedEvent): boolean {
-  if (ev.event === 'task_overdue') return ev.wakes !== true;
+  if (ev.event === 'task_overdue' || ev.event === 'join_stalled') return ev.wakes !== true;
   return ev.type === 'presence' || (Boolean(ev.event) && NOTICE_EVENTS.has(ev.event ?? ''));
 }
 

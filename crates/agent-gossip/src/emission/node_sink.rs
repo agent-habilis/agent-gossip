@@ -76,7 +76,8 @@ impl habilis_network::embed::NodeSink for Output {
                 self.superseded(nickname.as_str(), run, None);
             }
             NodeEvent::WaitsForEarlierRun { held } => self.info(wait_line(held)),
-            NodeEvent::JoinStalled { .. } | _ => {}
+            NodeEvent::JoinStalled { cause, topic } => self.join_stalled(cause, topic),
+            _ => {}
         }
     }
 }

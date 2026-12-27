@@ -2,6 +2,7 @@
 //! snapshots + proptests). The wire serializers under test live in
 //! [`super::simple_event`].
 
+use habilis_network::embed::{JoinStall, NodeEvent, NodeSink};
 use habilis_network::protocol::messages::{Authored, Verified};
 use habilis_network::protocol::{Message, MessageKind, PresenceSubtype};
 
@@ -938,6 +939,54 @@ fn the_timeout_and_return_lines_name_the_key_of_the_peer() {
             "the line names the peer by its key: {line}"
         );
     }
+}
+
+/// A node that joined and has no link to a member says why. The line carries the cause of the engine
+/// and its text for people, and an agent that reads the history hears it.
+#[test]
+fn a_join_stall_of_the_engine_is_a_line_with_its_cause_and_its_text() {
+    let (out, mut events) = capture_events();
+
+    out.emit(NodeEvent::JoinStalled {
+        cause: JoinStall::NoRelay,
+        topic: false,
+    });
+
+    let event = events.try_recv().expect("the stall leaves the sink");
+    let line = simple_event::event_json(&event).expect("the event has a JSON line");
+    let parsed = parse(&line);
+    assert_eq!(parsed["event"], "join_stalled", "{line}");
+    assert_eq!(parsed["cause"], "no_relay", "{line}");
+    let text = JoinStall::NoRelay.message(false);
+    assert_eq!(parsed["display"], format!("💬️ {text}"), "{line}");
+    assert!(node::is_pollable(&event), "the history keeps it: {line}");
+    assert!(
+        node::wakes(&event),
+        "it rings the bell of the history: {line}"
+    );
+}
+
+/// A plugin hands its agent 1 turn for a stall, at the first cause that asks for an act. "Nobody
+/// answered" on a topic asks for none, and each later cause is a line only.
+#[test]
+fn a_join_stall_gives_1_turn_at_the_first_cause_that_asks_for_an_act() {
+    let turns = |topic, causes: &[JoinStall]| -> Vec<bool> {
+        let (out, mut events) = capture_events();
+        for &cause in causes {
+            out.emit(NodeEvent::JoinStalled { cause, topic });
+        }
+        std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| node::pushes(&event))
+            .collect()
+    };
+    let causes = [
+        JoinStall::NobodyAnswered,
+        JoinStall::NoRelay,
+        JoinStall::NoPath,
+    ];
+
+    assert_eq!(turns(true, &causes), [false, true, false], "a topic");
+    assert_eq!(turns(false, &causes), [true, false, false], "a room");
 }
 
 #[test]
