@@ -482,11 +482,11 @@ pub(crate) enum PollBaseline {
 
 impl PollBaseline {
     /// The position that the read starts after, given the one of the daemon's read cursor.
-    const fn after(self, read_position: Option<u64>) -> Option<u64> {
+    const fn after(self, last_served: u64) -> Option<u64> {
         match self {
             Self::Seq { after } => after,
             Self::Drain | Self::Pull { .. } | Self::Take { .. } | Self::Served | Self::Watch => {
-                read_position
+                Some(last_served)
             }
         }
     }
@@ -643,7 +643,9 @@ pub(crate) struct SurfacedState {
     /// Only a cursor-less immediate read and an `ack` advance it. A pull and a
     /// watch confirm with the `ack`, since the daemon cannot see whether their
     /// batch reached the agent; past the events that wake no turn, a watch
-    /// moves it by itself. In-memory only: a fresh daemon starts at its base.
+    /// moves it by itself. In-memory only: a fresh daemon starts at its base,
+    /// 0, which is a position too: what the ring loses before the first read is
+    /// a gap for that read.
     last_served: u64,
     /// The pull whose `ack` is due. The other parked readers wait for it, so
     /// one event does not reach the agent twice; past its deadline the reader
@@ -850,16 +852,11 @@ impl SurfacedState {
         }
     }
 
-    /// The position of the daemon's read cursor: none while it has read nothing.
-    fn read_position(&self) -> Option<u64> {
-        (self.last_served > 0).then_some(self.last_served)
-    }
-
     /// The position that a peek starts after: with no `after`, the one of the daemon's read cursor.
     fn peek_start(&self, after: Option<After>) -> Option<u64> {
         match after {
             Some(after) => self.surfaced_events.start_of(after),
-            None => self.read_position(),
+            None => Some(self.last_served),
         }
     }
 
@@ -950,7 +947,7 @@ impl SurfacedState {
     /// What a watch serves: every event past the read cursor that was not shown yet, and each shown
     /// one that is a turn still to deliver, marked as a repeat.
     fn watch_batch(&self) -> PollBatch {
-        let mut batch = self.poll_since(self.read_position());
+        let mut batch = self.poll_since(Some(self.last_served));
         batch.events.retain(|item| self.watch_serves(item));
         batch.shown_through = Some(self.noticed_through);
         batch.gap_shown = batch
@@ -978,9 +975,7 @@ impl SurfacedState {
             .surfaced_events
             .tail(self.last_served)
             .any(|item| self.watch_serves(item));
-        let gap = self
-            .read_position()
-            .and_then(|after| self.surfaced_events.missed_before(after));
+        let gap = self.surfaced_events.missed_before(self.last_served);
         has_event || gap.is_some_and(|missed_before| missed_before > self.reported_gap_before)
     }
 
@@ -1208,7 +1203,7 @@ impl SurfacedState {
             | PollBaseline::Drain
             | PollBaseline::Pull { .. }
             | PollBaseline::Take { .. }
-            | PollBaseline::Served => self.poll_since(baseline.after(self.read_position())),
+            | PollBaseline::Served => self.poll_since(baseline.after(self.last_served)),
         };
         // A gap is news even for a bell: the caller must learn it lost events
         // rather than park as if it were up to date. A watch already told of a
@@ -1305,7 +1300,7 @@ impl SurfacedState {
         // One at a time: the next reader gets what is left after the `ack` of this one.
         while let Some(index) = self.next_cursor_reader() {
             let waiter = self.poll_waiters.remove(index);
-            let batch = self.poll_since(self.read_position());
+            let batch = self.poll_since(Some(self.last_served));
             self.serve(waiter.baseline, batch, (waiter.responder, now));
             if self.awaits_ack() {
                 return;
@@ -1381,9 +1376,7 @@ impl SurfacedState {
                 | PollBaseline::Drain
                 | PollBaseline::Pull { .. }
                 | PollBaseline::Take { .. }
-                | PollBaseline::Served => {
-                    self.poll_since(waiter.baseline.after(self.read_position()))
-                }
+                | PollBaseline::Served => self.poll_since(waiter.baseline.after(self.last_served)),
             };
             self.serve(waiter.baseline, batch, (waiter.responder, now));
         }
@@ -2174,10 +2167,10 @@ mod tests {
         );
     }
 
-    /// A reader loses only what came after a position that it holds. `<daemon>.0` names one, while `start` and the
-    /// read cursor of a daemon that served nothing name none.
+    /// A session holds position 0 until it reads, so each of its reads is told of a loss, and a peek too. Only a
+    /// replay from `start` names no position.
     #[test]
-    fn at_position_0_only_a_cursor_is_told_of_a_gap() {
+    fn at_position_0_only_a_replay_from_start_is_told_of_no_gap() {
         let mut state = SurfacedState::new();
         let zero = After::Cursor(state.surfaced_events.newest_position());
         let now = TokioInstant::now();
@@ -2191,17 +2184,23 @@ mod tests {
         let gap = format!(r#"[{{"event":"gap","missed_before":"{}"}}"#, own(&state, 2));
         assert!(told.starts_with(&gap), "{told}");
 
-        for (read, is_told) in [
+        let wrong: Vec<String> = [
             (PollRead::new(Some(zero), false, false), true),
             (PollRead::new(Some(After::Start), false, false), false),
-            (PollRead::new(None, false, true), false),
-            (PollRead::Watch, false),
-            (PollRead::Drain, false),
-        ] {
+            (PollRead::new(None, false, true), true),
+            (PollRead::Watch, true),
+            (PollRead::Drain, true),
+        ]
+        .into_iter()
+        .filter_map(|(read, is_told)| {
             let mut answer = park(&mut state, read, now);
             let raw = answer.try_recv().expect("it answers at once");
-            assert_eq!(raw.contains(r#""event":"gap""#), is_told, "{read:?}: {raw}");
-        }
+            let start: String = raw.chars().take(80).collect();
+            (raw.contains(r#""event":"gap""#) != is_told)
+                .then(|| format!("{read:?}, gap wanted {is_told}: {start}"))
+        })
+        .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
@@ -3652,6 +3651,72 @@ mod tests {
         });
         let (_watch_8, parked) = watch(&mut surfaced);
         assert!(parked.is_none(), "the pull read it: the watch parks");
+    }
+
+    /// A daemon that lost 1 event to its ring before anything read it.
+    fn lost_before_the_first_read() -> SurfacedState {
+        let mut surfaced = SurfacedState::new();
+        surfaced.surfaced_events = SurfacedEvents::new(2);
+        for name in ["a", "b", "c"] {
+            surfaced.push(peer_return(name));
+        }
+        surfaced
+    }
+
+    #[test]
+    fn a_first_watch_is_told_what_the_session_lost() {
+        let (_watch, first) = watch(&mut lost_before_the_first_read());
+        let first = first.expect("a watch has news");
+        assert_eq!(first["events"][0]["event"], "gap", "{first}");
+    }
+
+    #[test]
+    fn a_first_pull_is_told_what_the_session_lost() {
+        let mut surfaced = lost_before_the_first_read();
+        let mut parked = park(&mut surfaced, PollRead::Pull { id: 1 }, TokioInstant::now());
+        let raw = parked.try_recv().expect("a pull has events");
+        assert!(raw.starts_with(r#"[{"event":"gap""#), "{raw}");
+    }
+
+    /// A peek marks nothing read, so it takes no gap from the session.
+    #[test]
+    fn a_peek_leaves_what_the_session_lost_to_its_first_read() {
+        for read in [PollRead::Watch, PollRead::Pull { id: 1 }] {
+            let mut surfaced = lost_before_the_first_read();
+            let now = TokioInstant::now();
+            let peeked = park(&mut surfaced, PollRead::new(None, false, true), now)
+                .try_recv()
+                .expect("a peek answers at once");
+            assert!(
+                peeked.contains(r#""event":"gap""#),
+                "the ring lost an event, whoever reads it: {peeked}"
+            );
+            let told = park(&mut surfaced, read, now)
+                .try_recv()
+                .expect("there are events to read");
+            assert!(told.contains(r#""event":"gap""#), "{read:?}: {told}");
+            assert!(!told.contains(r#""repeat""#), "{read:?}: {told}");
+        }
+    }
+
+    /// The ring can lose the only news of a session and keep events that no watch serves.
+    #[test]
+    fn a_parked_watch_is_told_what_the_session_lost_when_nothing_else_is_news() {
+        let mut surfaced = SurfacedState::new();
+        surfaced.surfaced_events = SurfacedEvents::new(2);
+        let mut parked = park(&mut surfaced, PollRead::Watch, TokioInstant::now());
+        surfaced.push(directed_msg_event("bob", "me", false));
+        for ref_id in ["m1", "m2"] {
+            surfaced.push(OutputEvent::Receipt {
+                from: nick("alice"),
+                ref_id: ref_id.to_owned(),
+                state: "read".to_owned(),
+                ts: 1,
+            });
+        }
+        surfaced.fulfill_ready_poll_waiters();
+        let told = parked.try_recv().expect("a loss is news");
+        assert!(told.contains(r#""event":"gap""#), "{told}");
     }
 
     /// A gap is reported once: shown again only as a repeat, and a gap alone does not answer a
