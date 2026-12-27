@@ -12,7 +12,7 @@ use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::ipc_frame;
-use crate::a2a::tuning::LONGPOLL_MAX_MS;
+use crate::a2a::tuning::{LONGPOLL_MAX_MS, SEND_BACKSTOP};
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::{self, OwnedDaemon};
 use crate::cli::plug_bin::PlugBin;
@@ -40,8 +40,8 @@ impl ResolvedDaemon {
     }
 }
 
-/// What a daemon may take beyond the wait a command asks for. It answers a command in one turn of
-/// its loop, so a reply this late means it stopped or wedged.
+/// What a daemon may take beyond the wait of a command. Once that wait is over it answers in one
+/// turn of its loop, so a reply this late means it stopped or wedged.
 const IPC_REPLY_SLACK: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
@@ -334,11 +334,20 @@ pub(crate) async fn send_ipc(
     daemon: &ResolvedDaemon,
     command: &IpcCommand,
 ) -> Result<String, McpError> {
+    send_ipc_under(&crate::runtime_base(), tuning, daemon, command).await
+}
+
+/// [`send_ipc`] to a daemon whose socket is under `base`.
+async fn send_ipc_under(
+    base: &Path,
+    tuning: &DaemonTuning,
+    daemon: &ResolvedDaemon,
+    command: &IpcCommand,
+) -> Result<String, McpError> {
     let limit = reply_limit(tuning, command);
     // `live` judged the number of each resolved daemon.
-    let reply =
-        tokio::time::timeout(limit, send::send_to_resolved(command, &daemon.nickname)).await;
-    match reply {
+    let sent = send::send_to_resolved(base, command, &daemon.nickname);
+    match tokio::time::timeout(limit, sent).await {
         Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
         Err(_) => Err(McpError::internal_error(
             format!(
@@ -363,15 +372,16 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
             Duration::from_secs(tuning.ping_window_secs).max(PING_WINDOW)
         }
         IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
+        // The daemon answers these when the engine decides the send, at the latest at its backstop.
+        IpcCommand::Msg { .. } | IpcCommand::A2aStatus { .. } | IpcCommand::A2aArtifact { .. } => {
+            SEND_BACKSTOP
+        }
         IpcCommand::Poll { .. }
         | IpcCommand::Ack { .. }
         | IpcCommand::WithdrawPull { .. }
         | IpcCommand::TaskList { .. }
         | IpcCommand::Ping { .. }
         | IpcCommand::Broadcast { .. }
-        | IpcCommand::Msg { .. }
-        | IpcCommand::A2aStatus { .. }
-        | IpcCommand::A2aArtifact { .. }
         | IpcCommand::Peers { .. }
         | IpcCommand::StateMerge { .. }
         | IpcCommand::StateGet { .. }
@@ -588,15 +598,22 @@ mod tests {
         );
     }
 
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt;
     use std::time::Duration;
 
-    use habilis_network::protocol::MeshId;
+    use habilis_network::protocol::{MeshId, MessageBody, Nickname};
+    use habilis_network::util::mesh_runtime_dir;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
 
-    use super::{InfoResponse, JoinCommand};
+    use super::{InfoResponse, JoinCommand, ResolvedDaemon};
     use crate::a2a::after::After;
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::ipc_frame::IPC_VERSION;
     use crate::a2a::poll_read::PollRead;
+    use crate::a2a::tuning::SEND_BACKSTOP;
+    use crate::a2a::{TaskId, TaskState, Waiting, WorkerLeg};
     use crate::process_ref::ProcessRef;
 
     /// The words that a POSIX shell makes of `command`.
@@ -695,6 +712,108 @@ mod tests {
             super::reply_limit(&tuning, &IpcCommand::Peers { mesh }),
             slack,
             "a command the daemon answers at once gets the slack"
+        );
+    }
+
+    /// The commands that the daemon answers when the engine decides their send.
+    fn directed_sends(mesh: &MeshId) -> [IpcCommand; 3] {
+        let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let leg = WorkerLeg::parse(
+            TaskState::InputRequired,
+            Some("which port?".into()),
+            None,
+            Waiting::Nobody,
+        )
+        .expect("a question parses");
+        [
+            IpcCommand::Msg {
+                mesh: mesh.clone(),
+                to: "calm-reef".parse().expect("a valid nickname"),
+                body: MessageBody::from("hello"),
+            },
+            IpcCommand::A2aStatus {
+                mesh: mesh.clone(),
+                task_id: task_id.clone(),
+                leg,
+            },
+            IpcCommand::A2aArtifact {
+                mesh: mesh.clone(),
+                task_id,
+                text: "done".to_owned(),
+                file: None,
+                file_name: None,
+                file_mime: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn the_reply_limit_of_a_directed_send_outlasts_the_daemon() {
+        let tuning = super::DaemonTuning {
+            directory_private: false,
+            ping_window_secs: 1,
+            longpoll_max_ms: 1000,
+        };
+        for command in directed_sends(&MeshId::from("m")) {
+            assert!(
+                super::reply_limit(&tuning, &command) > SEND_BACKSTOP,
+                "the server gives up before the daemon does: {command:?}"
+            );
+        }
+    }
+
+    /// The daemon answers a directed send when the engine decides it, which can be long after the
+    /// slack of a command that it answers at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_verdict_that_comes_after_the_slack_reaches_the_caller() {
+        let base = std::env::temp_dir().join(format!("ag-reply-{}", std::process::id()));
+        let mesh = MeshId::from("m");
+        let nickname: Nickname = "swift-cedar".parse().expect("a valid nickname");
+        let folder = mesh_runtime_dir(&base, mesh.as_str());
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .expect("the temp folder is writable");
+        let socket = folder.join(format!("{nickname}.ipc.sock"));
+        let listener = UnixListener::bind(&socket).expect("the socket path is free and short");
+        let daemon_stand_in = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("the bridge connects");
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            stream
+                .read_line(&mut request)
+                .await
+                .expect("the bridge ends each command with a newline");
+            tokio::time::sleep(super::IPC_REPLY_SLACK + Duration::from_secs(1)).await;
+            let verdict = b"{\"ok\":true}\n";
+            stream.get_mut().write_all(verdict).await.ok();
+        });
+        let daemon = ResolvedDaemon {
+            mesh: mesh.clone(),
+            name: "room".to_owned(),
+            nickname,
+            pubkey: None,
+            peer_count: 1,
+            state_file: base.join("state.json"),
+            superseded_by: None,
+        };
+        let tuning = super::DaemonTuning {
+            directory_private: false,
+            ping_window_secs: 1,
+            longpoll_max_ms: 1000,
+        };
+        let [message, ..] = directed_sends(&mesh);
+
+        let reply = super::send_ipc_under(&base, &tuning, &daemon, &message).await;
+
+        daemon_stand_in.abort();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            reply
+                .as_ref()
+                .is_ok_and(|reply| reply.contains("\"ok\":true")),
+            "the caller lost the verdict of the daemon: {reply:?}"
         );
     }
 

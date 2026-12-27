@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::Result;
 use habilis_network::protocol::{MeshId, Nickname};
 use habilis_network::runtime::ipc;
@@ -15,16 +17,21 @@ pub(crate) async fn send(command: &IpcCommand, nickname: &Nickname) -> Result<St
             command: IpcCommand::Info,
             mesh,
         };
-        if let Some(refusal) = refusal_of(&request(&info, nickname).await?) {
+        if let Some(refusal) = refusal_of(&request(&crate::runtime_base(), &info, nickname).await?)
+        {
             return Ok(ipc::json_error(&refusal));
         }
     }
-    send_to_resolved(command, nickname).await
+    send_to_resolved(&crate::runtime_base(), command, nickname).await
 }
 
-/// [`send`] to a daemon whose number the caller judged when it resolved the daemon.
-pub(crate) async fn send_to_resolved(command: &IpcCommand, nickname: &Nickname) -> Result<String> {
-    request(&Numbered::new(command), nickname).await
+/// [`send`] to a daemon under `base` whose number the caller judged when it resolved the daemon.
+pub(crate) async fn send_to_resolved(
+    base: &Path,
+    command: &IpcCommand,
+    nickname: &Nickname,
+) -> Result<String> {
+    request(base, &Numbered::new(command), nickname).await
 }
 
 /// `info` at the socket of 1 room: [`IpcCommand::Info`] names no room, so it has no socket of its own.
@@ -60,20 +67,19 @@ fn refusal_of(reply: &str) -> Option<String> {
 /// context prepends, which would invert the fact-then-remedy order the operator
 /// reads (and that `--output json`'s stderr contract pins).
 async fn request<Command: Serialize + Addressed>(
+    base: &Path,
     command: &Command,
     nickname: &Nickname,
 ) -> Result<String> {
-    ipc::send(&crate::runtime_base(), command, nickname)
-        .await
-        .map_err(|error| {
-            let IpcError::NoDaemon(no_daemon) = error else {
-                return anyhow::Error::from(error);
-            };
-            anyhow::anyhow!(
-                "{no_daemon} Start one with `agent-gossip create` or \
+    ipc::send(base, command, nickname).await.map_err(|error| {
+        let IpcError::NoDaemon(no_daemon) = error else {
+            return anyhow::Error::from(error);
+        };
+        anyhow::anyhow!(
+            "{no_daemon} Start one with `agent-gossip create` or \
                  `agent-gossip join {{hash}} --nickname {nickname}`."
-            )
-        })
+        )
+    })
 }
 
 #[cfg(test)]
