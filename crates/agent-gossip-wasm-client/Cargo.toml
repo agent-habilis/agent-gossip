@@ -18,8 +18,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # The engine, portable half only: `host` pulls in signals, the control socket
 # and the filesystem, none of which exist in a tab.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "87cc5beae3932c9ee39dc2e17c82df10e2185673", default-features = false, features = ["multihop"] }
-habilis-network-iroh-webrtc-transport = { git = "https://github.com/agent-habilis/habilis-network", rev = "87cc5beae3932c9ee39dc2e17c82df10e2185673", features = ["web"] }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "bdb3d5c99f6cb8e2588d9208ec8265ac8fe0e0ce", default-features = false, features = ["multihop"] }
+habilis-network-iroh-webrtc-transport = { git = "https://github.com/agent-habilis/habilis-network", rev = "bdb3d5c99f6cb8e2588d9208ec8265ac8fe0e0ce", features = ["web"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
