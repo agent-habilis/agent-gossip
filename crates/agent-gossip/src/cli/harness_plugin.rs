@@ -267,12 +267,19 @@ mod tests {
 
     /// Syncs that run at once, each under the plug lock as `plug` takes it,
     /// land a whole copy, drop the stale files of the old one, and leave no
-    /// staging folder behind.
+    /// staging folder behind. The lock is in a runtime folder of the test, so
+    /// the test neither waits on a live session's sync nor leaves `plug.lock`
+    /// in the live runtime folder.
     #[test]
     fn concurrent_installs_leave_one_whole_copy() {
         let root =
             std::env::temp_dir().join(format!("agent-gossip-harness-swap-{}", std::process::id()));
+        let runtime = std::env::temp_dir().join(format!(
+            "agent-gossip-harness-swap-runtime-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&runtime);
         let dest = root.join("gossip");
         std::fs::create_dir_all(&dest).expect("the test temp directory is writable");
         std::fs::write(dest.join("stale.ts"), "old").expect("the test temp directory is writable");
@@ -285,7 +292,8 @@ mod tests {
         )
         .expect("the test temp directory is writable");
         let install = || {
-            let _lock = super::super::plug_lock::hold().expect("the runtime folder is writable");
+            let _lock = super::super::plug_lock::hold_in(&runtime)
+                .expect("the test temp directory is writable");
             HarnessPlugin::new(&CLAUDE_CODE_PLUGIN, dest.clone())
                 .install(&bin())
                 .expect("each concurrent install succeeds");
@@ -313,6 +321,7 @@ mod tests {
             "no staging folder is left: {leftovers:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&runtime);
     }
 
     #[test]
