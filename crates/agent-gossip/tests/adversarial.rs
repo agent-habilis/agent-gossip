@@ -19,6 +19,8 @@
 //! never "not yet arrived".
 
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use agent_gossip::a2a::status_update_params::Progress;
@@ -511,6 +513,66 @@ async fn a_working_leg_with_no_text_or_progress_is_dropped() {
     attacker.leave().await;
 }
 
+/// 1 line each second from a thread of its own and from a task of the test runtime. A gap in the
+/// lines of 1 of the 2 says which of them stood still.
+struct Pulse {
+    stop: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Pulse {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let started = Instant::now();
+        // The log stamps this line, so the seconds of a pulse can be set beside the log.
+        tracing::info!("the pulses start");
+        std::thread::spawn(move || {
+            while !thread_stop.load(Ordering::Relaxed) {
+                println!("pulse of the thread at {:.1?}", started.elapsed());
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        let task = tokio::spawn(async move {
+            loop {
+                println!("pulse of the runtime at {:.1?}", started.elapsed());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        Self { stop, task }
+    }
+}
+
+impl Drop for Pulse {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.task.abort();
+    }
+}
+
+/// What each node holds at the moment of a failed wait. A call with no answer says that the loop of
+/// that node stands.
+async fn report_of(nodes: [&mut InProcNode; 2]) -> String {
+    use std::fmt::Write as _;
+
+    let limit = tuning::PING_WINDOW + Duration::from_secs(5);
+    let mut report = String::new();
+    for node in nodes {
+        let roster = tokio::time::timeout(limit, node.session.peers()).await;
+        let ping = tokio::time::timeout(limit, node.session.ping())
+            .await
+            .map(|answer| answer.map(Iterator::collect::<Vec<_>>));
+        let events = format!("{:#?}", node.events());
+        writeln!(
+            report,
+            "== {}\nroster: {roster:#?}\nping: {ping:#?}\nevents: {events}",
+            node.nickname
+        )
+        .expect("a write to a String does not fail");
+    }
+    report
+}
+
 /// A question of the worker that the overlay loses is repaired by the beat that follows: the beat
 /// repeats the seq of the last leg of the worker, which is above the one that the sender took in,
 /// so the sender asks the worker for its task, and the snapshot says that the task waits on an
@@ -519,6 +581,7 @@ async fn a_working_leg_with_no_text_or_progress_is_dropped() {
 async fn a_beat_repairs_a_question_that_the_overlay_lost() {
     let mut initiator = InProcNode::create("adv-gap").await;
     let mut worker = InProcNode::join(&initiator.mesh, "adv-gap-wrk").await;
+    let _pulse = Pulse::start();
     common::warm_up(&initiator, &mut [&mut worker]).await;
     let created = initiator.create_task(&worker.nickname, "the brief").await;
     let task_id: TaskId = created["result"]["task"]["id"]
@@ -564,11 +627,10 @@ async fn a_beat_repairs_a_question_that_the_overlay_lost() {
         if let Some(OutputEvent::TaskGap { notice }) = raised {
             break notice.clone();
         }
-        assert!(
-            Instant::now() < deadline,
-            "no beat repaired the lost question: {:#?}",
-            initiator.events()
-        );
+        if Instant::now() >= deadline {
+            let report = report_of([&mut initiator, &mut worker]).await;
+            panic!("no beat repaired the lost question\n{report}");
+        }
         tokio::time::sleep(POLL).await;
     };
     assert_eq!(
