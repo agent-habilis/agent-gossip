@@ -2135,10 +2135,10 @@ mod tests {
         assert_eq!(answer["confirm"], own(&state, 2).to_string(), "{raw}");
     }
 
-    /// A receipt before the first event is passed at once, and a reader that has read nothing gets no gap report for
-    /// what the ring dropped.
+    /// A receipt before the first event is passed at once. A replay from `start` names no position, so it gets no gap
+    /// report for what the ring dropped.
     #[test]
-    fn a_reader_that_read_nothing_gets_no_gap_report() {
+    fn a_replay_from_start_after_a_passed_receipt_is_told_of_no_gap() {
         let mut state = SurfacedState::new();
         state.push(OutputEvent::Receipt {
             from: nick("alice"),
@@ -3661,6 +3661,24 @@ mod tests {
             surfaced.push(peer_return(name));
         }
         surfaced
+    }
+
+    #[test]
+    fn a_first_read_with_no_loss_is_told_of_no_gap() {
+        for read in [
+            PollRead::new(None, false, true),
+            PollRead::Watch,
+            PollRead::Drain,
+        ] {
+            let mut surfaced = SurfacedState::new();
+            surfaced.surfaced_events = SurfacedEvents::new(2);
+            surfaced.push(peer_return("a"));
+            surfaced.push(peer_return("b"));
+            let told = park(&mut surfaced, read, TokioInstant::now())
+                .try_recv()
+                .expect("there are events to read");
+            assert!(!told.contains(r#""event":"gap""#), "{read:?}: {told}");
+        }
     }
 
     #[test]
