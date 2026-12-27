@@ -33,26 +33,22 @@ pub(crate) struct InProcessSession {
 impl InProcessSession {
     /// Spawn the event loop and build the core. `push` is `Some` to fan inbound
     /// traffic out to a broadcast ([`MeshSession::messages`](crate::api::MeshSession::messages)), `None` for a
-    /// poll-only consumer (MCP). `env.handle_signals`: see
-    /// `DriverMode::InProcess` — `SignalHandling::Leave` for sessions living inside a
-    /// foreground command that owns its own lifetime.
+    /// poll-only consumer (MCP). The node registers no signal handler: the
+    /// process that runs the session owns its signals.
     pub(super) fn spawn(
         elc: EventLoopConfig,
         io: SurfacedIo,
         env: SpawnEnv,
         push: Option<broadcast::Sender<Authored>>,
     ) -> Self {
-        let SpawnEnv {
-            advertiser,
-            handle_signals,
-        } = env;
+        let SpawnEnv { advertiser } = env;
         // The tapped `io` (built in `*_setup`) already backs `elc.sink`: the
         // engine emits `NodeEvent`s through `io.sink()`, and the app renders the
         // same tap. Build the app from that same `io` so surfaced events reach
         // the app-side ring the in-process `Poll` drains.
         let app = A2aApp::new_with_io(io);
         Self {
-            node: Node::spawn(elc, app, push, handle_signals),
+            node: Node::spawn(elc, app, push),
             advertiser,
         }
     }
