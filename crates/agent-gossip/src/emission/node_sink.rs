@@ -52,7 +52,8 @@ impl habilis_network::embed::NodeSink for Output {
                 document: &Arc::new(document),
                 is_self,
             }),
-            _ => {}
+            // Not shown: how a stalled join reads to the user is not decided yet.
+            NodeEvent::JoinStalled { .. } | _ => {}
         }
     }
 }
