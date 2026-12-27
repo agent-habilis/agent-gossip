@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +14,7 @@ use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
 use super::daemon_ownership::DaemonOwnership;
+use super::daemon_probe::RunningDaemon;
 use super::owned_daemon::OwnedDaemon;
 use super::target::Target;
 use super::{bell, leftovers, read_member, state_document};
@@ -121,6 +123,30 @@ fn state_file_of_pid_in(base: &Path, pid: u32) -> Option<PathBuf> {
         let runs = matches!(record.state(), DaemonState::Live | DaemonState::Unknown);
         (record.pid == pid && runs).then_some(record.state_file)
     })
+}
+
+/// The daemons that the registry of `base` records as running, by gossip folder and nickname. No daemon
+/// is asked and no state file is read, so a stopped daemon is listed.
+pub(crate) fn running_daemons(base: &Path) -> HashMap<(String, String), RunningDaemon> {
+    let locks = registry(base).into_iter().flatten().flatten();
+    let running = locks.filter_map(|lock| {
+        let record = read_record(&lock).ok().flatten()?;
+        if record.state() == DaemonState::Gone {
+            return None;
+        }
+        let gossip = record.mesh.as_str().to_owned();
+        let key = (
+            crate::mesh_prefix(&gossip),
+            record.nickname.as_str().to_owned(),
+        );
+        let daemon = RunningDaemon {
+            gossip,
+            pid: record.pid,
+            departure: record.departure(),
+        };
+        Some((key, daemon))
+    });
+    running.collect()
 }
 
 /// The live daemons of `session`, found through the registry and the owner each state file records.

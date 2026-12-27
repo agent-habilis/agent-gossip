@@ -3,7 +3,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use habilis_network::protocol::{MeshId, Nickname};
-use habilis_network::util::tuning::PING_WINDOW;
 use habilis_network::util::{self, process};
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
@@ -12,7 +11,6 @@ use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::ipc_frame;
-use crate::a2a::tuning::{LONGPOLL_MAX_MS, SEND_BACKSTOP};
 use crate::cli::info_response::{self, InfoResponse};
 use crate::cli::owned_daemon::{self, OwnedDaemon};
 use crate::cli::plug_bin::PlugBin;
@@ -39,10 +37,6 @@ impl ResolvedDaemon {
         (self.state_file != default).then_some(self.state_file.as_path())
     }
 }
-
-/// What a daemon may take beyond the wait of a command. Once that wait is over it answers in one
-/// turn of its loop, so a reply this late means it stopped or wedged.
-const IPC_REPLY_SLACK: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DaemonTuning {
@@ -327,7 +321,7 @@ impl DaemonBridge {
 }
 
 /// Send `command` to `daemon` and wait for its reply, at most as long as the command may wait
-/// plus [`IPC_REPLY_SLACK`]. A daemon that stops or wedges after `resolve` found it would else
+/// plus [`IPC_REPLY_SLACK`](send::IPC_REPLY_SLACK). A daemon that stops or wedges after `resolve` found it would else
 /// hold the tool call, and the agent's turn, for ever.
 pub(crate) async fn send_ipc(
     tuning: &DaemonTuning,
@@ -360,38 +354,9 @@ async fn send_ipc_under(
     }
 }
 
-/// How long the reply to `command` may take: the wait the command asks the daemon for, plus
-/// the slack. The daemon may have been started by the CLI with the default waits, so the longer
-/// of this server's tuning and the default counts.
+/// [`send::reply_limit`] with the waits of this server.
 fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
-    let waits = match command {
-        IpcCommand::Poll { read, .. } if read.is_long() => {
-            Duration::from_millis(tuning.longpoll_max_ms.max(LONGPOLL_MAX_MS))
-        }
-        IpcCommand::Ping { wait: true, .. } => {
-            Duration::from_secs(tuning.ping_window_secs).max(PING_WINDOW)
-        }
-        IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
-        // The daemon answers these when the engine decides the send, at the latest at its backstop.
-        IpcCommand::Msg { .. } | IpcCommand::A2aStatus { .. } | IpcCommand::A2aArtifact { .. } => {
-            SEND_BACKSTOP
-        }
-        IpcCommand::Poll { .. }
-        | IpcCommand::Ack { .. }
-        | IpcCommand::WithdrawPull { .. }
-        | IpcCommand::TaskList { .. }
-        | IpcCommand::Ping { .. }
-        | IpcCommand::Broadcast { .. }
-        | IpcCommand::Peers { .. }
-        | IpcCommand::StateMerge { .. }
-        | IpcCommand::StateGet { .. }
-        | IpcCommand::MetaMerge { .. }
-        | IpcCommand::MetaGet { .. }
-        | IpcCommand::Topology { .. }
-        | IpcCommand::Info
-        | IpcCommand::Invite { .. } => Duration::ZERO,
-    };
-    waits.saturating_add(IPC_REPLY_SLACK)
+    send::reply_limit(command, tuning.longpoll_max_ms, tuning.ping_window_secs)
 }
 
 /// What the join command for a terminal of the user names.
@@ -614,6 +579,7 @@ mod tests {
     use crate::a2a::poll_read::PollRead;
     use crate::a2a::tuning::SEND_BACKSTOP;
     use crate::a2a::{TaskId, TaskState, Waiting, WorkerLeg};
+    use crate::cli::send::IPC_REPLY_SLACK;
     use crate::process_ref::ProcessRef;
 
     /// The words that a POSIX shell makes of `command`.
@@ -684,7 +650,7 @@ mod tests {
             longpoll_max_ms: 1000,
         };
         let mesh = MeshId::from("m");
-        let slack = super::IPC_REPLY_SLACK;
+        let slack = IPC_REPLY_SLACK;
         let call = IpcCommand::A2aCall {
             mesh: mesh.clone(),
             to: "worker".parse().expect("a valid nickname"),
@@ -785,7 +751,7 @@ mod tests {
                 .read_line(&mut request)
                 .await
                 .expect("the bridge ends each command with a newline");
-            tokio::time::sleep(super::IPC_REPLY_SLACK + Duration::from_secs(1)).await;
+            tokio::time::sleep(IPC_REPLY_SLACK + Duration::from_secs(1)).await;
             let verdict = b"{\"ok\":true}\n";
             stream.get_mut().write_all(verdict).await.ok();
         });

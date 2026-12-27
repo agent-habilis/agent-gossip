@@ -4296,6 +4296,22 @@ fn a_relative_state_file_is_found_from_another_directory() {
 struct StoppedDaemon(String);
 
 impl StoppedDaemon {
+    /// Stops `pid` and says so only if it is stopped then: `None` for a process that ended before the signal.
+    fn if_it_runs(pid: String) -> Option<Self> {
+        let _ = Command::new("kill")
+            .args(["-STOP", &pid])
+            .stderr(Stdio::null())
+            .status();
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .output()
+            .expect("ps is on PATH on every unix host, so it spawns");
+        String::from_utf8_lossy(&state.stdout)
+            .trim_start()
+            .starts_with('T')
+            .then(|| Self(pid))
+    }
+
     fn new(pid: String) -> Self {
         let status = Command::new("kill")
             .args(["-STOP", &pid])
@@ -4418,6 +4434,325 @@ fn a_stopped_daemon_does_not_hold_up_session() {
         1,
         "the state file in the runtime base still lists the stopped daemon: {sessions}"
     );
+}
+
+/// A stopped daemon runs no command of its gossip. `peers`, `poll` and `doctor` must say so and name its
+/// process.
+#[test]
+fn a_stopped_daemon_is_reported_as_one_that_does_not_answer() {
+    let _serial = serial_guard();
+    let daemon = launch_detached_daemon("mute-daemon");
+    wait_ready(&daemon.state_file);
+    let pid = session_report(&daemon.owner.id().to_string())["sessions"][0]["pid"].to_string();
+    let _stopped = StoppedDaemon::new(pid.clone());
+
+    assert_says_that_the_daemon_does_not_answer(&daemon.identity, &pid);
+}
+
+/// The listen queue of a stopped daemon fills. The kernel then refuses a connect, as it does for a daemon
+/// that ended, so a failed connect must not read as "no daemon".
+#[test]
+fn a_stopped_daemon_with_a_full_listen_queue_is_not_reported_as_gone() {
+    let _serial = serial_guard();
+    let daemon = launch_detached_daemon("full-queue-daemon");
+    wait_ready(&daemon.state_file);
+    let pid = session_report(&daemon.owner.id().to_string())["sessions"][0]["pid"].to_string();
+    let nickname = daemon.identity["nickname"]
+        .as_str()
+        .expect("the identity names the nickname");
+    let _stopped = StoppedDaemon::new(pid.clone());
+
+    fill_listen_queue(
+        &daemon
+            .state_file
+            .with_file_name(format!("{nickname}.ipc.sock")),
+    );
+
+    assert_says_that_the_daemon_does_not_answer(&daemon.identity, &pid);
+}
+
+/// Connects until the socket takes no more. A closed connection keeps its place in the queue of a daemon
+/// that never accepts it, so no descriptor piles up in the test.
+fn fill_listen_queue(socket: &std::path::Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime for one thread builds on every unix host");
+    runtime.block_on(async {
+        for _ in 0..20_000 {
+            let connect = tokio::net::UnixStream::connect(socket);
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(1), connect).await,
+                Ok(Ok(_))
+            ) {
+                return;
+            }
+        }
+        panic!("the listen queue of the stopped daemon never filled");
+    });
+}
+
+/// A daemon can lose its socket file, for example to a cleaner of temp files. It still holds its lock.
+#[test]
+fn a_stopped_daemon_with_no_socket_file_is_not_reported_as_gone() {
+    let _serial = serial_guard();
+    let daemon = launch_detached_daemon("no-socket-daemon");
+    wait_ready(&daemon.state_file);
+    let pid = session_report(&daemon.owner.id().to_string())["sessions"][0]["pid"].to_string();
+    let nickname = daemon.identity["nickname"]
+        .as_str()
+        .expect("the identity names the nickname");
+    let _stopped = StoppedDaemon::new(pid.clone());
+
+    fs::remove_file(
+        daemon
+            .state_file
+            .with_file_name(format!("{nickname}.ipc.sock")),
+    )
+    .expect("the daemon bound its socket beside its state file");
+
+    assert_the_commands_name_the_mute_daemon(&daemon.identity, &pid);
+}
+
+/// A killed daemon leaves its socket file and its record. Neither one is a daemon, also when the system
+/// gives its pid to another process.
+#[test]
+fn a_killed_daemon_is_not_reported_as_one_that_does_not_answer() {
+    let _serial = serial_guard();
+    let daemon = launch_detached_daemon("killed-daemon");
+    wait_ready(&daemon.state_file);
+    let pid = session_report(&daemon.owner.id().to_string())["sessions"][0]["pid"].to_string();
+    let base = daemon
+        .state_file
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("a default state file sits in a room folder of the runtime base");
+    let record = record_file_of(base, &pid).expect("the daemon wrote its record");
+    let signal = |name: &str| {
+        Command::new("kill")
+            .args([name, &pid])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill is on PATH on every unix host")
+    };
+    assert!(
+        signal("-KILL").success(),
+        "the daemon of this test is killed"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while signal("-0").success() {
+        assert!(
+            Instant::now() < deadline,
+            "the killed daemon stayed in the process table"
+        );
+        std::thread::sleep(POLL);
+    }
+
+    assert_says_that_no_daemon_runs(&daemon.identity);
+
+    let other = KillOnDrop::new(
+        Command::new("sleep")
+            .arg("600")
+            .spawn()
+            .expect("a long sleep stands in for the process that got the pid"),
+    );
+    let text = fs::read_to_string(&record).expect("the record of the killed daemon stays");
+    let (before, after) = text
+        .split_once(&format!("\"pid\":{pid},"))
+        .expect("the record holds the pid of the daemon");
+    let reused = format!("{before}\"pid\":{},{after}", other.id());
+    fs::write(&record, reused).expect("the test owns the runtime base");
+
+    assert_says_that_no_daemon_runs(&daemon.identity);
+}
+
+/// A daemon that is stopped while it ends. The fields drop in order, so it runs again before the rest is cleaned up.
+struct EndingDaemon {
+    _stopped: StoppedDaemon,
+    _leave: KillOnDrop,
+    _daemon: DetachedDaemon,
+    gossip: String,
+    nickname: String,
+    pid: String,
+}
+
+/// `None` if the daemon ended before the stop: the caller tries again. A daemon that runs and does not say that it
+/// ends fails here.
+fn daemon_stopped_while_it_ends() -> Option<EndingDaemon> {
+    let daemon = launch_detached_daemon("ending-daemon");
+    wait_ready(&daemon.state_file);
+    let pid = session_report(&daemon.owner.id().to_string())["sessions"][0]["pid"].to_string();
+    let field = |key: &str| {
+        daemon.identity[key]
+            .as_str()
+            .expect("the identity names it")
+            .to_owned()
+    };
+    let (gossip, nickname) = (field("gossip"), field("nickname"));
+    let base = daemon
+        .state_file
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("a default state file sits in a room folder of the runtime base");
+    let record = record_file_of(base, &pid).expect("the daemon wrote its record");
+    let mut leave = common::test_cmd();
+    leave
+        .args(["leave", "--gossip", &gossip, "--nickname", &nickname])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let leave = KillOnDrop::new(leave.spawn().expect("the test binary starts"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        // A daemon that ends cuts its record to nothing.
+        let text = fs::read_to_string(&record).unwrap_or_default();
+        if text.contains("{\"ends\":") {
+            break;
+        }
+        if text.is_empty() {
+            return None;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the daemon never said that it ends"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let stopped = StoppedDaemon::if_it_runs(pid.clone())?;
+    Some(EndingDaemon {
+        _stopped: stopped,
+        _leave: leave,
+        _daemon: daemon,
+        gossip,
+        nickname,
+        pid,
+    })
+}
+
+/// A daemon that ends answers nobody for a while. `peers` and `doctor` must not call that a hang.
+#[test]
+fn a_daemon_that_ends_is_not_reported_as_one_that_does_not_answer() {
+    let _serial = serial_guard();
+    // The daemon ends 500 ms after it says so. A busy machine can miss that time, so a daemon that ended before
+    // the stop is a try again and not a failure.
+    let (tries, ending) = (1..=5)
+        .find_map(|attempt| daemon_stopped_while_it_ends().map(|ending| (attempt, ending)))
+        .expect("the test did not reach the state: 5 daemons in turn ended before it could stop them. If a quiet machine shows this, the daemon does not say that it ends");
+    eprintln!("a daemon was stopped while it ends, on try {tries} of 5");
+    let (gossip, nickname, pid) = (&ending.gossip, &ending.nickname, &ending.pid);
+
+    let mut peers = common::test_cmd();
+    peers.args(["peers", "--gossip", gossip, "--nickname", nickname]);
+    let output = output_within(&mut peers, Duration::from_secs(10));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && said.contains("leaves it") && said.contains("Join again"),
+        "`peers` does not say that the daemon leaves: {said}"
+    );
+    let mut doctor = common::test_cmd();
+    doctor.args(["doctor", "--no-probe", "--output", "json"]);
+    let listed = output_within(&mut doctor, Duration::from_secs(30));
+    let report = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        report.contains(&format!("the daemon ends now · pid {pid}"))
+            && !report.contains(&format!("does not answer · pid {pid}")),
+        "doctor does not show the daemon that ends: {report}"
+    );
+    let ends_now = format!("the daemon ends now · pid {pid}");
+    let parsed: serde_json::Value = serde_json::from_str(&report).expect("doctor prints JSON");
+    let sections = parsed["sections"]
+        .as_array()
+        .expect("the JSON of doctor groups its checks");
+    let mut checks = sections
+        .iter()
+        .filter_map(|section| section["checks"].as_array())
+        .flatten();
+    let shown: Option<&serde_json::Value> = checks.find(|check| {
+        let detail = check["detail"].as_str();
+        detail.is_some_and(|detail| detail.contains(&ends_now))
+    });
+    assert_eq!(
+        shown.map(|check| &check["verdict"]),
+        Some(&serde_json::Value::from("warn")),
+        "the user only has to wait, so the line warns and does not fail: {report}"
+    );
+}
+
+/// The lock file under `folder` whose record names `pid`.
+fn record_file_of(folder: &std::path::Path, pid: &str) -> Option<PathBuf> {
+    fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return record_file_of(&path, pid);
+        }
+        let named = path
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+            && fs::read_to_string(&path)
+                .is_ok_and(|text| text.contains(&format!("\"pid\":{pid},")));
+        named.then_some(path)
+    })
+}
+
+fn assert_says_that_no_daemon_runs(identity: &serde_json::Value) {
+    let field = |key: &str| {
+        identity[key]
+            .as_str()
+            .expect("the identity names it")
+            .to_owned()
+    };
+    let (gossip, nickname) = (field("gossip"), field("nickname"));
+    let mut peers = common::test_cmd();
+    peers.args(["peers", "--gossip", &gossip, "--nickname", &nickname]);
+    let output = output_within(&mut peers, Duration::from_secs(10));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("No active gossip server running"),
+        "an ended daemon is not told as ended: {said}"
+    );
+    let mut doctor = common::test_cmd();
+    doctor.args(["doctor", "--no-probe", "--output", "json"]);
+    let listed = output_within(&mut doctor, Duration::from_secs(30));
+    let report = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        !report.contains(&gossip),
+        "doctor lists a daemon that ended: {report}"
+    );
+}
+
+fn assert_says_that_the_daemon_does_not_answer(identity: &serde_json::Value, pid: &str) {
+    assert_the_commands_name_the_mute_daemon(identity, pid);
+    let mut doctor = common::test_cmd();
+    doctor.args(["doctor", "--no-probe", "--output", "json"]);
+    let output = output_within(&mut doctor, Duration::from_secs(30));
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success()
+            && report.contains(&format!("the daemon does not answer · pid {pid}")),
+        "doctor does not show the daemon that does not answer: {report}"
+    );
+}
+
+fn assert_the_commands_name_the_mute_daemon(identity: &serde_json::Value, pid: &str) {
+    let field = |key: &str| {
+        identity[key]
+            .as_str()
+            .expect("the identity names it")
+            .to_owned()
+    };
+    let (gossip, nickname) = (field("gossip"), field("nickname"));
+    for name in ["peers", "poll"] {
+        let mut command = common::test_cmd();
+        command.args([name, "--gossip", &gossip, "--nickname", &nickname]);
+        let output = output_within(&mut command, Duration::from_secs(10));
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && said.contains("does not answer")
+                && said.contains(&format!("pid {pid}"))
+                && !said.contains("Start one"),
+            "`{name}` does not name the daemon that does not answer: {said}"
+        );
+    }
 }
 
 /// A daemon that gives no answer in time can be alive: stopped, or slow under load. `leave` must

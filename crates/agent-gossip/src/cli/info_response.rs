@@ -1,9 +1,11 @@
-use std::path::Path;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use futures_util::{StreamExt as _, future, stream};
-use habilis_network::runtime::ipc;
+use futures_util::{StreamExt as _, stream};
+use habilis_network::runtime::{Departure, ipc};
 
+use super::daemon_probe::{Asked, DaemonProbe, RunningDaemon, socket_served};
+use super::session;
 use crate::a2a::ipc_command::IpcCommand;
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -23,25 +25,34 @@ pub(crate) struct InfoResponse {
     pub(crate) ipc: Option<u64>,
 }
 
-/// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the connection
-/// and never answers, and with no limit that one daemon hangs `doctor` on the host.
-const PROBE_LIMIT: Duration = Duration::from_secs(2);
-
-/// Probes that run at one time. In sequence, each mute daemon adds [`PROBE_LIMIT`] to the scan that `doctor`
+/// Probes that run at one time. In sequence, each mute daemon adds
+/// [`PROBE_LIMIT`](super::daemon_probe::PROBE_LIMIT) to the scan that `doctor`
 /// waits for. The cap keeps the open sockets below the default
 /// file descriptor limit of 256, also on a host with thousands of stale socket files.
 const PROBE_CONCURRENCY: usize = 32;
 
-/// Ask every daemon socket on this machine to identify itself.
-///
-/// Best-effort by design: a stale socket left by a `SIGKILL`ed daemon simply
-/// fails to answer and is skipped, which is exactly the case this is here to
-/// tell apart from a live one.
-pub(crate) async fn live_daemons() -> Vec<InfoResponse> {
-    probe_all(ipc::active_socket_paths(&crate::runtime_base())).await
+/// The daemons behind the sockets of this machine. A stale socket left by a `SIGKILL`ed daemon is in
+/// no list.
+#[derive(Default)]
+pub(crate) struct Scan {
+    pub(crate) live: Vec<InfoResponse>,
+    pub(crate) mute: Vec<SilentSocket>,
+    pub(crate) departing: Vec<(SilentSocket, Departure)>,
 }
 
-/// Like [`live_daemons`], asking only the sockets in the folders of these
+/// The socket of a daemon that is there and sent no reply.
+pub(crate) struct SilentSocket {
+    pub(crate) path: PathBuf,
+    pub(crate) daemon: Option<RunningDaemon>,
+}
+
+/// Ask every daemon socket on this machine to identify itself.
+pub(crate) async fn scan_daemons() -> Scan {
+    let base = crate::runtime_base();
+    probe_all(&base, ipc::active_socket_paths(&base)).await
+}
+
+/// The daemons that answer, asking only the sockets in the folders of these
 /// rooms, so a mute daemon of an unrelated room never slows the caller.
 pub(crate) async fn live_daemons_in(gossips: &[&str]) -> Vec<InfoResponse> {
     let folders: Vec<String> = gossips
@@ -50,7 +61,7 @@ pub(crate) async fn live_daemons_in(gossips: &[&str]) -> Vec<InfoResponse> {
         .collect();
     let base = crate::runtime_base();
     let paths = ipc::active_socket_paths(&base).filter(|path| in_folders(path, &folders));
-    probe_all(paths).await
+    probe_all(&base, paths).await.live
 }
 
 /// Whether the socket at `path` sits in one of these room folders.
@@ -59,39 +70,189 @@ fn in_folders(path: &Path, folders: &[String]) -> bool {
     folder.is_some_and(|folder| folders.iter().any(|wanted| folder == wanted.as_str()))
 }
 
-async fn probe_all(paths: impl Iterator<Item = std::path::PathBuf>) -> Vec<InfoResponse> {
-    let probes = stream::iter(paths).map(|path| async move { probe(&path).await });
-    let answers = probes.buffer_unordered(PROBE_CONCURRENCY);
-    answers.filter_map(future::ready).collect().await
+async fn probe_all(base: &Path, paths: impl Iterator<Item = PathBuf>) -> Scan {
+    let questions = stream::iter(paths).map(|path| async move {
+        // `Info` carries no mesh — the daemon answers with its own identity.
+        let asked = Asked::of(ipc::send_to_path(&path, &IpcCommand::Info)).await;
+        (asked, path)
+    });
+    let ended: Vec<(Asked, PathBuf)> = questions
+        .buffer_unordered(PROBE_CONCURRENCY)
+        .collect()
+        .await;
+    // Read after the last question ended: a daemon writes why it departs before it stops to answer. Read only if
+    // some daemon sent no reply, and then 1 time for the whole scan.
+    let running = if ended
+        .iter()
+        .all(|(asked, _)| matches!(asked, Asked::Reply(_)))
+    {
+        HashMap::new()
+    } else {
+        session::running_daemons(base)
+    };
+    let mut scan = Scan::default();
+    for (asked, path) in ended {
+        let probe =
+            DaemonProbe::of(asked, || recorded(&running, &path), socket_served(&path)).await;
+        match probe {
+            DaemonProbe::Answers(reply) => scan.live.extend(serde_json::from_str(&reply).ok()),
+            DaemonProbe::Mute(daemon) => scan.mute.push(SilentSocket { path, daemon }),
+            DaemonProbe::Departs(daemon, departure) => {
+                let daemon = Some(daemon);
+                scan.departing
+                    .push((SilentSocket { path, daemon }, departure));
+            }
+            DaemonProbe::Gone(_) => {}
+        }
+    }
+    scan
 }
 
-async fn probe(path: &Path) -> Option<InfoResponse> {
-    // `Info` carries no mesh — the daemon answers with its own identity.
-    let answer = tokio::time::timeout(PROBE_LIMIT, ipc::send_to_path(path, &IpcCommand::Info));
-    let response = answer.await.ok()?.ok()?;
-    serde_json::from_str(&response).ok()
+/// The gossip folder and the nickname of the socket at `path`.
+pub(crate) fn names_of(path: &Path) -> Option<(&str, &str)> {
+    let folder = path.parent()?.file_name()?.to_str()?;
+    let nickname = path.file_name()?.to_str()?.strip_suffix(".ipc.sock")?;
+    Some((folder, nickname))
+}
+
+/// The record of the daemon that serves the socket at `path`.
+fn recorded(
+    running: &HashMap<(String, String), RunningDaemon>,
+    path: &Path,
+) -> Option<RunningDaemon> {
+    let (folder, nickname) = names_of(path)?;
+    running
+        .get(&(folder.to_owned(), nickname.to_owned()))
+        .cloned()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{DirBuilder, OpenOptions};
+    use std::io::Write as _;
+    use std::os::unix::fs::DirBuilderExt as _;
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
+
+    use habilis_network::util::process_start::ProcessStart;
+    use habilis_network::util::{awake_clock, process};
+
+    /// A mesh id that the engine accepts, for the record that a test writes.
+    const MESH: &str = "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm";
 
     /// The socket of a daemon whose event loop spins: the kernel completes the connection from the listen
     /// queue, and no code ever reads the request.
     #[tokio::test(start_paused = true)]
-    async fn a_daemon_that_accepts_and_never_answers_is_skipped() {
+    async fn a_daemon_that_accepts_and_never_answers_is_mute() {
         let folder = std::env::temp_dir().join(format!("ag-probe-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the temp folder is writable");
         let path = folder.join("mute.ipc.sock");
         let _listener = UnixListener::bind(&path).expect("the socket path is free and short");
 
-        let outcome = tokio::time::timeout(Duration::from_secs(3), super::probe(&path)).await;
+        let scan = super::probe_all(&folder, std::iter::once(path));
+        let outcome = tokio::time::timeout(Duration::from_secs(3), scan).await;
 
         let _ = std::fs::remove_dir_all(&folder);
         assert!(
-            outcome.is_ok_and(|info| info.is_none()),
-            "the probe waited more than 3 s on a daemon that is mute, so `doctor` is slow or hangs on this host"
+            outcome.is_ok_and(|found| found.live.is_empty() && found.mute.len() == 1),
+            "the probe waited more than 3 s on a daemon that is mute, or did not say that it is mute"
+        );
+    }
+
+    /// The file that a killed daemon leaves: nothing listens on it, and no record names a process.
+    #[tokio::test]
+    async fn a_socket_that_nothing_serves_is_in_neither_list() {
+        let folder = std::env::temp_dir().join(format!("ag-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the temp folder is writable");
+        let path = folder.join("gone.ipc.sock");
+        drop(UnixListener::bind(&path).expect("the socket path is free and short"));
+
+        let scan = super::probe_all(&folder, std::iter::once(path)).await;
+
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(
+            scan.live.is_empty() && scan.mute.is_empty(),
+            "a killed daemon leaves its socket file, and no user must be told of it"
+        );
+    }
+
+    /// The daemon takes the question, and it is gone before the registry is read: no socket file and no record are
+    /// left, so there is no daemon to name.
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_that_ends_after_it_took_the_question_is_in_no_list() {
+        let folder = std::env::temp_dir().join(format!("ag-end-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the temp folder is writable");
+        let path = folder.join("end.ipc.sock");
+        let listener = UnixListener::bind(&path).expect("the socket path is free and short");
+        let ends = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // The open connection is held, so the question ends at its limit and not before.
+            let held = listener.accept().expect("the question connected");
+            std::fs::remove_file(&path).expect("the socket file is there");
+            drop(listener);
+            held
+        };
+
+        let (scan, held) = tokio::join!(
+            super::probe_all(&folder, std::iter::once(path.clone())),
+            ends
+        );
+
+        drop(held);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(
+            scan.live.is_empty() && scan.mute.is_empty(),
+            "a daemon that is gone is reported as one that does not answer"
+        );
+    }
+
+    /// A daemon writes why it departs before it stops to answer. The stale file fails at once, so a registry that is
+    /// read at the first socket with no reply does not hold the departure that begins 1 s later.
+    #[tokio::test(start_paused = true)]
+    async fn a_departure_that_begins_during_the_scan_is_not_a_mute_daemon() {
+        let base = std::env::temp_dir().join(format!("ag-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let room = base.join(crate::mesh_prefix(MESH));
+        let mut private = DirBuilder::new();
+        private.recursive(true).mode(0o700);
+        private
+            .create(base.join("locks"))
+            .expect("the temp folder is writable");
+        private.create(&room).expect("the temp folder is writable");
+        let stale = room.join("old.ipc.sock");
+        drop(UnixListener::bind(&stale).expect("the socket path is free and short"));
+        let mute = room.join("new.ipc.sock");
+        let _listener = UnixListener::bind(&mute).expect("the socket path is free and short");
+        let ProcessStart::Live(start) = process::start_of(std::process::id()) else {
+            panic!("the test process runs, so its start can be read");
+        };
+        let lock = base.join("locks").join("late.lock");
+        let record = serde_json::json!({
+            "pid": std::process::id(),
+            "start": start,
+            "mesh": MESH,
+            "nickname": "new",
+            "state_file": base.join("new.json"),
+        });
+        std::fs::write(&lock, format!("{record}\n")).expect("the temp folder is writable");
+        let departs = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(&lock)
+                .expect("the record is there");
+            writeln!(file, "{{\"ends\":{}}}", awake_clock::millis())
+                .expect("the temp folder is writable");
+        };
+
+        let (scan, ()) = tokio::join!(super::probe_all(&base, [stale, mute].into_iter()), departs);
+
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            scan.mute.is_empty() && scan.departing.len() == 1,
+            "a daemon that says it ends is reported as one that does not answer: {} mute, {} departing",
+            scan.mute.len(),
+            scan.departing.len()
         );
     }
 }
