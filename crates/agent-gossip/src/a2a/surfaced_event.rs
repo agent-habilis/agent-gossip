@@ -2017,7 +2017,10 @@ mod tests {
         let mut refused = park(&mut state, PollRead::Take { id: 2 }, now);
 
         let answer = refused.try_recv().expect("an answer at once");
-        assert!(answer.contains("\"error\""), "not a batch: {answer}");
+        assert!(
+            answer.contains("\"error\"") && answer.contains("nothing was read"),
+            "the refusal of a full daemon: {answer}"
+        );
         assert!(
             state.take_read_targets(&key_of("me")).is_empty(),
             "nothing was read"
