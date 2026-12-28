@@ -1,0 +1,6 @@
+# A review takes at most 100 files, so it reads no file that holds no logic.
+reviews:
+  path_filters:
+    - "!.changeset/**"
+    - "!**/*.jsonl"
+    - "!**/snapshots/**"
