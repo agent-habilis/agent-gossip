@@ -966,27 +966,44 @@ fn a_join_stall_of_the_engine_is_a_line_with_its_cause_and_its_text() {
     );
 }
 
+/// For each stall of `causes`, whether it takes a turn of the agent of a plugin.
+fn stall_turns(topic: bool, causes: &[JoinStall]) -> Vec<bool> {
+    let (out, mut events) = capture_events();
+    for &cause in causes {
+        out.emit(NodeEvent::JoinStalled { cause, topic });
+    }
+    std::iter::from_fn(|| events.try_recv().ok())
+        .map(|event| node::pushes(&event))
+        .collect()
+}
+
 /// A plugin hands its agent 1 turn for a stall, at the first cause that asks for an act. "Nobody
 /// answered" on a topic asks for none, and each later cause is a line only.
 #[test]
 fn a_join_stall_gives_1_turn_at_the_first_cause_that_asks_for_an_act() {
-    let turns = |topic, causes: &[JoinStall]| -> Vec<bool> {
-        let (out, mut events) = capture_events();
-        for &cause in causes {
-            out.emit(NodeEvent::JoinStalled { cause, topic });
-        }
-        std::iter::from_fn(|| events.try_recv().ok())
-            .map(|event| node::pushes(&event))
-            .collect()
-    };
     let causes = [
         JoinStall::NobodyAnswered,
         JoinStall::NoRelay,
         JoinStall::NoPath,
     ];
 
-    assert_eq!(turns(true, &causes), [false, true, false], "a topic");
-    assert_eq!(turns(false, &causes), [true, false, false], "a room");
+    assert_eq!(stall_turns(true, &causes), [false, true, false], "a topic");
+    assert_eq!(stall_turns(false, &causes), [true, false, false], "a room");
+}
+
+/// `holder_full` says that the node keeps trying, so it asks for no act, and it does not take the
+/// turn from a later cause that does.
+#[test]
+fn a_full_holder_takes_no_turn_from_a_later_cause() {
+    let causes = [JoinStall::HolderFull, JoinStall::NoPath];
+
+    for topic in [false, true] {
+        assert_eq!(
+            stall_turns(topic, &causes),
+            [false, true],
+            "the full holder left the turn free, topic {topic}"
+        );
+    }
 }
 
 #[test]

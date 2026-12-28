@@ -446,8 +446,7 @@ impl Output {
     }
 
     /// Print why this node has no link to a member yet. The first cause that asks for an act gives
-    /// the agent of a plugin its 1 turn. "Nobody answered" on a topic asks for none, since this node
-    /// can be the first member.
+    /// the agent of a plugin its 1 turn.
     pub(crate) fn join_stalled(&self, cause: JoinStall, topic: bool) {
         let (Self::Stream {
             stall_turn_given, ..
@@ -455,8 +454,7 @@ impl Output {
         | Self::Capture {
             stall_turn_given, ..
         }) = self;
-        let asks = !(topic && cause == JoinStall::NobodyAnswered);
-        let turn = asks && !stall_turn_given.swap(true, Ordering::Relaxed);
+        let turn = asks_for_an_act(cause, topic) && !stall_turn_given.swap(true, Ordering::Relaxed);
         self.dispatch(|| OutputEvent::JoinStalled { cause, topic, turn });
     }
 
@@ -662,6 +660,23 @@ mod tests {
             Arc::ptr_eq(live_document, ring_document),
             "the live copy and the ring copy hold two documents, not one"
         );
+    }
+}
+
+/// Whether the cause of a stall asks the agent of a plugin to do something.
+#[expect(
+    clippy::match_same_arms,
+    reason = "each cause that the engine has today is named"
+)]
+fn asks_for_an_act(cause: JoinStall, topic: bool) -> bool {
+    match cause {
+        JoinStall::NoRelay | JoinStall::NoPath => true,
+        // This node can be the first member of a topic.
+        JoinStall::NobodyAnswered => !topic,
+        // The node keeps trying by itself.
+        JoinStall::HolderFull => false,
+        // A cause of a newer engine: silence is the worse error.
+        _ => true,
     }
 }
 
