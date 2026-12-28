@@ -1268,8 +1268,7 @@ fn test_poll_returns_messages() {
     assert!(creator.wait_ready(&mesh), "creator socket never appeared");
     assert!(joiner.wait_ready(&mesh), "joiner socket never appeared");
 
-    // Wait for presence to settle.
-    std::thread::sleep(Duration::from_secs(2));
+    creator.await_arrival(&joiner.nickname);
 
     // Send two messages via joiner's IPC.
     let _ = cli_message(&mesh, &joiner.nickname, "hello from poll test");
@@ -1364,7 +1363,8 @@ fn test_cli_broadcast_and_msg_wire_contract() {
     assert!(creator.wait_ready(&mesh), "creator socket never appeared");
     assert!(bob.wait_ready(&mesh), "bob socket never appeared");
     assert!(carol.wait_ready(&mesh), "carol socket never appeared");
-    std::thread::sleep(Duration::from_secs(2));
+    creator.await_arrival(&bob.nickname);
+    creator.await_arrival(&carol.nickname);
 
     let _ = common::cli_message_checked(&mesh, &creator.nickname, "to-everyone");
     // A msg is sealed to its recipient, so its card must have replicated.
@@ -1572,7 +1572,8 @@ fn test_poll_long_resolves_on_traffic() {
     let joiner = Node::join(&mesh, "joiner-long");
     assert!(creator.wait_ready(&mesh), "creator socket never appeared");
     assert!(joiner.wait_ready(&mesh), "joiner socket never appeared");
-    std::thread::sleep(Duration::from_secs(2)); // presence settles
+    creator.await_arrival(&joiner.nickname);
+    joiner.await_arrival(&creator.nickname);
 
     let after = poll_cursor(&mesh, &joiner.nickname);
 
@@ -1611,7 +1612,8 @@ fn test_poll_long_loops_past_empty_parks() {
     let joiner = Node::join_flags(&mesh, "joiner-loop", &[("--longpoll-max-ms", "1000")]);
     assert!(creator.wait_ready(&mesh), "creator socket never appeared");
     assert!(joiner.wait_ready(&mesh), "joiner socket never appeared");
-    std::thread::sleep(Duration::from_secs(2)); // presence settles
+    creator.await_arrival(&joiner.nickname);
+    joiner.await_arrival(&creator.nickname);
 
     let after = poll_cursor(&mesh, &joiner.nickname);
 
@@ -1653,8 +1655,7 @@ fn test_ping_reports_peer_rtt() {
     assert!(creator.wait_ready(&mesh), "creator socket never appeared");
     assert!(joiner.wait_ready(&mesh), "joiner socket never appeared");
 
-    // Let the mesh + presence settle so the probe reaches the joiner.
-    std::thread::sleep(Duration::from_secs(3));
+    creator.await_arrival(&joiner.nickname);
 
     // Arm the round on the creator; its report lands on the creator's
     // own stream once the 2s window closes.

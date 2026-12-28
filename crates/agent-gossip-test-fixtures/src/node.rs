@@ -151,9 +151,10 @@ impl Node {
         lines[lines.len().saturating_sub(count)..].join("\n")
     }
 
-    /// Block until this node's IPC socket exists.
-    /// The socket is bound inside `event_loop` after `subscribe_and_join` completes,
-    /// so its presence is the most reliable "node is ready" signal.
+    /// Block until this node's IPC socket exists, so that the daemon takes commands.
+    ///
+    /// The socket is bound before the daemon has a link to a member. A test that needs a link waits
+    /// for it with [`await_arrival`](Self::await_arrival).
     #[must_use]
     pub fn wait_ready(&self, mesh: &str) -> bool {
         let sock = socket_path(mesh, &self.nickname);
@@ -170,6 +171,32 @@ impl Node {
         );
         eprintln!("log tail:\n{}", self.log_tail(10));
         false
+    }
+
+    /// Block until this node printed the `joined` presence of `newcomer`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no such line is printed before `CONNECT_TIMEOUT`.
+    pub fn await_arrival(&self, newcomer: &str) {
+        let is_arrival = |line: &str| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
+                event["type"] == "presence"
+                    && event["subtype"] == "joined"
+                    && event["author"] == newcomer
+            })
+        };
+        let printed = || self.log_contents().lines().any(is_arrival);
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        while !printed() {
+            assert!(
+                Instant::now() < deadline,
+                "{newcomer} did not arrive at {}\nlog tail:\n{}",
+                self.nickname,
+                self.log_tail(10)
+            );
+            std::thread::sleep(POLL);
+        }
     }
 
     /// Every chat message in the log, in arrival order.

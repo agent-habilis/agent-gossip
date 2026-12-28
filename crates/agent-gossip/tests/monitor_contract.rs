@@ -80,8 +80,8 @@ fn three_peers(suffix: &str) -> (Node, Node, Node, String) {
     );
     assert!(joiner_a.wait_ready(&mesh), "the first joiner is ready");
     assert!(joiner_b.wait_ready(&mesh), "the second joiner is ready");
-
-    std::thread::sleep(Duration::from_secs(3));
+    creator.await_arrival(&joiner_a.nickname);
+    creator.await_arrival(&joiner_b.nickname);
 
     (creator, joiner_a, joiner_b, mesh)
 }
@@ -1648,7 +1648,7 @@ async fn test_poll_record_matches_stream_line() {
         joiner.wait_ready(&mesh),
         "a joiner that never becomes ready cannot take part in the mesh, so the rest of the test proves nothing"
     );
-    std::thread::sleep(Duration::from_secs(3));
+    creator.await_arrival(&joiner.nickname);
 
     // Joiner sends; the creator surfaces it on its stream and can poll it.
     let _ = common::cli_message_checked(&mesh, &joiner.nickname, "parity body");
@@ -1715,7 +1715,7 @@ fn test_ping_report_is_pollable() {
         joiner.wait_ready(&mesh),
         "a joiner that never becomes ready cannot take part in the mesh, so the rest of the test proves nothing"
     );
-    std::thread::sleep(Duration::from_secs(3));
+    creator.await_arrival(&joiner.nickname);
 
     // Creator arms a ping; the report lands ~2s later on its stream and ring.
     common::cli_ping(&mesh, &creator.nickname);
