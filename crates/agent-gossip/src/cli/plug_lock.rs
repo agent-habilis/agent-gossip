@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::path::Path;
 
 use anyhow::Result;
 
@@ -16,7 +17,16 @@ const LOCK_FILE: &str = "plug.lock";
 /// # Errors
 /// The runtime folder or the lock file cannot be made, or the lock taken.
 pub(crate) fn hold() -> Result<File> {
-    runtime_lock::hold(&runtime_base(), LOCK_FILE)
+    hold_in(&runtime_base())
+}
+
+/// Like [`hold`], in the runtime folder `base`: a test passes a folder of its own, so that it
+/// neither waits on a live session's sync nor leaves the lock file in the live runtime folder.
+///
+/// # Errors
+/// The runtime folder or the lock file cannot be made, or the lock taken.
+pub(crate) fn hold_in(base: &Path) -> Result<File> {
+    runtime_lock::hold(base, LOCK_FILE)
 }
 
 /// Like [`hold`], but `None` at once while another run holds the lock.

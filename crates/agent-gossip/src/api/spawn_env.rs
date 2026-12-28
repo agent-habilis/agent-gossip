@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use habilis_network::protocol::{DirectorySelection, MeshConfig, resolve_lookups};
 use habilis_network::runtime::{
-    CreateParams, EventLoopConfig, JoinParams, Resolved, SetupParams, SignalHandling, setup_mesh,
+    CreateParams, EventLoopConfig, JoinParams, Resolved, SetupParams, setup_mesh,
 };
 
 use super::advertiser::{Advertiser, DirectoryRoute, initial_live_count, spawn_advertiser};
@@ -152,11 +152,9 @@ async fn resolved_setup(
     Ok((elc, io))
 }
 
-/// The advertiser handle / signal-handling flag shared by
-/// `InProcessSession::spawn` and `MeshSession::with_events_and_signals` —
-/// the bits of the spawn call that are about the *process* environment rather
-/// than the mesh itself.
+/// The advertiser handle shared by `InProcessSession::spawn` and
+/// `MeshSession::with_env`: the part of the spawn call that is about the
+/// process environment rather than the mesh itself.
 pub(super) struct SpawnEnv {
     pub(super) advertiser: Option<Advertiser>,
-    pub(super) handle_signals: SignalHandling,
 }

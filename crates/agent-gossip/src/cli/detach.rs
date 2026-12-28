@@ -39,7 +39,8 @@ pub(super) async fn detach_if_asked(
     if !shared.detach {
         return Ok(());
     }
-    let (stderr_file, stderr) = launch_stderr_file()?;
+    let base = crate::ensure_runtime_base().context("prepare the runtime folder")?;
+    let (stderr_file, stderr) = launch_stderr_file(&base)?;
     let launched = launch(shared, stdin_secret, &stderr_file, stderr).await;
     let _ = std::fs::remove_file(&stderr_file);
     print_ready_identity(&launched?);
@@ -116,10 +117,9 @@ async fn serves(
 
 /// The stderr of a failed start can name the user's paths or secrets, so it lives in the private
 /// runtime base, in a file that is new and only the user reads.
-fn launch_stderr_file() -> Result<(PathBuf, std::fs::File)> {
+fn launch_stderr_file(base: &Path) -> Result<(PathBuf, std::fs::File)> {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 
-    let base = crate::ensure_runtime_base().context("prepare the runtime folder")?;
     let folder = base.join(LAUNCH_DIR);
     match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
         Ok(()) => {}
@@ -300,14 +300,19 @@ mod tests {
     fn the_launch_stderr_file_is_new_and_only_the_user_reads_it() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let (path, file) = super::launch_stderr_file().expect("the runtime folder is writable");
+        // A folder of the test's own: the live runtime folder keeps no launch folder from a test.
+        let base = std::env::temp_dir().join(format!("agent-gossip-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("the test temp directory is writable");
+        let (_path, file) =
+            super::launch_stderr_file(&base).expect("the test temp directory is writable");
         let mode = file
             .metadata()
             .expect("the file was just made")
             .permissions()
             .mode();
         drop(file);
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&base);
         assert_eq!(mode & 0o777, 0o600, "a failed start's reason is the user's");
     }
 

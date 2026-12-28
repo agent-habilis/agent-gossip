@@ -1,7 +1,7 @@
 //! Signal helpers for the foreground streaming commands (`discover`,
-//! `a2a discover`). The embed directory session registers its own SIGTERM
-//! handler (which suppresses the OS default terminate), so a streaming loop
-//! must listen for SIGINT/SIGTERM itself or a plain `kill` would hang it.
+//! `a2a discover`). A directory session registers no signal handler, so a
+//! streaming loop listens for SIGINT/SIGTERM itself: it leaves the mesh on
+//! them, where the default action would end the process without the leave.
 
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
