@@ -1245,8 +1245,16 @@ impl SurfacedState {
                 waiter.responder.send_empty(waiter.baseline);
             }
         }
+        // Registry full: the read gets its answer at once.
         if let Some(unregistered) = self.register_poll_waiter(baseline, deadline, responder) {
-            unregistered.send_empty(baseline); // registry full → degrade to immediate
+            if matches!(baseline, PollBaseline::Take { .. }) {
+                // An empty answer says that there is no news, which a take that waits for its turn cannot know.
+                unregistered.send_refusal(&ipc::json_error(
+                    "too many reads wait on this daemon: nothing was read, so read again",
+                ));
+            } else {
+                unregistered.send_empty(baseline);
+            }
         }
     }
 
@@ -1987,6 +1995,32 @@ mod tests {
             state.take_read_targets(&key_of("me")).len(),
             1,
             "the ack owes the receipt"
+        );
+    }
+
+    /// A take that finds the registry full cannot wait for its turn, and an empty answer would say that there
+    /// is no news.
+    #[test]
+    fn a_take_that_cannot_wait_is_refused_and_reads_nothing() {
+        let mut state = SurfacedState::new();
+        let now = TokioInstant::now();
+        state.push(directed_msg_event("alice", "me", false));
+        // served and not confirmed, so the next take waits for its turn
+        let mut first = park(&mut state, PollRead::Take { id: 1 }, now);
+        first
+            .try_recv()
+            .expect("a take is served when no `ack` is due");
+        let _parked: Vec<_> = (0..tuning::POLL_WAITERS_CAP)
+            .map(|_| park(&mut state, PollRead::Bell, now))
+            .collect();
+
+        let mut refused = park(&mut state, PollRead::Take { id: 2 }, now);
+
+        let answer = refused.try_recv().expect("an answer at once");
+        assert!(answer.contains("\"error\""), "not a batch: {answer}");
+        assert!(
+            state.take_read_targets(&key_of("me")).is_empty(),
+            "nothing was read"
         );
     }
 
