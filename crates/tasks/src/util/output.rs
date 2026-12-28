@@ -1,10 +1,7 @@
-//! Cargo-style status lines, in the look of `agent_gossip::status`. The runner has its own two so that
-//! a plain `cargo task` does not build the app. `anstream` drops the color when the stream is no
-//! terminal.
-
 use anstyle::{AnsiColor, Style};
 
-/// A right-aligned bold-green `verb`, then `message`, on stdout.
+/// A right-aligned bold-green `verb`, then `message`, on stdout. The look of `agent_gossip::status`,
+/// not a call to it, so that a plain `cargo task` does not build the app.
 pub(crate) fn status(verb: &str, message: &str) {
     let style = Style::new().fg_color(Some(AnsiColor::Green.into())).bold();
     anstream::println!("{style}{verb:>12}{style:#} {message}");

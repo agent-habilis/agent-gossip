@@ -1,6 +1,3 @@
-//! The cross half of `cargo task build`: a project-pinned zig, and cargo-zigbuild driven as a
-//! library. Only the `cross` feature of this crate compiles it.
-
 use std::env::consts;
 use std::ffi::OsStr;
 use std::path::PathBuf;
