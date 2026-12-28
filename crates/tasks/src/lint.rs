@@ -9,6 +9,9 @@ pub(crate) fn run() -> TaskOutcome {
     // The feature stays qualified (`agent-gossip/adversarial`) because a
     // workspace-wide invocation makes a bare feature name ambiguous.
     //
+    // `tasks/app` and `tasks/cross` for the same reason: the code behind them is linted only here
+    // and in the CI clippy job.
+    //
     // `--workspace`: clippy lints only the packages it is given. Naming the app
     // left the engine, the transport and the template crates compiled as
     // dependencies but never linted.
@@ -17,7 +20,7 @@ pub(crate) fn run() -> TaskOutcome {
         "--workspace",
         "--all-targets",
         "--features",
-        "agent-gossip/adversarial",
+        "agent-gossip/adversarial,tasks/app,tasks/cross",
         "--",
         "-D",
         "warnings",

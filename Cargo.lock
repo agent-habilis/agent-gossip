@@ -4770,6 +4770,8 @@ name = "tasks"
 version = "0.1.0"
 dependencies = [
  "agent-gossip",
+ "anstream",
+ "anstyle",
  "anyhow",
  "cargo-zigbuild",
  "clap",
