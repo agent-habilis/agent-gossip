@@ -157,7 +157,8 @@ async fn serve(
         state_file: named_state_file.clone(),
     });
     let sink = io.sink();
-    let mut app = A2aApp::new_with_io(io);
+    let runtime_base = crate::runtime_base();
+    let mut app = A2aApp::new_with_io(io, runtime_base.clone());
     let http_rx = binding.map(|bound| app.serve_a2a(bound));
     // Advertising needs a live-peer counter shared with the re-broadcast task.
     // Built before setup so the config is complete when it is returned, rather
@@ -169,7 +170,7 @@ async fn serve(
     // (see `tunnel::expose`), so there is no accept() loop to share.
     let mut setup_params = SetupParams::new(author, sink)
         .max_connections(shared.max_connections)
-        .runtime_base(crate::runtime_base())
+        .runtime_base(runtime_base.clone())
         // The CLI daemon writes its status file to the default state path, and keeps its member key and its
         // run counter there too: a restart after a crash is the same member. The in-process sessions do not.
         .keys_in_default_state(true);
@@ -199,7 +200,7 @@ async fn serve(
             let route = api::DirectoryRoute {
                 directory,
                 lookups,
-                base: crate::runtime_base(),
+                base: runtime_base,
             };
             api::spawn_advertiser(&config, counter, route)
         });

@@ -2032,7 +2032,10 @@ mod classify_tests {
     #[test]
     fn an_approval_whose_completion_failed_reaches_the_agent() {
         let (live_tx, mut live) = mpsc::unbounded_channel();
-        let mut app = A2aApp::new_with_io(SurfacedIo::new(Output::capture(live_tx)));
+        let mut app = A2aApp::new_with_io(
+            SurfacedIo::new(Output::capture(live_tx)),
+            crate::runtime_base(),
+        );
         let task_id = TaskId::random();
         serve_at(&mut app, &stamped(Some(&task_id), Some(1)), Instant::now())
             .expect("a brief opens the task");

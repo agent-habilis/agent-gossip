@@ -170,6 +170,9 @@ pub(crate) struct A2aApp {
     /// and kept for the process lifetime so its address stays stable while we're
     /// alive to serve. `None` until the first offload; closed on shutdown.
     pub blob_server: Option<BlobServer>,
+    /// The runtime base of the node of this app. A file that the node makes goes here: the base of
+    /// the process can be another one.
+    pub runtime_base: PathBuf,
     /// Blob groups of openings that never reached a worker, for the next task sweep to evict. A
     /// group is named by its task, whose record the call took back. Bounded by
     /// `ORPHAN_BLOBS_CAP`: past it the oldest is forgotten, and the caps of the blob store evict
@@ -315,19 +318,19 @@ impl A2aApp {
     /// — for unit tests that drive handlers without a live event loop.
     #[cfg(test)]
     pub(crate) fn new() -> Self {
-        Self::with_surfacing(Output::silent(), None)
+        Self::with_surfacing(Output::silent(), crate::runtime_base(), None)
     }
 
     /// Build the a2a-application state wired to a live surfacing tap: the tapped
     /// `Output` for a2a renders and the receiver drained into the ring.
-    pub(crate) fn new_with_io(io: SurfacedIo) -> Self {
+    pub(crate) fn new_with_io(io: SurfacedIo, runtime_base: PathBuf) -> Self {
         let SurfacedIo {
             output,
             surfaced_rx,
             tap,
             startup,
         } = io;
-        let mut app = Self::with_surfacing(output, Some((surfaced_rx, tap)));
+        let mut app = Self::with_surfacing(output, runtime_base, Some((surfaced_rx, tap)));
         app.named_state_file = startup.state_file;
         app
     }
@@ -341,6 +344,7 @@ impl A2aApp {
     /// `A2aApp` that has no live loop to drain it.
     fn with_surfacing(
         output: Output,
+        runtime_base: PathBuf,
         tap: Option<(mpsc::Receiver<OutputEvent>, SurfacedTap)>,
     ) -> Self {
         let (surfaced_rx, surfaced_tap) = tap.unzip();
@@ -350,6 +354,7 @@ impl A2aApp {
             surfaced_chat: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             a2a_waiters: Vec::new(),
             blob_server: None,
+            runtime_base,
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
             unconfirmed_cancels: UnconfirmedCancels::default(),
@@ -1162,7 +1167,10 @@ mod tests {
     #[test]
     fn a_new_app_draws_its_daemon_id() {
         let first_cursor = || {
-            let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+            let mut app = super::A2aApp::new_with_io(
+                super::SurfacedIo::new(Output::silent()),
+                crate::runtime_base(),
+            );
             app.output.peer_return(&Nickname::from("alice"), &bob_key());
             app.drain_surfaced_ring();
             let events = app.surfaced.poll_since(None).events;
@@ -1174,7 +1182,10 @@ mod tests {
 
     #[test]
     fn the_ring_gets_one_marker_that_counts_the_events_the_tap_dropped() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         for _ in 0..10 * tuning::SURFACED_TAP_CAP {
             app.output.peer_return(&Nickname::from("alice"), &bob_key());
         }
@@ -1842,7 +1853,10 @@ mod tests {
     /// question reaches the sender as a `task_gap` that carries the text of the question.
     #[test]
     fn a_snapshot_that_moves_the_task_into_a_question_raises_a_task_gap() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         let task_id = dispatch_opening(&mut app, "corr-gap");
         let reply = serde_json::json!({
             "result": {
@@ -1900,7 +1914,10 @@ mod tests {
     /// and a second answer that shows the same end (a repair of the same seq) adds nothing.
     #[test]
     fn an_approved_answer_that_overtakes_the_end_raises_one_quiet_notice() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         let task_id = dispatch_opening(&mut app, "corr-approve");
         if let Some(rec) = app.tasks.get_mut(&task_id) {
             rec.phase = TaskPhase::Approved;
@@ -2177,7 +2194,10 @@ mod tests {
     /// no `task_timeout` may name it.
     #[test]
     fn a_peer_that_left_takes_the_record_of_its_opening_without_a_task_timeout() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         let task_id = dispatch_opening(&mut app, "corr-left");
         app.tasks.insert(
             TaskId::random(),

@@ -69,6 +69,12 @@ async fn a_file_result_is_offloaded_as_a_url_reference() {
         "the bytes must NOT be inlined, got raw: {}",
         part["raw"]
     );
+    let spool = habilis_network::util::mesh_runtime_dir(bob.session.base(), &bob.mesh)
+        .join(format!("{}.blobs", bob.nickname));
+    assert!(
+        spool.is_dir(),
+        "the worker spools the file under the runtime base of its own node: there is no folder {spool:?}"
+    );
 
     std::fs::remove_file(&path).ok();
     alice.leave().await;

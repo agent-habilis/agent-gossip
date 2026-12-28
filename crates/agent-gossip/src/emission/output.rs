@@ -545,7 +545,10 @@ mod tests {
     /// `A2aApp::drain_surfaced_ring`, as the event loop does it.
     fn ring_after(count: usize, channel: Channel, kind: &MessageKind) -> Vec<SurfacedEvent> {
         let (live_tx, _live) = unbounded_channel();
-        let mut app = A2aApp::new_with_io(SurfacedIo::new(Output::capture(live_tx)));
+        let mut app = A2aApp::new_with_io(
+            SurfacedIo::new(Output::capture(live_tx)),
+            crate::runtime_base(),
+        );
         for turn in 0..count {
             app.output.emit(change(channel, kind.clone()));
             // The loop drains the tap at each turn, so a burst never passes the tap cap here.

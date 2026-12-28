@@ -42,12 +42,15 @@ impl InProcessSession {
         env: SpawnEnv,
         push: Option<broadcast::Sender<Authored>>,
     ) -> Self {
-        let SpawnEnv { advertiser } = env;
+        let SpawnEnv {
+            advertiser,
+            runtime_base,
+        } = env;
         // The tapped `io` (built in `*_setup`) already backs `elc.sink`: the
         // engine emits `NodeEvent`s through `io.sink()`, and the app renders the
         // same tap. Build the app from that same `io` so surfaced events reach
         // the app-side ring the in-process `Poll` drains.
-        let app = A2aApp::new_with_io(io);
+        let app = A2aApp::new_with_io(io, runtime_base);
         Self {
             node: Node::spawn(elc, app, push),
             advertiser,

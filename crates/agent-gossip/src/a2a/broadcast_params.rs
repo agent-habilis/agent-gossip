@@ -1515,7 +1515,7 @@ async fn build_offload_parts(
     // Route through the choke point so the base is validated (0700, ours) before
     // this attachment payload spool is created — bypassing it could birth the
     // shared base at a world-traversable 0755.
-    let spool = crate::ensure_mesh_runtime_dir(mesh.as_str())
+    let spool = habilis_network::util::ensure_mesh_runtime_dir(&app.runtime_base, mesh.as_str())
         .map_err(|error| anyhow::anyhow!("cannot prepare blob spool dir: {error}"))?
         .join(format!("{author}.blobs"));
     // Every offloaded blob inherits the mesh password (if any), so a scraped
