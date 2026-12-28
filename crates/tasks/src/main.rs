@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+#[cfg(feature = "cross")]
 use cargo_zigbuild::macos::install_name_tool;
 use clap::{Parser, Subcommand};
 
@@ -10,12 +11,17 @@ mod build;
 mod ci;
 mod clean;
 mod coverage;
+#[cfg(feature = "cross")]
+mod cross;
 mod e2e;
 mod fmt;
 mod install;
 mod lint;
+#[cfg(feature = "app")]
 mod logs;
+#[cfg(feature = "app")]
 mod man;
+#[cfg(feature = "app")]
 mod mcpb;
 mod plugin_test;
 mod proptest;
@@ -118,6 +124,7 @@ enum Task {
     /// cross-link wrapper re-execs THIS binary as `<exe> zig …` (it resolves
     /// itself via `current_exe()`), so the cross build in `build` can only link
     /// if this arm exists. Not for human use.
+    #[cfg(feature = "cross")]
     #[command(hide = true, subcommand)]
     Zig(cargo_zigbuild::Zig),
 }
@@ -128,6 +135,7 @@ fn main() -> ExitCode {
     // the cross build invokes one of those copies, stand in for cargo-zigbuild
     // exactly as its own `main` does. (The `cc`/`c++`/`ranlib` wrappers are
     // instead scripts that call `<exe> zig …`, handled by `Task::Zig`.)
+    #[cfg(feature = "cross")]
     if let Some(code) = run_as_zig_multicall() {
         return code;
     }
@@ -151,11 +159,17 @@ fn main() -> ExitCode {
         Task::Fmt => fmt::run(),
         Task::Lint => lint::run(),
         Task::Clean => clean::run(),
+        #[cfg(not(feature = "app"))]
+        Task::Logs | Task::Man | Task::Mcpb { .. } => util::reexec::with_feature("app"),
+        #[cfg(feature = "app")]
         Task::Logs => logs::run(),
+        #[cfg(feature = "app")]
         Task::Man => man::run(),
+        #[cfg(feature = "app")]
         Task::Mcpb { binary, target } => mcpb::run(binary.as_deref(), target.as_deref()),
         Task::PluginTest => plugin_test::run(),
         Task::Proptest => proptest::run(),
+        #[cfg(feature = "cross")]
         Task::Zig(zig) => zig
             .execute()
             .map_err(|err| -> Box<dyn std::error::Error> { err.into() }),
@@ -177,6 +191,7 @@ fn exit_code<E: std::fmt::Display>(outcome: Result<(), E>) -> ExitCode {
 /// invoked under the name of a tool cargo-zigbuild copies itself to (`ar` /
 /// `lib` / `dlltool` / `install_name_tool`), run that tool via the library and
 /// return the exit code. Returns `None` for a normal `cargo task …` invocation.
+#[cfg(feature = "cross")]
 fn run_as_zig_multicall() -> Option<ExitCode> {
     use cargo_zigbuild::Zig;
 

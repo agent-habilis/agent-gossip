@@ -1,10 +1,8 @@
-// The app's status helpers, shared rather than forked: both audiences want the
-// same cargo-style colored lines, and `anstream` already strips the color for
-// whichever of them is piping.
-pub(crate) use agent_gossip::status as output;
-
 mod ensure_installed;
 mod invocation;
+pub(crate) mod output;
+#[cfg(not(all(feature = "app", feature = "cross")))]
+pub(crate) mod reexec;
 mod repo_root;
 mod sweep_stale_artifacts;
 
