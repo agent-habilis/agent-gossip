@@ -1,5 +1,3 @@
-//! The frame of an IPC request and of the info answer: the IPC number of each side.
-
 use habilis_network::protocol::MeshId;
 use habilis_network::runtime::ipc::Addressed;
 use serde::{Deserialize, Deserializer, Serialize};

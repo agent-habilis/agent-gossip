@@ -230,6 +230,8 @@ async fn ended(child: &mut std::process::Child) -> std::process::ExitStatus {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt as _;
     use std::process::Command;
     use std::time::Duration;
 
@@ -272,8 +274,14 @@ mod tests {
     /// The wait for an earlier daemon makes the limit longer, and the error names the limit that ran out.
     #[tokio::test(start_paused = true)]
     async fn a_start_that_waited_for_an_earlier_daemon_names_the_longer_limit() {
-        let stderr_file =
-            std::env::temp_dir().join(format!("detach-waits-{}.stderr", std::process::id()));
+        // A new folder of the test's own: nobody else put a file or a link at the path.
+        let base = std::env::temp_dir().join(format!("agent-gossip-waits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&base)
+            .expect("the temp folder is writable");
+        let stderr_file = base.join("daemon.stderr");
         let wait = crate::emission::wait_line(HeldByEarlierRun::StateFile);
         std::fs::write(&stderr_file, format!("{wait}\n")).expect("the temp folder is writable");
         let child = Command::new("sleep")
@@ -284,7 +292,7 @@ mod tests {
         let started =
             super::serve_or_end(child, &stderr_file, Instant::now() + super::READY_TIMEOUT).await;
 
-        let _ = std::fs::remove_file(&stderr_file);
+        let _ = std::fs::remove_dir_all(&base);
         let limit = super::READY_TIMEOUT + tuning::earlier_run_wait();
         assert_eq!(
             started.err().map(|error| error.to_string()),

@@ -1,4 +1,7 @@
-//! A start writes over no file at its state path that no run made.
+#![expect(
+    missing_docs,
+    reason = "an integration test crate has no public docs; the module path names it"
+)]
 
 use std::fs::{self, DirBuilder};
 use std::io::{BufRead as _, BufReader, Read as _};
