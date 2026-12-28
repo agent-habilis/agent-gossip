@@ -261,9 +261,6 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
-[profile.release.build-override]
-opt-level = 3
-
 # Release-quality runtime perf with much faster build times — for CI and
 # anywhere local "full test" runs need crypto/network speed without
 # paying the fat-LTO + 1-codegen-unit price of `[profile.release]`.
@@ -310,24 +307,60 @@ incremental = true
 [profile.ci.package."*"]
 opt-level = 3
 
-# See the same list for `dev`.
+# As for `dev`, with more names: `package."*"` is 3 here, so each macro costs more.
 [profile.ci.package.async-trait]
+opt-level = 0
+[profile.ci.package.cc]
 opt-level = 0
 [profile.ci.package.clap_derive]
 opt-level = 0
 [profile.ci.package.darling_core]
 opt-level = 0
+[profile.ci.package.der_derive]
+opt-level = 0
+[profile.ci.package.derive_builder_core]
+opt-level = 0
 [profile.ci.package.derive_more-impl]
+opt-level = 0
+[profile.ci.package.displaydoc]
+opt-level = 0
+[profile.ci.package.divan-macros]
+opt-level = 0
+[profile.ci.package.enum-assoc]
+opt-level = 0
+[profile.ci.package.futures-macro]
+opt-level = 0
+[profile.ci.package.iroh-metrics-derive]
+opt-level = 0
+[profile.ci.package.irpc-derive]
+opt-level = 0
+[profile.ci.package.n0-error-macros]
+opt-level = 0
+[profile.ci.package.num_enum_derive]
 opt-level = 0
 [profile.ci.package.pin-project-internal]
 opt-level = 0
+[profile.ci.package.postcard-derive]
+opt-level = 0
+[profile.ci.package.ref-cast-impl]
+opt-level = 0
+[profile.ci.package.rmcp-macros]
+opt-level = 0
+[profile.ci.package.schemars_derive]
+opt-level = 0
 [profile.ci.package.serde_derive]
+opt-level = 0
+[profile.ci.package.serde_derive_internals]
 opt-level = 0
 [profile.ci.package.strum_macros]
 opt-level = 0
 [profile.ci.package.syn]
 opt-level = 0
+[profile.ci.package.synstructure]
+opt-level = 0
 [profile.ci.package.thiserror-impl]
+opt-level = 0
+[profile.ci.package.tokio-macros]
 opt-level = 0
 [profile.ci.package.tracing-attributes]
 opt-level = 0
@@ -336,4 +369,8 @@ opt-level = 0
 [profile.ci.package.yoke-derive]
 opt-level = 0
 [profile.ci.package.zerofrom-derive]
+opt-level = 0
+[profile.ci.package.zeroize_derive]
+opt-level = 0
+[profile.ci.package.zerovec-derive]
 opt-level = 0
