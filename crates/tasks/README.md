@@ -45,7 +45,7 @@ justification travels with the command.
 - `ci`: the full gate: `fmt --check` → clippy → bench check → rustdoc →
   tests.
 - `lint`: `cargo clippy --workspace --all-targets --features
-  agent-gossip/adversarial -- -D warnings`.
+  agent-gossip/adversarial,tasks/app,tasks/cross -- -D warnings`.
 - `fmt`: `cargo fmt --all`.
 - `proptest`: the property-based tests only (`prop_`).
 - `coverage`: `cargo llvm-cov`, installing it on demand.
@@ -80,6 +80,10 @@ through `current_exe()`), and for the archiver step it copies this executable to
 
 Nothing here asks the developer to `cargo install` a toolchain first.
 
+The heavy ones are optional, so that `cargo task fmt` does not build the app and its iroh graph
+first. `man`, `mcpb` and `logs` need the `app` feature, and a cross `build` needs `cross`. Such a
+task runs itself again with its feature on, so the command that you type stays the same.
+
 - **`cargo-zigbuild`** is a normal crate dependency, driven as a library:
   `build` calls `Build::execute()` directly. zig itself is vendored into
   `target/tooling/` on first use at a pinned version — never the dev's global or
@@ -90,11 +94,6 @@ Nothing here asks the developer to `cargo install` a toolchain first.
   tree via `agent_gossip::cli_command()` and emits one page per subcommand. This
   is why the task runner depends on [`agent-gossip`](../agent-gossip) — and why
   the mangen dependency lives *here* and never in the shipped binary.
-- **`agent_gossip::status`** is what `util::output` re-exports: the cargo-style
-  status helpers of the app crate, reused rather than forked. The task runner
-  has no direct dependency on the engine. Both audiences want the same colored
-  lines, and `anstream` already strips the color for whichever of them is
-  piping.
 - **`cargo-llvm-cov` and `cargo-sweep`** are installed on
   demand by `ensure_installed`, which probes first and never aborts the calling
   task on a hiccup.
