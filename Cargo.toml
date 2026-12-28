@@ -187,6 +187,13 @@ doc_include_without_cfg = "warn"
 string_add = "warn"
 unwrap_used = "warn"
 
+# `line-tables-only` keeps the file and line of each frame of a backtrace, and leaves out what only a
+# debugger reads (types and variables). With `debug = false` on the dependencies, further down, it
+# cuts the time of a cold build and the size of `target/`. To step through code in
+# a debugger: `CARGO_PROFILE_DEV_DEBUG=full cargo build`.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies get light optimization in dev/test builds; workspace members
 # stay at opt-level 0 (`package."*"` never applies to them) so incremental
 # builds stay fast. Debug-built curve/AEAD/hash math is ~10x slower and
@@ -194,6 +201,7 @@ unwrap_used = "warn"
 # crypto crates get full optimization. `ring` needs no entry (C/asm core).
 [profile.dev.package."*"]
 opt-level = 1
+debug = false
 
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
@@ -215,6 +223,36 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.argon2]
 opt-level = 3
+
+# Procedural macros run only in the compiler, and an optimized build of them costs more than their
+# faster run saves. `package."*"` above reaches them too, and it wins over `build-override`, so the
+# heavy ones are named here.
+[profile.dev.package.async-trait]
+opt-level = 0
+[profile.dev.package.clap_derive]
+opt-level = 0
+[profile.dev.package.darling_core]
+opt-level = 0
+[profile.dev.package.derive_more-impl]
+opt-level = 0
+[profile.dev.package.pin-project-internal]
+opt-level = 0
+[profile.dev.package.serde_derive]
+opt-level = 0
+[profile.dev.package.strum_macros]
+opt-level = 0
+[profile.dev.package.syn]
+opt-level = 0
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+[profile.dev.package.tracing-attributes]
+opt-level = 0
+[profile.dev.package.wasm-bindgen-macro-support]
+opt-level = 0
+[profile.dev.package.yoke-derive]
+opt-level = 0
+[profile.dev.package.zerofrom-derive]
+opt-level = 0
 
 [profile.release]
 opt-level = 3
@@ -255,7 +293,11 @@ opt-level = 3
 # dependencies but rebuilds the workspace crates in each test shard, and at 3 that
 # rebuild was 1508 s of CPU (about 5.8 min on a 4-core runner) against 414 s at 1.
 # The handshake math (curve, AEAD, hash) lives in dependencies, so it stays at 3.
-# A change here changes `cache-key` in .github/workflows/ci.yml too: see the note there.
+# `incremental = true` overrides the `false` of release, for `cargo task test` on a developer machine:
+# after 1 edit of the app the test build took 69 s without it and 23 s with it. CI sets
+# `CARGO_INCREMENTAL=0`.
+#
+# A change of any profile changes `RUST_CACHE_GENERATION` in .github/workflows/ci.yml too: see the note there.
 [profile.ci]
 inherits = "release"
 opt-level = 1
@@ -263,6 +305,35 @@ lto = false
 codegen-units = 256
 strip = false
 panic = "unwind"
+incremental = true
 
 [profile.ci.package."*"]
 opt-level = 3
+
+# See the same list for `dev`.
+[profile.ci.package.async-trait]
+opt-level = 0
+[profile.ci.package.clap_derive]
+opt-level = 0
+[profile.ci.package.darling_core]
+opt-level = 0
+[profile.ci.package.derive_more-impl]
+opt-level = 0
+[profile.ci.package.pin-project-internal]
+opt-level = 0
+[profile.ci.package.serde_derive]
+opt-level = 0
+[profile.ci.package.strum_macros]
+opt-level = 0
+[profile.ci.package.syn]
+opt-level = 0
+[profile.ci.package.thiserror-impl]
+opt-level = 0
+[profile.ci.package.tracing-attributes]
+opt-level = 0
+[profile.ci.package.wasm-bindgen-macro-support]
+opt-level = 0
+[profile.ci.package.yoke-derive]
+opt-level = 0
+[profile.ci.package.zerofrom-derive]
+opt-level = 0
