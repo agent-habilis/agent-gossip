@@ -290,6 +290,13 @@ fn a_start_writes_over_no_foreign_task_list() {
         ("t.json", "t.json.tasks", FOREIGN),
         ("n.state.json", "n.tasks.json", FOREIGN),
         ("j.json", "j.json.tasks", r#"{"name":"mine"}"#),
+        // a task list that no run wrote
+        ("s.json", "s.json.tasks", r#"{"tasks":[]}"#),
+        (
+            "r.json",
+            "r.json.tasks",
+            r#"{"tasks":[],"writer":"another-tool"}"#,
+        ),
     ] {
         let foreign = scratch.place(list, text, 0o644);
         refused_and_untouched(&scratch, &scratch.file(state), &foreign);
@@ -340,6 +347,118 @@ fn a_start_with_no_state_file_writes_over_no_foreign_task_list() {
         assert_eq!(kept, FOREIGN, "a refused start changes no byte");
         fs::remove_file(&list).expect("an own file");
     }
+}
+
+/// The task list at `list`, once a run wrote it.
+fn list_of_a_run(list: &Path) -> serde_json::Value {
+    let end = Instant::now() + LIMIT;
+    loop {
+        let text = fs::read_to_string(list).unwrap_or_default();
+        if let Ok(document) = serde_json::from_str(&text) {
+            return document;
+        }
+        assert!(Instant::now() < end, "the run writes its list");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Puts `role` into the meta entry of alice. The run writes its list before the merge answers.
+fn takes_a_role(base: &Path, gossip: &str, role: &str) {
+    let entry = serde_json::json!({ "role": role }).to_string();
+    let words = ["meta", "merge", "--gossip", gossip, "--nickname", "alice"];
+    let merged = command(base, &words)
+        .args(["--merge", &entry])
+        .output()
+        .expect("the binary spawns");
+    let said = String::from_utf8_lossy(&merged.stderr);
+    assert!(merged.status.success(), "the merge failed: {said}");
+}
+
+#[test]
+fn a_named_path_in_the_runtime_folder_takes_no_list_by_its_place() {
+    let scratch = Scratch::new("by-place");
+    let base = scratch.base();
+    let (mut holder, gossip) = serving(create(&base, &scratch.file("holder.json")));
+    leave(&base, &gossip, &mut holder);
+    let join = ["join", gossip.as_str()];
+    let (mut first_run, mesh) = serving(start_at_the_default_path(&base, &join));
+    let folder = mesh_folder(&base);
+    let list = folder.join("alice.tasks.json");
+    leave(&base, &mesh, &mut first_run);
+    // the list of a release that names no writer in it
+    let unnamed = r#"{"tasks":[]}"#;
+
+    // at the path that the run derives, only runs put files
+    fs::write(&list, unnamed).expect("the folder of the mesh stays");
+    let (mut derived, served) = serving(start_at_the_default_path(&base, &join));
+    leave(&base, &served, &mut derived);
+
+    // the same path, given by the caller
+    fs::write(&list, unnamed).expect("the folder of the mesh stays");
+    match start(&base, &join, &folder.join("alice.state.json")) {
+        Start::Serves {
+            mut daemon,
+            gossip: taken,
+        } => {
+            leave(&base, &taken, &mut daemon);
+            panic!("the start took a list that names no writer");
+        }
+        Start::Refused(said) => {
+            let names_it = said.contains(&list.display().to_string());
+            assert!(names_it, "the refusal names the file: {said}");
+            assert!(
+                said.contains("use another state file, or move this one away"),
+                "a user of an earlier release learns what to do: {said}"
+            );
+        }
+    }
+    let kept = fs::read_to_string(&list).expect("the file stays");
+    assert_eq!(kept, unnamed, "a refused start changes no byte");
+}
+
+#[test]
+fn a_run_writes_over_and_removes_no_file_that_came_to_its_list_path() {
+    let scratch = Scratch::new("during");
+    let (base, state) = (scratch.base(), scratch.file("s.json"));
+    let list = scratch.file("s.json.tasks");
+    let (mut daemon, gossip) = serving(create(&base, &state));
+    list_of_a_run(&list);
+    let foreign = r#"{"tasks":[]}"#;
+    fs::write(&list, foreign).expect("an own file");
+
+    takes_a_role(&base, &gossip, "reviewer");
+
+    let kept = fs::read_to_string(&list).expect("the file stays");
+    assert_eq!(
+        kept, foreign,
+        "a write of the list replaces no foreign file"
+    );
+    leave(&base, &gossip, &mut daemon);
+    let after = fs::read_to_string(&list).expect("a clean stop removes no foreign file");
+    assert_eq!(after, foreign, "a clean stop changes no foreign file");
+}
+
+#[test]
+fn a_start_takes_the_list_of_a_killed_run_whose_state_file_is_gone() {
+    let scratch = Scratch::new("no-snapshot");
+    let (state, list) = (scratch.file("s.json"), scratch.file("s.json.tasks"));
+    let (daemon, gossip) = serving(create(&scratch.base(), &state));
+    list_of_a_run(&list);
+    drop(daemon);
+    fs::remove_file(&state).expect("a killed daemon leaves its snapshot");
+    // a base that no longer knows the daemon, so that no sweep takes its files first
+    let other = scratch.other_base();
+
+    let (mut rejoined, gossip) = serving(start(&other, &["join", &gossip], &state));
+    takes_a_role(&other, &gossip, "reviewer");
+
+    let written = list_of_a_run(&list);
+    assert_eq!(
+        written["role"], "reviewer",
+        "the list of the killed run is this run's now"
+    );
+    leave(&other, &gossip, &mut rejoined);
+    assert!(!list.exists(), "a clean stop leaves no words of the user");
 }
 
 /// The start on `state` is refused and names `named`.

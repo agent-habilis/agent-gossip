@@ -15,7 +15,7 @@ use super::daemon_ownership::DaemonOwnership;
 use super::session_claim::SessionClaim;
 use super::{detach, leftovers, owned_daemon, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
-use crate::a2a::task_list_file::TaskListFile;
+use crate::a2a::task_list_file::{StatePathKind, TaskListFile};
 use crate::a2a::{a2a_binding, ipc_command};
 use crate::api;
 use crate::emission::{Output, OutputMode};
@@ -129,9 +129,10 @@ async fn serve(
         None
     };
     // The task list is the one file of the app beside the state path: the engine checks the others.
+    let path_kind = StatePathKind::of(named_state_file.as_deref());
     if let Some(state_file) = state_file_before_setup(named_state_file.as_deref(), &kind, &author) {
         TaskListFile::check_state_name(&state_file)?;
-        TaskListFile::check(&TaskListFile::beside(&state_file))?;
+        TaskListFile::check(&TaskListFile::beside(&state_file), path_kind)?;
     }
     let out = Output::new(OutputMode::Json, shared.filter_self);
     // The CLI owns the a2a application state. Tap its output so surfaced events
@@ -188,7 +189,8 @@ async fn serve(
     app.set_member(config.member_key());
     app.set_ownership(ownership);
     if let Some(state_file) = state_file_of(named_state_file.as_deref(), &config) {
-        app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
+        let list = TaskListFile::beside(&state_file);
+        app.set_task_list(TaskListFile::new(list, path_kind));
     }
     // Advertising (`create --advertise`): start the re-broadcast task. It
     // reaches the directory over this mesh's own lookups. The app holds the

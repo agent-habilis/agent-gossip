@@ -8,7 +8,7 @@ use habilis_network::runtime::{DaemonState, read_record, registry, state_file};
 use habilis_network::util::mesh_runtime_dir;
 
 use super::{base_check, private_folder};
-use crate::a2a::task_list_file::TaskListFile;
+use crate::a2a::task_list_file::{StatePathKind, TaskListFile};
 
 /// The name that a sweep adds to a chunk folder that it sets aside, then the pid of the sweep.
 const ASIDE_MARK: &str = ".removing-";
@@ -176,10 +176,10 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
     };
     let pid = json.get("pid").and_then(serde_json::Value::as_u64);
     if pid == Some(u64::from(expected_pid)) && state_file::check_state_file(path).is_ok() {
-        // The task list beside it goes: its labels are the user's words. A file that came there after the run
-        // ended stays.
+        // The task list beside it goes: its labels are the user's words. The sweep does not know who chose the
+        // path, so only a list that names its writer goes.
         let list = TaskListFile::beside(path);
-        if TaskListFile::check(&list).is_ok() {
+        if TaskListFile::check(&list, StatePathKind::Named).is_ok() {
             let _ = std::fs::remove_file(list);
         }
         // A leave of a replaced run keeps the keys of the member only while the state file is there.
@@ -612,7 +612,7 @@ mod tests {
         let dead_pid = 2_000_000_000_u32;
         std::fs::write(&state_file, dead_snapshot(dead_pid)).expect("writable");
         let tasks_file = base.join("session.json.tasks");
-        std::fs::write(&tasks_file, r#"{"tasks":[]}"#).expect("writable");
+        std::fs::write(&tasks_file, r#"{"tasks":[],"writer":"agent-gossip"}"#).expect("writable");
         let locks = base.join("locks");
         std::fs::create_dir_all(&locks).expect("writable");
         let record = serde_json::json!({
@@ -636,34 +636,37 @@ mod tests {
 
     #[test]
     fn a_sweep_keeps_a_file_at_the_list_path_that_no_run_wrote() {
-        let base = scratch("foreign-list");
-        let mesh = MeshId::from("AbCdEf1234");
-        std::fs::create_dir_all(mesh_runtime_dir(&base, mesh.as_str())).expect("writable");
-        let state_file = base.join("session.json");
-        let dead_pid = 2_000_000_000_u32;
-        std::fs::write(&state_file, dead_snapshot(dead_pid)).expect("writable");
-        let notes = base.join("session.json.tasks");
-        std::fs::write(&notes, "keep me\n").expect("writable");
-        let locks = base.join("locks");
-        std::fs::create_dir_all(&locks).expect("writable");
-        let record = serde_json::json!({
-            "pid": dead_pid,
-            "start": 1,
-            "mesh": mesh.as_str(),
-            "nickname": "swift-cedar",
-            "state_file": state_file,
-        });
-        std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
+        let unmarked = r#"{"tasks":[]}"#;
+        for (name, words) in [("foreign-list", "keep me\n"), ("unmarked-list", unmarked)] {
+            let base = scratch(name);
+            let mesh = MeshId::from("AbCdEf1234");
+            std::fs::create_dir_all(mesh_runtime_dir(&base, mesh.as_str())).expect("writable");
+            let state_file = base.join("session.json");
+            let dead_pid = 2_000_000_000_u32;
+            std::fs::write(&state_file, dead_snapshot(dead_pid)).expect("writable");
+            let notes = base.join("session.json.tasks");
+            std::fs::write(&notes, words).expect("writable");
+            let locks = base.join("locks");
+            std::fs::create_dir_all(&locks).expect("writable");
+            let record = serde_json::json!({
+                "pid": dead_pid,
+                "start": 1,
+                "mesh": mesh.as_str(),
+                "nickname": "swift-cedar",
+                "state_file": state_file,
+            });
+            std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
 
-        sweep_dead_members(&base);
+            sweep_dead_members(&base);
 
-        assert!(
-            !state_file.exists(),
-            "the state file of the dead member goes"
-        );
-        let kept = std::fs::read_to_string(&notes).expect("the file stays");
-        assert_eq!(kept, "keep me\n", "the words of the user are not lost");
-        let _ = std::fs::remove_dir_all(&base);
+            assert!(
+                !state_file.exists(),
+                "the state file of the dead member goes"
+            );
+            let kept = std::fs::read_to_string(&notes).expect("the file stays");
+            assert_eq!(kept, words, "the words of the user are not lost");
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     #[test]
@@ -769,7 +772,7 @@ mod tests {
         )
         .expect("writable");
         let task_list = super::TaskListFile::beside(&state_file);
-        std::fs::write(&task_list, br#"{"tasks":[]}"#).expect("writable");
+        std::fs::write(&task_list, br#"{"tasks":[],"writer":"agent-gossip"}"#).expect("writable");
 
         super::remove_stale_state_file(&state_file, 2_000_000_000);
 
