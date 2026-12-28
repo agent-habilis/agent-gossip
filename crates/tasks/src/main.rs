@@ -160,7 +160,7 @@ fn main() -> ExitCode {
         Task::Lint => lint::run(),
         Task::Clean => clean::run(),
         #[cfg(not(feature = "app"))]
-        Task::Logs | Task::Man | Task::Mcpb { .. } => util::reexec_with_feature("app"),
+        Task::Logs | Task::Man | Task::Mcpb { .. } => util::reexec::with_feature("app"),
         #[cfg(feature = "app")]
         Task::Logs => logs::run(),
         #[cfg(feature = "app")]

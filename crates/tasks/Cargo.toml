@@ -29,7 +29,7 @@ serde_json.workspace = true
 [features]
 # Off by default, so that `cargo task fmt` or `cargo task lint` does not first build the app, its
 # iroh graph and cargo-zigbuild in the dev profile. A task that needs one of these runs itself
-# again with the feature on (`util::reexec_with_feature`). `cargo task lint` and the CI clippy job
+# again with the feature on (`util::reexec::with_feature`). `cargo task lint` and the CI clippy job
 # turn both on, so the code behind them stays linted.
 #
 # `man`, `mcpb` and `logs`: they call into the app crate.

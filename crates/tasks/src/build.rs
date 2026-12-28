@@ -12,7 +12,7 @@ use crate::TaskOutcome;
 use crate::cross;
 use crate::util::Invocation;
 #[cfg(not(feature = "cross"))]
-use crate::util::reexec_with_feature;
+use crate::util::reexec;
 
 /// glibc floor for `--arch`, as the `.<version>` suffix cargo-zigbuild reads.
 /// Debian 11 Bullseye, so a fleet member on an older image still runs the
@@ -43,6 +43,6 @@ pub(crate) fn run(target: Option<&str>, arch: Option<&str>, release: bool) -> Ta
     #[cfg(not(feature = "cross"))]
     {
         drop(triple);
-        reexec_with_feature("cross")
+        reexec::with_feature("cross")
     }
 }
