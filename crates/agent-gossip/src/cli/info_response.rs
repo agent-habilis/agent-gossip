@@ -126,12 +126,15 @@ fn recorded(
 mod tests {
     use std::fs::{DirBuilder, OpenOptions};
     use std::io::Write as _;
+    use std::os::unix;
     use std::os::unix::fs::DirBuilderExt as _;
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
 
     use habilis_network::util::process_start::ProcessStart;
     use habilis_network::util::{awake_clock, process};
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::net;
 
     use crate::cli::daemon_probe;
 
@@ -163,7 +166,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("ag-gone-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the temp folder is writable");
         let path = folder.join("gone.ipc.sock");
-        drop(UnixListener::bind(&path).expect("the socket path is free and short"));
+        daemon_probe::unserved_socket(&path);
 
         let scan = super::probe_all(&folder, std::iter::once(path)).await;
 
@@ -218,7 +221,7 @@ mod tests {
             .expect("the temp folder is writable");
         private.create(&room).expect("the temp folder is writable");
         let stale = room.join("old.ipc.sock");
-        drop(UnixListener::bind(&stale).expect("the socket path is free and short"));
+        daemon_probe::unserved_socket(&stale);
         let mute = room.join("new.ipc.sock");
         let _listener = UnixListener::bind(&mute).expect("the socket path is free and short");
         let ProcessStart::Live(start) = process::start_of(std::process::id()) else {
@@ -268,9 +271,10 @@ mod tests {
             .expect("the temp folder is writable");
         private.create(&room).expect("the temp folder is writable");
         let fresh = room.join("fresh.ipc.sock");
-        let unrecorded = UnixListener::bind(&fresh).expect("the socket path is free and short");
+        let unrecorded =
+            net::UnixListener::bind(&fresh).expect("the socket path is free and short");
         let taken = room.join("taken.ipc.sock");
-        let asked = UnixListener::bind(&taken).expect("the socket path is free and short");
+        let asked = net::UnixListener::bind(&taken).expect("the socket path is free and short");
         let mute = room.join("mute.ipc.sock");
         let _listener = UnixListener::bind(&mute).expect("the socket path is free and short");
         let record = |nickname: &str, pid: u32| {
@@ -278,23 +282,23 @@ mod tests {
             daemon_probe::write_record(&lock, pid, MESH, nickname);
         };
         record("taken", std::process::id());
-        let mut next = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("`sleep` runs");
+        // another live process than this one, so its record is one of another run
+        let next = unix::process::parent_id();
         let takes_over = async {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            record("fresh", next.id());
-            record("taken", next.id());
-            // The questions wait in the queues of their sockets, so the close ends them.
-            drop((unrecorded, asked));
+            let (first, second) = tokio::join!(unrecorded.accept(), asked.accept());
+            record("fresh", next);
+            record("taken", next);
+            // A shutdown ends the question also when a child of another test holds the socket.
+            let mut first = first.expect("the question connected").0;
+            let mut second = second.expect("the question connected").0;
+            first.shutdown().await.expect("the client still waits");
+            second.shutdown().await.expect("the client still waits");
+            (first, second)
         };
 
         let paths = [fresh, taken, mute.clone()].into_iter();
-        let (scan, ()) = tokio::join!(super::probe_all(&base, paths), takes_over);
+        let (scan, _streams) = tokio::join!(super::probe_all(&base, paths), takes_over);
 
-        let _ = next.kill();
-        let _ = next.wait();
         let _ = std::fs::remove_dir_all(&base);
         let named: Vec<_> = scan.mute.iter().map(|socket| &socket.path).collect();
         assert_eq!(

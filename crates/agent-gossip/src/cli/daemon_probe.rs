@@ -141,6 +141,21 @@ pub(crate) fn write_record(lock: &Path, pid: u32, mesh: &str, nickname: &str) {
     std::fs::write(lock, format!("{line}\n")).expect("the temp folder is writable");
 }
 
+/// Leaves at `path` a socket file that nothing listens on. A child that another test starts can take a new socket
+/// with it (macOS sets close-on-exec in a second step), so the file counts only when it refuses a connect.
+#[cfg(test)]
+pub(crate) fn unserved_socket(path: &Path) {
+    use std::os::unix::net;
+
+    loop {
+        drop(net::UnixListener::bind(path).expect("the socket path is free and short"));
+        match net::UnixStream::connect(path) {
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => return,
+            _ => std::fs::remove_file(path).expect("the socket file is there"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::future;

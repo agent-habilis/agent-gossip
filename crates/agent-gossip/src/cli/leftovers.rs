@@ -331,7 +331,6 @@ fn remove_old_log(path: &Path, now: SystemTime) -> bool {
 mod tests {
     use std::fs::DirBuilder;
     use std::os::unix::fs::{DirBuilderExt as _, symlink};
-    use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
@@ -340,6 +339,7 @@ mod tests {
 
     use super::{DEAD_LOG_KEEP, sweep_dead_members, sweep_logs, sweep_orphan_logs};
     use crate::cli::base_check::fixtures::Bases;
+    use crate::cli::daemon_probe;
 
     fn scratch(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("leftovers-{name}-{}", std::process::id()));
@@ -355,7 +355,7 @@ mod tests {
 
     /// A socket file that no process listens at: what a `SIGKILL`ed daemon leaves.
     fn stale_socket(path: &Path) {
-        drop(UnixListener::bind(path).expect("the folder is writable"));
+        daemon_probe::unserved_socket(path);
     }
 
     #[test]

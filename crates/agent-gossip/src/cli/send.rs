@@ -189,6 +189,7 @@ fn cli_error(error: IpcError, nickname: &Nickname) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use std::fs::DirBuilder;
+    use std::os::unix;
     use std::os::unix::fs::DirBuilderExt as _;
 
     use habilis_network::protocol::{MeshId, Nickname};
@@ -289,11 +290,8 @@ mod tests {
             daemon_probe::write_record(&lock, pid, mesh.as_str(), nickname.as_str());
         };
         record(std::process::id());
-        let mut next = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("`sleep` runs");
-        let next_pid = next.id();
+        // another live process than this one, so its record is one of another run
+        let next_pid = unix::process::parent_id();
         let takes_over = async {
             let (stream, _) = listener.accept().await.expect("the client asks `info`");
             let mut stream = BufReader::new(stream);
@@ -303,6 +301,8 @@ mod tests {
                 .await
                 .expect("the client ends each command with a newline");
             record(next_pid);
+            // A shutdown ends the question also when a child of another test holds the socket.
+            stream.shutdown().await.expect("the client still waits");
             drop(listener);
         };
 
@@ -310,8 +310,6 @@ mod tests {
         let sent = super::send_under(&base, &command, &nickname);
         let (outcome, ()) = tokio::join!(sent, takes_over);
 
-        let _ = next.kill();
-        let _ = next.wait();
         let _ = std::fs::remove_dir_all(&base);
         let said = outcome.unwrap_or_else(|error| error.to_string());
         assert!(!said.contains("does not answer"), "{said}");
