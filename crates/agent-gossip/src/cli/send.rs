@@ -32,12 +32,15 @@ async fn send_under(base: &Path, command: &IpcCommand, nickname: &Nickname) -> R
             command: IpcCommand::Info,
             mesh,
         };
+        let key = (
+            crate::mesh_prefix(mesh.as_ref()),
+            nickname.as_str().to_owned(),
+        );
+        let before = session::running_daemons(base).remove(&key);
+        // Read after the question ended: a daemon writes why it departs before it stops to answer.
         let record = || {
-            let key = (
-                crate::mesh_prefix(mesh.as_ref()),
-                nickname.as_str().to_owned(),
-            );
-            session::running_daemons(base).remove(&key)
+            let after = session::running_daemons(base).remove(&key);
+            RunningDaemon::of_the_run_asked(before.as_ref(), after)
         };
         let asked = Asked::of(ipc::send(base, &info, nickname)).await;
         match DaemonProbe::of(asked, record, ipc::daemon_answers(base, mesh, nickname)).await {
@@ -189,12 +192,14 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt as _;
 
     use habilis_network::protocol::{MeshId, Nickname};
+    use habilis_network::runtime::daemon_lock_path;
     use habilis_network::util::mesh_runtime_dir;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixListener;
 
     use crate::a2a::ipc_command::IpcCommand;
     use crate::a2a::ipc_frame::IPC_VERSION;
+    use crate::cli::daemon_probe;
 
     /// A daemon can stop between its answer to `info` and the command. The caller must not wait for ever.
     #[tokio::test(start_paused = true)]
@@ -256,5 +261,59 @@ mod tests {
         let reply = r#"{"ok":true,"gossip":"g","name":"n","nickname":"x","peer_count":1}"#;
 
         assert!(super::refusal_of(reply).is_some(), "{reply}");
+    }
+
+    /// A daemon can end while it has the question, and a new run of its nickname can take the record. The
+    /// failed question was not one to the new run.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_was_not_asked_gets_no_mute_line() {
+        let base = std::env::temp_dir().join(format!("ag-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mesh = MeshId::from(
+            "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm",
+        );
+        let nickname: Nickname = "swift-cedar".parse().expect("a valid nickname");
+        let folder = mesh_runtime_dir(&base, mesh.as_str());
+        let mut private = DirBuilder::new();
+        private.recursive(true).mode(0o700);
+        private
+            .create(&folder)
+            .expect("the temp folder is writable");
+        private
+            .create(base.join("locks"))
+            .expect("the temp folder is writable");
+        let socket = folder.join(format!("{nickname}.ipc.sock"));
+        let listener = UnixListener::bind(&socket).expect("the socket path is free and short");
+        let lock = daemon_lock_path(&base, &mesh, &nickname);
+        let record = |pid: u32| {
+            daemon_probe::write_record(&lock, pid, mesh.as_str(), nickname.as_str());
+        };
+        record(std::process::id());
+        let mut next = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("`sleep` runs");
+        let next_pid = next.id();
+        let takes_over = async {
+            let (stream, _) = listener.accept().await.expect("the client asks `info`");
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            stream
+                .read_line(&mut request)
+                .await
+                .expect("the client ends each command with a newline");
+            record(next_pid);
+            drop(listener);
+        };
+
+        let command = IpcCommand::Peers { mesh: mesh.clone() };
+        let sent = super::send_under(&base, &command, &nickname);
+        let (outcome, ()) = tokio::join!(sent, takes_over);
+
+        let _ = next.kill();
+        let _ = next.wait();
+        let _ = std::fs::remove_dir_all(&base);
+        let said = outcome.unwrap_or_else(|error| error.to_string());
+        assert!(!said.contains("does not answer"), "{said}");
     }
 }

@@ -142,6 +142,7 @@ pub(crate) fn running_daemons(base: &Path) -> HashMap<(String, String), RunningD
         let daemon = RunningDaemon {
             gossip,
             pid: record.pid,
+            start: record.start,
             departure: record.departure(),
         };
         Some((key, daemon))

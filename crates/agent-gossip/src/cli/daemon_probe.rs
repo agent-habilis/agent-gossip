@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use habilis_network::runtime::Departure;
 use habilis_network::runtime::ipc::IpcError;
+use habilis_network::util::js_number::JsUint;
 use tokio::net::UnixStream;
 
 /// A live daemon answers `Info` in milliseconds. A daemon whose event loop spins still completes the
@@ -51,12 +52,25 @@ pub(crate) enum DaemonProbe {
 pub(crate) struct RunningDaemon {
     pub(crate) gossip: String,
     pub(crate) pid: u32,
+    /// The start of its process. With the pid it names the run.
+    pub(crate) start: JsUint,
     pub(crate) departure: Option<Departure>,
+}
+
+impl RunningDaemon {
+    /// `after`, the record that was read after a question, if its run held the record before the question too. A
+    /// question goes to a path, and a later run of the nickname takes the path and the record.
+    pub(crate) fn of_the_run_asked(before: Option<&Self>, after: Option<Self>) -> Option<Self> {
+        after.filter(|after| {
+            before.is_some_and(|before| (before.pid, before.start) == (after.pid, after.start))
+        })
+    }
 }
 
 impl DaemonProbe {
     /// What a daemon is, by how its question ended and by its record. `record` reads after the question ended: a
-    /// daemon writes why it departs before it stops to answer, so an earlier read can miss it.
+    /// daemon writes why it departs before it stops to answer, so an earlier read can miss it. It gives the record of
+    /// the run that was asked only ([`RunningDaemon::of_the_run_asked`]).
     ///
     /// | the question                 | the record names a live process | result  |
     /// |------------------------------|---------------------------------|---------|
@@ -108,6 +122,25 @@ pub(crate) async fn socket_served(path: &Path) -> bool {
     }
 }
 
+/// Writes at `lock` the record of a run of the live process `pid`.
+#[cfg(test)]
+pub(crate) fn write_record(lock: &Path, pid: u32, mesh: &str, nickname: &str) {
+    use habilis_network::util::process;
+    use habilis_network::util::process_start::ProcessStart;
+
+    let ProcessStart::Live(start) = process::start_of(pid) else {
+        panic!("the process runs, so its start can be read");
+    };
+    let line = serde_json::json!({
+        "pid": pid,
+        "start": start,
+        "mesh": mesh,
+        "nickname": nickname,
+        "state_file": lock.with_extension("json"),
+    });
+    std::fs::write(lock, format!("{line}\n")).expect("the temp folder is writable");
+}
+
 #[cfg(test)]
 mod tests {
     use std::future;
@@ -116,13 +149,14 @@ mod tests {
     use habilis_network::runtime::Departure;
     use habilis_network::runtime::ipc::{self, IpcError};
 
-    use super::{Asked, DaemonProbe, RunningDaemon};
+    use super::{Asked, DaemonProbe, JsUint, RunningDaemon};
     use crate::a2a::ipc_command::IpcCommand;
 
     fn running() -> RunningDaemon {
         RunningDaemon {
             gossip: "gossip".to_owned(),
             pid: 7,
+            start: JsUint::default(),
             departure: None,
         }
     }

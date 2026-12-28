@@ -71,29 +71,25 @@ fn in_folders(path: &Path, folders: &[String]) -> bool {
 }
 
 async fn probe_all(base: &Path, paths: impl Iterator<Item = PathBuf>) -> Scan {
+    // The runs that hold a record before the first question.
+    let before = &session::running_daemons(base);
     let questions = stream::iter(paths).map(|path| async move {
         // `Info` carries no mesh — the daemon answers with its own identity.
         let asked = Asked::of(ipc::send_to_path(&path, &IpcCommand::Info)).await;
-        (asked, path)
+        // Read after the question ended: a daemon writes why it departs before it stops to answer.
+        let record = || {
+            let after = recorded(&session::running_daemons(base), &path);
+            RunningDaemon::of_the_run_asked(recorded(before, &path).as_ref(), after)
+        };
+        let probe = DaemonProbe::of(asked, record, socket_served(&path)).await;
+        (probe, path)
     });
-    let ended: Vec<(Asked, PathBuf)> = questions
+    let ended: Vec<(DaemonProbe, PathBuf)> = questions
         .buffer_unordered(PROBE_CONCURRENCY)
         .collect()
         .await;
-    // Read after the last question ended: a daemon writes why it departs before it stops to answer. Read only if
-    // some daemon sent no reply, and then 1 time for the whole scan.
-    let running = if ended
-        .iter()
-        .all(|(asked, _)| matches!(asked, Asked::Reply(_)))
-    {
-        HashMap::new()
-    } else {
-        session::running_daemons(base)
-    };
     let mut scan = Scan::default();
-    for (asked, path) in ended {
-        let probe =
-            DaemonProbe::of(asked, || recorded(&running, &path), socket_served(&path)).await;
+    for (probe, path) in ended {
         match probe {
             DaemonProbe::Answers(reply) => scan.live.extend(serde_json::from_str(&reply).ok()),
             DaemonProbe::Mute(daemon) => scan.mute.push(SilentSocket { path, daemon }),
@@ -136,6 +132,8 @@ mod tests {
 
     use habilis_network::util::process_start::ProcessStart;
     use habilis_network::util::{awake_clock, process};
+
+    use crate::cli::daemon_probe;
 
     /// A mesh id that the engine accepts, for the record that a test writes.
     const MESH: &str = "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm";
@@ -253,6 +251,56 @@ mod tests {
             "a daemon that says it ends is reported as one that does not answer: {} mute, {} departing",
             scan.mute.len(),
             scan.departing.len()
+        );
+    }
+
+    /// A record names a run, and a question goes to a path. Neither run that takes a record after the question
+    /// was sent is the daemon that was asked: one had no record before, one had the record of an ended run.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_was_not_asked_is_not_a_mute_daemon() {
+        let base = std::env::temp_dir().join(format!("ag-next-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let room = base.join(crate::mesh_prefix(MESH));
+        let mut private = DirBuilder::new();
+        private.recursive(true).mode(0o700);
+        private
+            .create(base.join("locks"))
+            .expect("the temp folder is writable");
+        private.create(&room).expect("the temp folder is writable");
+        let fresh = room.join("fresh.ipc.sock");
+        let unrecorded = UnixListener::bind(&fresh).expect("the socket path is free and short");
+        let taken = room.join("taken.ipc.sock");
+        let asked = UnixListener::bind(&taken).expect("the socket path is free and short");
+        let mute = room.join("mute.ipc.sock");
+        let _listener = UnixListener::bind(&mute).expect("the socket path is free and short");
+        let record = |nickname: &str, pid: u32| {
+            let lock = base.join("locks").join(format!("{nickname}.lock"));
+            daemon_probe::write_record(&lock, pid, MESH, nickname);
+        };
+        record("taken", std::process::id());
+        let mut next = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("`sleep` runs");
+        let takes_over = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            record("fresh", next.id());
+            record("taken", next.id());
+            // The questions wait in the queues of their sockets, so the close ends them.
+            drop((unrecorded, asked));
+        };
+
+        let paths = [fresh, taken, mute.clone()].into_iter();
+        let (scan, ()) = tokio::join!(super::probe_all(&base, paths), takes_over);
+
+        let _ = next.kill();
+        let _ = next.wait();
+        let _ = std::fs::remove_dir_all(&base);
+        let named: Vec<_> = scan.mute.iter().map(|socket| &socket.path).collect();
+        assert_eq!(
+            named,
+            [&mute],
+            "only the daemon that was asked and said nothing is mute"
         );
     }
 }
