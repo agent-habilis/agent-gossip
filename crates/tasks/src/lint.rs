@@ -5,9 +5,10 @@ use crate::util::Invocation;
 pub(crate) fn run() -> TaskOutcome {
     // `--features adversarial` so the adversarial suite + shim are linted too
     // (they are `required-features`-gated, else clippy skips them). The suite also has
-    // `test = false`, so `--all-targets` skips it and a second run names it. Without the feature, code reachable only
-    // under the feature (e.g. `Message::new_state`, the extra `handle_session_request`
-    // arms and their gated `expect`) trips false dead-code / too-many-lines errors.
+    // `test = false`, so `--all-targets` skips it and a second run names it. Without the
+    // feature, code reachable only under it (e.g. `Message::new_state`, the extra
+    // `handle_session_request` arms and their gated `expect`) trips false dead-code /
+    // too-many-lines errors.
     // The feature stays qualified (`agent-gossip/adversarial`) because a
     // workspace-wide invocation makes a bare feature name ambiguous.
     //
