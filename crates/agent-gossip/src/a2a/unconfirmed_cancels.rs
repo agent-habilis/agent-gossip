@@ -1,21 +1,13 @@
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use habilis_network::ops::{Delivered, SendVerdict};
 use habilis_network::protocol::AuthorKey;
 use tokio::sync::oneshot::Receiver;
 use tokio::sync::oneshot::error::TryRecvError;
 
+use crate::a2a::leg_tally::{Arrival, LEGS_MAX, LegTally};
 use crate::a2a::{TaskId, tuning};
-
-/// Back-to-back syncs of a peer send it the same cancel only this often.
-const RESEND_COOLDOWN: Duration = Duration::from_secs(10);
-
-/// How many legs of one cancel may go without proof.
-///
-/// A peer that has the cancel answers no copy of it, so the proof can be lost for good, and the
-/// syncs of that peer must not bring the cancel back for ever.
-const LEGS_MAX: usize = 8;
 
 /// The cancels of this node that no peer has confirmed, oldest first.
 ///
@@ -45,59 +37,39 @@ struct UnconfirmedCancel {
 struct Leg {
     /// The frame id, which a receipt names.
     id: String,
-    arrival: Arrival,
-}
-
-/// What this node knows of the arrival of a leg.
-enum Arrival {
-    /// The send has no verdict yet.
-    Awaited(Receiver<SendVerdict>),
-    /// Nothing will tell but a receipt. The first leg is here whatever its verdict: the next sync
-    /// sends the cancel again in any case.
-    Unknown,
-    Proven,
-    Refuted,
+    /// The verdict that the send still owes. Without one, nothing will tell but a receipt. The first
+    /// leg has none whatever becomes of it: the next sync sends the cancel again in any case.
+    verdict: Option<Receiver<SendVerdict>>,
 }
 
 impl Leg {
     /// Take in the verdict of the send, if it arrived.
-    fn settle(&mut self) {
-        let Arrival::Awaited(verdict) = &mut self.arrival else {
-            return;
+    fn settle(&mut self) -> Arrival {
+        let Some(verdict) = &mut self.verdict else {
+            return Arrival::Unknown;
         };
-        self.arrival = match verdict.try_recv() {
-            Err(TryRecvError::Empty) => return,
+        let arrival = match verdict.try_recv() {
+            Err(TryRecvError::Empty) => return Arrival::Awaited,
             Ok(SendVerdict::Delivered) => Arrival::Proven,
             Ok(SendVerdict::NotDelivered(_)) => Arrival::Refuted,
             Ok(SendVerdict::Unconfirmed(_)) | Err(TryRecvError::Closed) => Arrival::Unknown,
         };
+        self.verdict = None;
+        arrival
     }
 }
 
 impl UnconfirmedCancel {
-    /// Take in the verdicts that arrived. Answers whether the cancel stays: not once a leg is
-    /// proven, nor with [`LEGS_MAX`] legs that nothing will prove.
-    fn settle(&mut self) -> bool {
-        self.legs.iter_mut().for_each(Leg::settle);
-        self.legs
-            .retain(|leg| !matches!(leg.arrival, Arrival::Refuted));
-        let proven = self
-            .legs
-            .iter()
-            .any(|leg| matches!(leg.arrival, Arrival::Proven));
-        !proven && (self.legs.len() < LEGS_MAX || self.awaits_verdict())
-    }
-
-    fn awaits_verdict(&self) -> bool {
-        self.legs
-            .iter()
-            .any(|leg| matches!(leg.arrival, Arrival::Awaited(_)))
-    }
-
-    /// Whether a sync at `now` sends the cancel again. A send with no verdict may still arrive.
-    fn is_due(&self, now: Instant) -> bool {
-        self.resent_at
-            .is_none_or(|at| !self.awaits_verdict() && now.duration_since(at) >= RESEND_COOLDOWN)
+    /// Take in the verdicts that arrived. A refuted leg leaves the list, and a proven one takes the
+    /// cancel with it, so the caller drops a cancel whose tally says that it does not stay.
+    fn settle(&mut self) -> LegTally {
+        let mut tally = LegTally::default();
+        self.legs.retain_mut(|leg| {
+            let arrival = leg.settle();
+            tally.count(arrival);
+            arrival != Arrival::Refuted
+        });
+        tally
     }
 }
 
@@ -112,10 +84,7 @@ impl UnconfirmedCancels {
             peer_key,
             legs: first_leg
                 .into_iter()
-                .map(|id| Leg {
-                    id,
-                    arrival: Arrival::Unknown,
-                })
+                .map(|id| Leg { id, verdict: None })
                 .collect(),
             resent_at: None,
         });
@@ -153,42 +122,39 @@ impl UnconfirmedCancels {
             return;
         };
         let cancel = &mut self.cancels[index];
-        if !cancel.settle() {
+        let tally = cancel.settle();
+        if !tally.stays() || matches!(delivered, Delivered::Done) {
             self.cancels.remove(index);
             return;
         }
-        let arrival = match delivered {
-            Delivered::Done => {
-                self.cancels.remove(index);
-                return;
-            }
-            Delivered::Pending(verdict) => Arrival::Awaited(verdict),
-            _ => Arrival::Unknown,
+        let verdict = match delivered {
+            Delivered::Pending(verdict) => Some(verdict),
+            _ => None,
         };
         cancel.resent_at = Some(at);
-        if cancel.legs.len() < LEGS_MAX {
-            cancel.legs.push(Leg { id, arrival });
+        if tally.has_room() {
+            cancel.legs.push(Leg { id, verdict });
         }
     }
 
-    /// The tasks whose cancel a sync of `peer_key` sends again now.
+    /// The tasks whose cancel a sync of `peer_key` sends again now. Every cancel settles here. It is
+    /// polled, because a wait would stop the event loop.
     pub(crate) fn due_for(&mut self, peer_key: &AuthorKey, now: Instant) -> Vec<TaskId> {
-        self.settle();
-        let due = self
-            .cancels
-            .iter()
-            .filter(|cancel| cancel.peer_key == *peer_key && cancel.is_due(now));
-        due.map(|cancel| cancel.task_id.clone()).collect()
+        let mut due = Vec::new();
+        self.cancels.retain_mut(|cancel| {
+            let tally = cancel.settle();
+            let since_resent = cancel.resent_at.map(|at| now.duration_since(at));
+            if tally.stays() && cancel.peer_key == *peer_key && tally.is_due(since_resent) {
+                due.push(cancel.task_id.clone());
+            }
+            tally.stays()
+        });
+        due
     }
 
     /// Keep only the cancels of the tasks that this node still knows.
     pub(crate) fn retain_known(&mut self, known: impl Fn(&TaskId) -> bool) {
         self.cancels.retain(|cancel| known(&cancel.task_id));
-    }
-
-    /// Settle every cancel. Polled, because a wait would stop the event loop.
-    fn settle(&mut self) {
-        self.cancels.retain_mut(UnconfirmedCancel::settle);
     }
 }
 
@@ -200,7 +166,8 @@ mod tests {
     use habilis_network::protocol::AuthorKey;
     use tokio::sync::oneshot;
 
-    use super::{LEGS_MAX, RESEND_COOLDOWN, UnconfirmedCancels};
+    use super::UnconfirmedCancels;
+    use crate::a2a::leg_tally::{LEGS_MAX, RESEND_COOLDOWN};
     use crate::a2a::{TaskId, tuning};
 
     fn bob() -> AuthorKey {
