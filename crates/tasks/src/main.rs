@@ -1,5 +1,6 @@
 //! Dev tasks for the workspace, run as `cargo task`.
 
+use std::env;
 use std::process::ExitCode;
 
 #[cfg(feature = "cross")]
@@ -25,6 +26,7 @@ mod logs;
 mod man;
 #[cfg(feature = "app")]
 mod mcpb;
+mod plain_env;
 mod plugin_test;
 mod proptest;
 mod quick;
@@ -172,6 +174,20 @@ fn main() -> ExitCode {
     if let Some(code) = run_as_zig_multicall() {
         return code;
     }
+    // Not for the zig shim: it runs below a cargo build, where these variables describe the
+    // package that builds.
+    if env::args_os().nth(1).is_none_or(|task| task != "zig") {
+        match plain_env::restarted() {
+            Ok(None) => {}
+            Ok(Some(exit)) => return exit,
+            Err(error) => {
+                util::output::error(&format!(
+                    "cannot restart without cargo's variables: {error}"
+                ));
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 
     let cli = Cli::parse();
     let outcome: TaskOutcome = match cli.task {
@@ -241,7 +257,7 @@ fn exit_code<E: std::fmt::Display>(outcome: Result<(), E>) -> ExitCode {
 fn run_as_zig_multicall() -> Option<ExitCode> {
     use cargo_zigbuild::Zig;
 
-    let mut args = std::env::args();
+    let mut args = env::args();
     let program = args.next()?;
     let name = std::path::Path::new(&program)
         .file_stem()?
