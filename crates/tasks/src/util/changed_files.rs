@@ -1,4 +1,3 @@
-use std::env;
 use std::error::Error;
 use std::path::Path;
 
@@ -38,14 +37,7 @@ fn paths(list: &str) -> Vec<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
-    let mut at_root = Invocation::new("git").args(["-C"]).args([root]);
-    // `GIT_DIR` and its kind, which a git hook sets, win over `-C`.
-    for (name, _) in env::vars_os() {
-        if name.as_encoded_bytes().starts_with(b"GIT_") {
-            at_root = at_root.env_remove(name);
-        }
-    }
-    at_root.args(args).quiet().read()
+    Invocation::git(root).args(args).quiet().read()
 }
 
 #[cfg(test)]
@@ -147,17 +139,21 @@ mod tests {
         let before = head();
         // A git hook sets `GIT_DIR`. Only a new process can have it: `set_var` is `unsafe`.
         let test = env::current_exe().expect("the test binary runs");
-        let kinds = "util::changed_files::tests::each_kind_of_change_is_listed_with_its_exact_name";
+        let inner = [
+            "util::changed_files::tests::each_kind_of_change_is_listed_with_its_exact_name",
+            "util::crate_sources::tests::the_sources_of_this_repository_are_read",
+        ];
         let mut hooked = Command::new(test);
-        hooked.args(["--exact", kinds]);
+        hooked.arg("--exact").args(inner);
         hooked.env("GIT_DIR", other.root.join(".git"));
+        hooked.env("GIT_WORK_TREE", &other.root);
         let run = hooked.output().expect("the test binary starts again");
 
         assert_eq!(head(), before, "no commit may reach the other repository");
         let report = String::from_utf8_lossy(&run.stdout);
         assert!(
-            run.status.success() && report.contains("1 passed"),
-            "a new name of that test would leave this one green with 0 tests: {report}"
+            run.status.success() && report.contains("2 passed"),
+            "both pass under a hook, and a new name of one must not leave this test green: {report}"
         );
     }
 

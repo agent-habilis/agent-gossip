@@ -9,8 +9,7 @@ use super::Invocation;
 /// files that no step reads.
 pub(crate) fn crate_sources() -> Result<String, Box<dyn Error>> {
     let root = super::repo_root();
-    let list = Invocation::new("git").args(["-C"]).args([&root]);
-    let files = list
+    let files = Invocation::git(&root)
         .args(["ls-files", "-co", "--exclude-standard", "-z", "crates/*.rs"])
         .quiet()
         .read()?;
@@ -35,6 +34,15 @@ fn read_all<'a>(root: &Path, files: impl Iterator<Item = &'a str>) -> Result<Str
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn the_sources_of_this_repository_are_read() {
+        let sources = super::crate_sources().expect("the tests run in a clone");
+        assert!(
+            sources.contains("fn read_all"),
+            "this file is a crate source"
+        );
+    }
 
     #[test]
     fn a_listed_file_that_is_gone_is_skipped() {
