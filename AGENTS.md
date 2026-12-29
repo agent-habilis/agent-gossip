@@ -296,6 +296,41 @@ repo, with the placeholder left in, runs `agent-gossip` from `PATH`. The pi
 extension also reads `AGENT_GOSSIP_BIN`, before the written path, to run another
 build.
 
+### Kani
+
+[Kani](https://model-checking.github.io/kani/) proves a property for every
+input of a small domain, where a test checks 1 input. A proof lives in
+`<module>/proofs.rs`, which its module declares as `#[cfg(kani)] mod proofs;`.
+`a2a/seq_ledger/proofs.rs` is the example to copy.
+
+Kani 0.69.0 pins the toolchain of `rust-toolchain.toml`, so change the 2
+versions together. Install it 1 time:
+`cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup`.
+
+- `cargo task kani` runs every proof. Extra arguments go to `cargo kani`:
+  `cargo task kani --harness a2a::seq_ledger::proofs::<name>` runs 1 proof. To
+  see each check, add `--output-format=regular`.
+- The `kani` job of CI runs it. `cargo task ci` does not, so the local gate
+  works without Kani.
+- Kani exits 0 for a proof whose assumptions leave no execution. So
+  `cargo task kani` also reads the output, and fails on a harness with no
+  `kani::cover!`, on a cover that is not satisfied, on a line that it does not
+  know, and on a count that differs from the harnesses in the source.
+
+Rules of a proof:
+
+- Prove a pure core with plain values. No `HashMap`, `Instant::now`, or hash
+  function in a proof: extract the decision first (`a2a/leg_tally.rs`).
+- Take 1 step from any state that the type allows, not a long trace.
+- Give each harness 1 or more `kani::cover!`, and `#[kani::unwind(N)]` when it
+  reaches a loop.
+- Before you commit a proof, remove the guard that it protects, see the proof
+  fail on the correct assert, and put the guard back.
+- Write a contract (`kani::requires`, `kani::ensures`) when a second proof uses
+  it through `stub_verified`. It states what the caller needs. It does not
+  restate the body.
+- Turn a counterexample into a `#[test]` that you write by hand.
+
 ### Terminal output
 
 `plug`, `man`, and `doctor` print a report for a human; every other

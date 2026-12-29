@@ -1,0 +1,143 @@
+Kani Rust Verifier 0.69.0 (cargo plugin)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+Checking harness proofs::no_cover...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit arm64 macos
+Reading GOTO program from file /demo/target/kani/aarch64-apple-darwin/debug/build/demo/490540100f7f0eef/out/demo-490540100f7f0eef__RNvNtCs0J9nm9saYkm_4demo6proofs8no_cover.out
+Generating GOTO Program
+Adding CPROVER library (arm64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+Runtime Symex: 0.000574125s
+size of program expression: 77 steps
+slicing removed 34 assignments
+Generated 5 VCC(s), 3 remaining after simplification
+Runtime Postprocess Equation: 1.475e-05s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.000100667s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 5.459e-06s
+Solving with CaDiCaL 3.0.0
+75 variables, 207 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 3.0459e-05s
+Runtime decision procedure: 0.000154584s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+76 variables, 208 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 9.709e-06s
+Runtime decision procedure: 1.8417e-05s
+
+RESULTS:
+Check 1: proofs::no_cover.panic.1
+	 - Status: SUCCESS
+	 - Description: "attempt to divide by zero"
+	 - Location: src/proofs.rs:4:50 in function proofs::no_cover
+
+Check 2: proofs::no_cover.arithmetic_overflow.1
+	 - Status: SUCCESS
+	 - Description: "attempt to divide by zero"
+	 - Location: src/proofs.rs:4:50 in function proofs::no_cover
+
+Check 3: proofs::no_cover.panic.2
+	 - Status: SUCCESS
+	 - Description: ""half fits""
+	 - Location: src/proofs.rs:4:42 in function proofs::no_cover
+
+
+SUMMARY:
+ ** 0 of 3 failed
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.007474167s
+
+Checking harness proofs::clean...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit arm64 macos
+Reading GOTO program from file /demo/target/kani/aarch64-apple-darwin/debug/build/demo/490540100f7f0eef/out/demo-490540100f7f0eef__RNvNtCs0J9nm9saYkm_4demo6proofs5clean.out
+Generating GOTO Program
+Adding CPROVER library (arm64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+Runtime Symex: 0.00083s
+size of program expression: 123 steps
+slicing removed 56 assignments
+Generated 9 VCC(s), 7 remaining after simplification
+Runtime Postprocess Equation: 1.5417e-05s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 0.000122375s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 5.042e-06s
+Solving with CaDiCaL 3.0.0
+88 variables, 242 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 3.1416e-05s
+Runtime decision procedure: 0.000178541s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+89 variables, 243 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 1.2166e-05s
+Runtime decision procedure: 2.2333e-05s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+90 variables, 244 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 8.125e-06s
+Runtime decision procedure: 1.6e-05s
+
+RESULTS:
+Check 1: proofs::clean.panic.1
+	 - Status: SUCCESS
+	 - Description: "attempt to divide by zero"
+	 - Location: src/proofs.rs:2:47 in function proofs::clean
+
+Check 2: proofs::clean.arithmetic_overflow.1
+	 - Status: SUCCESS
+	 - Description: "attempt to divide by zero"
+	 - Location: src/proofs.rs:2:47 in function proofs::clean
+
+Check 3: proofs::clean.panic.2
+	 - Status: SUCCESS
+	 - Description: ""half fits""
+	 - Location: src/proofs.rs:2:39 in function proofs::clean
+
+Check 4: proofs::clean.cover.1
+	 - Status: SATISFIED
+	 - Description: "a large value"
+	 - Location: src/proofs.rs:2:75 in function proofs::clean
+
+Check 5: proofs::clean.cover.2
+	 - Status: SATISFIED
+	 - Description: "zero"
+	 - Location: src/proofs.rs:2:113 in function proofs::clean
+
+
+SUMMARY:
+ ** 0 of 3 failed
+
+ ** 2 of 2 cover properties satisfied
+
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.0107985s
+
+Manual Harness Summary:
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
