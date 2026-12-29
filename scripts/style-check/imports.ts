@@ -1,5 +1,7 @@
 // The 2 import rules that only a nightly rustfmt can check: `group_imports = "StdExternalCrate"`
 // and `imports_granularity = "Module"`. The toolchain is a beta, whose rustfmt ignores both.
+// habilis-network and agent-gossip hold the same copy of this file. habilis-network uses only
+// `countImportGranularity`, and agent-gossip uses both rules.
 
 import { LEXEME } from "./lexeme.ts";
 
