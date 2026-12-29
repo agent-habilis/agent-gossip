@@ -125,11 +125,15 @@ impl UnconfirmedCancels {
         };
         let cancel = &mut self.cancels[index];
         let tally = cancel.settle();
-        if !tally.stays() || matches!(delivered, Delivered::Done) {
+        if !tally.stays() {
             self.cancels.remove(index);
             return;
         }
         let verdict = match delivered {
+            Delivered::Done => {
+                self.cancels.remove(index);
+                return;
+            }
             Delivered::Pending(verdict) => Some(verdict),
             _ => None,
         };
