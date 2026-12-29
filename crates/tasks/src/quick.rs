@@ -1,5 +1,5 @@
-use std::path::Path;
-use std::{fs, io, thread};
+use std::path::{Path, PathBuf};
+use std::{env, fs, io, thread};
 
 use crate::TaskOutcome;
 use crate::util::{self, Invocation, output};
@@ -10,7 +10,7 @@ const PROFILE: &str = "dev";
 const TEST_DIR: &str = "crates/agent-gossip/tests";
 
 /// Clippy has its own build folder, because cargo lets 1 command at a time use a folder.
-const CLIPPY_TARGET: &str = "target/quick-clippy";
+const CLIPPY_TARGET: &str = "quick-clippy";
 
 /// Past this size the folder goes, because no cleanup removes old builds from it. The limit is a
 /// size, not an age: the first check in a new folder takes about 85 s.
@@ -48,8 +48,12 @@ pub(crate) fn run(filter: Option<&str>) -> TaskOutcome {
 fn steps(filter: Option<&str>) -> TaskOutcome {
     use std::io::Write as _;
 
-    let folder = util::repo_root().join(CLIPPY_TARGET);
-    remove_if_larger(&folder, CLIPPY_TARGET_MAX_BYTES)?;
+    let folder = clippy_target();
+    // A cleanup is no check, so its failure stops nothing.
+    if let Err(error) = remove_if_larger(&folder, CLIPPY_TARGET_MAX_BYTES) {
+        let folder = folder.display();
+        output::status_on_stderr("Warning", &format!("no cleanup of {folder}: {error}"));
+    }
     output::status(
         "Running",
         "clippy of the libraries and binaries too; its output comes at the end",
@@ -76,6 +80,12 @@ fn steps(filter: Option<&str>) -> TaskOutcome {
         return Err(format!("quick failed: {}", failed.join(", ")).into());
     }
     Ok(written?)
+}
+
+/// In the target folder that cargo uses, so that `CARGO_TARGET_DIR` moves this folder too.
+fn clippy_target() -> PathBuf {
+    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from);
+    util::repo_root().join(target).join(CLIPPY_TARGET)
 }
 
 fn remove_if_larger(folder: &Path, max_bytes: u64) -> io::Result<()> {

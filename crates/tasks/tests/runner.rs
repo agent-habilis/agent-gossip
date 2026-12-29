@@ -1,9 +1,9 @@
 //! The built task runner against a stand-in for cargo, so no command does real work.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Output, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -51,6 +51,8 @@ fn command(fake: &FakeCargo, args: &[&str]) -> Command {
     command.env("PATH", &fake.dir);
     command.env("CARGO_PKG_NAME", "tasks");
     command.env("CARGO_MANIFEST_DIR", &fake.dir);
+    // Else `quick` walks, and can remove, a build folder of this repository.
+    command.env("CARGO_TARGET_DIR", fake.dir.join("target"));
     command
 }
 
@@ -132,6 +134,25 @@ fn quick_says_at_its_start_that_the_clippy_output_comes_at_the_end() {
     );
 }
 
+#[test]
+fn a_cleanup_that_fails_warns_and_quick_goes_on() {
+    let _turn = turn();
+    let fake = FakeCargo::new("cleanup");
+    fs::create_dir(fake.dir.join("target")).expect("the new folder is writable");
+    // A file in the place of the folder makes the size walk fail.
+    fs::write(fake.dir.join("target/quick-clippy"), "").expect("the new folder is writable");
+    let output = command(&fake, &["quick"])
+        .output()
+        .expect("cargo builds the runner before this test");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "a cleanup is no check: {errors}");
+    assert_eq!(
+        errors.matches("quick-clippy").count(),
+        1,
+        "1 warning names the folder: {errors}"
+    );
+}
+
 /// As in `cargo task quick | head`: the reader of stdout leaves while the tests run.
 #[test]
 fn a_closed_stdout_hides_no_red_clippy() {
@@ -140,18 +161,31 @@ fn a_closed_stdout_hides_no_red_clippy() {
     let mut quick = command(&fake, &["quick"]);
     quick.env("FAKE_RED", "clippy").env("FAKE_WAIT", "1");
     quick.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut runner = quick
-        .spawn()
-        .expect("cargo builds the runner before this test");
-    let stdout = runner.stdout.take().expect("piped above");
-    let started = BufReader::new(stdout)
-        .lines()
-        .map_while(Result::ok)
-        .any(|line| line.contains("unit tests"));
-    assert!(started, "the runner says that the tests start");
+    let mut runner = Group::spawn(&mut quick);
+    let stdout = runner.0.stdout.take().expect("piped above");
+    let (sender, started) = mpsc::channel();
+    // A read has no time limit, so it gets a thread of its own.
+    thread::spawn(move || {
+        let found = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.contains("unit tests"));
+        sender.send(found).ok();
+    });
+    assert_eq!(
+        started.recv_timeout(Duration::from_secs(20)),
+        Ok(true),
+        "the runner says that the tests start"
+    );
     fs::write(fake.dir.join("cargo.go"), "").expect("the new folder is writable");
-    let output = runner.wait_with_output().expect("the runner is a child");
-    let errors = String::from_utf8_lossy(&output.stderr);
+    wait_for("end of the runner", || {
+        runner.0.try_wait().expect("the runner is a child")
+    });
+    let mut errors = String::new();
+    let mut stderr = runner.0.stderr.take().expect("piped above");
+    stderr
+        .read_to_string(&mut errors)
+        .expect("cargo writes text");
     assert!(
         errors.contains("diagnostic of clippy"),
         "its output: {errors}"
@@ -161,6 +195,15 @@ fn a_closed_stdout_hides_no_red_clippy() {
 
 /// The process group of a runner, ended also when an assertion fails.
 struct Group(Child);
+
+impl Group {
+    fn spawn(command: &mut Command) -> Self {
+        use std::os::unix::process::CommandExt as _;
+
+        let spawned = command.process_group(0).spawn();
+        Self(spawned.expect("cargo builds the runner before this test"))
+    }
+}
 
 impl Drop for Group {
     fn drop(&mut self) {
@@ -188,18 +231,12 @@ fn signal(name: &str, process: &str) -> bool {
 
 #[test]
 fn ctrl_c_ends_clippy_and_the_tests_that_run_at_the_same_time() {
-    use std::os::unix::process::CommandExt as _;
-
     let _turn = turn();
     let fake = FakeCargo::new("ctrl-c");
     let mut quick = command(&fake, &["quick"]);
-    quick.env("FAKE_STAY", "1").process_group(0);
+    quick.env("FAKE_STAY", "1");
     quick.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut runner = Group(
-        quick
-            .spawn()
-            .expect("cargo builds the runner before this test"),
-    );
+    let mut runner = Group::spawn(&mut quick);
     let pid_of = |step: &str| {
         let text = fs::read_to_string(fake.dir.join(format!("cargo.{step}.pid"))).ok()?;
         text.strip_suffix('\n').map(str::to_owned)
