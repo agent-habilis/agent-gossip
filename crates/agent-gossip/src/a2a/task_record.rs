@@ -2647,6 +2647,53 @@ mod tests {
         }
     }
 
+    /// No leg leads back to an offer, so a snapshot that names one is refused whole once the task
+    /// has started: the phase and the seq stay, and the reply still shows the worker alive.
+    #[test]
+    fn a_snapshot_takes_no_started_task_back_to_its_offer() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(5);
+        for phase in [
+            TaskPhase::Working(WorkWait::Free),
+            TaskPhase::Parked,
+            TaskPhase::Asked,
+            TaskPhase::InReview,
+            TaskPhase::Approved,
+        ] {
+            let mut tasks = working_task_we_opened(start);
+            let peer_seq = {
+                let rec = tasks
+                    .get_mut(&tid())
+                    .expect("the test inserted this task earlier");
+                rec.phase = phase;
+                rec.asked_at = Some(start);
+                rec.seqs.taken_in()
+            };
+            let notice = super::reconcile_initiator(
+                &mut tasks,
+                super::ReconcileParams {
+                    task_id: &tid(),
+                    peer_key: &peer_key("calm-otter"),
+                    snapshot: snapshot_at(TaskState::Submitted, 9),
+                    now: later,
+                    answers_latest: false,
+                },
+            );
+            let rec = &tasks[&tid()];
+            assert_eq!(
+                (rec.phase, rec.seqs.taken_in()),
+                (phase, peer_seq),
+                "the alarm would say that nobody took the task up"
+            );
+            assert!(notice.is_none(), "a refused snapshot is no news");
+            assert_eq!(rec.asked_at, None, "the next beat can ask again");
+            assert_eq!(
+                rec.last_peer_activity, later,
+                "the reply shows the worker alive"
+            );
+        }
+    }
+
     /// The answer to an approval overtook the end leg. The notice it raised is the one terminal
     /// event: the end leg that comes after, with the same seq, is a replay that the node keeps off
     /// the surface, so the row ends exactly once.
