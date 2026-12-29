@@ -72,6 +72,8 @@ fn clean_if_large(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     }
     let left = fs::read_to_string(&record).ok();
     let left: Option<u64> = left.and_then(|text| text.parse().ok());
+    // A folder that a cleanup left at or below the limit keeps the limit where it is.
+    let left = left.filter(|&left| left > MAX_KIB);
     let limit = left.map_or(MAX_KIB, |left| {
         // A person made the folder smaller: the growth counts from here.
         left.min(before) + STEP_KIB

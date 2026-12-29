@@ -447,6 +447,18 @@ fn a_folder_that_a_person_made_smaller_moves_the_next_cleanup_down() {
     );
 }
 
+#[test]
+fn a_cleanup_that_left_less_than_the_limit_does_not_move_it() {
+    let _turn = turn();
+    let fake = FakeCargo::new("left-small");
+    let gib = |count: u64| (count << 20).to_string();
+    let target = fake.dir.join("target");
+    fs::create_dir(&target).expect("the folder of the fake is new");
+    fs::write(target.join("tasks.cleaned"), gib(16)).expect("the new folder is writable");
+    let (_, log) = cleans(&fake, "quick", &gib(21));
+    assert_ne!(log, "", "21 GiB is past the limit of 20 GiB");
+}
+
 /// The process group of a runner, ended also when an assertion fails.
 struct Group(Child);
 
