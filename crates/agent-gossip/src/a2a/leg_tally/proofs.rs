@@ -13,6 +13,9 @@ fn any_arrival() -> Arrival {
 
 /// The syncs of a peer that never answers stop: each one adds a leg, and the cancel leaves the list
 /// at the cap. No sync sends a leg that the list has no room for, so no receipt goes unread.
+///
+/// The loop here stands for `UnconfirmedCancels::note_resent`. The unit tests of that type show
+/// that the list obeys the tally.
 #[kani::proof]
 #[kani::unwind(10)]
 fn a_silent_peer_ends_the_syncs() {
@@ -69,6 +72,12 @@ fn a_cancel_leaves_the_list_only_for_a_reason() {
         );
     }
     let since = Duration::from_secs(kani::any());
+    if since < RESEND_COOLDOWN {
+        assert!(
+            !tally.is_due(Some(since)),
+            "each sync would send the cancel again before the peer can answer"
+        );
+    }
     if in_flight {
         assert!(
             !tally.is_due(Some(since)),

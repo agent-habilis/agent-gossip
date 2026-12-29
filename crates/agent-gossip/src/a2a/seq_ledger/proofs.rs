@@ -68,6 +68,20 @@ fn two_legs_never_share_a_seq() {
     );
 }
 
+/// An end that no leg carries takes the next seq as a leg does, also with a leg in flight.
+#[kani::proof]
+fn an_end_takes_a_seq_of_its_own() {
+    let before = any_ledger();
+    let mut ledger = before;
+    ledger.apply_next();
+    kani::cover!(before.applied() < before.sent(), "a leg is in flight");
+    kani::cover!(before.next().is_none(), "the task used every seq");
+    assert!(
+        before.next().is_none_or(|seq| ledger.applied() == seq),
+        "the peer would drop the end as a replay of the leg in flight"
+    );
+}
+
 /// A leg that this node took in is a replay the second time, and so is each leg behind it.
 #[kani::proof]
 fn a_leg_is_new_once() {

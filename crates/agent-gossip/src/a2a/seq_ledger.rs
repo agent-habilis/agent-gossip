@@ -62,7 +62,8 @@ impl SeqLedger {
         self.applied = self.applied.max(seq);
     }
 
-    /// Take a seq for an end that this node makes, and hold its state at once.
+    /// Take a seq for an end that this node makes, and hold its state at once. An end must be
+    /// stated, so a task that used every seq states the last one again; no task sends 2^64 legs.
     pub(crate) fn apply_next(&mut self) {
         self.apply(self.sent.saturating_add(1));
     }
