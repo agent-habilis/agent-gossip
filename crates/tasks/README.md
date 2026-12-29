@@ -43,7 +43,7 @@ justification travels with the command.
 
 - `test`: the suite. Two runs at different `--test-threads`,
   `--no-fail-fast`, then prunes stale `target/` artifacts.
-- `ci`: the full gate: `fmt --check` → clippy → bench check → rustdoc →
+- `ci`: the full gate: `fmt --check` → clippy → rustdoc →
   tests.
 - `lint`: `cargo clippy --workspace --all-targets --features
   agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross

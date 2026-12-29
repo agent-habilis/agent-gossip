@@ -266,7 +266,7 @@ Three layers:
   JSON event stream / Unix-socket / MCP-stdio) plus reliability invariants that
   need real OS processes and signals (SIGKILL beacon migration, SIGSTOP/CONT
   heal recovery, backfill) — `crates/agent-gossip/tests/gossip_network.rs`.
-- **Adversarial (`--features adversarial`, `crates/agent-gossip/tests/adversarial.rs`):** an
+- **Adversarial (`--features adversarial --test adversarial`, `crates/agent-gossip/tests/adversarial.rs`):** an
   in-process attacker injects crafted wire bytes a correct client never
   produces; defended cases pass, open-gap `#[should_panic]` tripwires go red
   the moment a gap is closed. `cargo task test`/`ci` enable the feature.

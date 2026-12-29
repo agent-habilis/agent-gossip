@@ -147,6 +147,10 @@ jobs:
       # `--all-targets` skips the adversarial suite, which has `test = false`.
       - run: cargo clippy --workspace --test adversarial --features agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross -- -D warnings
 
+      # The steps above turn the feature on. This one compiles the app and its tests as a plain
+      # build does, so test code that needs the feature and says no `cfg` fails.
+      - run: cargo clippy -p agent-gossip --all-targets -- -D warnings
+
       # Here and not in the `test` shards: the task runner ships in no binary, so it needs no
       # `ci` profile build.
       - run: cargo test -p tasks --features app
@@ -357,7 +361,8 @@ jobs:
   # The adversarial suite has `test = false`, so the sharded `test`
   # job above never builds it, and it wants `--test-threads=4` where the shards
   # take 2 (the same split `cargo task test` makes locally). It gets its own
-  # job and build instead of a slot in a shard. Same command as the local run.
+  # job and build instead of a slot in a shard. The local run builds it with the
+  # features of the workspace; this job builds it for the app only.
   adversarial:
     runs-on: ubuntu-latest
     timeout-minutes: 30
