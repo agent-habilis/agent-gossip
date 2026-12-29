@@ -370,11 +370,12 @@ pub(crate) async fn cancel_task(
 
 /// Why `task_id` cannot be canceled, or `None` when it can: a task that this node does not hold
 /// is not found, and a task that is over, in the registry or already reaped, says that it is
-/// over.
+/// over. An end of this node that is still on its way to the peer counts: the peer can get it,
+/// and a cancel after it would leave the two records apart.
 pub(crate) fn cancel_refusal(app: &A2aApp, task_id: &TaskId) -> Option<RpcError> {
-    match (app.tasks.get(task_id), app.closed_tasks.get(task_id)) {
-        (Some(rec), _) if rec.phase.is_ended() => {
-            Some(RpcError::task_not_cancelable(task_id, rec.state()))
+    match (app.projected_phase(task_id), app.closed_tasks.get(task_id)) {
+        (Some(phase), _) if phase.is_ended() => {
+            Some(RpcError::task_not_cancelable(task_id, phase.state()))
         }
         (Some(_), _) => None,
         (None, Some(closed)) => Some(RpcError::task_not_cancelable(task_id, closed.state())),
