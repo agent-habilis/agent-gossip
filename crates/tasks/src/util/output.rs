@@ -7,6 +7,12 @@ pub(crate) fn status(verb: &str, message: &str) {
     anstream::println!("{style}{verb:>12}{style:#} {message}");
 }
 
+/// As [`status`], on stderr.
+pub(crate) fn status_on_stderr(verb: &str, message: &str) {
+    let style = Style::new().fg_color(Some(AnsiColor::Green.into())).bold();
+    anstream::eprintln!("{style}{verb:>12}{style:#} {message}");
+}
+
 /// A bold-red `error`, then `message`, on stderr.
 pub(crate) fn error(message: &str) {
     let style = Style::new().fg_color(Some(AnsiColor::Red.into())).bold();
@@ -17,9 +23,5 @@ pub(crate) fn error(message: &str) {
 /// `$(cargo task logs)` captures that.
 #[cfg(not(all(feature = "app", feature = "cross")))]
 pub(crate) fn rerun(feature: &str) {
-    let style = Style::new().fg_color(Some(AnsiColor::Green.into())).bold();
-    anstream::eprintln!(
-        "{style}{:>12}{style:#} with `--features {feature}`",
-        "Rerunning"
-    );
+    status_on_stderr("Rerunning", &format!("with `--features {feature}`"));
 }

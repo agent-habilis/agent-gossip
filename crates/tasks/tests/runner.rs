@@ -1,15 +1,19 @@
 //! The built task runner against a stand-in for cargo, so no command does real work.
 
+use std::io::{BufRead as _, BufReader};
 use std::path::PathBuf;
-use std::process::{self, Command, Output, Stdio};
+use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-/// Prints its arguments and its environment. The subcommand that `FAKE_RED` names fails. With
-/// `FAKE_STAY` set, it notes its process id beside itself and stays.
+/// Prints its arguments and its environment, and 1 line on stderr. The subcommand that `FAKE_RED`
+/// names fails. With `FAKE_STAY` set, it notes its process id beside itself and stays. With
+/// `FAKE_WAIT` set, `test` waits for the file `go` beside it.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
+    if [ -n \"$FAKE_WAIT\" ] && [ $1 = test ]; then while [ ! -e \"$0.go\" ]; do /bin/sleep 0.02; done; fi\n\
+    echo \"diagnostic of $1\" >&2\n\
     echo \"called $1\"\n\
     /usr/bin/env\n\
     [ \"$1\" != \"$FAKE_RED\" ]\n";
@@ -103,6 +107,10 @@ fn quick_with_a_red(step: &str) -> String {
 fn a_red_clippy_with_green_tests_fails_and_names_clippy_only() {
     let errors = quick_with_a_red("clippy");
     assert!(errors.contains("clippy ("), "the red step: {errors}");
+    assert!(
+        errors.contains("diagnostic of clippy"),
+        "a red step with no diagnostic helps nobody: {errors}"
+    );
     assert!(!errors.contains("tests ("), "the green step: {errors}");
 }
 
@@ -111,6 +119,54 @@ fn red_tests_with_a_green_clippy_fail_and_name_the_tests_only() {
     let errors = quick_with_a_red("test");
     assert!(errors.contains("tests ("), "the red step: {errors}");
     assert!(!errors.contains("clippy ("), "the green step: {errors}");
+}
+
+#[test]
+fn quick_says_at_its_start_that_the_clippy_output_comes_at_the_end() {
+    let output = runner(&["quick"], "");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let before_the_steps = printed.split("called ").next().unwrap_or_default();
+    assert!(
+        before_the_steps.contains("its output comes at the end"),
+        "a silent clippy looks like no clippy: {before_the_steps}"
+    );
+}
+
+/// As in `cargo task quick | head`: the reader of stdout leaves while the tests run.
+#[test]
+fn a_closed_stdout_hides_no_red_clippy() {
+    let _turn = turn();
+    let fake = FakeCargo::new("closed-stdout");
+    let mut quick = command(&fake, &["quick"]);
+    quick.env("FAKE_RED", "clippy").env("FAKE_WAIT", "1");
+    quick.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut runner = quick
+        .spawn()
+        .expect("cargo builds the runner before this test");
+    let stdout = runner.stdout.take().expect("piped above");
+    let started = BufReader::new(stdout)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line.contains("unit tests"));
+    assert!(started, "the runner says that the tests start");
+    fs::write(fake.dir.join("cargo.go"), "").expect("the new folder is writable");
+    let output = runner.wait_with_output().expect("the runner is a child");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("diagnostic of clippy"),
+        "its output: {errors}"
+    );
+    assert!(errors.contains("clippy ("), "its name: {errors}");
+}
+
+/// The process group of a runner, ended also when an assertion fails.
+struct Group(Child);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        signal("KILL", &format!("-{}", self.0.id()));
+        drop(self.0.wait());
+    }
 }
 
 fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
@@ -139,9 +195,11 @@ fn ctrl_c_ends_clippy_and_the_tests_that_run_at_the_same_time() {
     let mut quick = command(&fake, &["quick"]);
     quick.env("FAKE_STAY", "1").process_group(0);
     quick.stdout(Stdio::null()).stderr(Stdio::null());
-    let mut runner = quick
-        .spawn()
-        .expect("cargo builds the runner before this test");
+    let mut runner = Group(
+        quick
+            .spawn()
+            .expect("cargo builds the runner before this test"),
+    );
     let pid_of = |step: &str| {
         let text = fs::read_to_string(fake.dir.join(format!("cargo.{step}.pid"))).ok()?;
         text.strip_suffix('\n').map(str::to_owned)
@@ -153,11 +211,11 @@ fn ctrl_c_ends_clippy_and_the_tests_that_run_at_the_same_time() {
     ];
     // A terminal sends Ctrl-C to the whole process group.
     assert!(
-        signal("INT", &format!("-{}", runner.id())),
+        signal("INT", &format!("-{}", runner.0.id())),
         "the group exists"
     );
     wait_for("end of the runner", || {
-        runner.try_wait().expect("the runner is a child")
+        runner.0.try_wait().expect("the runner is a child")
     });
     for pid in steps {
         wait_for("end of a step", || (!signal("0", &pid)).then_some(()));
