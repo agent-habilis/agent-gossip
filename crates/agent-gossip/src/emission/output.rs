@@ -593,31 +593,34 @@ mod tests {
                 });
             }
         });
-        let (mut cursor, mut next, mut pending, mut lost, mut delivered) = (None, 0, 0, 0, 0);
+        let (mut cursor, mut read) = (None, Vec::new());
         loop {
             let finished = sender.is_finished();
             app.drain_surfaced_ring();
-            for item in app.surfaced.poll_since(cursor).events {
-                cursor = Some(item.seq);
-                match item.event {
-                    OutputEvent::EventsLost { lost: count } => {
-                        pending += count;
-                        lost += count;
-                    }
-                    OutputEvent::Receipt { ts, .. } => {
-                        assert_eq!(ts, next + pending, "a gap came with no marker before it");
-                        next = ts + 1;
-                        pending = 0;
-                        delivered += 1;
-                    }
-                    other => panic!("the sender sends receipts only, got {other:?}"),
-                }
-            }
+            let batch = app.surfaced.poll_since(cursor).events;
+            cursor = batch.last().map_or(cursor, |item| Some(item.seq));
+            read.extend(batch.into_iter().map(|item| item.event));
             if finished {
                 break;
             }
         }
         sender.join().expect("the sender thread ends");
+
+        let (mut next, mut pending, mut lost, mut delivered) = (0, 0, 0, 0);
+        for event in &read {
+            if let OutputEvent::EventsLost { lost: count } = event {
+                pending += count;
+                lost += count;
+                continue;
+            }
+            let OutputEvent::Receipt { ts, .. } = event else {
+                panic!("the sender sends receipts only, got {event:?}");
+            };
+            assert_eq!(*ts, next + pending, "a gap came with no marker before it");
+            next = ts + 1;
+            pending = 0;
+            delivered += 1;
+        }
         assert_eq!(delivered + lost, SENT, "each event is delivered or counted");
     }
 
