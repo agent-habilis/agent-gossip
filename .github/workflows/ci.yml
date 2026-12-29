@@ -146,7 +146,7 @@ jobs:
 
       # Here and not in the `test` shards: the task runner ships in no binary, so it needs no
       # `ci` profile build.
-      - run: cargo test -p tasks
+      - run: cargo test -p tasks --features app
 
   # Google Rust Style Guide D10 and D11. The rustdoc lint levels live in `[workspace.lints.rustdoc]`;
   # `-D warnings` makes every other rustdoc warning an error too, as in `cargo task ci`.
