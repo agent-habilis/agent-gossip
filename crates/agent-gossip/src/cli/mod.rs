@@ -30,6 +30,7 @@ pub(crate) mod info_response;
 mod install_tuning;
 mod invite;
 mod join;
+mod jsonc_scan;
 mod jsonc_text;
 mod leftovers;
 mod mcp_entry;
