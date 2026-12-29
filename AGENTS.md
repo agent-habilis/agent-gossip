@@ -10,6 +10,46 @@ JSON-RPC binding (`--a2a-serve`; `src/a2a/a2a_binding.rs` + `src/a2a/rpc_error.r
 the project; user/agent-facing usage of the `agent-gossip` CLI lives in `agent-gossip man`
 (source: `docs/manual.txt`).
 
+## Fast feedback loop
+
+After each edit, run the smallest check that can fail. Run the full gate 1
+time, before the push. From fast to slow:
+
+1. `cargo task quick <name>`: clippy, and the tests of `quick` whose name
+   holds `<name>`. A name that matches no test fails.
+2. `cargo task quick`: the loop for an edit of the app. It runs clippy of the
+   libraries and binaries and, at the same time, the unit tests and the test
+   programs that start no daemon, in the `dev` profile. Clippy output comes
+   after the tests. About 10 s after a 1-line edit, about 3 s with no edit.
+   For an edit of the task runner only, run `cargo test -p tasks`.
+3. `cargo task test --changed` and `cargo task ci --changed`: only what the
+   diff against `origin/main` (or `--base <ref>`) reaches. A diff of
+   integration test files runs those programs, and a diff that no step reads
+   runs nothing. An edit of the app runs everything.
+4. `cargo task ci`: the full gate. About 30 minutes with nothing built, so
+   run it 1 time.
+
+`quick` is not the gate. It does not lint the tests, the benches or the
+features, check the format or the docs, or run a test that starts a daemon.
+Its last line names what did not run.
+
+These make the next build slow:
+
+- the first `quick` of a tree: clippy has its own folder, `quick-clippy` in
+  the target folder, and checks every crate. A start of `quick` removes that
+  folder when it is larger than 3 GB and no other `quick` uses it;
+- another profile: `quick` uses `dev`, and `test` and `ci` use `ci`;
+- other `RUSTFLAGS`, `cargo task clean`, or a new target folder.
+
+If a test is red, run only that test again, by its name: `cargo task quick
+<name>` for a test of `quick`, or `cargo test -p agent-gossip --profile ci
+--test <program> <name>` for another one (`adversarial` also needs
+`--features adversarial`).
+
+The tests that start daemons are slow. `gossip_network` alone takes about
+6 minutes. Run it, or the program of your change, after a change to what it
+tests: the network, the daemon, or a task over the wire.
+
 ## Concept Glossary
 
 One concept, one word. The codebase is organized in layers; each
@@ -198,17 +238,7 @@ cadence (see `RENDEZVOUS_HANDOFF` in `crates/agent-gossip/tests/gossip_network.r
 the cadence there trips a zombie-link pathology), and the serial-gated
 reliability section runs one test at a time.
 
-`--changed` on `test` and `ci` runs only what the diff against `origin/main` (or `--base <ref>`)
-reaches: a diff of integration test files runs those binaries, a diff that no
-step reads runs nothing, and every other diff runs everything.
-
-`cargo task quick [name]` is the loop for an edit of the app, not the gate. It
-runs clippy of the libraries and binaries, the unit tests and the test programs
-that start no daemon, in the `dev` profile. A name that matches no test fails.
-Clippy runs at the same time as the tests, in `quick-clippy` of the target folder, so its
-first run in a tree checks every crate again. Its output comes after the tests.
-A start of `quick` removes that folder when it is larger than 3 GB and no other
-`quick` uses it. The last line names what did not run.
+For the loop after an edit, see [Fast feedback loop](#fast-feedback-loop).
 
 The suite shares one harness, the **`agent-gossip-test-fixtures`** crate
 (`InProcNode`, the subprocess `Node`, the `cli_*` helpers). It is a library
