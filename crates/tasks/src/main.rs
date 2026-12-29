@@ -27,6 +27,7 @@ mod man;
 mod mcpb;
 mod plugin_test;
 mod proptest;
+mod quick;
 mod release;
 mod run;
 mod selection;
@@ -67,6 +68,12 @@ struct Diff {
 /// `proptest`), so the invocation surface stays stable.
 #[derive(Subcommand)]
 enum Task {
+    /// The fast loop for an edit of the app: clippy, the unit tests and the test binaries that
+    /// start no daemon. Not the gate.
+    Quick {
+        /// Only the tests whose name holds this text.
+        filter: Option<String>,
+    },
     /// Run unit tests.
     Test {
         #[command(flatten)]
@@ -168,6 +175,7 @@ fn main() -> ExitCode {
 
     let cli = Cli::parse();
     let outcome: TaskOutcome = match cli.task {
+        Task::Quick { filter } => quick::run(filter.as_deref()),
         Task::Test { diff } => select(&diff).and_then(|selection| test::run(&selection)),
         Task::Build {
             target,
