@@ -2439,12 +2439,10 @@ fn test_orphaned_daemon_self_terminates() {
 
     // (a) The daemon process is gone — the watcher fired and it exited.
     let pid_alive = || {
-        Command::new("kill")
-            .args(["-0", &joiner_pid])
-            // `kill` says "No such process" once the daemon is gone, which is what this waits for.
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        let mut probe = Command::new("kill");
+        // `kill` says "No such process" once the daemon is gone, which is what this waits for.
+        probe.args(["-0", &joiner_pid]).stderr(Stdio::null());
+        probe.status().is_ok_and(|status| status.success())
     };
     let death_deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < death_deadline && pid_alive() {
