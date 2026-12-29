@@ -45,10 +45,6 @@ pub(crate) struct EventSink<T> {
 /// the oldest event that is not a `Lost`, which a channel cannot do.
 pub struct EventReceiver<T> {
     shared: Arc<Shared<T>>,
-    /// Runs once when a read is under way and has not taken the lock of the queue, so a test can
-    /// put a publish there.
-    #[cfg(test)]
-    before_take: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(crate) fn event_feed<T>() -> (EventSink<T>, EventReceiver<T>) {
@@ -65,11 +61,7 @@ pub(crate) fn event_feed<T>() -> (EventSink<T>, EventReceiver<T>) {
         EventSink {
             shared: Arc::clone(&shared),
         },
-        EventReceiver {
-            shared,
-            #[cfg(test)]
-            before_take: None,
-        },
+        EventReceiver { shared },
     )
 }
 
@@ -113,10 +105,6 @@ impl<T: Evictable> EventReceiver<T> {
     /// The next item of the feed: the drops since the last marker, once, as the marker event, else
     /// the oldest event. The marker takes no queue slot, so a full feed never evicts it.
     fn take_next(&mut self) -> Result<T, TryRecvError> {
-        #[cfg(test)]
-        if let Some(publish) = self.before_take.take() {
-            publish();
-        }
         let mut feed = self.shared.lock();
         if feed.dropped > feed.reported {
             let count = feed.dropped - feed.reported;
@@ -147,6 +135,8 @@ impl<T: Evictable> EventReceiver<T> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::mpsc::error::TryRecvError;
+
     use super::{EVENT_FEED_CAP, Evictable, event_feed};
 
     impl Evictable for usize {
@@ -197,20 +187,42 @@ mod tests {
         );
     }
 
-    /// A publish that evicts while a read is under way must not put the event after the gap in
-    /// front of the marker of that gap.
+    /// The invariant of a consumer: each jump in what it reads comes right after a marker that
+    /// counts it. The publisher runs on its own thread and passes the cap, so it evicts while the
+    /// consumer reads.
     #[test]
-    fn an_eviction_during_a_read_is_told_before_the_event_after_the_gap() {
+    fn each_gap_that_a_concurrent_consumer_reads_follows_its_marker() {
+        const PUBLISHED: usize = 100_000;
         let (sink, mut rx) = event_feed::<Feed>();
-        for index in 0..EVENT_FEED_CAP {
-            sink.publish(Feed::Found(index));
+        let publisher = std::thread::spawn(move || {
+            for index in 0..PUBLISHED {
+                sink.publish(Feed::Found(index));
+            }
+        });
+        let (mut next, mut pending, mut lost, mut delivered) = (0, 0, 0, 0);
+        loop {
+            match rx.try_recv() {
+                Ok(Feed::EventsLost(count)) => {
+                    let count = usize::try_from(count).expect("a test count fits in usize");
+                    pending += count;
+                    lost += count;
+                }
+                Ok(Feed::Found(index)) => {
+                    assert_eq!(index, next + pending, "a gap came with no marker before it");
+                    next = index + 1;
+                    pending = 0;
+                    delivered += 1;
+                }
+                Ok(Feed::Lost(index)) => panic!("the publisher sends no Lost, got {index}"),
+                Err(TryRecvError::Empty) => std::thread::yield_now(),
+                Err(TryRecvError::Disconnected) => break,
+            }
         }
-        rx.before_take = Some(Box::new(move || sink.publish(Feed::Found(EVENT_FEED_CAP))));
-
+        publisher.join().expect("the publisher thread ends");
         assert_eq!(
-            rx.try_recv().expect("a full feed has an item"),
-            Feed::EventsLost(1),
-            "the oldest event is gone, so the marker must come before its successor"
+            delivered + lost,
+            PUBLISHED,
+            "each event is delivered or counted"
         );
     }
 
