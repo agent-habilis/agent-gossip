@@ -23,18 +23,17 @@ mod tests {
         section.find_map(|line| line.strip_prefix("opt-level = "))
     }
 
-    /// The build script of the app takes opt-level 3 for a release build, and only such a build
-    /// names its commit.
+    /// The build script of the app names the commit unless the opt-level is 0 or 1.
     #[test]
-    fn only_the_release_profile_has_opt_level_3() {
+    fn only_a_build_that_can_ship_has_an_opt_level_above_1() {
         let manifest = fs::read_to_string(util::repo_root().join("Cargo.toml"))
             .expect("the workspace has its manifest");
         assert!(
-            matches!(opt_level(&manifest, "release"), None | Some("3")),
+            !matches!(opt_level(&manifest, "release"), Some("0" | "1")),
             "else a released binary names no commit"
         );
         assert!(
-            opt_level(&manifest, "ci").is_some_and(|level| level != "3"),
+            matches!(opt_level(&manifest, "ci"), Some("0" | "1")),
             "else each commit compiles the app again in the tests; ci takes 3 from release"
         );
     }

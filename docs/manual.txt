@@ -1443,10 +1443,9 @@ COMMANDS
 GLOBAL OPTIONS
        --help     Print usage. Works on any subcommand: agent-gossip CMD --help.
        --version  Print the build version: crate version plus git short hash
-                  and dirty flag, e.g. 0.4.4 (1c362892 dirty:false). A build
-                  that is not a release build says dev in the place of the
-                  hash. The same string appears in the ready event's version
-                  field.
+                  and dirty flag, e.g. 0.4.4 (1c362892 dirty:false). A dev
+                  or ci build says 0.4.4 (dev). The same string appears in
+                  the ready event's version field.
 
 NETWORKING
        Lookups resolve a seed-derived rendezvous into a reachable address so

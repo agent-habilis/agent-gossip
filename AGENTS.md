@@ -112,6 +112,10 @@ the build:
 All dev tasks run through `cargo task` — run it with no arguments to list
 every subcommand.
 
+A dev or ci build says `dev` in `--version`, `doctor` and the peer card, in
+place of the commit.
+This is no fault: `build.rs` stamps the commit only into a build that can ship.
+
 ### Workspace layout
 
 The root `Cargo.toml` is a **virtual manifest** — it owns no package. This repo

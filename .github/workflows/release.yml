@@ -97,20 +97,6 @@ jobs:
         with:
           name: man-pages
           path: man
-      # A binary that does not name the commit of its tag cannot be traced to it, and the step
-      # below builds and uploads in 1 go. It gets the same options here, so that it uses this build.
-      - name: Check the commit in the version
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          rustup target add "$TARGET"
-          cargo build --release --bin agent-gossip --manifest-path crates/agent-gossip/Cargo.toml --target "$TARGET"
-          commit=$(git rev-parse --short HEAD)
-          version=$("target/$TARGET/release/agent-gossip" --version)
-          case "$version" in
-            *"($commit "*) ;;
-            *) echo "The binary says '$version', not commit $commit" >&2; exit 1 ;;
-          esac
       - uses: taiki-e/upload-rust-binary-action@v1
         with:
           bin: agent-gossip
@@ -127,6 +113,23 @@ jobs:
           # Emit an `<archive>.sha256` sidecar per target so update-formula
           # can read the checksums without re-downloading the tarballs.
           checksum: sha256
+      # A binary that does not name the commit of its tag cannot be traced to it. The check reads
+      # the file that the action built and uploaded, and does not start it: a row can build for
+      # another processor than the one of its runner. A red check takes the 2 files of this row
+      # off the release, and `update-formula` does not run, so no user gets them.
+      - name: Check the commit in the binary
+        env:
+          TARGET: ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD | cut -c1-7)
+          if ! grep -aqE "\($commit[0-9a-f]* dirty:" "target/$TARGET/release/agent-gossip"; then
+            echo "The $TARGET binary does not name commit $commit" >&2
+            for asset in "agent-gossip-$TAG-$TARGET.tar.gz" "agent-gossip-$TAG-$TARGET.sha256"; do
+              gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+            done
+            exit 1
+          fi
       # The same binary as a Claude Desktop extension: one `.mcpb` per target,
       # since a bundle's manifest names a platform but not an architecture.
       - name: Pack and upload the Claude Desktop extension

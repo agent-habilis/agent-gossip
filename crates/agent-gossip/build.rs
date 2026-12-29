@@ -5,7 +5,7 @@
 //! untracked on stable). A link in a plugin folder (the pi extension's and the
 //! agy plugin's `gossip-core.ts`) is staged as a copy of the file it names.
 //!
-//! Also stamps the git identity of a release build into `VERGEN_GIT_SHA` /
+//! Also stamps the git identity of a build that can ship into `VERGEN_GIT_SHA` /
 //! `VERGEN_GIT_DIRTY`, which [`agent_gossip::version`] splices into every
 //! version surface. This has to happen *here*: the engine moved to its own
 //! repo, so its stamp names a `habilis-network` commit, and reading it would have
@@ -83,13 +83,14 @@ fn main() {
         "cargo:rustc-env=AGENT_GOSSIP_EMBED_FINGERPRINT={:016x}",
         hasher.finish()
     );
-    // Cargo compiles the crate again for each new stamp, so only a release build names its commit:
-    // else each commit costs the next dev and test build that compile.
-    if std::env::var("OPT_LEVEL").expect("cargo sets OPT_LEVEL") == "3" {
+    // Cargo compiles the crate again for each new stamp, so a dev and a ci build name no commit:
+    // else each commit costs the next dev and test build that compile. Each other opt-level is
+    // a build that somebody can ship.
+    println!("cargo:rustc-check-cfg=cfg(commit_stamp)");
+    let opt_level = std::env::var("OPT_LEVEL").expect("cargo sets OPT_LEVEL");
+    if !matches!(opt_level.as_str(), "0" | "1") {
+        println!("cargo:rustc-cfg=commit_stamp");
         emit_git_stamp();
-    } else {
-        println!("cargo:rustc-env=VERGEN_GIT_SHA=dev");
-        println!("cargo:rustc-env=VERGEN_GIT_DIRTY=false");
     }
 }
 
