@@ -89,6 +89,22 @@ impl Invocation {
         }
     }
 
+    /// Runs the child and keeps what it prints, so that it can run beside another one.
+    pub(crate) fn hold(mut self) -> (Vec<u8>, Vec<u8>, Result<(), String>) {
+        match self.command.output() {
+            Ok(output) if output.status.success() => (output.stdout, output.stderr, Ok(())),
+            Ok(output) => {
+                let failure = self.failure(&output.status).to_string();
+                (output.stdout, output.stderr, Err(failure))
+            }
+            Err(error) => (
+                Vec::new(),
+                Vec::new(),
+                Err(self.failure(&error).to_string()),
+            ),
+        }
+    }
+
     /// Stdout of the child, trimmed. Stderr goes to the terminal.
     pub(crate) fn read(mut self) -> Result<String, Box<dyn Error>> {
         self.echo();
