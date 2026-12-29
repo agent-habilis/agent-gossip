@@ -139,12 +139,10 @@ jobs:
       # `--features agent-gossip/adversarial`, as in `cargo task ci`: the
       # adversarial suite is `required-features`-gated, so without it clippy
       # skips that file.
+      # `agent-gossip/bench`: the bench shim and the divan benches, which no other job builds. A
+      # change to the engine API broke them unseen once.
       # `tasks/app,tasks/cross`: the same holds for the optional halves of the task runner.
-      - run: cargo clippy --workspace --all-targets --features agent-gossip/adversarial,tasks/app,tasks/cross -- -D warnings
-
-      # The `bench` feature compiles the bench shim and the divan benches, which
-      # no other job builds. A change to the engine API broke it unseen once.
-      - run: cargo check -p agent-gossip --features bench --benches
+      - run: cargo clippy --workspace --all-targets --features agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross -- -D warnings
 
       # Here and not in the `test` shards: the task runner ships in no binary, so it needs no
       # `ci` profile build.

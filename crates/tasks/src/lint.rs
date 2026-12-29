@@ -9,6 +9,11 @@ pub(crate) fn run() -> TaskOutcome {
     // The feature stays qualified (`agent-gossip/adversarial`) because a
     // workspace-wide invocation makes a bare feature name ambiguous.
     //
+    // `agent-gossip/bench` for the bench shim and the divan benches, which no other step compiles.
+    // A change to the engine API broke them unseen once. An item that only the bench shim uses is
+    // not dead code here: the CI `test` job fails on it, because it builds the lib without `bench`
+    // and with `-D warnings`.
+    //
     // `tasks/app` and `tasks/cross` for the same reason: the code behind them is linted only here
     // and in the CI clippy job.
     //
@@ -20,7 +25,7 @@ pub(crate) fn run() -> TaskOutcome {
         "--workspace",
         "--all-targets",
         "--features",
-        "agent-gossip/adversarial,tasks/app,tasks/cross",
+        "agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross",
         "--",
         "-D",
         "warnings",
