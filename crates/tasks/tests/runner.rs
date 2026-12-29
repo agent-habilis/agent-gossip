@@ -205,18 +205,26 @@ fn a_closed_stderr_hides_no_output_of_clippy() {
     let fake = FakeCargo::new("closed-stderr");
     let mut quick = command(&fake, &["quick"]);
     quick.env("FAKE_RED", "clippy").env("FAKE_WAIT", "1");
+    // More than a pipe holds, as the environment of a person can be: the fake prints it.
+    let filler = "x".repeat(100_000);
+    quick.env("FILLER_1", &filler).env("FILLER_2", &filler);
     quick.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut runner = Group::spawn(&mut quick);
     drop(runner.0.stderr.take());
+    let mut stdout = runner.0.stdout.take().expect("piped above");
+    // Read while the runner writes: a full pipe stops it.
+    let reader = thread::spawn(move || {
+        let mut printed = String::new();
+        stdout
+            .read_to_string(&mut printed)
+            .expect("cargo writes text");
+        printed
+    });
     fs::write(fake.dir.join("cargo.go"), "").expect("the new folder is writable");
     wait_for("end of the runner", || {
         runner.0.try_wait().expect("the runner is a child")
     });
-    let mut printed = String::new();
-    let mut stdout = runner.0.stdout.take().expect("piped above");
-    stdout
-        .read_to_string(&mut printed)
-        .expect("cargo writes text");
+    let printed = reader.join().expect("the thread only reads");
     assert!(
         printed.contains("called clippy"),
         "a closed stderr must not stop the replay"
