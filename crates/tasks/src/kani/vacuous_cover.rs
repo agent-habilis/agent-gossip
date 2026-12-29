@@ -103,21 +103,13 @@ impl VacuousCover {
                         harness: name.to_owned(),
                         summary: None,
                     };
-                    if let Some(displaced) = running.insert(thread, started) {
-                        found.push(Self {
-                            harness: displaced.harness,
-                            description: format!(
-                                "thread {thread} started another harness before it printed the result"
-                            ),
-                            status: "RESTARTED".to_owned(),
-                        });
-                    }
+                    let displaced = running.insert(thread, started);
+                    found.extend(displaced.map(|harness| harness.displaced_from(thread)));
                     harnesses += 1;
                 }
                 TerseLine::Covers(satisfied, total) => {
-                    if let Some(harness) = running.get_mut(thread) {
-                        harness.summary = Some((satisfied, total));
-                    }
+                    let harness = running.entry(thread);
+                    harness.and_modify(|harness| harness.summary = Some((satisfied, total)));
                 }
                 TerseLine::End => match running.remove(thread) {
                     Some(harness) => found.extend(harness.finding(scope)),
@@ -213,6 +205,17 @@ struct Running {
 }
 
 impl Running {
+    /// The finding when `thread` starts another harness before this one printed its result.
+    fn displaced_from(self, thread: &str) -> VacuousCover {
+        VacuousCover {
+            harness: self.harness,
+            description: format!(
+                "thread {thread} started another harness before it printed the result"
+            ),
+            status: "RESTARTED".to_owned(),
+        }
+    }
+
     /// The finding at the end of the harness: it must have a cover, and all of them satisfied.
     fn finding(self, scope: &str) -> Option<VacuousCover> {
         let Self { harness, summary } = self;
