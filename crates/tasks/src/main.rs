@@ -6,6 +6,8 @@ use std::process::ExitCode;
 use cargo_zigbuild::macos::install_name_tool;
 use clap::{Parser, Subcommand};
 
+use self::selection::Selection;
+
 mod bench;
 mod build;
 mod ci;
@@ -27,6 +29,7 @@ mod plugin_test;
 mod proptest;
 mod release;
 mod run;
+mod selection;
 mod test;
 mod uninstall;
 mod util;
@@ -48,7 +51,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Task {
     /// Run unit tests.
-    Test,
+    Test {
+        /// Only the tests that the diff against `origin/main` reaches: changed integration test
+        /// files select their own targets, and any other file that a step reads selects all.
+        #[arg(long)]
+        changed: bool,
+    },
     /// Build the `agent-gossip` binary. Cross-compile with `--target <triple>` or the
     /// `--arch <arch>` shorthand (glibc Linux, for the Pi fleet) through a
     /// project-pinned zig + cargo-zigbuild toolchain — self-contained, never the
@@ -95,7 +103,11 @@ enum Task {
     /// Run tests with coverage.
     Coverage,
     /// Run the CI gate.
-    Ci,
+    Ci {
+        /// Only the steps that the diff against `origin/main` reaches; see `test --changed`.
+        #[arg(long)]
+        changed: bool,
+    },
     /// Format source files.
     Fmt,
     /// Run clippy lints.
@@ -142,7 +154,7 @@ fn main() -> ExitCode {
 
     let cli = Cli::parse();
     let outcome: TaskOutcome = match cli.task {
-        Task::Test => test::run(),
+        Task::Test { changed } => select(changed).and_then(|selection| test::run(&selection)),
         Task::Build {
             target,
             arch,
@@ -155,7 +167,7 @@ fn main() -> ExitCode {
         Task::Install => install::run(),
         Task::Uninstall => uninstall::run(),
         Task::Coverage => coverage::run(),
-        Task::Ci => ci::run(),
+        Task::Ci { changed } => select(changed).and_then(|selection| ci::run(&selection)),
         Task::Fmt => fmt::run(),
         Task::Lint => lint::run(),
         Task::Clean => clean::run(),
@@ -175,6 +187,17 @@ fn main() -> ExitCode {
             .map_err(|err| -> Box<dyn std::error::Error> { err.into() }),
     };
     exit_code(outcome)
+}
+
+fn select(changed: bool) -> Result<Selection, Box<dyn std::error::Error>> {
+    if !changed {
+        return Ok(Selection::Everything);
+    }
+    let files = util::changed_files()?;
+    let root = util::repo_root();
+    let selection = Selection::of(&files, |path| root.join(path).is_file());
+    util::output::status("Changed", &format!("{} files: {selection:?}", files.len()));
+    Ok(selection)
 }
 
 fn exit_code<E: std::fmt::Display>(outcome: Result<(), E>) -> ExitCode {

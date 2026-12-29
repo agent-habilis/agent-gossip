@@ -1,12 +1,23 @@
 use crate::TaskOutcome;
+use crate::selection::Selection;
 use crate::util::{Invocation, output};
 
-pub(crate) fn run() -> TaskOutcome {
+pub(crate) fn run(selection: &Selection) -> TaskOutcome {
+    if *selection == Selection::Nothing {
+        output::status("Skipping", "no step reads a changed file");
+        return Ok(());
+    }
+
     output::status("Checking", "formatting");
     crate::fmt::check()?;
 
     output::status("Running", "clippy");
     crate::lint::run()?;
+
+    // A change of test files only reaches no bench, no doc and no plugin.
+    if *selection != Selection::Everything {
+        return crate::test::run(selection);
+    }
 
     // The `bench` feature builds the bench shim and the benches, which no other
     // step compiles.
@@ -48,5 +59,5 @@ pub(crate) fn run() -> TaskOutcome {
     // `tests/gossip_network.rs` with shortened eviction timers.
     crate::plugin_test::run_if_claude_present()?;
 
-    crate::test::run()
+    crate::test::run(selection)
 }

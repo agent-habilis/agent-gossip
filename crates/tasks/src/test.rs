@@ -1,7 +1,25 @@
 use crate::TaskOutcome;
+use crate::selection::Selection;
 use crate::util::{Invocation, output};
 
-pub(crate) fn run() -> TaskOutcome {
+const ADVERSARIAL: &str = "adversarial";
+
+pub(crate) fn run(selection: &Selection) -> TaskOutcome {
+    // `--test` narrows the run and keeps `--workspace`, so that cargo resolves the features of a
+    // full run and builds nothing again.
+    let (run_workspace, only, run_adversarial) = match selection {
+        Selection::Everything => (true, Vec::new(), true),
+        Selection::Nothing => (false, Vec::new(), false),
+        Selection::TestTargets(names) => {
+            let others = names.iter().filter(|name| *name != ADVERSARIAL);
+            let only: Vec<&str> = others.flat_map(|name| ["--test", name]).collect();
+            (
+                !only.is_empty(),
+                only,
+                names.iter().any(|name| name == ADVERSARIAL),
+            )
+        }
+    };
     // `--profile ci` (release-derived, LTO off) rather than dev, for two reasons.
     //
     // Speed: debug-built curve/AEAD/hash math is ~10x slower and every test here
@@ -39,10 +57,9 @@ pub(crate) fn run() -> TaskOutcome {
     // `serial_guard()` is a process-local mutex, so two processes of the same
     // binary would each take their own gate and not serialize at all.
     //
-    // `--workspace --exclude tasks`, the same set as the CI test job: it covers the
-    // shared test harness (`agent-gossip-test-fixtures`). The engine is a git
-    // dependency now and its own repo runs its tests. `tasks` has no tests, and
-    // under `--profile ci` it would only build `clap_mangen` with optimizations.
+    // `--workspace`, the same set as the CI test job: it covers the
+    // shared test harness (`agent-gossip-test-fixtures`) and the task runner. The engine is a git
+    // dependency now and its own repo runs its tests.
     // `--no-fail-fast` because cargo otherwise stops at the first failing binary
     // and leaves every later one unreported, which reads as "only one thing broke".
     //
@@ -50,41 +67,37 @@ pub(crate) fn run() -> TaskOutcome {
     // `?` after the first run once returned early on a red there, so the
     // adversarial binary never ran and its own red stayed hidden.
     output::status("Running", "tests (ci profile)");
-    let workspace = Invocation::cargo([
-        "test",
-        "--workspace",
-        "--exclude",
-        "tasks",
-        "--profile",
-        "ci",
-        "--no-fail-fast",
-        "--",
-        "--test-threads=2",
-    ])
-    .quiet()
-    .run();
-    let adversarial = Invocation::cargo([
-        "test",
-        "-p",
-        "agent-gossip",
-        "--features",
-        "adversarial",
-        "--test",
-        "adversarial",
-        "--profile",
-        "ci",
-        "--no-fail-fast",
-        "--",
-        "--test-threads=4",
-    ])
-    .quiet()
-    .run();
+    let workspace: Option<TaskOutcome> = run_workspace.then(|| {
+        Invocation::cargo(["test", "--workspace", "--profile", "ci", "--no-fail-fast"])
+            .args(only)
+            .args(["--", "--test-threads=2"])
+            .quiet()
+            .run()
+    });
+    let adversarial: Option<TaskOutcome> = run_adversarial.then(|| {
+        Invocation::cargo([
+            "test",
+            "-p",
+            "agent-gossip",
+            "--features",
+            "adversarial",
+            "--test",
+            ADVERSARIAL,
+            "--profile",
+            "ci",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=4",
+        ])
+        .quiet()
+        .run()
+    });
 
     let mut failed = Vec::new();
-    if workspace.is_err() {
+    if workspace.is_some_and(|run| run.is_err()) {
         failed.push("workspace");
     }
-    if adversarial.is_err() {
+    if adversarial.is_some_and(|run| run.is_err()) {
         failed.push("adversarial");
     }
     if !failed.is_empty() {

@@ -220,11 +220,6 @@ jobs:
       # with its own CI; this job builds it as a dependency and tests the app
       # against it.
       #
-      # `--exclude tasks`: the dev-only `cargo task` crate has no tests at
-      # all, so under `--workspace` CI paid to build it — and its
-      # `clap_mangen` line — under an optimizing profile purely to run
-      # nothing. `cargo task lint`/`ci` still cover it locally.
-      #
       # No separate `cargo build` step: `cargo test` already builds the
       # `agent-gossip` bin that the subprocess tests exec, and a plain
       # `cargo build` resolves other features (the dev-dependencies add
@@ -232,7 +227,7 @@ jobs:
       # the app a second time for nothing.
       - name: Build test binaries
         run: |
-          cargo test --workspace --exclude tasks --profile ci --no-run \
+          cargo test --workspace --profile ci --no-run \
             --message-format=json > /tmp/build.json
       # Every shard enumerates the same sorted list from the same commit,
       # then takes its own slice, so the union is the whole suite by
