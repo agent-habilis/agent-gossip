@@ -101,6 +101,18 @@ impl SurfacedIo {
         }
     }
 
+    /// A tap small enough that a test fills it while the loop drains it.
+    #[cfg(test)]
+    pub(crate) fn with_tap_capacity(base: Output, capacity: usize) -> Self {
+        let (tap, rx) = SurfacedTap::channel(capacity);
+        Self {
+            output: base.set_tap(tap.clone()),
+            surfaced_rx: rx,
+            tap,
+            startup: Startup::default(),
+        }
+    }
+
     /// Attach this product's startup diagnostics to the `ready` announcement.
     /// The in-process paths skip it — they bind no port.
     pub(crate) fn set_startup(mut self, startup: Startup) -> Self {
@@ -486,18 +498,13 @@ impl A2aApp {
     /// Drain the `Output` tap into the ring, keeping only pollable events, then
     /// fulfill any long-poll waiter the new events advanced past.
     pub(crate) fn drain_surfaced_ring(&mut self) {
-        let mut drained = Vec::new();
-        if let Some(rx) = self.surfaced_rx.as_mut() {
-            while let Ok(event) = rx.try_recv() {
-                drained.push(event);
-            }
-        }
+        let tapped = self.surfaced_tap.as_ref().zip(self.surfaced_rx.as_mut());
+        let (drained, lost) = tapped.map_or_else(Default::default, |(tap, rx)| tap.drain(rx));
         for event in drained {
             if node::is_pollable(&event) {
                 self.surfaced.push(event);
             }
         }
-        let lost = self.surfaced_tap.as_ref().map_or(0, SurfacedTap::take_lost);
         if lost > 0 {
             self.surfaced.push(OutputEvent::EventsLost { lost });
         }
