@@ -28,7 +28,7 @@ mod man;
 mod mcpb;
 mod plain_env;
 mod plugin_test;
-mod proptest;
+mod property;
 mod quick;
 mod release;
 mod run;
@@ -66,8 +66,8 @@ struct Diff {
 }
 
 /// Variant doc comments *are* the `--help` text — no separate usage
-/// block to drift. clap kebab-cases names (`Proptest` →
-/// `proptest`), so the invocation surface stays stable.
+/// block to drift. clap kebab-cases names (`Property` →
+/// `property`), so the invocation surface stays stable.
 #[derive(Subcommand)]
 enum Task {
     /// The fast loop for an edit of the app: clippy, the unit tests and the test binaries that
@@ -154,7 +154,7 @@ enum Task {
     /// Validate and test the Claude Code plugin (`claude plugin validate` + `test`).
     PluginTest,
     /// Run property-based tests.
-    Proptest,
+    Property,
     /// Internal: cargo-zigbuild's `zig cc`/`c++`/`ar` shim. cargo-zigbuild's
     /// cross-link wrapper re-execs THIS binary as `<exe> zig …` (it resolves
     /// itself via `current_exe()`), so the cross build in `build` can only link
@@ -218,7 +218,7 @@ fn main() -> ExitCode {
         #[cfg(feature = "app")]
         Task::Mcpb { binary, target } => mcpb::run(binary.as_deref(), target.as_deref()),
         Task::PluginTest => plugin_test::run(),
-        Task::Proptest => proptest::run(),
+        Task::Property => property::run(),
         #[cfg(feature = "cross")]
         Task::Zig(zig) => zig
             .execute()

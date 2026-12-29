@@ -60,6 +60,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "arbitrary",
  "async-trait",
  "bs58",
  "bytes",
@@ -67,6 +68,8 @@ dependencies = [
  "divan",
  "futures-util",
  "habilis-network",
+ "habilis-network-property",
+ "habilis-network-protocol",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -74,7 +77,6 @@ dependencies = [
  "insta",
  "mimalloc",
  "netwatch",
- "proptest",
  "rand 0.9.4",
  "rmcp",
  "rustix",
@@ -181,6 +183,12 @@ name = "anyhow"
 version = "1.0.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a4385e2e34eb35d6b3efe798b9eb88096925d87726c0798709bf56d9ed84af3"
+
+[[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "arc-swap"
@@ -370,21 +378,6 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
-
-[[package]]
-name = "bit-set"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
-dependencies = [
- "bit-vec 0.8.0",
-]
-
-[[package]]
-name = "bit-vec"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
 name = "bit-vec"
@@ -1205,7 +1198,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1360,7 +1353,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1686,7 +1679,7 @@ dependencies = [
 [[package]]
 name = "habilis-network"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1727,7 +1720,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-browser-tokio"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "tokio",
 ]
@@ -1735,7 +1728,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-chunks"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "blake3",
  "js-sys",
@@ -1748,7 +1741,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-doc"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "bs58",
  "habilis-network-chunks",
@@ -1762,7 +1755,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1785,7 +1778,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-transport-util"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "iroh",
 ]
@@ -1793,7 +1786,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1822,7 +1815,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-logging"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "habilis-network-protocol",
  "habilis-network-util",
@@ -1831,11 +1824,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "habilis-network-property"
+version = "0.11.4"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
+dependencies = [
+ "arbitrary",
+]
+
+[[package]]
 name = "habilis-network-protocol"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
+ "arbitrary",
  "argon2",
  "bs58",
  "bytes",
@@ -1843,6 +1845,7 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
+ "habilis-network-property",
  "habilis-network-util",
  "iroh-base",
  "rand 0.9.4",
@@ -1858,7 +1861,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-util"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "libc",
  "rustix",
@@ -3175,7 +3178,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3706,31 +3709,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proptest"
-version = "1.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b45fcc2344c680f5025fe57779faef368840d0bd1f42f216291f0dc4ace4744"
-dependencies = [
- "bit-set",
- "bit-vec 0.8.0",
- "bitflags",
- "num-traits",
- "rand 0.9.4",
- "rand_chacha",
- "rand_xorshift",
- "regex-syntax",
- "rusty-fork",
- "tempfile",
- "unarray",
-]
-
-[[package]]
-name = "quick-error"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
-
-[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3822,15 +3800,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_xorshift"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "513962919efc330f829edb2535844d1b912b0fbe2ca165d613e4e8788bb05a5a"
-dependencies = [
- "rand_core 0.9.5",
 ]
 
 [[package]]
@@ -4061,7 +4030,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4119,7 +4088,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4144,18 +4113,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "rusty-fork"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
-dependencies = [
- "fnv",
- "quick-error",
- "tempfile",
- "wait-timeout",
-]
 
 [[package]]
 name = "ryu"
@@ -4296,7 +4253,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b55fb86dfd3a2f5f76ea78310a88f96c4ea21a3031f8d212443d56123fd0521"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4776,10 +4733,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4789,7 +4746,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5155,12 +5112,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
-name = "unarray"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
-
-[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5306,15 +5257,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "wait-timeout"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "walkdir"
@@ -5493,7 +5435,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5896,7 +5838,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec 0.9.1",
+ "bit-vec",
  "time",
 ]
 

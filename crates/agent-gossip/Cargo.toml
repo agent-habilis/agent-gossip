@@ -112,7 +112,9 @@ habilis-network = { workspace = true, features = ["blob", "test-fixtures"] }
 # lint. The dependency cycle (it depends on `agent-gossip`) is legal precisely
 # because this back-edge is a dev-dependency.
 agent-gossip-test-fixtures = { path = "../agent-gossip-test-fixtures" }
-proptest.workspace = true
+arbitrary.workspace = true
+habilis-network-property.workspace = true
+habilis-network-protocol = { workspace = true, features = ["test-fixtures"] }
 insta.workspace = true
 sha2.workspace = true
 # The in-process harness (`agent_gossip_test_fixtures::InProcNode`) drives

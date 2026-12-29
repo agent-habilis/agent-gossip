@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "habilis-network"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1332,7 +1332,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-browser-tokio"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "tokio",
 ]
@@ -1340,7 +1340,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-chunks"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "blake3",
  "js-sys",
@@ -1353,7 +1353,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-doc"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "bs58",
  "habilis-network-chunks",
@@ -1367,7 +1367,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-multihop-transport"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1390,7 +1390,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-transport-util"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "iroh",
 ]
@@ -1398,7 +1398,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-iroh-webrtc-transport"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1427,7 +1427,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-logging"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "habilis-network-protocol",
  "habilis-network-util",
@@ -1437,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-protocol"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1462,7 +1462,7 @@ dependencies = [
 [[package]]
 name = "habilis-network-util"
 version = "0.11.4"
-source = "git+https://github.com/agent-habilis/habilis-network?tag=v0.11.4#92941109a7dbf74955b5b3edcfa1db9302dbde8d"
+source = "git+https://github.com/agent-habilis/habilis-network?rev=9b875a9d738286288126a142b04ea8b7a9d784d5#9b875a9d738286288126a142b04ea8b7a9d784d5"
 dependencies = [
  "serde",
  "tokio",

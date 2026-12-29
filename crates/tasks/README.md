@@ -47,7 +47,7 @@ justification travels with the command.
 - `lint`: `cargo clippy --workspace --all-targets --features
   agent-gossip/adversarial,tasks/app,tasks/cross -- -D warnings`.
 - `fmt`: `cargo fmt --all`.
-- `proptest`: the property-based tests only (`prop_`).
+- `property`: the property-based tests only (`prop_`).
 - `coverage`: `cargo llvm-cov`, installing it on demand.
 - `bench`: everything; `bench transfer` for the loopback soak alone; any
   other arg is a divan filter (e.g. `bench derive_secret`).
