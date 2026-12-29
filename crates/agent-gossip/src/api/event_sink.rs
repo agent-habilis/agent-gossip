@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -16,12 +15,26 @@ pub trait Evictable: Sized {
     fn events_lost(count: u64) -> Self;
 }
 
+/// What a read decides on. 1 lock holds all of it, so the count of drops and the queue that
+/// they left agree at each read.
+struct Feed<T> {
+    queue: VecDeque<T>,
+    closed: bool,
+    dropped: u64,
+    reported: u64,
+}
+
 struct Shared<T> {
-    queue: Mutex<VecDeque<T>>,
+    feed: Mutex<Feed<T>>,
     ready: Notify,
-    closed: AtomicBool,
-    dropped: AtomicU64,
-    reported: AtomicU64,
+}
+
+impl<T> Shared<T> {
+    fn lock(&self) -> MutexGuard<'_, Feed<T>> {
+        self.feed
+            .lock()
+            .expect("a panic while the feed lock is held would poison it, so the lock is never taken across one")
+    }
 }
 
 pub(crate) struct EventSink<T> {
@@ -32,58 +45,60 @@ pub(crate) struct EventSink<T> {
 /// the oldest event that is not a `Lost`, which a channel cannot do.
 pub struct EventReceiver<T> {
     shared: Arc<Shared<T>>,
+    /// Runs once when a read is under way and has not taken the lock of the queue, so a test can
+    /// put a publish there.
+    #[cfg(test)]
+    before_take: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(crate) fn event_feed<T>() -> (EventSink<T>, EventReceiver<T>) {
     let shared = Arc::new(Shared {
-        queue: Mutex::new(VecDeque::with_capacity(EVENT_FEED_CAP)),
+        feed: Mutex::new(Feed {
+            queue: VecDeque::with_capacity(EVENT_FEED_CAP),
+            closed: false,
+            dropped: 0,
+            reported: 0,
+        }),
         ready: Notify::new(),
-        closed: AtomicBool::new(false),
-        dropped: AtomicU64::new(0),
-        reported: AtomicU64::new(0),
     });
     (
         EventSink {
             shared: Arc::clone(&shared),
         },
-        EventReceiver { shared },
+        EventReceiver {
+            shared,
+            #[cfg(test)]
+            before_take: None,
+        },
     )
 }
 
 impl<T: Evictable> EventSink<T> {
     pub(crate) fn publish(&self, event: T) {
-        let mut queue = self
-            .shared
-            .queue
-            .lock()
-            .expect("a panic while the feed lock is held would poison it, so the lock is never taken across one");
-        if queue.len() >= EVENT_FEED_CAP {
-            let evicted = queue
+        let mut feed = self.shared.lock();
+        if feed.queue.len() >= EVENT_FEED_CAP {
+            let evicted = feed
+                .queue
                 .iter()
                 .position(|queued| !queued.is_lost())
                 .unwrap_or(0);
-            queue.remove(evicted);
-            let _ = self
-                .shared
-                .dropped
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
-                    Some(total.saturating_add(1))
-                });
+            feed.queue.remove(evicted);
+            feed.dropped = feed.dropped.saturating_add(1);
         }
-        queue.push_back(event);
-        drop(queue);
+        feed.queue.push_back(event);
+        drop(feed);
         self.shared.ready.notify_one();
     }
 
     #[cfg(test)]
     pub(crate) fn dropped(&self) -> u64 {
-        self.shared.dropped.load(Ordering::Relaxed)
+        self.shared.lock().dropped
     }
 }
 
 impl<T> Drop for EventSink<T> {
     fn drop(&mut self) {
-        self.shared.closed.store(true, Ordering::Release);
+        self.shared.lock().closed = true;
         self.shared.ready.notify_one();
     }
 }
@@ -94,59 +109,39 @@ impl<T> std::fmt::Debug for EventReceiver<T> {
     }
 }
 
-impl<T> EventReceiver<T> {
-    fn pop(&self) -> Option<T> {
-        self.shared
-            .queue
-            .lock()
-            .expect("a panic while the feed lock is held would poison it, so the lock is never taken across one")
-            .pop_front()
-    }
-
-    /// The drops since the last marker, once, as the marker event. The marker takes no queue slot,
-    /// so a full feed never evicts it.
-    fn marker(&self) -> Option<u64> {
-        let dropped = self.shared.dropped.load(Ordering::Acquire);
-        let reported = self.shared.reported.load(Ordering::Acquire);
-        (dropped > reported).then(|| {
-            self.shared.reported.store(dropped, Ordering::Release);
-            dropped - reported
-        })
-    }
-
-    pub async fn recv(&mut self) -> Option<T>
-    where
-        T: Evictable,
-    {
-        loop {
-            if let Some(count) = self.marker() {
-                return Some(T::events_lost(count));
-            }
-            if let Some(event) = self.pop() {
-                return Some(event);
-            }
-            if self.shared.closed.load(Ordering::Acquire) {
-                return self.pop();
-            }
-            self.shared.ready.notified().await;
+impl<T: Evictable> EventReceiver<T> {
+    /// The next item of the feed: the drops since the last marker, once, as the marker event, else
+    /// the oldest event. The marker takes no queue slot, so a full feed never evicts it.
+    fn take_next(&mut self) -> Result<T, TryRecvError> {
+        #[cfg(test)]
+        if let Some(publish) = self.before_take.take() {
+            publish();
         }
-    }
-
-    pub fn try_recv(&mut self) -> Result<T, TryRecvError>
-    where
-        T: Evictable,
-    {
-        if let Some(count) = self.marker() {
+        let mut feed = self.shared.lock();
+        if feed.dropped > feed.reported {
+            let count = feed.dropped - feed.reported;
+            feed.reported = feed.dropped;
             return Ok(T::events_lost(count));
         }
-        if let Some(event) = self.pop() {
-            return Ok(event);
+        match feed.queue.pop_front() {
+            Some(event) => Ok(event),
+            None if feed.closed => Err(TryRecvError::Disconnected),
+            None => Err(TryRecvError::Empty),
         }
-        if self.shared.closed.load(Ordering::Acquire) {
-            Err(TryRecvError::Disconnected)
-        } else {
-            Err(TryRecvError::Empty)
+    }
+
+    pub async fn recv(&mut self) -> Option<T> {
+        loop {
+            match self.take_next() {
+                Ok(event) => return Some(event),
+                Err(TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Empty) => self.shared.ready.notified().await,
+            }
         }
+    }
+
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+        self.take_next()
     }
 }
 
@@ -199,6 +194,23 @@ mod tests {
                 .expect("the next real event follows the marker"),
             Feed::Lost(1),
             "the event after the marker is the oldest that was kept"
+        );
+    }
+
+    /// A publish that evicts while a read is under way must not put the event after the gap in
+    /// front of the marker of that gap.
+    #[test]
+    fn an_eviction_during_a_read_is_told_before_the_event_after_the_gap() {
+        let (sink, mut rx) = event_feed::<Feed>();
+        for index in 0..EVENT_FEED_CAP {
+            sink.publish(Feed::Found(index));
+        }
+        rx.before_take = Some(Box::new(move || sink.publish(Feed::Found(EVENT_FEED_CAP))));
+
+        assert_eq!(
+            rx.try_recv().expect("a full feed has an item"),
+            Feed::EventsLost(1),
+            "the oldest event is gone, so the marker must come before its successor"
         );
     }
 
