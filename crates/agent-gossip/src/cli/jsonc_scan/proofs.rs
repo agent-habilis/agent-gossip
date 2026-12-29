@@ -1,6 +1,9 @@
-use crate::cli::jsonc_scan::{ScanError, comment_end, skip_trivia, string_end, value_end};
+use crate::cli::jsonc_scan::{
+    ScanError, comment_end, opens_comment, skip_trivia, string_end, value_end,
+};
 
-/// Room for 1 comment or string with text on both sides.
+/// Room for 1 comment or string with text on both sides. Each contract is proven for a text of this
+/// length, and stands in for its function only in a proof with the same length.
 const LEN: usize = 6;
 
 /// Whether a caller can cut an item from the text at `start` and `end`: the item is not empty, it
@@ -62,6 +65,10 @@ fn trivia_ends_at_the_next_token() {
     };
     kani::cover!(end == LEN && start == 0, "nothing but trivia");
     kani::cover!(end == start, "no trivia");
+    kani::cover!(
+        end > start && opens_comment(&bytes, start),
+        "a comment is skipped"
+    );
     assert!(
         end == start || is_cut(&bytes, start, scan),
         "the next read would start outside the text"
@@ -71,5 +78,9 @@ fn trivia_ends_at_the_next_token() {
             .get(end)
             .is_none_or(|byte| !byte.is_ascii_whitespace()),
         "the parser would take a blank for a token"
+    );
+    assert!(
+        !opens_comment(&bytes, end),
+        "the parser would take a comment for a token"
     );
 }
