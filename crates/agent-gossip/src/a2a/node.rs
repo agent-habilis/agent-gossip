@@ -848,6 +848,30 @@ struct A2aReqParams<'caller> {
     corr: &'caller habilis_network::protocol::CorrId,
 }
 
+/// What the body of an inbound request asks of this node, and how a failed reply to it logs. A
+/// body that is no JSON is refused.
+fn read_request(
+    body: &str,
+    requester: &AuthorKey,
+    app: &A2aApp,
+) -> (broadcast_params::FailureLog, served::Served) {
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(envelope) => {
+            let method = envelope["method"].as_str().unwrap_or_default();
+            (
+                broadcast_params::FailureLog::of(method),
+                served::classify(method, &envelope["params"], requester, app),
+            )
+        }
+        Err(error) => (
+            broadcast_params::FailureLog::Warn,
+            served::Served::Reject(RpcError::invalid_params(&format!(
+                "malformed JSON-RPC request: {error}"
+            ))),
+        ),
+    }
+}
+
 /// Serve one inbound `a2a_req` addressed to us: classify the JSON-RPC request
 /// against the safe method set (`served::classify`), run the resulting
 /// action, and broadcast an `a2a_resp` back to the requester echoing `corr`.
@@ -862,58 +886,46 @@ async fn handle_a2a_req(
     let A2aReqParams { message, corr } = request;
     let requester_key = message.key();
     let requester = message.author.clone();
-    // Parse the JSON-RPC envelope; a malformed request is a parse-error reply.
-    let mut failure_log = broadcast_params::FailureLog::Warn;
-    let outcome: Result<serde_json::Value, RpcError> =
-        match serde_json::from_str::<serde_json::Value>(message.body.as_str()) {
-            Ok(envelope) => {
-                let method = envelope["method"].as_str().unwrap_or_default();
-                failure_log = broadcast_params::FailureLog::of(method);
-                match served::classify(method, &envelope["params"], &requester_key, app) {
-                    Served::Op(op) => rpc_error::handle_op(op, app, state, context).await,
-                    Served::Ingest(payload) => {
-                        let remote = RemoteRequest {
-                            key: &requester_key,
-                            name: &requester,
-                            sent_at: message.timestamp,
-                        };
-                        serve_message((&payload, &remote), app, state, context).await
-                    }
-                    Served::ShardRepair { group, missing } => {
-                        // The ask has no reply: the requester parks no waiter and asks again on
-                        // its next tick, and a reply is a sealed, signed, directed frame that
-                        // costs this node as much as the ask costs the requester.
-                        if app.repair_budget.admit(requester_key, Instant::now()) {
-                            let resent =
-                                resend_cached_shards(&group, &missing, &requester_key, state).await;
-                            #[cfg(feature = "adversarial")]
-                            app.note_shards_resent(resent);
-                            #[cfg(not(feature = "adversarial"))]
-                            let _ = resent;
-                        } else {
-                            tracing::debug!(
-                                target: "agent_gossip::a2a",
-                                %group,
-                                %requester_key,
-                                "shard repair budget spent: the ask is dropped"
-                            );
-                        }
-                        return;
-                    }
-                    Served::ReaderGet => {
-                        let (bell, last_poll_secs_ago) = reader_liveness(app, context);
-                        Ok(serde_json::json!({
-                            "bell": bell,
-                            "last_poll_secs_ago": last_poll_secs_ago,
-                        }))
-                    }
-                    Served::Reject(error) => Err(error),
-                }
+    let (failure_log, served) = read_request(message.body.as_str(), &requester_key, app);
+    let outcome: Result<serde_json::Value, RpcError> = match served {
+        Served::Op(op) => rpc_error::handle_op(op, app, state, context).await,
+        Served::Ingest(payload) => {
+            let remote = RemoteRequest {
+                key: &requester_key,
+                name: &requester,
+                sent_at: message.timestamp,
+            };
+            serve_message((&payload, &remote), app, state, context).await
+        }
+        Served::ShardRepair { group, missing } => {
+            // The ask has no reply: the requester parks no waiter and asks again on
+            // its next tick, and a reply is a sealed, signed, directed frame that
+            // costs this node as much as the ask costs the requester.
+            if app.repair_budget.admit(requester_key, Instant::now()) {
+                let resent = resend_cached_shards(&group, &missing, &requester_key, state).await;
+                #[cfg(feature = "adversarial")]
+                app.note_shards_resent(resent);
+                #[cfg(not(feature = "adversarial"))]
+                let _ = resent;
+            } else {
+                tracing::debug!(
+                    target: "agent_gossip::a2a",
+                    %group,
+                    %requester_key,
+                    "shard repair budget spent: the ask is dropped"
+                );
             }
-            Err(error) => Err(RpcError::invalid_params(&format!(
-                "malformed JSON-RPC request: {error}"
-            ))),
-        };
+            return;
+        }
+        Served::ReaderGet => {
+            let (bell, last_poll_secs_ago) = reader_liveness(app, context);
+            Ok(serde_json::json!({
+                "bell": bell,
+                "last_poll_secs_ago": last_poll_secs_ago,
+            }))
+        }
+        Served::Reject(error) => Err(error),
+    };
     let Ok(body) = MessageBody::try_new(&rpc_error::reply_body(outcome).to_string()) else {
         tracing::warn!("a2a rpc response body invalid");
         return;
