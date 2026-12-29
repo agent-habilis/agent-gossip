@@ -36,14 +36,19 @@ pub(crate) fn run(filter: Option<&str>) -> TaskOutcome {
     }
 }
 
+/// Both steps always run, so that a red in one hides no red in the other.
 fn steps(filter: Option<&str>) -> TaskOutcome {
     output::status("Running", "clippy of the libraries and binaries");
     let clippy = Invocation::cargo(["clippy", "--workspace", "--lib", "--bins"]);
-    clippy
+    let lint = clippy
         .args(["--profile", PROFILE, "--", "-D", "warnings"])
         .quiet()
-        .run()?;
+        .run();
+    let tested = test(filter);
+    lint.and(tested)
+}
 
+fn test(filter: Option<&str>) -> TaskOutcome {
     output::status("Running", "unit tests and the programs with no daemon");
     if let Some(name) = filter {
         // libtest passes when a filter matches nothing, which reads as a green test.
@@ -63,6 +68,20 @@ fn tests(libtest_args: &[&str]) -> Invocation {
     let cargo = Invocation::cargo(["test", "--workspace", "--lib", "--profile", PROFILE]);
     let selected = cargo.args(["--no-fail-fast"]).args(programs);
     selected.args(["--"]).args(libtest_args).quiet()
+}
+
+/// A daemon starts from a fixture, or from `test_cmd` with a command that stays.
+#[cfg(test)]
+fn starts_a_daemon(source: &str) -> bool {
+    let fixtures = ["Node::", "InProcNode", "serial_guard"];
+    let code: String = source.split_whitespace().collect();
+    let stays = |command: &&str| {
+        let calls = [format!("[\"{command}\""), format!("arg(\"{command}\")")];
+        calls.iter().any(|call| code.contains(call))
+    };
+    let by_fixture = fixtures.iter().any(|fixture| source.contains(fixture));
+    let by_command = source.contains("test_cmd") && ["create", "join", "topic"].iter().any(stays);
+    by_fixture || by_command
 }
 
 fn lists_a_test(list: &str) -> bool {
@@ -107,13 +126,21 @@ mod tests {
         for file in quick::QUICK_PROGRAMS {
             let path = util::repo_root().join(quick::TEST_DIR).join(file);
             let source = fs::read_to_string(&path).expect("each listed program has its file");
-            for fixture in ["Node::", "InProcNode", "serial_guard"] {
-                assert!(
-                    !source.contains(fixture),
-                    "{file} uses {fixture}, which is for a test with a daemon"
-                );
-            }
+            assert!(
+                !quick::starts_a_daemon(&source),
+                "{file} can leave a process behind, and quick sets no time limit"
+            );
         }
+    }
+
+    #[test]
+    fn a_program_that_starts_a_daemon_with_test_cmd_is_refused() {
+        let directory = util::repo_root().join(quick::TEST_DIR).join("directory.rs");
+        let source = fs::read_to_string(directory).expect("the program with 2 daemons");
+        assert!(
+            quick::starts_a_daemon(&source),
+            "the list would else take a program that leaves processes behind"
+        );
     }
 
     #[test]

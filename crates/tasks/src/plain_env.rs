@@ -42,21 +42,10 @@ fn remove_cargo_run_variables(command: &mut Command) {
 }
 
 /// Become `command`: its signals and its exit are those of the runner.
-#[cfg(unix)]
 fn replace_with(mut command: Command) -> io::Result<ExitCode> {
     use std::os::unix::process::CommandExt as _;
 
     Err(command.exec())
-}
-
-#[cfg(not(unix))]
-fn replace_with(mut command: Command) -> io::Result<ExitCode> {
-    let succeeded = command.status()?.success();
-    Ok(if succeeded {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
 }
 
 #[cfg(test)]

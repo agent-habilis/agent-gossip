@@ -1,3 +1,4 @@
+use std::env;
 use std::error::Error;
 use std::path::Path;
 
@@ -37,14 +38,21 @@ fn paths(list: &str) -> Vec<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
-    let at_root = Invocation::new("git").args(["-C"]).args([root]);
+    let mut at_root = Invocation::new("git").args(["-C"]).args([root]);
+    // `GIT_DIR` and its kind, which a git hook sets, win over `-C`.
+    for (name, _) in env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            at_root = at_root.env_remove(name);
+        }
+    }
     at_root.args(args).quiet().read()
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::{env, fs, process};
+    use std::process::{self, Command};
+    use std::{env, fs};
 
     use super::{changed_in, git};
 
@@ -130,6 +138,23 @@ mod tests {
             ],
             "a rename is the old name and the new one"
         );
+    }
+
+    #[test]
+    fn a_git_variable_of_the_caller_moves_no_command_to_its_repository() {
+        let other = Scratch::new("other");
+        let head = || git(&other.root, &["rev-parse", "HEAD"]).expect("the scratch has a commit");
+        let before = head();
+        // A git hook sets `GIT_DIR`. Only a new process can have it: `set_var` is `unsafe`.
+        let test = env::current_exe().expect("the test binary runs");
+        let kinds = "util::changed_files::tests::each_kind_of_change_is_listed_with_its_exact_name";
+        let mut hooked = Command::new(test);
+        hooked.args(["--exact", kinds]);
+        hooked.env("GIT_DIR", other.root.join(".git"));
+        let run = hooked.output().expect("the test binary starts again");
+
+        assert_eq!(head(), before, "no commit may reach the other repository");
+        assert!(run.status.success(), "the scratch test passes under a hook");
     }
 
     #[test]
