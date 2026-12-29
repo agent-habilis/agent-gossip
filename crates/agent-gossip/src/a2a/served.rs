@@ -121,17 +121,12 @@ pub(crate) fn classify(
             let group = params["group"]
                 .as_str()
                 .and_then(habilis_network::protocol::ShardGroup::parse_uuid);
-            let missing: Vec<u32> = params["missing"]
-                .as_array()
-                .map(|idxs| {
-                    idxs.iter()
-                        .filter_map(|index| {
-                            index.as_u64().and_then(|index| u32::try_from(index).ok())
-                        })
-                        .take(consts::REASSEMBLY_REPAIR_MAX_IDXS)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let missing: Vec<u32> = params["missing"].as_array().map_or_default(|idxs| {
+                let asked = idxs
+                    .iter()
+                    .filter_map(|index| u32::try_from(index.as_u64()?).ok());
+                asked.take(consts::REASSEMBLY_REPAIR_MAX_IDXS).collect()
+            });
             match group {
                 Some(group) if !missing.is_empty() => Served::ShardRepair { group, missing },
                 _ => Served::Reject(RpcError::invalid_params(

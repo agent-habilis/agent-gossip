@@ -2031,8 +2031,7 @@ fn surface_own_send(own: &OwnSend<'_>, app: &A2aApp) {
     let parsed: Option<crate::a2a::Message> = serde_json::from_value(message.clone()).ok();
     let text = parsed
         .as_ref()
-        .map(status_update_params::display_text)
-        .unwrap_or_default();
+        .map_or_default(status_update_params::display_text);
     let id = message["messageId"].as_str().unwrap_or_default().to_owned();
     let mesh = own.mesh.as_str().to_owned();
     let author = own.author.as_str().to_owned();

@@ -2,7 +2,7 @@
 
 fn long_help(command: &clap::Command) -> String {
     let about = command.get_long_about().or(command.get_about());
-    about.map(ToString::to_string).unwrap_or_default()
+    about.map_or_default(ToString::to_string)
 }
 
 /// `peer_count` is the live gossip size, so a reader that takes it for the number of other peers is
@@ -47,7 +47,7 @@ fn the_state_file_help_describes_crash_sweep_and_leave_key_removal() {
         .get_arguments()
         .find(|arg| arg.get_id() == "state_file")
         .expect("`create` takes --state-file");
-    let help = flag.get_help().map(ToString::to_string).unwrap_or_default();
+    let help = flag.get_help().map_or_default(ToString::to_string);
     assert!(
         help.contains("swept by the next") && help.contains("removes `.key` and `.run`"),
         "the --state-file help must describe stale-file sweep on crash and key removal on leave: {help}"
@@ -143,7 +143,7 @@ fn the_lookup_help_says_what_the_dht_publishes() {
         .get_arguments()
         .find(|arg| arg.get_id() == "lookup")
         .expect("`create` takes --lookup");
-    let help = flag.get_help().map(ToString::to_string).unwrap_or_default();
+    let help = flag.get_help().map_or_default(ToString::to_string);
     for needle in [
         "Only the beacon publishes to the DHT",
         "no IP address",
