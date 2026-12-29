@@ -126,7 +126,8 @@ jobs:
           if ! grep -aqE "\($commit[0-9a-f]* dirty:" "target/$TARGET/release/agent-gossip"; then
             echo "The $TARGET binary does not name commit $commit" >&2
             for asset in "agent-gossip-$TAG-$TARGET.tar.gz" "agent-gossip-$TAG-$TARGET.sha256"; do
-              gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+              gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes ||
+                echo "::error::$asset stays on release $TAG, delete it by hand"
             done
             exit 1
           fi
