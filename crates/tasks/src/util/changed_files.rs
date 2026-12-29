@@ -154,7 +154,11 @@ mod tests {
         let run = hooked.output().expect("the test binary starts again");
 
         assert_eq!(head(), before, "no commit may reach the other repository");
-        assert!(run.status.success(), "the scratch test passes under a hook");
+        let report = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && report.contains("1 passed"),
+            "a new name of that test would leave this one green with 0 tests: {report}"
+        );
     }
 
     #[test]

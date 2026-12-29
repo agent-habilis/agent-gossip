@@ -45,7 +45,18 @@ fn steps(filter: Option<&str>) -> TaskOutcome {
         .quiet()
         .run();
     let tested = test(filter);
-    lint.and(tested)
+
+    let mut failed = Vec::new();
+    for (step, run) in [("clippy", lint), ("tests", tested)] {
+        if let Err(error) = run {
+            failed.push(format!("{step} ({error})"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("quick failed: {}", failed.join(", ")).into())
+    }
 }
 
 fn test(filter: Option<&str>) -> TaskOutcome {
