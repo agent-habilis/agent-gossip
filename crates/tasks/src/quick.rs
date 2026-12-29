@@ -44,7 +44,7 @@ pub(crate) fn run(filter: Option<&str>) -> TaskOutcome {
 fn steps(filter: Option<&str>) -> TaskOutcome {
     use std::io::Write as _;
 
-    let folder = util::target_dir().join(CLIPPY_TARGET);
+    let folder = util::workspace()?.target.join(CLIPPY_TARGET);
     output::status(
         "Running",
         "clippy of the libraries and binaries too; its output comes at the end",

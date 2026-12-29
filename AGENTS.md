@@ -37,8 +37,8 @@ These make the next build slow:
 
 - the first `quick` of a tree: clippy has its own folder, `quick-clippy` in
   the target folder, and checks every crate;
-- a cleanup: when the target folder is larger than 20 GiB, `quick`, `test` and
-  `ci` remove the crates of the workspace from it at their start;
+- a cleanup: past 20 GiB, `quick`, `test` and `ci` remove the workspace crates
+  at their start. A plain `cargo test` is not protected from it;
 - another profile: `quick` uses `dev`, and `test` and `ci` use `ci`;
 - other `RUSTFLAGS`, `cargo task clean`, or a new target folder.
 

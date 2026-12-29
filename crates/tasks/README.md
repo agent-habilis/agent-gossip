@@ -98,8 +98,10 @@ task runs itself again with its feature on, so the command that you type stays t
   probes first and never aborts the calling task on a hiccup.
 - **The target folder** has a limit of 20 GiB. Past it, the start of `quick`,
   `test` and `ci` removes the crates of the workspace from it and keeps the
-  dependencies. It does so only if no other of these tasks runs. A plain
-  `cargo test` is not protected from this cleanup.
+  dependencies. It does so only if no other of these tasks, and no `bench`,
+  `coverage` or `proptest`, runs. A plain `cargo test` is not protected from
+  this cleanup. If the folder stays past the limit, the next cleanup comes
+  after 5 GiB of growth; `cargo task clean` removes the dependencies too.
 
 ## Releasing
 

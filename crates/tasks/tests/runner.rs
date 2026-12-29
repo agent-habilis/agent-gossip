@@ -11,10 +11,11 @@ use std::{env, fs, thread};
 /// Prints its arguments and its environment, and 1 line on stderr. The subcommand that `FAKE_RED`
 /// names fails. With `FAKE_STAY` set, it notes its process id beside itself and stays. With
 /// `FAKE_WAIT` set, `test` waits for the file `go` beside it. `metadata` names 1 crate of an app and
-/// the task runner, and `clean` notes its arguments beside the stand-in.
+/// the task runner, and the folder `FAKE_TARGET`, or else `target` beside the stand-in. `clean` notes
+/// its arguments beside the stand-in.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
-    if [ $1 = metadata ]; then echo '{\"packages\":[{\"name\":\"app\"},{\"name\":\"tasks\"}]}'; exit; fi\n\
-    if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; exit; fi\n\
+    if [ $1 = metadata ]; then printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\"},{\"name\":\"tasks\"}]}' \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
+    if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
     if [ -n \"$FAKE_WAIT\" ] && [ $1 = test ]; then while [ ! -e \"$0.go\" ]; do /bin/sleep 0.02; done; fi\n\
     echo \"diagnostic of $1\" >&2\n\
@@ -316,6 +317,99 @@ fn a_task_holds_the_target_while_its_programs_run_also_after_a_failed_cleanup() 
     assert!(
         lock.try_lock().is_err(),
         "a later task could remove a program under this one"
+    );
+}
+
+#[test]
+fn the_folder_that_cargo_names_is_the_one_that_is_cleaned() {
+    let _turn = turn();
+    let fake = FakeCargo::new("moved");
+    // As `build.target-dir` in a config of cargo moves it, with no variable.
+    let moved = fake.dir.join("elsewhere");
+    let mut quick = command(&fake, &["quick"]);
+    quick
+        .env("FAKE_TARGET", &moved)
+        .env("FAKE_KIB", PAST_THE_LIMIT);
+    let output = quick
+        .output()
+        .expect("cargo builds the runner before this test");
+    assert!(output.status.success(), "a moved folder is no error");
+    let log = fs::read_to_string(fake.dir.join("cargo.clean.log")).unwrap_or_default();
+    let named = format!("--target-dir {} -p app", moved.display());
+    assert!(log.contains(&named), "cargo says where it builds: {log}");
+}
+
+#[test]
+fn a_task_that_starts_programs_holds_the_target_and_cleans_nothing() {
+    let _turn = turn();
+    for (task, cargo_task) in [
+        ("proptest", "test"),
+        ("bench", "bench"),
+        ("coverage", "llvm-cov"),
+    ] {
+        let fake = FakeCargo::new(&format!("holds-{task}"));
+        let mut run = command(&fake, &[task]);
+        run.env("FAKE_STAY", "1").env("FAKE_KIB", PAST_THE_LIMIT);
+        run.stdout(Stdio::null()).stderr(Stdio::null());
+        let _runner = Group::spawn(&mut run);
+        wait_for("cargo", || {
+            fs::read_to_string(fake.dir.join(format!("cargo.{cargo_task}.pid"))).ok()
+        });
+        let lock = File::create(fake.dir.join("target/tasks.lock"));
+        assert!(
+            lock.is_ok_and(|held| held.try_lock().is_err()),
+            "a cleanup could remove a program under {task}"
+        );
+        assert!(
+            !fake.dir.join("cargo.clean.log").exists(),
+            "{task} removes nothing"
+        );
+    }
+}
+
+#[test]
+fn a_cleanup_names_the_size_and_the_limit_before_it_starts() {
+    let _turn = turn();
+    let fake = FakeCargo::new("says-first");
+    let mut quick = command(&fake, &["quick"]);
+    quick
+        .env("FAKE_KIB", PAST_THE_LIMIT)
+        .env("FAKE_RED", "clean");
+    let output = quick
+        .output()
+        .expect("cargo builds the runner before this test");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        printed.contains("target folder: 30.0 GiB, past the limit of 20.0 GiB"),
+        "a person who stops a slow cleanup must know what it is"
+    );
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        errors.matches("no cleanup").count(),
+        1,
+        "1 warning: {errors}"
+    );
+}
+
+#[test]
+fn a_folder_that_stays_large_is_cleaned_again_only_after_5_gib_more() {
+    let _turn = turn();
+    let fake = FakeCargo::new("stays-large");
+    let (first, log) = cleans(&fake, "quick", PAST_THE_LIMIT);
+    assert_ne!(log, "", "past 20 GiB");
+    assert!(
+        String::from_utf8_lossy(&first.stdout).contains("`cargo task clean`"),
+        "the rest of the folder is for this command"
+    );
+    let gib = |count: u64| (count << 20).to_string();
+    let cleaned: Vec<bool> = [30, 36, 10, 22]
+        .iter()
+        .map(|size| !cleans(&fake, "quick", &gib(*size)).1.is_empty())
+        .collect();
+    assert_eq!(
+        cleaned,
+        [false, true, false, true],
+        "no growth, 6 GiB more, a small folder, and then past 20 GiB again"
     );
 }
 
