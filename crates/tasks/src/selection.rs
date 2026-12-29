@@ -17,10 +17,14 @@ pub(crate) enum Selection {
 
 impl Selection {
     /// Map the changed paths (relative to the repository root, `/`-separated) to a selection.
-    /// `exists` says whether a path is still a file.
-    pub(crate) fn of(changed: &[String], exists: impl Fn(&str) -> bool) -> Self {
+    /// `exists` says whether a path is still a file. `sources` is the text of every Rust file of
+    /// the crates: a file that one of them names is an input of it, whatever this list says.
+    pub(crate) fn of(changed: &[String], exists: impl Fn(&str) -> bool, sources: &str) -> Self {
         let mut targets = Vec::new();
         for path in changed {
+            if names(sources, path) {
+                return Self::Everything;
+            }
             if UNREAD_FILES.contains(&path.as_str()) || path.starts_with(UNREAD_DIR) {
                 continue;
             }
@@ -37,6 +41,16 @@ impl Selection {
     }
 }
 
+/// Whether a string of `sources` ends in the file name of `path`, as in
+/// `include_str!("../../CHANGELOG.md")` or `root.join("CHANGELOG.md")`.
+fn names(sources: &str, path: &str) -> bool {
+    if path.starts_with(UNREAD_DIR) {
+        return sources.contains(UNREAD_DIR.trim_end_matches('/'));
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    sources.contains(&format!("\"{name}\"")) || sources.contains(&format!("/{name}\""))
+}
+
 fn test_target(path: &str) -> Option<&str> {
     let name = path.strip_prefix(TEST_DIR)?.strip_suffix(".rs")?;
     (!name.contains('/')).then_some(name)
@@ -48,7 +62,7 @@ mod tests {
 
     fn of(paths: &[&str]) -> Selection {
         let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
-        Selection::of(&paths, |_| true)
+        Selection::of(&paths, |_| true, "")
     }
 
     fn targets(names: &[&str]) -> Selection {
@@ -106,9 +120,37 @@ mod tests {
     fn a_removed_test_file_selects_everything() {
         let paths = ["crates/agent-gossip/tests/gone.rs".to_owned()];
         assert_eq!(
-            Selection::of(&paths, |_| false),
+            Selection::of(&paths, |_| false, ""),
             Selection::Everything,
             "cargo refuses `--test` for a target with no file"
+        );
+    }
+
+    #[test]
+    fn a_file_that_a_crate_source_names_selects_everything() {
+        let sources = "const LOG: &str = include_str!(\n    \"../../../CHANGELOG.md\"\n);\n\
+            root.join(\"tests\").join(\"task.rs\"); read_dir(root.join(\".changeset\"));";
+        for path in [
+            "CHANGELOG.md",
+            ".changeset/a-change.md",
+            "crates/agent-gossip/tests/task.rs",
+        ] {
+            let paths = [path.to_owned()];
+            assert_eq!(
+                Selection::of(&paths, |_| true, sources),
+                Selection::Everything,
+                "{path} is an input of the source that names it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_only_ends_like_the_file_is_no_read() {
+        let paths = ["crates/agent-gossip/tests/task.rs".to_owned()];
+        assert_eq!(
+            Selection::of(&paths, |_| true, "include_str!(\"cli_task.rs\")"),
+            targets(&["task"]),
+            "cli_task.rs is another file"
         );
     }
 

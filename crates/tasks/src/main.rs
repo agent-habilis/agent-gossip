@@ -195,7 +195,8 @@ fn select(changed: bool) -> Result<Selection, Box<dyn std::error::Error>> {
     }
     let files = util::changed_files()?;
     let root = util::repo_root();
-    let selection = Selection::of(&files, |path| root.join(path).is_file());
+    let sources = util::crate_sources()?;
+    let selection = Selection::of(&files, |path| root.join(path).is_file(), &sources);
     util::output::status("Changed", &format!("{} files: {selection:?}", files.len()));
     Ok(selection)
 }
