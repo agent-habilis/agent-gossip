@@ -314,8 +314,9 @@ versions together. Install it 1 time:
   works without Kani.
 - Kani exits 0 for a proof whose assumptions leave no execution. So
   `cargo task kani` also reads the output, and fails on a harness with no
-  `kani::cover!`, on a cover that is not satisfied, on a line that it does not
-  know, and on a count that differs from the harnesses in the source.
+  `kani::cover!`, on a cover that is not satisfied, on a harness whose verdict
+  is missing or is no success, on a failure count above 0, on a line that it
+  does not know, and on a count that differs from the harnesses in the source.
 
 Rules of a proof:
 

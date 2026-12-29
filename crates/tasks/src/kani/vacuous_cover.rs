@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 /// The start of the line with which Kani says that the contract of a harness checks nothing.
 const VACUOUS: &str = "Vacuous harness: ";
 
+/// The start of the line that ends the result of a harness.
+const VERDICT: &str = "VERIFICATION:- ";
+
 /// A cover that a run did not reach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VacuousCover {
@@ -18,7 +21,7 @@ pub(crate) struct VacuousCover {
     /// What the cover says it witnesses.
     pub(crate) description: String,
     /// What failed: `UNSATISFIABLE`, `UNREACHABLE`, `UNSATISFIED`, `NO COVER`, `NO SUMMARY`, `MISCOUNTED`, `NO COMPLETE LINE`,
-    /// `UNKNOWN LINE`, `VACUOUS`, `RESTARTED`, `NOT FINISHED` or `NOT ALL RUN`.
+    /// `UNKNOWN LINE`, `VACUOUS`, `FAILED`, `RESTARTED`, `NOT FINISHED` or `NOT ALL RUN`.
     pub(crate) status: String,
 }
 
@@ -36,7 +39,7 @@ impl VacuousCover {
         let mut found = Vec::new();
         let mut harness = String::new();
         let mut harnesses = 0_usize;
-        let mut run_total: Option<usize> = None;
+        let mut run_counts: Option<RunCounts> = None;
         let mut blocks = Blocks::default();
         let mut in_cover = false;
         let mut cover_status: Option<&str> = None;
@@ -77,12 +80,15 @@ impl VacuousCover {
                 });
             } else if let Some(summary) = cover_summary(line) {
                 blocks.summary = Some(summary);
-            } else if let Some(count) = complete_total(line) {
-                run_total = Some(count);
+            } else if let Some(verdict) = line.strip_prefix(VERDICT) {
+                blocks.finished = true;
+                found.extend(Self::of_verdict(&harness, verdict));
+            } else if let Some(counts) = RunCounts::of(line) {
+                run_counts = Some(counts);
             }
         }
         Self::close(&harness, &blocks, &mut found);
-        Self::check_total(run_total, harnesses, &mut found);
+        Self::check_counts(run_counts.as_ref(), harnesses, &mut found);
         found
     }
 
@@ -95,7 +101,7 @@ impl VacuousCover {
         let mut found = Vec::new();
         let mut running: BTreeMap<&str, Running> = BTreeMap::new();
         let mut harnesses = 0_usize;
-        let mut run_total: Option<usize> = None;
+        let mut run_counts: Option<RunCounts> = None;
         let format_change = |description: String, status: &str| Self {
             harness: String::new(),
             description,
@@ -103,7 +109,7 @@ impl VacuousCover {
         };
         for line in output.lines() {
             let Some((thread, rest)) = thread_line(line) else {
-                run_total = complete_total(line.trim()).or(run_total);
+                run_counts = RunCounts::of(line.trim()).or(run_counts);
                 continue;
             };
             match TerseLine::of(rest) {
@@ -120,8 +126,8 @@ impl VacuousCover {
                     let harness = running.entry(thread);
                     harness.and_modify(|harness| harness.summary = Some((satisfied, total)));
                 }
-                TerseLine::End => match running.remove(thread) {
-                    Some(harness) => found.extend(harness.finding(scope)),
+                TerseLine::End(verdict) => match running.remove(thread) {
+                    Some(harness) => found.extend(harness.findings(verdict, scope)),
                     None => found.push(format_change(
                         format!("thread {thread} printed a result and started no harness"),
                         "MISCOUNTED",
@@ -151,27 +157,46 @@ impl VacuousCover {
                 status: "NOT FINISHED".to_owned(),
             });
         }
-        Self::check_total(run_total, harnesses, &mut found);
+        Self::check_counts(run_counts.as_ref(), harnesses, &mut found);
         found
     }
 
-    /// The whole run must print its `Complete - ... total.` line, with as many harnesses as were read.
-    fn check_total(run_total: Option<usize>, harnesses: usize, found: &mut Vec<Self>) {
+    /// The finding of a verdict that is no success. The exit status of Kani says it too, and the guard does not
+    /// depend on it. A `should_panic` harness that panics ends with `SUCCESSFUL (encountered ...)`.
+    fn of_verdict(harness: &str, verdict: &str) -> Option<Self> {
+        (!verdict.starts_with("SUCCESSFUL")).then(|| Self {
+            harness: harness.to_owned(),
+            description: format!("the verdict of the harness is {verdict:?}"),
+            status: "FAILED".to_owned(),
+        })
+    }
+
+    /// The whole run must print its `Complete - ... total.` line, with as many harnesses as were read and no
+    /// failure.
+    fn check_counts(run_counts: Option<&RunCounts>, harnesses: usize, found: &mut Vec<Self>) {
         let whole_run = |description: String, status: &str| Self {
             harness: String::new(),
             description,
             status: status.to_owned(),
         };
-        match run_total {
-            None => found.push(whole_run(
+        let Some(RunCounts { failures, total }) = run_counts else {
+            found.push(whole_run(
                 "the run printed no `Complete - ... total.` line".to_owned(),
                 "NO COMPLETE LINE",
-            )),
-            Some(total) if total != harnesses => found.push(whole_run(
+            ));
+            return;
+        };
+        if *total != harnesses {
+            found.push(whole_run(
                 format!("the run says {total} harness(es) and {harnesses} were read"),
                 "MISCOUNTED",
-            )),
-            Some(_) => {}
+            ));
+        }
+        if *failures != 0 {
+            found.push(whole_run(
+                format!("the run says {failures} failure(s)"),
+                "FAILED",
+            ));
         }
     }
 
@@ -186,6 +211,12 @@ impl VacuousCover {
             description,
             status: status.to_owned(),
         };
+        if !blocks.finished {
+            found.push(gap(
+                "the harness printed no verdict".to_owned(),
+                "NOT FINISHED",
+            ));
+        }
         match blocks.summary {
             None if blocks.read == 0 => found.push(gap(
                 "the harness has no kani::cover!, so contradictory assumptions would pass it"
@@ -233,8 +264,14 @@ impl Running {
         }
     }
 
-    /// The finding at the end of the harness: it must have a cover, and all of them satisfied.
-    fn finding(self, scope: &str) -> Option<VacuousCover> {
+    /// The findings at the end of the harness: its verdict must be a success, and its covers satisfied.
+    fn findings(self, verdict: &str, scope: &str) -> impl Iterator<Item = VacuousCover> {
+        let failed = VacuousCover::of_verdict(&self.harness, verdict);
+        failed.into_iter().chain(self.cover_finding(scope))
+    }
+
+    /// The finding of the covers: the harness must have one, and all of them satisfied.
+    fn cover_finding(self, scope: &str) -> Option<VacuousCover> {
         let Self { harness, summary } = self;
         match summary {
             None => Some(VacuousCover {
@@ -263,7 +300,7 @@ enum TerseLine<'line> {
     /// The cover summary, `(satisfied, total)`.
     Covers(usize, usize),
     /// The verdict, which ends the result.
-    End,
+    End(&'line str),
     /// The contract of the harness checks nothing, and why.
     Vacuous(&'line str),
     /// A line that Kani 0.69 prints and that says nothing about a cover.
@@ -293,8 +330,8 @@ impl<'line> TerseLine<'line> {
             Self::Start(name.trim_end_matches("..."))
         } else if let Some((satisfied, total)) = cover_summary(rest) {
             Self::Covers(satisfied, total)
-        } else if rest.starts_with("VERIFICATION:- ") {
-            Self::End
+        } else if let Some(verdict) = rest.strip_prefix(VERDICT) {
+            Self::End(verdict)
         } else if let Some(reason) = rest.strip_prefix(VACUOUS) {
             Self::Vacuous(reason)
         } else if rest.is_empty()
@@ -310,10 +347,9 @@ impl<'line> TerseLine<'line> {
 
 /// The harness count that a call printed in its `Complete - ..., N total.` line, if it printed one.
 pub(crate) fn harness_total(output: &str) -> Option<usize> {
-    output
-        .lines()
-        .rev()
-        .find_map(|line| complete_total(line.trim()))
+    let mut lines = output.lines().rev();
+    let counts = lines.find_map(|line| RunCounts::of(line.trim()))?;
+    Some(counts.total)
 }
 
 /// A line of a run with `--jobs`, `Thread N: <rest>`, as the thread number and the rest.
@@ -344,13 +380,23 @@ fn is_check_summary(line: &str) -> bool {
         .is_some_and(|(_, verdict)| verdict.starts_with("failed"))
 }
 
-/// The harness count of the line `Complete - ..., N total.`.
-fn complete_total(line: &str) -> Option<usize> {
-    let (_, tail) = line.strip_prefix("Complete - ")?.rsplit_once(", ")?;
-    let (count, "total.") = tail.split_once(' ')? else {
-        return None;
-    };
-    count.parse().ok()
+/// The counts of the line `Complete - ..., N failures, M total.`.
+#[derive(Debug)]
+struct RunCounts {
+    /// The harnesses that failed.
+    failures: usize,
+    /// All harnesses of the run.
+    total: usize,
+}
+
+impl RunCounts {
+    fn of(line: &str) -> Option<Self> {
+        let (head, total) = line.strip_prefix("Complete - ")?.rsplit_once(", ")?;
+        let (_, failures) = head.rsplit_once(", ")?;
+        let failures = failures.strip_suffix(" failures")?.parse().ok()?;
+        let total = total.strip_suffix(" total.")?.parse().ok()?;
+        Some(Self { failures, total })
+    }
 }
 
 /// What one harness showed of its covers.
@@ -362,6 +408,8 @@ struct Blocks {
     satisfied: usize,
     /// The summary line, `(satisfied, total)`.
     summary: Option<(usize, usize)>,
+    /// Whether the harness printed its verdict.
+    finished: bool,
 }
 
 #[cfg(test)]
@@ -400,7 +448,8 @@ Check 3: demo::proofs::a_harness.cover.2
 	 - Description: "a witness that no input gives"
 
  ** 1 of 2 cover properties satisfied
-Complete - 0 successfully verified harnesses, 1 failures, 1 total.
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
 "#;
 
     const UNREACHABLE: &str = r#"
@@ -414,7 +463,8 @@ Check 5: demo::proofs::other.cover.1
 	 - Description: "code that the assumptions cut off"
 
  ** 0 of 1 cover properties satisfied
-Complete - 0 successfully verified harnesses, 1 failures, 1 total.
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
 "#;
 
     #[test]
@@ -441,14 +491,13 @@ Complete - 0 successfully verified harnesses, 1 failures, 1 total.
 
     #[test]
     fn a_run_whose_cover_checks_are_not_read_fails_closed() {
-        let unread =
-            "Checking harness demo::proofs::a_harness...\n ** 2 of 2 cover properties satisfied\n";
+        let unread = "Checking harness demo::proofs::a_harness...\n ** 2 of 2 cover properties satisfied\nVERIFICATION:- SUCCESSFUL\n";
         assert_eq!(
             statuses(unread),
             ["MISCOUNTED", "NO COMPLETE LINE"],
             "a summary of two covers with none read is a change of format"
         );
-        let no_summary = "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"a witness\"\n";
+        let no_summary = "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"a witness\"\nVERIFICATION:- SUCCESSFUL\n";
         assert_eq!(
             statuses(no_summary),
             ["NO SUMMARY", "NO COMPLETE LINE"],
@@ -516,7 +565,7 @@ Complete - 0 successfully verified harnesses, 1 failures, 1 total.
 
     #[test]
     fn a_cover_block_with_no_status_is_not_counted_satisfied() {
-        let run = "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"one\"\nCheck 2: demo::proofs::a_harness.cover.2\n\t - Description: \"two\"\n ** 2 of 2 cover properties satisfied\nComplete - 1 successfully verified harnesses, 0 failures, 1 total.\n";
+        let run = "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"one\"\nCheck 2: demo::proofs::a_harness.cover.2\n\t - Description: \"two\"\n ** 2 of 2 cover properties satisfied\nVERIFICATION:- SUCCESSFUL\nComplete - 1 successfully verified harnesses, 0 failures, 1 total.\n";
         assert_eq!(
             statuses(run),
             ["MISCOUNTED"],
@@ -526,7 +575,7 @@ Complete - 0 successfully verified harnesses, 1 failures, 1 total.
 
     #[test]
     fn a_run_that_counts_more_harnesses_than_it_shows_fails() {
-        let run = "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"one\"\n ** 1 of 1 cover properties satisfied\nComplete - 2 successfully verified harnesses, 0 failures, 2 total.\n";
+        let run = "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"one\"\n ** 1 of 1 cover properties satisfied\nVERIFICATION:- SUCCESSFUL\nComplete - 2 successfully verified harnesses, 0 failures, 2 total.\n";
         assert_eq!(
             statuses(run),
             ["MISCOUNTED"],
@@ -684,8 +733,8 @@ Complete - 0 successfully verified harnesses, 1 failures, 1 total.
 ";
         assert_eq!(
             statuses(run),
-            Vec::<String>::new(),
-            "Kani fails the run itself, and the guard adds no noise"
+            ["FAILED", "FAILED"],
+            "the verdict of the harness and the count of the run each say it, and no line is unknown"
         );
     }
 
@@ -698,6 +747,8 @@ Complete - 0 successfully verified harnesses, 1 failures, 1 total.
         assert_eq!(
             found,
             [
+                finding("", "FAILED"),
+                finding("contracts::never_is_vacuous", "FAILED"),
                 finding("contracts::never_is_vacuous", "UNSATISFIED"),
                 finding("contracts::never_is_vacuous", "VACUOUS"),
             ],
@@ -715,6 +766,66 @@ Complete - 0 successfully verified harnesses, 1 failures, 1 total.
             harness_statuses(&run),
             [finding("demo::proofs::a_harness", "VACUOUS")],
             "Kani says why the contract checks nothing, and the finding names the harness"
+        );
+    }
+
+    /// A real run of Kani 0.69 with a harness that overflows and a `should_panic` harness that panics. The guard
+    /// reads only the text, so the exit status of Kani plays no part.
+    #[test]
+    fn a_real_failed_run_names_the_failed_harness_and_not_the_expected_panic() {
+        assert_eq!(
+            harness_statuses(include_str!("real_failed_run.txt")),
+            [
+                finding("contracts::overflows", "FAILED"),
+                finding("", "FAILED"),
+            ],
+            "a harness that should panic and does is no finding"
+        );
+    }
+
+    /// The full output of a harness with 1 satisfied cover, then the lines `end`.
+    fn full_run(end: &str) -> String {
+        format!(
+            "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"one\"\n ** 1 of 1 cover properties satisfied\n{end}"
+        )
+    }
+
+    #[test]
+    fn a_failed_verdict_in_the_full_output_is_a_finding() {
+        let run = full_run(&format!("VERIFICATION:- FAILED\n{COMPLETE}"));
+        assert_eq!(
+            statuses(&run),
+            ["FAILED"],
+            "the verdict alone fails the run"
+        );
+    }
+
+    #[test]
+    fn a_harness_with_no_verdict_in_the_full_output_is_not_finished() {
+        assert_eq!(
+            statuses(&full_run(COMPLETE)),
+            ["NOT FINISHED"],
+            "no verdict is no success"
+        );
+    }
+
+    #[test]
+    fn a_failure_count_above_zero_is_a_finding_without_a_failed_verdict() {
+        let run = full_run(
+            "VERIFICATION:- SUCCESSFUL\nComplete - 1 successfully verified harnesses, 1 failures, 1 total.\n",
+        );
+        assert_eq!(statuses(&run), ["FAILED"], "the count alone fails the run");
+    }
+
+    #[test]
+    fn a_failure_count_that_is_not_a_number_is_no_complete_line() {
+        let run = full_run(
+            "VERIFICATION:- SUCCESSFUL\nComplete - 1 successfully verified harnesses, no failures, 1 total.\n",
+        );
+        assert_eq!(
+            statuses(&run),
+            ["NO COMPLETE LINE"],
+            "a count that the guard cannot read is not zero"
         );
     }
 }
