@@ -49,6 +49,20 @@ mod tests {
     }
 
     #[test]
+    fn everything_runs_each_of_the_3_runs_with_no_filter() {
+        let expected = TestRuns {
+            workspace: Some(Vec::new()),
+            adversarial: true,
+            tasks: true,
+        };
+        assert_eq!(
+            TestRuns::of(&Selection::Everything),
+            expected,
+            "the gate leaves no run out"
+        );
+    }
+
+    #[test]
     fn the_adversarial_target_runs_in_its_own_run_only() {
         let selection = targets(&["adversarial"]);
         let expected = TestRuns {

@@ -57,7 +57,7 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     // Each run always happens and a red in one of them fails the task at the end. A `?` after the
     // first run once returned early on a red there, so the adversarial binary never ran and its own
     // red stayed hidden.
-    output::status("Running", "tests (ci profile)");
+    output::status("Running", "tests (ci profile; the task runner in dev)");
     let workspace: Option<TaskOutcome> = runs.workspace.map(|only| {
         let tests = Invocation::cargo(["test", "--workspace", "--exclude", "tasks"]);
         let selected = tests.args(["--profile", "ci", "--no-fail-fast"]).args(only);
