@@ -578,12 +578,16 @@ async fn send_message(
 mod cancel_tests {
     use std::time::Instant;
 
-    use habilis_network::protocol::{AuthorKey, Nickname};
+    use habilis_network::protocol::{
+        AuthorKey, Identity, MeshId, Message, MessageBody, MessageKind, Nickname,
+    };
+    use tokio::sync::oneshot;
 
-    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
+    use crate::a2a::status_update_params::{StatusUpdateParams, payload_body, status_update};
     use crate::a2a::task_phase::{TaskEnd, TaskPhase};
     use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState};
+    use crate::a2a::{TaskId, TaskState, wire};
 
     fn key() -> AuthorKey {
         AuthorKey::from([0xb0; 32])
@@ -636,5 +640,45 @@ mod cancel_tests {
         let unknown =
             super::cancel_refusal(&app, &TaskId::random()).expect("an unknown task is refused");
         assert_eq!(unknown.code, -32001, "an unknown task is not found");
+    }
+
+    /// A queued end refuses a cancel while its send has no outcome. A send that fails frees the
+    /// task.
+    #[test]
+    fn a_queued_completion_refuses_a_cancel_until_its_send_fails() {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        app.tasks
+            .insert(task_id.clone(), record(TaskState::Working));
+        let mesh = MeshId::from("test");
+        let update = status_update(
+            &mesh,
+            StatusUpdateParams::new(&task_id, TaskState::Completed),
+        );
+        let body: MessageBody = payload_body(&update).expect("a status update serializes");
+        let kind = MessageKind::App {
+            tag: wire::app_tag(wire::STATUS),
+            to: Some(key()),
+            corr: None,
+        };
+        let frame = Message::new_frame(&mesh, &Nickname::from("alice"), kind, body);
+        let (verdict, delivered) = oneshot::channel();
+        app.queue_own_leg(
+            DeliveredLeg {
+                echo: frame.sign(&Identity::generate()).authored(),
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+
+        let refusal = super::cancel_refusal(&app, &task_id).expect("the end is on its way");
+        assert_eq!(refusal.code, -32002, "the refusal is not-cancelable");
+
+        verdict.send(false).expect("the queue holds the receiver");
+        app.drain_delivered_legs();
+        assert!(
+            super::cancel_refusal(&app, &task_id).is_none(),
+            "the peer never got the end, so the task is live"
+        );
     }
 }
