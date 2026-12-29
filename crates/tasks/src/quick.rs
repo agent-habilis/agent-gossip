@@ -110,12 +110,16 @@ fn size(folder: &Path) -> io::Result<u64> {
 fn clean_and_lint(folder: &Path) -> (Vec<u8>, Vec<u8>, Result<(), String>) {
     // Held until clippy ends.
     let in_use = clean_unused(folder);
-    // A cleanup is no check, so its failure stops nothing.
     if let Err(error) = &in_use {
-        let folder = folder.display();
-        output::status_on_stderr("Warning", &format!("no cleanup of {folder}: {error}"));
+        warn_no_cleanup(folder, error);
     }
     clippy(folder).hold()
+}
+
+/// A cleanup is no check, so its failure stops nothing.
+fn warn_no_cleanup(folder: &Path, error: &io::Error) {
+    let folder = folder.display();
+    output::status_on_stderr("Warning", &format!("no cleanup of {folder}: {error}"));
 }
 
 /// Removes a folder past its size if no `quick` uses it, and returns the lock that says that
@@ -125,7 +129,10 @@ fn clean_unused(folder: &Path) -> io::Result<File> {
     let lock = File::create(folder.with_extension("lock"))?;
     match lock.try_lock() {
         Ok(()) => {
-            remove_if_larger(folder, CLIPPY_TARGET_MAX_BYTES)?;
+            // Not `?`: this run uses the folder also when the removal fails.
+            if let Err(error) = remove_if_larger(folder, CLIPPY_TARGET_MAX_BYTES) {
+                warn_no_cleanup(folder, &error);
+            }
             lock.unlock()?;
         }
         Err(TryLockError::WouldBlock) => {}

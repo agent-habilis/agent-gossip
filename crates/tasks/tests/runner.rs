@@ -254,6 +254,28 @@ fn a_second_quick_removes_no_folder_that_another_one_uses() {
     assert!(!large.exists(), "a folder past its limit stayed");
 }
 
+#[test]
+fn a_failed_cleanup_leaves_the_folder_locked_while_clippy_runs() {
+    let _turn = turn();
+    let fake = FakeCargo::new("locked");
+    fs::create_dir(fake.dir.join("target")).expect("the new folder is writable");
+    // A file in the place of the folder makes the size walk fail.
+    fs::write(fake.dir.join("target/quick-clippy"), "").expect("the new folder is writable");
+    let mut quick = command(&fake, &["quick"]);
+    quick.env("FAKE_STAY", "1");
+    quick.stdout(Stdio::null()).stderr(Stdio::null());
+    let _runner = Group::spawn(&mut quick);
+    wait_for("clippy", || {
+        fs::read_to_string(fake.dir.join("cargo.clippy.pid")).ok()
+    });
+    let lock = File::create(fake.dir.join("target/quick-clippy.lock"))
+        .expect("the new folder is writable");
+    assert!(
+        lock.try_lock().is_err(),
+        "a later run could remove the folder under this clippy"
+    );
+}
+
 /// The process group of a runner, ended also when an assertion fails.
 struct Group(Child);
 
