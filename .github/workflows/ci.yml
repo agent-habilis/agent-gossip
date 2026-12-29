@@ -57,7 +57,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Style rules without a lint
         run: |
-          bun test scripts/style-check/style-check.test.ts
+          bun test scripts/style-check
           bun scripts/style-check/style-check.ts
       - name: Script language
         run: |

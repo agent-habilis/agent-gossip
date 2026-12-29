@@ -393,11 +393,12 @@ Pushing a `v*` tag by hand still runs `release.yml` directly, as a fallback.
 - Imports form one block at the top of the file, before any `mod`, in three
   groups: std, then external crates (`habilis_network` and the workspace crates
   included), then `self`/`super`/`crate`. Write a child-module import as
-  `self::child::…` so that it sorts into the last group. `cargo task fmt` runs
-  rustfmt from the nightly toolchain in `rust-toolchain.toml`, which the
-  `group_imports` and `imports_granularity` options in `rustfmt.toml` need.
-  `cargo task ci` and the CI fmt job fail on drift. rustfmt does not move a
-  `use` that comes after a `mod`.
+  `self::child::…` so that it sorts into the last group. One module has one
+  `use` for each visibility, with no path inside the braces. The toolchain is a
+  beta, whose rustfmt sorts the imports of a group and does no more, so
+  `style-check` (`import_groups`, `import_granularity`) enforces the groups and
+  the one `use`. Correct a hit by hand. Neither rustfmt nor `style-check` sees a
+  `use` that comes after a `mod` as part of the block above it.
 - Import a name from the module that defines it, never from a third-party
   prelude. One prelude import stays: `use wasm_bindgen::prelude::wasm_bindgen;`,
   because the `wasm_bindgen` attribute macro has no other public path.
@@ -465,7 +466,7 @@ This repository follows the Google Rust Style Guide: https://google.github.io/st
 
 This file wins over the guide. If the two conflict, follow this file.
 
-`clippy.toml` and `rustfmt.toml` already enforce these rules:
+`clippy.toml`, `rustfmt.toml` and `style-check` already enforce these rules:
 
 - No wildcard imports, including `use super::*` in test modules.
 - Imports in three groups: std, then external crates, then `self`/`super`/`crate`.
@@ -475,7 +476,7 @@ This file wins over the guide. If the two conflict, follow this file.
 - `undocumented_unsafe_blocks` is on. Put the `// SAFETY:` comment directly above the `unsafe` block, below any attribute.
 - U4 (a technical reason for every `unsafe`) has two gates. `unsafe_code = "deny"` rejects each `unsafe` block, `unsafe fn` and `unsafe impl`, so the only way in is an `#[expect(unsafe_code, reason = "...")]`, and `allow_attributes_without_reason` demands the reason. `undocumented_unsafe_blocks` rejects an `unsafe` block or `unsafe impl` with no `// SAFETY:` comment. (Checked on 2026-10-30 with a planted block, fn and impl: all three failed clippy.) No `unsafe` exists today. A human still reads the reason when a new one appears, and asks for a benchmark if the reason is speed: no tool can judge that.
 - `string_add` is on. Use `format!` or `push_str`, not `+` on a `String`.
-- `imports_granularity = "Module"` in `rustfmt.toml` merges the imports of one module into one `use`.
+- `import_granularity` in `style-check` refuses two `use` items of one module.
 - R22: a config struct with a required field, such as the mesh name or join target, has no `Default`, because a default would build an invalid value. It takes the required field in `new`, and a `with_*` method sets each optional field (`JoinConfig`, `TopicConfig`, `CreateConfig`, `StatusUpdateParams`). A config struct with no required field derives `Default`.
 - B5 adopted: `[workspace.lints.clippy]` enforces `redundant_clone`, `clone_on_ref_ptr`, `implicit_clone`, `map_clone`, `cloned_instead_of_copied`, `assigning_clones`, `unnecessary_to_owned`, `needless_pass_by_value` and `redundant_closure_for_method_calls`, so a clone that a borrow or a move replaces fails CI. The clones that remain have one of four reasons: a `'static` task or a spawned future owns the value (`tokio::spawn`, `Arc` and sender handles); a value goes into an owned struct, event, or wire message while the source stays (building `OutputEvent`, `TaskRecord`, `Message`); a getter returns `&T` and the callee needs `T` (`mesh()`, `nickname()`, the `habilis_network` `Authored` deref); a snapshot ends a lock or `watch` borrow (`snapshot_rx.borrow().clone()`).
 - Adopted B1: borrow, or own the value in one place. `Arc` stays only where a `'static` task and a second owner must share one value, in one place (3 sites):

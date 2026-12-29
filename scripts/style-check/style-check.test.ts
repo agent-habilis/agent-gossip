@@ -17,7 +17,9 @@ afterAll(() => rmSync(work, { recursive: true, force: true }));
 function check(file: string, content: string, allow = ""): { status: number; out: string } {
   const repo = mkdtempSync(path.join(work, "repo-"));
   mkdirSync(path.join(repo, "scripts", "style-check"), { recursive: true });
-  copyFileSync(path.join(here, "style-check.ts"), path.join(repo, "scripts", "style-check", "style-check.ts"));
+  for (const source of ["style-check.ts", "imports.ts", "lexeme.ts"]) {
+    copyFileSync(path.join(here, source), path.join(repo, "scripts", "style-check", source));
+  }
   writeFileSync(path.join(repo, "scripts", "style-check", "style-check.allow"), `${allow}\n`);
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
   // A doc example in the demo crate, so the crate_example rule does not fire on every case.
@@ -57,6 +59,14 @@ test("feature: plain", () => {
 });
 test("feature: behind cfg_attr", () => {
   expectExit("src/a.rs", "#![cfg_attr(nightly, feature(coroutines))]", 1);
+});
+test("import_groups", () => {
+  expectExit("src/a.rs", "use crate::a;\nuse std::fmt;", 1);
+  expectExit("src/a.rs", "use std::fmt;\n\nuse crate::a;", 0);
+});
+test("import_granularity", () => {
+  expectExit("src/a.rs", "use std::fmt;\nuse std::mem;", 1);
+  expectExit("src/a.rs", "use std::{fmt, mem};", 0);
 });
 test("catch_unwind", () => {
   expectExit("src/a.rs", "fn f() { let _ = std::panic::catch_unwind(|| 1); }", 1);
@@ -105,7 +115,7 @@ test("glob: inside braces", () => {
   expectExit("src/a.rs", "use inner::{*, Thing};", 1);
 });
 test("glob: explicit import", () => {
-  expectExit("src/a.rs", "use inner::{Thing, other::Other};", 0);
+  expectExit("src/a.rs", "use inner::{Other, Thing};", 0);
 });
 test("glob: a comment that holds a glob", () => {
   expectExit("src/a.rs", "// use super::*;", 0);

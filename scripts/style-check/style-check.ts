@@ -10,6 +10,9 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { countImportGranularity, countImportGroups } from "./imports.ts";
+import { LEXEME } from "./lexeme.ts";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const allowFile = process.env.STYLE_CHECK_ALLOW || "scripts/style-check/style-check.allow";
 
@@ -43,11 +46,6 @@ const ANYHOW_USE_AS = /\buse (?:::)?anyhow::Result as (\w+)\s*;/g;
 const ANYHOW_USE_BARE = /^\s*use (?:::)?anyhow::\{?[^;]*\bResult\b(?!\s+as\b)[^;]*;/m;
 const ANYHOW_MODULE_ALIAS = /\buse (?:::)?anyhow as (\w+)\s*;/g;
 const ANYHOW_TYPE_ALIAS = /\btype (\w+)(?:<[^=]*>)?\s*=\s*(?:::)?anyhow::Result\b/g;
-
-// The lexemes in which a `//`, a `/*` or a `"` is not what it looks like: a raw string, a string, a
-// char literal (`'"'`), then the two comment forms. Matched in this order, left to right, so a `//`
-// inside a string stays text and a quote inside a raw string does not end it.
-const LEXEME = /b?r(#*)"[\s\S]*?"\1|b?"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\\n]|\\.[^'\n]*)'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 
 /** Text with line comments and block comments blanked, so a commented-out signature counts nothing. */
 function stripComments(text: string): string {
@@ -622,7 +620,7 @@ const RULES: Rule[] = [
     name: "feature",
     pattern: /^\s*#!?\[(cfg_attr\([^\]]*, *)?feature\(/,
     glob: "*.rs",
-    why: "No unstable features. The light-cycles example is the one exception. The project toolchain is a nightly, so only this rule stops a new #![feature].",
+    why: "No unstable features. The light-cycles example is the one exception. RUSTC_BOOTSTRAP makes a beta take a #![feature], so this rule stops a new one.",
   },
   {
     name: "catch_unwind",
@@ -836,6 +834,18 @@ const RULES: Rule[] = [
     scan: countPreludeImports,
     glob: "crates/**/*.rs",
     why: "Import a name from the module that defines it, not from a prelude (O19). The one exception is `use wasm_bindgen::prelude::wasm_bindgen;`, the only public path of that macro.",
+  },
+  {
+    name: "import_groups",
+    scan: countImportGroups,
+    glob: "*.rs",
+    why: "The imports are in 3 groups with 1 blank line between: std, core and alloc, then the external crates, then self, super and crate.",
+  },
+  {
+    name: "import_granularity",
+    scan: countImportGranularity,
+    glob: "*.rs",
+    why: "One module has one `use` for each visibility, and no path inside the braces: `use a::{b, c};` and `use a::d::e;`.",
   },
   {
     name: "str_replace",
