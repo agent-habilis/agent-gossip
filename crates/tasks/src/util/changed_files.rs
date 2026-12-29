@@ -2,11 +2,11 @@ use std::error::Error;
 
 use super::Invocation;
 
-/// The paths that differ from the merge base with `origin/main`, relative to the repository root:
+/// The paths that differ from the merge base with `base`, relative to the repository root:
 /// the committed, staged and unstaged changes (a rename counts as the delete and the add), then
 /// the untracked files that git does not ignore.
-pub(crate) fn changed_files() -> Result<Vec<String>, Box<dyn Error>> {
-    let base = git(&["merge-base", "HEAD", "origin/main"])?;
+pub(crate) fn changed_files(base: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let base = git(&["merge-base", "HEAD", base])?;
     let tracked = git(&["diff", "--name-only", "--no-renames", "-z", base.trim()])?;
     let untracked = git(&[
         "ls-files",

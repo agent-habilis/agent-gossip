@@ -198,7 +198,7 @@ cadence (see `RENDEZVOUS_HANDOFF` in `crates/agent-gossip/tests/gossip_network.r
 the cadence there trips a zombie-link pathology), and the serial-gated
 reliability section runs one test at a time.
 
-`--changed` on `test` and `ci` runs only what the diff against `origin/main`
+`--changed` on `test` and `ci` runs only what the diff against `origin/main` (or `--base <ref>`)
 reaches: a diff of integration test files runs those binaries, a diff that no
 step reads runs nothing, and every other diff runs everything.
 

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 #[cfg(feature = "cross")]
 use cargo_zigbuild::macos::install_name_tool;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use self::selection::Selection;
 
@@ -31,6 +31,7 @@ mod release;
 mod run;
 mod selection;
 mod test;
+mod test_runs;
 mod uninstall;
 mod util;
 
@@ -45,6 +46,22 @@ struct Cli {
     task: Task,
 }
 
+#[derive(Args)]
+struct Diff {
+    /// Only what the diff reaches: changed integration test files select their own targets, and
+    /// any other file that a step reads selects all.
+    #[arg(long)]
+    changed: bool,
+    /// The commit that `--changed` compares with, through the merge base with `HEAD`.
+    #[arg(
+        long,
+        value_name = "REF",
+        requires = "changed",
+        default_value = "origin/main"
+    )]
+    base: String,
+}
+
 /// Variant doc comments *are* the `--help` text — no separate usage
 /// block to drift. clap kebab-cases names (`Proptest` →
 /// `proptest`), so the invocation surface stays stable.
@@ -52,10 +69,8 @@ struct Cli {
 enum Task {
     /// Run unit tests.
     Test {
-        /// Only the tests that the diff against `origin/main` reaches: changed integration test
-        /// files select their own targets, and any other file that a step reads selects all.
-        #[arg(long)]
-        changed: bool,
+        #[command(flatten)]
+        diff: Diff,
     },
     /// Build the `agent-gossip` binary. Cross-compile with `--target <triple>` or the
     /// `--arch <arch>` shorthand (glibc Linux, for the Pi fleet) through a
@@ -104,9 +119,8 @@ enum Task {
     Coverage,
     /// Run the CI gate.
     Ci {
-        /// Only the steps that the diff against `origin/main` reaches; see `test --changed`.
-        #[arg(long)]
-        changed: bool,
+        #[command(flatten)]
+        diff: Diff,
     },
     /// Format source files.
     Fmt,
@@ -154,7 +168,7 @@ fn main() -> ExitCode {
 
     let cli = Cli::parse();
     let outcome: TaskOutcome = match cli.task {
-        Task::Test { changed } => select(changed).and_then(|selection| test::run(&selection)),
+        Task::Test { diff } => select(&diff).and_then(|selection| test::run(&selection)),
         Task::Build {
             target,
             arch,
@@ -167,7 +181,7 @@ fn main() -> ExitCode {
         Task::Install => install::run(),
         Task::Uninstall => uninstall::run(),
         Task::Coverage => coverage::run(),
-        Task::Ci { changed } => select(changed).and_then(|selection| ci::run(&selection)),
+        Task::Ci { diff } => select(&diff).and_then(|selection| ci::run(&selection)),
         Task::Fmt => fmt::run(),
         Task::Lint => lint::run(),
         Task::Clean => clean::run(),
@@ -189,11 +203,11 @@ fn main() -> ExitCode {
     exit_code(outcome)
 }
 
-fn select(changed: bool) -> Result<Selection, Box<dyn std::error::Error>> {
-    if !changed {
+fn select(diff: &Diff) -> Result<Selection, Box<dyn std::error::Error>> {
+    if !diff.changed {
         return Ok(Selection::Everything);
     }
-    let files = util::changed_files()?;
+    let files = util::changed_files(&diff.base)?;
     let root = util::repo_root();
     let sources = util::crate_sources()?;
     let selection = Selection::of(&files, |path| root.join(path).is_file(), &sources);

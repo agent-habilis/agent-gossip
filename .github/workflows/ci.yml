@@ -146,6 +146,10 @@ jobs:
       # no other job builds. A change to the engine API broke it unseen once.
       - run: cargo check -p agent-gossip --features bench --benches
 
+      # Here and not in the `test` shards: the task runner ships in no binary, so it needs no
+      # `ci` profile build.
+      - run: cargo test -p tasks
+
   # Google Rust Style Guide D10 and D11. The rustdoc lint levels live in `[workspace.lints.rustdoc]`;
   # `-D warnings` makes every other rustdoc warning an error too, as in `cargo task ci`.
   # `--document-private-items`: most items are private, and rustdoc skips their docs otherwise.
@@ -215,7 +219,8 @@ jobs:
       # `[profile.ci]` for why LTO is off and why it unwinds.
       #
       # `--workspace`, not `-p agent-gossip`: it also covers the shared test
-      # harness (`agent-gossip-test-fixtures`). The engine's own
+      # harness (`agent-gossip-test-fixtures`). The `clippy` job runs the tests
+      # of the task runner. The engine's own
       # tests are not ours to run — `habilis-network` is a separate repo
       # with its own CI; this job builds it as a dependency and tests the app
       # against it.
@@ -227,7 +232,7 @@ jobs:
       # the app a second time for nothing.
       - name: Build test binaries
         run: |
-          cargo test --workspace --profile ci --no-run \
+          cargo test --workspace --exclude tasks --profile ci --no-run \
             --message-format=json > /tmp/build.json
       # Every shard enumerates the same sorted list from the same commit,
       # then takes its own slice, so the union is the whole suite by
