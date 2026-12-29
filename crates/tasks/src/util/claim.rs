@@ -51,7 +51,11 @@ fn lock_target(workspace: &Workspace, claim: Claim) -> Result<File, Box<dyn Erro
                 }
                 lock.unlock()?;
             }
-            Err(TryLockError::WouldBlock) => {}
+            // Tasks that overlap would else never name the size.
+            Err(TryLockError::WouldBlock) => match kib(&workspace.target) {
+                Ok(size) => warn_if_too_large(size),
+                Err(error) => warn(error.as_ref()),
+            },
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
     }

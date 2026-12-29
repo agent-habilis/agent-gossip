@@ -368,6 +368,49 @@ fn a_task_that_starts_programs_holds_the_target_and_cleans_nothing() {
 }
 
 #[test]
+fn an_e2e_run_holds_the_target_while_the_suite_uses_the_build() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _turn = turn();
+    let fake = FakeCargo::new("holds-e2e");
+    let bun = fake.dir.join("bun");
+    let script = "#!/bin/sh\n\
+        [ $1 = --version ] && exit 0\n\
+        echo $$ > \"${0%/bun}/suite.pid\"\n\
+        exec /bin/sleep 60\n";
+    fs::write(&bun, script).expect("the new folder is writable");
+    fs::set_permissions(&bun, fs::Permissions::from_mode(0o755))
+        .expect("this process owns the file");
+    let mut run = command(&fake, &["e2e"]);
+    run.stdout(Stdio::null()).stderr(Stdio::null());
+    let _runner = Group::spawn(&mut run);
+    wait_for("the suite", || {
+        fs::read_to_string(fake.dir.join("suite.pid")).ok()
+    });
+    let lock = File::create(fake.dir.join("target/tasks.lock"));
+    assert!(
+        lock.is_ok_and(|held| held.try_lock().is_err()),
+        "a cleanup could remove the binary under the suite"
+    );
+}
+
+#[test]
+fn a_folder_that_another_task_uses_still_gets_the_size_warning() {
+    let _turn = turn();
+    let fake = FakeCargo::new("in-use-large");
+    fs::create_dir(fake.dir.join("target")).expect("the new folder is writable");
+    let lock = File::create(fake.dir.join("target/tasks.lock")).expect("the folder is writable");
+    lock.lock_shared().expect("no other process has this file");
+    let (output, log) = cleans(&fake, "quick", &(45_u64 << 20).to_string());
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        printed.contains("45.0 GiB"),
+        "tasks that overlap would else never name the size: {printed}"
+    );
+    assert_eq!(log, "", "the folder is in use");
+}
+
+#[test]
 fn a_cleanup_names_the_size_and_the_limit_before_it_starts() {
     let _turn = turn();
     let fake = FakeCargo::new("says-first");
