@@ -1,5 +1,6 @@
 //! The built task runner against a stand-in for cargo, so no command does real work.
 
+use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Output, Stdio};
@@ -162,21 +163,7 @@ fn a_closed_stdout_hides_no_red_clippy() {
     quick.env("FAKE_RED", "clippy").env("FAKE_WAIT", "1");
     quick.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut runner = Group::spawn(&mut quick);
-    let stdout = runner.0.stdout.take().expect("piped above");
-    let (sender, started) = mpsc::channel();
-    // A read has no time limit, so it gets a thread of its own.
-    thread::spawn(move || {
-        let found = BufReader::new(stdout)
-            .lines()
-            .map_while(Result::ok)
-            .any(|line| line.contains("unit tests"));
-        sender.send(found).ok();
-    });
-    assert_eq!(
-        started.recv_timeout(Duration::from_secs(20)),
-        Ok(true),
-        "the runner says that the tests start"
-    );
+    wait_for_the_tests_to_start(&mut runner);
     fs::write(fake.dir.join("cargo.go"), "").expect("the new folder is writable");
     wait_for("end of the runner", || {
         runner.0.try_wait().expect("the runner is a child")
@@ -191,6 +178,80 @@ fn a_closed_stdout_hides_no_red_clippy() {
         "its output: {errors}"
     );
     assert!(errors.contains("clippy ("), "its name: {errors}");
+}
+
+/// Reads the stdout of the runner up to the line of the tests, and then closes it.
+fn wait_for_the_tests_to_start(runner: &mut Group) {
+    let stdout = runner.0.stdout.take().expect("the caller pipes it");
+    let (sender, started) = mpsc::channel();
+    // A read has no time limit, so it gets a thread of its own.
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout).lines();
+        let found = reader.any(|line| line.is_ok_and(|text| text.contains("unit tests")));
+        // The stdout closes before the caller learns of the line.
+        drop(reader);
+        sender.send(found).ok();
+    });
+    assert_eq!(
+        started.recv_timeout(Duration::from_secs(20)),
+        Ok(true),
+        "the runner says that the tests start"
+    );
+}
+
+#[test]
+fn a_closed_stderr_hides_no_output_of_clippy() {
+    let _turn = turn();
+    let fake = FakeCargo::new("closed-stderr");
+    let mut quick = command(&fake, &["quick"]);
+    quick.env("FAKE_RED", "clippy").env("FAKE_WAIT", "1");
+    quick.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut runner = Group::spawn(&mut quick);
+    drop(runner.0.stderr.take());
+    fs::write(fake.dir.join("cargo.go"), "").expect("the new folder is writable");
+    wait_for("end of the runner", || {
+        runner.0.try_wait().expect("the runner is a child")
+    });
+    let mut printed = String::new();
+    let mut stdout = runner.0.stdout.take().expect("piped above");
+    stdout
+        .read_to_string(&mut printed)
+        .expect("cargo writes text");
+    assert!(
+        printed.contains("called clippy"),
+        "a closed stderr must not stop the replay"
+    );
+}
+
+#[test]
+fn a_second_quick_removes_no_folder_that_another_one_uses() {
+    let _turn = turn();
+    let fake = FakeCargo::new("in-use");
+    let folder = fake.dir.join("target/quick-clippy");
+    fs::create_dir_all(&folder).expect("the new folder is writable");
+    let large = folder.join("unit");
+    // Larger than the limit, with no block on the disk.
+    File::create(&large)
+        .and_then(|file| file.set_len(4 << 30))
+        .expect("the new folder is writable");
+    // As another `quick` holds it while its clippy runs.
+    let lock = File::create(fake.dir.join("target/quick-clippy.lock"))
+        .expect("the new folder is writable");
+    lock.lock_shared().expect("no other process has this file");
+    let run_quick = || {
+        let mut quick = command(&fake, &["quick"]);
+        quick.stdout(Stdio::null()).stderr(Stdio::null());
+        let mut runner = Group::spawn(&mut quick);
+        wait_for(
+            "end of the runner, which must not wait for the lock",
+            || runner.0.try_wait().expect("the runner is a child"),
+        );
+    };
+    run_quick();
+    assert!(large.exists(), "the folder went while another run used it");
+    drop(lock);
+    run_quick();
+    assert!(!large.exists(), "a folder past its limit stayed");
 }
 
 /// The process group of a runner, ended also when an assertion fails.
@@ -230,7 +291,7 @@ fn signal(name: &str, process: &str) -> bool {
 }
 
 #[test]
-fn ctrl_c_ends_clippy_and_the_tests_that_run_at_the_same_time() {
+fn a_signal_to_the_group_ends_clippy_and_the_tests_that_run_at_the_same_time() {
     let _turn = turn();
     let fake = FakeCargo::new("ctrl-c");
     let mut quick = command(&fake, &["quick"]);
@@ -246,9 +307,10 @@ fn ctrl_c_ends_clippy_and_the_tests_that_run_at_the_same_time() {
         wait_for("clippy", || pid_of("clippy")),
         wait_for("tests", || pid_of("test")),
     ];
-    // A terminal sends Ctrl-C to the whole process group.
+    // A terminal sends Ctrl-C to the whole group. TERM stands in for it, because a shell with no job
+    // control starts a background job with SIGINT ignored.
     assert!(
-        signal("INT", &format!("-{}", runner.0.id())),
+        signal("TERM", &format!("-{}", runner.0.id())),
         "the group exists"
     );
     wait_for("end of the runner", || {

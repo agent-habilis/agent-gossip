@@ -7,10 +7,15 @@ pub(crate) fn status(verb: &str, message: &str) {
     anstream::println!("{style}{verb:>12}{style:#} {message}");
 }
 
-/// As [`status`], on stderr.
+/// As [`status`], on stderr. A closed stderr is no failure.
 pub(crate) fn status_on_stderr(verb: &str, message: &str) {
+    use std::io::Write as _;
+
     let style = Style::new().fg_color(Some(AnsiColor::Green.into())).bold();
-    anstream::eprintln!("{style}{verb:>12}{style:#} {message}");
+    drop(writeln!(
+        anstream::stderr(),
+        "{style}{verb:>12}{style:#} {message}"
+    ));
 }
 
 /// A bold-red `error`, then `message`, on stderr.

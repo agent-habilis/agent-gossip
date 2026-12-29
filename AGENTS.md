@@ -207,8 +207,8 @@ runs clippy of the libraries and binaries, the unit tests and the test programs
 that start no daemon, in the `dev` profile. A name that matches no test fails.
 Clippy runs at the same time as the tests, in `quick-clippy` of the target folder, so its
 first run in a tree checks every crate again. Its output comes after the tests.
-A start of `quick` removes that folder when it is larger than 3 GB. The last
-line names what did not run.
+A start of `quick` removes that folder when it is larger than 3 GB and no other
+`quick` uses it. The last line names what did not run.
 
 The suite shares one harness, the **`agent-gossip-test-fixtures`** crate
 (`InProcNode`, the subprocess `Node`, the `cli_*` helpers). It is a library

@@ -1,3 +1,4 @@
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, thread};
 
@@ -49,17 +50,12 @@ fn steps(filter: Option<&str>) -> TaskOutcome {
     use std::io::Write as _;
 
     let folder = clippy_target();
-    // A cleanup is no check, so its failure stops nothing.
-    if let Err(error) = remove_if_larger(&folder, CLIPPY_TARGET_MAX_BYTES) {
-        let folder = folder.display();
-        output::status_on_stderr("Warning", &format!("no cleanup of {folder}: {error}"));
-    }
     output::status(
         "Running",
         "clippy of the libraries and binaries too; its output comes at the end",
     );
     let (tested, (stdout, stderr, lint)) = thread::scope(|scope| {
-        let lint = scope.spawn(|| clippy(&folder).hold());
+        let lint = scope.spawn(|| clean_and_lint(&folder));
         let tested = test(filter).map_err(|error| error.to_string());
         (
             tested,
@@ -72,14 +68,14 @@ fn steps(filter: Option<&str>) -> TaskOutcome {
             failed.push(format!("{step} ({error})"));
         }
     }
-    // A reader of stdout can leave, as `head` does. That must hide no diagnostic and no red step.
+    // A reader can leave, as `head` does. That must hide no output and no red step.
     output::status_on_stderr("Ran", "clippy of the libraries and binaries");
-    anstream::stderr().write_all(&stderr)?;
+    let shown = anstream::stderr().write_all(&stderr);
     let written = anstream::stdout().write_all(&stdout);
     if !failed.is_empty() {
         return Err(format!("quick failed: {}", failed.join(", ")).into());
     }
-    Ok(written?)
+    Ok(shown.and(written)?)
 }
 
 /// In the target folder that cargo uses, so that `CARGO_TARGET_DIR` moves this folder too.
@@ -108,6 +104,36 @@ fn size(folder: &Path) -> io::Result<u64> {
         };
     }
     Ok(bytes)
+}
+
+/// Clippy, after the cleanup of its folder.
+fn clean_and_lint(folder: &Path) -> (Vec<u8>, Vec<u8>, Result<(), String>) {
+    // Held until clippy ends.
+    let in_use = clean_unused(folder);
+    // A cleanup is no check, so its failure stops nothing.
+    if let Err(error) = &in_use {
+        let folder = folder.display();
+        output::status_on_stderr("Warning", &format!("no cleanup of {folder}: {error}"));
+    }
+    clippy(folder).hold()
+}
+
+/// Removes a folder past its size if no `quick` uses it, and returns the lock that says that
+/// this run uses it. The lock is beside the folder.
+fn clean_unused(folder: &Path) -> io::Result<File> {
+    folder.parent().map_or(Ok(()), fs::create_dir_all)?;
+    let lock = File::create(folder.with_extension("lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {
+            remove_if_larger(folder, CLIPPY_TARGET_MAX_BYTES)?;
+            lock.unlock()?;
+        }
+        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
+    // Waits only while another run removes the folder.
+    lock.lock_shared()?;
+    Ok(lock)
 }
 
 fn clippy(folder: &Path) -> Invocation {
