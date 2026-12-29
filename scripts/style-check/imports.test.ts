@@ -27,6 +27,8 @@ test("groups: 2 blank lines between 2 groups", () => {
 test("groups: a path that starts with :: is external", () => {
   groups("use std::fmt;\n\nuse ::serde::Serialize;\n", 0);
   groups("use std::fmt;\nuse ::serde::Serialize;\n", 1);
+  // rustfmt puts `::std` with the external crates too.
+  groups("use std::mem;\n\nuse ::std::fmt;\nuse serde::Serialize;\n", 0);
 });
 test("groups: a crate whose name starts like a keyword is external", () => {
   groups("use std::fmt;\n\nuse stdx::A;\nuse crates::B;\n", 0);
@@ -45,6 +47,12 @@ test("groups: a nested module and a function body are runs of their own", () => 
 test("groups: a use in a comment or in a string is no import", () => {
   groups("// use crate::A;\n// use std::fmt;\n", 0);
   groups('const A: &str = "\nuse crate::A;\nuse std::fmt;\n";\n', 0);
+});
+test("groups: a nested block comment ends at its own close", () => {
+  groups("/* outer /* inner */\nuse crate::A;\nuse std::fmt;\n*/\n", 0);
+  groups("/* outer /* inner */ */\nuse crate::A;\nuse std::fmt;\n", 1);
+  groups('/* a " quote */\nuse crate::A;\nuse std::fmt;\nconst B: &str = "";\n', 1);
+  groups("/*/ one comment */\nuse crate::A;\nuse std::fmt;\n", 1);
 });
 
 test("granularity: 1 use for each module is clean", () => {

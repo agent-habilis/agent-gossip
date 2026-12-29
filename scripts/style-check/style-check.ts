@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { countImportGranularity, countImportGroups } from "./imports.ts";
-import { LEXEME } from "./lexeme.ts";
+import { replaceLexemes } from "./lexeme.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const allowFile = process.env.STYLE_CHECK_ALLOW || "scripts/style-check/style-check.allow";
@@ -49,7 +49,7 @@ const ANYHOW_TYPE_ALIAS = /\btype (\w+)(?:<[^=]*>)?\s*=\s*(?:::)?anyhow::Result\
 
 /** Text with line comments and block comments blanked, so a commented-out signature counts nothing. */
 function stripComments(text: string): string {
-  return text.replace(LEXEME, (lexeme) => {
+  return replaceLexemes(text, (lexeme) => {
     if (lexeme.startsWith("/*")) return " ";
     if (lexeme.startsWith("//")) return "";
     return lexeme;
@@ -58,7 +58,7 @@ function stripComments(text: string): string {
 
 /** Text with the body of each string literal blanked, so a string that holds a signature counts nothing. */
 function blankStrings(text: string): string {
-  return text.replace(LEXEME, (lexeme) => {
+  return replaceLexemes(text, (lexeme) => {
     if (lexeme.startsWith("/*") || lexeme.startsWith("//")) return lexeme;
     return /^b?r?#*"/.test(lexeme) ? "\"\"" : lexeme;
   });
@@ -499,7 +499,7 @@ function countDynParams(raw: string): number {
 
 /** Text with comments removed, each string literal cut to `""` and each char literal to `''`. */
 function blankLiterals(text: string): string {
-  return text.replace(LEXEME, (lexeme) => {
+  return replaceLexemes(text, (lexeme) => {
     if (lexeme.startsWith("/*")) return " ";
     if (lexeme.startsWith("//")) return "";
     if (lexeme.startsWith("'")) return "''";

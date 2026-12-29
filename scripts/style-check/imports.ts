@@ -3,7 +3,7 @@
 // habilis-network and agent-gossip hold the same copy of this file. habilis-network uses only
 // `countImportGranularity`, and agent-gossip uses both rules.
 
-import { LEXEME } from "./lexeme.ts";
+import { replaceLexemes } from "./lexeme.ts";
 
 type Import = {
   visibility: string;
@@ -24,7 +24,7 @@ const ATTRIBUTE = /#\[[^\]]*\]/g;
 
 /** `text` with each comment and string blanked. The length and the line breaks stay. */
 function mask(text: string): string {
-  return text.replace(LEXEME, (lexeme) => lexeme.replace(/[^\n]/g, " "));
+  return replaceLexemes(text, (lexeme) => lexeme.replace(/[^\n]/g, " "));
 }
 
 function groupOf(path: string): number {
