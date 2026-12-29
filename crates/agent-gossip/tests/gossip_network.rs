@@ -926,10 +926,9 @@ fn test_ready_gate_succeeds_when_serving() {
         .arg("--state-file")
         .arg(&state_file)
         .args(["--timeout-secs", "60"]);
-    let status: std::process::ExitStatus =
-        command.status().expect("failed to run agent-gossip ready");
+    let output: std::process::Output = command.output().expect("failed to run agent-gossip ready");
     assert!(
-        status.success(),
+        output.status.success(),
         "agent-gossip ready should exit 0 against a serving daemon\nlog:\n{}",
         fs::read_to_string(&log).unwrap_or_default()
     );
@@ -998,9 +997,8 @@ fn second_daemon_refuses_a_state_file_already_in_use() {
         .arg("--state-file")
         .arg(&state_file)
         .args(["--timeout-secs", "60"]);
-    let status: std::process::ExitStatus =
-        command.status().expect("failed to run agent-gossip ready");
-    assert!(status.success(), "the first daemon never came up");
+    let output: std::process::Output = command.output().expect("failed to run agent-gossip ready");
+    assert!(output.status.success(), "the first daemon never came up");
 
     // Spawn rather than `output()`: a daemon that is *not* refused never
     // exits, so waiting on it would hang the suite instead of failing it.
@@ -1080,7 +1078,8 @@ fn test_ready_gate_waits_for_a_late_daemon() {
         .arg("--state-file")
         .arg(&state_file)
         .args(["--timeout-secs", "60"]);
-    let mut gate: Child = command.spawn().expect("failed to spawn agent-gossip ready");
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let gate: Child = command.spawn().expect("failed to spawn agent-gossip ready");
 
     // Launch the daemon a beat later, writing the same state file.
     std::thread::sleep(Duration::from_millis(500));
@@ -1096,9 +1095,11 @@ fn test_ready_gate_waits_for_a_late_daemon() {
         .spawn()
         .expect("failed to spawn create --state-file");
 
-    let status = gate.wait().expect("agent-gossip ready never exited");
+    let output = gate
+        .wait_with_output()
+        .expect("agent-gossip ready never exited");
     assert!(
-        status.success(),
+        output.status.success(),
         "agent-gossip ready started before the daemon should still exit 0 once it serves\nlog:\n{}",
         fs::read_to_string(&log).unwrap_or_default()
     );
@@ -1109,6 +1110,19 @@ fn test_ready_gate_waits_for_a_late_daemon() {
     let _ = child.wait();
     let _ = fs::remove_file(&log);
     let _ = fs::remove_file(&state_file);
+}
+
+/// The gate that gave up says so on stderr, and prints no identity.
+fn assert_says_not_ready(output: &std::process::Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not ready within 2s"),
+        "the gate names its timeout: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "a gate that failed prints no identity: {output:?}"
+    );
 }
 
 /// With no daemon ever writing the file, the gate must give up at the timeout
@@ -1128,12 +1142,12 @@ fn test_ready_gate_times_out_without_a_daemon() {
         .arg("--state-file")
         .arg(&state_file)
         .args(["--timeout-secs", "2"]);
-    let status: std::process::ExitStatus =
-        command.status().expect("failed to run agent-gossip ready");
+    let output: std::process::Output = command.output().expect("failed to run agent-gossip ready");
     assert!(
-        !status.success(),
+        !output.status.success(),
         "agent-gossip ready should exit non-zero when no daemon ever writes the state file"
     );
+    assert_says_not_ready(&output);
 }
 
 /// A stale `ready:true` left by a prior daemon killed with SIGKILL must NOT
@@ -1159,12 +1173,12 @@ fn test_ready_gate_rejects_a_stale_ready_file() {
         .arg("--state-file")
         .arg(&state_file)
         .args(["--timeout-secs", "2"]);
-    let status: std::process::ExitStatus =
-        command.status().expect("failed to run agent-gossip ready");
+    let output: std::process::Output = command.output().expect("failed to run agent-gossip ready");
     assert!(
-        !status.success(),
+        !output.status.success(),
         "agent-gossip ready must reject a stale ready:true file (last_updated too old) and time out"
     );
+    assert_says_not_ready(&output);
     let _ = fs::remove_file(&state_file);
 }
 
@@ -2427,6 +2441,8 @@ fn test_orphaned_daemon_self_terminates() {
     let pid_alive = || {
         Command::new("kill")
             .args(["-0", &joiner_pid])
+            // `kill` says "No such process" once the daemon is gone, which is what this waits for.
+            .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
     };
