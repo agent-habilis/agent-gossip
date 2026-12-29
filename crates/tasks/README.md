@@ -21,14 +21,15 @@ a comment next to it. A few examples of what a bare `cargo test` gets wrong:
   adversarial suite is the reverse — it needs the worker threads higher
   parallelism provides to keep its mesh responsive, and flakes at `-j2`. So:
   everything except adversarial at 2, then the adversarial suite alone at 4.
+  Both runs have 1 feature set, so the second one compiles no crate again.
 - **`test` and `lint` are `--workspace`, not `-p agent-gossip`.** The root
   manifest is virtual and pins `default-members` to the app, so an unscoped
   invocation would silently skip the shared test harness
   (`agent-gossip-test-fixtures`).
 - **`lint` passes `--features agent-gossip/adversarial`.** The adversarial suite
-  is `required-features`-gated, so clippy skips it otherwise. The feature stays
-  *qualified* because a bare feature name is ambiguous in a workspace-wide
-  invocation.
+  is `required-features`-gated, so clippy skips it otherwise. It also has
+  `test = false`, so a second clippy run names it. The feature stays *qualified*
+  because a bare feature name is ambiguous in a workspace-wide invocation.
 - **`install` needs both `--force` and `--locked`.** Without `--force`,
   `cargo install` reads the unchanged crate version as "already up to date" and
   skips the rebuild, which shipped a stale binary to fleet hosts whose git-hash
@@ -45,7 +46,8 @@ justification travels with the command.
 - `ci`: the full gate: `fmt --check` → clippy → bench check → rustdoc →
   tests.
 - `lint`: `cargo clippy --workspace --all-targets --features
-  agent-gossip/adversarial,tasks/app,tasks/cross -- -D warnings`.
+  agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross
+  -- -D warnings`, then the same with `--test adversarial`.
 - `fmt`: `cargo fmt --all`.
 - `proptest`: the property-based tests only (`prop_`).
 - `coverage`: `cargo llvm-cov`, installing it on demand.

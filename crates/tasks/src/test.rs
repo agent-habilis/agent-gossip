@@ -3,6 +3,18 @@ use crate::selection::Selection;
 use crate::test_runs::{ADVERSARIAL, TestRuns};
 use crate::util::{Invocation, output};
 
+/// The packages and features of the 2 runs of the app. They are equal, so that the second run
+/// compiles no crate again.
+const BUILD: [&str; 7] = [
+    "--workspace",
+    "--exclude",
+    "tasks",
+    "--features",
+    "agent-gossip/adversarial",
+    "--profile",
+    "ci",
+];
+
 pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     if *selection == Selection::Nothing {
         output::status("Skipping", "no step reads a changed file");
@@ -34,8 +46,8 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     // and starve each other's heal-cadence-gated recovery, so they want -j2. The
     // in-process adversarial suite is the reverse — it needs the worker threads
     // higher parallelism provides to keep its mesh responsive, and flakes at -j2.
-    // So: everything except adversarial at 2, then adversarial alone at 4 (it is
-    // `required-features`-gated, so the first run skips it).
+    // So: everything except adversarial at 2, then adversarial alone at 4 (it has
+    // `test = false`, so the first run skips it).
     //
     // These run **sequentially, and must stay that way.** Splitting them across
     // concurrent processes was tried and reverted: it is not merely -j4 by another
@@ -59,27 +71,14 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     // red stayed hidden.
     output::status("Running", "tests (ci profile; the task runner in dev)");
     let workspace: Option<TaskOutcome> = runs.workspace.map(|only| {
-        let tests = Invocation::cargo(["test", "--workspace", "--exclude", "tasks"]);
-        let selected = tests.args(["--profile", "ci", "--no-fail-fast"]).args(only);
+        let tests = Invocation::cargo(["test"]).args(BUILD);
+        let selected = tests.args(["--no-fail-fast"]).args(only);
         selected.args(["--", "--test-threads=2"]).quiet().run()
     });
     let adversarial: Option<TaskOutcome> = runs.adversarial.then(|| {
-        Invocation::cargo([
-            "test",
-            "-p",
-            "agent-gossip",
-            "--features",
-            "adversarial",
-            "--test",
-            ADVERSARIAL,
-            "--profile",
-            "ci",
-            "--no-fail-fast",
-            "--",
-            "--test-threads=4",
-        ])
-        .quiet()
-        .run()
+        let tests = Invocation::cargo(["test"]).args(BUILD);
+        let selected = tests.args(["--test", ADVERSARIAL, "--no-fail-fast"]);
+        selected.args(["--", "--test-threads=4"]).quiet().run()
     });
 
     let tasks: Option<TaskOutcome> = runs.tasks.then(|| {

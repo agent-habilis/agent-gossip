@@ -144,6 +144,9 @@ jobs:
       # `tasks/app,tasks/cross`: the same holds for the optional halves of the task runner.
       - run: cargo clippy --workspace --all-targets --features agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross -- -D warnings
 
+      # `--all-targets` skips the adversarial suite, which has `test = false`.
+      - run: cargo clippy --workspace --test adversarial --features agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross -- -D warnings
+
       # Here and not in the `test` shards: the task runner ships in no binary, so it needs no
       # `ci` profile build.
       - run: cargo test -p tasks --features app
@@ -216,6 +219,10 @@ jobs:
       # workspace stays short. See Cargo.toml
       # `[profile.ci]` for why LTO is off and why it unwinds.
       #
+      # `--features agent-gossip/adversarial`: some tests of other files need it, such as the
+      # shard repair test of `multipart`. The suite `adversarial` itself has `test = false`, so no
+      # shard runs it; its own job does.
+      #
       # `--workspace`, not `-p agent-gossip`: it also covers the shared test
       # harness (`agent-gossip-test-fixtures`). The `clippy` job runs the tests
       # of the task runner. The engine's own
@@ -230,7 +237,7 @@ jobs:
       # the app a second time for nothing.
       - name: Build test binaries
         run: |
-          cargo test --workspace --exclude tasks --profile ci --no-run \
+          cargo test --workspace --exclude tasks --features agent-gossip/adversarial --profile ci --no-run \
             --message-format=json > /tmp/build.json
       # Every shard enumerates the same sorted list from the same commit,
       # then takes its own slice, so the union is the whole suite by
@@ -347,7 +354,7 @@ jobs:
           done
           exit $status
 
-  # The adversarial suite is `required-features`-gated, so the sharded `test`
+  # The adversarial suite has `test = false`, so the sharded `test`
   # job above never builds it, and it wants `--test-threads=4` where the shards
   # take 2 (the same split `cargo task test` makes locally). It gets its own
   # job and build instead of a slot in a shard. Same command as the local run.
