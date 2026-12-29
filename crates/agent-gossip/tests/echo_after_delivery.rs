@@ -271,12 +271,12 @@ fn a_worker_cannot_cancel_a_task_whose_completion_is_in_flight() {
 
     alice.stop();
     let complete = || {
-        common::test_cmd()
-            .args(["a2a", "status", "--gossip", &mesh])
-            .args(["--nickname", &bob.nickname, "--task-id", &task_id])
-            .args(["--state", "completed", "--text", "done"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+        let mut command = common::test_cmd();
+        command.args(["a2a", "status", "--gossip", &mesh]);
+        command.args(["--nickname", &bob.nickname, "--task-id", &task_id]);
+        command.args(["--state", "completed", "--text", "done"]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
             .spawn()
             .expect("the test binary must start, or no status is sent")
     };
@@ -284,8 +284,8 @@ fn a_worker_cannot_cancel_a_task_whose_completion_is_in_flight() {
     // the refused one shows that the queued one is in flight.
     let mut sends = [complete(), complete()];
     let deadline = std::time::Instant::now() + MSG_TIMEOUT;
-    let refused_index = loop {
-        let exited = sends.iter_mut().position(|send| {
+    let refused_index: usize = loop {
+        let exited: Option<usize> = sends.iter_mut().position(|send| {
             send.try_wait()
                 .expect("the child of this test can be asked for its status")
                 .is_some()
@@ -315,10 +315,11 @@ fn a_worker_cannot_cancel_a_task_whose_completion_is_in_flight() {
     );
 
     let params = serde_json::json!({ "id": task_id }).to_string();
-    let canceled = common::test_cmd()
-        .args(["a2a", "call", "--gossip", &mesh])
-        .args(["--nickname", &bob.nickname, "--to", &alice.nickname])
-        .args(["--method", "CancelTask", "--params", &params])
+    let mut cancel = common::test_cmd();
+    cancel.args(["a2a", "call", "--gossip", &mesh]);
+    cancel.args(["--nickname", &bob.nickname, "--to", &alice.nickname]);
+    cancel.args(["--method", "CancelTask", "--params", &params]);
+    let canceled = cancel
         .output()
         .expect("the test binary must start, or no answer can be read");
     let still_in_flight = in_flight

@@ -422,7 +422,10 @@ mod tests {
                 listed.insert(listing.ticket);
             }
             TicketDirectoryEvent::Lost(ticket) => {
-                assert!(listed.remove(&ticket), "only a found ticket is lost");
+                assert!(
+                    listed.remove(&ticket),
+                    "a reader cannot drop a row that it never got"
+                );
             }
             TicketDirectoryEvent::EventsLost(count) => {
                 unreachable!("only the feed makes this event, and none runs here: {count}")
@@ -448,7 +451,11 @@ mod tests {
             .into_iter()
             .map(|listing| listing.ticket)
             .collect();
-        assert_eq!(held.len(), MAX_LISTINGS, "the listings stop at their cap");
+        assert_eq!(
+            held.len(),
+            MAX_LISTINGS,
+            "an ad is anyone's to send, so a flood must not grow the listings"
+        );
         assert_eq!(
             listed, held,
             "a reader that adds on Found and removes on Lost holds what the directory holds"
@@ -481,7 +488,7 @@ mod tests {
         let mut dir = TicketListings::default();
         assert!(
             dir.note("", Instant::now()).is_empty(),
-            "an empty note is ignored"
+            "an ad with no text lists nothing"
         );
         assert!(
             dir.note("not json", Instant::now()).is_empty(),
