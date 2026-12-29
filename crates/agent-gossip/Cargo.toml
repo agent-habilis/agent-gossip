@@ -133,7 +133,7 @@ divan.workspace = true
 # itself), so a bare version dep would quietly resolve to *crates.io* netwatch and the bench would
 # time the unfixed code — invalidating the very measurement the RTM_MISS pin was
 # justified by, while still compiling and still looking right.
-netwatch = { version = "0.19.1", git = "https://github.com/agent-habilis/net-tools", rev = "e02960255ef2f5b2ba4aa3d4cf195e0b8673f370" }
+netwatch = { version = "0.19.1", git = "https://github.com/agent-habilis/net-tools", rev = "9c136e3660951f9e88beb266e5d01cda6622000d" }
 
 # Offline microbenchmarks of the pure hot paths. Needs `bench` for the
 # `harness` shim that reaches `pub(crate)` internals.
