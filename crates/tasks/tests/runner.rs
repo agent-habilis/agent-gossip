@@ -11,10 +11,10 @@ use std::{env, fs, thread};
 /// Prints its arguments and its environment, and 1 line on stderr. The subcommand that `FAKE_RED`
 /// names fails. With `FAKE_STAY` set, it notes its process id beside itself and stays. With
 /// `FAKE_WAIT` set, `test` waits for the file `go` beside it. `metadata` names 1 crate of an app and
-/// the task runner, and the folder `FAKE_TARGET`, or else `target` beside the stand-in. `clean` notes
+/// the task runner, each with its package id, and the folder `FAKE_TARGET`, or else `target` beside the stand-in. `clean` notes
 /// its arguments beside the stand-in.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
-    if [ $1 = metadata ]; then printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\"},{\"name\":\"tasks\"}]}' \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
+    if [ $1 = metadata ]; then printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"}]}' \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
     if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
     if [ -n \"$FAKE_WAIT\" ] && [ $1 = test ]; then while [ ! -e \"$0.go\" ]; do /bin/sleep 0.02; done; fi\n\
@@ -249,9 +249,9 @@ fn a_target_past_its_limit_loses_the_crates_of_the_workspace_but_not_the_runner(
         assert_eq!(
             log,
             format!(
-                "clean --quiet --profile dev --target-dir {target} -p app\n\
-                 clean --quiet --profile ci --target-dir {target} -p app\n\
-                 clean --quiet --profile dev --target-dir {target}/quick-clippy -p app\n"
+                "clean --quiet --profile dev --target-dir {target} -p path+file:///app#0.1.0\n\
+                 clean --quiet --profile ci --target-dir {target} -p path+file:///app#0.1.0\n\
+                 clean --quiet --profile dev --target-dir {target}/quick-clippy -p path+file:///app#0.1.0\n"
             ),
             "the dependencies stay, and the runner does not remove itself"
         );
@@ -335,7 +335,7 @@ fn the_folder_that_cargo_names_is_the_one_that_is_cleaned() {
         .expect("cargo builds the runner before this test");
     assert!(output.status.success(), "a moved folder is no error");
     let log = fs::read_to_string(fake.dir.join("cargo.clean.log")).unwrap_or_default();
-    let named = format!("--target-dir {} -p app", moved.display());
+    let named = format!("--target-dir {} -p path+file:///app#0.1.0", moved.display());
     assert!(log.contains(&named), "cargo says where it builds: {log}");
 }
 
@@ -410,6 +410,40 @@ fn a_folder_that_stays_large_is_cleaned_again_only_after_5_gib_more() {
         cleaned,
         [false, true, false, true],
         "no growth, 6 GiB more, a small folder, and then past 20 GiB again"
+    );
+}
+
+#[test]
+fn a_folder_past_twice_its_limit_is_named_at_each_start() {
+    let _turn = turn();
+    let fake = FakeCargo::new("twice");
+    let gib = |count: u64| (count << 20).to_string();
+    for start in ["with a cleanup", "without one"] {
+        let (output, _) = cleans(&fake, "quick", &gib(45));
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let lines: Vec<&str> = printed
+            .lines()
+            .filter(|line| line.contains("`cargo task clean`"))
+            .collect();
+        assert!(output.status.success(), "the size stops no task {start}");
+        assert_eq!(lines.len(), 1, "1 line {start}: {printed}");
+        assert!(lines[0].contains("45.0 GiB"), "with the size: {}", lines[0]);
+    }
+}
+
+#[test]
+fn a_folder_that_a_person_made_smaller_moves_the_next_cleanup_down() {
+    let _turn = turn();
+    let fake = FakeCargo::new("smaller");
+    let gib = |count: u64| (count << 20).to_string();
+    let cleaned: Vec<bool> = [30, 22, 28]
+        .iter()
+        .map(|size| !cleans(&fake, "quick", &gib(*size)).1.is_empty())
+        .collect();
+    assert_eq!(
+        cleaned,
+        [true, false, true],
+        "after 22 GiB, 28 GiB is 6 GiB of growth"
     );
 }
 

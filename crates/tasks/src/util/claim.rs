@@ -12,6 +12,10 @@ const MAX_KIB: u64 = 20 << 20;
 /// The next one waits until the folder grew by this much.
 const STEP_KIB: u64 = 5 << 20;
 
+/// Past this size each start names it: the limit moves up with the folder, and only a person
+/// removes the dependencies.
+const WARN_KIB: u64 = 2 * MAX_KIB;
+
 /// What a task does with the target folder before it uses it.
 #[derive(Clone, Copy)]
 pub(crate) enum Claim {
@@ -68,10 +72,15 @@ fn clean_if_large(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     }
     let left = fs::read_to_string(&record).ok();
     let left: Option<u64> = left.and_then(|text| text.parse().ok());
-    let limit = left
-        .filter(|left| *left > MAX_KIB)
-        .map_or(MAX_KIB, |left| left + STEP_KIB);
+    let limit = left.map_or(MAX_KIB, |left| {
+        // A person made the folder smaller: the growth counts from here.
+        left.min(before) + STEP_KIB
+    });
     if before <= limit {
+        if left.is_some_and(|left| before < left) {
+            fs::write(&record, before.to_string())?;
+        }
+        warn_if_too_large(before);
         return Ok(());
     }
     output::status(
@@ -86,7 +95,8 @@ fn clean_if_large(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     let members: Vec<&String> = workspace
         .members
         .iter()
-        .filter(|name| *name != env!("CARGO_PKG_NAME"))
+        .filter(|member| member.name != env!("CARGO_PKG_NAME"))
+        .map(|member| &member.id)
         .collect();
     let clippy = target.join(crate::quick::CLIPPY_TARGET);
     for (profile, folder) in [("dev", target), ("ci", target), ("dev", &clippy)] {
@@ -96,7 +106,7 @@ fn clean_if_large(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
     }
     let after = kib(target)?;
     fs::write(&record, after.to_string())?;
-    let rest = if after > MAX_KIB {
+    let rest = if after > MAX_KIB && after <= WARN_KIB {
         "; `cargo task clean` removes the dependencies too"
     } else {
         ""
@@ -109,7 +119,20 @@ fn clean_if_large(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
             gib(after)
         ),
     );
+    warn_if_too_large(after);
     Ok(())
+}
+
+fn warn_if_too_large(kib: u64) {
+    if kib > WARN_KIB {
+        output::status(
+            "Warning",
+            &format!(
+                "target folder: {}; `cargo task clean` removes the dependencies too",
+                gib(kib)
+            ),
+        );
+    }
 }
 
 /// What `du` says: it counts a hard link 1 time, and a target folder is full of them.

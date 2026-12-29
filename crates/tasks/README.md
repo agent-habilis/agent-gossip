@@ -102,6 +102,7 @@ task runs itself again with its feature on, so the command that you type stays t
   `coverage` or `proptest`, runs. A plain `cargo test` is not protected from
   this cleanup. If the folder stays past the limit, the next cleanup comes
   after 5 GiB of growth; `cargo task clean` removes the dependencies too.
+  Past 40 GiB each start says so.
 
 ## Releasing
 

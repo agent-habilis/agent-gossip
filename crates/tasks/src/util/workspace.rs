@@ -7,7 +7,13 @@ use super::Invocation;
 /// can name another target folder than the one that it builds in.
 pub(crate) struct Workspace {
     pub(crate) target: PathBuf,
-    pub(crate) members: Vec<String>,
+    pub(crate) members: Vec<Member>,
+}
+
+pub(crate) struct Member {
+    pub(crate) name: String,
+    /// What `-p` of cargo takes with 1 meaning. A name that a dependency has too has 2.
+    pub(crate) id: String,
 }
 
 pub(crate) fn workspace() -> Result<Workspace, Box<dyn Error>> {
@@ -17,11 +23,17 @@ pub(crate) fn workspace() -> Result<Workspace, Box<dyn Error>> {
     let metadata: serde_json::Value = serde_json::from_str(&printed)?;
     let target = metadata["target_directory"].as_str();
     let packages = metadata["packages"].as_array().ok_or("no package list")?;
-    let names = packages
+    let members: Vec<Member> = packages
         .iter()
-        .filter_map(|package| package["name"].as_str());
+        .filter_map(|package| {
+            Some(Member {
+                name: package["name"].as_str()?.to_owned(),
+                id: package["id"].as_str()?.to_owned(),
+            })
+        })
+        .collect();
     Ok(Workspace {
         target: target.ok_or("no target folder")?.into(),
-        members: names.map(str::to_owned).collect(),
+        members,
     })
 }
