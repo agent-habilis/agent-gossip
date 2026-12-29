@@ -1977,8 +1977,8 @@ fn stamp_send_message(
         // The record takes the seq when the follow-up was sent, not before: a failed send
         // consumes none.
         let seq = rec
-            .seq
-            .checked_add(1)
+            .seqs
+            .next()
             .ok_or_else(|| RpcError::invalid_params("the task has used every seq"))?;
         (named, seq, None)
     };
@@ -3591,6 +3591,7 @@ mod stamp_tests {
         CallPeer, DispatchedCall, OwnSend, settle_dispatch, stamp_send_message, surface_own_send,
     };
     use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter};
+    use crate::a2a::seq_ledger::SeqLedger;
     use crate::a2a::task_record::{self, TaskRole};
     use crate::a2a::tuning::{TASKS_CAP, TASKS_PER_PEER_CAP};
     use crate::a2a::{META_LABEL, TaskId, TaskState, node, wire};
@@ -3641,7 +3642,7 @@ mod stamp_tests {
             Some("docs"),
             "the record keeps the label of the brief"
         );
-        assert_eq!(rec.seq, 1, "the record counts the opening");
+        assert_eq!(rec.seqs.sent(), 1, "the record counts the opening");
     }
 
     /// A brief that names no label is named by its first line of text, on the record and on the
@@ -3754,7 +3755,8 @@ mod stamp_tests {
             );
         }
         assert_eq!(
-            app.tasks[&task_id].seq, 3,
+            app.tasks[&task_id].seqs.sent(),
+            3,
             "the record holds the last seq sent"
         );
     }
@@ -3780,7 +3782,8 @@ mod stamp_tests {
             "a follow-up that never left gave its seq back"
         );
         assert_eq!(
-            app.tasks[&task_id].seq, 1,
+            app.tasks[&task_id].seqs.sent(),
+            1,
             "the record counts sent legs only"
         );
     }
@@ -3797,7 +3800,7 @@ mod stamp_tests {
         app.tasks
             .get_mut(&task_id)
             .expect("the opening made the record")
-            .seq = u64::MAX;
+            .seqs = SeqLedger::at((u64::MAX, 0), 0);
         let mut follow_up =
             send(&serde_json::json!({ "messageId": "m2", "taskId": task_id.as_str() }));
 
@@ -3806,7 +3809,7 @@ mod stamp_tests {
 
         assert_eq!(error.code, -32602, "the refusal is an invalid-params error");
         assert_eq!(
-            app.tasks[&task_id].seq,
+            app.tasks[&task_id].seqs.sent(),
             u64::MAX,
             "the record stays as it was"
         );
@@ -3896,7 +3899,8 @@ mod stamp_tests {
 
         assert_eq!(error.code, -32602, "the refusal is an invalid-params error");
         assert_eq!(
-            app.tasks[&task_id].seq, 1,
+            app.tasks[&task_id].seqs.sent(),
+            1,
             "the refused follow-up took no seq"
         );
     }
