@@ -94,9 +94,12 @@ task runs itself again with its feature on, so the command that you type stays t
   tree via `agent_gossip::cli_command()` and emits one page per subcommand. This
   is why the task runner depends on [`agent-gossip`](../agent-gossip) — and why
   the mangen dependency lives *here* and never in the shipped binary.
-- **`cargo-llvm-cov` and `cargo-sweep`** are installed on
-  demand by `ensure_installed`, which probes first and never aborts the calling
-  task on a hiccup.
+- **`cargo-llvm-cov`** is installed on demand by `ensure_installed`, which
+  probes first and never aborts the calling task on a hiccup.
+- **The target folder** has a limit of 20 GiB. Past it, the start of `quick`,
+  `test` and `ci` removes the crates of the workspace from it and keeps the
+  dependencies. It does so only if no other of these tasks runs. A plain
+  `cargo test` is not protected from this cleanup.
 
 ## Releasing
 

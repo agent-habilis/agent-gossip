@@ -36,8 +36,9 @@ Its last line names what did not run.
 These make the next build slow:
 
 - the first `quick` of a tree: clippy has its own folder, `quick-clippy` in
-  the target folder, and checks every crate. A start of `quick` removes that
-  folder when it is larger than 3 GB and no other `quick` uses it;
+  the target folder, and checks every crate;
+- a cleanup: when the target folder is larger than 20 GiB, `quick`, `test` and
+  `ci` remove the crates of the workspace from it at their start;
 - another profile: `quick` uses `dev`, and `test` and `ci` use `ci`;
 - other `RUSTFLAGS`, `cargo task clean`, or a new target folder.
 

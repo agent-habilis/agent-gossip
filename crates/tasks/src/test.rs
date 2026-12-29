@@ -101,7 +101,5 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     if !failed.is_empty() {
         return Err(format!("test run failed: {}", failed.join(", ")).into());
     }
-
-    crate::util::sweep_stale_artifacts();
     Ok(())
 }

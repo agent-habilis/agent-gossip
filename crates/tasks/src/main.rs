@@ -190,6 +190,12 @@ fn main() -> ExitCode {
     }
 
     let cli = Cli::parse();
+    // Held to the end of a task that runs programs from the target folder.
+    let runs_programs = matches!(
+        cli.task,
+        Task::Quick { .. } | Task::Test { .. } | Task::Ci { .. }
+    );
+    let _target = runs_programs.then(util::claim_target);
     let outcome: TaskOutcome = match cli.task {
         Task::Quick { filter } => quick::run(filter.as_deref()),
         Task::Test { diff } => select(&diff).and_then(|selection| test::run(&selection)),
