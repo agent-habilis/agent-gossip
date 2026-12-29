@@ -6,7 +6,7 @@ use habilis_network::protocol::AuthorKey;
 use tokio::sync::oneshot::Receiver;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use crate::a2a::leg_tally::{Arrival, LEGS_MAX, LegTally};
+use crate::a2a::leg_tally::{Arrival, LegTally};
 use crate::a2a::{TaskId, tuning};
 
 /// The cancels of this node that no peer has confirmed, oldest first.
@@ -16,8 +16,9 @@ use crate::a2a::{TaskId, tuning};
 /// unconfirmed cancel, and the task record says only that the task is canceled.
 ///
 /// Holds at most [`tuning::TASKS_CAP`] cancels, as the reaped tasks do, each for at most
-/// [`LEGS_MAX`] legs. Past the first the oldest is forgotten, and past the second the cancel itself:
-/// a sync no longer repeats it, and a beat of the peer on the task still does.
+/// [`LEGS_MAX`](crate::a2a::leg_tally::LEGS_MAX) legs. Past the first the oldest is forgotten, and
+/// past the second the cancel itself: a sync no longer repeats it, and a beat of the peer on the
+/// task still does.
 #[derive(Default)]
 pub(crate) struct UnconfirmedCancels {
     cancels: VecDeque<UnconfirmedCancel>,
@@ -26,8 +27,9 @@ pub(crate) struct UnconfirmedCancels {
 struct UnconfirmedCancel {
     task_id: TaskId,
     peer_key: AuthorKey,
-    /// The legs that may have arrived. At most [`LEGS_MAX`]: a beat asks for the cancel whatever
-    /// the count, and a leg past the cap is not listed.
+    /// The legs that may have arrived. At most
+    /// [`LEGS_MAX`](crate::a2a::leg_tally::LEGS_MAX): a beat asks for the cancel whatever the
+    /// count, and a leg past the cap is not listed.
     legs: Vec<Leg>,
     /// When the cancel last went out again. `None` until then, and the next sync sends it.
     resent_at: Option<Instant>,

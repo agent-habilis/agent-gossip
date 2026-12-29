@@ -521,9 +521,7 @@ pub(crate) fn apply_leg(
             ..Applied::NONE
         };
     }
-    let seqs = tasks
-        .get(task_id)
-        .map_or_else(SeqLedger::default, |rec| rec.seqs);
+    let seqs = tasks.get(task_id).map_or_default(|rec| rec.seqs);
     let verdict = seqs.judge(facts.seq);
     // Read before the leg moves the phase: a check-in that parks is news only when it starts a park.
     let parked_before = tasks
