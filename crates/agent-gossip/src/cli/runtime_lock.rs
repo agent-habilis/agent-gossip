@@ -50,6 +50,8 @@ fn open(base: &Path, file_name: &str) -> Result<(File, PathBuf)> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     #[test]
     fn try_hold_gives_way_to_a_holder_and_takes_the_lock_once_it_goes() {
         let base =
@@ -57,7 +59,15 @@ mod tests {
         let held = super::hold(&base, "probe.lock").expect("a fresh lock is free");
         let while_held = super::try_hold(&base, "probe.lock").expect("the lock file opens");
         drop(held);
-        let after = super::try_hold(&base, "probe.lock").expect("the lock file opens");
+        // A child that another test starts holds a copy of the lock file until its exec.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let after = loop {
+            let after = super::try_hold(&base, "probe.lock").expect("the lock file opens");
+            if after.is_some() || Instant::now() >= deadline {
+                break after;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
         let _ = std::fs::remove_dir_all(&base);
         assert!(while_held.is_none(), "a held lock is not taken twice");
         assert!(after.is_some(), "a released lock is free again");
