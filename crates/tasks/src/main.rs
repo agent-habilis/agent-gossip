@@ -1,10 +1,13 @@
 //! Dev tasks for the workspace, run as `cargo task`.
 
+use std::env;
 use std::process::ExitCode;
 
 #[cfg(feature = "cross")]
 use cargo_zigbuild::macos::install_name_tool;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+
+use self::selection::Selection;
 
 mod bench;
 mod build;
@@ -23,11 +26,15 @@ mod logs;
 mod man;
 #[cfg(feature = "app")]
 mod mcpb;
+mod plain_env;
 mod plugin_test;
 mod proptest;
+mod quick;
 mod release;
 mod run;
+mod selection;
 mod test;
+mod test_runs;
 mod uninstall;
 mod util;
 
@@ -42,13 +49,38 @@ struct Cli {
     task: Task,
 }
 
+#[derive(Args)]
+struct Diff {
+    /// Only what the diff reaches: changed integration test files select their own targets, and
+    /// any other file that a step reads selects all.
+    #[arg(long)]
+    changed: bool,
+    /// The commit that `--changed` compares with, through the merge base with `HEAD`.
+    #[arg(
+        long,
+        value_name = "REF",
+        requires = "changed",
+        default_value = "origin/main"
+    )]
+    base: String,
+}
+
 /// Variant doc comments *are* the `--help` text — no separate usage
 /// block to drift. clap kebab-cases names (`Proptest` →
 /// `proptest`), so the invocation surface stays stable.
 #[derive(Subcommand)]
 enum Task {
+    /// The fast loop for an edit of the app: clippy, the unit tests and the test binaries that
+    /// start no daemon. Not the gate.
+    Quick {
+        /// Only the tests whose name holds this text.
+        filter: Option<String>,
+    },
     /// Run unit tests.
-    Test,
+    Test {
+        #[command(flatten)]
+        diff: Diff,
+    },
     /// Build the `agent-gossip` binary. Cross-compile with `--target <triple>` or the
     /// `--arch <arch>` shorthand (glibc Linux, for the Pi fleet) through a
     /// project-pinned zig + cargo-zigbuild toolchain — self-contained, never the
@@ -95,7 +127,10 @@ enum Task {
     /// Run tests with coverage.
     Coverage,
     /// Run the CI gate.
-    Ci,
+    Ci {
+        #[command(flatten)]
+        diff: Diff,
+    },
     /// Format source files.
     Fmt,
     /// Run clippy lints.
@@ -139,10 +174,25 @@ fn main() -> ExitCode {
     if let Some(code) = run_as_zig_multicall() {
         return code;
     }
+    // Not for the zig shim: it runs below a cargo build, where these variables describe the
+    // package that builds.
+    if env::args_os().nth(1).is_none_or(|task| task != "zig") {
+        match plain_env::restarted() {
+            Ok(None) => {}
+            Ok(Some(exit)) => return exit,
+            Err(error) => {
+                util::output::error(&format!(
+                    "cannot restart without cargo's variables: {error}"
+                ));
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 
     let cli = Cli::parse();
     let outcome: TaskOutcome = match cli.task {
-        Task::Test => test::run(),
+        Task::Quick { filter } => quick::run(filter.as_deref()),
+        Task::Test { diff } => select(&diff).and_then(|selection| test::run(&selection)),
         Task::Build {
             target,
             arch,
@@ -155,7 +205,7 @@ fn main() -> ExitCode {
         Task::Install => install::run(),
         Task::Uninstall => uninstall::run(),
         Task::Coverage => coverage::run(),
-        Task::Ci => ci::run(),
+        Task::Ci { diff } => select(&diff).and_then(|selection| ci::run(&selection)),
         Task::Fmt => fmt::run(),
         Task::Lint => lint::run(),
         Task::Clean => clean::run(),
@@ -177,6 +227,18 @@ fn main() -> ExitCode {
     exit_code(outcome)
 }
 
+fn select(diff: &Diff) -> Result<Selection, Box<dyn std::error::Error>> {
+    if !diff.changed {
+        return Ok(Selection::Everything);
+    }
+    let files = util::changed_files(&diff.base)?;
+    let root = util::repo_root();
+    let sources = util::crate_sources()?;
+    let selection = Selection::of(&files, |path| root.join(path).is_file(), &sources);
+    util::output::status("Changed", &format!("{} files: {selection:?}", files.len()));
+    Ok(selection)
+}
+
 fn exit_code<E: std::fmt::Display>(outcome: Result<(), E>) -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -195,7 +257,7 @@ fn exit_code<E: std::fmt::Display>(outcome: Result<(), E>) -> ExitCode {
 fn run_as_zig_multicall() -> Option<ExitCode> {
     use cargo_zigbuild::Zig;
 
-    let mut args = std::env::args();
+    let mut args = env::args();
     let program = args.next()?;
     let name = std::path::Path::new(&program)
         .file_stem()?

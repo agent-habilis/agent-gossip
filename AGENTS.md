@@ -198,6 +198,15 @@ cadence (see `RENDEZVOUS_HANDOFF` in `crates/agent-gossip/tests/gossip_network.r
 the cadence there trips a zombie-link pathology), and the serial-gated
 reliability section runs one test at a time.
 
+`--changed` on `test` and `ci` runs only what the diff against `origin/main` (or `--base <ref>`)
+reaches: a diff of integration test files runs those binaries, a diff that no
+step reads runs nothing, and every other diff runs everything.
+
+`cargo task quick [name]` is the loop for an edit of the app, not the gate. It
+runs clippy of the libraries and binaries, the unit tests and the test programs
+that start no daemon, in the `dev` profile. A name that matches no test fails.
+The last line names what did not run.
+
 The suite shares one harness, the **`agent-gossip-test-fixtures`** crate
 (`InProcNode`, the subprocess `Node`, the `cli_*` helpers). It is a library
 crate, not a `tests/common/` module, because each integration binary is its own

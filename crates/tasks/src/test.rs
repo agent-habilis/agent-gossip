@@ -1,7 +1,15 @@
 use crate::TaskOutcome;
+use crate::selection::Selection;
+use crate::test_runs::{ADVERSARIAL, TestRuns};
 use crate::util::{Invocation, output};
 
-pub(crate) fn run() -> TaskOutcome {
+pub(crate) fn run(selection: &Selection) -> TaskOutcome {
+    if *selection == Selection::Nothing {
+        output::status("Skipping", "no step reads a changed file");
+        return Ok(());
+    }
+    let runs = TestRuns::of(selection);
+
     // `--profile ci` (release-derived, LTO off) rather than dev, for two reasons.
     //
     // Speed: debug-built curve/AEAD/hash math is ~10x slower and every test here
@@ -39,53 +47,56 @@ pub(crate) fn run() -> TaskOutcome {
     // `serial_guard()` is a process-local mutex, so two processes of the same
     // binary would each take their own gate and not serialize at all.
     //
-    // `--workspace --exclude tasks`, the same set as the CI test job: it covers the
-    // shared test harness (`agent-gossip-test-fixtures`). The engine is a git
-    // dependency now and its own repo runs its tests. `tasks` has no tests, and
-    // under `--profile ci` it would only build `clap_mangen` with optimizations.
+    // `--workspace`, the same set as the CI test job: it covers the shared test harness
+    // (`agent-gossip-test-fixtures`). The engine is a git dependency now and its own repo runs its
+    // tests. The task runner has its own run in the dev profile, where `cargo task` has built its
+    // dependencies already.
     // `--no-fail-fast` because cargo otherwise stops at the first failing binary
     // and leaves every later one unreported, which reads as "only one thing broke".
     //
-    // Both runs always happen and a red in either fails the task at the end. A
-    // `?` after the first run once returned early on a red there, so the
-    // adversarial binary never ran and its own red stayed hidden.
-    output::status("Running", "tests (ci profile)");
-    let workspace = Invocation::cargo([
-        "test",
-        "--workspace",
-        "--exclude",
-        "tasks",
-        "--profile",
-        "ci",
-        "--no-fail-fast",
-        "--",
-        "--test-threads=2",
-    ])
-    .quiet()
-    .run();
-    let adversarial = Invocation::cargo([
-        "test",
-        "-p",
-        "agent-gossip",
-        "--features",
-        "adversarial",
-        "--test",
-        "adversarial",
-        "--profile",
-        "ci",
-        "--no-fail-fast",
-        "--",
-        "--test-threads=4",
-    ])
-    .quiet()
-    .run();
+    // Each run always happens and a red in one of them fails the task at the end. A `?` after the
+    // first run once returned early on a red there, so the adversarial binary never ran and its own
+    // red stayed hidden.
+    output::status("Running", "tests (ci profile; the task runner in dev)");
+    let workspace: Option<TaskOutcome> = runs.workspace.map(|only| {
+        let tests = Invocation::cargo(["test", "--workspace", "--exclude", "tasks"]);
+        let selected = tests.args(["--profile", "ci", "--no-fail-fast"]).args(only);
+        selected.args(["--", "--test-threads=2"]).quiet().run()
+    });
+    let adversarial: Option<TaskOutcome> = runs.adversarial.then(|| {
+        Invocation::cargo([
+            "test",
+            "-p",
+            "agent-gossip",
+            "--features",
+            "adversarial",
+            "--test",
+            ADVERSARIAL,
+            "--profile",
+            "ci",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=4",
+        ])
+        .quiet()
+        .run()
+    });
+
+    let tasks: Option<TaskOutcome> = runs.tasks.then(|| {
+        Invocation::cargo(["test", "-p", "tasks", "--no-fail-fast"])
+            .quiet()
+            .run()
+    });
 
     let mut failed = Vec::new();
-    if workspace.is_err() {
+    if workspace.is_some_and(|run| run.is_err()) {
         failed.push("workspace");
     }
-    if adversarial.is_err() {
+    if adversarial.is_some_and(|run| run.is_err()) {
         failed.push("adversarial");
+    }
+    if tasks.is_some_and(|run| run.is_err()) {
+        failed.push("tasks");
     }
     if !failed.is_empty() {
         return Err(format!("test run failed: {}", failed.join(", ")).into());
