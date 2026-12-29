@@ -163,9 +163,9 @@ async fn screen_opening_request(tcp: &mut TcpStream, gate: &LocalGate) -> Result
 
     let mut buffer = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
-    let end = loop {
-        if let Some(at) = find_head_end(&buffer) {
-            break at;
+    loop {
+        if let Some(screened) = screen_head(&buffer, gate) {
+            return screened;
         }
         if buffer.len() > MAX_HEAD_BYTES {
             return Err(Refusal("request head too large"));
@@ -174,12 +174,21 @@ async fn screen_opening_request(tcp: &mut TcpStream, gate: &LocalGate) -> Result
             Ok(0) | Err(_) => return Err(Refusal("malformed request")),
             Ok(read) => buffer.extend_from_slice(&chunk[..read]),
         }
-    };
-    let head = std::str::from_utf8(&buffer[..end])
-        .map_err(|_| Refusal("request head is not valid utf-8"))?;
-    let mut out = gate.screen(head)?.into_bytes();
-    out.extend_from_slice(&buffer[end + 4..]);
-    Ok(out)
+    }
+}
+
+/// The bytes to forward for the request that `buffer` starts, or `None` while the blank line that
+/// ends its head has not arrived.
+fn screen_head(buffer: &[u8], gate: &LocalGate) -> Option<Result<Vec<u8>, Refusal>> {
+    let end = find_head_end(buffer)?;
+    let screened = std::str::from_utf8(&buffer[..end])
+        .map_err(|_| Refusal("request head is not valid utf-8"))
+        .and_then(|head| gate.screen(head));
+    Some(screened.map(|head| {
+        let mut out = head.into_bytes();
+        out.extend_from_slice(&buffer[end + 4..]);
+        out
+    }))
 }
 
 /// Splice the local client and the QUIC bi-stream: the client's request is
