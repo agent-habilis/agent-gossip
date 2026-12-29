@@ -1784,6 +1784,9 @@ async fn broadcast_status(
     habilis_network::ops::deliver_in_background(&message, bytes, state, context.sender).await
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
