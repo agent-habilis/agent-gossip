@@ -929,7 +929,8 @@ fn test_ready_gate_succeeds_when_serving() {
     let output: std::process::Output = command.output().expect("failed to run agent-gossip ready");
     assert!(
         output.status.success(),
-        "agent-gossip ready should exit 0 against a serving daemon\nlog:\n{}",
+        "agent-gossip ready should exit 0 against a serving daemon\nstderr:\n{}\nlog:\n{}",
+        String::from_utf8_lossy(&output.stderr),
         fs::read_to_string(&log).unwrap_or_default()
     );
 
@@ -998,7 +999,11 @@ fn second_daemon_refuses_a_state_file_already_in_use() {
         .arg(&state_file)
         .args(["--timeout-secs", "60"]);
     let output: std::process::Output = command.output().expect("failed to run agent-gossip ready");
-    assert!(output.status.success(), "the first daemon never came up");
+    assert!(
+        output.status.success(),
+        "the first daemon never came up\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     // Spawn rather than `output()`: a daemon that is *not* refused never
     // exits, so waiting on it would hang the suite instead of failing it.
@@ -1100,7 +1105,8 @@ fn test_ready_gate_waits_for_a_late_daemon() {
         .expect("agent-gossip ready never exited");
     assert!(
         output.status.success(),
-        "agent-gossip ready started before the daemon should still exit 0 once it serves\nlog:\n{}",
+        "agent-gossip ready started before the daemon should still exit 0 once it serves\nstderr:\n{}\nlog:\n{}",
+        String::from_utf8_lossy(&output.stderr),
         fs::read_to_string(&log).unwrap_or_default()
     );
 
