@@ -32,7 +32,7 @@ use super::seq_ledger::{SeqLedger, SeqVerdict};
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
-use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase, WorkWait};
+use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
@@ -196,7 +196,7 @@ impl TaskRecord {
     /// End the task as `end`. Stamping `last_activity` starts the freeze window the GC waits
     /// for, so a late leg is still recognized as a duplicate and not as an unknown task.
     pub(crate) fn close(&mut self, end: TaskEnd, now: Instant) {
-        self.phase = TaskPhase::Ended(end);
+        self.phase = self.phase.end(end);
         self.last_activity = now;
     }
 
@@ -1145,16 +1145,16 @@ pub(crate) fn reconcile_initiator(
     // answer with a newer seq that overtakes a large result still on its way moves the seq past
     // it, so the result lands as a replay; the worker reworks on this node's message anyway.
     if answers_latest && snapshot.seq == Some(rec.seqs.taken_in()) {
-        // A message of this node leaves the worker working, or where it was: any other phase at
-        // the same seq is no word the worker can give, and an approval is this node's own mark.
-        if matches!(phase, TaskPhase::Working(_)) && rec.phase != TaskPhase::Approved {
-            rec.phase = phase;
-        }
+        rec.phase = rec.phase.after_answer(phase);
         return None;
     }
     let SeqVerdict::New(seq) = rec.seqs.judge(snapshot.seq) else {
         return None;
     };
+    // Refused whole, as a snapshot that names no phase is: its seq stays open for the real leg, so
+    // the next beat with that seq asks again. A correct worker sends no such snapshot: its record
+    // leaves the offer in the same step that gives it a seq to state.
+    let phase = rec.phase.after_lost_legs(phase)?;
     rec.seqs.take_in(seq);
     // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
     // agent already knows. Read before the end clears the review.
@@ -1278,9 +1278,9 @@ pub(crate) fn note_follow_up_sent(
 pub(crate) fn note_approval_sent(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId) {
     if let Some(rec) = tasks
         .get_mut(task_id)
-        .filter(|rec| rec.role == TaskRole::Initiator && !rec.phase.is_ended())
+        .filter(|rec| rec.role == TaskRole::Initiator)
     {
-        rec.phase = TaskPhase::Approved;
+        rec.phase = rec.phase.approve();
     }
 }
 
@@ -1289,9 +1289,9 @@ pub(crate) fn note_approval_sent(tasks: &mut HashMap<TaskId, TaskRecord>, task_i
 pub(crate) fn take_back_approval(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId) {
     if let Some(rec) = tasks
         .get_mut(task_id)
-        .filter(|rec| rec.role == TaskRole::Initiator && rec.phase == TaskPhase::Approved)
+        .filter(|rec| rec.role == TaskRole::Initiator)
     {
-        rec.phase = TaskPhase::Working(WorkWait::Free);
+        rec.phase = rec.phase.withdraw_approval();
     }
 }
 
@@ -2655,6 +2655,7 @@ mod tests {
         let later = start + Duration::from_secs(5);
         for phase in [
             TaskPhase::Working(WorkWait::Free),
+            TaskPhase::Working(WorkWait::OnUser),
             TaskPhase::Parked,
             TaskPhase::Asked,
             TaskPhase::InReview,
