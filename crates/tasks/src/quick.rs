@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, thread};
 
 use crate::TaskOutcome;
 use crate::util::{self, Invocation, output};
@@ -7,6 +7,9 @@ use crate::util::{self, Invocation, output};
 const PROFILE: &str = "dev";
 
 const TEST_DIR: &str = "crates/agent-gossip/tests";
+
+/// Clippy has its own build folder, because cargo lets 1 command at a time use a folder.
+const CLIPPY_TARGET: &str = "target/quick-clippy";
 
 /// The test programs that start no daemon. They are file names, so that `--changed` sees that a
 /// crate reads these files and runs the tests of the task runner for an edit of one of them.
@@ -38,13 +41,19 @@ pub(crate) fn run(filter: Option<&str>) -> TaskOutcome {
 
 /// Both steps always run, so that a red in one hides no red in the other.
 fn steps(filter: Option<&str>) -> TaskOutcome {
-    output::status("Running", "clippy of the libraries and binaries");
-    let clippy = Invocation::cargo(["clippy", "--workspace", "--lib", "--bins"]);
-    let lint = clippy
-        .args(["--profile", PROFILE, "--", "-D", "warnings"])
-        .quiet()
-        .run();
-    let tested = test(filter);
+    use std::io::Write as _;
+
+    let (tested, (stdout, stderr, lint)) = thread::scope(|scope| {
+        let lint = scope.spawn(|| clippy().hold());
+        let tested = test(filter).map_err(|error| error.to_string());
+        (
+            tested,
+            lint.join().expect("the thread only waits for cargo"),
+        )
+    });
+    output::status("Ran", "clippy of the libraries and binaries");
+    anstream::stdout().write_all(&stdout)?;
+    anstream::stderr().write_all(&stderr)?;
 
     let mut failed = Vec::new();
     for (step, run) in [("clippy", lint), ("tests", tested)] {
@@ -57,6 +66,17 @@ fn steps(filter: Option<&str>) -> TaskOutcome {
     } else {
         Err(format!("quick failed: {}", failed.join(", ")).into())
     }
+}
+
+fn clippy() -> Invocation {
+    let clippy = Invocation::cargo(["clippy", "--workspace", "--lib", "--bins"]);
+    let folder = util::repo_root().join(CLIPPY_TARGET);
+    // The output goes to a pipe, so cargo must be told to keep the color.
+    clippy
+        .args(["--profile", PROFILE, "--color", "always", "--target-dir"])
+        .args([folder])
+        .args(["--", "-D", "warnings"])
+        .quiet()
 }
 
 fn test(filter: Option<&str>) -> TaskOutcome {

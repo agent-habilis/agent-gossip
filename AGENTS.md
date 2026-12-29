@@ -205,6 +205,8 @@ step reads runs nothing, and every other diff runs everything.
 `cargo task quick [name]` is the loop for an edit of the app, not the gate. It
 runs clippy of the libraries and binaries, the unit tests and the test programs
 that start no daemon, in the `dev` profile. A name that matches no test fails.
+Clippy runs at the same time as the tests, in `target/quick-clippy`, so its
+first run in a tree checks every crate again. Its output comes after the tests.
 The last line names what did not run.
 
 The suite shares one harness, the **`agent-gossip-test-fixtures`** crate

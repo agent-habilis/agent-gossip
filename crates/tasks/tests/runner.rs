@@ -1,12 +1,18 @@
 //! The built task runner against a stand-in for cargo, so no command does real work.
 
 use std::path::PathBuf;
-use std::process::{self, Command, Output};
-use std::sync::Mutex;
-use std::{env, fs};
+use std::process::{self, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
-/// Prints its arguments and its environment; its clippy fails.
-const FAKE_CARGO: &str = "#!/bin/sh\necho \"called $1\"\n/usr/bin/env\n[ \"$1\" != clippy ]\n";
+/// Prints its arguments and its environment. The subcommand that `FAKE_RED` names fails. With
+/// `FAKE_STAY` set, it notes its process id beside itself and stays.
+const FAKE_CARGO: &str = "#!/bin/sh\n\
+    if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
+    echo \"called $1\"\n\
+    /usr/bin/env\n\
+    [ \"$1\" != \"$FAKE_RED\" ]\n";
 
 /// A new folder that holds only the stand-in, removed on drop.
 struct FakeCargo {
@@ -34,13 +40,7 @@ impl Drop for FakeCargo {
     }
 }
 
-fn runner(args: &[&str]) -> Output {
-    // A fork that runs while a script is open for writing makes the start of the script fail.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .expect("no assert runs while a test has the turn");
-    let fake = FakeCargo::new(&args.join("-"));
+fn command(fake: &FakeCargo, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tasks"));
     command.args(args);
     // No other folder: with a stand-in that does not start, the real cargo would change the tree.
@@ -48,6 +48,22 @@ fn runner(args: &[&str]) -> Output {
     command.env("CARGO_PKG_NAME", "tasks");
     command.env("CARGO_MANIFEST_DIR", &fake.dir);
     command
+}
+
+/// A fork that runs while a script is open for writing makes the start of the script fail.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME
+        .lock()
+        .expect("a red test that had the turn makes the others red")
+}
+
+fn runner(args: &[&str], red: &str) -> Output {
+    let _turn = turn();
+    let fake = FakeCargo::new(&format!("{red}-{}", args.join("-")));
+    command(&fake, args)
+        .env("FAKE_RED", red)
         .output()
         .expect("cargo builds the runner before this test")
 }
@@ -64,24 +80,93 @@ fn calls_and_variables(output: &Output) -> String {
 
 #[test]
 fn a_child_of_the_runner_sees_no_variable_of_cargo_run() {
-    let seen = calls_and_variables(&runner(&["fmt"]));
+    let seen = calls_and_variables(&runner(&["fmt"], ""));
     assert_eq!(
         seen, "called fmt",
         "ring builds again when a variable differs, so main restarts before the first command"
     );
 }
 
-#[test]
-fn quick_runs_the_tests_after_a_red_clippy_and_fails() {
-    let output = runner(&["quick"]);
+/// Runs `quick` with 1 red step and returns what failed, after it saw both steps run.
+fn quick_with_a_red(step: &str) -> String {
+    let output = runner(&["quick"], step);
     let seen = calls_and_variables(&output);
-    assert_eq!(seen, "called clippy\ncalled test", "one red hides no other");
-    assert!(!output.status.success(), "a red clippy is still red");
+    assert_eq!(
+        seen, "called test\ncalled clippy",
+        "one red hides no other, and clippy is held back until the tests end"
+    );
+    assert!(!output.status.success(), "a red {step} is still red");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_red_clippy_with_green_tests_fails_and_names_clippy_only() {
+    let errors = quick_with_a_red("clippy");
+    assert!(errors.contains("clippy ("), "the red step: {errors}");
+    assert!(!errors.contains("tests ("), "the green step: {errors}");
+}
+
+#[test]
+fn red_tests_with_a_green_clippy_fail_and_name_the_tests_only() {
+    let errors = quick_with_a_red("test");
+    assert!(errors.contains("tests ("), "the red step: {errors}");
+    assert!(!errors.contains("clippy ("), "the green step: {errors}");
+}
+
+fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn signal(name: &str, process: &str) -> bool {
+    let mut kill = Command::new("/bin/kill");
+    kill.args(["-s", name, "--", process]).stderr(Stdio::null());
+    kill.status().expect("every unix has kill").success()
+}
+
+#[test]
+fn ctrl_c_ends_clippy_and_the_tests_that_run_at_the_same_time() {
+    use std::os::unix::process::CommandExt as _;
+
+    let _turn = turn();
+    let fake = FakeCargo::new("ctrl-c");
+    let mut quick = command(&fake, &["quick"]);
+    quick.env("FAKE_STAY", "1").process_group(0);
+    quick.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut runner = quick
+        .spawn()
+        .expect("cargo builds the runner before this test");
+    let pid_of = |step: &str| {
+        let text = fs::read_to_string(fake.dir.join(format!("cargo.{step}.pid"))).ok()?;
+        text.strip_suffix('\n').map(str::to_owned)
+    };
+    // Both ids exist only while both steps run.
+    let steps = [
+        wait_for("clippy", || pid_of("clippy")),
+        wait_for("tests", || pid_of("test")),
+    ];
+    // A terminal sends Ctrl-C to the whole process group.
+    assert!(
+        signal("INT", &format!("-{}", runner.id())),
+        "the group exists"
+    );
+    wait_for("end of the runner", || {
+        runner.try_wait().expect("the runner is a child")
+    });
+    for pid in steps {
+        wait_for("end of a step", || (!signal("0", &pid)).then_some(()));
+    }
 }
 
 #[test]
 fn a_filter_with_no_match_fails_and_a_red_clippy_does_not_hide_it() {
-    let output = runner(&["quick", "nothing_has_this_name"]);
+    let output = runner(&["quick", "nothing_has_this_name"], "clippy");
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "libtest would pass with 0 tests");
     for part in [
