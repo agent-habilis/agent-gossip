@@ -346,6 +346,7 @@ fn a_task_that_starts_programs_holds_the_target_and_cleans_nothing() {
         ("proptest", "test"),
         ("bench", "bench"),
         ("coverage", "llvm-cov"),
+        ("run", "run"),
     ] {
         let fake = FakeCargo::new(&format!("holds-{task}"));
         let mut run = command(&fake, &[task]);
@@ -376,18 +377,28 @@ fn an_e2e_run_holds_the_target_while_the_suite_uses_the_build() {
     let bun = fake.dir.join("bun");
     let script = "#!/bin/sh\n\
         [ $1 = --version ] && exit 0\n\
+        echo \"$CARGO_TARGET_DIR\" > \"${0%/bun}/suite.folder\"\n\
         echo $$ > \"${0%/bun}/suite.pid\"\n\
         exec /bin/sleep 60\n";
     fs::write(&bun, script).expect("the new folder is writable");
     fs::set_permissions(&bun, fs::Permissions::from_mode(0o755))
         .expect("this process owns the file");
+    // As `build.target-dir` in a config of cargo moves it, with no such value in the variable.
+    let moved = fake.dir.join("elsewhere");
     let mut run = command(&fake, &["e2e"]);
+    run.env("FAKE_TARGET", &moved);
     run.stdout(Stdio::null()).stderr(Stdio::null());
     let _runner = Group::spawn(&mut run);
     wait_for("the suite", || {
         fs::read_to_string(fake.dir.join("suite.pid")).ok()
     });
-    let lock = File::create(fake.dir.join("target/tasks.lock"));
+    let built_in = fs::read_to_string(fake.dir.join("suite.folder")).unwrap_or_default();
+    assert_eq!(
+        built_in.trim(),
+        moved.display().to_string(),
+        "a suite that builds elsewhere is not under the lock"
+    );
+    let lock = File::create(moved.join("tasks.lock"));
     assert!(
         lock.is_ok_and(|held| held.try_lock().is_err()),
         "a cleanup could remove the binary under the suite"

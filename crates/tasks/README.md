@@ -42,7 +42,7 @@ justification travels with the command.
 ## The tasks
 
 - `test`: the suite. Two runs at different `--test-threads`,
-  `--no-fail-fast`, then prunes stale `target/` artifacts.
+  `--no-fail-fast`.
 - `ci`: the full gate: `fmt --check` → clippy → rustdoc →
   tests.
 - `lint`: `cargo clippy --workspace --all-targets --features

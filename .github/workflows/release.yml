@@ -123,7 +123,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           commit=$(git rev-parse HEAD | cut -c1-7)
-          if ! grep -aqE "\($commit[0-9a-f]* dirty:" "target/$TARGET/release/agent-gossip"; then
+          if ! LC_ALL=C grep -aqE "\($commit[0-9a-f]* dirty:" "target/$TARGET/release/agent-gossip"; then
             echo "The $TARGET binary does not name commit $commit" >&2
             for asset in "agent-gossip-$TAG-$TARGET.tar.gz" "agent-gossip-$TAG-$TARGET.sha256"; do
               gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes ||

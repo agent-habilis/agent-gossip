@@ -190,8 +190,8 @@ fn main() -> ExitCode {
     }
 
     let cli = Cli::parse();
-    // Held to the end of a task that starts programs from the target folder. Not of `run`: its
-    // program stays.
+    // Held to the end of a task that starts programs from the target folder. Also of `run`: its
+    // program can start itself again by path, as the MCP server does for a daemon.
     let claim = if matches!(
         cli.task,
         Task::Quick { .. } | Task::Test { .. } | Task::Ci { .. }
@@ -199,7 +199,7 @@ fn main() -> ExitCode {
         Some(util::Claim::CleanFirst)
     } else if matches!(
         cli.task,
-        Task::Proptest | Task::Bench { .. } | Task::Coverage | Task::E2e { .. }
+        Task::Proptest | Task::Bench { .. } | Task::Coverage | Task::E2e { .. } | Task::Run { .. }
     ) {
         Some(util::Claim::Keep)
     } else {
