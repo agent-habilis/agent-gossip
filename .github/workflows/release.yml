@@ -97,6 +97,20 @@ jobs:
         with:
           name: man-pages
           path: man
+      # A binary that does not name the commit of its tag cannot be traced to it, and the step
+      # below builds and uploads in 1 go. It gets the same options here, so that it uses this build.
+      - name: Check the commit in the version
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add "$TARGET"
+          cargo build --release --bin agent-gossip --manifest-path crates/agent-gossip/Cargo.toml --target "$TARGET"
+          commit=$(git rev-parse --short HEAD)
+          version=$("target/$TARGET/release/agent-gossip" --version)
+          case "$version" in
+            *"($commit "*) ;;
+            *) echo "The binary says '$version', not commit $commit" >&2; exit 1 ;;
+          esac
       - uses: taiki-e/upload-rust-binary-action@v1
         with:
           bin: agent-gossip
