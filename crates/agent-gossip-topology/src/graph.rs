@@ -151,8 +151,8 @@ const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
 pub(crate) const CHAT: char = '\u{f0ede}';
 
-/// The rows of a card are the same for each peer, the last one with the progress of its open
-/// tasks.
+/// The rows of a card are the same for each peer. The last one has the progress of its open
+/// tasks, and is empty when it has none.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
     let is_observer = card.peer == 0;
@@ -218,11 +218,8 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
             status,
         ]
     };
-    // The row is there with no open task too: a card keeps its height.
-    if !is_observer {
-        let progress = topology.progress(card.peer);
-        let progress = progress.map_or_else(|| "–".to_owned(), dots);
-        rows.push(plain(TASKS, &progress));
+    if let Some(percent) = topology.progress(card.peer) {
+        rows.push(plain(TASKS, &dots(percent)));
     }
     View::div(props, rows)
 }

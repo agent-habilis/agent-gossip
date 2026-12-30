@@ -1237,11 +1237,16 @@ mod tests {
         ));
         let buffer = render_frame(&mut app, &mut LayoutState::new(), None, size).1;
         for card in &scene.layout.cards {
-            assert_fits_its_text(&buffer, (size.0, scene.offset), card);
+            let has_blank_row = card.peer != 0 && scene.topology.progress(card.peer).is_none();
+            assert_fits_its_text(&buffer, (size.0, scene.offset), (card, has_blank_row));
         }
     }
 
-    fn assert_fits_its_text(buffer: &ScreenBuffer, (width, offset): (i32, i32), card: &Card) {
+    fn assert_fits_its_text(
+        buffer: &ScreenBuffer,
+        (width, offset): (i32, i32),
+        (card, has_blank_row): (&Card, bool),
+    ) {
         let at = |row: i32, column: i32| {
             let at = (row - offset + 2) * width + column + 2;
             usize::try_from(at).expect("a cell")
@@ -1257,13 +1262,21 @@ mod tests {
             touches |= ends.iter().all(|column| !is_empty(*column));
         }
         assert!(touches, "{card:?}");
-        // No empty row at the top or at the bottom.
-        for row in [card.top + 1, card.top + card.height - 2] {
+        // No empty row at the top or at the bottom, but the one for the progress of a peer with no
+        // task.
+        for (row, is_blank) in [
+            (card.top + 1, false),
+            (card.top + card.height - 2, has_blank_row),
+        ] {
             let first = at(row, card.left + 1);
             let last =
                 first + usize::try_from(card.width - 2).expect("a card is wider than its border");
             let text = buffer.chars[first..last].concat();
-            assert!(!text.trim().is_empty(), "{card:?} at {row}");
+            assert_eq!(
+                text.trim().is_empty(),
+                is_blank,
+                "{card:?} at {row}: {text}"
+            );
         }
     }
 
@@ -1375,6 +1388,10 @@ mod tests {
             };
             let at = (card.top + row - offset + 2) * width + card.left + column + 2;
             let at = usize::try_from(at).expect("a cell");
+            // The row for the progress of a peer with no task has no text.
+            if buffer.chars[at].trim().is_empty() {
+                continue;
+            }
             let is_dim = buffer.attrs[at] & DIM != 0;
             assert_eq!(is_dim, is_wanted, "{card:?} at {row}");
         }
