@@ -24,6 +24,7 @@ pub(crate) async fn spawn_peer(resolved: Resolved) -> Result<GossipPeer, JsValue
     let driver = GossipDriver::new(inbox.clone());
     let node = Node::spawn(config, driver, None);
     let name = node.name().to_string();
+    let goodbye = node.goodbye_handle();
 
     Ok(GossipPeer {
         mesh_id,
@@ -31,5 +32,6 @@ pub(crate) async fn spawn_peer(resolved: Resolved) -> Result<GossipPeer, JsValue
         nickname: author.to_string(),
         inbox,
         node: RefCell::new(Some(node)),
+        goodbye,
     })
 }

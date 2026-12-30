@@ -21,6 +21,11 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
   broadcast(text: string): Promise<void>
   /** Withdraws the WebMCP session and frees the wasm peer. */
   leave(): Promise<void>
+  /**
+   * Says goodbye in the stack of a `pagehide` handler, which cannot await.
+   * It ends this peer: open a new one when the page comes back from the cache.
+   */
+  goodbye(): void
 }
 
 export interface JoinOptions {
@@ -51,6 +56,10 @@ function wrap(peer: GossipPeer): Joined {
       withdraw?.()
       await peer.leave()
       peer.free()
+    },
+    goodbye: () => {
+      withdraw?.()
+      peer.goodbye()
     },
   }
 
