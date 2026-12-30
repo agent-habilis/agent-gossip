@@ -169,6 +169,47 @@ fn a_result_keeps_the_chain_true() {
     );
 }
 
+/// A result that is here stays here, so its replay is never news again. With the proof above this holds
+/// over any number of steps: a result reaches the agent at most 1 time.
+#[kani::proof]
+#[kani::unwind(7)]
+fn a_result_that_is_here_stays_here() {
+    let before = any_chain();
+    let mut chain = before;
+    let held: u64 = any_seq();
+    kani::assume(before.holds(held));
+    chain.receive(any_seq(), kani::any::<bool>().then(any_seq));
+    kani::cover!(
+        held > before.floor && held <= chain.floor && chain.newest > chain.floor,
+        "the floor takes in the run of a result"
+    );
+    kani::cover!(
+        before.held_runs().count() == RUN_CAP && held > before.floor && held <= chain.floor,
+        "a full chain gives up a loss below a result"
+    );
+    assert!(chain.holds(held), "a replay of it would be news again");
+}
+
+/// The end names any result, and the state stays valid. A new hole is untold.
+#[kani::proof]
+#[kani::unwind(7)]
+fn an_end_hides_no_missing_result() {
+    let before = any_chain();
+    let mut chain = before;
+    let seq: u64 = any_seq();
+    chain.end_names(seq);
+    kani::cover!(chain.untold_gap().is_some(), "the end overtook its result");
+    kani::cover!(chain == before, "the last result is known");
+    assert!(
+        chain.is_valid(),
+        "the next event starts from a different state"
+    );
+    assert!(
+        seq <= before.newest || chain.untold_gap().is_some(),
+        "nobody would hear that the last result is missing"
+    );
+}
+
 /// A sign and a snapshot never open the approval.
 #[kani::proof]
 #[kani::unwind(7)]

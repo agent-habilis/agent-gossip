@@ -27,12 +27,12 @@ use habilis_network::ops::blob::ContentId;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Message, MessageKind, Nickname, UnixSecs};
 
-use super::extensions::META_SEQ;
+use super::extensions::{META_PREV_RESULT, META_SEQ};
 use super::seq_ledger::{SeqLedger, SeqVerdict};
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
-use crate::a2a::result_chain::ResultGap;
+use crate::a2a::result_chain::{ResultChain, ResultGap};
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
@@ -234,14 +234,27 @@ impl TaskRecord {
         !self.phase.is_ended() && left_after && results.untold_gap().is_some()
     }
 
+    /// Whether a result of `peer_key` that arrives behind the end is still for the agent: the worker
+    /// ended its own task, so the content is the work that the end speaks of. A canceled task wants
+    /// none.
+    fn takes_result_after_end(&self, peer_key: &AuthorKey) -> bool {
+        self.role == TaskRole::Initiator
+            && self.peer_key == *peer_key
+            && self.phase != TaskPhase::Ended(TaskEnd::Canceled)
+    }
+
     /// Whether the task waits on the review of the result `seq` of the peer.
     fn has_in_review(&self, seq: u64) -> bool {
         self.phase == TaskPhase::InReview && self.seqs.results().newest() == seq
     }
 
-    /// The text that a reaped record keeps: only an end that this node owes is sent again.
-    fn owed_note(&self) -> Option<String> {
-        self.end_note().filter(|_| owes_end(self))
+    /// What a reaped record keeps of its end. Only an end that this node owes is sent again, so the
+    /// text of another one goes.
+    fn owed_end(&self) -> OwedEnd {
+        OwedEnd {
+            note: self.end_note().filter(|_| owes_end(self)),
+            last_result: self.seqs.own_result(),
+        }
     }
 
     /// The A2A state of the task, as the wire shows it.
@@ -439,7 +452,7 @@ struct Facts {
     /// sequence. A beat repeats the seq of the last leg of its worker, and takes no place in the
     /// sequence.
     seq: Option<u64>,
-    /// The result before this one, on a result whose worker names it.
+    /// The result before this leg, on a result or an end whose worker names it.
     previous: Option<u64>,
     /// The note of a status leg, which is what the worker said last: a check-in's text, or the
     /// question it asked.
@@ -489,13 +502,20 @@ fn facts_of_frame(frame: &Authored, mine: bool, now: Instant) -> Option<Facts> {
                 }
                 facts.text = status_update_params::status_text(&payload);
                 facts.seq = status_update_params::status_seq(&payload);
+                facts.previous = status_update_params::previous_result(
+                    payload.metadata.as_ref(),
+                    &payload.task_id,
+                );
                 facts.kind = LegKind::Status(payload.status.state);
             }
         }
         wire::ARTIFACT => {
             if let Ok(payload) = status_update_params::artifact_payload(frame) {
                 facts.seq = status_update_params::artifact_seq(&payload);
-                facts.previous = status_update_params::previous_result(&payload);
+                facts.previous = status_update_params::previous_result(
+                    payload.metadata.as_ref(),
+                    &payload.task_id,
+                );
             }
         }
         _ => return None,
@@ -609,7 +629,7 @@ pub(crate) fn apply_leg(
             .is_some_and(|rec| rec.misses_result(facts.seq));
     // Counted before the phase moves, so that a result with no place moves nothing.
     let (is_news, untold) = if fresh || late_result {
-        count_leg(&mut seqs, task_id, &facts, mine)
+        count_leg(&mut seqs, &facts, mine)
     } else {
         (false, None)
     };
@@ -630,6 +650,12 @@ pub(crate) fn apply_leg(
     // before it: only the leg that closes a task still moves its record. A leg that the state
     // machine does not accept is no news and takes no seq in.
     let non_terminal = !matches!(facts.kind, LegKind::Status(state) if state.is_terminal());
+    if reach == Reach::Finished
+        && late_result
+        && let Some(applied) = result_after_end(tasks, (task_id, peer_key), &facts)
+    {
+        return applied;
+    }
     if reach == Reach::Finished && non_terminal && !mine {
         let resend = tasks
             .get(task_id)
@@ -645,6 +671,9 @@ pub(crate) fn apply_leg(
     if reach == Reach::Live
         && let Some(record) = tasks.get_mut(task_id)
     {
+        if !mine {
+            log_result(task_id, record.seqs.results(), &facts, is_news);
+        }
         record.seqs = seqs;
     }
     let from_peer_beat = facts.kind == LegKind::Beat && !mine;
@@ -678,33 +707,31 @@ pub(crate) fn apply_leg(
 
 /// Count the seq of a leg on the side that sent it. A beat takes none. Says whether the leg is news
 /// still, and which gap the agent must hear of before it.
-fn count_leg(
-    seqs: &mut SeqLedger,
-    task_id: &TaskId,
-    facts: &Facts,
-    mine: bool,
-) -> (bool, Option<ResultGap>) {
+fn count_leg(seqs: &mut SeqLedger, facts: &Facts, mine: bool) -> (bool, Option<ResultGap>) {
     let Some(seq) = facts.seq else {
         return (true, None);
     };
     match facts.kind {
         LegKind::Artifact if mine => seqs.apply_result(seq),
-        LegKind::Artifact => return take_in_result(seqs, task_id, (seq, facts.previous)),
+        LegKind::Artifact => return seqs.take_in_result(seq, facts.previous),
         LegKind::Beat => {}
         LegKind::Offer | LegKind::Text | LegKind::Status(_) if mine => seqs.apply(seq),
+        LegKind::Status(state) if state.is_terminal() => {
+            seqs.take_in_end(seq, facts.previous);
+        }
         LegKind::Offer | LegKind::Text | LegKind::Status(_) => seqs.take_in(seq),
     }
     (true, None)
 }
 
-/// Take in a result of the peer that is not here. The log says when a result is dropped, and when its
-/// name is wrong.
-fn take_in_result(
-    seqs: &mut SeqLedger,
-    task_id: &TaskId,
-    (seq, named): (u64, Option<u64>),
-) -> (bool, Option<ResultGap>) {
-    if named.is_some_and(|named| !seqs.results().fits(seq, named)) {
+/// Log a result of the peer that is dropped, and one whose name is wrong. `before` is the chain that
+/// it arrived at. Only a leg that the record accepts comes here: any other one is not worth a line.
+fn log_result(task_id: &TaskId, before: ResultChain, facts: &Facts, is_news: bool) {
+    let missed = facts.seq.filter(|seq| !before.holds(*seq));
+    let Some(seq) = missed.filter(|_| facts.kind == LegKind::Artifact) else {
+        return;
+    };
+    if let Some(named) = facts.previous.filter(|named| !before.fits(seq, *named)) {
         tracing::warn!(
             target: "agent_gossip::a2a",
             %task_id,
@@ -713,7 +740,6 @@ fn take_in_result(
             "a result names one before it, but this node knows of a later one"
         );
     }
-    let (is_news, gap) = seqs.take_in_result(seq, named);
     if !is_news {
         tracing::warn!(
             target: "agent_gossip::a2a",
@@ -722,7 +748,6 @@ fn take_in_result(
             "a late result was dropped: too many results of the task are missing"
         );
     }
-    (is_news, gap)
 }
 
 /// What a beat of the peer that states `beat_seq` asks of this node.
@@ -741,6 +766,31 @@ fn beat_action(rec: &mut TaskRecord, beat_seq: Option<u64>, now: Instant) -> Opt
 fn missing_result(tasks: &HashMap<TaskId, TaskRecord>, task_id: &TaskId) -> Option<u64> {
     let results = tasks.get(task_id)?.seqs.results();
     results.gap().map(|gap| gap.missing)
+}
+
+/// Take in a result that arrives behind the end of its task. The frozen record keeps its phase and
+/// its clocks, and only the chain of the results moves.
+fn result_after_end(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    (task_id, peer_key): (&TaskId, &AuthorKey),
+    facts: &Facts,
+) -> Option<Applied> {
+    let seq = facts.seq?;
+    let record = tasks
+        .get_mut(task_id)
+        .filter(|rec| rec.takes_result_after_end(peer_key))?;
+    let before = record.seqs.results();
+    let (is_news, untold) = record.seqs.take_in_result(seq, facts.previous);
+    log_result(task_id, before, facts, is_news);
+    if !is_news {
+        return Some(Applied::NONE);
+    }
+    let missing = missing_result(tasks, task_id);
+    Some(Applied {
+        news: true,
+        leg_news: LegNews::OlderResult { seq, missing },
+        action: untold.map(LegAction::TellMissingResult),
+    })
 }
 
 /// Whether a beat that repeats the seq `beat_seq` shows a leg that this node never took in, on a
@@ -1109,6 +1159,16 @@ pub(crate) fn tick_checkins(app: &mut A2aApp) {
     }
 }
 
+/// What an end says beside its state and its seq.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OwedEnd {
+    /// The text of the end, so that the peer still learns the reason. It has at most
+    /// `TASK_STATUS_TEXT_MAX_CHARS` characters, and the mark of a cut text after them.
+    pub note: Option<String>,
+    /// The seq of the last result of this node, and 0 for none.
+    pub last_result: u64,
+}
+
 /// What a reaped task keeps: enough to answer its own peer's `GetTask`, not
 /// the full record.
 pub(crate) struct ClosedTask {
@@ -1119,9 +1179,8 @@ pub(crate) struct ClosedTask {
     /// The seq of the last leg that this node sent in the task, so that its snapshot still
     /// tells a peer how far the task got, and an end that it sends again keeps its place.
     pub seq: u64,
-    /// The text of an end that this node owes, so that the peer still learns the reason. It has at
-    /// most `TASK_STATUS_TEXT_MAX_CHARS` characters, and it goes when `ClosedTasks` drops the task.
-    pub note: Option<String>,
+    /// The rest of the end. It goes when `ClosedTasks` drops the task.
+    pub owed: OwedEnd,
 }
 
 impl ClosedTask {
@@ -1215,6 +1274,8 @@ pub(crate) struct Snapshot {
     pub(crate) text: Option<status_update_params::CappedText>,
     pub(crate) waiting: Waiting,
     pub(crate) review: bool,
+    /// The last result of the worker, on a task that is over.
+    pub(crate) last_result: Option<u64>,
 }
 
 /// The value cluster [`reconcile_initiator`] needs beyond its `tasks` registry handle.
@@ -1300,6 +1361,8 @@ pub(crate) fn reconcile_initiator(
     let phase = rec.phase.after_lost_legs(phase)?;
     if phase == TaskPhase::InReview {
         rec.seqs.miss_result(seq);
+    } else if phase.is_ended() {
+        rec.seqs.take_in_end(seq, snapshot.last_result);
     } else {
         rec.seqs.take_in(seq);
     }
@@ -1641,37 +1704,43 @@ fn phase_leg(kind: LegKind, wait: Waiting) -> PhaseLeg {
     }
 }
 
-/// The ends that this node owes now: for each task that a beat showed unfinished at the peer, the
-/// terminal status of the task, with the seq of the leg that ended it. A task that this node no
-/// longer holds, or did not end by a leg of its own, owes nothing.
+/// An end that this node sends again.
+#[derive(Debug, PartialEq, Eq)]
+struct EndLeg {
+    task_id: TaskId,
+    peer_key: AuthorKey,
+    state: TaskState,
+    /// The seq of the leg that ended the task.
+    seq: u64,
+    end: OwedEnd,
+}
+
+/// The ends that this node owes now: 1 for each task that a beat showed unfinished at the peer. A
+/// task that this node no longer holds, or did not end by a leg of its own, owes nothing.
 fn owed_end_legs(
     tasks: &HashMap<TaskId, TaskRecord>,
     closed: &ClosedTasks,
     owed: &[(TaskId, AuthorKey)],
-) -> Vec<(TaskId, AuthorKey, TaskState, u64)> {
+) -> Vec<EndLeg> {
     owed.iter()
         .filter_map(|(task_id, peer_key)| {
-            let from_record = tasks
-                .get(task_id)
-                .filter(|rec| owes_end(rec))
-                .map(TaskRecord::held);
+            let from_record = tasks.get(task_id).filter(|rec| owes_end(rec)).map(|rec| {
+                let (state, seq) = rec.held();
+                (state, seq, rec.owed_end())
+            });
             let reaped = closed.get(task_id).filter(|reaped| reaped.owes_end());
-            let from_reaped: Option<(TaskState, u64)> =
-                reaped.map(|reaped| (reaped.state(), reaped.seq));
-            let (state, seq) = from_record.or(from_reaped)?;
-            Some((task_id.clone(), *peer_key, state, seq))
+            let from_reaped: Option<(TaskState, u64, OwedEnd)> =
+                reaped.map(|reaped| (reaped.state(), reaped.seq, reaped.owed.clone()));
+            let (state, seq, end) = from_record.or(from_reaped)?;
+            Some(EndLeg {
+                task_id: task_id.clone(),
+                peer_key: *peer_key,
+                state,
+                seq,
+                end,
+            })
         })
         .collect()
-}
-
-/// The text of the end that this node sends again.
-fn owed_end_note(
-    tasks: &HashMap<TaskId, TaskRecord>,
-    closed: &ClosedTasks,
-    task_id: &TaskId,
-) -> Option<String> {
-    let from_record = tasks.get(task_id).and_then(TaskRecord::owed_note);
-    from_record.or_else(|| closed.get(task_id)?.note.clone())
 }
 
 /// Build, sign, and start delivering a directed status frame without awaiting `Delivered::Pending`
@@ -1708,20 +1777,22 @@ pub(crate) async fn send_owed_ends(
 ) {
     let owed = app.take_owed_ends();
     let legs = owed_end_legs(&app.tasks, &app.closed_tasks, &owed);
-    for (task_id, peer_key, ended, seq) in &legs {
-        let mut metadata = serde_json::json!({});
-        metadata[META_SEQ] = (*seq).into();
-        let note = owed_end_note(&app.tasks, &app.closed_tasks, task_id);
+    for leg in &legs {
+        let (task_id, peer_key) = (&leg.task_id, &leg.peer_key);
+        let metadata = serde_json::json!({
+            META_SEQ: leg.seq,
+            META_PREV_RESULT: leg.end.last_result,
+        });
         let update = status_update_params::status_update(
             context.mesh,
             status_update_params::StatusUpdateParams {
                 task_id,
-                state: *ended,
-                note: note.as_deref(),
+                state: leg.state,
+                note: leg.end.note.as_deref(),
                 metadata: Some(metadata),
             },
         );
-        if *ended == TaskState::Canceled {
+        if leg.state == TaskState::Canceled {
             let sent_at = Instant::now();
             if let Some(sent) = deliver_status(state, context, peer_key, &update).await {
                 app.note_sent_ref(&sent.0, peer_key);
@@ -1776,6 +1847,11 @@ pub(crate) async fn tick_task_sweep(
 ) {
     let now = Instant::now();
     let timeout = Duration::from_secs(task_timeout_secs());
+    // Before the reap, which forgets what is missing.
+    let wait = timeout.min(Duration::from_secs(task_keepalive_secs()));
+    for gap in results_missing_after_end(&mut app.tasks, now, wait) {
+        out.task_gap(&gap);
+    }
     let (expired, reaped) = sweep_registry(&mut app.tasks, &mut app.closed_tasks, now, timeout);
 
     for (task_id, peer_key) in &expired {
@@ -1804,6 +1880,30 @@ pub(crate) async fn tick_task_sweep(
     for task_id in &reaped {
         tracing::info!(target: "agent_gossip::a2a", %task_id, "task reaped");
     }
+}
+
+/// The notices for each task that its worker ended more than `wait` ago, with a result that has not
+/// arrived. The end can overtake its result, and no beat follows an end, so a time limit stands for
+/// the beat. A canceled task wants no result.
+fn results_missing_after_end(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    now: Instant,
+    wait: Duration,
+) -> Vec<GapNotice> {
+    let due: Vec<TaskId> = in_opening_order(tasks)
+        .into_iter()
+        .filter(|(_, rec)| {
+            matches!(rec.phase, TaskPhase::Ended(end) if end != TaskEnd::Canceled)
+                && now.duration_since(rec.last_activity) >= wait
+        })
+        .map(|(task_id, _)| task_id.clone())
+        .collect();
+    due.iter()
+        .filter_map(|task_id| {
+            let gap = tasks.get_mut(task_id)?.seqs.tell_results()?;
+            missing_result_notice(tasks, task_id, gap)
+        })
+        .collect()
 }
 
 /// The registry half of [`tick_task_sweep`]: cancel what has gone idle, then
@@ -1852,7 +1952,7 @@ fn sweep_registry(
                     role: rec.role,
                     end,
                     seq: rec.seqs.applied(),
-                    note: rec.owed_note(),
+                    owed: rec.owed_end(),
                 },
             );
             reaped.push(task_id.clone());
@@ -2233,6 +2333,7 @@ mod tests {
             text: None,
             waiting: Waiting::Nobody,
             review: false,
+            last_result: None,
         }
     }
 
@@ -3487,6 +3588,10 @@ mod tests {
             (false, None),
             "the agent has it"
         );
+        assert!(
+            !receive(&mut tasks, &result_after(2, 3)).news,
+            "the agent has the results behind the loss that was given up too"
+        );
 
         let approvable =
             |held: &HashMap<TaskId, TaskRecord>| held[&tid()].seqs.results().approvable();
@@ -3586,10 +3691,39 @@ mod tests {
 
         assert!(tasks.is_empty(), "the sweep reaped the task");
         assert_eq!(
-            super::owed_end_note(&tasks, &reaped, &tid()).as_deref(),
+            reaped
+                .get(&tid())
+                .and_then(|kept| kept.owed.note.as_deref()),
             Some("the disk is full"),
             "the end that is sent again has no reason"
         );
+    }
+
+    /// The end leg itself decides the text: the last check-in is no reason of an end.
+    #[test]
+    fn a_reaped_task_keeps_the_words_of_its_end_leg_and_not_of_the_check_in() {
+        let start = Instant::now();
+        let timeout = Duration::from_secs(1);
+        let parties = ("worker-bot", "calm-otter");
+        for note in [Some("the disk is full"), None] {
+            let mut tasks = task_we_serve(start);
+            let checkin = checkin_leg_between(parties, "builds the parser", "30", Waiting::Nobody);
+            ingest_own_frame(&mut tasks, &checkin);
+            assert!(
+                tasks[&tid()].status_text.is_some(),
+                "the check-in left its text"
+            );
+            ingest_own_frame(&mut tasks, &own_end_leg(note));
+            let mut reaped = closed();
+            super::sweep_registry(&mut tasks, &mut reaped, later(start, timeout * 90), timeout);
+
+            let kept = reaped.get(&tid()).expect("the sweep reaped the task");
+            assert_eq!(
+                kept.owed.note.as_deref(),
+                note,
+                "the peer would read other words than the leg had"
+            );
+        }
     }
 
     /// Only an end that this node sends again needs its text: the peer sent the other ones.
@@ -3606,7 +3740,7 @@ mod tests {
 
         let kept = reaped.get(&tid()).expect("the sweep reaped the task");
         assert_eq!(
-            kept.note, None,
+            kept.owed.note, None,
             "nobody reads it again, so it only costs memory"
         );
     }
@@ -3626,25 +3760,174 @@ mod tests {
                     role: TaskRole::Receiver,
                     end: TaskEnd::Failed,
                     seq: 8,
-                    note: Some("the disk is full".to_owned()),
+                    owed: super::OwedEnd {
+                        note: Some("the disk is full".to_owned()),
+                        last_result: 6,
+                    },
                 },
             );
         }
-        let owed = [forgotten.clone(), tid()].map(|task_id| (task_id, peer_key("calm-otter")));
+        let owed = [forgotten, tid()].map(|task_id| (task_id, peer_key("calm-otter")));
         let tasks = HashMap::new();
 
         let legs = super::owed_end_legs(&tasks, &reaped, &owed);
-        let sent: Vec<&TaskId> = legs.iter().map(|leg| &leg.0).collect();
-        assert_eq!(sent, [&tid()], "the forgotten task sends nothing");
-        assert_eq!(
-            super::owed_end_note(&tasks, &reaped, &forgotten),
-            None,
-            "its text is gone"
+        let expected = super::EndLeg {
+            task_id: tid(),
+            peer_key: peer_key("calm-otter"),
+            state: TaskState::Failed,
+            seq: 8,
+            end: super::OwedEnd {
+                note: Some("the disk is full".to_owned()),
+                last_result: 6,
+            },
+        };
+        assert_eq!(legs, [expected], "the forgotten task sends nothing");
+    }
+
+    /// The end that this node owes when it has no text and no result.
+    fn bare_end(state: TaskState, seq: u64) -> super::EndLeg {
+        super::EndLeg {
+            task_id: tid(),
+            peer_key: peer_key("calm-otter"),
+            state,
+            seq,
+            end: super::OwedEnd::default(),
+        }
+    }
+
+    /// The end with `seq` of the worker, which names `last` as its last result.
+    fn end_after(state: TaskState, last: u64, seq: u64) -> Message {
+        let metadata = serde_json::json!({ "mesh:seq": seq, "mesh:prev_result": last });
+        raw_status_frame(state, Some(metadata))
+    }
+
+    /// The notices of a sweep `wait` after the end of the task.
+    fn signs_after(
+        tasks: &mut HashMap<TaskId, TaskRecord>,
+        wait: Duration,
+    ) -> Vec<super::GapNotice> {
+        let ended_at = tasks[&tid()].last_activity;
+        super::results_missing_after_end(tasks, later(ended_at, wait), Duration::from_secs(30))
+    }
+
+    /// The end names result 1, which is lost. The agent hears it 1 time, after the wait, for each way
+    /// in which a worker ends its task, and never for a cancel.
+    #[test]
+    fn an_end_with_a_lost_result_is_told_after_the_wait() {
+        for (state, is_told) in ENDS {
+            for by_snapshot in [false, true] {
+                let mut tasks = working_task_we_opened(Instant::now());
+                end_behind_result_1(&mut tasks, state, by_snapshot);
+                let row = format!("{state:?}, snapshot {by_snapshot}");
+                assert_eq!(tasks[&tid()].state(), state, "{row}");
+                assert_told_after_the_wait(&mut tasks, is_told, &row);
+            }
+        }
+    }
+
+    /// The end has seq 2 and names result 1. The leg of the end brings it, or a snapshot shows it.
+    fn end_behind_result_1(
+        tasks: &mut HashMap<TaskId, TaskRecord>,
+        state: TaskState,
+        by_snapshot: bool,
+    ) {
+        if !by_snapshot {
+            receive(tasks, &end_after(state, 1, 2));
+            return;
+        }
+        let snapshot = super::Snapshot {
+            last_result: Some(1),
+            ..snapshot_at(state, 2)
+        };
+        take_snapshot(tasks, snapshot);
+    }
+
+    /// Each end, and whether the agent still wants the result that came before it.
+    const ENDS: [(TaskState, bool); 4] = [
+        (TaskState::Completed, true),
+        (TaskState::Failed, true),
+        (TaskState::Rejected, true),
+        (TaskState::Canceled, false),
+    ];
+
+    fn assert_told_after_the_wait(
+        tasks: &mut HashMap<TaskId, TaskRecord>,
+        is_told: bool,
+        row: &str,
+    ) {
+        let early = signs_after(tasks, Duration::from_secs(29));
+        assert!(early.is_empty(), "the result can still arrive: {row}");
+        let told = signs_after(tasks, Duration::from_secs(30));
+        let missing: Vec<Option<u64>> = told.iter().map(|gap| gap.missing_result).collect();
+        let expected = is_told.then_some(Some(1));
+        assert_eq!(missing, Vec::from_iter(expected), "{row}");
+        let again = signs_after(tasks, Duration::from_secs(31));
+        assert!(again.is_empty(), "the agent hears it 1 time: {row}");
+    }
+
+    /// The result that the end overtook reaches the agent 1 time, before the sign or after it. A
+    /// canceled task and another peer give nothing.
+    #[test]
+    fn a_result_behind_its_end_reaches_the_agent() {
+        for (state, is_news) in ENDS {
+            for wait in [Duration::ZERO, Duration::from_secs(30)] {
+                let mut tasks = working_task_we_opened(Instant::now());
+                receive(&mut tasks, &end_after(state, 1, 2));
+                signs_after(&mut tasks, wait);
+                let foreign = result_of_a_stranger(&mut tasks);
+                assert!(!foreign.news, "a stranger has no result in this task");
+                let late = receive(&mut tasks, &result_after(0, 1));
+                assert_eq!(late.news, is_news, "{state:?}, a sweep after {wait:?}");
+                assert_eq!(tasks[&tid()].state(), state, "the end stays");
+                let second = receive(&mut tasks, &result_after(0, 1));
+                assert!(!second.news, "the agent gets it 1 time");
+                let signs = signs_after(&mut tasks, Duration::from_secs(60));
+                assert!(signs.is_empty(), "nothing is missing: {state:?}");
+            }
+        }
+    }
+
+    fn result_of_a_stranger(tasks: &mut HashMap<TaskId, TaskRecord>) -> super::Applied {
+        super::apply_leg(
+            tasks,
+            &closed(),
+            super::Leg {
+                task_id: &tid(),
+                peer_key: &peer_key("some-stranger"),
+                peer: None,
+                source: super::LegSource::Frame(&authored_by("some-stranger", &result_after(0, 1))),
+                mine: false,
+                now: Instant::now(),
+            },
+        )
+    }
+
+    /// The limit of the late result: the reaped record holds no chain, so nothing tells a late result
+    /// from a replay.
+    #[test]
+    fn a_result_behind_its_end_is_dropped_after_the_reap() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        receive(&mut tasks, &end_after(TaskState::Completed, 1, 2));
+        let ended_at = tasks[&tid()].last_activity;
+        let second = Duration::from_secs(1);
+        let mut reaped = closed();
+        super::sweep_registry(&mut tasks, &mut reaped, later(ended_at, second * 2), second);
+        let late = receive_with(&mut tasks, &reaped, &tid(), &result_after(0, 1));
+        assert!(!late.news, "a reaped task has no place for it");
+    }
+
+    fn take_snapshot(tasks: &mut HashMap<TaskId, TaskRecord>, snapshot: super::Snapshot) {
+        let notice = super::reconcile_initiator(
+            tasks,
+            super::ReconcileParams {
+                task_id: &tid(),
+                peer_key: &peer_key("calm-otter"),
+                snapshot,
+                now: Instant::now(),
+                answers_latest: false,
+            },
         );
-        assert!(
-            super::owed_end_note(&tasks, &reaped, &tid()).is_some(),
-            "the task that is still kept has its reason"
-        );
+        assert!(notice.is_some(), "the agent hears of the end");
     }
 
     /// The initiator sends no result, so one from it is nothing that this node waits for.
@@ -4170,41 +4453,19 @@ mod tests {
         );
     }
 
-    /// `GetTask` and the notice of a gap state the text of the record as what the worker said last.
-    /// The leg of an end closes the record before its text is read.
-    #[test]
-    fn the_text_of_an_own_end_replaces_the_text_of_the_last_check_in() {
+    /// The leg by which the worker of `tid()` fails its task.
+    fn own_end_leg(note: Option<&str>) -> Message {
         let mesh = habilis_network::protocol::MeshId::from("test");
-        let mut tasks = task_we_serve(Instant::now());
-        let ingest_own = |registry: &mut HashMap<TaskId, TaskRecord>, frame: &Message| {
-            super::ingest(
-                registry,
-                IngestLegParams {
-                    frame: &authored_by("worker-bot", frame),
-                    task_id: &tid(),
-                    mine: true,
-                    now: Instant::now(),
-                },
-            );
-        };
-        let parties = ("worker-bot", "calm-otter");
-        let checkin = checkin_leg_between(parties, "builds the parser", "30", Waiting::Nobody);
-        ingest_own(&mut tasks, &checkin);
-        assert_eq!(
-            tasks[&tid()].status_text.as_deref(),
-            Some("builds the parser"),
-            "the record holds the check-in that the end must replace"
-        );
         let end = status_update_params::status_update(
             &mesh,
             status_update_params::StatusUpdateParams {
                 task_id: &tid(),
                 state: TaskState::Failed,
-                note: Some("the disk is full"),
+                note,
                 metadata: Some(stamped(None)),
             },
         );
-        let end_leg = Message::new_app(
+        Message::new_app(
             &mesh,
             &Nickname::from("worker-bot"),
             habilis_network::protocol::AppFrameParams::new(
@@ -4216,8 +4477,35 @@ mod tests {
                 )
                 .expect("a test value serializes to JSON"),
             ),
+        )
+    }
+
+    fn ingest_own_frame(tasks: &mut HashMap<TaskId, TaskRecord>, frame: &Message) {
+        super::ingest(
+            tasks,
+            IngestLegParams {
+                frame: &authored_by("worker-bot", frame),
+                task_id: &tid(),
+                mine: true,
+                now: Instant::now(),
+            },
         );
-        ingest_own(&mut tasks, &end_leg);
+    }
+
+    /// `GetTask` and the notice of a gap state the text of the record as what the worker said last.
+    /// The leg of an end closes the record before its text is read.
+    #[test]
+    fn the_text_of_an_own_end_replaces_the_text_of_the_last_check_in() {
+        let mut tasks = task_we_serve(Instant::now());
+        let parties = ("worker-bot", "calm-otter");
+        let checkin = checkin_leg_between(parties, "builds the parser", "30", Waiting::Nobody);
+        ingest_own_frame(&mut tasks, &checkin);
+        assert_eq!(
+            tasks[&tid()].status_text.as_deref(),
+            Some("builds the parser"),
+            "the record holds the check-in that the end must replace"
+        );
+        ingest_own_frame(&mut tasks, &own_end_leg(Some("the disk is full")));
         let rec = &tasks[&tid()];
         assert_eq!(
             rec.state(),
@@ -4434,6 +4722,32 @@ mod tests {
             rec.end_note().as_deref(),
             Some("the log is\n[the rest of this text was cut]"),
             "the peer has no other sign of the cut"
+        );
+    }
+
+    /// The end that is sent again is longer than the cap by its mark. The peer cuts it at the same
+    /// place, so its record holds the text with no mark, and says itself that the text was cut.
+    #[test]
+    fn a_cut_text_that_is_sent_again_has_1_mark() {
+        const MARK: &str = "[the rest of this text was cut]";
+        let cap = |raw: &str| status_update_params::capped_text(raw, TASK_STATUS_TEXT_MAX_CHARS);
+        let mut tasks = task_we_serve(Instant::now());
+        let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
+        rec.close(TaskEnd::Failed, Instant::now());
+        rec.set_status_text(cap(&"x".repeat(TASK_STATUS_TEXT_MAX_CHARS * 2)).as_ref());
+        let sent = rec.end_note().expect("the worker gave a long reason");
+        assert_eq!(
+            sent.matches(MARK).count(),
+            1,
+            "the peer would not know of the cut"
+        );
+
+        let received = cap(&sent).expect("the text is not blank");
+        assert!(received.truncated, "the cut of the first copy got lost");
+        assert_eq!(
+            received.text.matches(MARK).count(),
+            0,
+            "the mark is past the cap"
         );
     }
 
@@ -5146,7 +5460,7 @@ mod tests {
                     role: TaskRole::Initiator,
                     end: TaskEnd::Failed,
                     seq: 0,
-                    note: None,
+                    owed: super::OwedEnd::default(),
                 },
             );
         }
@@ -6195,7 +6509,7 @@ mod tests {
         let owed = vec![(tid(), peer_key("calm-otter"))];
         assert_eq!(
             super::owed_end_legs(&tasks, &closed(), &owed),
-            vec![(tid(), peer_key("calm-otter"), TaskState::Canceled, 5)],
+            vec![bare_end(TaskState::Canceled, 5)],
             "the end that is sent again carries the seq of the cancel that the worker missed"
         );
     }
@@ -6588,7 +6902,7 @@ mod tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Canceled,
                 seq: 4,
-                note: None,
+                owed: super::OwedEnd::default(),
             },
         );
         assert_eq!(
@@ -6618,7 +6932,7 @@ mod tests {
                 role: TaskRole::Receiver,
                 end: TaskEnd::Completed,
                 seq: 8,
-                note: None,
+                owed: super::OwedEnd::default(),
             },
         );
         let applied = receive_with(&mut tasks, &reaped, &tid(), &beat_with_progress(10, 3));
@@ -6631,7 +6945,7 @@ mod tests {
         let legs = super::owed_end_legs(&tasks, &reaped, &owed);
         assert_eq!(
             legs,
-            vec![(tid(), peer_key("calm-otter"), TaskState::Completed, 8)],
+            vec![bare_end(TaskState::Completed, 8)],
             "the end repeats the leg that ended the task, seq included"
         );
         let _ = start;
@@ -6670,7 +6984,7 @@ mod tests {
         let owed = vec![(tid(), peer_key("calm-otter"))];
         assert_eq!(
             super::owed_end_legs(&tasks, &closed(), &owed),
-            vec![(tid(), peer_key("calm-otter"), TaskState::Completed, 2)],
+            vec![bare_end(TaskState::Completed, 2)],
             "the end that is owed shows the seq of the state held"
         );
 
@@ -6981,7 +7295,7 @@ mod tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 0,
-                note: None,
+                owed: super::OwedEnd::default(),
             },
         );
 

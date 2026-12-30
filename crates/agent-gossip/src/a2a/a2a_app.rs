@@ -23,7 +23,7 @@ use crate::a2a::extensions::{
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
-use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
+use crate::a2a::status_update_params::{Progress, capped_text, clean_label, previous_result};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
 use crate::a2a::task_phase::ReachablePhases;
@@ -1014,6 +1014,7 @@ fn returned_task(body: &str) -> Option<ReturnedTask> {
         text,
         waiting,
         review,
+        last_result: previous_result(Some(meta), &id),
     };
     let label = meta[META_LABEL].as_str().and_then(clean_label);
     Some(ReturnedTask {

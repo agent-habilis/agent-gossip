@@ -26,12 +26,12 @@ use crate::a2a::a2a_app::{
     A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
 };
 use crate::a2a::decided::{Decided, first_verdict};
-use crate::a2a::extensions::{META_APPROVE, META_APPROVES_SEQ, META_SEQ};
+use crate::a2a::extensions::{META_APPROVE, META_APPROVES_SEQ, META_PREV_RESULT, META_SEQ};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::result_chain::ResultGap;
 use crate::a2a::rpc_error::{
-    CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reply_body, task_id_param,
-    task_object,
+    CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reaped_task_object, reply_body,
+    task_id_param, task_object,
 };
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::surfaced_event::PollResponder::Typed;
@@ -1029,12 +1029,7 @@ fn completed_approval(
         .closed_tasks
         .get(&task_id)
         .filter(|closed| closed.end == TaskEnd::Completed)?;
-    Some(serde_json::json!({ "task": {
-        "id": task_id.as_str(),
-        "contextId": mesh.as_str(),
-        "status": { "state": closed.state() },
-        "metadata": { "mesh:peer": closed.peer.as_str(), META_SEQ: closed.seq },
-    }}))
+    Some(serde_json::json!({ "task": reaped_task_object(&task_id, closed, mesh) }))
 }
 
 /// The refusal of a cancel addressed to a peer that is not the party of the task: a mistyped name
@@ -1194,11 +1189,16 @@ pub(crate) async fn emit_task_status(
     };
     let seq = task_record::next_seq(&app.tasks, task_id)
         .ok_or_else(|| anyhow::anyhow!("task '{task_id}' is unknown or has used every seq"))?;
+    let last_result = leg
+        .state()
+        .is_terminal()
+        .then(|| app.last_own_result(task_id));
     let update = worker_status_leg(StatusLegParams {
         mesh,
         task_id,
         leg: &leg,
         seq,
+        last_result,
     });
     let plain = status_update_params::payload_body(&update)?;
     let sealed = seal_directed(state, &to, &plain)?;
@@ -1352,8 +1352,12 @@ fn worker_status_leg(leg: StatusLegParams<'_>) -> crate::a2a::TaskStatusUpdate {
         task_id,
         leg,
         seq,
+        last_result,
     } = leg;
-    let metadata = status_update_params::status_metadata(leg.waiting(), leg.progress(), seq);
+    let mut metadata = status_update_params::status_metadata(leg.waiting(), leg.progress(), seq);
+    if let Some(last_result) = last_result {
+        metadata[META_PREV_RESULT] = last_result.into();
+    }
     let update =
         status_update_params::StatusUpdateParams::new(task_id, leg.state()).with_metadata(metadata);
     let update = match leg.note() {
@@ -1371,6 +1375,8 @@ struct StatusLegParams<'caller> {
     task_id: &'caller crate::a2a::TaskId,
     leg: &'caller WorkerLeg,
     seq: u64,
+    /// The last result of the worker, on an end: the peer sees that it missed one.
+    last_result: Option<u64>,
 }
 
 /// The identity, addressee and text of one outbound msg — grouped
@@ -3998,7 +4004,7 @@ mod no_record_tests {
     use crate::a2a::TaskId;
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::task_phase::TaskEnd;
-    use crate::a2a::task_record::{ClosedTask, TaskRole};
+    use crate::a2a::task_record::{ClosedTask, OwedEnd, TaskRole};
 
     /// A worker that sends the end of a task its daemon already reaped learns that the task is
     /// over, not that it never existed, so it does not escalate a finished task to its user.
@@ -4014,7 +4020,7 @@ mod no_record_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 3,
-                note: None,
+                owed: OwedEnd::default(),
             },
         );
         let ended = super::no_record(&app, &reaped).to_string();
@@ -4032,7 +4038,7 @@ mod other_peers_task_tests {
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::rpc_error::PeerRef;
     use crate::a2a::task_phase::TaskEnd;
-    use crate::a2a::task_record::{ClosedTask, TaskRole};
+    use crate::a2a::task_record::{ClosedTask, OwedEnd, TaskRole};
 
     /// A reaped task still names its party, so a cancel sent to the wrong peer says whose task it
     /// is, as it does for a task that is still held, and the right name reaches the cancel.
@@ -4048,7 +4054,7 @@ mod other_peers_task_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 3,
-                note: None,
+                owed: OwedEnd::default(),
             },
         );
 
@@ -4519,7 +4525,7 @@ mod approval_tests {
     use crate::a2a::rpc_error::PeerRef;
     use crate::a2a::task_phase::{TaskEnd, TaskPhase};
     use crate::a2a::task_record::{
-        self, ClosedTask, ReconcileParams, Snapshot, TaskRecord, TaskRole,
+        self, ClosedTask, OwedEnd, ReconcileParams, Snapshot, TaskRecord, TaskRole,
     };
     use crate::a2a::{TaskId, TaskState, Waiting, node};
 
@@ -4626,6 +4632,7 @@ mod approval_tests {
                         text: None,
                         waiting: Waiting::Nobody,
                         review: true,
+                        last_result: None,
                     },
                     now: Instant::now(),
                     answers_latest: false,
@@ -4694,7 +4701,7 @@ mod approval_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 4,
-                note: None,
+                owed: OwedEnd::default(),
             },
         );
         let reaped_answer = super::completed_approval(&reaped, &approval(&gone), &bob, &mesh);

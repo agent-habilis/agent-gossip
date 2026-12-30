@@ -126,6 +126,12 @@ impl SeqLedger {
         self.results.miss(seq);
     }
 
+    /// Count the end `seq` of the peer as taken in. It names `last` as its last result.
+    pub(crate) fn take_in_end(&mut self, seq: u64, last: Option<u64>) {
+        self.take_in(seq);
+        self.results.end_names(last.unwrap_or_default());
+    }
+
     /// Whether the content of the result `seq` is not here. Its leg is then no replay, whatever
     /// arrived since.
     pub(crate) fn misses_result(self, seq: Option<u64>) -> bool {

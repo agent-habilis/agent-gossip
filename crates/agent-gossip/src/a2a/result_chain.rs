@@ -43,8 +43,9 @@ pub(crate) struct ResultChain {
     /// The mark of the last sign. A sign asks for a range, so it covers each hole up to here, a hole that
     /// shows later too.
     told: u64,
-    /// The mark of the last sign that is answered: a result above it is known. A late result counts too,
-    /// because nothing says when the worker sent it.
+    /// The mark of the last sign that is answered: a result that is newer than each one before it became
+    /// known after the sign. It counts even if the worker sent it before the sign, because nothing says
+    /// when that was.
     answered: u64,
     /// The results above the floor. No 2 runs touch.
     runs: [Option<Run>; RUN_CAP],
@@ -111,6 +112,11 @@ impl ResultChain {
     pub(crate) fn miss(&mut self, seq: u64) {
         self.know(seq);
         self.tell();
+    }
+
+    /// An end names the last result of the worker. The sign waits, because the end can overtake it.
+    pub(crate) fn end_names(&mut self, seq: u64) {
+        self.know(seq);
     }
 
     /// The agent hears of each hole now.
@@ -298,6 +304,31 @@ mod tests {
         assert_eq!(chain.approvable(), Some(4), "the answer came");
     }
 
+    #[test]
+    fn an_end_that_overtakes_its_result_shows_the_gap_until_the_result_comes() {
+        let mut chain = ResultChain::default();
+        chain.end_names(0);
+        assert_eq!(chain.gap(), None, "the worker sent no result");
+        chain.end_names(2);
+        let gap = chain.untold_gap().expect("the agent does not know yet");
+        assert_eq!(gap.missing, 2, "the result did not arrive");
+        assert!(chain.receive(2, Some(0)).0, "it was only slow");
+        assert_eq!(chain.gap(), None, "nothing is missing any more");
+        chain.end_names(1);
+        assert_eq!(chain.approvable(), Some(2), "an end takes no result back");
+    }
+
+    /// The end names result 10, which the agent does not know of yet, and 11 overtakes it.
+    #[test]
+    fn a_result_behind_an_end_that_names_a_lost_one_opens_no_approval() {
+        let mut chain = full_chain();
+        chain.end_names(10);
+        let (is_news, sign) = chain.receive(11, Some(10));
+        let missing = sign.map(|gap| gap.missing);
+        assert_eq!((is_news, missing), (true, Some(2)), "the losses come first");
+        assert_eq!(chain.approvable(), None, "nobody answered the sign");
+    }
+
     /// Results 2 and 3 are slow, and 4 overtakes them.
     #[test]
     fn results_in_the_order_c_a_b_are_all_news_and_leave_no_gap() {
@@ -349,6 +380,54 @@ mod tests {
         assert_eq!(chain.untold_gap(), None, "1 sign covers all of them");
         assert_eq!(chain.receive(13, Some(11)), (true, None), "the answer");
         assert_eq!(chain.approvable(), Some(13), "the worker heard of the sign");
+    }
+
+    /// The proofs use 16 values for a seq. That is sound only while the chain compares seqs and does no
+    /// arithmetic on them, so the same history on far seqs must give the same answers.
+    #[test]
+    fn only_the_order_of_the_seqs_counts() {
+        const LAST: u64 = 16;
+        let far = |seq: u64| match seq {
+            0 => 0,
+            _ => u64::MAX - 7 * (LAST - seq),
+        };
+        let near = answers(|seq| seq);
+        let expected = near
+            .iter()
+            .map(|(is_news, approvable, gap)| (*is_news, approvable.map(far), gap.map(far)));
+        let expected: Vec<_> = expected.collect();
+        assert_eq!(
+            answers(far),
+            expected,
+            "the chain reads a seq as a number, so the proofs miss states"
+        );
+    }
+
+    /// For each leg of 1 history, with its seqs from `seq_of`: whether it is news, what an approval
+    /// means then, and the first result that is missing.
+    fn answers(seq_of: impl Fn(u64) -> u64) -> Vec<(bool, Option<u64>, Option<u64>)> {
+        let legs = [
+            (1, 0),
+            (3, 2),
+            (5, 4),
+            (7, 6),
+            (9, 8),
+            (11, 10),
+            (3, 2),
+            (12, 11),
+            (2, 1),
+            (4, 3),
+            (14, 13),
+            (13, 12),
+            (16, 14),
+        ];
+        let mut chain = ResultChain::default();
+        let mut answer = |(seq, named): (u64, u64)| {
+            let is_news = chain.receive(seq_of(seq), Some(seq_of(named))).0;
+            let missing = chain.gap().map(|gap| gap.missing);
+            (is_news, chain.approvable(), missing)
+        };
+        legs.map(&mut answer).to_vec()
     }
 
     /// Result 11 loses nothing after 9, so it needs no place of its own.

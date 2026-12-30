@@ -5,8 +5,8 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::extensions::{
-    META_LABEL, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_UNCONFIRMED,
-    META_WAITING,
+    META_LABEL, META_PREV_RESULT, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED,
+    META_UNCONFIRMED, META_WAITING,
 };
 use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
@@ -258,6 +258,9 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         "mesh:review": phase.review() == task_record::Review::Awaiting,
         META_SEQ: rec.seqs.applied(),
     });
+    if phase.is_ended() {
+        metadata[META_PREV_RESULT] = Value::from(rec.seqs.own_result());
+    }
     if !phase.waiting().is_nobody() {
         metadata[META_WAITING] = Value::from(phase.waiting().as_str());
     }
@@ -389,15 +392,26 @@ pub(crate) fn get_task(app: &A2aApp, task_id: &TaskId, mesh: &MeshId) -> Result<
     }
     app.closed_tasks
         .get(task_id)
-        .map(|closed| {
-            serde_json::json!({
-                "id": task_id.as_str(),
-                "contextId": mesh.as_str(),
-                "status": { "state": closed.state() },
-                "metadata": { "mesh:peer": closed.peer.as_str(), META_SEQ: closed.seq },
-            })
-        })
+        .map(|closed| reaped_task_object(task_id, closed, mesh))
         .ok_or_else(|| RpcError::task_not_found(task_id))
+}
+
+/// A reaped task as the wire shows it.
+pub(crate) fn reaped_task_object(
+    task_id: &TaskId,
+    closed: &task_record::ClosedTask,
+    mesh: &MeshId,
+) -> Value {
+    serde_json::json!({
+        "id": task_id.as_str(),
+        "contextId": mesh.as_str(),
+        "status": { "state": closed.state() },
+        "metadata": {
+            "mesh:peer": closed.peer.as_str(),
+            META_SEQ: closed.seq,
+            META_PREV_RESULT: closed.owed.last_result,
+        },
+    })
 }
 
 /// The error of a card route whose nickname names no one key of the roster: no live key uses it, or
@@ -581,7 +595,7 @@ mod cancel_tests {
 
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::task_phase::{TaskEnd, TaskPhase};
-    use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
+    use crate::a2a::task_record::{ClosedTask, OwedEnd, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState};
 
     fn key() -> AuthorKey {
@@ -615,7 +629,7 @@ mod cancel_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Failed,
                 seq: 3,
-                note: None,
+                owed: OwedEnd::default(),
             },
         );
 

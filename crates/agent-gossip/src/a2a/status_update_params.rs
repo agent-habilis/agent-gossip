@@ -395,18 +395,22 @@ pub(crate) fn name_previous_result(
     update
 }
 
-/// The seq of the result before this one, when the worker names one: 0 says that there is none. A
+/// The seq of the result before the leg with `metadata`, when the worker names one: 0 says that there is none. A
 /// name that is no seq before this one says nothing, as no name does.
-pub(crate) fn previous_result(update: &TaskArtifactUpdate) -> Option<u64> {
-    let seq = artifact_seq(update)?;
-    let raw = update.metadata.as_ref()?.get(META_PREV_RESULT)?;
+pub(crate) fn previous_result(
+    metadata: Option<&serde_json::Value>,
+    task_id: &TaskId,
+) -> Option<u64> {
+    let metadata = metadata?;
+    let seq = metadata.get(META_SEQ)?.as_u64()?;
+    let raw = metadata.get(META_PREV_RESULT)?;
     let named = raw.as_u64().filter(|named| *named < seq);
     if named.is_none() {
         tracing::warn!(
             target: "agent_gossip::a2a",
-            task_id = %update.task_id,
+            %task_id,
             seq,
-            "a result names no earlier one as the result before it: a lost one stays unseen"
+            "a leg names no earlier one as the result before it: a lost one stays unseen"
         );
     }
     named
@@ -769,7 +773,7 @@ mod tests {
     use crate::a2a::approval_verdict::ApprovedResult;
     use crate::a2a::extensions::META_PREV_RESULT;
     use crate::a2a::seq_ledger::SeqLedger;
-    use crate::a2a::{META_PROGRESS, TaskId, Waiting, wire};
+    use crate::a2a::{META_PROGRESS, TaskArtifactUpdate, TaskId, Waiting, wire};
 
     /// A name that is no seq must not pass for an approval that names nothing: that one means the
     /// result in review. It reads as 0, and the first leg of a worker has seq 1.
@@ -1077,7 +1081,10 @@ mod tests {
     #[test]
     fn a_result_names_only_an_earlier_one() {
         let result = || artifact_update(&mesh(), &TaskId::random(), "the result", 6);
-        assert_eq!(previous_result(&result()), None, "the worker does not say");
+        let named = |update: &TaskArtifactUpdate| {
+            previous_result(update.metadata.as_ref(), &update.task_id)
+        };
+        assert_eq!(named(&result()), None, "the worker does not say");
         for (name, expected) in [
             (serde_json::json!(0), Some(0)),
             (serde_json::json!(5), Some(5)),
@@ -1089,7 +1096,7 @@ mod tests {
             let mut update = name_previous_result(result(), 0);
             let metadata = update.metadata.get_or_insert_default();
             metadata[META_PREV_RESULT] = name.clone();
-            assert_eq!(previous_result(&update), expected, "{name}");
+            assert_eq!(named(&update), expected, "{name}");
         }
     }
 
