@@ -195,8 +195,9 @@ fn warn_if_too_large(kib: u64) {
 }
 
 /// What `du` says: it counts a hard link 1 time, and a target folder is full of them.
+/// `-H` measures the folder behind a `folder` that is a link, and not the link.
 fn kib(folder: &Path) -> Result<u64, Box<dyn Error>> {
-    let printed = Invocation::new("du").args(["-sk"]).args([folder]);
+    let printed = Invocation::new("du").args(["-skH"]).args([folder]);
     let printed = printed.quiet().read()?;
     Ok(printed
         .split_whitespace()

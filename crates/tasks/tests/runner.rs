@@ -26,9 +26,11 @@ const FAKE_CARGO: &str = "#!/bin/sh\n\
     /usr/bin/env\n\
     [ \"$1\" != \"$FAKE_RED\" ]\n";
 
-/// Says that each folder has `FAKE_KIB` KiB, and fails when that is not a number.
+/// Says that each folder has `FAKE_KIB` KiB, and fails when that is not a number. As `du`, it
+/// measures a link as 0 KiB unless `-H` says to follow it.
 const FAKE_DU: &str = "#!/bin/sh\n\
     echo \"$2\" >> \"$0.log\"\n\
+    case $1 in *H*) ;; *) [ ! -L \"$2\" ] || FAKE_KIB=0;; esac\n\
     [ \"${FAKE_KIB:-0}\" -ge 0 ] || exit 1\n\
     printf '%s\\t%s\\n' \"${FAKE_KIB:-0}\" \"$2\"\n";
 
@@ -521,6 +523,16 @@ fn a_cleanup_that_left_less_than_the_limit_does_not_move_it() {
     fs::write(target.join("tasks.cleaned"), gib(16)).expect("the new folder is writable");
     let (_, log) = cleans(&fake, "quick", &gib(21));
     assert_ne!(log, "", "21 GiB is past the limit of 20 GiB");
+}
+
+#[test]
+fn a_target_folder_that_is_a_link_is_measured_behind_the_link() {
+    let _turn = turn();
+    let fake = FakeCargo::new("linked-target");
+    fs::create_dir(fake.dir.join("elsewhere")).expect("the folder of the fake is new");
+    symlink("elsewhere", fake.dir.join("target")).expect("the folder of the fake is new");
+    let (_, log) = cleans(&fake, "quick", &(21_u64 << 20).to_string());
+    assert_ne!(log, "", "21 GiB behind a link is past the limit of 20 GiB");
 }
 
 /// A start with no change to the record of the last check, and how often it ran `du`.
