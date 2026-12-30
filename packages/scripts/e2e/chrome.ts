@@ -40,6 +40,8 @@ const thrown = (details: ExceptionDetails): string => details.exception?.descrip
 export class Browser {
   /** Console errors and uncaught exceptions since the last `goto`. */
   readonly errors: string[] = []
+  /** Every panic message since the browser opened: a `goto` does not clear it, and a panic shows 24-30 s in. */
+  readonly panics: string[] = []
   private nextId = 1
   private readonly pending = new Map<number, (message: Message) => void>()
 
@@ -50,7 +52,7 @@ export class Browser {
     socket.onmessage = (event) => this.receive(JSON.parse(String(event.data)) as Message)
   }
 
-  static async launch(profile: string): Promise<Browser> {
+  static async launch(profile: string, beforeLoad?: string): Promise<Browser> {
     if (!existsSync(CHROME)) throw new Error(`no Chrome at ${CHROME}; set CHROME`)
     mkdirSync(profile, { recursive: true })
     const proc = Bun.spawn(
@@ -83,6 +85,10 @@ export class Browser {
       })
       const browser = new Browser(proc, socket)
       await browser.send('Runtime.enable')
+      if (beforeLoad) {
+        await browser.send('Page.enable')
+        await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: beforeLoad })
+      }
       return browser
     } catch (error) {
       proc.kill()
@@ -93,14 +99,19 @@ export class Browser {
   private receive(message: Message): void {
     const { method, params } = message
     if (method === 'Runtime.consoleAPICalled' && params?.type === 'error') {
-      this.errors.push((params.args ?? []).map((arg) => arg.value ?? arg.description).join(' '))
+      this.record((params.args ?? []).map((arg) => arg.value ?? arg.description).join(' '))
     }
     if (method === 'Runtime.exceptionThrown' && params?.exceptionDetails) {
-      this.errors.push(thrown(params.exceptionDetails))
+      this.record(thrown(params.exceptionDetails))
     }
     if (message.id === undefined) return
     this.pending.get(message.id)?.(message)
     this.pending.delete(message.id)
+  }
+
+  private record(line: string): void {
+    this.errors.push(line)
+    if (line.includes('panicked at')) this.panics.push(line)
   }
 
   private send(method: string, params: object = {}): Promise<Message['result']> {

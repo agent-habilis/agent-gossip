@@ -67,7 +67,9 @@ last section one browser creates a gossip, another joins it, and messages cross
 in both directions, so it needs the internet too. CI does not run it.
 
 `--no-build` reuses `web/out/`. `CHROME` names another Chrome binary. The WebMCP
-cases need Chrome 150 or newer.
+cases need Chrome 150 or newer. `E2E_RELOADS` sets how many times the second tab reloads
+in the goodbye case (5). `E2E_DROP_PAGEHIDE=1` drops the `pagehide` handlers, to
+show that the goodbye case fails without them.
 
 ## Driving the page with an agent
 
