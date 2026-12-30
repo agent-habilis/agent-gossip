@@ -219,6 +219,11 @@ impl TaskRecord {
         })
     }
 
+    /// The text that a reaped record keeps: only an end that this node owes is sent again.
+    fn owed_note(&self) -> Option<String> {
+        self.end_note().filter(|_| owes_end(self))
+    }
+
     /// The A2A state of the task, as the wire shows it.
     pub(crate) fn state(&self) -> TaskState {
         self.phase.state()
@@ -1012,6 +1017,9 @@ pub(crate) struct ClosedTask {
     /// The seq of the last leg that this node sent in the task, so that its snapshot still
     /// tells a peer how far the task got, and an end that it sends again keeps its place.
     pub seq: u64,
+    /// The text of an end that this node owes, so that the peer still learns the reason. It has at
+    /// most `TASK_STATUS_TEXT_MAX_CHARS` characters, and it goes when `ClosedTasks` drops the task.
+    pub note: Option<String>,
 }
 
 impl ClosedTask {
@@ -1526,6 +1534,16 @@ fn owed_end_legs(
         .collect()
 }
 
+/// The text of the end that this node sends again.
+fn owed_end_note(
+    tasks: &HashMap<TaskId, TaskRecord>,
+    closed: &ClosedTasks,
+    task_id: &TaskId,
+) -> Option<String> {
+    let from_record = tasks.get(task_id).and_then(TaskRecord::owed_note);
+    from_record.or_else(|| closed.get(task_id)?.note.clone())
+}
+
 /// Build, sign, and start delivering a directed status frame without awaiting `Delivered::Pending`
 /// inline on the event loop (which would freeze the loop and deadlock `state.send_started`).
 /// The frame id, which a receipt names, and the outcome; `None` when the send did not start.
@@ -1563,7 +1581,7 @@ pub(crate) async fn send_owed_ends(
     for (task_id, peer_key, ended, seq) in &legs {
         let mut metadata = serde_json::json!({});
         metadata[META_SEQ] = (*seq).into();
-        let note = app.tasks.get(task_id).and_then(TaskRecord::end_note);
+        let note = owed_end_note(&app.tasks, &app.closed_tasks, task_id);
         let update = status_update_params::status_update(
             context.mesh,
             status_update_params::StatusUpdateParams {
@@ -1704,6 +1722,7 @@ fn sweep_registry(
                     role: rec.role,
                     end,
                     seq: rec.seqs.applied(),
+                    note: rec.owed_note(),
                 },
             );
             reaped.push(task_id.clone());
@@ -3261,6 +3280,82 @@ mod tests {
         assert!(notice.is_some(), "the agent hears that a result was lost");
     }
 
+    /// The reason of a failure must outlive the reap: the sender that missed the end gets it from
+    /// the reaped record.
+    #[test]
+    fn the_end_of_a_reaped_task_keeps_its_text() {
+        let start = Instant::now();
+        let timeout = Duration::from_secs(1);
+        let mut tasks = task_we_serve(start);
+        let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
+        rec.close(TaskEnd::Failed, start);
+        rec.set_status_text(Some(&capped("the disk is full")));
+        let mut reaped = closed();
+        super::sweep_registry(&mut tasks, &mut reaped, later(start, timeout * 2), timeout);
+
+        assert!(tasks.is_empty(), "the sweep reaped the task");
+        assert_eq!(
+            super::owed_end_note(&tasks, &reaped, &tid()).as_deref(),
+            Some("the disk is full"),
+            "the end that is sent again has no reason"
+        );
+    }
+
+    /// Only an end that this node sends again needs its text: the peer sent the other ones.
+    #[test]
+    fn a_reaped_task_keeps_no_text_of_an_end_that_the_peer_made() {
+        let start = Instant::now();
+        let timeout = Duration::from_secs(1);
+        let mut tasks = working_task_we_opened(start);
+        let rec = tasks.get_mut(&tid()).expect("the test opened the task");
+        rec.close(TaskEnd::Failed, start);
+        rec.set_status_text(Some(&capped("the disk is full")));
+        let mut reaped = closed();
+        super::sweep_registry(&mut tasks, &mut reaped, later(start, timeout * 2), timeout);
+
+        let kept = reaped.get(&tid()).expect("the sweep reaped the task");
+        assert_eq!(
+            kept.note, None,
+            "nobody reads it again, so it only costs memory"
+        );
+    }
+
+    /// Past the cap the oldest task goes with its text, and then this node owes no end at all: no
+    /// end goes out without the reason it had.
+    #[test]
+    fn a_forgotten_task_sends_no_end_in_place_of_one_with_no_text() {
+        let mut reaped = super::ClosedTasks::new(1);
+        let forgotten = TaskId::random();
+        for task_id in [forgotten.clone(), tid()] {
+            reaped.insert(
+                task_id,
+                super::ClosedTask {
+                    peer_key: peer_key("calm-otter"),
+                    peer: Nickname::from("calm-otter"),
+                    role: TaskRole::Receiver,
+                    end: TaskEnd::Failed,
+                    seq: 8,
+                    note: Some("the disk is full".to_owned()),
+                },
+            );
+        }
+        let owed = [forgotten.clone(), tid()].map(|task_id| (task_id, peer_key("calm-otter")));
+        let tasks = HashMap::new();
+
+        let legs = super::owed_end_legs(&tasks, &reaped, &owed);
+        let sent: Vec<&TaskId> = legs.iter().map(|leg| &leg.0).collect();
+        assert_eq!(sent, [&tid()], "the forgotten task sends nothing");
+        assert_eq!(
+            super::owed_end_note(&tasks, &reaped, &forgotten),
+            None,
+            "its text is gone"
+        );
+        assert!(
+            super::owed_end_note(&tasks, &reaped, &tid()).is_some(),
+            "the task that is still kept has its reason"
+        );
+    }
+
     /// Only the result itself fills the gap: another leg with its seq brings no content.
     #[test]
     fn a_check_in_with_the_seq_of_the_missing_result_is_no_news() {
@@ -4737,6 +4832,7 @@ mod tests {
                     role: TaskRole::Initiator,
                     end: TaskEnd::Failed,
                     seq: 0,
+                    note: None,
                 },
             );
         }
@@ -6178,6 +6274,7 @@ mod tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Canceled,
                 seq: 4,
+                note: None,
             },
         );
         assert_eq!(
@@ -6207,6 +6304,7 @@ mod tests {
                 role: TaskRole::Receiver,
                 end: TaskEnd::Completed,
                 seq: 8,
+                note: None,
             },
         );
         let applied = receive_with(&mut tasks, &reaped, &tid(), &beat_with_progress(10, 3));
@@ -6569,6 +6667,7 @@ mod tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 0,
+                note: None,
             },
         );
 

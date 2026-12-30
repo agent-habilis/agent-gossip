@@ -615,6 +615,7 @@ mod cancel_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Failed,
                 seq: 3,
+                note: None,
             },
         );
 

@@ -3996,6 +3996,7 @@ mod no_record_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 3,
+                note: None,
             },
         );
         let ended = super::no_record(&app, &reaped).to_string();
@@ -4029,6 +4030,7 @@ mod other_peers_task_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 3,
+                note: None,
             },
         );
 
@@ -4657,6 +4659,7 @@ mod approval_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Completed,
                 seq: 4,
+                note: None,
             },
         );
         let reaped_answer = super::completed_approval(&reaped, &approval(&gone), &bob, &mesh);

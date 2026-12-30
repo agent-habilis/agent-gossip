@@ -1962,9 +1962,9 @@ JSON EVENTS
               A task that ended takes no follow-up: when it ended with no
               result, open a new task to the worker that asks it to resend the
               result of the task with that id. A peer that keeps beating on a
-              task that this node ended gets the end again. A beat that is
-              ahead of the clock of the receiver by more than the task
-              timeout, or 120 seconds if that is more, is ignored with a
+              task that this node ended gets the end again, with its text. A
+              beat that is ahead of the clock of the receiver by more than the
+              task timeout, or 120 seconds if that is more, is ignored with a
               warning.
 
        state  The gossip's shared state changed (see the state command). Carries
