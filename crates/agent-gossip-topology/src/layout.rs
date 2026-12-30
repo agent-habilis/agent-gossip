@@ -23,6 +23,8 @@ const GAP: i32 = 7;
 const LANE: i32 = 2;
 /// How often to route the links, each time in another order.
 const TRIES: usize = 4;
+/// The cost of a box on the line of another box. It is above all the other costs together.
+const ON_A_NAMED_LINE: u8 = 16;
 /// The rows under the sideways lines of a channel that a line goes through: a name box, and a
 /// row of its line at each side.
 const BOX_GAP: i32 = BOX_ROWS + 2;
@@ -60,6 +62,22 @@ pub(crate) struct Label {
     pub left: i32,
     /// On a segment that goes sideways, so the line joins the box at its sides.
     pub is_flat: bool,
+}
+
+/// One order of the boxes: where they went, and the routes that found no place or only one on
+/// a named line.
+#[derive(Default)]
+struct Try {
+    boxes: Vec<(usize, Label)>,
+    lost: BTreeSet<usize>,
+    covering: BTreeSet<usize>,
+}
+
+impl Try {
+    /// Where the route `at` comes in the next order.
+    fn turn(&self, at: usize) -> (bool, bool) {
+        (!self.lost.contains(&at), !self.covering.contains(&at))
+    }
 }
 
 /// The routes that get a name box, and the path of each route.
@@ -102,7 +120,10 @@ impl Route {
                     is_flat: true,
                 }));
             } else {
-                let (first, last) = (from.1.min(to.1) + 2, from.1.max(to.1) - 2);
+                // A corner stays a row out of the box, and an end at a card can be in it.
+                let (top, bottom) = (from.1.min(to.1), from.1.max(to.1));
+                let first = top + 2 - i32::from(self.is_end((from.0, top)));
+                let last = bottom - 2 + i32::from(self.is_end((from.0, bottom)));
                 let mut lefts: Vec<i32> = (from.0 - length + 2..from.0).collect();
                 lefts.sort_by_key(|left| (left - (from.0 - middle)).abs());
                 let rows = ordered((first, last), is_to_the_end).into_iter();
@@ -110,6 +131,26 @@ impl Route {
             }
         }
         places
+    }
+
+    /// Whether it has a corner or an end under the box of `columns` at `label`, or runs along
+    /// the line of that box.
+    fn is_under(&self, columns: &Range<i32>, label: Label) -> bool {
+        let rows = label.row - 1..=label.row + 1;
+        let mut points = self.points.iter();
+        let has_corner = points.any(|(column, row)| columns.contains(column) && rows.contains(row));
+        let joint = label.column..label.column + 1;
+        let is_along = if label.is_flat {
+            self.covers(columns, label.row)
+        } else {
+            { rows }.any(|row| self.covers(&joint, row))
+        };
+        has_corner || is_along
+    }
+
+    /// Whether it starts or stops at `point`, by a card.
+    fn is_end(&self, point: Point) -> bool {
+        self.points.first() == Some(&point) || self.points.last() == Some(&point)
     }
 
     /// Whether it goes through one of `columns` in `row`.
@@ -185,25 +226,41 @@ impl Layout {
         // The ones with the fewest places take theirs first, and the ones that found none go before
         // those in the next try.
         open.sort_by_key(|(at, places)| (places.len(), *at));
-        let mut best = Vec::new();
+        // The boxes that are lost or on a named line go first in the next try.
+        let mut best: Option<Try> = None;
         for _ in 0..TRIES {
-            let mut boxes: Vec<(usize, Label)> = Vec::new();
-            let mut lost = BTreeSet::new();
-            for (at, places) in &open {
-                match self.best_place((*at, places), &boxes, boxing) {
-                    Some(label) => boxes.push((*at, label)),
-                    None => _ = lost.insert(*at),
-                }
+            let tried = self.try_order(&open, boxing);
+            let missed = (tried.lost.len(), tried.covering.len());
+            if missed != (0, 0) {
+                open.sort_by_key(|(at, _)| tried.turn(*at));
             }
-            if boxes.len() > best.len() {
-                best = boxes;
+            if best
+                .as_ref()
+                .is_none_or(|old| missed < (old.lost.len(), old.covering.len()))
+            {
+                best = Some(tried);
             }
-            if lost.is_empty() {
+            if missed == (0, 0) {
                 break;
             }
-            open.sort_by_key(|(at, _)| !lost.contains(at));
         }
-        best
+        best.map_or_else(Vec::new, |tried| tried.boxes)
+    }
+
+    /// The boxes when the routes of `open` take their places in this order.
+    fn try_order(&self, open: &[(usize, Vec<Label>)], boxing: Boxing<'_>) -> Try {
+        let mut tried = Try::default();
+        for (at, places) in open {
+            let Some((cost, label)) = self.best_place((*at, places), &tried.boxes, boxing) else {
+                tried.lost.insert(*at);
+                continue;
+            };
+            tried.boxes.push((*at, label));
+            if cost >= ON_A_NAMED_LINE {
+                tried.covering.insert(*at);
+            }
+        }
+        tried
     }
 
     /// The first of `places` with the best [`Self::cost`].
@@ -212,7 +269,7 @@ impl Layout {
         (at, places): (usize, &[Label]),
         boxes: &[(usize, Label)],
         boxing: Boxing<'_>,
-    ) -> Option<Label> {
+    ) -> Option<(u8, Label)> {
         let mut best: Option<(u8, Label)> = None;
         for label in places {
             let below = best.map_or(u8::MAX, |(cost, _)| cost);
@@ -225,14 +282,15 @@ impl Layout {
                 break;
             }
         }
-        best.map(|(_, label)| label)
+        best
     }
 
     /// How much is hidden or unclear with the box of the route `at` at `label`, and `None` when it
     /// cannot go there.
     ///
-    /// 0 touches no other line. 1 only has lines that pass behind it. 2 hides whose it is from a
-    /// line with no box. 3 does so from a line with one. 4 more is for a box right by a card.
+    /// 0 touches no line, box or card. 1 only has lines that pass behind it, and 2 hides whose
+    /// it is from a line with no box. 4 more is for a box right by a card, 8 more for one right
+    /// by another box, and [`ON_A_NAMED_LINE`] more for one on the line of another box.
     fn cost(
         &self,
         (at, label): (usize, Label),
@@ -245,15 +303,20 @@ impl Layout {
         if columns.start < 0 || columns.end > self.width || *rows.start() < 0 {
             return None;
         }
-        let is_by_box = boxes.iter().any(|(other, theirs)| {
-            let theirs_columns = label_columns(boxing.paths[*other], theirs);
+        let level = boxes.iter().filter_map(|(other, theirs)| {
             let is_level = (theirs.row - label.row).abs() < BOX_ROWS;
-            is_level && theirs_columns.start < near.end && near.start < theirs_columns.end
+            is_level.then(|| label_columns(boxing.paths[*other], theirs))
         });
-        // A card has its full height here, so that a task moves no box.
+        let mut is_beside_a_box = false;
+        for theirs in level {
+            if theirs.start < columns.end && columns.start < theirs.end {
+                return None;
+            }
+            is_beside_a_box |= theirs.start < near.end && near.start < theirs.end;
+        }
         let is_on_card = |margin: i32| {
             self.cards.iter().any(|card| {
-                let bottom = card.top + card_height(card.peer);
+                let bottom = card.top + card.height;
                 let is_level =
                     card.top <= label.row + 1 + margin && label.row - 1 - margin < bottom;
                 is_level && card.left < near.end && near.start < card.left + card.width
@@ -269,37 +332,60 @@ impl Layout {
             let is_beside = |row| own.covers(&left, row) || own.covers(&right, row);
             !{ rows.clone() }.any(is_beside)
         };
-        if is_by_box || !is_own_clear || is_on_card(0) {
+        if !is_own_clear || is_on_card(0) {
             return None;
         }
+        let goes_through =
+            |route: &Route, span: &Range<i32>| rows.clone().any(|row| route.covers(span, row));
+        let mut others: Vec<(usize, &Route)> = self.routes.iter().enumerate().collect();
+        others.retain(|(other, _)| *other != at);
+        let mut named = others.iter();
+        let is_on_a_named_line = named
+            .any(|(other, route)| boxing.named.contains(other) && goes_through(route, &columns));
+        let is_crossed = others.iter().any(|(_, route)| goes_through(route, &near));
+        let is_under_one = others
+            .iter()
+            .any(|(_, route)| route.is_under(&columns, label));
+        let hidden = match (is_crossed, is_under_one) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
         let by_card = if is_on_card(1) { 4 } else { 0 };
-        let is_under = |route: &Route| {
-            let mut points = route.points.iter();
-            let has_corner =
-                points.any(|(column, row)| columns.contains(column) && rows.contains(row));
-            let joint = label.column..label.column + 1;
-            let is_along = if label.is_flat {
-                route.covers(&columns, label.row)
-            } else {
-                rows.clone().any(|row| route.covers(&joint, row))
-            };
-            has_corner || is_along
-        };
-        let is_crossing = |route: &Route| rows.clone().any(|row| route.covers(&near, row));
-        let others = || {
-            let routes = self.routes.iter().enumerate();
-            routes.filter(move |(other, _)| *other != at)
-        };
-        let hidden = if !others().any(|(_, route)| is_crossing(route)) {
-            0
-        } else if !others().any(|(_, route)| is_under(route)) {
-            1
-        } else if !others().any(|(other, route)| boxing.named.contains(&other) && is_under(route)) {
-            2
+        let by_box = if is_beside_a_box { 8 } else { 0 };
+        let on_named = if is_on_a_named_line {
+            ON_A_NAMED_LINE
         } else {
-            3
+            0
         };
-        Some(by_card + hidden)
+        Some(hidden + by_card + by_box + on_named)
+    }
+
+    /// Whether the box of the route `at` can go where it is on no line of another link of
+    /// `links`, with no other box in its way.
+    #[cfg(test)]
+    pub(crate) fn has_place_off_named_lines(
+        &self,
+        topology: &Topology,
+        links: &BTreeSet<usize>,
+        at: usize,
+    ) -> bool {
+        let routes = self.routes.iter();
+        let paths: Vec<Path> = routes
+            .map(|route| topology.links[route.link].path)
+            .collect();
+        let numbered = self.routes.iter().enumerate();
+        let named = numbered.filter(|(_, route)| links.contains(&route.link));
+        let named: BTreeSet<usize> = named.map(|(other, _)| other).collect();
+        let boxing = Boxing {
+            paths: &paths,
+            named: &named,
+        };
+        let is_off = |label: &Label| {
+            let cost = self.cost((at, *label), &[], boxing);
+            cost.is_some_and(|cost| cost < ON_A_NAMED_LINE)
+        };
+        self.routes[at].places(paths[at]).iter().any(is_off)
     }
 
     /// Takes the row for the progress off each card with no open task, and takes its lines on to

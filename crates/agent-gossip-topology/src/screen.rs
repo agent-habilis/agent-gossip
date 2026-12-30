@@ -673,7 +673,7 @@ mod tests {
     }
 
     /// The boxes of a selected `peer` are one for each of its links, whole in the window, and
-    /// none touches another box or a card.
+    /// none lies on another box or a card.
     fn assert_boxes_of(topology: &Topology, layout: &Layout, (peer, width): (usize, i32)) {
         let links = topology.links.iter().enumerate().filter(|(_, link)| {
             let (one, two) = link.ends;
@@ -703,10 +703,10 @@ mod tests {
                 let is_level = (theirs.row - label.row).abs() < 3;
                 other != at
                     && is_level
-                    && theirs_columns.start <= own.end
-                    && own.start <= theirs_columns.end
+                    && theirs_columns.start < own.end
+                    && own.start < theirs_columns.end
             });
-            assert!(other.is_none(), "two boxes touch: {label:?} {other:?}");
+            assert!(other.is_none(), "a box on a box: {label:?} {other:?}");
         }
     }
 
@@ -847,6 +847,106 @@ mod tests {
                 assert_joins_of_the_selection(&topology, selected);
             }
         }
+    }
+
+    /// The links of `peer` whose box lies on a cell of the line of another one of them.
+    fn boxes_on_lit_lines(
+        topology: &Topology,
+        layout: &Layout,
+        peer: usize,
+    ) -> Vec<(usize, usize)> {
+        let links = topology.links.iter().enumerate().filter(|(_, link)| {
+            let (one, two) = link.ends;
+            one == peer || two == peer
+        });
+        let links: BTreeSet<usize> = links.map(|(index, _)| index).collect();
+        let lit = layout
+            .routes
+            .iter()
+            .filter(|route| links.contains(&route.link));
+        let lit: Vec<&Route> = lit.collect();
+        let boxes = layout.boxes(topology, &links).into_iter();
+        let on_one = boxes.filter(|(at, label)| {
+            let own = &layout.routes[*at];
+            let columns = label_columns(topology.links[own.link].path, label);
+            let is_on = |route: &&Route| {
+                (label.row - 1..=label.row + 1).any(|row| route.covers(&columns, row))
+            };
+            lit.iter()
+                .any(|route| route.link != own.link && is_on(route))
+        });
+        let on_one = on_one.map(|(at, _)| {
+            assert!(
+                !layout.has_place_off_named_lines(topology, &links, at),
+                "a box hides a line though it had another place: peer {peer} route {at}"
+            );
+            (peer, layout.routes[at].link)
+        });
+        on_one.collect()
+    }
+
+    /// The links with no place off the other lines of their peer, on any part of their line: in
+    /// most, two sideways lines are a row apart, and a box is 3 rows.
+    const NO_PLACE: [&str; 31] = [
+        "mesh 4@120 peer 3 link 5",
+        "mesh 4@80 peer 3 link 5",
+        "mesh 5@120 peer 4 link 9",
+        "mesh 6@120 peer 5 link 14",
+        "mesh 6@60 peer 5 link 13",
+        "mesh 6@60 peer 5 link 14",
+        "mesh 6@80 peer 5 link 11",
+        "mesh 7@120 peer 3 link 15",
+        "mesh 7@120 peer 5 link 16",
+        "mesh 7@120 peer 5 link 18",
+        "mesh 7@120 peer 6 link 17",
+        "mesh 7@80 peer 6 link 14",
+        "mesh 7@80 peer 6 link 20",
+        "mesh 8@120 peer 7 link 21",
+        "mesh 8@60 peer 5 link 19",
+        "mesh 8@60 peer 7 link 26",
+        "mesh 8@60 peer 7 link 27",
+        "mesh 9@120 peer 6 link 18",
+        "mesh 9@120 peer 8 link 25",
+        "mesh 9@120 peer 8 link 35",
+        "mesh 9@60 peer 5 link 22",
+        "mesh 9@60 peer 7 link 31",
+        "mesh 9@60 peer 8 link 34",
+        "mesh 9@80 peer 6 link 18",
+        "mesh 9@80 peer 7 link 31",
+        "mock 20@120 peer 3 link 7",
+        "mock 20@60 peer 15 link 20",
+        "mock 9@120 peer 4 link 7",
+        "mock 9@120 peer 7 link 10",
+        "mock 9@60 peer 4 link 7",
+        "mock 9@80 peer 1 link 4",
+    ];
+
+    #[test]
+    fn a_box_lies_on_another_line_of_the_selected_peer_only_with_no_other_place() {
+        let paths = [Path::Ip, Path::Relay, Path::IpRelay, Path::Webrtc];
+        let meshes = (2..=9).map(|size| (format!("mesh {size}"), full_mesh(size, false, &paths)));
+        let mocks = [3, 9, 20].map(|size| (format!("mock {size}"), mock::at(60, size)));
+        let mut found = Vec::new();
+        for (name, topology) in meshes.chain(mocks) {
+            found.extend(boxes_on_lit_lines_at_each_width(&name, &topology));
+        }
+        found.sort();
+        assert_eq!(
+            found, NO_PLACE,
+            "a box newly hides a line, or one that did no more"
+        );
+    }
+
+    fn boxes_on_lit_lines_at_each_width(name: &str, topology: &Topology) -> Vec<String> {
+        let at_width = |width| {
+            let layout = Layout::new(topology, width);
+            let peers = 0..topology.peers.len();
+            let found = peers.flat_map(|peer| boxes_on_lit_lines(topology, &layout, peer));
+            let found = found.map(|(peer, link)| format!("{name}@{width} peer {peer} link {link}"));
+            let found: Vec<String> = found.collect();
+            found
+        };
+        [60, 80, 120].into_iter().flat_map(at_width).collect()
     }
 
     #[test]
