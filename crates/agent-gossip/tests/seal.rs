@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use agent_gossip::MAX_MESSAGE_SIZE;
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT};
 
@@ -30,6 +31,32 @@ async fn a_msg_works_on_a_passworded_gossip() {
         bob.wait_body(SECRET, MSG_TIMEOUT).await,
         "the addressee must surface the msg on a passworded gossip"
     );
+
+    alice.leave().await;
+    bob.leave().await;
+}
+
+// A msg that fits 1 frame and a msg in shards return on different paths.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sender_gets_its_own_msg_back_as_plain_text() {
+    const SHORT: &str = "just between us, in one frame";
+
+    let alice = InProcNode::create("msgback").await;
+    let bob = InProcNode::join(&alice.mesh, "msgback-bob").await;
+    alice.await_peer_card("msgback-bob").await;
+
+    let long = "in shards ".repeat(MAX_MESSAGE_SIZE);
+    for text in [SHORT, long.as_str()] {
+        let sent = alice
+            .try_msg("msgback-bob", text)
+            .await
+            .expect("the seal key of the recipient has arrived");
+        assert!(
+            sent.body.as_str().contains(text),
+            "the sender cannot open what it sealed to the recipient, {} bytes",
+            text.len()
+        );
+    }
 
     alice.leave().await;
     bob.leave().await;
