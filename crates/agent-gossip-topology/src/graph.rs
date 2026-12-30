@@ -7,7 +7,7 @@ use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position
 use crate::layout::{Card, Layout, Route, label_columns};
 use crate::panels::{SIDES, dots};
 use crate::topology::{Link, Path, Peer, Topology};
-use crate::widgets::{BOX_ROWS, SELECTED, flexible, name_box, row, styled, text};
+use crate::widgets::{BOX_ROWS, Joint, SELECTED, flexible, name_box, row, styled, text};
 
 /// The selected peer, its links, and the peers at their other ends.
 struct Focus {
@@ -60,7 +60,7 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
     let mut views = vec![View::wires(wires.collect())];
     for route in &layout.routes {
         let link = &topology.links[route.link];
-        views.extend(link_label(route, link, light(route)));
+        views.push(link_label(route, link, light(route)));
     }
     let cards = layout.cards.iter();
     views.extend(cards.map(|card| peer_card(topology, card, focus.as_ref())));
@@ -104,25 +104,29 @@ enum Light {
 }
 
 /// The name of the path, in a box on its line.
-fn link_label(route: &Route, link: &Link, light: Light) -> Option<View> {
+fn link_label(route: &Route, link: &Link, light: Light) -> View {
     let path = link.path;
-    let (column, row) = route.label?;
+    let label = route.label;
     let (color, attrs) = match light {
         Light::Plain => (Color::BrightBlack, Attrs::NONE),
         Light::Color => (path_color(path), Attrs::NONE),
         // As the text of a card.
         Light::Dim => (Color::White, Attrs::DIM),
     };
-    let first = label_columns(Some(path), column).start;
+    let first = label_columns(path, label.column).start;
     // The box is part of the line, so it has its color.
     let border = match light {
         Light::Plain => (Color::BrightBlack, Attrs::NONE),
         Light::Color => (path_color(path), Attrs::NONE),
         Light::Dim => (Color::BrightBlack, Attrs::DIM),
     };
-    let joint = usize::try_from(column - first - 1).unwrap_or(0);
+    let joint = if label.is_flat {
+        Joint::Sides
+    } else {
+        Joint::Ends(usize::try_from(label.column - first - 1).unwrap_or(0))
+    };
     let boxed = name_box(border, (color, attrs, path.label()), joint);
-    Some(at((first, row - BOX_ROWS / 2), boxed))
+    at((first, label.row - BOX_ROWS / 2), boxed)
 }
 
 /// A line that moves shows who works for whom: from the sender to the other end.

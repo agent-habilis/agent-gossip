@@ -132,21 +132,37 @@ pub(crate) const BOX_SIDES: usize = 2;
 /// The rows of a name box.
 pub(crate) const BOX_ROWS: i32 = 3;
 
-/// A text in a round box with no padding. `joint` is the column, after the left side, at which a
-/// line comes in at the top and goes out at the bottom.
-pub(crate) fn name_box(border: (Color, Attrs), name: (Color, Attrs, &str), joint: usize) -> View {
+/// Where a line joins a name box.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Joint {
+    /// At the top and at the bottom, this many columns after the left side.
+    Ends(usize),
+    /// At both sides.
+    Sides,
+}
+
+/// A text in a round box with no padding.
+pub(crate) fn name_box(border: (Color, Attrs), name: (Color, Attrs, &str), joint: Joint) -> View {
     let (color, attrs) = border;
     let (name_color, name_attrs, value) = name;
     let inner = width::string_width(value);
     let edge = |left: char, joined: char, right: char| {
-        let middle = (0..inner).map(|at| if at == joint { joined } else { '─' });
+        let is_joined = |at| matches!(joint, Joint::Ends(joint) if joint == at);
+        let middle = (0..inner).map(|at| if is_joined(at) { joined } else { '─' });
         let middle: String = middle.collect();
         styled(color, attrs, &format!("{left}{middle}{right}"))
     };
-    let side = || styled(color, attrs, "│");
+    let (left, right) = match joint {
+        Joint::Ends(_) => ("│", "│"),
+        Joint::Sides => ("┤", "├"),
+    };
     let middle = row(
         0,
-        vec![side(), styled(name_color, name_attrs, value), side()],
+        vec![
+            styled(color, attrs, left),
+            styled(name_color, name_attrs, value),
+            styled(color, attrs, right),
+        ],
     );
     let rows = DivProps {
         flex_direction: FlexDirection::Column,

@@ -677,61 +677,70 @@ mod tests {
         for (peers, width, topology, layout) in
             layouts(&[36, 60, 70, 77, 80, 88, 100, 120, 148, 200])
         {
-            let missing = (layout.undrawn, layout.unnamed);
             assert_eq!(
-                missing,
-                (0, 0),
-                "each link has a line with a name, {peers} peers at {width}"
+                layout.undrawn, 0,
+                "each link has a line, {peers} peers at {width}"
             );
             assert_names_are_clear(&topology, &layout);
         }
     }
 
-    /// The box of a name is 3 rows high, and touches no other box, line or card.
+    /// Each drawn link has its name, in a box that touches no other box and no card. A line may
+    /// pass behind a box, but no corner and no end of it is under one, and it does not run along
+    /// the line of the box.
     fn assert_names_are_clear(topology: &Topology, layout: &Layout) {
-        let boxes: Vec<(usize, Range<i32>, i32)> = layout
-            .routes
-            .iter()
-            .enumerate()
-            .filter_map(|(at, route)| {
-                let (column, row) = route.label?;
-                let columns = label_columns(Some(topology.links[route.link].path), column);
-                Some((at, columns, row))
-            })
-            .collect();
-        for (at, columns, row) in &boxes {
+        for (at, route) in layout.routes.iter().enumerate() {
+            let columns = label_columns(topology.links[route.link].path, route.label.column);
             let near = columns.start - 1..columns.end + 1;
-            let other_box = boxes.iter().find(|(other, theirs, their_row)| {
-                let is_level = (their_row - row).abs() < 3;
-                other != at && is_level && theirs.start < near.end && near.start < theirs.end
+            let middle = route.label.row;
+            let other_box = layout.routes.iter().enumerate().find(|(other, theirs)| {
+                let theirs_columns =
+                    label_columns(topology.links[theirs.link].path, theirs.label.column);
+                let is_level = (theirs.label.row - middle).abs() < 3;
+                *other != at
+                    && is_level
+                    && theirs_columns.start < near.end
+                    && near.start < theirs_columns.end
             });
-            let route = &layout.routes[*at];
             assert!(
                 other_box.is_none(),
                 "two boxes touch: {route:?} {other_box:?}"
             );
-            assert_nothing_is_by(layout, *at, (&near, *row));
+            // A row of its line is between a box and a card.
+            let card = layout.cards.iter().find(|card| {
+                let is_level = card.top <= middle + 2 && middle - 2 < card.top + card.height;
+                is_level && card.left < near.end && near.start < card.left + card.width
+            });
+            assert!(card.is_none(), "{route:?} is touched by {card:?}");
+            assert_only_passes(layout, at, (&columns, middle));
         }
     }
 
-    fn assert_nothing_is_by(layout: &Layout, at: usize, (near, middle): (&Range<i32>, i32)) {
+    fn assert_only_passes(layout: &Layout, at: usize, (columns, middle): (&Range<i32>, i32)) {
         let route = &layout.routes[at];
-        for row in middle - 1..=middle + 1 {
-            let mut others = layout.routes.iter().enumerate();
-            let line = others.find(|(other, line)| *other != at && line.covers(near, row));
-            assert!(line.is_none(), "{route:?} is touched by {line:?}");
+        let rows = middle - 1..=middle + 1;
+        for (other, line) in layout.routes.iter().enumerate() {
+            if other == at {
+                continue;
+            }
+            let corner = line
+                .points
+                .iter()
+                .find(|(column, row)| columns.contains(column) && rows.contains(row));
+            assert!(corner.is_none(), "a corner of {line:?} is under {route:?}");
+            let joint = if route.label.is_flat {
+                line.covers(columns, middle)
+            } else {
+                let own = route.label.column..route.label.column + 1;
+                rows.clone().any(|row| line.covers(&own, row))
+            };
+            assert!(!joint, "{line:?} runs along {route:?}");
         }
-        // A row of its line is between a box and a card.
-        let card = layout.cards.iter().find(|card| {
-            let is_level = card.top <= middle + 2 && middle - 2 < card.top + card.height;
-            is_level && card.left < near.end && near.start < card.left + card.width
-        });
-        assert!(card.is_none(), "{route:?} is touched by {card:?}");
     }
 
     #[test]
     fn the_name_of_a_path_is_in_a_box_on_its_line_with_the_color_of_the_line() {
-        let size = (120, 90);
+        let size = (120, 200);
         let shown = shown_at(60);
         for selected in [None, Some(3)] {
             shown.set_selected(selected);
@@ -748,15 +757,14 @@ mod tests {
         (width, scene): (i32, &Scene),
         (route, selected): (&Route, Option<usize>),
     ) {
-        let Some((column, row)) = route.label else {
-            return;
-        };
+        let label = route.label;
+        let (column, row) = (label.column, label.row);
         let cell = |across: i32, down: i32| {
             let at = (down - scene.offset + 2) * width + across + 2;
             usize::try_from(at).expect("a cell")
         };
         let link = &scene.topology.links[route.link];
-        let columns = label_columns(Some(link.path), column);
+        let columns = label_columns(link.path, column);
         let cells =
             |down: i32| buffer.chars[cell(columns.start, down)..cell(columns.end, down)].concat();
         let inner = usize::try_from(columns.end - columns.start - 2).expect("a name");
@@ -767,9 +775,15 @@ mod tests {
             let middle: String = middle.into_iter().collect();
             format!("{left}{middle}{right}")
         };
-        assert_eq!(cells(row - 1), border('╭', '┴', '╮'), "{route:?}");
-        assert_eq!(cells(row), format!("│{}│", link.path.label()), "{route:?}");
-        assert_eq!(cells(row + 1), border('╰', '┬', '╯'), "{route:?}");
+        let [top, bottom, left, right] = if label.is_flat {
+            ['─', '─', '┤', '├']
+        } else {
+            ['┴', '┬', '│', '│']
+        };
+        assert_eq!(cells(row - 1), border('╭', top, '╮'), "{route:?}");
+        let name = link.path.label();
+        assert_eq!(cells(row), format!("{left}{name}{right}"), "{route:?}");
+        assert_eq!(cells(row + 1), border('╰', bottom, '╯'), "{route:?}");
         // The end of a line has its color; a line that moves has dots of another.
         let (end, last) = route.points[route.points.len() - 1];
         let wanted = buffer.fg[cell(end, last)];
@@ -1287,7 +1301,7 @@ mod tests {
 
     #[test]
     fn a_card_has_one_empty_column_at_each_side_and_no_empty_row() {
-        let size = (120, 90);
+        let size = (120, 200);
         let mut topology = mock::at(60, 9);
         topology.peers[1].nickname = "a-nickname-that-is-too-long".to_owned();
         topology.peers[2].model = Some("a model with a long name".to_owned());
@@ -1335,7 +1349,7 @@ mod tests {
 
     #[test]
     fn a_card_has_the_average_progress_of_the_open_tasks_of_its_peer() {
-        let size = (120, 70);
+        let size = (120, 200);
         let mut counts = BTreeSet::new();
         for step in [2, 30, 60, 100, 150] {
             let screen = rows(step, 9, size);
@@ -1448,7 +1462,7 @@ mod tests {
 
     #[test]
     fn only_the_direct_connections_of_the_selected_peer_are_not_dim() {
-        let size = (120, 90);
+        let size = (120, 200);
         let shown = shown_at(60);
         for selected in 0..9 {
             shown.set_selected(Some(selected));
@@ -1762,6 +1776,13 @@ mod tests {
         let layout = Layout::placed(&mut placement, mesh, width);
         assert_eq!(layout.cards, before, "a link moves no card at {width}");
         assert_names_are_clear(mesh, &layout);
+        for route in &layout.routes {
+            let name = label_columns(mesh.links[route.link].path, route.label.column);
+            assert!(
+                name.start >= 0 && name.end <= width,
+                "a name that the window cuts: {route:?}"
+            );
+        }
         layout.undrawn
     }
 
@@ -1786,7 +1807,7 @@ mod tests {
 
     #[test]
     fn a_full_mesh_is_drawn_whole() {
-        for path in [Path::Ip, Path::Relay, Path::IpRelay] {
+        for path in [Path::Ip, Path::Relay, Path::Webrtc, Path::IpRelay] {
             assert_eq!(undrawn_meshes(&[path]), [], "{path:?}");
         }
     }
