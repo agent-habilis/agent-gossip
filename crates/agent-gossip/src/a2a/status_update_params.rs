@@ -1069,11 +1069,13 @@ mod properties {
 
     #[test]
     fn prop_a_sanitized_text_is_bounded_and_does_not_change_again() {
+        let (mut lines, mut texts) = (0_u32, 0_u32);
         Property::new(4096).check(|input| {
             let raw = habilis_network_property::unicode_text(input, 0..=96)?;
             let max = input.int_in_range(1_usize..=64)?;
 
             if let Some(line) = super::clean_text(&raw, max) {
+                lines += 1;
                 assert!(line.chars().count() <= max, "over the cap: {line:?}");
                 assert!(
                     !line.chars().any(char::is_control),
@@ -1087,6 +1089,7 @@ mod properties {
                 );
             }
             if let Some(CappedText { text, .. }) = super::capped_text(&raw, max) {
+                texts += 1;
                 assert!(text.chars().count() <= max, "over the cap: {text:?}");
                 let control = text.chars().any(|ch| ch.is_control() && ch != '\n');
                 assert!(!control, "a control other than a newline: {text:?}");
@@ -1097,5 +1100,10 @@ mod properties {
             }
             Ok(())
         });
+
+        assert!(
+            lines > 0 && texts > 0,
+            "no case kept a text: {lines} {texts}"
+        );
     }
 }

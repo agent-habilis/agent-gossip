@@ -2193,6 +2193,7 @@ mod properties {
 
     #[test]
     fn prop_a_reply_of_a_peer_gives_a_bounded_task_and_no_panic() {
+        let mut kept_texts = 0_u32;
         Property::new(8192).check(|input| {
             let states = ["TASK_STATE_WORKING", "TASK_STATE_COMPLETED", "working", ""];
             let note = habilis_network_property::unicode_text(input, 0..=64)?
@@ -2214,11 +2215,14 @@ mod properties {
 
             let text = super::returned_task(&body).and_then(|returned| returned.snapshot.text);
             if let Some(text) = text {
+                kept_texts += 1;
                 let kept = text.text.chars().count();
                 assert!(kept <= TASK_STATUS_TEXT_MAX_CHARS, "{kept} characters kept");
             }
             let _ = super::rpc_result_from_body(&body);
             Ok(())
         });
+
+        assert!(kept_texts > 0, "no reply gave a task with a text");
     }
 }

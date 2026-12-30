@@ -317,14 +317,18 @@ mod properties {
 
     #[test]
     fn prop_no_token_text_panics_the_decoder() {
+        let mut tokens = 0_u32;
         Property::new(1024).check(|input| {
             let valid = "0f".repeat(32);
             let text = property_input::near(input, &valid)?;
             if super::decode_token(&text).is_some() {
+                tokens += 1;
                 assert_eq!(text.len(), 64, "a token of another length: {text:?}");
             }
             let _ = super::decode_token(&habilis_network_property::unicode_text(input, 0..=70)?);
             Ok(())
         });
+
+        assert!(tokens > 0, "no case gave a token");
     }
 }

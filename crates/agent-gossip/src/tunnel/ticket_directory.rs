@@ -551,6 +551,7 @@ mod properties {
             .encode()
         };
         let tickets = [ticket(0), ticket(1), ticket(2), ticket(3)];
+        let mut listed_ads = 0_usize;
         Property::new(4096).check(|input| {
             let mut listings = TicketListings::default();
             let mut held = HashMap::new();
@@ -567,11 +568,14 @@ mod properties {
             let listed: HashMap<String, Option<String>> = snapshot
                 .map(|listing| (listing.ticket, listing.label))
                 .collect();
+            listed_ads += listed.len();
             assert_eq!(listed, held, "a reader of the events holds other listings");
             let mut labels = listed.values().flatten();
             let long = labels.any(|label| label.chars().count() > MAX_LABEL_CHARS);
             assert!(!long, "a label over the cap: {listed:?}");
             Ok(())
         });
+
+        assert!(listed_ads > 0, "no ad was listed");
     }
 }

@@ -2481,6 +2481,8 @@ mod classify_tests {
 
 #[cfg(test)]
 mod properties {
+    use std::collections::BTreeMap;
+
     use arbitrary::{Result, Unstructured};
     use habilis_network::protocol::messages::Verified;
     use habilis_network::protocol::{
@@ -2533,6 +2535,7 @@ mod properties {
     /// A frame that passes the gate reaches the printers, which have `unreachable!` and `expect`.
     #[test]
     fn prop_a_frame_that_the_gate_takes_prints_as_one_line() {
+        let mut printed = BTreeMap::new();
         Property::new(4096).check(|input| {
             let Some((message, tag)) = frame(input)? else {
                 return Ok(());
@@ -2561,7 +2564,14 @@ mod properties {
                 !line.contains('\n'),
                 "a reader takes 1 event from each line"
             );
+            *printed.entry(tag).or_insert(0_u32) += 1;
             Ok(())
         });
+
+        assert_eq!(
+            printed.len(),
+            4,
+            "a tag never reached the printer: {printed:?}"
+        );
     }
 }

@@ -887,7 +887,7 @@ mod properties {
 
     /// A config with a comment and a trailing comma, the forms that the editor keeps.
     fn config(input: &mut Unstructured<'_>) -> Result<String> {
-        let members = habilis_network_property::collection(input, 0..=3, member)?;
+        let members: Vec<String> = habilis_network_property::collection(input, 0..=3, member)?;
         Ok(format!(
             "{{\n  /* top */\n  \"servers\": {{\n{}  }},\n}}\n",
             members.concat()

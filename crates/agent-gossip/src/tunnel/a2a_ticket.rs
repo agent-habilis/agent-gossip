@@ -334,7 +334,8 @@ mod properties {
             framed[place] = input.arbitrary()?;
             let _ = A2aTicket::decode(&base58check::encode(&framed));
             let mut noise = vec![VERSION, KIND];
-            noise.extend(habilis_network_property::collection(input, 0..=128, byte)?);
+            let tail: Vec<u8> = habilis_network_property::collection(input, 0..=128, byte)?;
+            noise.extend(tail);
             let _ = A2aTicket::decode(&base58check::encode(&noise));
             Ok(())
         });

@@ -562,9 +562,10 @@ mod properties {
 
     #[test]
     fn prop_the_rewrite_does_not_depend_on_the_parts_and_keeps_the_length_true() {
+        let mut rewritten = 0_u32;
         Property::new(4096).check(|input| {
             let (response, json) = response(input)?;
-            let cuts = habilis_network_property::collection(input, 0..=6, |input| {
+            let cuts: Vec<usize> = habilis_network_property::collection(input, 0..=6, |input| {
                 input.int_in_range(0..=response.len())
             })?;
             let mut cuts: Vec<usize> = cuts.into_iter().chain([0, response.len()]).collect();
@@ -586,12 +587,15 @@ mod properties {
                 card_rewriter::find_head_end(&whole).expect("the rewrite keeps the blank line") + 4;
             let head = String::from_utf8_lossy(&whole[..end]).into_owned();
             let stated = format!("Content-Length: {}\r\n", whole.len() - end);
+            rewritten += u32::from(whole != response);
             assert!(
                 head.contains(&stated),
                 "a client would wait for more, or cut the body: {head:?}"
             );
             Ok(())
         });
+
+        assert!(rewritten > 0, "no case rewrote a card");
     }
 
     fn byte(input: &mut Unstructured<'_>) -> Result<u8> {
@@ -601,7 +605,7 @@ mod properties {
     #[test]
     fn prop_no_bytes_panic_the_rewriter() {
         Property::new(4096).check(|input| {
-            let noise = habilis_network_property::collection(input, 0..=256, byte)?;
+            let noise: Vec<u8> = habilis_network_property::collection(input, 0..=256, byte)?;
             let _ = forwarded([noise.as_slice()]);
             let (response, _) = response(input)?;
             let mut damaged = response;

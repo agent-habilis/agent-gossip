@@ -353,6 +353,7 @@ mod properties {
     /// The read loop sees the request in parts, so each split must give the same answer.
     #[test]
     fn prop_a_screened_head_has_no_token_and_no_origin_at_each_split() {
+        let mut forwarded_heads = 0_u32;
         Property::new(4096).check(|input| {
             let (gate, token) = LocalGate::new(AUTHORITY.to_owned(), input.arbitrary()?);
             let mut request = head(input, token.as_deref().unwrap_or("none"))?.into_bytes();
@@ -365,11 +366,14 @@ mod properties {
                 super::screen_head(&request, &gate).expect("the request holds a blank line");
             check_each_split(&request, end, &gate, &whole);
             if let Ok(forwarded) = whole {
+                forwarded_heads += 1;
                 let names = header_names(&forwarded);
                 let secret = |name: &String| name == "origin" || name == TOKEN_HEADER;
                 assert!(!names.iter().any(secret), "a header passed: {names:?}");
             }
             Ok(())
         });
+
+        assert!(forwarded_heads > 0, "the gate refused each head");
     }
 }
