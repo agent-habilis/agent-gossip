@@ -1,0 +1,37 @@
+name: Nightly
+
+on:
+  schedule:
+    # 05:13 UTC, off the hour.
+    - cron: "13 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # A pull request runs each property from 1 fixed base seed. This job runs them from a new one.
+  properties:
+    name: properties (seed from the run id)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Properties
+        env:
+          PROPERTY_SEED: ${{ github.run_id }}
+        run: |
+          echo "PROPERTY_SEED=$PROPERTY_SEED"
+          cargo task property

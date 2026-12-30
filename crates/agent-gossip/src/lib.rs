@@ -110,7 +110,7 @@ mod private_file;
 mod process_ref;
 mod product;
 #[cfg(test)]
-pub(crate) mod proptest_support;
+mod property_input;
 mod register_build_version;
 mod register_client_identity;
 mod run_cli;

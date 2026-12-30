@@ -22,11 +22,12 @@ use std::time::{Duration, Instant};
 
 use agent_gossip::a2a::status_update_params::Progress;
 use agent_gossip::a2a::{TaskId, TaskState, status_update_params};
+use agent_gossip::api::A2aCallParams;
 use agent_gossip::harness::test_key::{self, CraftedMsg, SliceParams};
 use agent_gossip::{Channel, OutputEvent};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, POLL};
-use habilis_network::protocol::{AuthorKey, MeshId};
+use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
 use habilis_network::util::tuning;
 use habilis_network::x25519_dalek::PublicKey;
 use serde_json::{Value, json};
@@ -576,6 +577,135 @@ async fn a_beat_repairs_a_question_that_the_overlay_lost() {
         "the gap carries the question that was lost"
     );
     assert_eq!(gap.task_id, task_id, "and names its task");
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
+/// A completion that the overlay loses is mended by the owed end. The worker holds the task as
+/// completed. The beat of the initiator, which still holds it as open, shows that the initiator never
+/// got the end, and the worker sends it again. The leg drops after the ack, so this proves the owed
+/// end and not the record of an end that is not confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_beat_brings_back_a_completion_that_the_overlay_lost() {
+    let mut initiator = InProcNode::create("adv-end").await;
+    let mut worker = InProcNode::join(&initiator.mesh, "adv-end-wrk").await;
+    common::warm_up(&initiator, &mut [&mut worker]).await;
+    let task_id = common::task_id_of(&initiator.create_task(&worker.nickname, "the brief").await);
+    assert!(
+        worker.wait_task_message(MSG_TIMEOUT).await,
+        "worker never received the brief"
+    );
+    worker
+        .task_checkin(
+            &task_id,
+            "on it",
+            Progress::try_from(10).expect("10 is a percentage"),
+        )
+        .await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Working, MSG_TIMEOUT)
+            .await,
+        "initiator never saw the task accepted"
+    );
+
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker
+        .task_state(&task_id, TaskState::Completed, "done")
+        .await;
+
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Completed, Duration::from_secs(120))
+            .await,
+        "no beat brought the lost completion back"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
+/// An approval that the overlay loses is sent again by the initiator, which its error tells to do
+/// so. The worker returning after a `Left` cannot be made in 1 process, so the deadline of the call
+/// ends the first approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_that_the_overlay_lost_is_sent_again() {
+    let mut initiator = InProcNode::create("adv-approve").await;
+    let mut worker = InProcNode::join(&initiator.mesh, "adv-approve-wrk").await;
+    common::warm_up(&initiator, &mut [&mut worker]).await;
+    let task_id = common::task_id_of(&initiator.create_task(&worker.nickname, "the brief").await);
+    assert!(
+        worker.wait_task_message(MSG_TIMEOUT).await,
+        "worker never received the brief"
+    );
+    worker.task_artifact(&task_id, "built").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "the result never reached the review"
+    );
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        &agent_gossip::MeshId::from(initiator.mesh.as_str()),
+        Some(&task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = json!({ "mesh:approve": true });
+    let approval = json!({ "message": message });
+
+    worker
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the worker session stays connected to the mesh for the whole test");
+    let peer = Nickname::try_new(&worker.nickname).expect("the worker has a valid name");
+    let call: A2aCallParams = A2aCallParams::new(
+        peer,
+        "SendMessage".to_owned(),
+        approval.clone(),
+        Duration::from_secs(3),
+    );
+    let answered = initiator.session.a2a_call(call).await;
+    let lost: serde_json::Value =
+        answered.expect("the initiator session stays connected to the mesh for the whole test");
+    assert!(
+        lost["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("send the approval again if no end comes")),
+        "the initiator must learn that the approval is open: {lost}"
+    );
+    worker
+        .session
+        .drop_task_legs(0)
+        .await
+        .expect("the worker session stays connected to the mesh for the whole test");
+    let again = initiator
+        .a2a_call(&worker.nickname, "SendMessage", approval)
+        .await;
+
+    assert_eq!(
+        again["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "the second approval completes the task of the worker: {again}"
+    );
+    // The record, not an event: the answer and the end leg race, and the one that comes second is
+    // no news.
+    let held = initiator
+        .session
+        .task_state_of(task_id.clone())
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    assert_eq!(
+        held,
+        Some(TaskState::Completed),
+        "the answer of the second approval or the end leg closes the record of the initiator"
+    );
 
     initiator.leave().await;
     worker.leave().await;

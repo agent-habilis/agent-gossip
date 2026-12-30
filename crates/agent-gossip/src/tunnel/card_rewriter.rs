@@ -517,3 +517,106 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use arbitrary::{Result, Unstructured};
+    use habilis_network_property::Property;
+
+    use super::CardRewriter;
+    use crate::property_input;
+    use crate::tunnel::card_rewriter;
+
+    const LOCAL_BASE: &str = "http://127.0.0.1:8080";
+
+    /// A response, and whether its head is the one of a card with its length stated.
+    fn response(input: &mut Unstructured<'_>) -> Result<(Vec<u8>, bool)> {
+        let url = format!(
+            "https://origin:9999/{}",
+            habilis_network_property::unicode_text(input, 0..=8)?
+        );
+        let card = serde_json::json!({"url": url, "skills": []}).to_string();
+        let body = property_input::near(input, &card)?;
+        let json: bool = input.arbitrary()?;
+        let kind = if json {
+            "application/json"
+        } else {
+            "text/event-stream"
+        };
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        Ok((format!("{head}{body}").into_bytes(), json))
+    }
+
+    fn forwarded<'part>(parts: impl IntoIterator<Item = &'part [u8]>) -> Vec<u8> {
+        let mut rewriter = CardRewriter::new(LOCAL_BASE.to_owned());
+        let mut out = Vec::new();
+        for part in parts {
+            out.extend(rewriter.feed(part));
+        }
+        out.extend(rewriter.finish());
+        out
+    }
+
+    #[test]
+    fn prop_the_rewrite_does_not_depend_on_the_parts_and_keeps_the_length_true() {
+        let mut rewritten = 0_u32;
+        Property::new(4096).check(|input| {
+            let (response, json) = response(input)?;
+            let cuts: Vec<usize> = habilis_network_property::collection(input, 0..=6, |input| {
+                input.int_in_range(0..=response.len())
+            })?;
+            let mut cuts: Vec<usize> = cuts.into_iter().chain([0, response.len()]).collect();
+            cuts.sort_unstable();
+
+            let whole = forwarded([response.as_slice()]);
+            let parts = cuts.windows(2).map(|pair| &response[pair[0]..pair[1]]);
+            assert_eq!(
+                forwarded(parts),
+                whole,
+                "the parts changed the bytes: {cuts:?}"
+            );
+
+            if !json {
+                assert_eq!(whole, response, "a response that is no card changed");
+                return Ok(());
+            }
+            let end =
+                card_rewriter::find_head_end(&whole).expect("the rewrite keeps the blank line") + 4;
+            let head = String::from_utf8_lossy(&whole[..end]).into_owned();
+            let stated = format!("Content-Length: {}\r\n", whole.len() - end);
+            rewritten += u32::from(whole != response);
+            assert!(
+                head.contains(&stated),
+                "a client would wait for more, or cut the body: {head:?}"
+            );
+            Ok(())
+        });
+
+        let floor = property_input::REACH_FLOOR;
+        assert!(
+            rewritten >= floor,
+            "too few cards were rewritten: {rewritten}"
+        );
+    }
+
+    fn byte(input: &mut Unstructured<'_>) -> Result<u8> {
+        input.arbitrary()
+    }
+
+    #[test]
+    fn prop_no_bytes_panic_the_rewriter() {
+        Property::new(4096).check(|input| {
+            let noise: Vec<u8> = habilis_network_property::collection(input, 0..=256, byte)?;
+            let _ = forwarded([noise.as_slice()]);
+            let (response, _) = response(input)?;
+            let mut damaged = response;
+            let place = input.int_in_range(0..=damaged.len() - 1)?;
+            damaged[place] = input.arbitrary()?;
+            let _ = forwarded([damaged.as_slice()]);
+            Ok(())
+        });
+    }
+}

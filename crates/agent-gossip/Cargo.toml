@@ -1,6 +1,6 @@
 [package]
 name = "agent-gossip"
-version = "0.23.0"
+version = "0.23.1"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Caio Gondim <me@caiogondim.com>"]
@@ -8,7 +8,6 @@ description = "mesh network for agents"
 documentation = "https://github.com/agent-habilis/agent-gossip"
 license = "MIT"
 repository = "https://github.com/agent-habilis/agent-gossip"
-homepage = "https://github.com/agent-habilis/agent-gossip"
 readme = "../../README.md"
 keywords = ["agents", "gossip", "communication"]
 categories = ["network-programming"]
@@ -115,7 +114,9 @@ habilis-network = { workspace = true, features = ["blob", "test-fixtures"] }
 # lint. The dependency cycle (it depends on `agent-gossip`) is legal precisely
 # because this back-edge is a dev-dependency.
 agent-gossip-test-fixtures = { path = "../agent-gossip-test-fixtures" }
-proptest.workspace = true
+arbitrary.workspace = true
+habilis-network-property.workspace = true
+habilis-network-protocol = { workspace = true, features = ["test-fixtures"] }
 insta.workspace = true
 # The in-process harness (`agent_gossip_test_fixtures::InProcNode`) drives
 # `api::MeshSession` async, so the test crates need a runtime + the

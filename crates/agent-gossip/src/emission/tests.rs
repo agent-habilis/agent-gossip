@@ -1,5 +1,5 @@
 //! Output-module tests: the JSON wire format (shape assertions + insta
-//! snapshots + proptests). The wire serializers under test live in
+//! snapshots + properties). The wire serializers under test live in
 //! [`super::simple_event`].
 
 use habilis_network::protocol::messages::{Authored, Verified};
@@ -1332,41 +1332,36 @@ mod snapshots {
 }
 
 mod prop {
-    use proptest::arbitrary::any;
-    use proptest::collection::vec as arb_vec;
-    use proptest::strategy::Strategy;
-    use proptest::{prop_assert, prop_assert_eq, proptest};
+    use habilis_network_property::Property;
+    use habilis_network_protocol::generate::{nickname, plain_text};
 
-    fn arb_ascii_body() -> impl Strategy<Value = String> {
-        arb_vec(0x20u8..0x7eu8, 0..200)
-            .prop_map(|bytes| String::from_utf8(bytes).expect("the bytes are printable ASCII"))
-    }
+    #[test]
+    fn prop_message_json_is_valid() {
+        Property::new(2048).check(|input| {
+            let body = plain_text(input, 199)?;
+            let author = nickname(input)?;
+            let is_self: bool = input.arbitrary()?;
 
-    fn arb_nickname() -> impl Strategy<Value = habilis_network::protocol::Nickname> {
-        "[a-z]{3,8}-[a-z]{3,8}".prop_map(|raw| {
-            habilis_network::protocol::Nickname::try_new(&raw).expect("the test nickname is valid")
-        })
-    }
-
-    proptest! {
-        #![proptest_config(crate::proptest_support::config())]
-        #[test]
-        fn prop_message_json_is_valid(
-            body_text in arb_ascii_body(),
-            author in arb_nickname(),
-            is_self in any::<bool>(),
-        ) {
-            let expected = body_text.clone();
-            let message = super::chat_frame(author.as_str(), &body_text);
+            let message = super::chat_frame(author.as_str(), &body);
             let json = super::format_msg_json(&message, is_self, None);
-            let parsed: serde_json::Value = serde_json::from_str(&json).expect("the JSON text comes from the test itself");
-            prop_assert_eq!(parsed["body"].as_str().expect("the JSON field is a string in this test"), expected.as_str());
-            prop_assert_eq!(
-                parsed["message"]["parts"][0]["text"].as_str().expect("the JSON field is a string in this test"),
-                expected.as_str()
+
+            let parsed = super::parse(&json);
+            assert_eq!(
+                parsed["body"].as_str(),
+                Some(body.as_str()),
+                "the line keeps the body as sent"
             );
-            prop_assert!(!json.contains('\n'));
-        }
+            assert_eq!(
+                parsed["message"]["parts"][0]["text"].as_str(),
+                Some(body.as_str()),
+                "the A2A message keeps the body as its text part"
+            );
+            assert!(
+                !json.contains('\n'),
+                "a reader takes 1 event from each line"
+            );
+            Ok(())
+        });
     }
 }
 

@@ -1,3 +1,39 @@
+## 0.23.1 (2026-12-30)
+
+### Fixes
+
+#### Do not cancel an approved task while its answer can still come
+
+After an approval, a silent worker or a worker that left made the initiator record `canceled`, and a `completed` that came later was refused. The initiator now waits while the approval call waits for its answer, and a worker that left no longer cancels an approved task at once. A silent worker can hold the task, while the worker is connected, up to the deadline of the call, 45 s by default and 3600 s at most. After a `Left`, the cancel by silence comes later, with the reason `timeout`. A `failed` that comes later ends the task as failed. An approval call that ends with no answer now says to send the approval again.
+
+#### Keep the end of a task when its send is not confirmed
+
+When the send of `completed`, `failed` or `rejected` was not confirmed, the worker dropped the end and could later cancel the task. The worker now records that end, and the caller still hears `not confirmed`. The answer says the state that the task is recorded as, and a second send of the same end is refused, because the task already ended. A leg that was not delivered changes nothing.
+
+#### Put the marker of lost events before the event that follows the gap
+
+A consumer of an event feed that was full could get the event after a gap first, and the count of the lost events second.
+
+#### Put the loss marker of the event poll at its gap
+
+A reader that polls for events could get the loss marker away from the events that were lost. The marker now comes where the events were lost, before the events that follow them.
+
+#### Do not cancel a task whose end is still on its way
+
+A worker that sent `completed`, `failed` or `rejected` could cancel the same task before the initiator had it, and the two sides then disagreed on how the task ended. This could come from its own `cancel`, from a peer that was silent for 120 s, or from a peer that left.
+
+#### `a2a discover` reports a listing that the cap removes
+
+A directory holds at most 256 listings. When a new ticket pushed out the oldest one, no `ticket_lost` line said so, and a reader's list grew past the cap.
+
+#### Report the mesh that a full directory removes
+
+A directory holds at most 256 meshes, and `discover` now prints a `gossip_lost` line for the mesh that a new one pushes out.
+
+#### Refuse 2 malformed inputs and close a connection with refused cells
+
+The update of the engine refuses a blob ticket that writes its relay URL in another spelling. It also refuses a multihop cell that has bytes after it. A connection on which a multihop receiver refused each cell for 5 s is now closed, and the neighbor dials again.
+
 ## 0.23.0 (2026-12-30)
 
 ### Breaking Changes

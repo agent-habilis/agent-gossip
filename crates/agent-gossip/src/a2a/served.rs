@@ -531,3 +531,52 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use habilis_network::protocol::AuthorKey;
+    use habilis_network_property::Property;
+
+    use super::Served;
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::{Message, Part, Role};
+    use crate::property_input;
+
+    #[test]
+    fn prop_no_request_panics_and_a_task_of_nobody_is_not_read() {
+        Property::new(8192).check(|input| {
+            let methods = [
+                "GetTask",
+                "CancelTask",
+                "SendMessage",
+                "SubscribeToTask",
+                "mesh/x",
+            ];
+            let method = *input.choose(&methods)?;
+            let text = habilis_network_property::unicode_text(input, 0..=32)?;
+            let message = Message::text(Role::User, &text);
+            let params = serde_json::json!({
+                "id": "550e8400-e29b-41d4-a716-446655440000",
+                "message": message,
+            });
+            let params = property_input::near(input, &params.to_string())?;
+            let params = serde_json::from_str(&params).unwrap_or(serde_json::Value::Null);
+            let requester = AuthorKey::from(input.arbitrary::<[u8; 32]>()?);
+
+            let served = super::classify(method, &params, &requester, &A2aApp::new());
+            let reads = matches!(served, Served::Op(_));
+            let names_a_task = matches!(method, "GetTask" | "CancelTask" | "SubscribeToTask");
+            assert!(
+                !(reads && names_a_task),
+                "{method} read a task that nobody holds"
+            );
+
+            let part = Part::text(&text);
+            let wire = serde_json::to_string(&part).expect("a part serializes");
+            let back: Part = serde_json::from_str(&wire).expect("its own text parses");
+            assert_eq!(back, part, "a part changed on the way");
+            let _ = serde_json::from_str::<Part>(&property_input::near(input, &wire)?);
+            Ok(())
+        });
+    }
+}
