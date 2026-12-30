@@ -4,9 +4,7 @@
 mod graph;
 mod layout;
 mod mock;
-mod model;
 mod panels;
-mod screen;
+pub mod screen;
+mod topology;
 mod widgets;
-
-pub use self::screen::show_mock;

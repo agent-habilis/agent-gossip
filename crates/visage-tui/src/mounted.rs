@@ -28,7 +28,10 @@ impl<Handle> fmt::Debug for Mounted<Handle> {
             }
             Mounted::Wires(_, wires) => f.debug_tuple("Wires").field(&wires.len()).finish(),
             Mounted::Hole(_) => write!(f, "Hole"),
-            Mounted::Component(mount) => f.debug_tuple("Component").field(mount).finish(),
+            Mounted::Component(mount) => {
+                let mut tuple = f.debug_tuple("Component");
+                tuple.field(mount).finish()
+            }
         }
     }
 }

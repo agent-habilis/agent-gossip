@@ -217,12 +217,20 @@ mod tests {
         let count = Signal::new(0);
         let dropped = Rc::new(Cell::new(false));
         let mut instance = Instance::new(counting(count.clone(), Rc::clone(&dropped)));
-        assert_eq!(text(instance.mount()), "1: 0");
+        assert_eq!(
+            text(instance.mount()),
+            "1: 0",
+            "the first render starts the counter"
+        );
         count.set(5);
-        assert_eq!(text(instance.render()), "2: 5");
-        assert!(!dropped.get());
+        assert_eq!(
+            text(instance.render()),
+            "2: 5",
+            "the local survives the yield"
+        );
+        assert!(!dropped.get(), "the instance still lives, so its locals do");
         drop(instance);
-        assert!(dropped.get());
+        assert!(dropped.get(), "dropping the instance drops its locals");
     }
 
     #[test]
@@ -239,10 +247,18 @@ mod tests {
                 }));
             },
         ));
-        assert_eq!(text(instance.mount()), "count is 0");
+        assert_eq!(
+            text(instance.mount()),
+            "count is 0",
+            "the setup runs before the first view"
+        );
         count.set(1);
-        assert_eq!(text(instance.render()), "count is 1");
-        assert_eq!(setups.get(), 1);
+        assert_eq!(
+            text(instance.render()),
+            "count is 1",
+            "a new render reads the signal again"
+        );
+        assert_eq!(setups.get(), 1, "the thunk is not set up again");
     }
 
     #[test]
@@ -253,8 +269,18 @@ mod tests {
                 yield Step::View(View::text("only"));
             },
         ));
-        assert_eq!(text(instance.mount()), "only");
-        assert!(instance.render().is_none());
-        assert!(instance.render().is_none());
+        assert_eq!(
+            text(instance.mount()),
+            "only",
+            "the only step is the first view"
+        );
+        assert!(
+            instance.render().is_none(),
+            "a finished component renders nothing"
+        );
+        assert!(
+            instance.render().is_none(),
+            "a finished component stays finished"
+        );
     }
 }

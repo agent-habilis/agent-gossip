@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(
             out,
             format!("{RESET}{ESC}H{ESC}2J", ESC = "\u{1b}["),
-            "a blank first frame is a reset plus clear screen"
+            "with no earlier frame the terminal holds unknown cells"
         );
     }
 
@@ -253,11 +253,7 @@ mod tests {
         let mut old = ScreenBuffer::new(5, 1);
         set(&mut old, 0, 0, "x");
         let new = old.clone();
-        assert_eq!(
-            diff(Some(&old), &new),
-            "",
-            "two identical frames produce no bytes"
-        );
+        assert_eq!(diff(Some(&old), &new), "", "an idle screen costs no output");
     }
 
     #[test]
@@ -268,7 +264,7 @@ mod tests {
         let out = diff(Some(&old), &new);
         assert!(
             out.starts_with("\u{1b}[1;3H"),
-            "a changed row moves the cursor absolutely"
+            "rows are addressed one by one, not by newlines"
         ); // row 1, col 3 (1-based)
         assert!(out.contains('x'), "a changed row writes its changed cell");
     }
@@ -290,7 +286,7 @@ mod tests {
         assert!(out.contains("xy"), "a shortened line writes its new tail");
         assert!(
             out.contains(CLEAR_LINE),
-            "a shortened line erases the tail with clear line"
+            "EL is shorter than writing spaces"
         );
         assert!(
             !out.contains('l'),
@@ -311,7 +307,7 @@ mod tests {
         set(&mut new, 0, 0, "h");
         set(&mut new, 1, 0, "o");
         let out = diff(Some(&old), &new);
-        assert!(out.contains('o'), "an unchanged prefix is not re-emitted");
+        assert!(out.contains('o'), "the cell that changed is sent");
         assert!(
             !out.contains('h'),
             "an unchanged prefix does not write the old head"
@@ -332,7 +328,7 @@ mod tests {
         assert_eq!(
             out.matches("31m").count(),
             1,
-            "a run of same-styled cells emits one sgr sequence"
+            "the pen is kept from cell to cell"
         );
         assert_eq!(
             out.matches('x').count(),
@@ -348,7 +344,7 @@ mod tests {
         let out = diff(Some(&old), &new);
         assert!(
             out.starts_with(&format!("{RESET}\u{1b}[H\u{1b}[2J")),
-            "a resize forces a full repaint"
+            "after a resize the terminal holds cells at unknown places"
         );
     }
 }

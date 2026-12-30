@@ -6,7 +6,7 @@ use visage_tui::tui::width;
 use visage_tui::{Attrs, Color, Padding, View};
 
 use crate::graph::{CHAT, PEER, TASKS, span, status};
-use crate::model::{Event, EventKind, Task, TaskState, Topology};
+use crate::topology::{Event, EventKind, Task, TaskState, Topology};
 use crate::widgets::{Pill, bar, column, flexible, panel, row, styled, text};
 
 /// The rows of the tasks and of the log, next to the topology.
@@ -144,7 +144,10 @@ fn lit(length: usize, tick: i32) -> Range<usize> {
 fn wave(value: &str, color: Color, tick: i32) -> View {
     let chars: Vec<char> = value.chars().collect();
     let lit = lit(chars.len(), tick);
-    let part = |shade, run: &[char]| text(shade, &run.iter().collect::<String>());
+    let part = |shade, run: &[char]| {
+        let run: String = run.iter().collect();
+        text(shade, &run)
+    };
     let parts = vec![
         part(Color::White, &chars[..lit.start]),
         part(color, &chars[lit.clone()]),
@@ -396,7 +399,7 @@ mod tests {
     use visage_tui::tui::width;
 
     use super::{icon, lit, state_text};
-    use crate::model::{Task, TaskState};
+    use crate::topology::{Task, TaskState};
 
     const STATES: [TaskState; 10] = [
         TaskState::Waiting,
@@ -459,7 +462,7 @@ mod tests {
         assert_eq!(ticks[12], 9..10, "it goes out");
         assert!(
             ticks[13..].iter().all(Range::is_empty),
-            "it waits: {ticks:?}"
+            "the light rests between two passes: {ticks:?}"
         );
         assert_eq!(lit(10, 25), lit(10, 0), "it starts again");
     }

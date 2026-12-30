@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::iter::Enumerate;
-use std::slice;
+use std::slice::Iter;
 
 use crate::style::Color;
 use crate::tui::arena::Arena;
@@ -375,7 +375,7 @@ fn add_wire_cell(
 fn paint_text(canvas: &mut Canvas<'_>, node: &TuiNode, style: Style) {
     let empty = Vec::new();
     let lines = node.lines.as_ref().unwrap_or(&empty);
-    let indexed_lines: Enumerate<slice::Iter<'_, String>> = lines.iter().enumerate();
+    let indexed_lines: Enumerate<Iter<'_, String>> = lines.iter().enumerate();
     for (i, raw_line) in indexed_lines {
         let Ok(row) = i32::try_from(i) else { break };
         if row >= node.lh {
@@ -612,7 +612,7 @@ mod tests {
         for bg in &buffer.bg {
             assert_eq!(
                 *bg, 1,
-                "a background fills the whole border box with its color"
+                "the padding and the border cells belong to the box too"
             );
         }
     }
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(
             buffer.chars,
             vec!["t", "o", "o"],
-            "clipped text still advances by its full width"
+            "clusters past the clip are dropped, not moved"
         );
     }
 
@@ -681,7 +681,10 @@ mod tests {
             };
             canvas.write((0, 0), "\u{65e5}z", super::ROOT_STYLE);
             canvas.write((column, 0), "a", super::ROOT_STYLE);
-            assert_eq!(buffer.chars, expected);
+            assert_eq!(
+                buffer.chars, expected,
+                "no half of a wide glyph stays behind"
+            );
         }
     }
 }

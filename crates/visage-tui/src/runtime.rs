@@ -260,7 +260,8 @@ mod tests {
             super::render_frame(&mut app, &mut LayoutState::new(), None, (width, height));
         let width = usize::try_from(width).expect("a test screen has a small width");
         let rows = buffer.chars.chunks(width);
-        rows.map(|row| row.concat().trim_end().to_owned()).collect()
+        let rows = rows.map(<[String]>::concat);
+        rows.map(|row| row.trim_end().to_owned()).collect()
     }
 
     #[test]
@@ -286,7 +287,11 @@ mod tests {
                 ],
             )
         };
-        assert_eq!(screen(view, 10, 3), ["    │", "┌───┴───┐", "│      end"]);
+        assert_eq!(
+            screen(view, 10, 3),
+            ["    │", "┌───┴───┐", "│      end"],
+            "corners and joints of wires merge into box glyphs"
+        );
     }
 
     #[test]
@@ -307,7 +312,11 @@ mod tests {
             View::div(props, vec![View::wires(wires)])
         };
         let expected = ["    │", "╭───┴───╮", "│       │", "╰─── ───╯"];
-        assert_eq!(screen(view, 10, 4), expected);
+        assert_eq!(
+            screen(view, 10, 4),
+            expected,
+            "the wires cross without breaking each other"
+        );
     }
 
     fn wire(points: &[(i32, i32)], animation: Option<Animation>) -> Wire {
@@ -374,13 +383,14 @@ mod tests {
             let shown = frames(&[right], (12, 1), &[0, 1, 2]);
             let rows: Vec<String> = shown.iter().map(strengths).collect();
             assert_eq!(rows, expected, "{animation:?}");
-            assert!(shown[0].animated);
+            assert!(shown[0].animated, "a moving wire asks for more frames");
 
             // The other way, with a point in the middle: a mirror image.
             let left = wire(&[(11, 0), (6, 0), (0, 0)], Some(animation));
+            let reversed = |frame| strengths(frame).chars().rev().collect();
             let mirrored: Vec<String> = frames(&[left], (12, 1), &[0, 1, 2])
                 .iter()
-                .map(|frame| strengths(frame).chars().rev().collect())
+                .map(reversed)
                 .collect();
             assert_eq!(mirrored, expected, "{animation:?}");
         }
@@ -411,7 +421,11 @@ mod tests {
         let dots = wire(&[(0, 0), (4, 0)], Some(Animation::Dots));
         let shown = &frames(&[dots], (5, 1), &[2])[0];
         let (blue, yellow) = (Color::Blue.packed(), Color::BrightYellow.packed());
-        assert_eq!(shown.fg, [blue, blue, yellow, blue, blue]);
+        assert_eq!(
+            shown.fg,
+            [blue, blue, yellow, blue, blue],
+            "each wire keeps its color where they do not share a cell"
+        );
     }
 
     #[test]
@@ -420,9 +434,17 @@ mod tests {
         let dashes = wire(&[(0, 0), (4, 0)], Some(Animation::Dashes));
         for wires in [[still.clone(), dashes.clone()], [dashes, still]] {
             let shown = &frames(&wires, (5, 1), &[0])[0];
-            assert_eq!(strengths(shown), "=====");
+            assert_eq!(
+                strengths(shown),
+                "=====",
+                "a solid wire has one strength all along"
+            );
             let (blue, yellow) = (Color::Blue.packed(), Color::BrightYellow.packed());
-            assert_eq!(shown.fg, [yellow, yellow, blue, blue, blue]);
+            assert_eq!(
+                shown.fg,
+                [yellow, yellow, blue, blue, blue],
+                "the later wire wins only the cells it covers"
+            );
         }
     }
 
@@ -435,11 +457,16 @@ mod tests {
         };
         let other = wire(&[(0, 0), (5, 0)], None);
         for frame in frames(&[ends.clone(), other], (6, 1), &[0, 1, 12]) {
-            assert_eq!(frame.chars.concat(), "─○──▶─");
+            assert_eq!(
+                frame.chars.concat(),
+                "─○──▶─",
+                "the arrow and the dot are drawn over the line"
+            );
             for index in [1, 4] {
                 assert_eq!(
                     (frame.fg[index], frame.attrs[index]),
-                    (Color::Blue.packed(), 0)
+                    (Color::Blue.packed(), 0),
+                    "the dot has the color of its wire and is not dim"
                 );
             }
         }
@@ -456,7 +483,10 @@ mod tests {
     fn a_frame_is_animated_only_with_an_animated_wire_in_view() {
         let still = wire(&[(0, 0), (4, 0)], None);
         let outside = wire(&[(0, 5), (4, 5)], Some(Animation::Pulse));
-        assert!(!frames(&[still, outside], (5, 2), &[0])[0].animated);
+        assert!(
+            !frames(&[still, outside], (5, 2), &[0])[0].animated,
+            "a wire that is clipped away asks for no frames"
+        );
     }
 
     #[test]
@@ -471,9 +501,14 @@ mod tests {
         };
         assert_eq!(
             screen(view, 14, 3),
-            ["╭─ laptop ───╮", "│hi          │", "╰────────────╯"]
+            ["╭─ laptop ───╮", "│hi          │", "╰────────────╯"],
+            "the title sits in the top border"
         );
-        assert_eq!(screen(view, 10, 3)[0], "╭─ lap… ─╮");
+        assert_eq!(
+            screen(view, 10, 3)[0],
+            "╭─ lap… ─╮",
+            "a long title is cut before the corner"
+        );
     }
 
     fn bar(side: Side) -> ComponentBox {
@@ -494,9 +529,8 @@ mod tests {
     fn a_fixed_component_does_not_scroll_and_covers_the_content() {
         // Deep in a div that scrolls and is smaller than the screen.
         let view = || {
-            let mut children: Vec<View> = ["aaaaa", "bbbbb", "ccccc", "ddddd", "eeeee"]
-                .map(View::text)
-                .into();
+            let texts = ["aaaaa", "bbbbb", "ccccc", "ddddd", "eeeee"];
+            let mut children = Vec::from(texts.map(View::text));
             children.insert(0, View::component(bar, Side::Bottom));
             children.push(View::component(bar, Side::Top));
             let window = DivProps {
@@ -507,10 +541,15 @@ mod tests {
             };
             View::div(DivProps::default(), vec![View::div(window, children)])
         };
-        assert_eq!(screen(view, 8, 4), ["top", "ccccc", "ddddd", "end"]);
+        assert_eq!(
+            screen(view, 8, 4),
+            ["top", "ccccc", "ddddd", "end"],
+            "the fixed bottom line stays in a low window"
+        );
         assert_eq!(
             screen(view, 8, 6),
-            ["top", "ccccc", "ddddd", "eeeee", "", "end"]
+            ["top", "ccccc", "ddddd", "eeeee", "", "end"],
+            "free rows go above the fixed line"
         );
     }
 
@@ -541,7 +580,11 @@ mod tests {
                 vec![View::div(window, vec![content])],
             )
         };
-        assert_eq!(screen(view, 9, 4), ["bcdef", "hijkl", "─────", ""]);
+        assert_eq!(
+            screen(view, 9, 4),
+            ["bcdef", "hijkl", "─────", ""],
+            "the offset moves the content, not the border"
+        );
     }
 
     fn frame(app: &mut Runtime<TuiHost>, shown: Option<&ScreenBuffer>) -> (String, ScreenBuffer) {
@@ -600,7 +643,7 @@ mod tests {
         );
 
         color.set(Color::BrightBlue);
-        assert!(app.tick());
+        assert!(app.tick(), "the signal changed, so a tick has work");
         let (bytes, _) = frame(&mut app, Some(&first));
         assert!(bytes.contains("ab") && !bytes.contains("cd"), "{bytes:?}");
         assert!(bytes.contains("94"), "{bytes:?}");

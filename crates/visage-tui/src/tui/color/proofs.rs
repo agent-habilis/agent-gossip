@@ -25,7 +25,7 @@ fn a_color_is_always_a_color_code() {
     kani::cover!(foreground == 97, "the last bright color");
     assert!(
         matches!(foreground, 30..=37 | 39 | 90..=97),
-        "not a foreground"
+        "SGR reads another range as a background or a style"
     );
     assert_eq!(code(color, 40), foreground + 10, "not the same background");
 }

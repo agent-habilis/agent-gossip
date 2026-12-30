@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(
             got,
             vec!["a", "b", "c"],
-            "ascii graphemes are one cell each"
+            "ascii has no combining or wide clusters"
         );
         assert_eq!(
             string_width("abc"),
@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(
             truncate("hello world", 8, Truncate::End),
             "hello w…",
-            "truncate at the end replaces the tail with an ellipsis"
+            "the ellipsis takes one of the columns"
         );
     }
 
@@ -221,14 +221,18 @@ mod tests {
         assert_eq!(
             got,
             vec!["the quick", "brown fox"],
-            "word wrap breaks between words"
+            "a word is never cut when it fits a line"
         );
     }
 
     #[test]
     fn char_wrap_breaks_anywhere() {
         let got: Vec<String> = wrap_text("abcdefgh", 3, Wrap::Char).collect();
-        assert_eq!(got, vec!["abc", "def", "gh"], "char wrap breaks anywhere");
+        assert_eq!(
+            got,
+            vec!["abc", "def", "gh"],
+            "there is no space to break at"
+        );
     }
 
     #[test]
@@ -237,17 +241,13 @@ mod tests {
         assert_eq!(
             got,
             vec!["a very long line indeed"],
-            "no wrap returns hard lines untouched"
+            "only the caller clips it"
         );
     }
 
     #[test]
     fn newlines_are_always_hard_breaks() {
         let got: Vec<String> = wrap_text("first\nsecond", 20, Wrap::Word).collect();
-        assert_eq!(
-            got,
-            vec!["first", "second"],
-            "newlines are always hard breaks"
-        );
+        assert_eq!(got, vec!["first", "second"], "the text keeps its own lines");
     }
 }

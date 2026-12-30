@@ -127,7 +127,7 @@ mod tests {
         let mut out = Vec::new();
         assert!(
             !push_attrs(&mut out, 0, UNDERLINE),
-            "turning a bit on emits only its code"
+            "no reset is needed to turn a bit on"
         );
         assert_eq!(out, vec!["4"], "turning a bit on writes code 4 alone");
     }
@@ -136,7 +136,7 @@ mod tests {
     fn turning_a_bit_off_resets_everything_and_reapplies_the_rest() {
         let mut out = Vec::new();
         let reset = push_attrs(&mut out, UNDERLINE | INVERSE, INVERSE);
-        assert!(reset, "turning a bit off resets and reapplies the rest");
+        assert!(reset, "SGR has no code for only one bit off, so it resets");
         assert_eq!(
             out,
             vec!["0", "7"],

@@ -8,8 +8,8 @@ license = "MIT"
 description = "Terminal UI from generator components: signals, layout, paint, and a minimal ANSI diff."
 publish = false
 
-# A copy of `crates/visage-tui` of agent-graph, so it keeps the lints of that repo: a copy that
-# differs only by lint fixes is hard to update.
+# It started as a copy of `crates/visage-tui` of agent-graph, and keeps the rustc lints of that
+# repo. Clippy and `scripts/style-check` of this repo apply to it too.
 [lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
 unsafe_code = "forbid"

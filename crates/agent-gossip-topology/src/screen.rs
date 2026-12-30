@@ -9,15 +9,14 @@ use visage_tui::terminal::{
 };
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
-use crate::graph::canvas;
 use crate::layout::Layout;
-use crate::mock;
-use crate::model::Topology;
 use crate::panels::{
     BOX_PADDING, Footer, Kind, PANEL, Room, events_of, footer, gossip_pill, log, log_title, tasks,
     tasks_of, tasks_title,
 };
+use crate::topology::Topology;
 use crate::widgets::{column, flexible, panel, row};
+use crate::{graph, mock};
 
 /// The time between two ticks, as in the agent-gossip plugins.
 const TICK: Duration = Duration::from_millis(130);
@@ -28,6 +27,11 @@ const WIDE: i32 = 120;
 /// The rows of one key press or one wheel step.
 const SCROLL: i32 = 3;
 /// Shows a made-up gossip until the user quits.
+///
+/// ```no_run
+/// agent_gossip_topology::screen::show_mock()?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
 ///
 /// # Errors
 ///
@@ -411,7 +415,10 @@ impl Scene {
             scroll: (0, self.offset),
             ..DivProps::default()
         };
-        let graph = View::div(props, canvas(&self.topology, &self.layout, self.selected));
+        let graph = View::div(
+            props,
+            graph::canvas(&self.topology, &self.layout, self.selected),
+        );
         let title = gossip_pill(&self.topology, self.selected, width);
         panel(&title, None, BOX_PADDING, vec![graph])
     }
@@ -476,7 +483,7 @@ mod tests {
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
     use crate::layout::{Card, Layout, Route, label_columns};
     use crate::mock;
-    use crate::model::{Event as LogEvent, Topology};
+    use crate::topology::{Event as LogEvent, Topology};
 
     fn rows(step: i32, peers: usize, size: Size) -> Vec<String> {
         let shown = Shown::new();
@@ -491,7 +498,8 @@ mod tests {
         let buffer = paint(shown, size);
         let width = usize::try_from(size.0).expect("a test screen has a small width");
         let rows = buffer.chars.chunks(width);
-        rows.map(|row| row.concat().trim_end().to_owned()).collect()
+        let rows = rows.map(<[String]>::concat);
+        rows.map(|row| row.trim_end().to_owned()).collect()
     }
 
     fn paint(shown: &Shown, size: Size) -> ScreenBuffer {
@@ -574,7 +582,10 @@ mod tests {
     fn each_end_of_a_line_is_next_to_its_card() {
         for (_, width, _, layout) in layouts(&[36, 60, 80, 120, 200]) {
             for route in &layout.routes {
-                assert!(route.points.len() > 1, "no line: {route:?}");
+                assert!(
+                    route.points.len() > 1,
+                    "a link with no way on the screen: {route:?}"
+                );
                 let last = route.points[route.points.len() - 1];
                 assert_touches(&layout, route, (route.ends.0, route.points[0]), width);
                 assert_touches(&layout, route, (route.ends.1, last), width);
@@ -608,7 +619,11 @@ mod tests {
             layouts(&[36, 60, 70, 77, 80, 88, 100, 120, 148, 200])
         {
             let missing = (layout.undrawn, layout.unnamed);
-            assert_eq!(missing, limit(peers, width), "{peers} peers at {width}");
+            assert_eq!(
+                missing,
+                limit(peers, width),
+                "a narrow window drops links, {peers} peers at {width}"
+            );
             let routes = layout.routes.iter().enumerate();
             let named =
                 routes.filter_map(|(at, route)| route.label.map(|label| (at, route, label)));
@@ -674,7 +689,7 @@ mod tests {
             let shown = rows(60, 9, size);
             let row_of = |part: &str| {
                 let row = shown.iter().position(|row| row.contains(part));
-                i32::try_from(row.expect(part)).expect("a row")
+                i32::try_from(row.expect(part)).expect("a screen has few rows")
             };
             let panel = i32::from(PANEL);
             let below = if size.0 >= WIDE { 0 } else { panel };
@@ -686,7 +701,8 @@ mod tests {
             // The scroll uses this size, and the flexbox does not know it.
             assert_eq!(window(size, None), (size.0 - 4, tasks - 2 - 1), "{size:?}");
             for row in &shown[..shown.len() - 1] {
-                let columns = i32::try_from(width::string_width(row)).expect("a row");
+                let columns = i32::try_from(width::string_width(row))
+                    .expect("a screen is narrow enough for i32");
                 assert_eq!(columns, size.0, "a box is not full at {size:?}: {row}");
             }
         }
@@ -726,11 +742,14 @@ mod tests {
         ] {
             let mouse = MouseEvent {
                 kind,
-                column: u16::try_from(column).expect("a column"),
-                row: u16::try_from(row).expect("a row"),
+                column: u16::try_from(column).expect("the screen of a test is small"),
+                row: u16::try_from(row).expect("the screen of a test is small"),
                 modifiers: KeyModifiers::NONE,
             };
-            assert!(on_event(shown, &Event::Mouse(mouse), size).is_continue());
+            assert!(
+                on_event(shown, &Event::Mouse(mouse), size).is_continue(),
+                "the mouse never quits: {mouse:?}"
+            );
         }
     }
 
@@ -742,13 +761,18 @@ mod tests {
             shown.size.set(index);
             let mut seen = BTreeSet::new();
             for _ in 0..mock::SIZES[index] {
-                assert!(press(&shown, KeyCode::Tab, size).is_continue());
-                let peer = shown.selected.peek().expect("a selected peer");
+                assert!(
+                    press(&shown, KeyCode::Tab, size).is_continue(),
+                    "tab selects and does not quit, {size:?}"
+                );
+                let peer = shown.selected.peek().expect("tab always selects one");
                 seen.insert(peer);
                 let topology = mock::at(60, mock::SIZES[index]);
                 let nickname = format!("<{}>", topology.peers[peer].nickname);
                 let screen = frame(&shown, size);
-                let rows = usize::try_from(window(size, None).1).expect("rows") + 2;
+                let rows = usize::try_from(window(size, None).1)
+                    .expect("the window of the test has a positive height")
+                    + 2;
                 let graph = screen[1..rows].join("\n");
                 assert!(
                     graph.contains(&nickname),
@@ -774,8 +798,10 @@ mod tests {
                 .iter()
                 .skip(1)
                 .position(|row| row.contains("<misty-owl>"));
-            let row = row.expect("the card") + 1;
-            let byte = before[row].find("<misty-owl>").expect("the card");
+            let row = row.expect("the peer of the test is on the screen") + 1;
+            let byte = before[row]
+                .find("<misty-owl>")
+                .expect("the nickname is below the top of its own card");
             let column = before[row][..byte].chars().count();
             click(&shown, (column, row), size);
             assert_eq!(shown.selected.peek(), Some(3), "{size:?}");
@@ -784,10 +810,13 @@ mod tests {
             assert_eq!(
                 shown.selected.peek(),
                 None,
-                "a click on no card at {size:?}"
+                "the click lands outside each card, so it selects nothing: {size:?}"
             );
             click(&shown, (column, row), size);
-            assert!(press(&shown, KeyCode::Esc, size).is_continue());
+            assert!(
+                press(&shown, KeyCode::Esc, size).is_continue(),
+                "the first esc only drops the selection, {size:?}"
+            );
             assert_eq!(shown.selected.peek(), None, "{size:?}");
             assert!(
                 press(&shown, KeyCode::Esc, size).is_break(),
@@ -836,8 +865,14 @@ mod tests {
 
     #[test]
     fn a_daemon_that_does_not_answer_is_in_the_title() {
-        assert!(rows(148, 9, (80, 40))[0].contains("no answer for 3s"));
-        assert!(rows(145, 9, (80, 40))[0].contains("#misty-harbor"));
+        assert!(
+            rows(148, 9, (80, 40))[0].contains("no answer for 3s"),
+            "the lost daemon is told while it does not answer"
+        );
+        assert!(
+            rows(145, 9, (80, 40))[0].contains("#misty-harbor"),
+            "before the loss the gossip has its name"
+        );
 
         // The title and the border keep their colors.
         let first_row = |step| {
@@ -845,9 +880,14 @@ mod tests {
             shown.step.set(step);
             let buffer = paint(&shown, (80, 40));
             let colors = buffer.fg[..80].iter().chain(&buffer.bg[..80]);
-            colors.copied().collect::<BTreeSet<_>>()
+            let colors: BTreeSet<_> = colors.copied().collect();
+            colors
         };
-        assert_eq!(first_row(148), first_row(145));
+        assert_eq!(
+            first_row(148),
+            first_row(145),
+            "the last answer stays on the screen"
+        );
     }
 
     #[test]
@@ -855,7 +895,8 @@ mod tests {
         let cards = |step| {
             let layout = Layout::new(&mock::at(step, 9), 100);
             let cards = layout.cards.into_iter();
-            cards.map(|card| (card.left, card.top)).collect::<Vec<_>>()
+            let places: Vec<_> = cards.map(|card| (card.left, card.top)).collect();
+            places
         };
         for step in 21..70 {
             assert_eq!(cards(20), cards(step), "the graph jumps at step {step}");
@@ -907,10 +948,17 @@ mod tests {
                 buffer.fg[at]
             };
             let mut cards = scene.layout.cards.iter();
-            let selected = cards.find(|card| card.peer == peer).expect("the card");
+            let selected = cards
+                .find(|card| card.peer == peer)
+                .expect("the layout places each peer");
             let all = scene.layout.cards.iter();
             let same = all.filter(|card| corner(card) == corner(selected));
-            assert_eq!(same.map(|card| card.peer).collect::<Vec<_>>(), [peer]);
+            let same: Vec<usize> = same.map(|card| card.peer).collect();
+            assert_eq!(
+                same,
+                [peer],
+                "no other card has the color of the selection: {peer}"
+            );
         }
     }
 
@@ -922,8 +970,10 @@ mod tests {
             let topology = mock::at(step, 9);
             let scene = Scene::new(topology, Viewpoint::default(), size);
             for card in &scene.layout.cards {
-                let row = usize::try_from(card.top + 4 - scene.offset + 2).expect("a row");
-                let text = usize::try_from(card.width - 4).expect("a width");
+                let row = usize::try_from(card.top + 4 - scene.offset + 2)
+                    .expect("the card is below the top of the window");
+                let text =
+                    usize::try_from(card.width - 4).expect("a card is wider than its padding");
                 let left = usize::try_from(card.left + 3).expect("a column");
                 let shown: String = screen[row].chars().skip(left).take(text).collect();
                 let peer = &scene.topology.peers[card.peer];
@@ -942,7 +992,9 @@ mod tests {
     fn find(screen: &[String], part: &str) -> (usize, usize) {
         let row = screen.iter().position(|row| row.contains(part));
         let row = row.unwrap_or_else(|| panic!("no {part} in {screen:#?}"));
-        let byte = screen[row].find(part).expect("it is in the row");
+        let byte = screen[row]
+            .find(part)
+            .expect("the caller saw the text in this row");
         (width::string_width(&screen[row][..byte]), row)
     }
 
@@ -957,7 +1009,10 @@ mod tests {
                 let shown = Shown::new();
                 shown.step.set(100);
                 assert_fills_and_goes_back(&shown, (title, kind), size);
-                assert!(press(&shown, KeyCode::Char('q'), size).is_break());
+                assert!(
+                    press(&shown, KeyCode::Char('q'), size).is_break(),
+                    "with no full box, q quits: {title} at {size:?}"
+                );
             }
         }
     }
@@ -971,9 +1026,8 @@ mod tests {
             assert_eq!(find(&full, title).1, 0, "the title is on the first row");
             assert!(full[48].starts_with('╰'), "the box ends over the footer");
             let titles = ["#misty-harbor", "\u{f0756} tasks", "\u{f02da} logs"];
-            let shown_titles = titles
-                .iter()
-                .filter(|name| full.iter().any(|row| row.contains(**name)));
+            let text = full.join("\n");
+            let shown_titles = titles.iter().filter(|name| text.contains(**name));
             assert_eq!(shown_titles.count(), 1, "only one box");
             if let Some(key) = back {
                 assert!(press(shown, key, size).is_continue(), "it does not quit");
@@ -988,33 +1042,28 @@ mod tests {
     fn a_full_list_shows_each_entry_when_it_scrolls() {
         let size = (80, 12);
         let topology = mock::at(140, 9);
+        let labels = topology.tasks.iter().map(|task| task.label.clone());
+        let events = topology.log.iter();
+        let events = events.map(|event| format!("{:<9}  {}", event.action, event.detail));
         let entries: [(Kind, Vec<String>); 2] = [
-            (
-                Kind::Tasks,
-                topology
-                    .tasks
-                    .iter()
-                    .map(|task| task.label.clone())
-                    .collect(),
-            ),
-            (
-                Kind::Log,
-                topology
-                    .log
-                    .iter()
-                    .map(|event| format!("{:<9}  {}", event.action, event.detail))
-                    .collect(),
-            ),
+            (Kind::Tasks, labels.collect()),
+            (Kind::Log, events.collect()),
         ];
         for (kind, texts) in entries {
             let shown = Shown::new();
             shown.step.set(140);
             shown.show_full(Some(kind));
             let mut seen = String::new();
-            assert!(press(&shown, KeyCode::Home, size).is_continue());
+            assert!(
+                press(&shown, KeyCode::Home, size).is_continue(),
+                "scrolling never quits: {size:?}"
+            );
             for _ in 0..texts.len() {
                 seen.push_str(&frame(&shown, size).join("\n"));
-                assert!(press(&shown, KeyCode::Char('j'), size).is_continue());
+                assert!(
+                    press(&shown, KeyCode::Char('j'), size).is_continue(),
+                    "scrolling never quits: {size:?}"
+                );
             }
             assert!(frame(&shown, size)[11].ends_with("100%"), "{kind:?}");
             for text in &texts {
@@ -1049,7 +1098,7 @@ mod tests {
 
     /// The action of `event` starts at the column `start`, and its detail follows.
     fn assert_log_row(screen: &[String], topology: &Topology, (event, start): (&LogEvent, usize)) {
-        let row = screen.iter().find(|row| {
+        let row: Option<&String> = screen.iter().find(|row| {
             row.contains(&event.time)
                 && row.contains(&topology.name(event.peer))
                 && row.contains(event.action)
@@ -1110,7 +1159,8 @@ mod tests {
                 let color = buffer.fg[usize::try_from(at).expect("a cell")];
                 (route.ends, color)
             });
-            colors.collect::<Vec<_>>()
+            let colors: Vec<_> = colors.collect();
+            colors
         };
         let plain = ends(None);
         let gray = plain[0].1;
@@ -1162,7 +1212,8 @@ mod tests {
         // No empty row at the top or at the bottom.
         for row in [card.top + 1, card.top + card.height - 2] {
             let first = at(row, card.left + 1);
-            let last = first + usize::try_from(card.width - 2).expect("a width");
+            let last =
+                first + usize::try_from(card.width - 2).expect("a card is wider than its border");
             let text = buffer.chars[first..last].concat();
             assert!(!text.trim().is_empty(), "{card:?} at {row}");
         }
@@ -1191,9 +1242,9 @@ mod tests {
         let percents: Vec<i32> = open.map(|task| task.percent).collect();
         let last = usize::try_from(card.top + card.height - 2 - scene.offset + 2);
         let left = usize::try_from(card.left + 4).expect("a column");
-        let row = screen.get(last.expect("a row"))?;
+        let row = screen.get(last.expect("the card is below the top of the window"))?;
         let text: String = row.chars().skip(left).take(12).collect();
-        let count = i32::try_from(percents.len()).expect("a count");
+        let count = i32::try_from(percents.len()).expect("the mock has few tasks");
         if count == 0 {
             assert!(!text.contains('○'), "{card:?}: {text}");
             return Some(count);
@@ -1222,20 +1273,20 @@ mod tests {
         };
         let find = |is_wanted: &dyn Fn(usize) -> bool| {
             let mut cards = scene.layout.cards.iter();
-            cards.find(|card| is_wanted(card.peer)).expect("a card")
+            cards
+                .find(|card| is_wanted(card.peer))
+                .expect("the mock has such a peer at this step")
         };
         let peers = &scene.topology.peers;
         let observer = find(&|peer| peer == 0);
         let quiet = find(&|peer| peer != 0 && peers[peer].quiet.is_some());
         let plain = find(&|peer| peer != 0 && peers[peer].quiet.is_none());
         let borders = [observer, quiet, plain].map(|card| color(card, 0, 1));
-        assert_eq!(
-            borders.iter().collect::<BTreeSet<_>>().len(),
-            3,
-            "{borders:?}"
-        );
+        let distinct: BTreeSet<_> = borders.iter().collect();
+        assert_eq!(distinct.len(), 3, "{borders:?}");
         let names = [observer, quiet, plain].map(|card| color(card, 4, 1));
-        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), 1, "{names:?}");
+        let of_names: BTreeSet<_> = names.iter().collect();
+        assert_eq!(of_names.len(), 1, "{names:?}");
         let texts = [quiet, plain].into_iter();
         let texts = texts.flat_map(|card| (1..card.height - 1).map(move |row| (card, row)));
         for (card, row) in texts {

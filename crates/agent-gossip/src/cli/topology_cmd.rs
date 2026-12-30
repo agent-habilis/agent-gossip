@@ -11,7 +11,7 @@ use crate::topology_doc::{TopologyDoc, render, warnings};
 /// daemon: as JSON, or drawn as text with `--draw`.
 pub(super) async fn topology_cmd(options: TopologyOpts) -> Result<()> {
     let (Some(gossip), Some(nickname)) = (options.gossip, options.nickname) else {
-        return Ok(agent_gossip_topology::show_mock()?);
+        return Ok(agent_gossip_topology::screen::show_mock()?);
     };
     let command = IpcCommand::Topology {
         mesh: gossip.clone(),

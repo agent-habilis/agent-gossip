@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position, View, Wire};
 
 use crate::layout::{Card, Layout, Route, label_columns};
-use crate::model::{Link, Path, Peer, Topology};
 use crate::panels::{SIDES, dots};
+use crate::topology::{Link, Path, Peer, Topology};
 use crate::widgets::{SELECTED, flexible, row, styled, text};
 
 /// The selected peer, its links, and the peers at their other ends.

@@ -214,7 +214,7 @@ mod tests {
         let deps = close_tracking(previous);
         assert!(
             deps.is_empty(),
-            "peek records no dependency even inside a window"
+            "peek leaves no subscription, even inside a window"
         );
     }
 
@@ -230,11 +230,7 @@ mod tests {
 
         signal.set(2);
         let queued: Vec<super::SubscriberId> = take_queue().collect();
-        assert_eq!(
-            queued,
-            vec![sub],
-            "a subscribed signal queues its subscriber on change"
-        );
+        assert_eq!(queued, vec![sub], "a write wakes each reader");
     }
 
     #[test]
@@ -247,10 +243,7 @@ mod tests {
         resubscribe(sub, &HashSet::new(), &deps);
 
         signal.set(1); // same value — no-op per the `Object.is` bail
-        assert!(
-            take_queue().next().is_none(),
-            "setting an equal value schedules nothing"
-        );
+        assert!(take_queue().next().is_none(), "no change, so nobody wakes");
     }
 
     #[test]
@@ -293,10 +286,6 @@ mod tests {
         schedule_update(sub);
         schedule_update(sub);
         let queued: Vec<super::SubscriberId> = take_queue().collect();
-        assert_eq!(
-            queued,
-            vec![sub],
-            "scheduling the same subscriber twice queues it once"
-        );
+        assert_eq!(queued, vec![sub], "the queue drops duplicates");
     }
 }

@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
-use visage_tui::tui::width::string_width;
+use visage_tui::tui::width;
 
-use crate::model::{Path, Topology};
+use crate::topology::{Path, Topology};
 
 /// The border and one empty column, at both sides of a card.
 const CARD_SIDES: i32 = 4;
@@ -175,7 +175,10 @@ fn card_width(topology: &Topology, peer: usize) -> i32 {
     let name = topology.name(peer);
     let peer = &topology.peers[peer];
     let texts = [Some(&name), peer.harness.as_ref(), peer.model.as_ref()];
-    let cells = texts.into_iter().flatten().map(|text| string_width(text));
+    let cells = texts
+        .into_iter()
+        .flatten()
+        .map(|text| width::string_width(text));
     let cells = i32::try_from(cells.max().unwrap_or(0)).unwrap_or(i32::MAX);
     cells.clamp(CARD_TEXT.0, CARD_TEXT.1) + ICON + CARD_SIDES
 }
@@ -454,7 +457,7 @@ impl Router {
             let channel = first + trunk.len() - 1;
             let from = trunk[trunk.len() - 1];
             let lanes = self.lanes(channel + 1);
-            let column = lanes
+            let column: i32 = lanes
                 .into_iter()
                 .filter(|lane| {
                     self.channels[channel].is_free(*lane, net)
@@ -587,10 +590,13 @@ impl Router {
                 label: way.named.map(|_| (way.end, label_row)),
             }
         });
+        let routes: Vec<Route> = routes.collect();
+        let unnamed = ways.iter().filter(|way| way.named.is_none()).count();
+        let cards = self.lines.into_iter().flatten().collect();
         Layout {
-            unnamed: ways.iter().filter(|way| way.named.is_none()).count(),
-            routes: routes.collect(),
-            cards: self.lines.into_iter().flatten().collect(),
+            unnamed,
+            routes,
+            cards,
             undrawn,
             height: row,
         }

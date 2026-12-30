@@ -47,7 +47,11 @@ fn a_move_and_a_detach_keep_the_list_whole() {
     if let Some(before) = before
         && before != child
     {
-        assert_eq!(arena.get(child).next, Some(before), "not before it");
+        assert_eq!(
+            arena.get(child).next,
+            Some(before),
+            "insertion keeps the sibling chain"
+        );
     }
     let gone = any_child();
     arena.detach(gone);

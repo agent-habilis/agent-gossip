@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(
             host.arena.children(root).count(),
             1,
-            "mounting a text view creates one text node"
+            "mounting a text view creates exactly its host node"
         );
         let _ = mounted;
     }
@@ -283,13 +283,13 @@ mod tests {
 
         assert_eq!(
             before_ids, after_ids,
-            "patching the same shape reuses the node"
+            "patching the same shape reuses the node, so no allocation"
         ); // same node reused
         let text_node = after_ids[0];
         assert_eq!(
             host.arena.get(text_node).text.as_deref(),
             Some("second"),
-            "patching the same shape updates the text content"
+            "the reused node has the new words"
         );
         let _ = mounted;
     }
@@ -319,7 +319,7 @@ mod tests {
 
         assert_ne!(
             text_node, box_node,
-            "patching a different shape replaces the node"
+            "a text node cannot become a box, so it is replaced"
         );
         let _ = mounted;
     }
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(
             host.arena.children(*box_node).count(),
             1,
-            "a shorter child list unmounts the tail"
+            "the tail of a shorter list is freed"
         );
     }
 
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(
             host.arena.children(*box_node).count(),
             2,
-            "a longer child list mounts the extra tail"
+            "only the extra tail is new"
         );
     }
 

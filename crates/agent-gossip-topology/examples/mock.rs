@@ -3,5 +3,5 @@
 use std::io;
 
 fn main() -> io::Result<()> {
-    agent_gossip_topology::show_mock()
+    agent_gossip_topology::screen::show_mock()
 }

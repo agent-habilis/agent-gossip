@@ -467,8 +467,7 @@ mod tests {
     use crate::tui::tag::Tag;
     use crate::tui::tui_node::TuiNode;
     use crate::view;
-    use crate::view::Border;
-    use crate::view::{AlignItems, FlexDirection, FlexWrap, JustifyContent};
+    use crate::view::{AlignItems, Border, FlexDirection, FlexWrap, JustifyContent};
     #[test]
     fn a_row_of_two_fixed_children_places_them_side_by_side() {
         let mut arena = Arena::new();
@@ -654,7 +653,11 @@ mod tests {
             |index, node| node.flex_grow = [1, 0, 3][index],
         );
         // 14 free cells: 3.5 and 10.5. The cell that is left goes to the first.
-        assert_eq!(columns(places), [(0, 6), (6, 2), (8, 12)]);
+        assert_eq!(
+            columns(places),
+            [(0, 6), (6, 2), (8, 12)],
+            "fixed columns keep their width and the flexible one takes the rest"
+        );
     }
 
     #[test]
@@ -664,7 +667,11 @@ mod tests {
             |_| {},
             |index, node| node.flex_shrink = [1, 1, 0][index],
         );
-        assert_eq!(columns(places), [(0, 10), (10, 5), (15, 5)]);
+        assert_eq!(
+            columns(places),
+            [(0, 10), (10, 5), (15, 5)],
+            "only children that may shrink give up columns"
+        );
         let full = row(&[(15, 1), (15, 1)], |_| {}, |_, _| {});
         assert_eq!(
             columns(full),
@@ -684,7 +691,11 @@ mod tests {
             },
         );
         let rows: Vec<(i32, i32)> = places.into_iter().map(|(_, row)| row).collect();
-        assert_eq!(rows, [(2, 2), (4, 2), (0, 6)]);
+        assert_eq!(
+            rows,
+            [(2, 2), (4, 2), (0, 6)],
+            "wrapping starts a new line below the tallest one"
+        );
     }
 
     #[test]
@@ -698,7 +709,10 @@ mod tests {
             |index, node| node.flex_grow = u16::from(index == 2),
         );
         let expected = [((0, 8), (0, 1)), ((9, 8), (0, 2)), ((0, 20), (3, 1))];
-        assert_eq!(places, expected);
+        assert_eq!(
+            places, expected,
+            "alignment moves each child inside its line"
+        );
     }
 
     #[test]
@@ -722,14 +736,22 @@ mod tests {
         arena.node_mut(below).height = 1;
         arena.append(root, below);
         LayoutState::new().layout(&mut arena, root, (20, 10));
-        assert_eq!(arena.get(wrapping).lh, 5);
-        assert_eq!(arena.get(below).ly, 5);
+        assert_eq!(
+            arena.get(wrapping).lh,
+            5,
+            "the text wraps to the width that it got"
+        );
+        assert_eq!(
+            arena.get(below).ly,
+            5,
+            "the next child starts after all wrapped lines"
+        );
     }
 
     #[test]
     fn a_child_that_cannot_shrink_more_leaves_the_rest_to_the_others() {
         let mut sizes = [10, 100];
         super::share(&mut sizes, &[10, 1], -50);
-        assert_eq!(sizes, [0, 60]);
+        assert_eq!(sizes, [0, 60], "a hole takes nothing from its sibling");
     }
 }

@@ -1,4 +1,4 @@
-use crate::model::{Event, EventKind, Link, Path, Peer, Task, TaskState, Topology};
+use crate::topology::{Event, EventKind, Link, Path, Peer, Task, TaskState, Topology};
 
 /// The steps of the story, one for each second of it. Then it starts again.
 pub(crate) const LENGTH: i32 = 160;
@@ -150,10 +150,7 @@ fn gossip(step: i32, size: usize) -> Topology {
         } else {
             i32::try_from(place).unwrap_or(0) * 97 + 240 + step
         },
-        quiet: SILENCES
-            .iter()
-            .find(|(peer, from, to)| *peer == place && (*from..*to).contains(&step))
-            .map(|(_, from, _)| step - from),
+        quiet: silence(place, step),
         ping: None,
     });
     let peers: Vec<Peer> = peers.collect();
@@ -184,6 +181,13 @@ fn gossip(step: i32, size: usize) -> Topology {
     flow(&mut topology);
     ping(&mut topology, step);
     topology
+}
+
+/// For how long the peer at `place` is silent.
+fn silence(place: usize, step: i32) -> Option<i32> {
+    let mut silences = SILENCES.iter();
+    let found = silences.find(|(peer, from, to)| *peer == place && (*from..*to).contains(&step));
+    found.map(|(_, from, _)| step - from)
 }
 
 fn path_at(step: i32, peer: usize, path: Path) -> Path {
@@ -361,7 +365,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{LENGTH, SIZES, at};
-    use crate::model::{Task, Topology};
+    use crate::topology::{Task, Topology};
 
     /// The links on the way of `task`, each from its lower peer.
     fn hops_of(topology: &Topology, task: &Task) -> Vec<(usize, usize)> {
@@ -398,8 +402,14 @@ mod tests {
                 let count = topology.peers.len();
                 let is_agent = |peer: usize| (1..count).contains(&peer);
                 let mut tasks = topology.tasks.iter();
-                assert!(tasks.all(|task| is_agent(task.sender) && is_agent(task.worker)));
-                assert!(topology.log.iter().all(|event| is_agent(event.peer)));
+                assert!(
+                    tasks.all(|task| is_agent(task.sender) && is_agent(task.worker)),
+                    "a task goes between agents, never the observer: {size} at {step}"
+                );
+                assert!(
+                    topology.log.iter().all(|event| is_agent(event.peer)),
+                    "only an agent writes a log line: {size} at {step}"
+                );
             }
         }
     }
