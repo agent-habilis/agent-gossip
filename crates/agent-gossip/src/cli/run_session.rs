@@ -14,7 +14,6 @@ use super::session_claim::SessionClaim;
 use super::{detach, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
-use crate::a2a::role::Role;
 use crate::a2a::task_list_file::TaskListFile;
 use crate::api;
 use crate::emission::{Output, OutputMode};
@@ -154,12 +153,13 @@ async fn serve(
     // The mesh mints its own endpoint and serves no extra ALPNs on its
     // Router: the A2A binding stands up a separate endpoint of its own
     // (see `tunnel::expose`), so there is no accept() loop to share.
-    let mut setup_params = SetupParams::new(author, sink)
+    let as_named = SetupParams::new(author, sink).role(role);
+    let mut setup_params = as_named
         .max_connections(shared.max_connections)
         .runtime_base(crate::runtime_base())
         // The CLI daemon writes its status file to the default state path, and keeps its member key and its
         // run counter there too: a restart after a crash is the same member. The in-process sessions do not.
-        .keys_in_default_state(role == Role::Member);
+        .keys_in_default_state(role.is_member());
     setup_params.state_file = shared.state_file.clone();
     setup_params.live_count = live_count.clone();
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");

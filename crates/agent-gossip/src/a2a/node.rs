@@ -17,7 +17,6 @@ use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
-use crate::a2a::role::Role;
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::seq_ledger::SeqVerdict;
 use crate::a2a::session_request::SessionRequest;
@@ -116,7 +115,7 @@ impl NodeDriver for A2aApp {
         let member = self.member().map(|key| key.to_string());
         fields.insert("member".to_owned(), member.into());
         // A screen lists the gossips of this machine by their agents, not by other screens.
-        if self.role() == Role::Observer {
+        if self.role().is_observer() {
             fields.insert("observer".to_owned(), true.into());
         }
         // `session` and the MCP server find the daemons of a session by these two, not by the path.
@@ -268,7 +267,7 @@ impl NodeDriver for A2aApp {
 /// poll)`. One source for `mesh/reader.get` and for the reader keys of our beats.
 pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, Option<u64>) {
     // The polls of an observer are its screen, and no agent reads them.
-    if app.role() == Role::Observer {
+    if app.role().is_observer() {
         return (false, None);
     }
     // A CLI bell holds the OS lock. A parked cursor-less long fetch in process

@@ -6,7 +6,6 @@ use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::broadcast_params::{
     DirectedRpcParams, FailureLog, seal_directed, send_directed_rpc,
 };
-use crate::a2a::role::Role;
 use crate::a2a::wire;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +47,7 @@ pub(crate) async fn send_read_receipts(
 ) {
     // Taken for an observer too, so that the list of the owed ones does not grow.
     let targets = app.surfaced.take_read_targets(&context.our_pubkey);
-    if app.role() == Role::Observer {
+    if app.role().is_observer() {
         return;
     }
     for (to, ref_id) in targets {

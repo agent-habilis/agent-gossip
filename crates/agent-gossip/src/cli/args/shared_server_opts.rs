@@ -6,10 +6,11 @@
 //! but not the daemon flags (`discover`) can take just those.
 
 use clap::Parser;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use habilis_network::runtime::MemberRole;
 use habilis_network::util::tuning as defaults;
 
 use super::tuning_opts::TuningOpts;
-use crate::a2a::role::Role;
 
 /// Shared options for the daemon commands.
 #[derive(Parser, Debug)]
@@ -79,20 +80,28 @@ pub(crate) struct SharedServerOpts {
     #[arg(long, hide = true, default_value_t = false)]
     pub password_stdin: bool,
 
-    /// Internal: the daemon of a screen that only watches the gossip. It forwards as any member does, takes no
-    /// task, and keeps no member key.
+    /// `observer` is a member that carries the mesh and reads it, and writes nothing in it.
     #[arg(
         long,
         hide = true,
-        value_enum,
-        default_value_t,
+        default_value = "member",
+        value_parser = PossibleValuesParser::new(["member", "observer"]).map(|name| role_of(&name)),
         requires = "session_pid",
         conflicts_with = "a2a_serve"
     )]
-    pub role: Role,
+    pub role: MemberRole,
 
     #[command(flatten)]
     pub tuning: TuningOpts,
+}
+
+/// The role of a name that the parser let through.
+fn role_of(name: &str) -> MemberRole {
+    if name == "observer" {
+        MemberRole::Observer
+    } else {
+        MemberRole::Member
+    }
 }
 
 #[cfg(test)]

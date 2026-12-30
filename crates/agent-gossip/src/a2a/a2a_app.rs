@@ -11,6 +11,7 @@ use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
+use habilis_network::runtime::MemberRole;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -22,7 +23,6 @@ use crate::a2a::ask_budget::{AskBudget, REPAIR_LIMITS, TELEMETRY_LIMITS};
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
-use crate::a2a::role::Role;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
@@ -189,7 +189,7 @@ pub(crate) struct A2aApp {
     member: Option<AuthorKey>,
     /// The session that owns this daemon and the MCP server that holds it, for the state file.
     ownership: DaemonOwnership,
-    role: Role,
+    role: MemberRole,
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
     task_list: Option<TaskListFile>,
@@ -362,7 +362,7 @@ impl A2aApp {
             a2a_token: None,
             member: None,
             ownership: DaemonOwnership::default(),
-            role: Role::default(),
+            role: MemberRole::default(),
             task_list: None,
             output,
             surfaced: SurfacedState::new(),
@@ -609,11 +609,11 @@ impl A2aApp {
         self.ownership = ownership;
     }
 
-    pub(crate) fn set_role(&mut self, role: Role) {
+    pub(crate) fn set_role(&mut self, role: MemberRole) {
         self.role = role;
     }
 
-    pub(crate) fn role(&self) -> Role {
+    pub(crate) fn role(&self) -> MemberRole {
         self.role
     }
 

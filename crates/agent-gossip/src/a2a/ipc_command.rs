@@ -9,6 +9,7 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
 };
+use habilis_network::runtime::SendError;
 use habilis_network::runtime::ipc::{Addressed, json_ack, json_error};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -23,7 +24,6 @@ use crate::a2a::broadcast_params::{
 use crate::a2a::decided::Decided;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
-use crate::a2a::role::Role;
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
@@ -199,20 +199,22 @@ impl Addressed for IpcCommand {
 }
 
 impl IpcCommand {
-    /// Whether an observer refuses this command, because it would speak, work or change something
-    /// in the gossip. Each command is named, so that a new one does not pass by default.
-    fn speaks(&self) -> bool {
+    /// Why an observer refuses this command, which would speak, work or change something in the
+    /// gossip. Each command is named, so that a new one does not pass by default.
+    fn observer_refusal(&self) -> Option<String> {
         match self {
+            // The writes that the engine refuses too. They stop here, before the app logs one.
             IpcCommand::Broadcast { .. }
-            | IpcCommand::Msg { .. }
+            | IpcCommand::StateMerge { .. }
+            | IpcCommand::MetaMerge { .. } => Some(SendError::Observer.to_string()),
+            IpcCommand::Msg { .. }
             | IpcCommand::Ack { .. }
             | IpcCommand::A2aStatus { .. }
             | IpcCommand::A2aArtifact { .. }
-            | IpcCommand::StateMerge { .. }
-            | IpcCommand::MetaMerge { .. }
-            | IpcCommand::Invite { .. } => true,
+            | IpcCommand::Invite { .. } => Some(ONLY_OBSERVES.to_owned()),
             IpcCommand::A2aCall { method, file, .. } => {
-                file.is_some() || !OBSERVER_CALLS.contains(&method.as_str())
+                let reads = file.is_none() && OBSERVER_CALLS.contains(&method.as_str());
+                (!reads).then(|| ONLY_OBSERVES.to_owned())
             }
             IpcCommand::Poll { .. }
             | IpcCommand::WithdrawPull { .. }
@@ -223,10 +225,12 @@ impl IpcCommand {
             | IpcCommand::StateGet { .. }
             | IpcCommand::MetaGet { .. }
             | IpcCommand::Topology { .. }
-            | IpcCommand::Info => false,
+            | IpcCommand::Info => None,
         }
     }
 }
+
+const ONLY_OBSERVES: &str = "this daemon only observes: it sends and changes nothing";
 
 /// The A2A methods that an observer may call: each only reads.
 const OBSERVER_CALLS: [&str; 4] = ["GetTask", "ListTasks", "mesh/state.get", "mesh/meta.get"];
@@ -708,10 +712,10 @@ pub(crate) async fn handle_ipc_command(
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
         return false;
     }
-    if app.role() == Role::Observer && command.speaks() {
-        let _ = resp_tx.send(json_error(
-            "this daemon only observes: it sends and changes nothing",
-        ));
+    if app.role().is_observer()
+        && let Some(refusal) = command.observer_refusal()
+    {
+        let _ = resp_tx.send(json_error(&refusal));
         return false;
     }
     let request = IpcRequest {
@@ -1351,7 +1355,7 @@ mod tests {
             call("mesh/state.merge"),
         ] {
             assert!(
-                command(fields.clone()).speaks(),
+                command(fields.clone()).observer_refusal().is_some(),
                 "{fields} would act in the gossip"
             );
         }
@@ -1370,7 +1374,10 @@ mod tests {
             call("mesh/state.get"),
             call("mesh/meta.get"),
         ] {
-            assert!(!command(fields.clone()).speaks(), "{fields} only reads");
+            assert!(
+                command(fields.clone()).observer_refusal().is_none(),
+                "{fields} only reads"
+            );
         }
     }
 }

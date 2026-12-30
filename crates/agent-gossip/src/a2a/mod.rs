@@ -23,7 +23,6 @@ pub(crate) mod node;
 pub(crate) mod poll_read;
 pub(crate) mod reader_asks;
 pub(crate) mod receipt;
-pub(crate) mod role;
 pub(crate) mod rpc_error;
 pub(crate) mod seq_ledger;
 pub(crate) mod served;

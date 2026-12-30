@@ -86,6 +86,20 @@ fn an_observer_sees_everybody_and_does_nothing() {
         "the others see the observer as a peer"
     );
 
+    let roster: Value =
+        serde_json::from_str(&cli_peers(&mesh, "bob")).expect("peers prints one JSON object");
+    let rows = roster["peers"].as_array().expect("a roster has its rows");
+    let role_of = |nickname: &str| {
+        let mut named = rows.iter().filter(|row| row["nickname"] == nickname);
+        named.next().expect("it is on the roster")["role"].clone()
+    };
+    assert_eq!(role_of("observer-test"), "observer", "{roster}");
+    assert_eq!(
+        role_of(&alice.nickname),
+        Value::Null,
+        "a member has no mark: {roster}"
+    );
+
     let meta_before = meta_of(&mesh, "bob");
     let task = cli_task_create_raw(&mesh, "bob", "observer-test", "do this");
     let said = format!(
@@ -112,6 +126,18 @@ fn an_observer_sees_everybody_and_does_nothing() {
         args.extend(["--gossip", &mesh, "--nickname", "observer-test"]);
         let output = run(&args);
         assert!(!output.status.success(), "{refused:?} is refused");
+        let is_directed = refused[1] == "msg";
+        let reason = if is_directed {
+            "only observes"
+        } else {
+            "an observer does not write"
+        };
+        let answer = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(answer.contains(reason), "{refused:?} says why: {answer}");
     }
     assert_eq!(meta_of(&mesh, "bob"), meta_before, "nothing changed");
 

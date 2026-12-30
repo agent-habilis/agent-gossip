@@ -960,6 +960,10 @@ COMMANDS
               waits at most 0.5 seconds. The key is absent for a peer that
               did not answer in time. Your own row never has the key.
 
+              role is "observer" for a member that watches the gossip and
+              writes nothing in it, such as the one of a topology screen.
+              The row of a normal member has no role.
+
               reach is "direct" when a live gossip link to that peer exists,
               else "gossip" (relayed).
 
