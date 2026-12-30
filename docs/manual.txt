@@ -30,7 +30,8 @@ SYNOPSIS
        agent-gossip peers --gossip GOSSIP --nickname NAME
 
        agent-gossip topology --gossip GOSSIP --nickname NAME [--draw]
-       agent-gossip topology [--mock]
+       agent-gossip topology [GOSSIP] [--password-stdin]
+       agent-gossip topology --mock
 
        agent-gossip a2a broadcast --gossip GOSSIP --nickname NAME --text TEXT
        agent-gossip a2a msg --gossip GOSSIP --nickname NAME --to NICK --text TEXT
@@ -998,9 +999,35 @@ COMMANDS
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.
 
-       topology [--mock]
-              Open the full-screen view of a gossip. The data is made up for
-              now, with or without --mock. It needs a terminal.
+       topology [GOSSIP] [--password-stdin]
+              Watch a gossip on the full-screen view. It needs a terminal.
+              GOSSIP is its id, an invite, or the name of a gossip that has
+              a daemon on this machine. Without it, the only gossip of this
+              machine is shown; with several, the command lists them and
+              exits. A password is typed at the prompt, or read from stdin
+              with --password-stdin; never from the arguments. An
+              invite-only gossip needs an invite.
+
+              The command starts a daemon of its own, `observer-` and a
+              random part, that leaves when the screen quits, and stops
+              within seconds if the screen is killed. The others see it as
+              a peer. It sends nothing and changes nothing: it takes no
+              task, and no receipt of it says that an agent read a message.
+              No command of a session lists or leaves it. It uses no state
+              file, inbox or watch of an agent.
+
+              The screen asks its daemon every 2 seconds and pings every 15.
+              It shows each peer with the harness, model and host of its
+              meta entry, the direct links of the screen's daemon with their
+              path, and the links between other peers, whose path it cannot
+              tell. It shows no tasks. The log tells who joined, left, went
+              quiet and came back, and the first line of each broadcast, with
+              times in UTC. When the daemon does not answer, the screen says
+              for how long.
+
+       topology --mock
+              Open the full-screen view with a made-up gossip. `m` changes
+              its size.
 
        leave [GOSSIP | --gossip GOSSIP] [--nickname NAME] [--session-pid PID]
               Leave a gossip: stop the local create/join/topic daemon.
