@@ -545,7 +545,7 @@ fn route_content(
             }
         }
         (wire::STATUS | wire::ARTIFACT, Some(_)) => {
-            handle_task_leg(message, surfaceable, app, context)
+            handle_task_leg(message, surfaceable, app, context.author)
         }
         (wire::RECEIPT, Some(_)) => {
             surface_receipt(message, app);
@@ -641,7 +641,7 @@ fn handle_task_leg(
     message: &Authored,
     surfaceable: bool,
     app: &mut A2aApp,
-    context: &HandlerCtx<'_>,
+    own_nickname: &Nickname,
 ) -> Routed {
     #[cfg(feature = "adversarial")]
     if app.legs_to_drop > 0 && !is_beat_frame(message) {
@@ -718,7 +718,7 @@ fn handle_task_leg(
         }
     }
     let shown = surface.then_some(emission::TaskOrigin::Peer { news: checkin });
-    let loggable = handle_task(&app.output, message, shown, context.author);
+    let loggable = handle_task(&app.output, message, shown, own_nickname);
     // A beat is liveness plumbing and never logged, so it earns no receipt.
     Routed {
         loggable,
@@ -849,6 +849,30 @@ struct A2aReqParams<'caller> {
     corr: &'caller habilis_network::protocol::CorrId,
 }
 
+/// What the body of an inbound request asks of this node, and how a failed reply to it logs. A
+/// body that is no JSON is refused.
+fn read_request(
+    body: &str,
+    requester: &AuthorKey,
+    app: &A2aApp,
+) -> (broadcast_params::FailureLog, served::Served) {
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(envelope) => {
+            let method = envelope["method"].as_str().unwrap_or_default();
+            (
+                broadcast_params::FailureLog::of(method),
+                served::classify(method, &envelope["params"], requester, app),
+            )
+        }
+        Err(error) => (
+            broadcast_params::FailureLog::Warn,
+            served::Served::Reject(RpcError::invalid_params(&format!(
+                "malformed JSON-RPC request: {error}"
+            ))),
+        ),
+    }
+}
+
 /// Serve one inbound `a2a_req` addressed to us: classify the JSON-RPC request
 /// against the safe method set (`served::classify`), run the resulting
 /// action, and broadcast an `a2a_resp` back to the requester echoing `corr`.
@@ -863,58 +887,53 @@ async fn handle_a2a_req(
     let A2aReqParams { message, corr } = request;
     let requester_key = message.key();
     let requester = message.author.clone();
-    // Parse the JSON-RPC envelope; a malformed request is a parse-error reply.
-    let mut failure_log = broadcast_params::FailureLog::Warn;
-    let outcome: Result<serde_json::Value, RpcError> =
-        match serde_json::from_str::<serde_json::Value>(message.body.as_str()) {
-            Ok(envelope) => {
-                let method = envelope["method"].as_str().unwrap_or_default();
-                failure_log = broadcast_params::FailureLog::of(method);
-                match served::classify(method, &envelope["params"], &requester_key, app) {
-                    Served::Op(op) => rpc_error::handle_op(op, app, state, context).await,
-                    Served::Ingest(payload) => {
-                        let remote = RemoteRequest {
-                            key: &requester_key,
-                            name: &requester,
-                            sent_at: message.timestamp,
-                        };
-                        serve_message((&payload, &remote), app, state, context).await
-                    }
-                    Served::ShardRepair { group, missing } => {
-                        // The ask has no reply: the requester parks no waiter and asks again on
-                        // its next tick, and a reply is a sealed, signed, directed frame that
-                        // costs this node as much as the ask costs the requester.
-                        if app.repair_budget.admit(requester_key, Instant::now()) {
-                            let resent =
-                                resend_cached_shards(&group, &missing, &requester_key, state).await;
-                            #[cfg(feature = "adversarial")]
-                            app.note_shards_resent(resent);
-                            #[cfg(not(feature = "adversarial"))]
-                            let _ = resent;
-                        } else {
-                            tracing::debug!(
-                                target: "agent_gossip::a2a",
-                                %group,
-                                %requester_key,
-                                "shard repair budget spent: the ask is dropped"
-                            );
-                        }
-                        return;
-                    }
-                    Served::ReaderGet => {
-                        let (bell, last_poll_secs_ago) = reader_liveness(app, context);
-                        Ok(serde_json::json!({
-                            "bell": bell,
-                            "last_poll_secs_ago": last_poll_secs_ago,
-                        }))
-                    }
-                    Served::Reject(error) => Err(error),
-                }
+    let (failure_log, served) = read_request(message.body.as_str(), &requester_key, app);
+    let outcome: Result<serde_json::Value, RpcError> = match served {
+        Served::Op(op) => rpc_error::handle_op(op, app, state, context).await,
+        #[cfg(feature = "adversarial")]
+        Served::Ingest(payload)
+            if app.legs_to_drop > 0 && status_update_params::is_approval(&payload) =>
+        {
+            app.legs_to_drop -= 1;
+            return;
+        }
+        Served::Ingest(payload) => {
+            let remote = RemoteRequest {
+                key: &requester_key,
+                name: &requester,
+                sent_at: message.timestamp,
+            };
+            serve_message((&payload, &remote), app, state, context).await
+        }
+        Served::ShardRepair { group, missing } => {
+            // The ask has no reply: the requester parks no waiter and asks again on
+            // its next tick, and a reply is a sealed, signed, directed frame that
+            // costs this node as much as the ask costs the requester.
+            if app.repair_budget.admit(requester_key, Instant::now()) {
+                let resent = resend_cached_shards(&group, &missing, &requester_key, state).await;
+                #[cfg(feature = "adversarial")]
+                app.note_shards_resent(resent);
+                #[cfg(not(feature = "adversarial"))]
+                let _ = resent;
+            } else {
+                tracing::debug!(
+                    target: "agent_gossip::a2a",
+                    %group,
+                    %requester_key,
+                    "shard repair budget spent: the ask is dropped"
+                );
             }
-            Err(error) => Err(RpcError::invalid_params(&format!(
-                "malformed JSON-RPC request: {error}"
-            ))),
-        };
+            return;
+        }
+        Served::ReaderGet => {
+            let (bell, last_poll_secs_ago) = reader_liveness(app, context);
+            Ok(serde_json::json!({
+                "bell": bell,
+                "last_poll_secs_ago": last_poll_secs_ago,
+            }))
+        }
+        Served::Reject(error) => Err(error),
+    };
     let Ok(body) = MessageBody::try_new(&rpc_error::reply_body(outcome).to_string()) else {
         tracing::warn!("a2a rpc response body invalid");
         return;
@@ -1424,25 +1443,83 @@ async fn complete_on_approval(
 mod classify_tests {
     use std::time::{Duration, Instant};
 
+    use habilis_network::ops::SendVerdict;
     use habilis_network::protocol::messages::Authored;
     use habilis_network::protocol::{
-        AppFrameParams, AuthorKey, MeshId, Message, MessageBody, MessageId, MessageKind, Nickname,
-        UnixSecs,
+        AppFrameParams, AuthorKey, Identity, MeshId, Message, MessageBody, MessageId, MessageKind,
+        Nickname, UnixSecs,
     };
     use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, oneshot};
 
     use super::{
         RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, pushes, seals,
         surface_chat, wakes,
     };
-    use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
-    use crate::a2a::rpc_error::RpcError;
+    use crate::a2a::a2a_app::{
+        A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, SurfacedIo,
+    };
+    use crate::a2a::rpc_error::{self, RpcError};
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, tuning, wire};
+    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, task_record, tuning, wire};
     use crate::emission::{Output, OutputEvent};
     use crate::output_event::{GapNotice, LegNews};
+
+    /// A worker that left while its opening waited comes back with a leg of that task.
+    #[test]
+    fn a_late_leg_of_a_withdrawn_opening_makes_no_record_and_owes_nothing() {
+        let worker = Identity::generate();
+        let task_id = TaskId::random();
+        let mut app = A2aApp::new();
+        let record = TaskRecord::open(
+            (worker.author_key(), Nickname::from("worker-bot")),
+            TaskRole::Initiator,
+            TaskPhase::Offered,
+            Instant::now(),
+        );
+        app.tasks.insert(task_id.clone(), record);
+        let (reply, _answer) = oneshot::channel();
+        app.a2a_waiters.push(A2aWaiter {
+            corr: wire::corr_id("call"),
+            peer_key: worker.author_key(),
+            deadline: tokio::time::Instant::now() + Duration::from_mins(5),
+            responder: A2aResponder::Typed(reply),
+            opening: Some(Opening {
+                task_id: task_id.clone(),
+                file: false,
+                sender: (Nickname::from("me"), key("me")),
+            }),
+            mesh: mesh(),
+            follow_up: None,
+        });
+        app.peer_left((&worker.author_key(), &Nickname::from("worker-bot")));
+        let payload = status_update_params::status_update(
+            &mesh(),
+            status_update_params::StatusUpdateParams::new(&task_id, TaskState::Completed),
+        );
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let leg = Message::new_app(
+            &mesh(),
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(key("me")),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&worker)
+        .authored();
+
+        super::handle_task_leg(&leg, true, &mut app, &Nickname::from("me"));
+
+        assert!(
+            app.tasks.is_empty(),
+            "the call took its record back, and the leg does not open it again"
+        );
+        assert!(!app.owes_ends(), "nothing to send back");
+    }
 
     fn mesh() -> MeshId {
         MeshId::from("test")
@@ -1459,9 +1536,7 @@ mod classify_tests {
 
     /// The author's view of a test frame: signed by a throwaway key, then opened as a view.
     fn view(message: Message) -> Authored {
-        message
-            .sign(&habilis_network::protocol::Identity::generate())
-            .authored()
+        message.sign(&Identity::generate()).authored()
     }
 
     fn app_frame_raw(tag: &str) -> Message {
@@ -2086,6 +2161,82 @@ mod classify_tests {
         serve_sent(app, message, sent)
     }
 
+    /// The worker completed, the send stayed unconfirmed and the initiator did not get it. The
+    /// follow-up of the initiator then reads the end in the answer.
+    #[test]
+    fn the_answer_to_a_follow_up_ends_the_task_that_the_worker_completed_unheard() {
+        let task_id = TaskId::random();
+        let record = |name: &str, role, phase| {
+            let peer = (key(name), Nickname::from(name));
+            let record = TaskRecord::open(peer, role, phase, Instant::now());
+            let mut app = A2aApp::new();
+            app.tasks.insert(task_id.clone(), record);
+            app
+        };
+        let mut worker = record("initiator", TaskRole::Receiver, TaskPhase::Offered);
+        let mut initiator = record("worker", TaskRole::Initiator, TaskPhase::Offered);
+        let params = status_update_params::StatusUpdateParams::new(&task_id, TaskState::Completed)
+            .with_metadata(serde_json::json!({ super::META_SEQ: 1 }));
+        let payload = status_update_params::status_update(&mesh(), params);
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let echo = Message::new_app(
+            &mesh(),
+            &Nickname::from("worker"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(key("initiator")),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&Identity::generate())
+        .authored();
+        let (verdict, delivered) = oneshot::channel();
+        worker.queue_own_leg(
+            DeliveredLeg {
+                echo,
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+        verdict
+            .send(SendVerdict::Unconfirmed("no answer".to_owned()))
+            .expect("the queue holds the receiver");
+
+        worker.settle_own_legs_of(&task_id, false);
+        serve(&mut worker, &stamped(Some(&task_id), Some(2)), "initiator")
+            .expect("the worker holds the task");
+        let task = rpc_error::get_task(&worker, &task_id, &mesh()).expect("the task is held");
+        let reply = rpc_error::reply_body(Ok(serde_json::json!({ "task": task }))).to_string();
+        task_record::note_follow_up_sent(
+            &mut initiator.tasks,
+            &task_id,
+            &key("worker"),
+            (2, Instant::now()),
+        );
+        let (responder, _answer) = oneshot::channel();
+        initiator.a2a_waiters.push(A2aWaiter {
+            corr: wire::corr_id("follow-up"),
+            peer_key: key("worker"),
+            deadline: tokio::time::Instant::now() + Duration::from_mins(5),
+            responder: A2aResponder::Typed(responder),
+            opening: None,
+            mesh: mesh(),
+            follow_up: Some(FollowUp {
+                task_id: task_id.clone(),
+                seq: 2,
+                approves: false,
+            }),
+        });
+        initiator.fulfill_a2a_waiter(&wire::corr_id("follow-up"), &key("worker"), &reply);
+
+        assert_eq!(
+            initiator.tasks[&task_id].state(),
+            TaskState::Completed,
+            "the snapshot repairs the lost end"
+        );
+    }
+
     /// Apply `message` from the initiator to `app`, served at `now`.
     fn serve_at(
         app: &mut A2aApp,
@@ -2253,7 +2404,7 @@ mod classify_tests {
         assert!(app.tasks.is_empty(), "a stale opening creates no task");
     }
 
-    fn chat_from(identity: &habilis_network::protocol::Identity) -> Authored {
+    fn chat_from(identity: &Identity) -> Authored {
         msg_frame_raw(None).sign(identity).authored()
     }
 
@@ -2262,7 +2413,7 @@ mod classify_tests {
     #[test]
     fn a_chat_line_surfaces_once() {
         let mut surfaced = BoundedFifoSet::new(8);
-        let chat = chat_from(&habilis_network::protocol::Identity::generate());
+        let chat = chat_from(&Identity::generate());
         surfaced.insert(chat.dedup_key());
         assert!(
             is_replayed_chat(&surfaced, &chat),
@@ -2275,12 +2426,9 @@ mod classify_tests {
     #[test]
     fn the_same_id_from_another_author_still_surfaces() {
         let mut surfaced = BoundedFifoSet::new(8);
-        let chat = chat_from(&habilis_network::protocol::Identity::generate());
+        let chat = chat_from(&Identity::generate());
         surfaced.insert(chat.dedup_key());
-        let forgery = (*chat)
-            .clone()
-            .sign(&habilis_network::protocol::Identity::generate())
-            .authored();
+        let forgery = (*chat).clone().sign(&Identity::generate()).authored();
         assert!(
             !is_replayed_chat(&surfaced, &forgery),
             "a forged chat is not a replay"
@@ -2293,7 +2441,7 @@ mod classify_tests {
     #[test]
     fn surface_chat_records_only_printed_lines_and_keeps_loggability() {
         let mut app = A2aApp::new();
-        let chat = chat_from(&habilis_network::protocol::Identity::generate());
+        let chat = chat_from(&Identity::generate());
 
         // A msg addressed to someone else: the handler declines, nothing recorded.
         assert!(
@@ -2472,6 +2620,111 @@ mod classify_tests {
         assert!(
             classify(&msg_frame(Some(key("bob")))).valid(),
             "a directed chat message is valid"
+        );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use std::collections::BTreeMap;
+
+    use arbitrary::{Result, Unstructured};
+    use habilis_network::protocol::messages::Verified;
+    use habilis_network::protocol::{
+        AppFrameParams, AuthorKey, MeshId, Message, MessageBody, MessageId, Nickname,
+    };
+    use habilis_network_property::Property;
+
+    use crate::a2a::status_update_params::StatusUpdateParams;
+    use crate::a2a::{TaskId, TaskState, status_update_params, wire};
+    use crate::emission::{OutputEvent, simple_event};
+    use crate::output_event::LegNews;
+    use crate::property_input;
+
+    /// A frame of one of the 4 pushed tags, its body and its id as sent or damaged.
+    fn frame(input: &mut Unstructured<'_>) -> Result<Option<(Message, &'static str)>> {
+        let mesh = MeshId::from("test");
+        let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let tags = [wire::BROADCAST, wire::MSG, wire::STATUS, wire::ARTIFACT];
+        let tag = *input.choose(&tags)?;
+        let chat = if tag == wire::MSG {
+            status_update_params::compose_msg(&mesh, "hi")
+        } else {
+            status_update_params::compose_broadcast(&mesh, "hi")
+        };
+        let valid = match tag {
+            wire::STATUS => {
+                status_update_params::payload_body(&status_update_params::status_update(
+                    &mesh,
+                    StatusUpdateParams::new(&task_id, TaskState::Working),
+                ))
+            }
+            wire::ARTIFACT => status_update_params::payload_body(
+                &status_update_params::artifact_update(&mesh, &task_id, "done", 1),
+            ),
+            _ => status_update_params::payload_body(&chat),
+        };
+        let valid = valid.expect("a built payload serializes");
+        let sent = if input.arbitrary()? {
+            valid.as_str().to_owned()
+        } else {
+            property_input::near(input, valid.as_str())?
+        };
+        let Ok(body) = MessageBody::try_new(&sent) else {
+            return Ok(None);
+        };
+        let id = MessageId::try_new(chat.message_id.as_str()).expect("an a2a id is a frame id");
+        // The gate takes a broadcast with no address and each other tag with one. 1 frame of 8 has
+        // the wrong one, so that the refusal runs too.
+        let directed = (tag != wire::BROADCAST) != (input.int_in_range(0_u8..=7)? == 0);
+        let to = directed.then(|| AuthorKey::from([1; 32]));
+        let params = AppFrameParams::new(wire::app_tag(tag), to, None, body);
+        Ok(Some((
+            Message::new_app(&mesh, &Nickname::from("bob"), params).id(id),
+            tag,
+        )))
+    }
+
+    /// A frame that passes the gate reaches the printers, which have `unreachable!` and `expect`.
+    #[test]
+    fn prop_a_frame_that_the_gate_takes_prints_as_one_line() {
+        let mut printed = BTreeMap::new();
+        Property::new(4096).check(|input| {
+            let Some((message, tag)) = frame(input)? else {
+                return Ok(());
+            };
+            let message = Verified::fixture_unchecked(message, AuthorKey::from([2; 32])).authored();
+            if !super::classify(&message).valid() {
+                return Ok(());
+            }
+            let message = Box::new(message);
+            let event = if matches!(tag, wire::STATUS | wire::ARTIFACT) {
+                OutputEvent::Task {
+                    message,
+                    is_self: false,
+                    to_name: None,
+                    news: LegNews::Quiet,
+                }
+            } else {
+                OutputEvent::Message {
+                    message,
+                    is_self: false,
+                    to_name: None,
+                }
+            };
+            let line = simple_event::event_json(&event).expect("a taken frame has a line");
+            assert!(
+                !line.contains('\n'),
+                "a reader takes 1 event from each line"
+            );
+            *printed.entry(tag).or_insert(0_u32) += 1;
+            Ok(())
+        });
+
+        let floor = property_input::REACH_FLOOR;
+        assert!(
+            printed.len() == 4 && printed.values().all(|count| *count >= floor),
+            "too few frames of a tag reached the printer: {printed:?}"
         );
     }
 }

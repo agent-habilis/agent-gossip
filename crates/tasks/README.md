@@ -43,13 +43,13 @@ justification travels with the command.
 
 - `test`: the suite. Two runs at different `--test-threads`,
   `--no-fail-fast`.
-- `ci`: the full gate: `fmt --check` → clippy → rustdoc →
-  tests.
+- `ci`: the full gate: `fmt --check` → clippy → the release graph check →
+  rustdoc → tests. It needs `bun` on `PATH`.
 - `lint`: `cargo clippy --workspace --all-targets --features
   agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross
   -- -D warnings`, then the same with `--test adversarial`.
 - `fmt`: `cargo fmt --all`.
-- `proptest`: the property-based tests only (`prop_`).
+- `property`: the property-based tests only (`prop_`).
 - `coverage`: `cargo llvm-cov`, installing it on demand.
 - `bench`: everything; `bench transfer` for the loopback soak alone; any
   other arg is a divan filter (e.g. `bench derive_secret`).
@@ -108,7 +108,7 @@ task runs itself again with its feature on, so the command that you type stays t
 - **The target folder** has a limit of 20 GiB. Past it, the start of `quick`,
   `test` and `ci` removes the crates of the workspace from it and keeps the
   dependencies. It does so only if no other of these tasks, and no `bench`,
-  `coverage` or `proptest`, runs. A plain `cargo test` is not protected from
+  `coverage` or `property`, runs. A plain `cargo test` is not protected from
   this cleanup. If the folder stays past the limit, the next cleanup comes
   after 5 GiB of growth; `cargo task clean` removes the dependencies too.
   Past 40 GiB each check says so.

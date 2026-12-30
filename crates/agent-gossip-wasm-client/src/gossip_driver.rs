@@ -123,6 +123,12 @@ impl Inbox {
         });
     }
 
+    fn note_roster<'roster>(&self, roster: impl IntoIterator<Item = &'roster Nickname>) {
+        for nickname in roster {
+            self.note_peer(nickname.as_str());
+        }
+    }
+
     fn drop_peer(&self, nickname: &str) {
         self.with(|buffered| buffered.peers.remove(nickname));
     }
@@ -261,9 +267,7 @@ impl NodeDriver for GossipDriver {
         // The roster is the engine's, so it is read from there rather than
         // tracked in parallel — a second copy would drift the moment a peer
         // dropped on a silence timeout rather than leaving gracefully.
-        for nickname in state.peers() {
-            self.inbox.note_peer(nickname.as_str());
-        }
+        self.inbox.note_roster(state.peers());
     }
 
     async fn handle_session(
@@ -453,5 +457,22 @@ mod tests {
             !held_by_a_live_key([&other].into_iter(), &twin),
             "when the last user of the name left, the entry goes"
         );
+    }
+
+    #[test]
+    #[ignore = "known bug: a silence timeout calls no on_peer_left and the tick only adds, and the web client is not shipped"]
+    fn a_peer_that_times_out_leaves_the_roster_of_the_page() {
+        let inbox = Inbox::new("me".to_owned());
+        let bob =
+            Nickname::try_new("bob").expect("a short lowercase word is within the nickname rules");
+        inbox.note_roster([&bob]);
+
+        // A silence timeout: the engine takes the peer out of its roster and calls no hook.
+        inbox.note_roster([]);
+
+        let listed = inbox
+            .with(|buffered| buffered.peers.len())
+            .expect("no thread of this test panics while it holds the lock");
+        assert_eq!(listed, 0, "the page lists a peer that the engine dropped");
     }
 }

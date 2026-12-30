@@ -128,6 +128,11 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache: false
+      - uses: oven-sh/setup-bun@v2
+      - name: No arbitrary in a release build
+        run: |
+          bun test scripts/release-graph/release-graph.test.ts
+          bun scripts/release-graph/release-graph.ts
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: clippy

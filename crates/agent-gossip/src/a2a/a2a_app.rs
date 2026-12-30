@@ -1,10 +1,11 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use habilis_network::embed::EventLoopState;
+use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
@@ -22,10 +23,14 @@ use crate::a2a::extensions::{
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+#[cfg(feature = "adversarial")]
+use crate::a2a::session_request::TaskProbe;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
-use crate::a2a::task_phase::{PhaseLeg, ReachablePhases};
+use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskPhase};
+#[cfg(feature = "adversarial")]
+use crate::a2a::task_record::ClosedTask;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
@@ -93,6 +98,18 @@ impl SurfacedIo {
     /// Tap `base` so every surfaced event is mirrored into the ring receiver.
     pub(crate) fn new(base: Output) -> Self {
         let (tap, rx) = SurfacedTap::channel(tuning::SURFACED_TAP_CAP);
+        Self {
+            output: base.set_tap(tap.clone()),
+            surfaced_rx: rx,
+            tap,
+            startup: Startup::default(),
+        }
+    }
+
+    /// A tap small enough that a test fills it while the loop drains it.
+    #[cfg(test)]
+    pub(crate) fn with_tap_capacity(base: Output, capacity: usize) -> Self {
+        let (tap, rx) = SurfacedTap::channel(capacity);
         Self {
             output: base.set_tap(tap.clone()),
             surfaced_rx: rx,
@@ -254,19 +271,38 @@ struct QueuedLeg {
     /// The place of the leg in send order, among all the own legs.
     send_order: u64,
     leg: DeliveredLeg,
-    /// Whether the send of the leg reached the peer. Resolved when the send has an outcome.
-    delivered: Receiver<bool>,
+    /// The verdict of the send of the leg. Resolved when the send has an outcome.
+    delivered: Receiver<SendVerdict>,
 }
 
-/// The legs at the head of one task queue whose send has an outcome, in order: the ones that the peer
-/// got. A leg without an outcome stops the walk, and a leg that was not delivered is dropped.
+/// Whether the record takes an own leg with `verdict`. An end with an unknown outcome counts: the
+/// peer can hold it, and a task that this node then canceled would end in 2 ways. A beat of a peer
+/// that did not get it brings the end again, while that peer still beats.
+fn record_takes(leg: &DeliveredLeg, verdict: &SendVerdict) -> bool {
+    match verdict {
+        SendVerdict::Delivered => true,
+        SendVerdict::NotDelivered(_) => false,
+        SendVerdict::Unconfirmed(_) => matches!(
+            task_record::own_phase_leg(&leg.echo),
+            Some(PhaseLeg::End(_))
+        ),
+    }
+}
+
+/// The verdict of a send whose task ended with none, as [`Decided`](crate::a2a::decided) reads it.
+fn no_verdict() -> SendVerdict {
+    SendVerdict::Unconfirmed("a send task ended before it gave its outcome".to_owned())
+}
+
+/// The legs at the head of one task queue whose send has an outcome, in order: the ones that the
+/// record takes. A leg without an outcome stops the walk, and each other leg is dropped.
 fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)> {
     let mut ready = Vec::new();
     while let Some(head) = queue.front_mut() {
-        let delivered = match head.delivered.try_recv() {
-            Ok(delivered) => delivered,
+        let verdict = match head.delivered.try_recv() {
+            Ok(verdict) => verdict,
             Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Closed) => false,
+            Err(TryRecvError::Closed) => no_verdict(),
         };
         let Some(QueuedLeg {
             send_order, leg, ..
@@ -274,7 +310,7 @@ fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)
         else {
             break;
         };
-        if delivered {
+        if record_takes(&leg, &verdict) {
             ready.push((send_order, leg));
         }
     }
@@ -407,8 +443,8 @@ impl A2aApp {
     }
 
     /// Queue an own task leg behind the legs of its task that were sent before it. `delivered`
-    /// resolves to whether the peer got the leg.
-    pub(crate) fn queue_own_leg(&mut self, leg: DeliveredLeg, delivered: Receiver<bool>) {
+    /// resolves to the verdict of its send.
+    pub(crate) fn queue_own_leg(&mut self, leg: DeliveredLeg, delivered: Receiver<SendVerdict>) {
         let send_order = self.next_own_leg;
         self.next_own_leg += 1;
         self.own_legs
@@ -421,10 +457,10 @@ impl A2aApp {
             });
     }
 
-    /// The legs at the head of each task queue that the peer got, in the order they were sent
+    /// The legs at the head of each task queue that the record takes, in the order they were sent
     /// (across the tasks too: the order of the queues in the map does not show). A leg whose send
     /// has no outcome yet holds back the legs of its own task behind it, and no other. A leg that
-    /// was not delivered is dropped, and a queue that is empty is removed.
+    /// the record does not take is dropped, and a queue that is empty is removed.
     pub(crate) fn take_delivered_legs(&mut self) -> Vec<DeliveredLeg> {
         let mut ready = Vec::new();
         for queue in self.own_legs.values_mut() {
@@ -454,9 +490,14 @@ impl A2aApp {
             leg, mut delivered, ..
         } in queue
         {
-            // A leg whose send failed never reached the peer, and its agent heard so. An approval
-            // proves only the result it approves, not a later leg that failed.
-            let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
+            // A leg that the record does not take never reached the peer as far as this node knows,
+            // and its agent heard so. An approval proves only the result it approves, not a later
+            // leg that failed.
+            let failed = match delivered.try_recv() {
+                Ok(verdict) => !record_takes(&leg, &verdict),
+                Err(TryRecvError::Empty) => false,
+                Err(TryRecvError::Closed) => !record_takes(&leg, &no_verdict()),
+            };
             let result = task_record::own_phase_leg(&leg.echo) == Some(PhaseLeg::Result);
             if !failed || (proven && result) {
                 broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
@@ -476,7 +517,51 @@ impl A2aApp {
         }))
     }
 
-    /// Ingest the own task legs that the peer got since the last call.
+    /// The tasks that a queued own leg can end. A path that cancels a task of its own accord leaves
+    /// these alone: the peer can have the end already. The send of each leg gets its verdict by
+    /// `SEND_BACKSTOP`, which is shorter than the default of `task_timeout_secs`, so a task leaves
+    /// this set, with its end or without it. The drain comes first, so that a leg with a verdict is
+    /// in the record and not in this set.
+    pub(crate) fn ends_in_queue(&self) -> HashSet<TaskId> {
+        let ends = |task_id: &&TaskId| {
+            let reachable = self.reachable_phases(task_id);
+            reachable.is_some_and(|phases| phases.possible_end().is_some())
+        };
+        self.own_legs.keys().filter(ends).cloned().collect()
+    }
+
+    /// The tasks that the sweep leaves alone, though their peer is silent: the ones that a queued
+    /// own leg ends, and the approved ones whose approval call still waits for its answer. That
+    /// answer is the word of the worker, and the deadline of the call bounds the wait.
+    pub(crate) fn held_from_sweep(&self) -> HashSet<TaskId> {
+        let mut held = self.ends_in_queue();
+        let approvals = self
+            .a2a_waiters
+            .iter()
+            .filter_map(|waiter| self.approval_in_wait(waiter).cloned());
+        held.extend(approvals);
+        held
+    }
+
+    /// The task whose approval `waiter` still waits on: the call approves, no later message of this
+    /// node replaced it, and the record is still approved.
+    fn approval_in_wait<'waiter>(&self, waiter: &'waiter A2aWaiter) -> Option<&'waiter TaskId> {
+        let follow_up = waiter.follow_up.as_ref().filter(|sent| sent.approves)?;
+        let record = self.tasks.get(&follow_up.task_id)?;
+        (record.seqs.sent() == follow_up.seq && record.phase == TaskPhase::Approved)
+            .then_some(&follow_up.task_id)
+    }
+
+    /// What the error of a call that ends with no answer adds. Nothing sends an approval again, so
+    /// its caller must hear that it has to.
+    fn unanswered_note(&self, waiter: &A2aWaiter) -> &'static str {
+        match self.approval_in_wait(waiter) {
+            Some(_) => UNANSWERED_APPROVAL,
+            None => "",
+        }
+    }
+
+    /// Ingest the own task legs that the record takes since the last call.
     pub(crate) fn drain_delivered_legs(&mut self) {
         for DeliveredLeg { echo, task_id } in self.take_delivered_legs() {
             broadcast_params::ingest_own_leg(self, &echo, &task_id);
@@ -486,18 +571,13 @@ impl A2aApp {
     /// Drain the `Output` tap into the ring, keeping only pollable events, then
     /// fulfill any long-poll waiter the new events advanced past.
     pub(crate) fn drain_surfaced_ring(&mut self) {
-        let mut drained = Vec::new();
-        if let Some(rx) = self.surfaced_rx.as_mut() {
-            while let Ok(event) = rx.try_recv() {
-                drained.push(event);
-            }
-        }
+        let tapped = self.surfaced_tap.as_ref().zip(self.surfaced_rx.as_mut());
+        let (drained, lost) = tapped.map_or_else(Default::default, |(tap, rx)| tap.drain(rx));
         for event in drained {
             if node::is_pollable(&event) {
                 self.surfaced.push(event);
             }
         }
-        let lost = self.surfaced_tap.as_ref().map_or(0, SurfacedTap::take_lost);
         if lost > 0 {
             self.surfaced.push(OutputEvent::EventsLost { lost });
         }
@@ -540,6 +620,21 @@ impl A2aApp {
     pub(crate) fn refresh_task_list(&mut self) {
         if let Some(task_list) = self.task_list.as_mut() {
             task_list.refresh(&self.tasks);
+        }
+    }
+
+    #[cfg(feature = "adversarial")]
+    pub(crate) fn serve_task_probe(&mut self, probe: TaskProbe) {
+        match probe {
+            TaskProbe::DropLegs { count, response } => {
+                self.legs_to_drop = count;
+                let _ = response.send(());
+            }
+            TaskProbe::StateOf { task_id, response } => {
+                let open = self.tasks.get(&task_id).map(|record| record.phase.state());
+                let closed = || self.closed_tasks.get(&task_id).map(ClosedTask::state);
+                let _ = response.send(open.or_else(closed));
+            }
         }
     }
 
@@ -838,9 +933,10 @@ impl A2aApp {
                 .partition(|waiter| waiter.deadline <= now);
         self.a2a_waiters = survivors;
         for waiter in expired {
+            let note = self.unanswered_note(&waiter);
             match self.unconfirmed_reply(&waiter) {
                 Some(body) => waiter.responder.send_response(&body),
-                None => waiter.responder.send_timeout(),
+                None => waiter.responder.send_timeout_with(note),
             }
         }
     }
@@ -862,11 +958,15 @@ impl A2aApp {
 
     /// A peer left the mesh gracefully. Waiters first: an opening that waits on the peer takes its
     /// record back, so the caller who is told that the peer left never sees a `task_timeout` for a
-    /// task id it never got. The tasks that remain are then ended.
+    /// task id it never got. The tasks that remain are then ended, but for one with a queued end and
+    /// an approved one. A task held by a queued end that then fails stays open until the sweep,
+    /// and closes with the reason of a timeout.
     pub(crate) fn peer_left(&mut self, (peer_key, peer): (&AuthorKey, &Nickname)) {
+        self.drain_delivered_legs();
         self.fail_a2a_waiters_for_peer((peer_key, peer));
         let out = self.output.clone();
-        task_record::fail_tasks_for_departed_peer(&mut self.tasks, peer_key, &out);
+        let ending = self.ends_in_queue();
+        task_record::fail_tasks_for_departed_peer(&mut self.tasks, (peer_key, &ending), &out);
     }
 
     /// Resolve every parked A2A call to `peer` with a peer-left error, now —
@@ -877,8 +977,9 @@ impl A2aApp {
             .into_iter()
             .filter_map(|waiter| {
                 if waiter.peer_key == *peer_key {
+                    let note = self.unanswered_note(&waiter);
                     self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
-                    waiter.responder.send_peer_left(peer);
+                    waiter.responder.send_peer_left(peer, note);
                     None
                 } else {
                     Some(waiter)
@@ -888,6 +989,8 @@ impl A2aApp {
         self.a2a_waiters = survivors;
     }
 }
+
+const UNANSWERED_APPROVAL: &str = "; the approval is not confirmed, the task stays approved, send the approval again if no end comes";
 
 /// How a fulfilled/expired gossip A2A call's response is delivered, per
 /// transport: the CLI/IPC path wants the JSON-RPC response string to print;
@@ -922,13 +1025,19 @@ impl A2aResponder {
 
     /// Deliver a timeout (no response arrived before the deadline).
     pub(crate) fn send_timeout(self) {
-        self.send_error("a2a request timed out (peer unreachable or slow)");
+        self.send_timeout_with("");
+    }
+
+    fn send_timeout_with(self, note: &str) {
+        self.send_error(&format!(
+            "a2a request timed out (peer unreachable or slow){note}"
+        ));
     }
 
     /// Deliver a peer-left error (the addressee broadcast a graceful `Left`,
     /// so no response can come).
-    pub(crate) fn send_peer_left(self, peer: &Nickname) {
-        self.send_error(&format!("a2a peer '{peer}' left the mesh"));
+    pub(crate) fn send_peer_left(self, peer: &Nickname, note: &str) {
+        self.send_error(&format!("a2a peer '{peer}' left the mesh{note}"));
     }
 
     /// Fail the call with `-32000` and `message`, in each transport's shape.
@@ -1067,6 +1176,7 @@ pub(crate) struct FollowUp {
 mod tests {
     use std::time::Instant;
 
+    use habilis_network::ops::SendVerdict;
     use habilis_network::ops::blob::ContentId;
     use habilis_network::protocol::{
         AuthorKey, MeshId, Message, MessageBody, MessageKind, Nickname,
@@ -1336,14 +1446,16 @@ mod tests {
         app.queue_own_leg(leg("artifact"), artifact_rx);
 
         artifact_tx
-            .send(true)
+            .send(SendVerdict::Delivered)
             .expect("the queue holds the receiver");
         assert!(
             app.take_delivered_legs().is_empty(),
             "the artifact waits behind the status, whose send has no outcome"
         );
 
-        status_tx.send(true).expect("the queue holds the receiver");
+        status_tx
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
         let taken = app.take_delivered_legs();
         assert_eq!(
             bodies(&taken),
@@ -1365,7 +1477,9 @@ mod tests {
         app.queue_own_leg(leg_of(dead, "to the dead peer"), dead_rx);
         app.queue_own_leg(leg_of(live, "to the live peer"), live_rx);
 
-        live_tx.send(true).expect("the queue holds the receiver");
+        live_tx
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
 
         let taken = app.take_delivered_legs();
         assert_eq!(
@@ -1391,7 +1505,9 @@ mod tests {
 
         // The verdicts come in the opposite order of the sends.
         for verdict_tx in senders.into_iter().rev() {
-            verdict_tx.send(true).expect("the queue holds the receiver");
+            verdict_tx
+                .send(SendVerdict::Delivered)
+                .expect("the queue holds the receiver");
         }
 
         let taken = app.take_delivered_legs();
@@ -1413,9 +1529,11 @@ mod tests {
         app.queue_own_leg(leg("status"), status_rx);
         app.queue_own_leg(leg("artifact"), artifact_rx);
 
-        status_tx.send(false).expect("the queue holds the receiver");
+        status_tx
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
         artifact_tx
-            .send(true)
+            .send(SendVerdict::Delivered)
             .expect("the queue holds the receiver");
         let taken = app.take_delivered_legs();
         assert_eq!(
@@ -1425,11 +1543,12 @@ mod tests {
         );
     }
 
-    /// A send whose task ended without an outcome is a failed send.
+    /// A send whose task ended without an outcome is unconfirmed: a leg that is no end stays out of
+    /// the record.
     #[test]
     fn a_leg_whose_send_task_was_dropped_is_not_delivered() {
         let mut app = super::A2aApp::new();
-        let (status_tx, status_rx) = oneshot::channel::<bool>();
+        let (status_tx, status_rx) = oneshot::channel::<SendVerdict>();
         app.queue_own_leg(leg("status"), status_rx);
         drop(status_tx);
         assert!(
@@ -2172,6 +2291,324 @@ mod tests {
         assert_eq!(
             withdrawn, 1,
             "the own event of the opening ends, so the sender's task list drops its row"
+        );
+    }
+}
+
+#[cfg(test)]
+mod approval_in_call_tests {
+    use std::time::{Duration, Instant};
+
+    use habilis_network::protocol::{
+        AppFrameParams, Identity, MeshId, Message, MessageBody, Nickname,
+    };
+    use tokio::sync::oneshot;
+
+    use super::{A2aApp, A2aResponder, A2aWaiter, FollowUp};
+    use crate::a2a::task_phase::{TaskPhase, WorkWait};
+    use crate::a2a::task_record::{self, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, status_update_params, wire};
+
+    const TIMEOUT: Duration = Duration::from_secs(120);
+
+    /// An initiator that approved the result of `worker`, with the approval call parked.
+    fn approved(deadline: tokio::time::Instant) -> (A2aApp, TaskId, Identity) {
+        let worker = Identity::generate();
+        let task_id = TaskId::random();
+        let mut app = A2aApp::new();
+        let record = TaskRecord::open(
+            (worker.author_key(), Nickname::from("worker-bot")),
+            TaskRole::Initiator,
+            TaskPhase::InReview,
+            Instant::now(),
+        );
+        app.tasks.insert(task_id.clone(), record);
+        task_record::note_follow_up_sent(
+            &mut app.tasks,
+            &task_id,
+            &worker.author_key(),
+            (1, Instant::now()),
+        );
+        task_record::note_approval_sent(&mut app.tasks, &task_id);
+        let (responder, _) = oneshot::channel();
+        app.a2a_waiters.push(A2aWaiter {
+            corr: wire::corr_id("approval"),
+            peer_key: worker.author_key(),
+            deadline,
+            responder: A2aResponder::Typed(responder),
+            opening: None,
+            mesh: MeshId::from("test"),
+            follow_up: Some(FollowUp {
+                task_id: task_id.clone(),
+                seq: 1,
+                approves: true,
+            }),
+        });
+        (app, task_id, worker)
+    }
+
+    fn far() -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_hours(1)
+    }
+
+    /// The sweep of a tick at a time when the peer was silent for too long.
+    fn sweep(app: &mut A2aApp) -> usize {
+        let (expired, _) = task_record::sweep_tasks(app, Instant::now() + TIMEOUT * 2, TIMEOUT);
+        expired.len()
+    }
+
+    fn leave(app: &mut A2aApp, worker: &Identity) {
+        app.peer_left((&worker.author_key(), &Nickname::from("worker-bot")));
+    }
+
+    fn receive(app: &mut A2aApp, worker: &Identity, task_id: &TaskId, state: TaskState) {
+        let mesh = MeshId::from("test");
+        let params = status_update_params::StatusUpdateParams::new(task_id, state)
+            .with_metadata(serde_json::json!({ "mesh:seq": 9 }));
+        let payload = status_update_params::status_update(&mesh, params);
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let frame = Message::new_app(
+            &mesh,
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(Identity::generate().author_key()),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(worker)
+        .authored();
+        task_record::ingest(
+            &mut app.tasks,
+            task_record::IngestLegParams {
+                frame: &frame,
+                task_id,
+                mine: false,
+                now: Instant::now(),
+            },
+        );
+    }
+
+    #[test]
+    fn the_sweep_waits_for_the_answer_of_the_approval() {
+        let (mut app, task_id, _) = approved(far());
+
+        assert_eq!(sweep(&mut app), 0, "the answer can still come");
+        assert_eq!(
+            app.tasks[&task_id].phase,
+            TaskPhase::Approved,
+            "the answer ends it"
+        );
+    }
+
+    #[test]
+    fn a_follow_up_that_approves_nothing_holds_nothing() {
+        let (mut app, _, _) = approved(far());
+        app.a2a_waiters[0]
+            .follow_up
+            .iter_mut()
+            .for_each(|sent| sent.approves = false);
+
+        assert_eq!(
+            sweep(&mut app),
+            1,
+            "only an approval ends without the worker's agent"
+        );
+    }
+
+    #[test]
+    fn an_approval_call_of_an_earlier_message_holds_nothing() {
+        let (mut app, _, _) = approved(far());
+        app.a2a_waiters[0]
+            .follow_up
+            .iter_mut()
+            .for_each(|sent| sent.seq = 0);
+
+        assert_eq!(sweep(&mut app), 1, "its answer settles nothing any more");
+    }
+
+    #[test]
+    fn an_approval_that_was_taken_back_holds_nothing() {
+        let (mut app, task_id, _) = approved(far());
+        task_record::take_back_approval(&mut app.tasks, &task_id);
+
+        assert_eq!(
+            sweep(&mut app),
+            1,
+            "the task waits on a silent worker again"
+        );
+    }
+
+    #[test]
+    fn an_approval_with_no_answer_says_to_send_it_again() {
+        let note = "; the approval is not confirmed, the task stays approved, send the approval again if no end comes";
+        for left in [true, false] {
+            let now = tokio::time::Instant::now();
+            let (mut app, _, worker) = approved(now);
+            let (responder, mut answer) = oneshot::channel();
+            app.a2a_waiters[0].responder = A2aResponder::Typed(responder);
+
+            if left {
+                leave(&mut app, &worker);
+            } else {
+                app.expire_a2a_waiters(now + Duration::from_secs(1));
+            }
+
+            let answer = answer.try_recv().expect("the call is over");
+            let start = if left {
+                "a2a peer 'worker-bot' left the mesh"
+            } else {
+                "a2a request timed out (peer unreachable or slow)"
+            };
+            assert_eq!(
+                answer["error"]["message"],
+                format!("{start}{note}"),
+                "clients read the start, the agent reads what to do"
+            );
+        }
+    }
+
+    #[test]
+    fn a_passed_deadline_lets_the_sweep_cancel_once() {
+        let now = tokio::time::Instant::now();
+        let (mut app, _, _) = approved(now);
+
+        app.expire_a2a_waiters(now + Duration::from_secs(1));
+
+        assert_eq!(
+            (sweep(&mut app), sweep(&mut app)),
+            (1, 0),
+            "the rule holds no task for ever"
+        );
+    }
+
+    #[test]
+    fn the_word_of_the_worker_behind_a_left_still_ends_an_approved_task() {
+        for state in [TaskState::Completed, TaskState::Failed] {
+            let (mut app, task_id, worker) = approved(far());
+
+            leave(&mut app, &worker);
+            assert_eq!(
+                app.tasks[&task_id].phase,
+                TaskPhase::Approved,
+                "the end can still come"
+            );
+            receive(&mut app, &worker, &task_id, state);
+
+            assert_eq!(
+                app.tasks[&task_id].state(),
+                state,
+                "a Left says nothing about the result"
+            );
+        }
+    }
+
+    #[test]
+    fn silence_after_a_left_cancels_an_approved_task() {
+        let (mut app, _, worker) = approved(far());
+
+        leave(&mut app, &worker);
+
+        assert_eq!(sweep(&mut app), 1, "no call is parked any more");
+    }
+
+    #[test]
+    fn the_answer_of_the_approval_ends_the_task_or_takes_the_approval_back() {
+        let completed = |task_id: &TaskId| {
+            serde_json::json!({ "result": { "task": {
+                "id": task_id,
+                "contextId": "test",
+                "status": { "state": "TASK_STATE_COMPLETED" },
+                "metadata": { "mesh:seq": 9 },
+            }}})
+            .to_string()
+        };
+        let refused = r#"{"error":{"code":-32602,"message":"refused"}}"#;
+        for (refuses, phase) in [(false, TaskState::Completed), (true, TaskState::Working)] {
+            let (mut app, task_id, worker) = approved(far());
+            let body = if refuses {
+                refused.to_owned()
+            } else {
+                completed(&task_id)
+            };
+
+            app.fulfill_a2a_waiter(&wire::corr_id("approval"), &worker.author_key(), &body);
+
+            assert_eq!(app.tasks[&task_id].state(), phase, "refused: {refuses}");
+            assert_eq!(
+                app.tasks[&task_id].phase == TaskPhase::Working(WorkWait::Free),
+                refuses,
+                "a worker that refused works on, one that completed is done"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use habilis_network_property::Property;
+
+    use crate::a2a::TaskId;
+    use crate::a2a::extensions::{META_PROGRESS, META_STATUS_TEXT};
+    use crate::a2a::tuning::TASK_STATUS_TEXT_MAX_CHARS;
+    use crate::property_input;
+
+    #[test]
+    fn prop_a_reply_of_a_peer_gives_a_bounded_task_and_no_panic() {
+        let (mut kept_texts, mut cut_texts) = (0_u32, 0_u32);
+        Property::new(8192).check(|input| {
+            let states = ["TASK_STATE_WORKING", "TASK_STATE_COMPLETED", "working", ""];
+            let drawn = habilis_network_property::unicode_text(input, 0..=64)?;
+            // Half of the notes pass the cap: a draw of the length alone does it too seldom.
+            let note = if input.arbitrary()? {
+                // The margin is wide: the cap removes the control characters before it counts.
+                let over = input.int_in_range(
+                    3 * TASK_STATUS_TEXT_MAX_CHARS / 2..=2 * TASK_STATUS_TEXT_MAX_CHARS,
+                )?;
+                drawn.chars().cycle().take(over).collect()
+            } else {
+                drawn
+            };
+            let task = serde_json::json!({
+                "id": TaskId::from("550e8400-e29b-41d4-a716-446655440000").as_str(),
+                "status": {"state": input.choose(&states)?},
+                "metadata": {
+                    META_STATUS_TEXT: note,
+                    META_PROGRESS: input.arbitrary::<u16>()?,
+                },
+            });
+            let reply = if input.arbitrary()? {
+                serde_json::json!({"result": {"task": task}})
+            } else {
+                serde_json::json!({"result": task, "error": {"code": input.arbitrary::<i64>()?}})
+            };
+            let sent = reply.to_string();
+            let body = if input.arbitrary()? {
+                sent
+            } else {
+                property_input::near(input, &sent)?
+            };
+
+            let text = super::returned_task(&body).and_then(|returned| returned.snapshot.text);
+            if let Some(text) = text {
+                kept_texts += 1;
+                cut_texts += u32::from(text.truncated);
+                let kept = text.text.chars().count();
+                assert!(kept <= TASK_STATUS_TEXT_MAX_CHARS, "{kept} characters kept");
+            }
+            let _ = super::rpc_result_from_body(&body);
+            Ok(())
+        });
+
+        let floor = property_input::REACH_FLOOR;
+        assert!(
+            kept_texts >= floor,
+            "too few replies with a text: {kept_texts}"
+        );
+        assert!(
+            cut_texts >= floor,
+            "too few notes above the cap: {cut_texts}"
         );
     }
 }

@@ -7,9 +7,25 @@ use habilis_network::protocol::{MessageBody, Nickname};
 use tokio::sync::oneshot;
 
 use crate::a2a::TaskId;
+#[cfg(feature = "adversarial")]
+use crate::a2a::TaskState;
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::surfaced_event::PollBatch;
+
+#[cfg(feature = "adversarial")]
+pub(crate) enum TaskProbe {
+    /// Drop the next `count` task legs that arrive (a beat is not a leg), as a lossy overlay would.
+    DropLegs {
+        count: usize,
+        response: oneshot::Sender<()>,
+    },
+    /// The state of the task in the own record of this node, with no word to the peer.
+    StateOf {
+        task_id: TaskId,
+        response: oneshot::Sender<Option<TaskState>>,
+    },
+}
 
 /// A typed in-process request from an in-process session to the event
 /// loop — the shared alternative to the CLI's `IpcCommand`-over-socket
@@ -122,13 +138,9 @@ pub(crate) enum SessionRequest {
     /// How many cached shard frames this node re-sent to requesters. Adversarial-suite only.
     #[cfg(feature = "adversarial")]
     ShardsResent { response: oneshot::Sender<usize> },
-    /// Drop the next `count` task legs that arrive (a beat is not a leg), as a lossy overlay would.
-    /// Adversarial-suite only.
+    /// Look into the task table or disturb it. Adversarial-suite only.
     #[cfg(feature = "adversarial")]
-    DropTaskLegs {
-        count: usize,
-        response: oneshot::Sender<()>,
-    },
+    TaskProbe(TaskProbe),
     /// Snapshot the reassembly store's accounting
     /// `(groups, total_bytes, max_author_bytes)`. Adversarial-suite only.
     #[cfg(feature = "adversarial")]

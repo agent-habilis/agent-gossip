@@ -288,3 +288,56 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use arbitrary::{Result, Unstructured};
+    use habilis_network::protocol::{LookupOpts, TicketSecret};
+    use habilis_network_property::Property;
+
+    use super::{A2aTicket, KIND, VERSION, base58check};
+    use crate::property_input;
+    use crate::tunnel::tests as fixtures;
+
+    fn ticket(input: &mut Unstructured<'_>) -> Result<A2aTicket> {
+        let secret: [u8; 32] = input.arbitrary()?;
+        Ok(A2aTicket {
+            address: fixtures::sample_addr(input.arbitrary()?),
+            secret: TicketSecret::from(secret),
+            lookups: if input.arbitrary()? {
+                LookupOpts::public_preset()
+            } else {
+                LookupOpts::loopback()
+            },
+            password: input.arbitrary()?,
+        })
+    }
+
+    fn byte(input: &mut Unstructured<'_>) -> Result<u8> {
+        input.arbitrary()
+    }
+
+    #[test]
+    fn prop_a_ticket_survives_its_text_and_no_text_panics_the_decoder() {
+        Property::new(4096).check(|input| {
+            let original = ticket(input)?;
+            let text = original.encode();
+            let decoded = A2aTicket::decode(&text).expect("an encoded ticket decodes");
+            assert_eq!(decoded.encode(), text, "the ticket changed on the way");
+            assert_eq!(decoded.password, original.password, "the flag changed");
+
+            let _ = A2aTicket::decode(&property_input::near(input, &text)?);
+
+            // A good checksum over damaged bytes reaches the parsers behind it.
+            let mut framed = base58check::decode(&text, "a2a ticket").expect("the text is whole");
+            let place = input.int_in_range(0..=framed.len() - 1)?;
+            framed[place] = input.arbitrary()?;
+            let _ = A2aTicket::decode(&base58check::encode(&framed));
+            let mut noise = vec![VERSION, KIND];
+            let tail: Vec<u8> = habilis_network_property::collection(input, 0..=128, byte)?;
+            noise.extend(tail);
+            let _ = A2aTicket::decode(&base58check::encode(&noise));
+            Ok(())
+        });
+    }
+}

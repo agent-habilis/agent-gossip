@@ -1,8 +1,8 @@
 /// The `mesh:seq` counters of one task on one node.
 ///
 /// This node numbers its own legs, and the peer numbers its legs apart from that. An own leg takes
-/// its seq when it is built and its state when it has been delivered, so `applied` can stay behind
-/// `sent` while a leg is in flight, and it never passes it.
+/// its seq when it is built. It takes its state when it was delivered, or when it is an end with an
+/// unknown outcome. So `applied` can stay behind `sent`, and it never passes it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SeqLedger {
     sent: u64,

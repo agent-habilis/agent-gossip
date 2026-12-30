@@ -1,6 +1,7 @@
 //! Integration tests of when a self echo appears: after a delivery, or at once for an end this
 //! node decided.
 
+use std::process::Stdio;
 use std::time::Duration;
 
 use agent_gossip::a2a::status_update_params;
@@ -248,5 +249,104 @@ fn a_cancel_to_a_paused_worker_still_echoes_its_end() {
     assert_eq!(
         own_ends, 1,
         "the cancel ends the row once, at the call: {polled}"
+    );
+}
+
+#[test]
+fn a_worker_cannot_cancel_a_task_whose_completion_is_in_flight() {
+    let _serial = common::serial_guard();
+    let flags = [("--alive-timeout-secs", "60")];
+    let (alice, mesh) = Node::create_flags("cancel-queued", &flags);
+    let bob = Node::join_flags(&mesh, "cancel-queued-bob", &flags);
+    assert!(
+        alice.wait_ready(&mesh),
+        "without a ready first peer the test cannot tell a refused cancel from a slow start"
+    );
+    assert!(
+        bob.wait_ready(&mesh),
+        "without a ready second peer the test cannot tell a refused cancel from a slow start"
+    );
+    common::await_peer_card_cli(&mesh, &bob.nickname, &alice.nickname);
+    let task_id = common::cli_task_create(&mesh, &alice.nickname, &bob.nickname, "finish me");
+
+    alice.stop();
+    let complete = || {
+        let mut command = common::test_cmd();
+        command.args(["a2a", "status", "--gossip", &mesh]);
+        command.args(["--nickname", &bob.nickname, "--task-id", &task_id]);
+        command.args(["--state", "completed", "--text", "done"]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .spawn()
+            .expect("the test binary must start, or no status is sent")
+    };
+    // The node queues 1 of the 2 completions and refuses the other because of it, so the exit of
+    // the refused one shows that the queued one is in flight.
+    let mut sends = [complete(), complete()];
+    let deadline = std::time::Instant::now() + MSG_TIMEOUT;
+    let refused_index: usize = loop {
+        let exited: Option<usize> = sends.iter_mut().position(|send| {
+            send.try_wait()
+                .expect("the child of this test can be asked for its status")
+                .is_some()
+        });
+        if let Some(index) = exited {
+            break index;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no completion was refused"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let [first, second] = sends;
+    let (refused, mut in_flight) = if refused_index == 0 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let refused = refused
+        .wait_with_output()
+        .expect("the refused completion has exited");
+    let refusal = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        refusal.contains("already completed"),
+        "the second completion is refused for the queued one: {refusal}"
+    );
+
+    let params = serde_json::json!({ "id": task_id }).to_string();
+    let mut cancel = common::test_cmd();
+    cancel.args(["a2a", "call", "--gossip", &mesh]);
+    cancel.args(["--nickname", &bob.nickname, "--to", &alice.nickname]);
+    cancel.args(["--method", "CancelTask", "--params", &params]);
+    let canceled = cancel
+        .output()
+        .expect("the test binary must start, or no answer can be read");
+    let still_in_flight = in_flight
+        .try_wait()
+        .expect("the child of this test can be asked for its status")
+        .is_none();
+    alice.cont();
+    let completed = in_flight
+        .wait_with_output()
+        .expect("the queued completion ends");
+
+    assert!(
+        still_in_flight,
+        "the completion left the queue before the cancel, so the test did not reach its case"
+    );
+    let answer = format!(
+        "{}{}",
+        String::from_utf8_lossy(&canceled.stdout),
+        String::from_utf8_lossy(&canceled.stderr)
+    );
+    assert!(
+        answer.contains("-32002") && !answer.contains("TASK_STATE_CANCELED"),
+        "a task whose completion is on its way is over, so it cannot be canceled: {answer}"
+    );
+    assert!(
+        completed.status.success(),
+        "the completion reaches the initiator once it resumes: {}",
+        String::from_utf8_lossy(&completed.stderr)
     );
 }
