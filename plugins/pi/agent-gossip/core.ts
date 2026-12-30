@@ -52,6 +52,21 @@ export interface Paint {
   error: (text: string) => string;
 }
 
+/**
+ * A style as the SGR codes of the terminal's own palette, so it follows the terminal's theme: pi's
+ * `theme.fg` takes only theme keys. Each closes with the reset of its own kind, so a color that ends
+ * inside a dim run leaves the dim on.
+ */
+const sgr = (open: number, close: number) => (text: string) => `\x1b[${open}m${text}\x1b[${close}m`;
+export const red = sgr(31, 39);
+export const green = sgr(32, 39);
+export const yellow = sgr(33, 39);
+export const blue = sgr(34, 39);
+export const cyan = sgr(36, 39);
+export const dim = sgr(2, 22);
+
+export const TERMINAL: Paint = { accent: blue, dim, success: green, warning: yellow, error: red };
+
 const PLAIN: Paint = {
   accent: (text) => text,
   dim: (text) => text,
@@ -95,8 +110,7 @@ export function widgetLines(
         .map((segment) => (segment.lit ? band(segment.text) : segment.text))
         .join('');
       if (row.task.status !== 'open') {
-        // Dim runs with no accent inside: an accented nick would reset the color and leave the rest bright. A closed
-        // row stays gray but for its state, which reads at a glance: done green, ended red.
+        // A closed row stays dim, its nick too, but for its state, which reads at a glance: done green, ended red.
         const state = (row.task.status === 'done' ? paint.success : paint.error)(row.stateRest);
         lines.push(`${paint.dim(`${row.icon}${row.arrow}${row.nick}`)}${state}${paint.dim(row.label)}`);
         continue;

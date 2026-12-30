@@ -15,6 +15,8 @@ class Text {
 // The rows pi's pane had to cut: the table fits each row to the pane itself, so a cut loses a cell
 // of a label the table thought fit.
 const paneCuts: string[] = [];
+// A color code takes no cell, as pi's own measure reads it.
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '');
 mock.module('@earendil-works/pi-coding-agent', () => ({
   getMarkdownTheme: () => ({}),
   keyHint: (_action: string, description: string) => `ctrl+o ${description}`,
@@ -26,7 +28,7 @@ mock.module('@earendil-works/pi-tui', () => ({
   Text,
   TruncatedText: Text,
   truncateToWidth: (text: string, width: number) => {
-    if (cellWidth(text) <= width) return text;
+    if (cellWidth(plain(text)) <= width) return text;
     paneCuts.push(text);
     return truncate(text, width);
   },
@@ -132,10 +134,10 @@ test('a pushed event draws a summary with the expand hint, and in full when expa
   const collapsed = textOf(false);
   const rows = collapsed.split('\n');
   expect(rows, 'two rows, each cut at the edge by pi').toHaveLength(2);
-  expect(rows[0]?.startsWith('💬 task from <x> in #room: step.')).toBe(true);
-  expect(rows[1]).toBe('… +2 lines (ctrl+o to expand)');
+  expect(rows[0]?.startsWith('\x1b[2m💬 task from <x> in #room: step.')).toBe(true);
+  expect(plain(rows[1] ?? '')).toBe('… +2 lines (ctrl+o to expand)');
   expect(collapsed).not.toContain('task_id=abc');
-  expect(textOf(true)).toBe(content);
+  expect(plain(textOf(true))).toBe(content);
 });
 
 test('a task row as wide as the pane is drawn whole after the 1-cell margin', async () => {
@@ -157,8 +159,9 @@ test('a task row as wide as the pane is drawn whole after the 1-cell margin', as
     await harness.start();
     await advance(0);
     const row = harness.rows(40).find((line) => line.includes('<peer>'));
+    expect(row, 'the nickname is the blue of the terminal palette').toContain('\x1b[34m<peer>\x1b[39m');
     expect(row, 'the task row is drawn').toBeDefined();
-    expect(cellWidth(row ?? ''), 'the row fits the pane').toBe(40);
+    expect(cellWidth(plain(row ?? '')), 'the row fits the pane').toBe(40);
     expect(paneCuts, 'the table cut the label to the pane, so the pane cut nothing').toEqual([]);
   } finally {
     await harness.stop();

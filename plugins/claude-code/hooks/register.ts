@@ -42,9 +42,14 @@ const PLAIN_PAINT = { ref: (text: string) => text, code: (text: string) => text 
 // While the session is in no room, a slow check finds one joined from outside the agent's tools (the
 // terminal command of a protected join, a CLI join). A watched room needs no timer: its watch answers.
 const ROOM_CHECK_INTERVAL_MS = 15000;
-// The theme key Claude Code draws inline code in, so a room or nickname above the prompt
-// has the same color as the one the model prints in its reply.
-const INLINE_CODE_COLOR = 'permission';
+// Indexes into the terminal's own palette, so they follow its theme: a bare name such as 'blue' is a fixed
+// truecolor in Claude Code. Dim text stays `dimColor`, a theme gray: the plugin API has no terminal dim.
+const RED = 'ansi256(1)';
+const GREEN = 'ansi256(2)';
+const YELLOW = 'ansi256(3)';
+const BLUE = 'ansi256(4)';
+const CYAN = 'ansi256(6)';
+const BAND_COLOR = { success: GREEN, warning: YELLOW } as const;
 const CLI_TIMEOUT_MS = 8000;
 // A watch parks up to one daemon park (~60 s); past this the call is stuck, and the loop retries.
 const LONG_POLL_TIMEOUT_MS = 70000;
@@ -485,16 +490,16 @@ export function register(on: On): void {
       const peers = room.peer_count ?? 1;
       const headerChildren: Array<string | ReturnType<typeof Text>> = [
         '💬 on ',
-        Text({ color: INLINE_CODE_COLOR, children: [roomLabel] }),
+        Text({ color: BLUE, children: [roomLabel] }),
       ];
       if (room.nickname) {
         headerChildren.push(' as ');
-        headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [formatNickRef(room.nickname)] }));
+        headerChildren.push(Text({ color: BLUE, children: [formatNickRef(room.nickname)] }));
       }
       headerChildren.push(` with ${peers} ${peers === 1 ? 'peer' : 'peers'}`);
       if (room.role) {
         headerChildren.push(' · ');
-        headerChildren.push(Text({ color: INLINE_CODE_COLOR, children: [room.role] }));
+        headerChildren.push(Text({ color: BLUE, children: [room.role] }));
       }
       rows.push(Text({ children: headerChildren }));
     }
@@ -502,10 +507,8 @@ export function register(on: On): void {
       // One blank row above the list: under the header it parts the two, and with the header hidden it
       // keeps the list off the spinner and tips the engine draws just above the band.
       rows.push(Text({ children: [' '] }));
-      // The summary and the overflow footer frame the rows, so both take the fainter `subtle` key:
-      // `dimColor` is the gray of the closed rows themselves.
       rows.push(
-        Text({ color: 'subtle', children: [formatTaskSummaryHeader(allTasks, { underHeader: showHeader })] }),
+        Text({ dimColor: true, children: [formatTaskSummaryHeader(allTasks, { underHeader: showHeader })] }),
       );
       const columns =
         (event.props as { bodyColumns?: number }).bodyColumns ?? event.viewport?.columns ?? 80;
@@ -513,13 +516,13 @@ export function register(on: On): void {
       for (const row of layoutTaskRows(visible, columns, runtime.tick)) {
         const isClosed = row.task.status !== 'open';
         // A closed row stays gray but for its state, which reads at a glance: done green, ended red.
-        const closedColor = row.task.status === 'done' ? 'success' : row.task.status === 'ended' ? 'error' : undefined;
+        const closedColor = row.task.status === 'done' ? GREEN : row.task.status === 'ended' ? RED : undefined;
         // The wave runs over the bar or the state's word alone, so the peer and label read still.
         const band = waveBand(row.task);
         const shimmerNodes = splitShimmerSegments(row.stateShimmer, row.tick).map((seg) =>
           band === 'dim'
             ? Text({ dimColor: seg.lit, children: [seg.text] })
-            : Text({ color: seg.lit ? band : undefined, children: [seg.text] }),
+            : Text({ color: seg.lit ? BAND_COLOR[band] : undefined, children: [seg.text] }),
         );
         rows.push(
           Text({
@@ -527,7 +530,7 @@ export function register(on: On): void {
             wrap: 'truncate-end',
             children: [
               Text({ dimColor: isClosed, children: [`${row.icon}${row.arrow}`] }),
-              Text({ color: INLINE_CODE_COLOR, dimColor: isClosed, children: [row.nick] }),
+              Text({ color: BLUE, dimColor: isClosed, children: [row.nick] }),
               ...shimmerNodes,
               Text({ color: closedColor, children: [row.stateRest] }),
               Text({ dimColor: isClosed, children: [row.label] }),
@@ -536,7 +539,7 @@ export function register(on: On): void {
         );
       }
       if (overflowFooter) {
-        rows.push(Text({ color: 'subtle', children: [overflowFooter] }));
+        rows.push(Text({ dimColor: true, children: [overflowFooter] }));
       }
     }
     return Box({
@@ -576,8 +579,8 @@ export function register(on: On): void {
     const text = toolResultText(output);
     const input = (toolInputs.get(tool_use_id) ?? null) as Record<string, unknown> | null;
     const line = isErrored
-      ? Text({ color: 'error', children: [`✗ ${formatToolSummary(shortToolName(tool), input, null)}: ${text.split('\n')[0] ?? ''}`] })
-      : Text({ color: 'cyan', children: [`✓ ${formatToolSummary(shortToolName(tool), input, text)}`] });
+      ? Text({ color: RED, children: [`✗ ${formatToolSummary(shortToolName(tool), input, null)}: ${text.split('\n')[0] ?? ''}`] })
+      : Text({ color: CYAN, children: [`✓ ${formatToolSummary(shortToolName(tool), input, text)}`] });
     return Box({ flexDirection: 'row', children: [line] });
   });
 }
