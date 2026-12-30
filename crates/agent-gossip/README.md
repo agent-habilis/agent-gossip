@@ -141,7 +141,7 @@ cargo task run create   # cargo run -- create
   JSON event stream / Unix socket / MCP stdio) plus reliability invariants that
   need real OS processes and signals — SIGKILL beacon migration, SIGSTOP/CONT
   heal recovery, anti-entropy backfill. Mostly `tests/gossip_network.rs`.
-- **Adversarial** (`--features adversarial`, `tests/adversarial.rs`). An
+- **Adversarial** (`--features adversarial --test adversarial`, `tests/adversarial.rs`). An
   in-process attacker injects crafted wire bytes a correct client never
   produces. Defended cases pass; open-gap `#[should_panic]` tripwires go red the
   moment a gap is closed.

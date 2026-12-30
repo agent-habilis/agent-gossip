@@ -23,22 +23,23 @@ time, before the push. From fast to slow:
    after the tests. About 10 s after a 1-line edit, about 3 s with no edit.
    For an edit of the task runner only, run `cargo test -p tasks`.
 3. `cargo task test --changed` and `cargo task ci --changed`: only what the
-   diff against `origin/main` (or `--base <ref>`) reaches. A diff of
-   integration test files runs those programs, and a diff that no step reads
-   runs nothing. An edit of the app runs everything.
+   diff against `origin/main` (or `--base <ref>`) reaches. A diff of test
+   files runs those programs (`ci` adds format and clippy), a diff that no
+   step reads runs nothing, and each other diff runs everything.
 4. `cargo task ci`: the full gate. About 30 minutes with nothing built, so
    run it 1 time.
 
 `quick` is not the gate. It does not lint the tests, the benches or the
-features, check the format or the docs, or run a test that starts a daemon.
+features, check format, docs or plugins, or run a test that starts a daemon.
 Its last line names what did not run.
 
 These make the next build slow:
 
 - the first `quick` of a tree: clippy has its own folder, `quick-clippy` in
-  the target folder, and checks every crate. A start of `quick` removes that
-  folder when it is larger than 3 GB and no other `quick` uses it;
-- another profile: `quick` uses `dev`, and `test` and `ci` use `ci`;
+  the target folder, and checks every crate;
+- a cleanup: past 20 GiB, `quick`, `test` and `ci` remove the workspace crates
+  at their start. A plain `cargo test` is not protected from it;
+- another profile: `quick` uses `dev`; `test` and the tests of `ci` use `ci`;
 - other `RUSTFLAGS`, `cargo task clean`, or a new target folder.
 
 If a test is red, run only that test again, by its name: `cargo task quick
@@ -110,6 +111,10 @@ the build:
 
 All dev tasks run through `cargo task` — run it with no arguments to list
 every subcommand.
+
+A dev or ci build says `dev` in `--version`, `doctor` and the peer card, in
+place of the commit.
+This is no fault: `build.rs` stamps the commit only into a build that can ship.
 
 ### Workspace layout
 
@@ -230,13 +235,14 @@ daemon from the commands of the new binary.
 `cargo task test` / `cargo task ci` run the suite. **Always run tests in the
 background**: most reliability tests inject short cadences via the hidden
 tuning flags (`--heal-interval-secs`, `--backfill-interval-secs`) and poll
-observable markers instead of sleeping fixed floors, but the suite still
-takes minutes end to end. The remaining floors are iroh-bound, not ours:
-the 15s direct-path idle timeout floors the freeze-window tests, the two
-beacon-migration tests keep a fixed ~36s handoff wait at the production heal
-cadence (see `RENDEZVOUS_HANDOFF` in `crates/agent-gossip/tests/gossip_network.rs` — shortening
-the cadence there trips a zombie-link pathology), and the serial-gated
-reliability section runs one test at a time.
+observable markers instead of sleeping fixed floors, but the suite still takes a
+long time: `cargo task ci` needs about 30 minutes with nothing built. The
+remaining floors are iroh-bound, not ours: the 15s direct-path idle timeout
+floors the freeze-window tests, the two beacon-migration tests keep a fixed ~36s
+handoff wait at the production heal cadence (see `RENDEZVOUS_HANDOFF` in
+`crates/agent-gossip/tests/gossip_network.rs` — shortening the cadence there
+trips a zombie-link pathology), and the serial-gated reliability section runs
+one test at a time.
 
 For the loop after an edit, see [Fast feedback loop](#fast-feedback-loop).
 
@@ -260,7 +266,7 @@ Three layers:
   JSON event stream / Unix-socket / MCP-stdio) plus reliability invariants that
   need real OS processes and signals (SIGKILL beacon migration, SIGSTOP/CONT
   heal recovery, backfill) — `crates/agent-gossip/tests/gossip_network.rs`.
-- **Adversarial (`--features adversarial`, `crates/agent-gossip/tests/adversarial.rs`):** an
+- **Adversarial (`--features adversarial --test adversarial`, `crates/agent-gossip/tests/adversarial.rs`):** an
   in-process attacker injects crafted wire bytes a correct client never
   produces; defended cases pass, open-gap `#[should_panic]` tripwires go red
   the moment a gap is closed. `cargo task test`/`ci` enable the feature.
