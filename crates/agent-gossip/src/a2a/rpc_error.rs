@@ -54,6 +54,16 @@ impl RpcError {
         }
     }
 
+    /// The same code for a task that is not over yet: an end of this node can still arrive.
+    pub(crate) fn task_end_in_flight(task_id: &TaskId, state: TaskState) -> Self {
+        RpcError {
+            code: -32002,
+            message: format!(
+                "task {task_id} cannot be canceled now: an end as {state} is on its way to the peer. Cancel again if that send fails"
+            ),
+        }
+    }
+
     /// A2A's `TaskNotCancelableError`: the task is over, so there is nothing left to cancel.
     pub(crate) fn task_not_cancelable(task_id: &TaskId, state: TaskState) -> Self {
         RpcError {
@@ -373,15 +383,19 @@ pub(crate) async fn cancel_task(
 
 /// Why `task_id` cannot be canceled, or `None` when it can: a task that this node does not hold
 /// is not found, and a task that is over, in the registry or already reaped, says that it is
-/// over.
-pub(crate) fn cancel_refusal(app: &A2aApp, task_id: &TaskId) -> Option<RpcError> {
-    match (app.tasks.get(task_id), app.closed_tasks.get(task_id)) {
-        (Some(rec), _) if rec.phase.is_ended() => {
-            Some(RpcError::task_not_cancelable(task_id, rec.state()))
+/// over. An end of this node that is still on its way to the peer counts: the peer can get it,
+/// and a cancel after it would leave the two records apart.
+pub(crate) fn cancel_refusal(app: &mut A2aApp, task_id: &TaskId) -> Option<RpcError> {
+    if let Some(rec) = app.tasks.get(task_id) {
+        if rec.phase.is_ended() {
+            return Some(RpcError::task_not_cancelable(task_id, rec.state()));
         }
-        (Some(_), _) => None,
-        (None, Some(closed)) => Some(RpcError::task_not_cancelable(task_id, closed.state())),
-        (None, None) => Some(RpcError::task_not_found(task_id)),
+        let end = app.reachable_phases(task_id)?.possible_end()?;
+        return Some(RpcError::task_end_in_flight(task_id, end.state()));
+    }
+    match app.closed_tasks.get(task_id) {
+        Some(closed) => Some(RpcError::task_not_cancelable(task_id, closed.state())),
+        None => Some(RpcError::task_not_found(task_id)),
     }
 }
 
@@ -591,12 +605,17 @@ async fn send_message(
 mod cancel_tests {
     use std::time::Instant;
 
-    use habilis_network::protocol::{AuthorKey, Nickname};
+    use habilis_network::ops::SendVerdict;
+    use habilis_network::protocol::{
+        AuthorKey, Identity, MeshId, Message, MessageBody, MessageKind, Nickname,
+    };
+    use tokio::sync::oneshot;
 
-    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
+    use crate::a2a::status_update_params::{StatusUpdateParams, payload_body, status_update};
     use crate::a2a::task_phase::{TaskEnd, TaskPhase};
     use crate::a2a::task_record::{ClosedTask, OwedEnd, TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState};
+    use crate::a2a::{TaskId, TaskState, wire};
 
     fn key() -> AuthorKey {
         AuthorKey::from([0xb0; 32])
@@ -634,12 +653,12 @@ mod cancel_tests {
         );
 
         assert!(
-            super::cancel_refusal(&app, &live).is_none(),
+            super::cancel_refusal(&mut app, &live).is_none(),
             "a live task can be canceled"
         );
         for over in [&done, &reaped] {
             let refusal =
-                super::cancel_refusal(&app, over).expect("a task that is over is refused");
+                super::cancel_refusal(&mut app, over).expect("a task that is over is refused");
             assert_eq!(refusal.code, -32002, "the refusal is not-cancelable");
             assert!(
                 refusal.message.contains("already"),
@@ -648,7 +667,56 @@ mod cancel_tests {
             );
         }
         let unknown =
-            super::cancel_refusal(&app, &TaskId::random()).expect("an unknown task is refused");
+            super::cancel_refusal(&mut app, &TaskId::random()).expect("an unknown task is refused");
         assert_eq!(unknown.code, -32001, "an unknown task is not found");
+    }
+
+    /// A queued end refuses a cancel while its send has no outcome. A send that fails frees the
+    /// task.
+    #[test]
+    fn a_queued_completion_refuses_a_cancel_until_its_send_fails() {
+        let mut app = A2aApp::new();
+        let task_id = TaskId::random();
+        app.tasks
+            .insert(task_id.clone(), record(TaskState::Working));
+        let mesh = MeshId::from("test");
+        let update = status_update(
+            &mesh,
+            StatusUpdateParams::new(&task_id, TaskState::Completed),
+        );
+        let body: MessageBody = payload_body(&update).expect("a status update serializes");
+        let kind = MessageKind::App {
+            tag: wire::app_tag(wire::STATUS),
+            to: Some(key()),
+            corr: None,
+        };
+        let frame = Message::new_frame(&mesh, &Nickname::from("alice"), kind, body);
+        let (verdict, delivered) = oneshot::channel();
+        app.queue_own_leg(
+            DeliveredLeg {
+                echo: frame.sign(&Identity::generate()).authored(),
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+
+        let refusal = super::cancel_refusal(&mut app, &task_id).expect("the end is on its way");
+        assert_eq!(refusal.code, -32002, "the refusal is not-cancelable");
+        assert_eq!(
+            refusal.message,
+            format!(
+                "task {task_id} cannot be canceled now: an end as completed is on its way to the peer. Cancel again if that send fails"
+            ),
+            "the record is not ended, so the task is not already completed"
+        );
+
+        verdict
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
+        app.drain_delivered_legs();
+        assert!(
+            super::cancel_refusal(&mut app, &task_id).is_none(),
+            "the peer never got the end, so the task is live"
+        );
     }
 }

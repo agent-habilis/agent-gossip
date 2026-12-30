@@ -421,6 +421,15 @@ impl ReachablePhases {
         wider
     }
 
+    /// An ended phase that the task can reach: the projected phase if it is ended, else the first
+    /// reachable one in the order of [`TaskPhase::ALL`].
+    pub(crate) fn possible_end(self) -> Option<TaskPhase> {
+        let ends = |phase: &TaskPhase| phase.is_ended() && self.holds(*phase);
+        std::iter::once(self.projected)
+            .chain(TaskPhase::ALL)
+            .find(ends)
+    }
+
     fn holds(self, phase: TaskPhase) -> bool {
         self.possible[phase.place()]
     }
@@ -614,6 +623,57 @@ mod tests {
                 "{phase:?} + {leg:?}"
             );
         }
+    }
+
+    /// The set at a send, and each phase that the record can reach once the legs before it have
+    /// their outcome.
+    type SentQueue = (ReachablePhases, Vec<TaskPhase>);
+
+    /// Each queue that 1 more leg of the worker makes out of `queue`.
+    fn one_leg_longer((set, records): &SentQueue) -> impl Iterator<Item = SentQueue> {
+        let open = LEGS
+            .into_iter()
+            .filter(|leg| set.worker_refusal(*leg).is_none());
+        open.map(move |leg| {
+            let arrived = records
+                .iter()
+                .filter_map(|record| record.after(leg, TaskRole::Receiver));
+            let outcomes = records.iter().copied().chain(arrived).collect();
+            (set.with_queued(leg, TaskRole::Receiver), outcomes)
+        })
+    }
+
+    /// `records`, and each of them once a message of the initiator crossed the queue.
+    fn with_an_answer(records: &[TaskPhase]) -> impl Iterator<Item = TaskPhase> {
+        let answered = records
+            .iter()
+            .filter_map(|record| record.after(PhaseLeg::Message, TaskRole::Initiator));
+        records.iter().copied().chain(answered)
+    }
+
+    /// A rejection that is not confirmed needs no text of its own: the record takes each one that
+    /// went out, whatever became of the legs before it.
+    #[test]
+    fn the_record_takes_an_admitted_rejection_after_each_outcome_of_the_legs_before_it() {
+        let rejection = PhaseLeg::End(TaskEnd::Rejected);
+        let mut queues = TaskPhase::ALL
+            .map(|phase| (ReachablePhases::of(phase), vec![phase]))
+            .to_vec();
+        let mut admitted = 0;
+        for _ in 0..=3 {
+            let open = queues
+                .iter()
+                .filter(|(set, _)| set.worker_refusal(rejection).is_none());
+            for phase in open.flat_map(|(_, records)| with_an_answer(records)) {
+                admitted += 1;
+                assert!(
+                    phase.after(rejection, TaskRole::Receiver).is_some(),
+                    "{phase:?} refuses a rejection that went out"
+                );
+            }
+            queues = queues.iter().flat_map(one_leg_longer).collect();
+        }
+        assert!(admitted > 0, "no rejection was admitted");
     }
 
     /// A leg that waits on an earlier one costs the agent a second call, so the set may cost it only

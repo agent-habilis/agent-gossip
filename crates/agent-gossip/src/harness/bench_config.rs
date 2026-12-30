@@ -46,7 +46,8 @@ impl BenchConfig {
     pub fn custom_relay() -> Self {
         let relay_a: RelayUrl = "https://a.example".parse().expect("valid relay url");
         let relay_b: RelayUrl = "https://b.example".parse().expect("valid relay url");
-        let lookups = LookupOpts::new(RelayChoice::Custom(vec![relay_a, relay_b])).mdns(true);
+        let lookups =
+            LookupOpts::new(RelayChoice::Custom(vec![relay_a.into(), relay_b.into()])).mdns(true);
         Self(config(lookups))
     }
 }

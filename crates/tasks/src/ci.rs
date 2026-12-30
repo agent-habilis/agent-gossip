@@ -1,6 +1,6 @@
 use crate::TaskOutcome;
 use crate::selection::Selection;
-use crate::util::{Invocation, output};
+use crate::util::{Invocation, output, repo_root};
 
 pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     if *selection == Selection::Nothing {
@@ -8,11 +8,21 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
         return Ok(());
     }
 
+    let probe = Invocation::new("bun").args(["--version"]).silent();
+    if probe.run().is_err() {
+        return Err("`cargo task ci` needs bun: https://bun.sh".into());
+    }
+
     output::status("Checking", "formatting");
     crate::fmt::check()?;
 
     output::status("Running", "clippy");
     crate::lint::run()?;
+
+    output::status("Checking", "that no release build gets arbitrary");
+    Invocation::new("bun")
+        .args([repo_root().join("scripts/release-graph/release-graph.ts")])
+        .run()?;
 
     // A change of test files only reaches no bench, no doc and no plugin.
     if *selection != Selection::Everything {
