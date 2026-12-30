@@ -6555,6 +6555,7 @@ mod queued_end_tests {
     use tokio::sync::oneshot;
 
     use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
+    use crate::a2a::task_phase::ReachablePhases;
     use crate::a2a::{TaskId, TaskState, status_update_params, wire};
 
     const TIMEOUT: Duration = Duration::from_secs(120);
@@ -6586,7 +6587,9 @@ mod queued_end_tests {
         let (mut app, task_id, peer, now) = worker_with_a_task(silent_for);
         let verdict = queue_end(&mut app, &task_id, &peer, TaskState::Completed);
         assert_eq!(
-            app.projected_phase(&task_id).map(super::TaskPhase::state),
+            app.reachable_phases(&task_id)
+                .and_then(ReachablePhases::possible_end)
+                .map(super::TaskPhase::state),
             Some(TaskState::Completed),
             "the queued leg is a completion"
         );
@@ -6703,6 +6706,36 @@ mod queued_end_tests {
         app.drain_delivered_legs();
 
         assert_eq!(sweep(&mut app, now), vec![task_id], "no task stays open");
+    }
+
+    /// The question can be lost, and then the rejection ends the task: the projection alone says
+    /// that a task which asked takes no rejection.
+    #[test]
+    fn a_rejection_behind_a_queued_question_holds_its_task() {
+        let (mut app, task_id, peer, _) = worker_with_a_task(Duration::ZERO);
+        let _question = queue_end(&mut app, &task_id, &peer, TaskState::InputRequired);
+        let _rejection = queue_end(&mut app, &task_id, &peer, TaskState::Rejected);
+
+        assert!(
+            app.ends_in_queue().contains(&task_id),
+            "the rejection can end the task"
+        );
+    }
+
+    /// The completion can be lost, so the task can also stay where it is.
+    #[test]
+    fn one_queued_end_holds_a_working_task() {
+        let (mut app, task_id, peer, _) = worker_with_a_task(Duration::ZERO);
+        app.tasks
+            .get_mut(&task_id)
+            .expect("the helper opened the record")
+            .phase = super::TaskPhase::of_state(TaskState::Working);
+        let _completion = queue_end(&mut app, &task_id, &peer, TaskState::Completed);
+
+        assert!(
+            app.ends_in_queue().contains(&task_id),
+            "the completion can end the task"
+        );
     }
 
     #[test]

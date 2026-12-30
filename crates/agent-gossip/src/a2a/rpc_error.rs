@@ -373,11 +373,10 @@ pub(crate) async fn cancel_task(
 /// over. An end of this node that is still on its way to the peer counts: the peer can get it,
 /// and a cancel after it would leave the two records apart.
 pub(crate) fn cancel_refusal(app: &A2aApp, task_id: &TaskId) -> Option<RpcError> {
-    match (app.projected_phase(task_id), app.closed_tasks.get(task_id)) {
-        (Some(phase), _) if phase.is_ended() => {
-            Some(RpcError::task_not_cancelable(task_id, phase.state()))
-        }
-        (Some(_), _) => None,
+    match (app.reachable_phases(task_id), app.closed_tasks.get(task_id)) {
+        (Some(reachable), _) => reachable
+            .possible_end()
+            .map(|end| RpcError::task_not_cancelable(task_id, end.state())),
         (None, Some(closed)) => Some(RpcError::task_not_cancelable(task_id, closed.state())),
         (None, None) => Some(RpcError::task_not_found(task_id)),
     }

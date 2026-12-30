@@ -63,6 +63,13 @@ justification travels with the command.
   installed binary *says* its version is.
 - `uninstall`: `cargo uninstall agent-gossip`.
 - `release`: builds the release binary.
+- `warm <checkout>`: gives a new checkout of this repository the builds of the
+  dependencies. It clones the target folder of this checkout, then removes from
+  the copy the crates of both workspaces, the programs and the records. It
+  refuses a folder that is no other checkout of this repository, a lock file
+  that does not fit, a checkout that has a target folder, a target folder that
+  the 2 share, a separate cargo build folder, and a link to a folder in the
+  target folder. Never copy a target folder by hand.
 - `man`: renders roff man pages into `target/man/`.
 - `logs`: prints the daemon log directory, creating it if missing.
 - `clean`: `cargo clean` plus the separate llvm-cov target dir.
@@ -104,7 +111,8 @@ task runs itself again with its feature on, so the command that you type stays t
   `coverage` or `property`, runs. A plain `cargo test` is not protected from
   this cleanup. If the folder stays past the limit, the next cleanup comes
   after 5 GiB of growth; `cargo task clean` removes the dependencies too.
-  Past 40 GiB each start says so.
+  Past 40 GiB each check says so.
+  A check runs at most 1 time in 30 minutes.
 
 ## Releasing
 

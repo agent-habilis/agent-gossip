@@ -48,8 +48,12 @@ impl SeqLedger {
         self.sent = self.sent.max(seq);
     }
 
-    /// Give `seq` back when its leg failed before it left. It stays when a later leg took a higher
-    /// one, and when the record already holds the state of this one.
+    /// Give `seq` back when the send returned an error before each shard of the leg was handed to the
+    /// engine. The verdict of a shard that was handed over comes through its handle, and never as this
+    /// error. The peer can hold some shards of that leg, but it never gets the rest: the shards enter the
+    /// shard cache only when every one was sent, so no repair has them. So only 1 leg with this seq can
+    /// arrive. It stays when a later leg took a higher one, and when the record already holds the state of
+    /// this one.
     pub(crate) fn give_back(&mut self, seq: u64) {
         if self.sent == seq && self.applied < seq {
             self.sent = seq - 1;

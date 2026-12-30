@@ -1,3 +1,5 @@
+use std::fmt;
+
 use super::task_record::{Review, TaskRole};
 use super::{TaskState, Waiting};
 
@@ -98,6 +100,38 @@ impl TaskEnd {
 }
 
 impl TaskPhase {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Offered,
+        Self::Working(WorkWait::Free),
+        Self::Working(WorkWait::OnUser),
+        Self::Parked,
+        Self::Asked,
+        Self::InReview,
+        Self::Approved,
+        Self::Ended(TaskEnd::Completed),
+        Self::Ended(TaskEnd::Failed),
+        Self::Ended(TaskEnd::Rejected),
+        Self::Ended(TaskEnd::Canceled),
+    ];
+
+    /// The place of the phase in [`ALL`](Self::ALL). A `match`, so that a new phase does not
+    /// compile until it has one.
+    fn place(self) -> usize {
+        match self {
+            Self::Offered => 0,
+            Self::Working(WorkWait::Free) => 1,
+            Self::Working(WorkWait::OnUser) => 2,
+            Self::Parked => 3,
+            Self::Asked => 4,
+            Self::InReview => 5,
+            Self::Approved => 6,
+            Self::Ended(TaskEnd::Completed) => 7,
+            Self::Ended(TaskEnd::Failed) => 8,
+            Self::Ended(TaskEnd::Rejected) => 9,
+            Self::Ended(TaskEnd::Canceled) => 10,
+        }
+    }
+
     /// The phase that a worker's snapshot names on the wire: its state, its `mesh:review` flag,
     /// and its `mesh:waiting`. `None` for a combination that no phase stands for, and for a state
     /// that a worker never holds, so a snapshot that says nothing coherent is not taken in.
@@ -257,26 +291,18 @@ impl TaskPhase {
     /// than [`after`](Self::after), which also takes legs of older builds: while a result waits on
     /// review the worker sends no check-in and no question, since either would withdraw the
     /// result; a new result or an end is still its to send.
-    pub(crate) fn worker_refusal(self, leg: PhaseLeg) -> Option<String> {
-        let state = self.state().friendly_name();
+    pub(crate) fn worker_refusal(self, leg: PhaseLeg) -> Option<LegRefusal> {
         if self == Self::Ended(TaskEnd::Completed) && leg == PhaseLeg::End(TaskEnd::Completed) {
-            return Some(ALREADY_COMPLETED.to_owned());
+            return Some(LegRefusal::AlreadyCompleted);
         }
         if self.is_ended() {
-            return Some(format!(
-                "the task already ended as {state}: nothing more can be sent on it"
-            ));
+            return Some(LegRefusal::Ended(self.state()));
         }
         if self == Self::InReview && matches!(leg, PhaseLeg::Checkin(_) | PhaseLeg::Question) {
-            return Some(IN_REVIEW.to_owned());
+            return Some(LegRefusal::InReview);
         }
         let taken = self.after(leg, TaskRole::Receiver).is_some();
-        (!taken).then(|| {
-            format!(
-                "a task that is {state} takes no {} from its worker",
-                leg.name()
-            )
-        })
+        (!taken).then(|| LegRefusal::NotTaken(self.state(), leg))
     }
 
     /// The plain phase of `state` for a test fixture: working on nothing, a question, a
@@ -319,12 +345,117 @@ impl TaskPhase {
     }
 }
 
+/// Why the worker's agent may not send a leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LegRefusal {
+    AlreadyCompleted,
+    Ended(TaskState),
+    InReview,
+    NotTaken(TaskState, PhaseLeg),
+    /// Not final: the task takes the leg or not, by the verdict of an own leg sent before it.
+    EarlierLegOpen(PhaseLeg),
+}
+
+impl fmt::Display for LegRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyCompleted => formatter.write_str(ALREADY_COMPLETED),
+            Self::Ended(state) => {
+                let state = state.friendly_name();
+                write!(
+                    formatter,
+                    "the task already ended as {state}: nothing more can be sent on it"
+                )
+            }
+            Self::InReview => formatter.write_str(IN_REVIEW),
+            Self::NotTaken(state, leg) => {
+                let (state, leg) = (state.friendly_name(), leg.name());
+                write!(
+                    formatter,
+                    "a task that is {state} takes no {leg} from its worker"
+                )
+            }
+            Self::EarlierLegOpen(leg) => {
+                let leg = leg.name();
+                write!(
+                    formatter,
+                    "an earlier leg of this task is not confirmed yet, and the task takes no {leg} if that leg is lost. Send it again after the earlier leg is confirmed or failed, or end the task with failed or canceled now"
+                )
+            }
+        }
+    }
+}
+
+/// Every phase that a task can be in once its queued own legs have their verdict. A leg whose send
+/// fails is dropped, so the phase before it stays possible.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReachablePhases {
+    /// The phase when every queued leg arrives.
+    projected: TaskPhase,
+    /// Whether the task can be in the phase of each [`TaskPhase::place`].
+    possible: [bool; TaskPhase::ALL.len()],
+}
+
+impl ReachablePhases {
+    /// The phase of a record with no queued leg.
+    pub(crate) fn of(phase: TaskPhase) -> Self {
+        let mut only = Self {
+            projected: phase,
+            possible: [false; TaskPhase::ALL.len()],
+        };
+        only.add(phase);
+        only
+    }
+
+    /// The phases after `leg` of `sender` joins the queue.
+    pub(crate) fn with_queued(self, leg: PhaseLeg, sender: TaskRole) -> Self {
+        let mut wider = self;
+        wider.projected = self.projected.after(leg, sender).unwrap_or(self.projected);
+        for phase in TaskPhase::ALL {
+            if self.holds(phase)
+                && let Some(next) = phase.after(leg, sender)
+            {
+                wider.add(next);
+            }
+        }
+        wider
+    }
+
+    /// An ended phase that the task can reach: the one of the projection, if it is ended.
+    pub(crate) fn possible_end(self) -> Option<TaskPhase> {
+        let ends = |phase: &TaskPhase| phase.is_ended() && self.holds(*phase);
+        std::iter::once(self.projected)
+            .chain(TaskPhase::ALL)
+            .find(ends)
+    }
+
+    fn holds(self, phase: TaskPhase) -> bool {
+        self.possible[phase.place()]
+    }
+
+    fn add(&mut self, phase: TaskPhase) {
+        self.possible[phase.place()] = true;
+    }
+
+    /// Why the worker's agent may not send `leg` now. A leg goes out only when each reachable
+    /// phase takes it: the agent hears that it arrived, so no record may refuse it then.
+    ///
+    /// This holds for the verdicts that say whether the peer got the leg. An unconfirmed leg leaves
+    /// the queue, and the peer can hold it: the set does not know the phase that the peer is in then.
+    pub(crate) fn worker_refusal(self, leg: PhaseLeg) -> Option<LegRefusal> {
+        let by_projection = self.projected.worker_refusal(leg);
+        let can_refuse = |phase| self.holds(phase) && phase.worker_refusal(leg).is_some();
+        let by_a_lost_leg = TaskPhase::ALL.into_iter().any(can_refuse);
+        by_projection.or_else(|| by_a_lost_leg.then_some(LegRefusal::EarlierLegOpen(leg)))
+    }
+}
+
 #[cfg(kani)]
 mod proofs;
 
 #[cfg(test)]
 mod tests {
-    use super::{PhaseLeg, TaskEnd, TaskPhase, WorkWait};
+    use super::{LegRefusal, PhaseLeg, ReachablePhases, TaskEnd, TaskPhase, WorkWait};
     use crate::a2a::task_record::{Review, TaskRole};
     use crate::a2a::{TaskState, Waiting};
 
@@ -341,20 +472,6 @@ mod tests {
     ];
     const REVIEWS: [Review; 3] = [Review::Clear, Review::Awaiting, Review::Approved];
     const WAITS: [Waiting; 3] = [Waiting::Nobody, Waiting::User, Waiting::Initiator];
-
-    const PHASES: [TaskPhase; 11] = [
-        TaskPhase::Offered,
-        TaskPhase::Working(WorkWait::Free),
-        TaskPhase::Working(WorkWait::OnUser),
-        TaskPhase::Parked,
-        TaskPhase::Asked,
-        TaskPhase::InReview,
-        TaskPhase::Approved,
-        TaskPhase::Ended(TaskEnd::Completed),
-        TaskPhase::Ended(TaskEnd::Failed),
-        TaskPhase::Ended(TaskEnd::Rejected),
-        TaskPhase::Ended(TaskEnd::Canceled),
-    ];
 
     /// Every combination of state, review and wait: 81.
     fn triples() -> Vec<(TaskState, Review, Waiting)> {
@@ -445,7 +562,7 @@ mod tests {
     #[test]
     fn every_leg_of_either_party_in_every_phase_follows_the_table() {
         let mut checked = 0;
-        let cases = PHASES
+        let cases = TaskPhase::ALL
             .into_iter()
             .flat_map(|phase| LEGS.map(|leg| (phase, leg)));
         for (phase, leg) in cases {
@@ -460,7 +577,7 @@ mod tests {
         }
         assert_eq!(
             checked,
-            PHASES.len() * LEGS.len() * 2,
+            TaskPhase::ALL.len() * LEGS.len() * 2,
             "every case was checked"
         );
     }
@@ -490,7 +607,7 @@ mod tests {
     /// result waits on review, and nothing at all once the task ended.
     #[test]
     fn the_worker_may_send_what_the_table_takes_except_a_status_in_review() {
-        for (phase, leg) in PHASES
+        for (phase, leg) in TaskPhase::ALL
             .into_iter()
             .flat_map(|phase| LEGS.map(|leg| (phase, leg)))
         {
@@ -507,6 +624,88 @@ mod tests {
         }
     }
 
+    /// The set at a send, and each phase that the record can reach once the legs before it have
+    /// their outcome.
+    type SentQueue = (ReachablePhases, Vec<TaskPhase>);
+
+    /// Each queue that 1 more leg of the worker makes out of `queue`.
+    fn one_leg_longer((set, records): &SentQueue) -> impl Iterator<Item = SentQueue> {
+        let open = LEGS
+            .into_iter()
+            .filter(|leg| set.worker_refusal(*leg).is_none());
+        open.map(move |leg| {
+            let arrived = records
+                .iter()
+                .filter_map(|record| record.after(leg, TaskRole::Receiver));
+            let outcomes = records.iter().copied().chain(arrived).collect();
+            (set.with_queued(leg, TaskRole::Receiver), outcomes)
+        })
+    }
+
+    /// `records`, and each of them once a message of the initiator crossed the queue.
+    fn with_an_answer(records: &[TaskPhase]) -> impl Iterator<Item = TaskPhase> {
+        let answered = records
+            .iter()
+            .filter_map(|record| record.after(PhaseLeg::Message, TaskRole::Initiator));
+        records.iter().copied().chain(answered)
+    }
+
+    /// A rejection that is not confirmed needs no text of its own: the record takes each one that
+    /// went out, whatever became of the legs before it.
+    #[test]
+    fn the_record_takes_an_admitted_rejection_after_each_outcome_of_the_legs_before_it() {
+        let rejection = PhaseLeg::End(TaskEnd::Rejected);
+        let mut queues = TaskPhase::ALL
+            .map(|phase| (ReachablePhases::of(phase), vec![phase]))
+            .to_vec();
+        let mut admitted = 0;
+        for _ in 0..=3 {
+            let open = queues
+                .iter()
+                .filter(|(set, _)| set.worker_refusal(rejection).is_none());
+            for phase in open.flat_map(|(_, records)| with_an_answer(records)) {
+                admitted += 1;
+                assert!(
+                    phase.after(rejection, TaskRole::Receiver).is_some(),
+                    "{phase:?} refuses a rejection that went out"
+                );
+            }
+            queues = queues.iter().flat_map(one_leg_longer).collect();
+        }
+        assert!(admitted > 0, "no rejection was admitted");
+    }
+
+    /// A leg that waits on an earlier one costs the agent a second call, so the set may cost it only
+    /// for the one leg that a phase of an open task refuses.
+    #[test]
+    fn a_queue_of_2_legs_holds_back_only_a_rejection() {
+        let mut sets = TaskPhase::ALL.map(ReachablePhases::of).to_vec();
+        let mut held_back = Vec::new();
+        for _ in 0..=2 {
+            let cases = sets.iter().flat_map(|set| LEGS.map(|leg| (*set, leg)));
+            let cases: Vec<(ReachablePhases, PhaseLeg)> = cases.collect();
+            let open = cases.iter().filter(|(set, leg)| {
+                matches!(
+                    set.worker_refusal(*leg),
+                    Some(LegRefusal::EarlierLegOpen(_))
+                )
+            });
+            held_back.extend(open.map(|(_, leg)| *leg));
+            let admitted = cases
+                .into_iter()
+                .filter(|(set, leg)| set.worker_refusal(*leg).is_none());
+            sets = admitted
+                .map(|(set, leg)| set.with_queued(leg, TaskRole::Receiver))
+                .collect();
+        }
+        held_back.dedup();
+        assert_eq!(
+            held_back,
+            [PhaseLeg::End(TaskEnd::Rejected)],
+            "every other leg would cost the agent a call that it did not need before"
+        );
+    }
+
     #[test]
     fn the_ball_and_the_clock_follow_the_phase() {
         let initiator_owes = [TaskPhase::Asked, TaskPhase::InReview];
@@ -516,7 +715,7 @@ mod tests {
             TaskPhase::Working(WorkWait::OnUser),
             TaskPhase::Approved,
         ];
-        for phase in PHASES {
+        for phase in TaskPhase::ALL {
             let ball = if initiator_owes.contains(&phase) {
                 TaskRole::Initiator
             } else {

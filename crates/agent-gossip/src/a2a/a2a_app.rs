@@ -28,7 +28,7 @@ use crate::a2a::session_request::TaskProbe;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
-use crate::a2a::task_phase::{PhaseLeg, TaskPhase};
+use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskPhase};
 #[cfg(feature = "adversarial")]
 use crate::a2a::task_record::ClosedTask;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
@@ -505,27 +505,27 @@ impl A2aApp {
         }
     }
 
-    /// The phase that `task_id` reaches once the own legs still waiting on their delivery are
-    /// in: where this node has taken the task, which the record learns only as the peer gets
-    /// each leg. A leg that the machine does not take leaves the phase as it is.
-    pub(crate) fn projected_phase(&self, task_id: &TaskId) -> Option<TaskPhase> {
+    /// Every phase that `task_id` can reach once the own legs still waiting on their delivery have
+    /// a verdict: the record learns of a leg only as the peer gets it, and drops one whose send
+    /// failed.
+    pub(crate) fn reachable_phases(&self, task_id: &TaskId) -> Option<ReachablePhases> {
         let rec = self.tasks.get(task_id)?;
         let queued = self.own_legs.get(task_id).into_iter().flatten();
         let legs = queued.filter_map(|queued| task_record::own_phase_leg(&queued.leg.echo));
-        Some(legs.fold(rec.phase, |phase, leg| {
-            phase.after(leg, rec.role).unwrap_or(phase)
+        Some(legs.fold(ReachablePhases::of(rec.phase), |reachable, leg| {
+            reachable.with_queued(leg, rec.role)
         }))
     }
 
-    /// The tasks that a queued own leg ends. A path that cancels a task of its own accord leaves
+    /// The tasks that a queued own leg can end. A path that cancels a task of its own accord leaves
     /// these alone: the peer can have the end already. The send of each leg gets its verdict by
     /// `SEND_BACKSTOP`, which is shorter than the default of `task_timeout_secs`, so a task leaves
     /// this set, with its end or without it. The drain comes first, so that a leg with a verdict is
     /// in the record and not in this set.
     pub(crate) fn ends_in_queue(&self) -> HashSet<TaskId> {
         let ends = |task_id: &&TaskId| {
-            let phase = self.projected_phase(task_id);
-            phase.is_some_and(TaskPhase::is_ended)
+            let reachable = self.reachable_phases(task_id);
+            reachable.is_some_and(|phases| phases.possible_end().is_some())
         };
         self.own_legs.keys().filter(ends).cloned().collect()
     }
@@ -959,7 +959,8 @@ impl A2aApp {
     /// A peer left the mesh gracefully. Waiters first: an opening that waits on the peer takes its
     /// record back, so the caller who is told that the peer left never sees a `task_timeout` for a
     /// task id it never got. The tasks that remain are then ended, but for one with a queued end and
-    /// an approved one.
+    /// an approved one. A task held by a queued end that then fails stays open until the sweep,
+    /// and closes with the reason of a timeout.
     pub(crate) fn peer_left(&mut self, (peer_key, peer): (&AuthorKey, &Nickname)) {
         self.drain_delivered_legs();
         self.fail_a2a_waiters_for_peer((peer_key, peer));
