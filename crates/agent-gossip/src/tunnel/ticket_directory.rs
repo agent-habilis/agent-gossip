@@ -505,3 +505,73 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use habilis_network::protocol::TicketSecret;
+    use habilis_network_property::Property;
+
+    use super::{MAX_LABEL_CHARS, TicketAd, TicketDirectoryEvent, TicketListings};
+    use crate::property_input;
+    use crate::tunnel::a2a_ticket::A2aTicket;
+    use crate::tunnel::tests as fixtures;
+
+    fn apply(held: &mut HashMap<String, Option<String>>, event: TicketDirectoryEvent) {
+        match event {
+            TicketDirectoryEvent::Found(listing) => {
+                held.insert(listing.ticket, listing.label);
+            }
+            TicketDirectoryEvent::Lost(ticket) => {
+                held.remove(&ticket);
+            }
+            TicketDirectoryEvent::EventsLost(count) => {
+                panic!("only a full feed loses events, got {count}");
+            }
+        }
+    }
+
+    fn apply_all(held: &mut HashMap<String, Option<String>>, events: Vec<TicketDirectoryEvent>) {
+        for event in events {
+            apply(held, event);
+        }
+    }
+
+    #[test]
+    fn prop_the_events_of_any_ads_replay_to_the_listings() {
+        let ticket = |number: u8| {
+            A2aTicket {
+                address: fixtures::sample_addr(number),
+                secret: TicketSecret::from([number; 32]),
+                lookups: habilis_network::protocol::LookupOpts::loopback(),
+                password: false,
+            }
+            .encode()
+        };
+        let tickets = [ticket(0), ticket(1), ticket(2), ticket(3)];
+        Property::new(4096).check(|input| {
+            let mut listings = TicketListings::default();
+            let mut held = HashMap::new();
+            for _ in 0..input.int_in_range(1_u8..=12)? {
+                let ad = TicketAd {
+                    ticket: input.choose(&tickets)?.clone(),
+                    label: Some(habilis_network_property::unicode_text(input, 0..=80)?),
+                };
+                let body = serde_json::to_string(&ad).expect("an ad serializes");
+                let text = property_input::near(input, &body)?;
+                apply_all(&mut held, listings.note(&text, Instant::now()));
+            }
+            let snapshot = listings.snapshot().into_iter();
+            let listed: HashMap<String, Option<String>> = snapshot
+                .map(|listing| (listing.ticket, listing.label))
+                .collect();
+            assert_eq!(listed, held, "a reader of the events holds other listings");
+            let mut labels = listed.values().flatten();
+            let long = labels.any(|label| label.chars().count() > MAX_LABEL_CHARS);
+            assert!(!long, "a label over the cap: {listed:?}");
+            Ok(())
+        });
+    }
+}

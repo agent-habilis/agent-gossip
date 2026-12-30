@@ -2478,3 +2478,90 @@ mod classify_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use arbitrary::{Result, Unstructured};
+    use habilis_network::protocol::messages::Verified;
+    use habilis_network::protocol::{
+        AppFrameParams, AuthorKey, MeshId, Message, MessageBody, MessageId, Nickname,
+    };
+    use habilis_network_property::Property;
+
+    use crate::a2a::status_update_params::StatusUpdateParams;
+    use crate::a2a::{TaskId, TaskState, status_update_params, wire};
+    use crate::emission::{OutputEvent, simple_event};
+    use crate::output_event::LegNews;
+    use crate::property_input;
+
+    /// A frame of one of the 4 pushed tags, its body and its id as sent or damaged.
+    fn frame(input: &mut Unstructured<'_>) -> Result<Option<(Message, &'static str)>> {
+        let mesh = MeshId::from("test");
+        let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let tags = [wire::BROADCAST, wire::MSG, wire::STATUS, wire::ARTIFACT];
+        let tag = *input.choose(&tags)?;
+        let chat = if tag == wire::MSG {
+            status_update_params::compose_msg(&mesh, "hi")
+        } else {
+            status_update_params::compose_broadcast(&mesh, "hi")
+        };
+        let valid = match tag {
+            wire::STATUS => {
+                status_update_params::payload_body(&status_update_params::status_update(
+                    &mesh,
+                    StatusUpdateParams::new(&task_id, TaskState::Working),
+                ))
+            }
+            wire::ARTIFACT => status_update_params::payload_body(
+                &status_update_params::artifact_update(&mesh, &task_id, "done", 1),
+            ),
+            _ => status_update_params::payload_body(&chat),
+        };
+        let valid = valid.expect("a built payload serializes");
+        let Ok(body) = MessageBody::try_new(&property_input::near(input, valid.as_str())?) else {
+            return Ok(None);
+        };
+        let id = MessageId::try_new(chat.message_id.as_str()).expect("an a2a id is a frame id");
+        let to = input.arbitrary::<bool>()?.then(|| AuthorKey::from([1; 32]));
+        let params = AppFrameParams::new(wire::app_tag(tag), to, None, body);
+        Ok(Some((
+            Message::new_app(&mesh, &Nickname::from("bob"), params).id(id),
+            tag,
+        )))
+    }
+
+    /// A frame that passes the gate reaches the printers, which have `unreachable!` and `expect`.
+    #[test]
+    fn prop_a_frame_that_the_gate_takes_prints_as_one_line() {
+        Property::new(4096).check(|input| {
+            let Some((message, tag)) = frame(input)? else {
+                return Ok(());
+            };
+            let message = Verified::fixture_unchecked(message, AuthorKey::from([2; 32])).authored();
+            if !super::classify(&message).valid() {
+                return Ok(());
+            }
+            let message = Box::new(message);
+            let event = if matches!(tag, wire::STATUS | wire::ARTIFACT) {
+                OutputEvent::Task {
+                    message,
+                    is_self: false,
+                    to_name: None,
+                    news: LegNews::Quiet,
+                }
+            } else {
+                OutputEvent::Message {
+                    message,
+                    is_self: false,
+                    to_name: None,
+                }
+            };
+            let line = simple_event::event_json(&event).expect("a taken frame has a line");
+            assert!(
+                !line.contains('\n'),
+                "a reader takes 1 event from each line"
+            );
+            Ok(())
+        });
+    }
+}

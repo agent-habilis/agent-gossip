@@ -2181,3 +2181,44 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use habilis_network_property::Property;
+
+    use crate::a2a::TaskId;
+    use crate::a2a::extensions::{META_PROGRESS, META_STATUS_TEXT};
+    use crate::a2a::tuning::TASK_STATUS_TEXT_MAX_CHARS;
+    use crate::property_input;
+
+    #[test]
+    fn prop_a_reply_of_a_peer_gives_a_bounded_task_and_no_panic() {
+        Property::new(8192).check(|input| {
+            let states = ["TASK_STATE_WORKING", "TASK_STATE_COMPLETED", "working", ""];
+            let note = habilis_network_property::unicode_text(input, 0..=64)?
+                .repeat(input.int_in_range(1_usize..=40)?);
+            let task = serde_json::json!({
+                "id": TaskId::from("550e8400-e29b-41d4-a716-446655440000").as_str(),
+                "status": {"state": input.choose(&states)?},
+                "metadata": {
+                    META_STATUS_TEXT: note,
+                    META_PROGRESS: input.arbitrary::<u16>()?,
+                },
+            });
+            let body = if input.arbitrary()? {
+                serde_json::json!({"result": {"task": task}})
+            } else {
+                serde_json::json!({"result": task, "error": {"code": input.arbitrary::<i64>()?}})
+            };
+            let body = property_input::near(input, &body.to_string())?;
+
+            let text = super::returned_task(&body).and_then(|returned| returned.snapshot.text);
+            if let Some(text) = text {
+                let kept = text.text.chars().count();
+                assert!(kept <= TASK_STATUS_TEXT_MAX_CHARS, "{kept} characters kept");
+            }
+            let _ = super::rpc_result_from_body(&body);
+            Ok(())
+        });
+    }
+}

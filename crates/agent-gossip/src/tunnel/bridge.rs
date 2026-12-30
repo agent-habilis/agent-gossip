@@ -284,3 +284,92 @@ impl SharedConnection {
         Ok(connection)
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use arbitrary::{Result, Unstructured};
+    use habilis_network_property::Property;
+
+    use crate::property_input;
+    use crate::tunnel::card_rewriter;
+    use crate::tunnel::local_gate::{LocalGate, Refusal, TOKEN_HEADER};
+
+    type Screened = std::result::Result<Vec<u8>, Refusal>;
+
+    const AUTHORITY: &str = "127.0.0.1:7777";
+
+    fn head(input: &mut Unstructured<'_>, token: &str) -> Result<String> {
+        let lines = [
+            format!("Host: {AUTHORITY}"),
+            "Host: localhost:7777".to_owned(),
+            "Host: evil.example".to_owned(),
+            "Origin: https://evil.example".to_owned(),
+            format!("{TOKEN_HEADER}: {token}"),
+            "Content-Length: 2".to_owned(),
+        ];
+        let mut head = "POST /message HTTP/1.1".to_owned();
+        for _ in 0..input.int_in_range(0_u8..=4)? {
+            head.push_str("\r\n");
+            head.push_str(input.choose(&lines)?);
+        }
+        property_input::near(input, &head)
+    }
+
+    /// The answer for a read that holds all but the last `tail` bytes.
+    fn without_tail(whole: &Screened, tail: usize) -> Screened {
+        match whole {
+            Ok(out) => Ok(out[..out.len() - tail].to_vec()),
+            Err(refusal) => Err(Refusal(refusal.0)),
+        }
+    }
+
+    fn check_each_split(request: &[u8], end: usize, gate: &LocalGate, whole: &Screened) {
+        for split in 0..=request.len() {
+            let part = super::screen_head(&request[..split], gate);
+            if split < end {
+                assert!(part.is_none(), "an answer before the head ends at {split}");
+                continue;
+            }
+            let part = part.expect("this split is past the blank line");
+            let expected = without_tail(whole, request.len() - split);
+            assert_eq!(part, expected, "split at byte {split}");
+        }
+    }
+
+    fn header_names(forwarded: &[u8]) -> Vec<String> {
+        let text = String::from_utf8_lossy(forwarded);
+        let mut names = Vec::new();
+        for line in text.split("\r\n").skip(1) {
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, _)) = line.split_once(':') {
+                names.push(name.trim().to_ascii_lowercase());
+            }
+        }
+        names
+    }
+
+    /// The read loop sees the request in parts, so each split must give the same answer.
+    #[test]
+    fn prop_a_screened_head_has_no_token_and_no_origin_at_each_split() {
+        Property::new(4096).check(|input| {
+            let (gate, token) = LocalGate::new(AUTHORITY.to_owned(), input.arbitrary()?);
+            let mut request = head(input, token.as_deref().unwrap_or("none"))?.into_bytes();
+            request.extend_from_slice(b"\r\n\r\nhi");
+            let end = card_rewriter::find_head_end(&request)
+                .expect("each case adds the end of the head")
+                + 4;
+
+            let whole =
+                super::screen_head(&request, &gate).expect("the request holds a blank line");
+            check_each_split(&request, end, &gate, &whole);
+            if let Ok(forwarded) = whole {
+                let names = header_names(&forwarded);
+                let secret = |name: &String| name == "origin" || name == TOKEN_HEADER;
+                assert!(!names.iter().any(secret), "a header passed: {names:?}");
+            }
+            Ok(())
+        });
+    }
+}

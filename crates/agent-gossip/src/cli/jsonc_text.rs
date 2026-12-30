@@ -861,3 +861,61 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use arbitrary::{Result, Unstructured};
+    use habilis_network_property::Property;
+
+    use super::JsoncText;
+    use crate::property_input;
+
+    fn scalar(input: &mut Unstructured<'_>) -> Result<serde_json::Value> {
+        Ok(match input.int_in_range(0_u8..=3)? {
+            0 => serde_json::Value::Null,
+            1 => serde_json::Value::from(input.arbitrary::<bool>()?),
+            2 => serde_json::Value::from(input.arbitrary::<i64>()?),
+            _ => serde_json::Value::from(habilis_network_property::unicode_text(input, 0..=12)?),
+        })
+    }
+
+    fn member(input: &mut Unstructured<'_>) -> Result<String> {
+        let name = habilis_network_property::text(input, 1..=2, "abc")?;
+        let value = scalar(input)?;
+        Ok(format!("    \"{name}\": {value}, // note\n"))
+    }
+
+    /// A config with a comment and a trailing comma, the forms that the editor keeps.
+    fn config(input: &mut Unstructured<'_>) -> Result<String> {
+        let members = habilis_network_property::collection(input, 0..=3, member)?;
+        Ok(format!(
+            "{{\n  /* top */\n  \"servers\": {{\n{}  }},\n}}\n",
+            members.concat()
+        ))
+    }
+
+    #[test]
+    fn prop_a_set_value_reads_back_and_no_text_panics_the_editor() {
+        Property::new(4096).check(|input| {
+            let source = config(input)?;
+            let name = habilis_network_property::text(input, 1..=2, "abc")?;
+            let value = scalar(input)?;
+
+            let mut edited = JsoncText::parse(&source).expect("the config is valid");
+            edited
+                .set("servers", &name, &value)
+                .expect("servers is an object");
+            let written = edited.into_string();
+            let reread = JsoncText::parse(&written).expect("an edit keeps the file valid");
+            let read = reread.get("servers", &name).expect("the entry parses");
+            assert_eq!(read, Some(value.clone()), "the value changed: {written:?}");
+
+            if let Ok(mut other) = JsoncText::parse(&property_input::near(input, &source)?) {
+                let _ = other.get("servers", &name);
+                let _ = other.set("servers", &name, &value);
+                let _ = other.remove("servers", &name);
+            }
+            Ok(())
+        });
+    }
+}

@@ -308,3 +308,23 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use habilis_network_property::Property;
+
+    use crate::property_input;
+
+    #[test]
+    fn prop_no_token_text_panics_the_decoder() {
+        Property::new(1024).check(|input| {
+            let valid = "0f".repeat(32);
+            let text = property_input::near(input, &valid)?;
+            if super::decode_token(&text).is_some() {
+                assert_eq!(text.len(), 64, "a token of another length: {text:?}");
+            }
+            let _ = super::decode_token(&habilis_network_property::unicode_text(input, 0..=70)?);
+            Ok(())
+        });
+    }
+}

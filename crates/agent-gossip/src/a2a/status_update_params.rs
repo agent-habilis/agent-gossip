@@ -1060,3 +1060,42 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use habilis_network_property::Property;
+
+    use super::CappedText;
+
+    #[test]
+    fn prop_a_sanitized_text_is_bounded_and_does_not_change_again() {
+        Property::new(4096).check(|input| {
+            let raw = habilis_network_property::unicode_text(input, 0..=96)?;
+            let max = input.int_in_range(1_usize..=64)?;
+
+            if let Some(line) = super::clean_text(&raw, max) {
+                assert!(line.chars().count() <= max, "over the cap: {line:?}");
+                assert!(
+                    !line.chars().any(char::is_control),
+                    "a terminal would obey a part of this: {line:?}"
+                );
+                assert_eq!(line.trim(), line, "a line has no space at its ends");
+                assert_eq!(
+                    super::clean_text(&line, max),
+                    Some(line.clone()),
+                    "a second pass"
+                );
+            }
+            if let Some(CappedText { text, .. }) = super::capped_text(&raw, max) {
+                assert!(text.chars().count() <= max, "over the cap: {text:?}");
+                let control = text.chars().any(|ch| ch.is_control() && ch != '\n');
+                assert!(!control, "a control other than a newline: {text:?}");
+                let again =
+                    super::capped_text(&text, max).expect("a text that was kept once is not empty");
+                assert_eq!(again.text, text, "a second pass");
+                assert!(!again.truncated, "kept text fits the cap");
+            }
+            Ok(())
+        });
+    }
+}
