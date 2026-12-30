@@ -192,6 +192,9 @@ struct TaskLine<'source> {
     /// is where the newer leg put it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub older_result: Option<u64>,
+    /// The first result that has still not arrived, on an older result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_result: Option<u64>,
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payload: Option<serde_json::Value>,
@@ -608,9 +611,11 @@ pub(super) fn format_task_json(
         );
     }
     let kind = status_update_params::task_event_kind(message).unwrap_or("status-update");
-    let older_result = match news {
-        LegNews::OlderResult(seq) => Some(seq),
-        LegNews::Quiet | LegNews::QuarterMoved | LegNews::Parked | LegNews::Expected => None,
+    let (older_result, missing_result) = match news {
+        LegNews::OlderResult { seq, missing } => (Some(seq), missing),
+        LegNews::Quiet | LegNews::QuarterMoved | LegNews::Parked | LegNews::Expected => {
+            (None, None)
+        }
     };
     let state = status_update_params::frame_task_state(message).filter(|_| older_result.is_none());
     let body = status_update_params::task_text(message);
@@ -665,6 +670,7 @@ pub(super) fn format_task_json(
             waiting,
             progress,
             older_result,
+            missing_result,
             display,
             body,
             payload,
@@ -815,6 +821,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 waiting: Waiting::Nobody,
                 progress: None,
                 older_result: None,
+                missing_result: None,
                 display,
                 body: text.clone(),
                 payload,

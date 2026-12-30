@@ -751,6 +751,8 @@ fn task_gap_event_json_shape() {
             review: false,
             waiting: Waiting::Nobody,
             approved: false,
+            missing_result: None,
+            after_result: None,
         },
     };
     let json = simple_event::event_json(&event).expect("task_gap event produces a JSON line");
@@ -787,6 +789,8 @@ fn task_gap_event_json_shape() {
             review: true,
             waiting: Waiting::Nobody,
             approved: false,
+            missing_result: None,
+            after_result: None,
         },
     };
     let bare_json = simple_event::event_json(&bare).expect("task_gap event produces a JSON line");
@@ -813,6 +817,8 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
             review: false,
             waiting: Waiting::Nobody,
             approved: false,
+            missing_result: None,
+            after_result: None,
         },
     };
     let json = simple_event::event_json(&event).expect("task_gap event produces a JSON line");
@@ -833,6 +839,8 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
             review: false,
             waiting: Waiting::Nobody,
             approved: true,
+            missing_result: None,
+            after_result: None,
         },
     };
     let approved_json =
@@ -1150,7 +1158,10 @@ mod snapshots {
             &frame,
             false,
             Some(&nick("calm-otter")),
-            LegNews::OlderResult(2),
+            LegNews::OlderResult {
+                seq: 2,
+                missing: Some(1),
+            },
         );
         let json: serde_json::Value =
             serde_json::from_str(&line).expect("a plugin parses each line");
@@ -1164,6 +1175,7 @@ mod snapshots {
         );
         let display = json["display"].as_str().expect("every line has a display");
         assert!(display.contains("an older result (seq 2)"), "{display}");
+        assert_eq!(json["missing_result"], 1, "another one is still missing");
     }
 
     /// A deterministic chat frame for snapshots: the payload's random

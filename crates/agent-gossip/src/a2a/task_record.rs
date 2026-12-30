@@ -239,6 +239,14 @@ impl TaskRecord {
         self.role == TaskRole::Initiator && self.seqs.misses_result(seq)
     }
 
+    /// Whether a beat that states `beat_seq` left after a result that shows a lost one, which the
+    /// agent does not know of. The wait for the beat gives a slow result time to arrive.
+    fn misses_untold_result(&self, beat_seq: Option<u64>) -> bool {
+        let results = self.seqs.results();
+        let left_after = beat_seq.is_some_and(|seq| seq >= results.newest());
+        !self.phase.is_ended() && left_after && results.untold_gap().is_some()
+    }
+
     /// Whether the task waits on the review of the result `seq` of the peer.
     fn has_in_review(&self, seq: u64) -> bool {
         self.phase == TaskPhase::InReview && self.seqs.results().newest() == seq
@@ -409,6 +417,8 @@ pub(crate) enum BeatAction {
     /// The beat reached a task that this node ended by its own leg, which the peer never got: send
     /// the end again.
     Resend,
+    /// The beat came after a result that names a lost one: the agent hears that it is missing.
+    TellMissingResult,
 }
 
 /// What a received leg turned out to be, for the layer that surfaces it.
@@ -652,10 +662,9 @@ pub(crate) fn apply_leg(
         let rec = tasks.get(task_id);
         late_result && !rec.is_some_and(|rec| rec.has_in_review(*seq))
     });
-    let repair = from_peer_beat
-        && tasks
-            .get_mut(task_id)
-            .is_some_and(|rec| asks_for_repair(rec, facts.seq, now));
+    // A lost leg comes first: the answer to the ask can show a newer result that is missing.
+    let beaten = tasks.get_mut(task_id).filter(|_| from_peer_beat);
+    let beat = beaten.and_then(|rec| beat_action(rec, facts.seq, now));
     Applied {
         news: is_news && !finished && reach != Reach::Unknown,
         leg_news: if finished {
@@ -663,12 +672,30 @@ pub(crate) fn apply_leg(
         } else if approved_end {
             LegNews::Expected
         } else if let Some(seq) = older_result {
-            LegNews::OlderResult(seq)
+            LegNews::OlderResult {
+                seq,
+                missing: missing_result(tasks, task_id),
+            }
         } else {
             checkin
         },
-        beat: repair.then_some(BeatAction::Ask),
+        beat,
     }
+}
+
+/// What a beat of the peer that states `beat_seq` asks of this node.
+fn beat_action(rec: &mut TaskRecord, beat_seq: Option<u64>, now: Instant) -> Option<BeatAction> {
+    if asks_for_repair(rec, beat_seq, now) {
+        return Some(BeatAction::Ask);
+    }
+    rec.misses_untold_result(beat_seq)
+        .then_some(BeatAction::TellMissingResult)
+}
+
+/// The first result of `task_id` that has not arrived.
+fn missing_result(tasks: &HashMap<TaskId, TaskRecord>, task_id: &TaskId) -> Option<u64> {
+    let results = tasks.get(task_id)?.seqs.results();
+    results.gap().map(|gap| gap.missing)
 }
 
 /// Whether a beat that repeats the seq `beat_seq` shows a leg that this node never took in, on a
@@ -1258,6 +1285,30 @@ pub(crate) fn reconcile_initiator(
         .then(|| gap_notice(task_id, rec, &snapshot, approved_end))
 }
 
+/// The notice that a result of `task_id` has not arrived. The agent hears it 1 time.
+pub(crate) fn tell_missing_result(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    task_id: &TaskId,
+) -> Option<GapNotice> {
+    let rec = tasks.get_mut(task_id)?;
+    let results = rec.seqs.results();
+    let gap = results.untold_gap()?;
+    rec.seqs.tell_results();
+    Some(GapNotice {
+        task_id: task_id.clone(),
+        peer: rec.peer.clone(),
+        label: rec.label.clone(),
+        state: rec.state(),
+        text: None,
+        truncated: false,
+        review: rec.phase == TaskPhase::InReview,
+        waiting: Waiting::Nobody,
+        approved: false,
+        missing_result: Some(gap.missing),
+        after_result: Some(gap.after),
+    })
+}
+
 /// The notice for a snapshot that moved the task where a lost leg would have: into a question, a
 /// park, or its end. A snapshot in review carries no text: what the worker said last is then an older
 /// check-in, and the result that parked the task is the leg that was lost.
@@ -1271,6 +1322,9 @@ fn gap_notice(
     let capped = snapshot.text.as_ref().filter(|_| !in_review);
     let text = capped.map(|capped| capped.text.clone());
     let truncated = capped.is_some_and(|capped| capped.truncated);
+    let results = rec.seqs.results();
+    let gap = results.gap().filter(|_| in_review);
+    let (missing_result, after_result) = gap.map(|gap| (gap.missing, gap.after)).unzip();
     GapNotice {
         task_id: task_id.clone(),
         peer: rec.peer.clone(),
@@ -1281,6 +1335,8 @@ fn gap_notice(
         review: in_review,
         waiting: rec.phase.waiting(),
         approved,
+        missing_result,
+        after_result,
     }
 }
 
@@ -3273,7 +3329,10 @@ mod tests {
         assert!(late.news, "no other leg has the content");
         assert_eq!(
             late.leg_news,
-            LegNews::OlderResult(4),
+            LegNews::OlderResult {
+                seq: 4,
+                missing: None
+            },
             "the agent must not take it for the last word of the worker"
         );
         assert!(
@@ -3297,6 +3356,67 @@ mod tests {
             tasks[&tid()].state(),
             TaskState::InputRequired,
             "the second copy of the result parks the task"
+        );
+    }
+
+    /// The result `seq` of the worker, which names the result `previous` before it.
+    fn result_after(previous: u64, seq: u64) -> Message {
+        let mesh = habilis_network::protocol::MeshId::from("test");
+        let update = status_update_params::artifact_update(&mesh, &tid(), "the result", seq);
+        artifact_frame(&status_update_params::name_previous_result(
+            update, previous,
+        ))
+    }
+
+    /// Result 1 is lost and 2 names it. The agent hears of it at the next beat, 1 time, and not from
+    /// a beat that left before result 2. Then result 1 closes the gap.
+    #[test]
+    fn a_lost_result_is_told_at_the_next_beat() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        assert!(
+            receive(&mut tasks, &result_after(1, 2)).news,
+            "the result that arrived is news"
+        );
+        let mut beat = |seq| receive(&mut tasks, &beat_with_progress(10, seq)).beat;
+        assert_eq!(beat(1), None, "this beat left before result 2");
+        assert_eq!(
+            beat(2),
+            Some(super::BeatAction::TellMissingResult),
+            "result 1 had its time to arrive"
+        );
+        let notice = super::tell_missing_result(&mut tasks, &tid()).expect("result 1 is missing");
+        assert_eq!(
+            (notice.missing_result, notice.after_result, notice.review),
+            (Some(1), Some(0), true),
+            "the agent must know what to ask for"
+        );
+        assert_eq!(
+            receive(&mut tasks, &beat_with_progress(10, 2)).beat,
+            None,
+            "the agent hears it 1 time"
+        );
+        assert_eq!(
+            receive(&mut tasks, &result_after(0, 1)).leg_news,
+            LegNews::OlderResult {
+                seq: 1,
+                missing: None
+            },
+            "the agent can take its question back"
+        );
+        let results = tasks[&tid()].seqs.results();
+        assert_eq!(results.approvable(), Some(2), "both results are here");
+    }
+
+    /// Results that only arrive in another order give no sign before the next beat.
+    #[test]
+    fn results_that_change_places_give_no_sign() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        receive(&mut tasks, &result_after(1, 2));
+        receive(&mut tasks, &result_after(0, 1));
+        assert_eq!(
+            receive(&mut tasks, &beat_with_progress(10, 2)).beat,
+            None,
+            "nothing is missing"
         );
     }
 
@@ -3435,7 +3555,10 @@ mod tests {
         );
         assert_eq!(
             receive(&mut tasks, &artifact_leg(6)).leg_news,
-            LegNews::OlderResult(6),
+            LegNews::OlderResult {
+                seq: 6,
+                missing: Some(7)
+            },
             "an older result is not the one in review"
         );
         assert!(
@@ -4277,19 +4400,27 @@ mod tests {
 
     /// An artifact frame for `tid()` from the worker, with the seq `seq`.
     fn artifact_leg(seq: u64) -> Message {
+        let mesh = habilis_network::protocol::MeshId::from("test");
+        artifact_frame(&status_update_params::artifact_update(
+            &mesh,
+            &tid(),
+            "the result",
+            seq,
+        ))
+    }
+
+    fn artifact_frame(payload: &crate::a2a::TaskArtifactUpdate) -> Message {
         use habilis_network::protocol::{AppFrameParams, MeshId, MessageBody};
 
-        let mesh = MeshId::from("test");
-        let payload = status_update_params::artifact_update(&mesh, &tid(), "the result", seq);
         Message::new_app(
-            &mesh,
+            &MeshId::from("test"),
             &Nickname::from("calm-otter"),
             AppFrameParams::new(
                 wire::app_tag(wire::ARTIFACT),
                 Some(peer_key("worker-bot")),
                 None,
                 MessageBody::try_new(
-                    &serde_json::to_string(&payload).expect("a test value serializes to JSON"),
+                    &serde_json::to_string(payload).expect("a test value serializes to JSON"),
                 )
                 .expect("a test value serializes to JSON"),
             ),

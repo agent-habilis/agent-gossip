@@ -699,6 +699,11 @@ fn handle_task_leg(
         match applied.beat {
             Some(task_record::BeatAction::Ask) => app.ask_for_task(&task_id, &peer_key),
             Some(task_record::BeatAction::Resend) => app.owe_end(&task_id, &peer_key),
+            Some(task_record::BeatAction::TellMissingResult) => {
+                if let Some(gap) = task_record::tell_missing_result(&mut app.tasks, &task_id) {
+                    app.output.task_gap(&gap);
+                }
+            }
             None => {}
         }
         if replay {
@@ -1655,6 +1660,8 @@ mod classify_tests {
                 review: false,
                 waiting: Waiting::Nobody,
                 approved,
+                missing_result: None,
+                after_result: None,
             },
         };
         assert!(
