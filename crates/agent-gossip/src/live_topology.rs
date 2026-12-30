@@ -660,7 +660,9 @@ mod tests {
     use agent_gossip_topology::topology::{Actor, Path, Snapshot, TaskState, Topology};
     use serde_json::{Value, json};
 
-    use super::{LOG_LINES, LiveTopology, Moment, Replies, Viewer, pings_of};
+    use super::{
+        LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, Viewer, pings_of,
+    };
 
     const ME: &str = "00000000aaaaaaaa";
     const ALICE: &str = "11111111bbbbbbbb";
@@ -940,5 +942,22 @@ mod tests {
             .collect();
         assert_eq!(tasks_said, ["sent", "done"], "an end does not come undone");
         assert_eq!(said.last(), Some(&"path"), "carl reads another path now");
+    }
+
+    #[test]
+    fn the_memory_of_tasks_is_bounded() {
+        let mut tracker = tracker();
+        let tasks: Vec<Value> = (0..TASKS_SEEN * 10)
+            .map(|index| {
+                let mut task = told(DORA, "sender", "TASK_STATE_WORKING", 1);
+                task["digest"] = format!("{index:032x}").into();
+                task
+            })
+            .collect();
+        let replies = asked((&Value::from(tasks), &[]), (&json!([]), &[]));
+        let snapshot = tracker.snapshot(&replies, &at(20));
+        assert_eq!(snapshot.tasks.len(), TASKS_SHOWN, "the screen has its cap");
+        assert_eq!(tracker.tasks_seen.len(), TASKS_SEEN, "the oldest went");
+        assert_eq!(snapshot.log.len(), LOG_LINES, "and so did the oldest lines");
     }
 }

@@ -34,7 +34,7 @@ fn observe(mesh: &str, nickname: &str, owner: &KillOnDrop) -> u32 {
         "the observer did not join: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let identity: serde_json::Value =
+    let identity: Value =
         serde_json::from_slice(&output.stdout).expect("a detached join prints its identity");
     let pid = identity["pid"].as_u64().expect("the identity has a pid");
     u32::try_from(pid).expect("a pid fits 32 bits")
