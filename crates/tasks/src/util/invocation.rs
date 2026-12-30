@@ -1,5 +1,7 @@
+use std::env;
 use std::error::Error;
 use std::ffi::OsStr;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// One child process. Unless `quiet`, `run` and `read` echo the command line
@@ -27,6 +29,18 @@ impl Invocation {
         Self::new("cargo").args(args)
     }
 
+    /// git in the repository at `root`. `GIT_DIR` and its kind, which a git hook sets, win over
+    /// `-C`, so the command gets none of them.
+    pub(crate) fn git(root: &Path) -> Self {
+        let mut invocation = Self::new("git").args(["-C"]).args([root]);
+        for (name, _) in env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"GIT_") {
+                invocation.command.env_remove(name);
+            }
+        }
+        invocation
+    }
+
     pub(crate) fn args<I>(mut self, args: I) -> Self
     where
         I: IntoIterator,
@@ -42,7 +56,7 @@ impl Invocation {
     }
 
     #[cfg(feature = "app")]
-    pub(crate) fn current_dir(mut self, dir: impl AsRef<std::path::Path>) -> Self {
+    pub(crate) fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.command.current_dir(dir);
         self
     }
@@ -72,6 +86,22 @@ impl Invocation {
             Ok(())
         } else {
             Err(self.failure(&status))
+        }
+    }
+
+    /// Runs the child and keeps what it prints, so that it can run beside another one.
+    pub(crate) fn hold(mut self) -> (Vec<u8>, Vec<u8>, Result<(), String>) {
+        match self.command.output() {
+            Ok(output) if output.status.success() => (output.stdout, output.stderr, Ok(())),
+            Ok(output) => {
+                let failure = self.failure(&output.status).to_string();
+                (output.stdout, output.stderr, Err(failure))
+            }
+            Err(error) => (
+                Vec::new(),
+                Vec::new(),
+                Err(self.failure(&error).to_string()),
+            ),
         }
     }
 
