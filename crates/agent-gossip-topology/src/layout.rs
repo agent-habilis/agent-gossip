@@ -94,7 +94,7 @@ impl Route {
             if from.1 == to.1 {
                 // The corners stay out of the box.
                 let (first, last) = (from.0.min(to.0) + 1, from.0.max(to.0) - 1);
-                let lefts = from_end((first, last - length + 1), is_to_the_end);
+                let lefts = ordered((first, last - length + 1), is_to_the_end);
                 places.extend(lefts.into_iter().map(|left| Label {
                     column: left + middle,
                     row: from.1,
@@ -105,7 +105,7 @@ impl Route {
                 let (first, last) = (from.1.min(to.1) + 2, from.1.max(to.1) - 2);
                 let mut lefts: Vec<i32> = (from.0 - length + 2..from.0).collect();
                 lefts.sort_by_key(|left| (left - (from.0 - middle)).abs());
-                let rows = from_end((first, last), is_to_the_end).into_iter();
+                let rows = ordered((first, last), is_to_the_end).into_iter();
                 places.extend(rows.flat_map(|row| slid(&lefts, (from.0, row))));
             }
         }
@@ -701,10 +701,10 @@ fn card_height(peer: usize) -> i32 {
     }
 }
 
-/// The numbers from `first` to `last`, from `last` down when `is_downward`.
-fn from_end((first, last): (i32, i32), is_downward: bool) -> Vec<i32> {
+/// The numbers from `first` to `last`, the other way round when `is_reversed`.
+fn ordered((first, last): (i32, i32), is_reversed: bool) -> Vec<i32> {
     let mut numbers: Vec<i32> = (first..=last).collect();
-    if is_downward {
+    if is_reversed {
         numbers.reverse();
     }
     numbers
