@@ -581,6 +581,62 @@ async fn a_beat_repairs_a_question_that_the_overlay_lost() {
     worker.leave().await;
 }
 
+/// An open task between a fresh pair, which the worker took up.
+async fn working_task(tag: &str) -> (InProcNode, InProcNode, TaskId) {
+    let mut initiator = InProcNode::create(tag).await;
+    let mut worker = InProcNode::join(&initiator.mesh, &format!("{tag}-wrk")).await;
+    common::warm_up(&initiator, &mut [&mut worker]).await;
+    let task_id = common::task_id_of(&initiator.create_task(&worker.nickname, "the brief").await);
+    assert!(
+        worker.wait_task_message(MSG_TIMEOUT).await,
+        "worker never received the brief"
+    );
+    worker
+        .task_checkin(
+            &task_id,
+            "builds the parser",
+            Progress::try_from(10).expect("10 is a percentage"),
+        )
+        .await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Working, MSG_TIMEOUT)
+            .await,
+        "initiator never saw the task accepted"
+    );
+    (initiator, worker, task_id)
+}
+
+/// A failure that the overlay loses is sent again when the sender beats. The words of the worker
+/// must come with it: they are the only reason that the sender gets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_that_is_sent_again_keeps_its_text() {
+    let (mut initiator, worker, task_id) = working_task("adv-lost-end").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker
+        .task_state(&task_id, TaskState::Failed, "the disk is full")
+        .await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Failed, Duration::from_secs(120))
+            .await,
+        "the end was not sent again"
+    );
+    let reasons: Vec<String> = initiator
+        .tasks()
+        .filter(|(leg, _)| status_update_params::frame_task_state(leg) == Some(TaskState::Failed))
+        .map(|(leg, _)| status_update_params::task_text(leg))
+        .collect();
+    assert_eq!(reasons, ["the disk is full"], "the reason of the end");
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
 /// A cancel whose leg the worker missed is mended by the owed end. The canceller holds the task as
 /// canceled from the call. The beat of the worker, which still holds the task as open, shows that
 /// the worker never got the end, and the canceller sends the canceled leg again with the seq of

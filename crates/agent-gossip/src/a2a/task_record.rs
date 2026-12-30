@@ -122,7 +122,9 @@ pub(crate) struct TaskRecord {
     /// observation takes it over only with a higher seq, so a beat that a relay delivers late
     /// cannot show an older progress.
     pub shown_seq: u64,
-    /// What changed, from the last check-in leg, capped. Not replayed.
+    /// What the worker said last, capped: the text of a check-in or a question, and on an ended
+    /// task the text of the end. An end with no text leaves none, so that an older check-in does
+    /// not read as its reason.
     pub status_text: Option<String>,
     /// Whether the cap cut `status_text`.
     pub status_truncated: bool,
@@ -198,6 +200,23 @@ impl TaskRecord {
     pub(crate) fn close(&mut self, end: TaskEnd, now: Instant) {
         self.phase = self.phase.end(end);
         self.last_activity = now;
+        self.set_status_text(None);
+    }
+
+    fn set_status_text(&mut self, capped: Option<&status_update_params::CappedText>) {
+        self.status_text = capped.map(|capped| capped.text.clone());
+        self.status_truncated = capped.is_some_and(|capped| capped.truncated);
+    }
+
+    /// The text of the end that this node sends again. The wire has no field for a cut text, so
+    /// the text itself says it.
+    fn end_note(&self) -> Option<String> {
+        let text = self.status_text.as_ref()?;
+        Some(if self.status_truncated {
+            format!("{text}\n[the rest of this text was cut]")
+        } else {
+            text.clone()
+        })
     }
 
     /// The A2A state of the task, as the wire shows it.
@@ -671,12 +690,12 @@ fn record_frame_facts(
     let current = from_worker && fresh;
     let mut news = LegNews::Quiet;
     match facts.kind {
-        LegKind::Status(_) if rec.phase.is_ended() => {}
+        // Only the leg that ended the task gets here with an ended record.
+        LegKind::Status(_) if rec.phase.is_ended() => rec.set_status_text(facts.text.as_ref()),
         LegKind::Status(_) if current => {
             news = checkin_news(rec, facts.checkin.as_ref(), parked_before);
-            if let Some(capped) = &facts.text {
-                rec.status_text = Some(capped.text.clone());
-                rec.status_truncated = capped.truncated;
+            if facts.text.is_some() {
+                rec.set_status_text(facts.text.as_ref());
             }
             record_checkin(rec, facts.checkin.as_ref(), facts.seq);
         }
@@ -1167,9 +1186,8 @@ pub(crate) fn reconcile_initiator(
     } else {
         rec.phase = phase;
     }
-    if let Some(capped) = &snapshot.text {
-        rec.status_text = Some(capped.text.clone());
-        rec.status_truncated = capped.truncated;
+    if snapshot.text.is_some() {
+        rec.set_status_text(snapshot.text.as_ref());
     }
     if snapshot.progress.is_some() && seq > rec.shown_seq {
         rec.shown_progress = snapshot.progress;
@@ -1393,6 +1411,9 @@ pub(crate) fn apply(
     if !accepted {
         return Reach::Ignored;
     }
+    if rec.phase.is_ended() {
+        rec.set_status_text(None);
+    }
     if leg.kind != LegKind::Beat && leg.news {
         rec.last_skill_activity = now;
         rec.last_skill_unix = UnixSecs::now();
@@ -1524,9 +1545,15 @@ pub(crate) async fn send_owed_ends(
     for (task_id, peer_key, ended, seq) in &legs {
         let mut metadata = serde_json::json!({});
         metadata[META_SEQ] = (*seq).into();
+        let note = app.tasks.get(task_id).and_then(TaskRecord::end_note);
         let update = status_update_params::status_update(
             context.mesh,
-            status_update_params::StatusUpdateParams::new(task_id, *ended).with_metadata(metadata),
+            status_update_params::StatusUpdateParams {
+                task_id,
+                state: *ended,
+                note: note.as_deref(),
+                metadata: Some(metadata),
+            },
         );
         if *ended == TaskState::Canceled {
             let sent_at = Instant::now();
@@ -3195,6 +3222,43 @@ mod tests {
         );
     }
 
+    /// An end that no leg of the worker carried has no words of the worker. The text of the last
+    /// check-in would read as the reason of the end.
+    #[test]
+    fn an_end_with_no_text_does_not_show_the_last_check_in() {
+        type End = fn(&mut HashMap<TaskId, TaskRecord>);
+        let start = Instant::now();
+        let ends: [(&str, End); 3] = [
+            ("a cancel of this node", |tasks| {
+                super::record_own_cancel(tasks, &tid(), Instant::now());
+            }),
+            ("a peer that left", |tasks| {
+                let rec = tasks.get_mut(&tid()).expect("the test opened this task");
+                rec.cancel_without_leg(Instant::now());
+            }),
+            ("an end leg with no note", |tasks| {
+                assert!(
+                    receive(tasks, &status_frame(TaskState::Failed, None)).news,
+                    "the worker ends its task"
+                );
+            }),
+        ];
+        for (name, end) in ends {
+            let mut tasks = working_task_we_opened(start);
+            ingest_inbound(
+                &mut tasks,
+                &checkin_leg("builds the parser", "30", Waiting::Nobody),
+            );
+            assert!(
+                tasks[&tid()].status_text.is_some(),
+                "the check-in left its text"
+            );
+            end(&mut tasks);
+            assert!(tasks[&tid()].phase.is_ended(), "{name} ends the task");
+            assert_eq!(tasks[&tid()].status_text, None, "{name}");
+        }
+    }
+
     /// A leg that is delivered twice is news once, whatever else it says.
     #[test]
     fn a_replayed_leg_is_dropped_whole() {
@@ -3573,6 +3637,91 @@ mod tests {
         assert!(
             Unanswered::of(&message(vec![file]), true).has_file,
             "a file part is flagged"
+        );
+    }
+
+    /// `GetTask` and the notice of a gap state the text of the record as what the worker said last.
+    /// The leg of an end closes the record before its text is read.
+    #[test]
+    fn the_text_of_an_own_end_replaces_the_text_of_the_last_check_in() {
+        let mesh = habilis_network::protocol::MeshId::from("test");
+        let mut tasks = task_we_serve(Instant::now());
+        let ingest_own = |registry: &mut HashMap<TaskId, TaskRecord>, frame: &Message| {
+            super::ingest(
+                registry,
+                IngestLegParams {
+                    frame: &authored_by("worker-bot", frame),
+                    task_id: &tid(),
+                    mine: true,
+                    now: Instant::now(),
+                },
+            );
+        };
+        let parties = ("worker-bot", "calm-otter");
+        let checkin = checkin_leg_between(parties, "builds the parser", "30", Waiting::Nobody);
+        ingest_own(&mut tasks, &checkin);
+        assert_eq!(
+            tasks[&tid()].status_text.as_deref(),
+            Some("builds the parser"),
+            "the record holds the check-in that the end must replace"
+        );
+        let end = status_update_params::status_update(
+            &mesh,
+            status_update_params::StatusUpdateParams {
+                task_id: &tid(),
+                state: TaskState::Failed,
+                note: Some("the disk is full"),
+                metadata: Some(stamped(None)),
+            },
+        );
+        let end_leg = Message::new_app(
+            &mesh,
+            &Nickname::from("worker-bot"),
+            habilis_network::protocol::AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(peer_key("calm-otter")),
+                None,
+                habilis_network::protocol::MessageBody::try_new(
+                    &serde_json::to_string(&end).expect("a test value serializes to JSON"),
+                )
+                .expect("a test value serializes to JSON"),
+            ),
+        );
+        ingest_own(&mut tasks, &end_leg);
+        let rec = &tasks[&tid()];
+        assert_eq!(
+            rec.state(),
+            TaskState::Failed,
+            "the own end closes the record"
+        );
+        assert_eq!(
+            rec.status_text.as_deref(),
+            Some("the disk is full"),
+            "an answer about the ended task gives its reason, not an older check-in"
+        );
+    }
+
+    /// The record keeps a long text cut, so the end that is sent again must not pass for the whole.
+    #[test]
+    fn an_end_that_is_sent_again_says_that_its_text_was_cut() {
+        let mut tasks = task_we_serve(Instant::now());
+        let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
+        rec.close(TaskEnd::Failed, Instant::now());
+        assert_eq!(rec.end_note(), None, "an end with no text has no note");
+        rec.set_status_text(Some(&capped("the disk is full")));
+        assert_eq!(
+            rec.end_note().as_deref(),
+            Some("the disk is full"),
+            "a text that fits goes out as it was"
+        );
+        rec.set_status_text(Some(&status_update_params::CappedText {
+            truncated: true,
+            ..capped("the log is")
+        }));
+        assert_eq!(
+            rec.end_note().as_deref(),
+            Some("the log is\n[the rest of this text was cut]"),
+            "the peer has no other sign of the cut"
         );
     }
 
