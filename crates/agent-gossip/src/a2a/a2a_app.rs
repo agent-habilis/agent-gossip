@@ -526,6 +526,21 @@ impl A2aApp {
         self.own_legs.keys().filter(ends).cloned().collect()
     }
 
+    /// The tasks that the sweep leaves alone, though their peer is silent: the ones that a queued
+    /// own leg ends, and the approved ones whose approval call still waits for its answer. That
+    /// answer is the word of the worker, and the deadline of the call bounds the wait.
+    pub(crate) fn held_from_sweep(&self) -> HashSet<TaskId> {
+        let mut held = self.ends_in_queue();
+        let approvals = self.a2a_waiters.iter().filter_map(|waiter| {
+            let follow_up = waiter.follow_up.as_ref()?;
+            let record = self.tasks.get(&follow_up.task_id)?;
+            (follow_up.approves && record.phase == TaskPhase::Approved)
+                .then(|| follow_up.task_id.clone())
+        });
+        held.extend(approvals);
+        held
+    }
+
     /// Ingest the own task legs that the peer got since the last call.
     pub(crate) fn drain_delivered_legs(&mut self) {
         for DeliveredLeg { echo, task_id } in self.take_delivered_legs() {
@@ -2228,6 +2243,196 @@ mod tests {
             withdrawn, 1,
             "the own event of the opening ends, so the sender's task list drops its row"
         );
+    }
+}
+
+#[cfg(test)]
+mod approval_in_call_tests {
+    use std::time::{Duration, Instant};
+
+    use habilis_network::protocol::{
+        AppFrameParams, Identity, MeshId, Message, MessageBody, Nickname,
+    };
+    use tokio::sync::oneshot;
+
+    use super::{A2aApp, A2aResponder, A2aWaiter, FollowUp};
+    use crate::a2a::task_phase::{TaskPhase, WorkWait};
+    use crate::a2a::task_record::{self, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, status_update_params, wire};
+
+    const TIMEOUT: Duration = Duration::from_secs(120);
+
+    /// An initiator that approved the result of `worker`, with the approval call parked.
+    fn approved(deadline: tokio::time::Instant) -> (A2aApp, TaskId, Identity) {
+        let worker = Identity::generate();
+        let task_id = TaskId::random();
+        let mut app = A2aApp::new();
+        let record = TaskRecord::open(
+            (worker.author_key(), Nickname::from("worker-bot")),
+            TaskRole::Initiator,
+            TaskPhase::InReview,
+            Instant::now(),
+        );
+        app.tasks.insert(task_id.clone(), record);
+        task_record::note_follow_up_sent(
+            &mut app.tasks,
+            &task_id,
+            &worker.author_key(),
+            (1, Instant::now()),
+        );
+        task_record::note_approval_sent(&mut app.tasks, &task_id);
+        let (responder, _) = oneshot::channel();
+        app.a2a_waiters.push(A2aWaiter {
+            corr: wire::corr_id("approval"),
+            peer_key: worker.author_key(),
+            deadline,
+            responder: A2aResponder::Typed(responder),
+            opening: None,
+            mesh: MeshId::from("test"),
+            follow_up: Some(FollowUp {
+                task_id: task_id.clone(),
+                seq: 1,
+                approves: true,
+            }),
+        });
+        (app, task_id, worker)
+    }
+
+    fn far() -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_hours(1)
+    }
+
+    /// The sweep of a tick at a time when the peer was silent for too long.
+    fn sweep(app: &mut A2aApp) -> usize {
+        app.drain_delivered_legs();
+        let held = app.held_from_sweep();
+        let (expired, _) = task_record::sweep_registry(
+            &mut app.tasks,
+            &mut app.closed_tasks,
+            Instant::now() + TIMEOUT * 2,
+            (TIMEOUT, &held),
+        );
+        expired.len()
+    }
+
+    fn leave(app: &mut A2aApp, worker: &Identity) {
+        app.peer_left((&worker.author_key(), &Nickname::from("worker-bot")));
+    }
+
+    fn receive(app: &mut A2aApp, worker: &Identity, task_id: &TaskId, state: TaskState) {
+        let mesh = MeshId::from("test");
+        let params = status_update_params::StatusUpdateParams::new(task_id, state)
+            .with_metadata(serde_json::json!({ "mesh:seq": 9 }));
+        let payload = status_update_params::status_update(&mesh, params);
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let frame = Message::new_app(
+            &mesh,
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(Identity::generate().author_key()),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(worker)
+        .authored();
+        task_record::ingest(
+            &mut app.tasks,
+            task_record::IngestLegParams {
+                frame: &frame,
+                task_id,
+                mine: false,
+                now: Instant::now(),
+            },
+        );
+    }
+
+    #[test]
+    fn the_sweep_waits_for_the_answer_of_the_approval() {
+        let (mut app, task_id, _) = approved(far());
+
+        assert_eq!(sweep(&mut app), 0, "the answer can still come");
+        assert_eq!(
+            app.tasks[&task_id].phase,
+            TaskPhase::Approved,
+            "the answer ends it"
+        );
+    }
+
+    #[test]
+    fn a_passed_deadline_lets_the_sweep_cancel_once() {
+        let now = tokio::time::Instant::now();
+        let (mut app, _, _) = approved(now);
+
+        app.expire_a2a_waiters(now + Duration::from_secs(1));
+
+        assert_eq!(
+            (sweep(&mut app), sweep(&mut app)),
+            (1, 0),
+            "the rule holds no task for ever"
+        );
+    }
+
+    #[test]
+    fn the_word_of_the_worker_behind_a_left_still_ends_an_approved_task() {
+        for state in [TaskState::Completed, TaskState::Failed] {
+            let (mut app, task_id, worker) = approved(far());
+
+            leave(&mut app, &worker);
+            assert_eq!(
+                app.tasks[&task_id].phase,
+                TaskPhase::Approved,
+                "the end can still come"
+            );
+            receive(&mut app, &worker, &task_id, state);
+
+            assert_eq!(
+                app.tasks[&task_id].state(),
+                state,
+                "a Left says nothing about the result"
+            );
+        }
+    }
+
+    #[test]
+    fn silence_after_a_left_cancels_an_approved_task() {
+        let (mut app, _, worker) = approved(far());
+
+        leave(&mut app, &worker);
+
+        assert_eq!(sweep(&mut app), 1, "no call is parked any more");
+    }
+
+    #[test]
+    fn the_answer_of_the_approval_ends_the_task_or_takes_the_approval_back() {
+        let completed = |task_id: &TaskId| {
+            serde_json::json!({ "result": { "task": {
+                "id": task_id,
+                "contextId": "test",
+                "status": { "state": "TASK_STATE_COMPLETED" },
+                "metadata": { "mesh:seq": 9 },
+            }}})
+            .to_string()
+        };
+        let refused = r#"{"error":{"code":-32602,"message":"refused"}}"#;
+        for (refuses, phase) in [(false, TaskState::Completed), (true, TaskState::Working)] {
+            let (mut app, task_id, worker) = approved(far());
+            let body = if refuses {
+                refused.to_owned()
+            } else {
+                completed(&task_id)
+            };
+
+            app.fulfill_a2a_waiter(&wire::corr_id("approval"), &worker.author_key(), &body);
+
+            assert_eq!(app.tasks[&task_id].state(), phase, "refused: {refuses}");
+            assert_eq!(
+                app.tasks[&task_id].phase == TaskPhase::Working(WorkWait::Free),
+                refuses,
+                "a worker that refused works on, one that completed is done"
+            );
+        }
     }
 }
 

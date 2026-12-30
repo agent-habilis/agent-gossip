@@ -1595,13 +1595,9 @@ pub(crate) async fn tick_task_sweep(
     let now = Instant::now();
     let timeout = Duration::from_secs(task_timeout_secs());
     app.drain_delivered_legs();
-    let ending = app.ends_in_queue();
-    let (expired, reaped) = sweep_registry(
-        &mut app.tasks,
-        &mut app.closed_tasks,
-        now,
-        (timeout, &ending),
-    );
+    let held = app.held_from_sweep();
+    let (expired, reaped) =
+        sweep_registry(&mut app.tasks, &mut app.closed_tasks, now, (timeout, &held));
 
     for (task_id, peer_key) in &expired {
         out.task_timeout(task_id, emission::TaskGoneReason::Timeout);
@@ -1650,12 +1646,12 @@ pub(crate) fn sweep_registry(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     closed: &mut ClosedTasks,
     now: Instant,
-    (timeout, ending): (Duration, &HashSet<TaskId>),
+    (timeout, held): (Duration, &HashSet<TaskId>),
 ) -> (Vec<(TaskId, AuthorKey)>, Vec<TaskId>) {
     let mut expired = Vec::new();
     for (task_id, rec) in in_opening_order(tasks) {
         let peer_silent = now.duration_since(rec.last_peer_activity) > timeout;
-        if !rec.phase.is_ended() && !ending.contains(task_id) && peer_silent {
+        if !rec.phase.is_ended() && !held.contains(task_id) && peer_silent {
             rec.close(TaskEnd::Canceled, now);
             expired.push((task_id.clone(), rec.peer_key));
         }
@@ -1706,6 +1702,8 @@ fn in_opening_order(tasks: &mut HashMap<TaskId, TaskRecord>) -> Vec<(&TaskId, &m
 /// insert), and the only other holder just left. Freezing the record also
 /// stops [`tick_task_keepalive`] (`should_keepalive` gates on non-terminal),
 /// and the frozen record ages into [`tick_task_sweep`]'s GC as usual.
+///
+/// An approved task stays: the worker ends it by its own word, which can come behind the `Left`.
 pub(crate) fn fail_tasks_for_departed_peer(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     (peer_key, ending): (&AuthorKey, &HashSet<TaskId>),
@@ -1713,7 +1711,8 @@ pub(crate) fn fail_tasks_for_departed_peer(
 ) {
     let now = Instant::now();
     for (task_id, rec) in in_opening_order(tasks) {
-        if rec.peer_key == *peer_key && !rec.phase.is_ended() && !ending.contains(task_id) {
+        let outlives_the_left = ending.contains(task_id) || rec.phase == TaskPhase::Approved;
+        if rec.peer_key == *peer_key && !rec.phase.is_ended() && !outlives_the_left {
             rec.cancel_without_leg(now);
             out.task_timeout(task_id, emission::TaskGoneReason::PeerLeft);
             tracing::debug!(%task_id, peer = %peer_key, "task canceled (peer left)");
@@ -6550,7 +6549,7 @@ mod queued_end_tests {
     }
 
     fn sweep(app: &mut A2aApp, now: Instant) -> Vec<TaskId> {
-        let ending: HashSet<TaskId> = app.ends_in_queue();
+        let ending: HashSet<TaskId> = app.held_from_sweep();
         let (expired, _) = super::sweep_registry(
             &mut app.tasks,
             &mut app.closed_tasks,
