@@ -1808,7 +1808,7 @@ fn ingest_own_leg_when_sent(
     };
     if pending.is_empty() {
         let (queue_tx, queue_rx) = oneshot::channel();
-        let _ = queue_tx.send(true);
+        let _ = queue_tx.send(SendVerdict::Delivered);
         app.queue_own_leg(delivered, queue_rx);
         app.drain_delivered_legs();
         return pending;
@@ -1816,7 +1816,7 @@ fn ingest_own_leg_when_sent(
     let (queue_tx, queue_rx) = oneshot::channel();
     app.queue_own_leg(delivered, queue_rx);
     vec![Decided::follow(pending, move |verdict| {
-        let _ = queue_tx.send(*verdict == SendVerdict::Delivered);
+        let _ = queue_tx.send(verdict.clone());
     })]
 }
 
@@ -4051,6 +4051,7 @@ mod other_peers_task_tests {
 mod agent_leg_refusal_tests {
     use std::time::Instant;
 
+    use habilis_network::ops::SendVerdict;
     use habilis_network::protocol::{AuthorKey, Identity, MeshId, Message, MessageKind, Nickname};
     use tokio::sync::oneshot;
 
@@ -4071,7 +4072,7 @@ mod agent_leg_refusal_tests {
     }
 
     /// Queue a result of `task_id` as sent and waiting on its verdict; the sender gives it.
-    fn queue_result(app: &mut A2aApp, task_id: &TaskId) -> oneshot::Sender<bool> {
+    fn queue_result(app: &mut A2aApp, task_id: &TaskId) -> oneshot::Sender<SendVerdict> {
         let artifact =
             status_update_params::artifact_update(&MeshId::from("test"), task_id, "the result", 2);
         let body =
@@ -4110,7 +4111,7 @@ mod agent_leg_refusal_tests {
             let (mut app, task_id) =
                 app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
             let verdict = queue_result(&mut app, &task_id);
-            let _ = verdict.send(false);
+            let _ = verdict.send(SendVerdict::NotDelivered("no dial".to_owned()));
             app.settle_own_legs_of(&task_id, proven);
             assert_eq!(
                 app.tasks[&task_id].phase, after,
@@ -4298,6 +4299,137 @@ mod approval_tests {
         assert!(
             super::completed_approval(&failed, &approval(&ended), &bob, &mesh).is_none(),
             "a failed task did not end as the approval asks"
+        );
+    }
+}
+
+#[cfg(test)]
+mod own_end_tests {
+    use std::time::{Duration, Instant};
+
+    use habilis_network::ops::SendVerdict;
+    use habilis_network::protocol::{
+        AppFrameParams, Identity, MeshId, Message, MessageBody, Nickname,
+    };
+    use tokio::sync::oneshot;
+
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::decided::{Decided, first_verdict};
+    use crate::a2a::task_phase::{TaskEnd, TaskPhase};
+    use crate::a2a::task_record::{self, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, status_update_params, wire};
+
+    const TIMEOUT: Duration = Duration::from_secs(120);
+
+    fn unconfirmed() -> SendVerdict {
+        SendVerdict::Unconfirmed("no answer".to_owned())
+    }
+
+    /// A worker that sent `state`, and whose send gave `outcome`.
+    async fn worker_after(state: TaskState, outcome: SendVerdict) -> (A2aApp, TaskId, Identity) {
+        let peer = Identity::generate();
+        let task_id = TaskId::random();
+        let mut app = A2aApp::new();
+        let record = TaskRecord::open(
+            (peer.author_key(), Nickname::from("calm-otter")),
+            TaskRole::Receiver,
+            TaskPhase::Offered,
+            Instant::now(),
+        );
+        app.tasks.insert(task_id.clone(), record);
+        let mesh = MeshId::from("test");
+        let payload = status_update_params::status_update(
+            &mesh,
+            status_update_params::StatusUpdateParams::new(&task_id, state),
+        );
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let echo = Message::new_app(
+            &mesh,
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(peer.author_key()),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&Identity::generate())
+        .authored();
+        let (verdict_tx, verdict_rx) = oneshot::channel();
+        verdict_tx
+            .send(outcome.clone())
+            .expect("the receiver is held");
+        let pending = super::ingest_own_leg_when_sent(
+            &mut app,
+            super::OwnLeg {
+                echo,
+                task_id: Some(&task_id),
+            },
+            vec![Decided::decide(vec![verdict_rx], |_| {})],
+        );
+        assert_eq!(first_verdict(pending).await, outcome, "the caller hears it");
+        (app, task_id, peer)
+    }
+
+    #[tokio::test]
+    async fn an_end_that_is_not_confirmed_stays_the_end_through_the_sweep_and_a_left() {
+        for (state, end) in [
+            (TaskState::Completed, TaskEnd::Completed),
+            (TaskState::Failed, TaskEnd::Failed),
+            (TaskState::Rejected, TaskEnd::Rejected),
+        ] {
+            let (mut swept, task_id, _) = worker_after(state, unconfirmed()).await;
+            swept.drain_delivered_legs();
+            let ending = swept.ends_in_queue();
+
+            let (expired, _) = task_record::sweep_registry(
+                &mut swept.tasks,
+                &mut swept.closed_tasks,
+                Instant::now() + TIMEOUT * 2,
+                (TIMEOUT, &ending),
+            );
+
+            assert!(expired.is_empty(), "{state:?}: the sweep sends no cancel");
+            assert_eq!(
+                swept.closed_tasks.get(&task_id).map(|closed| closed.end),
+                Some(end),
+                "the sweep reaps the record of an ended task, with the end that was sent"
+            );
+
+            let (mut left, left_task, peer) = worker_after(state, unconfirmed()).await;
+            left.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
+            assert_eq!(
+                left.tasks[&left_task].state(),
+                state,
+                "the end that was sent"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_end_that_was_not_delivered_leaves_the_task_open() {
+        let not_delivered = SendVerdict::NotDelivered("no dial".to_owned());
+        let (mut app, task_id, _) = worker_after(TaskState::Completed, not_delivered).await;
+
+        app.drain_delivered_legs();
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Submitted,
+            "as before"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_message_of_the_initiator_settles_an_end_that_is_not_confirmed() {
+        let (mut app, task_id, _) = worker_after(TaskState::Completed, unconfirmed()).await;
+
+        app.settle_own_legs_of(&task_id, false);
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Completed,
+            "it can have it"
         );
     }
 }

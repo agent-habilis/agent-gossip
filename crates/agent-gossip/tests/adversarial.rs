@@ -581,6 +581,53 @@ async fn a_beat_repairs_a_question_that_the_overlay_lost() {
     worker.leave().await;
 }
 
+/// A completion that the overlay loses is mended by the owed end. The worker holds the task as
+/// completed. The beat of the initiator, which still holds it as open, shows that the initiator never
+/// got the end, and the worker sends it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_beat_brings_back_a_completion_that_the_overlay_lost() {
+    let mut initiator = InProcNode::create("adv-end").await;
+    let mut worker = InProcNode::join(&initiator.mesh, "adv-end-wrk").await;
+    common::warm_up(&initiator, &mut [&mut worker]).await;
+    let task_id = common::task_id_of(&initiator.create_task(&worker.nickname, "the brief").await);
+    assert!(
+        worker.wait_task_message(MSG_TIMEOUT).await,
+        "worker never received the brief"
+    );
+    worker
+        .task_checkin(
+            &task_id,
+            "on it",
+            Progress::try_from(10).expect("10 is a percentage"),
+        )
+        .await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Working, MSG_TIMEOUT)
+            .await,
+        "initiator never saw the task accepted"
+    );
+
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker
+        .task_state(&task_id, TaskState::Completed, "done")
+        .await;
+
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Completed, Duration::from_secs(120))
+            .await,
+        "no beat brought the lost completion back"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
 /// A cancel whose leg the worker missed is mended by the owed end. The canceller holds the task as
 /// canceled from the call. The beat of the worker, which still holds the task as open, shows that
 /// the worker never got the end, and the canceller sends the canceled leg again with the seq of

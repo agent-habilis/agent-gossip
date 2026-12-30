@@ -1594,6 +1594,7 @@ pub(crate) async fn tick_task_sweep(
 ) {
     let now = Instant::now();
     let timeout = Duration::from_secs(task_timeout_secs());
+    app.drain_delivered_legs();
     let ending = app.ends_in_queue();
     let (expired, reaped) = sweep_registry(
         &mut app.tasks,
@@ -1645,7 +1646,7 @@ pub(crate) async fn tick_task_sweep(
 /// and be minted live again by the next `GetTask` — while the worker's own
 /// `a2a artifact` for it failed as an unknown task instead of surfacing the
 /// cancel.
-fn sweep_registry(
+pub(crate) fn sweep_registry(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     closed: &mut ClosedTasks,
     now: Instant,
@@ -6468,6 +6469,7 @@ mod queued_end_tests {
     use std::collections::HashSet;
     use std::time::{Duration, Instant};
 
+    use habilis_network::ops::SendVerdict;
     use habilis_network::protocol::{
         AppFrameParams, Identity, MeshId, Message, MessageBody, Nickname,
     };
@@ -6495,12 +6497,33 @@ mod queued_end_tests {
 
     fn worker_with_a_queued_completion(
         silent_for: Duration,
-    ) -> (A2aApp, TaskId, Identity, oneshot::Sender<bool>, Instant) {
+    ) -> (
+        A2aApp,
+        TaskId,
+        Identity,
+        oneshot::Sender<SendVerdict>,
+        Instant,
+    ) {
         let (mut app, task_id, peer, now) = worker_with_a_task(silent_for);
+        let verdict = queue_end(&mut app, &task_id, &peer, TaskState::Completed);
+        assert_eq!(
+            app.projected_phase(&task_id).map(super::TaskPhase::state),
+            Some(TaskState::Completed),
+            "the queued leg is a completion"
+        );
+        (app, task_id, peer, verdict, now)
+    }
+
+    fn queue_end(
+        app: &mut A2aApp,
+        task_id: &TaskId,
+        peer: &Identity,
+        state: TaskState,
+    ) -> oneshot::Sender<SendVerdict> {
         let mesh = MeshId::from("test");
         let payload = status_update_params::status_update(
             &mesh,
-            status_update_params::StatusUpdateParams::new(&task_id, TaskState::Completed),
+            status_update_params::StatusUpdateParams::new(task_id, state),
         );
         let body = serde_json::to_string(&payload).expect("a test value is valid");
         let echo = Message::new_app(
@@ -6523,12 +6546,7 @@ mod queued_end_tests {
             },
             delivered,
         );
-        assert_eq!(
-            app.projected_phase(&task_id).map(super::TaskPhase::state),
-            Some(TaskState::Completed),
-            "the queued leg is a completion"
-        );
-        (app, task_id, peer, verdict, now)
+        verdict
     }
 
     fn sweep(app: &mut A2aApp, now: Instant) -> Vec<TaskId> {
@@ -6546,7 +6564,9 @@ mod queued_end_tests {
     fn the_sweep_does_not_cancel_a_task_whose_completion_is_queued() {
         let (mut app, task_id, _peer, verdict, now) = worker_with_a_queued_completion(TIMEOUT * 2);
         let expired = sweep(&mut app, now);
-        verdict.send(true).expect("the queue holds the receiver");
+        verdict
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
         app.drain_delivered_legs();
         assert_eq!(
             (expired.len(), app.tasks[&task_id].state()),
@@ -6558,7 +6578,9 @@ mod queued_end_tests {
     #[test]
     fn a_departed_peer_does_not_cancel_a_task_whose_completion_is_delivered() {
         let (mut app, task_id, peer, verdict, _) = worker_with_a_queued_completion(Duration::ZERO);
-        verdict.send(true).expect("the queue holds the receiver");
+        verdict
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
         app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
         app.drain_delivered_legs();
         assert_eq!(
@@ -6578,7 +6600,9 @@ mod queued_end_tests {
             "the send has no verdict yet"
         );
 
-        verdict.send(false).expect("the queue holds the receiver");
+        verdict
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
         app.drain_delivered_legs();
 
         assert_eq!(
@@ -6594,7 +6618,9 @@ mod queued_end_tests {
         let (mut app, task_id, peer, verdict, now) = worker_with_a_queued_completion(TIMEOUT * 2);
         app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
 
-        verdict.send(false).expect("the queue holds the receiver");
+        verdict
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
         app.drain_delivered_legs();
 
         assert_eq!(sweep(&mut app, now), vec![task_id], "no task stays open");
@@ -6603,6 +6629,36 @@ mod queued_end_tests {
     #[test]
     fn the_sweep_cancels_a_task_with_no_queued_end() {
         let (mut app, task_id, _peer, now) = worker_with_a_task(TIMEOUT * 2);
+
+        assert_eq!(sweep(&mut app, now), vec![task_id], "the peer is silent");
+    }
+
+    #[test]
+    fn a_verdict_that_comes_after_the_left_still_ends_the_task() {
+        let (mut app, task_id, peer, verdict, _) = worker_with_a_queued_completion(Duration::ZERO);
+        app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
+
+        verdict
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
+        app.drain_delivered_legs();
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Completed,
+            "not canceled"
+        );
+    }
+
+    /// A record in review takes no rejection, so a queued one does not end the task.
+    #[test]
+    fn a_queued_end_that_the_record_refuses_does_not_keep_its_task_open() {
+        let (mut app, task_id, peer, now) = worker_with_a_task(TIMEOUT * 2);
+        app.tasks
+            .get_mut(&task_id)
+            .expect("the helper inserted it")
+            .phase = super::TaskPhase::InReview;
+        let _verdict = queue_end(&mut app, &task_id, &peer, TaskState::Rejected);
 
         assert_eq!(sweep(&mut app, now), vec![task_id], "the peer is silent");
     }
@@ -6617,6 +6673,54 @@ mod queued_end_tests {
             app.tasks[&task_id].state(),
             TaskState::Canceled,
             "the peer left"
+        );
+    }
+
+    /// The 2 ends stay different here: each side keeps the end that it took first.
+    #[test]
+    fn an_end_that_the_initiator_made_itself_stays_over_a_late_end_of_the_worker() {
+        let (worker, initiator) = (Identity::generate(), Identity::generate());
+        let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let record = |other: &Identity, role, phase| {
+            let other = (other.author_key(), Nickname::from("other"));
+            let record = super::TaskRecord::open(other, role, phase, Instant::now());
+            std::collections::HashMap::from([(task_id.clone(), record)])
+        };
+        let canceled = super::TaskPhase::Ended(super::TaskEnd::Canceled);
+        let mut tasks = record(&worker, super::TaskRole::Initiator, canceled);
+        let mesh = MeshId::from("test");
+        let payload = status_update_params::status_update(
+            &mesh,
+            status_update_params::StatusUpdateParams::new(&task_id, TaskState::Completed),
+        );
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let completion = Message::new_app(
+            &mesh,
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(initiator.author_key()),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&worker)
+        .authored();
+
+        super::ingest(
+            &mut tasks,
+            super::IngestLegParams {
+                frame: &completion,
+                task_id: &task_id,
+                mine: false,
+                now: Instant::now(),
+            },
+        );
+
+        assert_eq!(
+            tasks[&task_id].state(),
+            TaskState::Canceled,
+            "the agent of the initiator already heard the cancel as the end of the task"
         );
     }
 }

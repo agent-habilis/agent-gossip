@@ -578,6 +578,7 @@ async fn send_message(
 mod cancel_tests {
     use std::time::Instant;
 
+    use habilis_network::ops::SendVerdict;
     use habilis_network::protocol::{
         AuthorKey, Identity, MeshId, Message, MessageBody, MessageKind, Nickname,
     };
@@ -674,7 +675,9 @@ mod cancel_tests {
         let refusal = super::cancel_refusal(&app, &task_id).expect("the end is on its way");
         assert_eq!(refusal.code, -32002, "the refusal is not-cancelable");
 
-        verdict.send(false).expect("the queue holds the receiver");
+        verdict
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
         app.drain_delivered_legs();
         assert!(
             super::cancel_refusal(&app, &task_id).is_none(),

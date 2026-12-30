@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use habilis_network::embed::EventLoopState;
+use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
@@ -267,18 +268,37 @@ struct QueuedLeg {
     send_order: u64,
     leg: DeliveredLeg,
     /// Whether the send of the leg reached the peer. Resolved when the send has an outcome.
-    delivered: Receiver<bool>,
+    delivered: Receiver<SendVerdict>,
 }
 
-/// The legs at the head of one task queue whose send has an outcome, in order: the ones that the peer
-/// got. A leg without an outcome stops the walk, and a leg that was not delivered is dropped.
+/// Whether the record takes an own leg with `verdict`. An end with an unknown outcome counts: the
+/// peer can hold it, and a task that this node then canceled would end in 2 ways. A beat of a peer
+/// that did not get it brings the end again.
+fn record_takes(leg: &DeliveredLeg, verdict: &SendVerdict) -> bool {
+    match verdict {
+        SendVerdict::Delivered => true,
+        SendVerdict::NotDelivered(_) => false,
+        SendVerdict::Unconfirmed(_) => matches!(
+            task_record::own_phase_leg(&leg.echo),
+            Some(PhaseLeg::End(_))
+        ),
+    }
+}
+
+/// The verdict of a send whose task ended with none, as [`Decided`](crate::a2a::decided) reads it.
+fn no_verdict() -> SendVerdict {
+    SendVerdict::Unconfirmed("a send task ended before it gave its outcome".to_owned())
+}
+
+/// The legs at the head of one task queue whose send has an outcome, in order: the ones that the
+/// record takes. A leg without an outcome stops the walk, and each other leg is dropped.
 fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)> {
     let mut ready = Vec::new();
     while let Some(head) = queue.front_mut() {
-        let delivered = match head.delivered.try_recv() {
-            Ok(delivered) => delivered,
+        let verdict = match head.delivered.try_recv() {
+            Ok(verdict) => verdict,
             Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Closed) => false,
+            Err(TryRecvError::Closed) => no_verdict(),
         };
         let Some(QueuedLeg {
             send_order, leg, ..
@@ -286,7 +306,7 @@ fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)
         else {
             break;
         };
-        if delivered {
+        if record_takes(&leg, &verdict) {
             ready.push((send_order, leg));
         }
     }
@@ -420,7 +440,7 @@ impl A2aApp {
 
     /// Queue an own task leg behind the legs of its task that were sent before it. `delivered`
     /// resolves to whether the peer got the leg.
-    pub(crate) fn queue_own_leg(&mut self, leg: DeliveredLeg, delivered: Receiver<bool>) {
+    pub(crate) fn queue_own_leg(&mut self, leg: DeliveredLeg, delivered: Receiver<SendVerdict>) {
         let send_order = self.next_own_leg;
         self.next_own_leg += 1;
         self.own_legs
@@ -466,9 +486,14 @@ impl A2aApp {
             leg, mut delivered, ..
         } in queue
         {
-            // A leg whose send failed never reached the peer, and its agent heard so. An approval
-            // proves only the result it approves, not a later leg that failed.
-            let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
+            // A leg that the record does not take never reached the peer as far as this node knows,
+            // and its agent heard so. An approval proves only the result it approves, not a later
+            // leg that failed.
+            let failed = match delivered.try_recv() {
+                Ok(verdict) => !record_takes(&leg, &verdict),
+                Err(TryRecvError::Empty) => false,
+                Err(TryRecvError::Closed) => !record_takes(&leg, &no_verdict()),
+            };
             let result = task_record::own_phase_leg(&leg.echo) == Some(PhaseLeg::Result);
             if !failed || (proven && result) {
                 broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
@@ -490,7 +515,9 @@ impl A2aApp {
 
     /// The tasks that a queued own leg ends. A path that cancels a task of its own accord leaves
     /// these alone: the peer can have the end already. The send of each leg gets its verdict by
-    /// `SEND_BACKSTOP`, so a task leaves this set, with its end or without it.
+    /// `SEND_BACKSTOP`, which is shorter than the silence of `TASK_TIMEOUT_SECS`, so a task leaves
+    /// this set, with its end or without it. The drain comes first, so that a leg with a verdict is
+    /// in the record and not in this set.
     pub(crate) fn ends_in_queue(&self) -> HashSet<TaskId> {
         let ends = |task_id: &&TaskId| {
             let phase = self.projected_phase(task_id);
@@ -882,6 +909,7 @@ impl A2aApp {
     /// record back, so the caller who is told that the peer left never sees a `task_timeout` for a
     /// task id it never got. The tasks that remain are then ended.
     pub(crate) fn peer_left(&mut self, (peer_key, peer): (&AuthorKey, &Nickname)) {
+        self.drain_delivered_legs();
         self.fail_a2a_waiters_for_peer((peer_key, peer));
         let out = self.output.clone();
         let ending = self.ends_in_queue();
@@ -1086,6 +1114,7 @@ pub(crate) struct FollowUp {
 mod tests {
     use std::time::Instant;
 
+    use habilis_network::ops::SendVerdict;
     use habilis_network::ops::blob::ContentId;
     use habilis_network::protocol::{
         AuthorKey, MeshId, Message, MessageBody, MessageKind, Nickname,
@@ -1354,14 +1383,16 @@ mod tests {
         app.queue_own_leg(leg("artifact"), artifact_rx);
 
         artifact_tx
-            .send(true)
+            .send(SendVerdict::Delivered)
             .expect("the queue holds the receiver");
         assert!(
             app.take_delivered_legs().is_empty(),
             "the artifact waits behind the status, whose send has no outcome"
         );
 
-        status_tx.send(true).expect("the queue holds the receiver");
+        status_tx
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
         let taken = app.take_delivered_legs();
         assert_eq!(
             bodies(&taken),
@@ -1383,7 +1414,9 @@ mod tests {
         app.queue_own_leg(leg_of(dead, "to the dead peer"), dead_rx);
         app.queue_own_leg(leg_of(live, "to the live peer"), live_rx);
 
-        live_tx.send(true).expect("the queue holds the receiver");
+        live_tx
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
 
         let taken = app.take_delivered_legs();
         assert_eq!(
@@ -1409,7 +1442,9 @@ mod tests {
 
         // The verdicts come in the opposite order of the sends.
         for verdict_tx in senders.into_iter().rev() {
-            verdict_tx.send(true).expect("the queue holds the receiver");
+            verdict_tx
+                .send(SendVerdict::Delivered)
+                .expect("the queue holds the receiver");
         }
 
         let taken = app.take_delivered_legs();
@@ -1431,9 +1466,11 @@ mod tests {
         app.queue_own_leg(leg("status"), status_rx);
         app.queue_own_leg(leg("artifact"), artifact_rx);
 
-        status_tx.send(false).expect("the queue holds the receiver");
+        status_tx
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
         artifact_tx
-            .send(true)
+            .send(SendVerdict::Delivered)
             .expect("the queue holds the receiver");
         let taken = app.take_delivered_legs();
         assert_eq!(
@@ -1447,7 +1484,7 @@ mod tests {
     #[test]
     fn a_leg_whose_send_task_was_dropped_is_not_delivered() {
         let mut app = super::A2aApp::new();
-        let (status_tx, status_rx) = oneshot::channel::<bool>();
+        let (status_tx, status_rx) = oneshot::channel::<SendVerdict>();
         app.queue_own_leg(leg("status"), status_rx);
         drop(status_tx);
         assert!(

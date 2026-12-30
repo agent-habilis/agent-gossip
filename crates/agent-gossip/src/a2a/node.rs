@@ -544,7 +544,7 @@ fn route_content(
             }
         }
         (wire::STATUS | wire::ARTIFACT, Some(_)) => {
-            handle_task_leg(message, surfaceable, app, context)
+            handle_task_leg(message, surfaceable, app, context.author)
         }
         (wire::RECEIPT, Some(_)) => {
             surface_receipt(message, app);
@@ -640,7 +640,7 @@ fn handle_task_leg(
     message: &Authored,
     surfaceable: bool,
     app: &mut A2aApp,
-    context: &HandlerCtx<'_>,
+    own_nickname: &Nickname,
 ) -> Routed {
     #[cfg(feature = "adversarial")]
     if app.legs_to_drop > 0 && !is_beat_frame(message) {
@@ -717,7 +717,7 @@ fn handle_task_leg(
         }
     }
     let shown = surface.then_some(emission::TaskOrigin::Peer { news: checkin });
-    let loggable = handle_task(&app.output, message, shown, context.author);
+    let loggable = handle_task(&app.output, message, shown, own_nickname);
     // A beat is liveness plumbing and never logged, so it earns no receipt.
     Routed {
         loggable,
@@ -1434,23 +1434,78 @@ mod classify_tests {
 
     use habilis_network::protocol::messages::Authored;
     use habilis_network::protocol::{
-        AppFrameParams, AuthorKey, MeshId, Message, MessageBody, MessageId, MessageKind, Nickname,
-        UnixSecs,
+        AppFrameParams, AuthorKey, Identity, MeshId, Message, MessageBody, MessageId, MessageKind,
+        Nickname, UnixSecs,
     };
     use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, oneshot};
 
     use super::{
         RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, pushes, seals,
         surface_chat, wakes,
     };
-    use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
+    use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, Opening, SurfacedIo};
     use crate::a2a::rpc_error::RpcError;
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, tuning, wire};
     use crate::emission::{Output, OutputEvent};
     use crate::output_event::{GapNotice, LegNews};
+
+    /// A worker that left while its opening waited comes back with a leg of that task.
+    #[test]
+    fn a_late_leg_of_a_withdrawn_opening_makes_no_record_and_owes_nothing() {
+        let worker = Identity::generate();
+        let task_id = TaskId::random();
+        let mut app = A2aApp::new();
+        let record = TaskRecord::open(
+            (worker.author_key(), Nickname::from("worker-bot")),
+            TaskRole::Initiator,
+            TaskPhase::Offered,
+            Instant::now(),
+        );
+        app.tasks.insert(task_id.clone(), record);
+        let (reply, _answer) = oneshot::channel();
+        app.a2a_waiters.push(A2aWaiter {
+            corr: wire::corr_id("call"),
+            peer_key: worker.author_key(),
+            deadline: tokio::time::Instant::now() + Duration::from_mins(5),
+            responder: A2aResponder::Typed(reply),
+            opening: Some(Opening {
+                task_id: task_id.clone(),
+                file: false,
+                sender: (Nickname::from("me"), key("me")),
+            }),
+            mesh: mesh(),
+            follow_up: None,
+        });
+        app.peer_left((&worker.author_key(), &Nickname::from("worker-bot")));
+        let payload = status_update_params::status_update(
+            &mesh(),
+            status_update_params::StatusUpdateParams::new(&task_id, TaskState::Completed),
+        );
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let leg = Message::new_app(
+            &mesh(),
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(key("me")),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&worker)
+        .authored();
+
+        super::handle_task_leg(&leg, true, &mut app, &Nickname::from("me"));
+
+        assert!(
+            app.tasks.is_empty(),
+            "the call took its record back, and the leg does not open it again"
+        );
+        assert!(!app.owes_ends(), "nothing to send back");
+    }
 
     fn mesh() -> MeshId {
         MeshId::from("test")
@@ -1467,9 +1522,7 @@ mod classify_tests {
 
     /// The author's view of a test frame: signed by a throwaway key, then opened as a view.
     fn view(message: Message) -> Authored {
-        message
-            .sign(&habilis_network::protocol::Identity::generate())
-            .authored()
+        message.sign(&Identity::generate()).authored()
     }
 
     fn app_frame_raw(tag: &str) -> Message {
@@ -2256,7 +2309,7 @@ mod classify_tests {
         assert!(app.tasks.is_empty(), "a stale opening creates no task");
     }
 
-    fn chat_from(identity: &habilis_network::protocol::Identity) -> Authored {
+    fn chat_from(identity: &Identity) -> Authored {
         msg_frame_raw(None).sign(identity).authored()
     }
 
@@ -2265,7 +2318,7 @@ mod classify_tests {
     #[test]
     fn a_chat_line_surfaces_once() {
         let mut surfaced = BoundedFifoSet::new(8);
-        let chat = chat_from(&habilis_network::protocol::Identity::generate());
+        let chat = chat_from(&Identity::generate());
         surfaced.insert(chat.dedup_key());
         assert!(
             is_replayed_chat(&surfaced, &chat),
@@ -2278,12 +2331,9 @@ mod classify_tests {
     #[test]
     fn the_same_id_from_another_author_still_surfaces() {
         let mut surfaced = BoundedFifoSet::new(8);
-        let chat = chat_from(&habilis_network::protocol::Identity::generate());
+        let chat = chat_from(&Identity::generate());
         surfaced.insert(chat.dedup_key());
-        let forgery = (*chat)
-            .clone()
-            .sign(&habilis_network::protocol::Identity::generate())
-            .authored();
+        let forgery = (*chat).clone().sign(&Identity::generate()).authored();
         assert!(
             !is_replayed_chat(&surfaced, &forgery),
             "a forged chat is not a replay"
@@ -2296,7 +2346,7 @@ mod classify_tests {
     #[test]
     fn surface_chat_records_only_printed_lines_and_keeps_loggability() {
         let mut app = A2aApp::new();
-        let chat = chat_from(&habilis_network::protocol::Identity::generate());
+        let chat = chat_from(&Identity::generate());
 
         // A msg addressed to someone else: the handler declines, nothing recorded.
         assert!(
