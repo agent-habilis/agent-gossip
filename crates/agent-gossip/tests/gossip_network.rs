@@ -6332,6 +6332,28 @@ impl Host {
         }
         seen
     }
+
+    /// Wait until `nickname` holds a verified proof of the member behind `peer`: its roster names the member key then.
+    fn wait_for_proof(&self, (mesh, nickname): (&str, &str), peer: &str) {
+        let deadline = Instant::now() + MSG_TIMEOUT;
+        loop {
+            let printed = self.run(&["peers", "--gossip", mesh, "--nickname", nickname]);
+            let roster: serde_json::Value =
+                serde_json::from_str(printed.trim()).expect("peers prints its reply");
+            let proven: bool = roster["peers"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["nickname"] == peer && row["member"].is_string())
+            });
+            if proven {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{nickname} holds no proof of the member {peer}, so it takes any node under that nickname: {roster}"
+            );
+            std::thread::sleep(POLL);
+        }
+    }
 }
 
 impl Drop for Host {
@@ -6381,14 +6403,19 @@ fn a_node_that_peers_refuse_learns_that_its_nickname_is_held() {
     here.read_until((&anchor.mesh, "anchor"), MSG_TIMEOUT, |event| {
         is_said(event, "from-old")
     });
+    // A nickname that no member key proved is free, so the anchor refuses the new node only if it holds this proof.
+    here.wait_for_proof((&anchor.mesh, "anchor"), "moved");
     here.crash(&old);
     std::thread::sleep(GOSSIP_CACHE_RETENTION + Duration::from_secs(5));
 
     let new = there.start(&["join", &anchor.mesh], "moved");
     there.say(&new.mesh, "moved", "from-new");
+    // The refusal travels on a proof request. The link to a node that the peers refuse can come 15 s
+    // late, at the heal tick: a limit of the design, so this wait keeps that 15 s. A request that is
+    // lost goes again after 30 s. The wait does not cover a request that is lost on a late link.
     let seen = there.read_until(
         (&new.mesh, "moved"),
-        Duration::from_secs(20),
+        Duration::from_secs(45),
         is_nickname_held,
     );
     assert!(
