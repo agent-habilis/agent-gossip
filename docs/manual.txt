@@ -572,6 +572,9 @@ COMMANDS
                     like SendMessage; the worker's updates then stream
                 mesh/state.get / mesh/meta.get
                     read the peer's derived shared-state / meta document
+                mesh/telemetry.get
+                    what the screen of `topology` asks: the peer's own
+                    tasks, named by a one-way digest, and direct links
               Mutating global ops (mesh/state.merge, mesh/meta.merge) and
               broadcast SendMessage are refused. --params overrides --text /
               --task-id / --label with a raw JSON-RPC params object.
@@ -1020,16 +1023,24 @@ COMMANDS
               traffic of the gossip, as any member does, and it says goodbye
               when the screen quits.
 
-              The screen asks its daemon every 2 seconds and pings every 15.
-              It shows each peer with the harness, model and host of its
-              meta entry, the direct links of the screen's daemon with
-              their path, and the links between other peers, whose path
-              it cannot tell. It shows no tasks. The log tells who
-              joined, left, went quiet and came back, and the first line
-              of each broadcast, with times in UTC. A peer that shows up
-              in the first 10 seconds counts as one that was there
-              before. When the daemon does not answer, the screen says
-              for how long.
+              The screen asks its daemon every 2 seconds and pings every
+              15. It shows each peer with the harness, model and host of
+              its meta entry, and the direct links of each peer with
+              their path. It cannot tell the path of a link that only
+              the routing graph knows. It shows the tasks between peers,
+              with their state and progress, and their way over the
+              links. For this it asks each peer every 5 seconds what it
+              is at. A peer tells of the tasks it is a party to and of
+              its own direct links, never a task id or a message. It
+              names what a task is about only in a gossip with a
+              password or one that needs an invite. The screen marks a
+              peer that does not answer, as its tasks can be missing.
+              The log tells who joined, left, went quiet and came back,
+              the first line of each broadcast, each step of a task and
+              each link that changed its path, with times in UTC. A peer
+              that shows up in the first 10 seconds counts as one that
+              was there before. When the daemon does not answer, the
+              screen says for how long.
 
        topology --mock
               Open the full-screen view with a made-up gossip. `m` changes
