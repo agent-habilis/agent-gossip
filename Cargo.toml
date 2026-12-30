@@ -45,9 +45,9 @@ rust-version = "1.100"
 #
 # Bumping this is what carries an engine fix into the app; keep it in step with
 # agent-share, which pins the same tag. Bump the wasm client's pins with it.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "cd53553d7320925e818c00fdccf94a520967aabd" }
-habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", rev = "cd53553d7320925e818c00fdccf94a520967aabd" }
-habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", rev = "cd53553d7320925e818c00fdccf94a520967aabd" }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "07dbdf0c1c8673e04f73b4454c34b9972f5ce455" }
+habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", rev = "07dbdf0c1c8673e04f73b4454c34b9972f5ce455" }
+habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", rev = "07dbdf0c1c8673e04f73b4454c34b9972f5ce455" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
@@ -335,8 +335,6 @@ opt-level = 0
 [profile.ci.package.futures-macro]
 opt-level = 0
 [profile.ci.package.iroh-metrics-derive]
-opt-level = 0
-[profile.ci.package.irpc-derive]
 opt-level = 0
 [profile.ci.package.n0-error-macros]
 opt-level = 0
