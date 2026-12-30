@@ -12,7 +12,7 @@ use visage_tui::terminal::{
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph;
-use crate::layout::Layout;
+use crate::layout::{Layout, Placement};
 use crate::panels::{
     BOX_PADDING, Footer, Kind, PANEL, Room, events_of, footer, gossip_pill, log, log_title, tasks,
     tasks_of, tasks_title,
@@ -71,6 +71,8 @@ struct Shown {
     held: Signal<Option<i32>>,
     /// The mouse moved since the press, so this is no click.
     dragged: Signal<bool>,
+    /// Where the cards are, from one snapshot to the next.
+    placement: Rc<RefCell<Option<Placement>>>,
 }
 
 impl Shown {
@@ -86,6 +88,7 @@ impl Shown {
             skipped: Signal::new(0),
             held: Signal::new(None),
             dragged: Signal::new(false),
+            placement: Rc::default(),
         }
     }
 
@@ -103,6 +106,7 @@ impl Shown {
     fn switch(&self) {
         let next = self.source.borrow_mut().switch();
         if let Some(topology) = next {
+            self.placement.take();
             self.topology.set(Rc::new(topology));
             self.top.set(0);
             self.selected.set(None);
@@ -120,7 +124,7 @@ impl Shown {
             skipped: self.skipped.peek(),
             switches,
         };
-        Scene::new(topology, view, size)
+        Scene::new(topology, view, size, &mut self.placement.borrow_mut())
     }
 
     /// The first row that the window shows, and the rows that do not fit.
@@ -331,9 +335,14 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(topology: Rc<Topology>, view: Viewpoint, size: Size) -> Self {
+    fn new(
+        topology: Rc<Topology>,
+        view: Viewpoint,
+        size: Size,
+        placement: &mut Option<Placement>,
+    ) -> Self {
         let (width, height) = window(size, view.full);
-        let layout = Layout::new(&topology, width);
+        let layout = Layout::placed(placement, &topology, width);
         let hidden = layout.height - height;
         Self {
             switches: view.switches,
@@ -491,7 +500,12 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
                     skipped: shown.skipped.get(),
                     switches,
                 };
-                let scene = Scene::new(topology, view, size.get());
+                let scene = Scene::new(
+                    topology,
+                    view,
+                    size.get(),
+                    &mut shown.placement.borrow_mut(),
+                );
                 yield Step::View(scene.view(size.get(), shown.tick.get()));
             }
         },
@@ -501,7 +515,7 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::ops::{ControlFlow, Range};
     use std::rc::Rc;
 
@@ -1006,7 +1020,7 @@ mod tests {
         for step in [2, 60] {
             let screen = rows(step, 9, size);
             let topology = mock::at(step, 9);
-            let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size);
+            let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size, &mut None);
             for card in &scene.layout.cards {
                 let row = usize::try_from(card.top + 4 - scene.offset + 2)
                     .expect("the card is below the top of the window");
@@ -1211,7 +1225,7 @@ mod tests {
         let mut topology = mock::at(60, 9);
         topology.peers[1].nickname = "a-nickname-that-is-too-long".to_owned();
         topology.peers[2].model = Some("a model with a long name".to_owned());
-        let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size);
+        let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size, &mut None);
         let mut view = Some(scene.view(size, 0));
         let mut app = Runtime::terminal(Box::pin(
             #[coroutine]
@@ -1259,7 +1273,12 @@ mod tests {
         let mut counts = BTreeSet::new();
         for step in [2, 30, 60, 100, 150] {
             let screen = rows(step, 9, size);
-            let scene = Scene::new(Rc::new(mock::at(step, 9)), Viewpoint::default(), size);
+            let scene = Scene::new(
+                Rc::new(mock::at(step, 9)),
+                Viewpoint::default(),
+                size,
+                &mut None,
+            );
             for card in &scene.layout.cards {
                 counts.extend(assert_progress(&screen, &scene, card));
             }
@@ -1455,5 +1474,192 @@ mod tests {
         assert!(screen.contains("working"), "{screen}");
         assert!(!screen.contains("joined"), "{screen}");
         assert!(!screen.contains('○'), "no bar without a percent: {screen}");
+    }
+
+    /// Where each card is, by the key of its peer.
+    fn places(shown: &Shown, size: Size) -> BTreeMap<String, (i32, i32, i32, i32)> {
+        let scene = shown.scene(size);
+        let cards = scene.layout.cards.iter();
+        cards
+            .map(|card| {
+                let key = scene.topology.peers[card.peer].key.clone();
+                (key, (card.left, card.top, card.width, card.height))
+            })
+            .collect()
+    }
+
+    /// The keys of the cards of each line, from the left to the right.
+    fn line_keys(shown: &Shown, size: Size) -> Vec<String> {
+        let places = places(shown, size);
+        let mut cards: Vec<_> = places.into_iter().collect();
+        cards.sort_by_key(|(_, (left, top, ..))| (*top, *left));
+        cards.into_iter().map(|(key, _)| key).collect()
+    }
+
+    /// `topology` with its peers, but the observer, in the opposite order.
+    fn reversed(topology: &Topology) -> Topology {
+        let count = topology.peers.len();
+        let moved = |index: usize| if index == 0 { 0 } else { count - index };
+        let mut other = topology.clone();
+        other.peers[1..].reverse();
+        for link in &mut other.links {
+            link.ends = (moved(link.ends.0), moved(link.ends.1));
+            link.sender = link.sender.map(moved);
+        }
+        for task in &mut other.tasks {
+            task.sender = moved(task.sender);
+            task.worker = moved(task.worker);
+        }
+        other.log.clear();
+        other
+    }
+
+    fn put(shown: &Shown, topology: Topology) {
+        shown.topology.set(Rc::new(topology));
+    }
+
+    #[test]
+    fn no_card_moves_while_the_same_peers_are_there() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let start = places(&shown, size);
+        for step in 60..120 {
+            set_story(&shown, step, 9);
+            assert_eq!(places(&shown, size), start, "at step {step}");
+        }
+    }
+
+    #[test]
+    fn no_state_of_a_peer_or_a_link_moves_a_card() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let base = mock::at(60, 9);
+        let start = places(&shown, size);
+        for ping in [1, 22, 333, 4444, 55555] {
+            let mut next = base.clone();
+            for peer in &mut next.peers[1..] {
+                peer.ping = Some(ping);
+            }
+            put(&shown, next);
+            assert_eq!(places(&shown, size), start, "a ping of {ping}");
+        }
+        let mut quiet = base.clone();
+        for peer in &mut quiet.peers[1..] {
+            peer.quiet = Some(i32::MAX);
+            peer.ping = None;
+        }
+        put(&shown, quiet);
+        assert_eq!(places(&shown, size), start, "all quiet");
+        let mut unlinked = base.clone();
+        unlinked.links.clear();
+        put(&shown, unlinked);
+        assert_eq!(places(&shown, size), start, "no links");
+        let mut meshed = base.clone();
+        let count = meshed.peers.len();
+        for one in 1..count {
+            let ends = (one, one % (count - 1) + 1);
+            meshed.links.push(crate::topology::Link {
+                ends,
+                path: crate::topology::Path::Relay,
+                sender: None,
+            });
+        }
+        put(&shown, meshed);
+        assert_eq!(places(&shown, size), start, "more links");
+        let mut lost = base.clone();
+        lost.lose(40);
+        put(&shown, lost);
+        assert_eq!(places(&shown, size), start, "no daemon");
+        put(&shown, reversed(&base));
+        assert_eq!(places(&shown, size), start, "another order of the peers");
+        put(&shown, base);
+        shown.set_selected(Some(3));
+        shown.show_full(Some(Kind::Tasks));
+        assert_eq!(places(&shown, size), start, "another box fills the window");
+    }
+
+    #[test]
+    fn a_line_stays_when_the_snapshot_lists_the_peers_in_another_order() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let lines = |of: &Shown| {
+            let scene = of.scene(size);
+            let mut lines: Vec<Vec<(i32, i32)>> = scene
+                .layout
+                .routes
+                .iter()
+                .map(|route| route.points.clone())
+                .collect();
+            lines.sort();
+            lines
+        };
+        let before = lines(&shown);
+        put(&shown, reversed(&mock::at(60, 9)));
+        assert_eq!(
+            lines(&shown),
+            before,
+            "a line is routed by the keys of its ends"
+        );
+    }
+
+    #[test]
+    fn a_join_and_a_leave_keep_the_order_of_the_others() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let before = line_keys(&shown, size);
+        let base = mock::at(60, 9);
+
+        let mut left = base.clone();
+        let gone = left.peers.remove(2).key;
+        left.links.clear();
+        left.tasks.clear();
+        left.log.clear();
+        put(&shown, left.clone());
+        let rest: Vec<String> = before.iter().filter(|key| **key != gone).cloned().collect();
+        assert_eq!(line_keys(&shown, size), rest, "one left");
+
+        let mut newcomer = base.peers[2].clone();
+        "newcomer".clone_into(&mut newcomer.key);
+        left.peers.insert(1, newcomer);
+        put(&shown, left);
+        let mut after = line_keys(&shown, size);
+        after.retain(|key| key != "newcomer");
+        assert_eq!(after, rest, "one came");
+    }
+
+    #[test]
+    fn a_new_width_places_the_cards_anew() {
+        let shown = shown_at(60);
+        let wide = places(&shown, (150, 60));
+        let narrow = places(&shown, (60, 60));
+        assert_ne!(wide, narrow, "the cards are placed for the width");
+        assert!(
+            narrow
+                .values()
+                .all(|(left, _, width, _)| left + width <= 56),
+            "no card leaves the narrow window"
+        );
+        assert_eq!(places(&shown, (150, 60)), wide, "and back");
+    }
+
+    #[test]
+    fn the_harness_that_comes_late_is_read_and_a_later_change_is_cut() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let mut early = mock::at(60, 3);
+        for peer in &mut early.peers {
+            peer.harness = None;
+            peer.model = None;
+        }
+        put(&shown, early);
+        let before = places(&shown, size);
+        let mut told = mock::at(60, 3);
+        told.peers[1].model = Some("a model with a long name".to_owned());
+        put(&shown, told.clone());
+        let after = places(&shown, size);
+        assert_ne!(after, before, "the card of the first arrival grows");
+        told.peers[1].model = Some("x".to_owned());
+        put(&shown, told);
+        assert_eq!(places(&shown, size), after, "a later change moves nothing");
     }
 }

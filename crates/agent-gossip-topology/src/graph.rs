@@ -151,8 +151,8 @@ const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
 pub(crate) const CHAT: char = '\u{f0ede}';
 
-/// The rows of a card are the same for each peer. A peer with an open task has one more, with the
-/// progress.
+/// The rows of a card are the same for each peer, the last one with the progress of its open
+/// tasks.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
     let is_observer = card.peer == 0;
@@ -218,8 +218,11 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
             status,
         ]
     };
-    if let Some(percent) = topology.progress(card.peer) {
-        rows.push(plain(TASKS, &dots(percent)));
+    // The row is there with no open task too: a card keeps its height.
+    if !is_observer {
+        let progress = topology.progress(card.peer);
+        let progress = progress.map_or_else(|| "–".to_owned(), dots);
+        rows.push(plain(TASKS, &progress));
     }
     View::div(props, rows)
 }
@@ -227,8 +230,9 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
 /// The ping of a peer, or for how long it is quiet.
 pub(crate) fn status(peer: &Peer) -> String {
     match (peer.quiet, peer.ping) {
-        (Some(quiet), _) => format!("quiet {}", span(quiet)),
-        (None, Some(ping)) => format!("{}ms", ping.clamp(0, 9999)),
+        // No longer a text than a card holds.
+        (Some(quiet), _) => format!("quiet {}", span(quiet.min(99 * 3600))),
+        (None, Some(ping)) => format!("{}ms", ping.clamp(0, 99_999)),
         // It joined a moment ago.
         (None, None) => "–".to_owned(),
     }
