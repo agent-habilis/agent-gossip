@@ -80,33 +80,51 @@ impl Layout {
         // with its name.
         let mut lanes = 0;
         while lanes == 0 || width - 2 * LANE * lanes >= widest {
-            let lines = lines(&layers, (&widths, &heights), width, lanes);
-            let missing = |layout: &Self| (layout.undrawn, layout.unnamed);
-            // The links that found no room go first in the next try.
-            let mut first = Vec::new();
-            for _ in 0..TRIES {
-                let layout = Router::new(lines.clone(), width).route(topology, &first);
-                if missing(&layout) == (0, 0) {
-                    return layout;
-                }
-                let named = |link: usize| {
-                    let mut routes = layout.routes.iter();
-                    routes.any(|route| route.link == link && route.label.is_some())
-                };
-                let failed = (0..topology.links.len()).filter(|link| !named(*link));
-                let failed: Vec<usize> = failed.collect();
-                if best
-                    .as_ref()
-                    .is_none_or(|old| missing(&layout) < missing(old))
-                {
-                    best = Some(layout);
-                }
-                first.retain(|link| !failed.contains(link));
-                first.splice(0..0, failed);
+            let cards = lines(&layers, (&widths, &heights), width, lanes);
+            if let Some(layout) = Self::complete(topology, &cards, width, &mut best) {
+                return layout;
             }
             lanes += 1;
         }
         best.unwrap_or_default()
+    }
+
+    /// Routes the links over `cards` until all of them are drawn with their names. `best`
+    /// keeps the layout that misses the fewest.
+    fn complete(
+        topology: &Topology,
+        cards: &[Vec<Card>],
+        width: i32,
+        best: &mut Option<Self>,
+    ) -> Option<Self> {
+        let missing = |layout: &Self| (layout.undrawn, layout.unnamed);
+        // The links that found no room go first in the next try.
+        let mut first = Vec::new();
+        for _ in 0..TRIES {
+            let layout = Router::new(cards.to_vec(), width).route(topology, &first);
+            if missing(&layout) == (0, 0) {
+                return Some(layout);
+            }
+            let failed = layout.unnamed_links(topology.links.len());
+            if best
+                .as_ref()
+                .is_none_or(|old| missing(&layout) < missing(old))
+            {
+                *best = Some(layout);
+            }
+            first.retain(|link| !failed.contains(link));
+            first.splice(0..0, failed);
+        }
+        None
+    }
+
+    /// The links, of `count`, with no line or no name.
+    fn unnamed_links(&self, count: usize) -> Vec<usize> {
+        let named = |link: usize| {
+            let mut routes = self.routes.iter();
+            routes.any(|route| route.link == link && route.label.is_some())
+        };
+        (0..count).filter(|link| !named(*link)).collect()
     }
 }
 
@@ -130,25 +148,26 @@ fn layers(topology: &Topology) -> Vec<Vec<usize>> {
             alone.push(start);
             continue;
         }
-        let first = layers.len();
-        let mut queue = VecDeque::from([(start, first)]);
-        while let Some((peer, depth)) = queue.pop_front() {
-            if layers.len() <= depth {
-                layers.push(Vec::new());
-            }
-            layers[depth].push(peer);
-            for &other in &next_to[peer] {
-                if !seen[other] {
-                    seen[other] = true;
-                    queue.push_back((other, depth + 1));
-                }
-            }
-        }
+        walk(&next_to, start, (&mut seen, &mut layers));
     }
     if !alone.is_empty() {
         layers.push(alone);
     }
     layers
+}
+
+/// Adds the peers that `start` leads to, below the layers that are there.
+fn walk(next_to: &[Vec<usize>], start: usize, (seen, layers): (&mut [bool], &mut Vec<Vec<usize>>)) {
+    let mut queue = VecDeque::from([(start, layers.len())]);
+    while let Some((peer, depth)) = queue.pop_front() {
+        if layers.len() <= depth {
+            layers.push(Vec::new());
+        }
+        layers[depth].push(peer);
+        let new = next_to[peer].iter().copied();
+        let new = new.filter(|other| !std::mem::replace(&mut seen[*other], true));
+        queue.extend(new.map(|other| (other, depth + 1)));
+    }
 }
 
 /// A card is as wide as its longest text needs.
@@ -171,6 +190,16 @@ fn card_height(topology: &Topology, peer: usize) -> i32 {
     height + i32::from(topology.progress(peer).is_some())
 }
 
+/// The rows that a line of cards keeps for this one. The row of the progress is always free,
+/// so a task that starts or ends moves nothing.
+fn reserved_rows(card: &Card) -> i32 {
+    if card.peer == 0 {
+        card.height
+    } else {
+        CARD_HEIGHT + 1
+    }
+}
+
 /// The cards, line by line. Their `top` is still 0: it depends on the lines between them.
 fn lines(
     layers: &[Vec<usize>],
@@ -179,7 +208,7 @@ fn lines(
     lanes: i32,
 ) -> Vec<Vec<Card>> {
     let usable = width - 2 * LANE * lanes;
-    let mut lines: Vec<Vec<Card>> = Vec::new();
+    let mut rows: Vec<Vec<Card>> = Vec::new();
     for layer in layers {
         let mut line: Vec<Card> = Vec::new();
         let mut left = 0;
@@ -187,7 +216,7 @@ fn lines(
             // Only a window that is narrower than one card cuts it.
             let card_width = widths[*peer].min(width).max(1);
             if !line.is_empty() && left + card_width > usable {
-                lines.push(std::mem::take(&mut line));
+                rows.push(std::mem::take(&mut line));
                 left = 0;
             }
             line.push(Card {
@@ -199,15 +228,15 @@ fn lines(
             });
             left += card_width + GAP;
         }
-        lines.push(line);
+        rows.push(line);
     }
-    for line in &mut lines {
+    for line in &mut rows {
         let used = line.last().map_or(0, |card| card.left + card.width);
         for card in line {
             card.left += (width - used) / 2;
         }
     }
-    lines
+    rows
 }
 
 /// The columns of the name of `path` on a line that goes down in `column`.
@@ -270,6 +299,13 @@ impl Channel {
 
 /// The way of one link: the column in which it goes down in each channel, from the one below its
 /// upper card, and the column of its end.
+/// The place of the upper card of a net, and the path of its links.
+type Net = ((usize, usize), Path);
+
+/// The columns of a line, the column of its end, if it goes up again, and the path whose
+/// name it has.
+type Columns = (Vec<i32>, i32, bool, Option<Path>);
+
 struct Way {
     first: usize,
     columns: Vec<i32>,
@@ -287,6 +323,30 @@ impl Way {
     /// The last channel that it goes through.
     fn last(&self) -> usize {
         self.first + self.columns.len() - 1
+    }
+
+    /// From the row `from` to the row `to`, over the rows that its net has in each channel.
+    fn points(
+        &self,
+        (from, to): (i32, i32),
+        (tracks, starts): (&[BTreeMap<usize, i32>], &[i32]),
+    ) -> Vec<Point> {
+        let mut column = self.columns[0];
+        let mut points = vec![(column, from)];
+        let nexts = self.columns[1..].iter().chain([&self.end]);
+        for (next, channel) in nexts.zip(self.first..) {
+            let line = tracks[channel]
+                .get(&self.net)
+                .map(|track| starts[channel] + 1 + track);
+            points.extend(
+                line.into_iter()
+                    .flat_map(|line| [(column, line), (*next, line)]),
+            );
+            column = *next;
+        }
+        points.push((column, to));
+        points.dedup();
+        points
     }
 }
 
@@ -321,7 +381,7 @@ impl Router {
     /// The links of one upper card with one path are a net: they share their lines.
     /// The nets with a link of `first` are the first to take their columns.
     fn route(mut self, topology: &Topology, first: &[usize]) -> Layout {
-        let mut nets: BTreeMap<((usize, usize), Path), Vec<(usize, usize)>> = BTreeMap::new();
+        let mut nets: BTreeMap<Net, Vec<(usize, usize)>> = BTreeMap::new();
         for (index, link) in topology.links.iter().enumerate() {
             let (one, two) = link.ends;
             let (upper, lower) = if self.places[&one] < self.places[&two] {
@@ -353,7 +413,7 @@ impl Router {
             targets.sort_by_key(|(target, _)| self.places[target]);
             let mut trunk = Vec::new();
             for (target, link) in targets {
-                match self.way(net, place, (target, path), &mut trunk) {
+                match self.way(place, (target, path), (net, &mut trunk)) {
                     Some((columns, end, back_up, named)) => ways.push(Way {
                         first: place.0,
                         columns,
@@ -375,11 +435,10 @@ impl Router {
     /// the net has already, one for each channel.
     fn way(
         &mut self,
-        net: usize,
         place: (usize, usize),
         (target, path): (usize, Path),
-        trunk: &mut Vec<i32>,
-    ) -> Option<(Vec<i32>, i32, bool, Option<Path>)> {
+        (net, trunk): (usize, &mut Vec<i32>),
+    ) -> Option<Columns> {
         let (first, index) = place;
         let to = self.places[&target];
         let back_up = to.0 == first;
@@ -387,7 +446,7 @@ impl Router {
         let goal = self.lines[to.0][to.1].center();
         if trunk.is_empty() {
             let card = &self.lines[first][index];
-            let column = self.port(card, card.center(), first, (net, None))?;
+            let column = self.port(card, (card.center(), first), (net, None))?;
             self.channels[first].take(column, net);
             trunk.push(column);
         }
@@ -417,16 +476,16 @@ impl Router {
             if inside && !back_up { above } else { goal }
         } else {
             // Side by side, so that there is room for each name.
-            let place = arrivals.iter().position(|upper| *upper == source);
-            let place = i32::try_from(place.unwrap_or(0)).unwrap_or(0) + 1;
+            let at = arrivals.iter().position(|upper| *upper == source);
+            let at = i32::try_from(at.unwrap_or(0)).unwrap_or(0) + 1;
             let count = i32::try_from(arrivals.len()).unwrap_or(1);
-            card.left + card.width * place / (count + 1)
+            card.left + card.width * at / (count + 1)
         };
-        let with_name = self.port(card, near, last, (net, Some(path)));
+        let with_name = self.port(card, (near, last), (net, Some(path)));
         let (end, named) = match with_name {
             Some(end) => (end, Some(path)),
             // A line with no name is better than no line.
-            None => (self.port(card, near, last, (net, None))?, None),
+            None => (self.port(card, (near, last), (net, None))?, None),
         };
         self.channels[last].take(end, net);
         for column in label_columns(named, end) {
@@ -439,8 +498,7 @@ impl Router {
     fn port(
         &self,
         card: &Card,
-        near: i32,
-        channel: usize,
+        (near, channel): (i32, usize),
         (net, path): (usize, Option<Path>),
     ) -> Option<i32> {
         (card.left + 1..card.left + card.width - 1)
@@ -484,18 +542,10 @@ impl Router {
         let mut row = 0;
         let count = self.lines.len();
         for (index, (cards, channel)) in self.lines.iter_mut().zip(&self.channels).enumerate() {
-            let mut height = 0;
-            for card in cards {
+            for card in cards.iter_mut() {
                 card.top = row;
-                // The row of the progress is always free, so a task that starts or ends moves nothing.
-                let most = if card.peer == 0 {
-                    card.height
-                } else {
-                    CARD_HEIGHT + 1
-                };
-                height = height.max(most);
             }
-            row += height;
+            row += cards.iter().map(reserved_rows).max().unwrap_or(0);
             starts.push(row);
             let (mut rows, used) = channel.tracks();
             // One row for the names at the cards above, and one for those at the cards below, so
@@ -505,8 +555,8 @@ impl Router {
                 ways.any(|way| way.named.is_some() && way.back_up == back_up && way.last() == index)
             };
             let above = i32::from(has_names(true));
-            for row in rows.values_mut() {
-                *row += above;
+            for track in rows.values_mut() {
+                *track += above;
             }
             tracks.push(rows);
             row += match (channel.spans.is_empty(), index + 1 == count) {
@@ -524,33 +574,17 @@ impl Router {
             card.top + card.height
         };
         let routes = ways.iter().map(|way| {
-            let mut points = vec![(way.columns[0], below(way.ends.0))];
-            let mut channel = way.first;
-            let nexts = way.columns[1..].iter().chain([&way.end]);
-            let mut column = way.columns[0];
-            for next in nexts {
-                if let Some(track) = tracks[channel].get(&way.net) {
-                    let line = starts[channel] + 1 + track;
-                    points.extend([(column, line), (*next, line)]);
-                }
-                column = *next;
-                channel += 1;
-            }
             let end = if way.back_up {
                 below(way.ends.1)
             } else {
-                self.lines[channel][0].top - 1
+                self.lines[way.last() + 1][0].top - 1
             };
-            points.push((column, end));
-            points.dedup();
+            let label_row = if way.back_up { end + 1 } else { end - 1 };
             Route {
-                points,
+                points: way.points((below(way.ends.0), end), (&tracks, &starts)),
                 ends: way.ends,
                 link: way.link,
-                label: way.named.map(|_| {
-                    let row = if way.back_up { end + 1 } else { end - 1 };
-                    (way.end, row)
-                }),
+                label: way.named.map(|_| (way.end, label_row)),
             }
         });
         Layout {

@@ -144,7 +144,7 @@ fn lit(length: usize, tick: i32) -> Range<usize> {
 fn wave(value: &str, color: Color, tick: i32) -> View {
     let chars: Vec<char> = value.chars().collect();
     let lit = lit(chars.len(), tick);
-    let part = |color, chars: &[char]| text(color, &chars.iter().collect::<String>());
+    let part = |shade, run: &[char]| text(shade, &run.iter().collect::<String>());
     let parts = vec![
         part(Color::White, &chars[..lit.start]),
         part(color, &chars[lit.clone()]),
@@ -194,7 +194,7 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
     for (task, place) in shown.iter().zip(0..) {
         // The rows do not wave in step, and with no daemon nothing is live.
         let tick = topology.lost.map_or(tick + place * 7, |_| 0);
-        rows.push(task_row(task, &ends(task), peers, has_age, tick));
+        rows.push(task_row(task, &ends(task), (peers, has_age), tick));
     }
     if rows.is_empty() {
         rows.push(text(Color::BrightBlack, "no tasks"));
@@ -206,8 +206,7 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
 fn task_row(
     task: &Task,
     (sender, worker): &(String, String),
-    peers: u16,
-    has_age: bool,
+    (peers, has_age): (u16, bool),
     tick: i32,
 ) -> View {
     let value = state_text(task);
@@ -215,8 +214,12 @@ fn task_row(
         TaskState::Done => text(Color::BrightGreen, &value),
         TaskState::Failed | TaskState::Canceled => text(Color::BrightRed, &value),
         TaskState::Working => wave(&value, Color::BrightGreen, tick),
-        state if state.needs_attention() => text(Color::BrightYellow, &value),
-        _ => wave(&value, Color::BrightBlack, tick),
+        TaskState::Question
+        | TaskState::Result
+        | TaskState::WaitingUser
+        | TaskState::Parked
+        | TaskState::Overdue => text(Color::BrightYellow, &value),
+        TaskState::Waiting => wave(&value, Color::BrightBlack, tick),
     };
     let (peer, plain, label) = if task.state.is_open() {
         (Color::BrightBlue, Color::Inherit, Color::White)
@@ -340,16 +343,26 @@ pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32)
     pill
 }
 
+/// What the footer tells about the window.
+pub(crate) struct Footer {
+    /// The links that the graph does not show.
+    pub undrawn: usize,
+    pub columns: i32,
+    /// The place of the scroll, in percent.
+    pub progress: Option<i32>,
+    /// One box fills the window.
+    pub is_full: bool,
+}
+
 /// The keys or the facts about the selected peer, and the place of the scroll. A graph that is not complete says
 /// so.
-pub(crate) fn footer(
-    topology: &Topology,
-    undrawn: usize,
-    columns: i32,
-    progress: Option<i32>,
-    focus: Option<usize>,
-    is_full: bool,
-) -> View {
+pub(crate) fn footer(topology: &Topology, focus: Option<usize>, shown: &Footer) -> View {
+    let Footer {
+        undrawn,
+        columns,
+        progress,
+        is_full,
+    } = *shown;
     let mut right = String::new();
     if undrawn > 0 {
         right = format!("{undrawn} links not drawn ");

@@ -112,12 +112,12 @@ impl Topology {
             if at == 0 && from != 0 {
                 continue;
             }
-            for next in self.neighbors(at) {
-                if next != from && before[next].is_none() {
-                    before[next] = Some(at);
-                    queue.push_back(next);
-                }
+            let mut new = self.neighbors(at);
+            new.retain(|next| *next != from && before[*next].is_none());
+            for next in &new {
+                before[*next] = Some(at);
             }
+            queue.extend(new);
         }
         let mut route = vec![to];
         let mut at = to;

@@ -242,8 +242,8 @@ fn flow(topology: &mut Topology) {
 
 fn stop(label: &str, step: i32) -> Option<TaskState> {
     let mut stops = STOPS.iter();
-    let stop = stops.find(|(task, _, from, to)| *task == label && (*from..*to).contains(&step));
-    stop.map(|(_, state, ..)| *state)
+    let found = stops.find(|(task, _, from, to)| *task == label && (*from..*to).contains(&step));
+    found.map(|(_, state, ..)| *state)
 }
 
 fn tasks(step: i32, count: usize) -> Vec<Task> {
@@ -253,7 +253,7 @@ fn tasks(step: i32, count: usize) -> Vec<Task> {
     let tasks = started.rev().map(|&(from, to, label, start, end, last)| {
         // The steps with work in them, up to one step.
         let work = |until: i32| {
-            let steps = (start + PICKUP..until).filter(|step| stop(label, *step).is_none());
+            let steps = (start + PICKUP..until).filter(|at| stop(label, *at).is_none());
             i32::try_from(steps.count()).unwrap_or(0)
         };
         let state = if step >= end {
@@ -318,7 +318,12 @@ fn log(step: i32, size: usize) -> Vec<Event> {
                 TaskState::Result => ("result", from, "approved"),
                 TaskState::WaitingUser => ("asks user", to, "goes on"),
                 TaskState::Parked => ("parked", to, "goes on"),
-                _ => ("overdue", to, "goes on"),
+                TaskState::Overdue
+                | TaskState::Waiting
+                | TaskState::Working
+                | TaskState::Done
+                | TaskState::Failed
+                | TaskState::Canceled => ("overdue", to, "goes on"),
             };
             task(*at, EventKind::Problem, to, action);
             task(*until, EventKind::Task, next, then);
@@ -326,7 +331,14 @@ fn log(step: i32, size: usize) -> Vec<Event> {
         match last {
             TaskState::Failed => task(end, EventKind::Problem, to, "failed"),
             TaskState::Canceled => task(end, EventKind::Task, from, "canceled"),
-            _ => task(end, EventKind::Task, to, "done"),
+            TaskState::Done
+            | TaskState::Waiting
+            | TaskState::Working
+            | TaskState::Question
+            | TaskState::Result
+            | TaskState::WaitingUser
+            | TaskState::Parked
+            | TaskState::Overdue => task(end, EventKind::Task, to, "done"),
         }
     }
     events.retain(|(at, _, peer, ..)| *at <= step && *peer < size);
@@ -349,6 +361,17 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{LENGTH, SIZES, at};
+    use crate::model::{Task, Topology};
+
+    /// The links on the way of `task`, each from its lower peer.
+    fn hops_of(topology: &Topology, task: &Task) -> Vec<(usize, usize)> {
+        let route = topology.route(task.sender, task.worker);
+        assert!(route.len() > 1, "no way for {task:?}");
+        assert!(!route.contains(&0), "through the observer: {task:?}");
+        let hops = route.windows(2);
+        hops.map(|hop| (hop[0].min(hop[1]), hop[0].max(hop[1])))
+            .collect()
+    }
 
     #[test]
     fn a_link_flows_exactly_while_it_is_on_the_way_of_an_open_task() {
@@ -356,16 +379,10 @@ mod tests {
             for step in 0..LENGTH {
                 let topology = at(step, size);
                 let mut expected = BTreeSet::new();
-                for task in topology.tasks.iter().filter(|task| task.state.is_open()) {
-                    let route = topology.route(task.sender, task.worker);
-                    assert!(route.len() > 1, "no way for {task:?}");
-                    assert!(!route.contains(&0), "through the observer: {task:?}");
-                    let hops = route.windows(2);
-                    expected.extend(hops.map(|hop| (hop[0].min(hop[1]), hop[0].max(hop[1]))));
-                }
-                if topology.lost.is_some() {
-                    expected.clear();
-                }
+                let open = topology.tasks.iter().filter(|task| task.state.is_open());
+                expected.extend(open.flat_map(|task| hops_of(&topology, task)));
+                // With no daemon nothing flows.
+                expected.retain(|_| topology.lost.is_none());
                 let flowing = topology.links.iter().filter(|link| link.sender.is_some());
                 let flowing: BTreeSet<_> = flowing.map(|link| link.ends).collect();
                 assert_eq!(flowing, expected, "{size} peers at step {step}");
