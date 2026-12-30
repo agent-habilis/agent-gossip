@@ -395,22 +395,37 @@ pub(crate) fn name_previous_result(
     update
 }
 
-/// The seq of the result before the leg with `metadata`, when the worker names one: 0 says that there is none. A
-/// name that is no seq before this one says nothing, as no name does.
+/// The seq of the result before the leg with `metadata`, when the worker names one: 0 says that there
+/// is none. A name that is no seq before this one says nothing, as no name does.
 pub(crate) fn previous_result(
     metadata: Option<&serde_json::Value>,
     task_id: &TaskId,
 ) -> Option<u64> {
+    named_result(metadata, task_id, |named, seq| named < seq)
+}
+
+/// The seq of the last result of the worker, as the snapshot with `metadata` of a task that is over
+/// names it. The snapshot states the last leg of the worker, which is that result when the sender
+/// ended the task.
+pub(crate) fn last_result(metadata: &serde_json::Value, task_id: &TaskId) -> Option<u64> {
+    named_result(Some(metadata), task_id, |named, seq| named <= seq)
+}
+
+fn named_result(
+    metadata: Option<&serde_json::Value>,
+    task_id: &TaskId,
+    can_name: fn(u64, u64) -> bool,
+) -> Option<u64> {
     let metadata = metadata?;
     let seq = metadata.get(META_SEQ)?.as_u64()?;
     let raw = metadata.get(META_PREV_RESULT)?;
-    let named = raw.as_u64().filter(|named| *named < seq);
+    let named = raw.as_u64().filter(|named| can_name(*named, seq));
     if named.is_none() {
         tracing::warn!(
             target: "agent_gossip::a2a",
             %task_id,
             seq,
-            "a leg names no earlier one as the result before it: a lost one stays unseen"
+            "the seq of the last result cannot be true: a lost one stays unseen"
         );
     }
     named
@@ -766,9 +781,9 @@ mod tests {
     use super::{
         BeatExtras, Frame, Progress, StatusUpdateParams, approved_result, artifact_seq,
         artifact_update, beat_metadata_with_extras, broadcast_payload, compose_broadcast,
-        compose_msg, display_text, leg_progress, msg_payload, name_previous_result, payload_body,
-        previous_result, send_message_payload, status_metadata, status_seq, status_update,
-        status_waiting, waiting_metadata,
+        compose_msg, display_text, last_result, leg_progress, msg_payload, name_previous_result,
+        payload_body, previous_result, send_message_payload, status_metadata, status_seq,
+        status_update, status_waiting, waiting_metadata,
     };
     use crate::a2a::approval_verdict::ApprovedResult;
     use crate::a2a::extensions::META_PREV_RESULT;
@@ -1097,6 +1112,17 @@ mod tests {
             let metadata = update.metadata.get_or_insert_default();
             metadata[META_PREV_RESULT] = name.clone();
             assert_eq!(named(&update), expected, "{name}");
+        }
+    }
+
+    /// When the sender ends the task, the last leg of the worker can be its result. The snapshot then
+    /// names its own seq, and that is no fault of the worker.
+    #[test]
+    fn a_snapshot_can_name_its_own_seq_as_the_last_result() {
+        let task_id = TaskId::random();
+        for (name, expected) in [(0, Some(0)), (5, Some(5)), (6, Some(6)), (7, None)] {
+            let metadata = serde_json::json!({ "mesh:seq": 6, "mesh:prev_result": name });
+            assert_eq!(last_result(&metadata, &task_id), expected, "{name}");
         }
     }
 
