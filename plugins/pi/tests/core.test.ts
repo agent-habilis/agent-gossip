@@ -224,7 +224,6 @@ describe('task board', () => {
   test('each state reads as the side that sees it', () => {
     expect(badgeOf({ state: 'submitted', label: 'Compute 10!' })).toMatchObject({
       counterparty: 'p',
-      direction: 'sent',
       badge: 'waiting',
       status: 'open',
       label: 'Compute 10!',
@@ -260,7 +259,7 @@ describe('widgetLines', () => {
     const lines = widgetLines(room, boardWithTask(), shown, 0) ?? [];
     expect(lines[1]).toBe('');
     expect(lines[2]).toBe('0/1 tasks done · 1 in progress');
-    expect(lines[3]).toBe('🔄 → <p>  working  fix');
+    expect(lines[3]).toBe('🔄 <p>  working  fix');
   });
   test('AGENT_GOSSIP_HIDE_HEADER leaves only the tasks, with no blank line and the 💬 mark', () => {
     expect(widgetLines(room, emptyBoard(), { header: true, taskList: false }, 0)).toBeUndefined();
@@ -288,9 +287,9 @@ describe('widgetLines', () => {
     };
     const rows = (widgetLines(null, board, shown, 0, 80, paint) ?? []).slice(1);
     const closed = rows.find((line) => line.includes('✅'));
-    expect(closed).toBe('<d>✅ → <q>  </d><s>done      </s><d>done</d>');
-    expect(rows.find((line) => line.includes('❌'))).toBe('<d>❌ → <r>  </d><e>canceled  </e><d>gone</d>');
-    expect(rows.find((line) => line.includes('🔄')), 'only the nickname of an open row has the accent').toContain('🔄 → <a><p></a>');
+    expect(closed).toBe('<d>✅ <q>  </d><s>done      </s><d>done</d>');
+    expect(rows.find((line) => line.includes('❌'))).toBe('<d>❌ <r>  </d><e>canceled  </e><d>gone</d>');
+    expect(rows.find((line) => line.includes('🔄')), 'an open row keeps its accent').toContain('<a><p></a>');
   });
   test('both hidden clears the widget', () => {
     expect(widgetLines(room, boardWithTask(), { header: true, taskList: true }, 0)).toBeUndefined();
@@ -348,7 +347,7 @@ describe('shimmer', () => {
   });
   test('an overdue task, a wait and a warning, waves a band of the warning color', () => {
     const rows = rowsOverACycle(boardOf(row('o', { label: 'fix', overdue: true })));
-    expect(rows.some((row) => row.startsWith('⌛️ → <p>  ') && row.includes('<w>'))).toBe(true);
+    expect(rows.some((row) => row.startsWith('⌛️ <p>  ') && row.includes('<w>'))).toBe(true);
     expect(rows.some((row) => row.includes('<s>'))).toBe(false);
   });
 });

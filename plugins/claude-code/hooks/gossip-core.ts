@@ -107,8 +107,6 @@ export interface TrackedTask {
   taskId: string;
   gossip: string;
   counterparty: string;
-  /** `sent`: the counterparty does the work. `received`: this agent does. */
-  direction: TaskRow['direction'];
   label: string;
   /** The word the row shows for its state; on an ended task, how it ended: failed, rejected, canceled or timed out. */
   badge: string;
@@ -500,7 +498,6 @@ export function trackedTaskOf(row: TaskRow, gossip: string, rank: number): Track
     taskId: row.id,
     gossip,
     counterparty: row.peer || 'peer',
-    direction: row.direction,
     label: (row.label || row.id).replace(/\s+/g, ' ').trim(),
     progress: typeof row.progress === 'number' ? Math.max(0, Math.min(100, Math.round(row.progress))) : undefined,
     updatedAt: rank,
@@ -654,18 +651,11 @@ export function taskState(task: TrackedTask): { shimmer: string; rest: string } 
   return { shimmer: '●'.repeat(filled) + '○'.repeat(PROGRESS_DOTS - filled), rest: '' };
 }
 
-/** An arrow from the sender of a task to its worker, before the peer: to the peer, or from it to this agent. */
-function taskArrow(task: TrackedTask): string {
-  return task.direction === 'received' ? '← ' : '→ ';
-}
-
 /** One row of the task list, cut into the cells a plugin paints. */
 export interface TaskRowCells {
   task: TrackedTask;
   /** The status icon and the space after it: an emoji of 2 cells, so 3 cells. */
   icon: string;
-  /** The arrow of the task and the space after it: 2 cells, in the color of plain text. */
-  arrow: string;
   /** `<nick>`, padded to the widest nickname of the list, and the gap after it. */
   nick: string;
   /** The part of the state that waves while the task is open. */
@@ -694,13 +684,12 @@ export function layoutTaskRows(tasks: readonly TrackedTask[], columns: number, t
   const cells = tasks.map((task) => ({ task, nick: formatNickRef(task.counterparty), state: taskState(task) }));
   const nickWidth = Math.max(0, ...cells.map((cell) => cellWidth(cell.nick)));
   const stateWidth = Math.max(0, ...cells.map((cell) => cellWidth(cell.state.shimmer + cell.state.rest)));
-  const labelWidth = Math.max(8, columns - 3 - 2 - nickWidth - COLUMN_GAP.length - stateWidth - COLUMN_GAP.length);
+  const labelWidth = Math.max(8, columns - 3 - nickWidth - COLUMN_GAP.length - stateWidth - COLUMN_GAP.length);
   return cells.map(({ task, nick, state }) => {
     const rowTick = tick + taskTickOffset(task.taskId);
     return {
       task,
       icon: `${getTaskIcon(task)} `,
-      arrow: taskArrow(task),
       nick: padCells(nick, nickWidth) + COLUMN_GAP,
       stateShimmer: state.shimmer,
       tick: rowTick,
@@ -712,7 +701,7 @@ export function layoutTaskRows(tasks: readonly TrackedTask[], columns: number, t
 
 export function formatTaskRow(task: TrackedTask): string {
   return layoutTaskRows([task], Number.MAX_SAFE_INTEGER)
-    .map((row) => `${row.icon}${row.arrow}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`)
+    .map((row) => `${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`)
     .join('');
 }
 

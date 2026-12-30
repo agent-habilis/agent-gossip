@@ -112,11 +112,11 @@ export function widgetLines(
       if (row.task.status !== 'open') {
         // A closed row stays dim, its nick too, but for its state, which reads at a glance: done green, ended red.
         const state = (row.task.status === 'done' ? paint.success : paint.error)(row.stateRest);
-        lines.push(`${paint.dim(`${row.icon}${row.arrow}${row.nick}`)}${state}${paint.dim(row.label)}`);
+        lines.push(`${paint.dim(`${row.icon}${row.nick}`)}${state}${paint.dim(row.label)}`);
         continue;
       }
       lines.push(
-        `${row.icon}${row.arrow}${paint.accent(row.nick.trimEnd())}${row.nick.slice(row.nick.trimEnd().length)}${shimmer}${row.stateRest}${row.label}`,
+        `${row.icon}${paint.accent(row.nick.trimEnd())}${row.nick.slice(row.nick.trimEnd().length)}${shimmer}${row.stateRest}${row.label}`,
       );
     }
     if (overflowFooter) lines.push(paint.dim(overflowFooter));
