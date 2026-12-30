@@ -3403,6 +3403,35 @@ mod live_holder_tests {
 }
 
 #[cfg(test)]
+mod worker_end_tests {
+    use habilis_network::protocol::MeshId;
+
+    use super::{StatusLegParams, worker_status_leg};
+    use crate::a2a::worker_leg::WorkerLeg;
+    use crate::a2a::{TaskId, TaskState, Waiting};
+
+    /// The peer can see a lost result only from this key: no other leg follows an end.
+    #[test]
+    fn the_end_that_a_worker_sends_names_its_last_result() {
+        let note = Some(String::from("done"));
+        let leg = WorkerLeg::parse(TaskState::Completed, note, None, Waiting::Nobody)
+            .expect("an end needs no progress");
+        let update = worker_status_leg(StatusLegParams {
+            mesh: &MeshId::from("test"),
+            task_id: &TaskId::random(),
+            leg: &leg,
+            seq: 3,
+            last_result: Some(2),
+        });
+        let metadata = update.metadata.expect("a worker leg has a seq");
+        assert_eq!(
+            metadata["mesh:prev_result"], 2,
+            "the peer would miss result 2"
+        );
+    }
+}
+
+#[cfg(test)]
 mod open_task_gate_tests {
     use std::collections::HashMap;
     use std::time::Instant;

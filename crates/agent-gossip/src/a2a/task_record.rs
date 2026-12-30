@@ -3758,6 +3758,25 @@ mod tests {
         );
     }
 
+    /// A sender that lost the end too learns of the result from `GetTask`. An open task names none: its
+    /// next result or its end does.
+    #[test]
+    fn a_held_task_names_its_last_result_when_it_is_over() {
+        use habilis_network::protocol::MeshId;
+
+        let mut tasks = task_we_serve(Instant::now());
+        ingest_own(&mut tasks, Some(TaskState::Working), 2);
+        ingest_own(&mut tasks, None, 3);
+        for (end, named) in [(None, None), (Some(TaskState::Completed), Some(3))] {
+            if end.is_some() {
+                ingest_own(&mut tasks, end, 4);
+            }
+            let answer = rpc_error::task_object(&tid(), &tasks[&tid()], &MeshId::from("test"));
+            let shown = answer["metadata"]["mesh:prev_result"].as_u64();
+            assert_eq!(shown, named, "GetTask after {end:?}");
+        }
+    }
+
     /// Only an end that this node sends again needs its text: the peer sent the other ones.
     #[test]
     fn a_reaped_task_keeps_no_text_of_an_end_that_the_peer_made() {
