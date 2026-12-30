@@ -126,8 +126,8 @@ impl Pill {
     }
 }
 
-/// The cells that the sides of a name box take.
-pub(crate) const BOX_SIDES: usize = 2;
+/// The cells of a name box that are not its name: the sides, the icon and the space after it.
+pub(crate) const BOX_SIDES: usize = 4;
 
 /// The rows of a name box.
 pub(crate) const BOX_ROWS: i32 = 3;
@@ -142,10 +142,15 @@ pub(crate) enum Joint {
 }
 
 /// A text in a round box with no padding.
-pub(crate) fn name_box(border: (Color, Attrs), name: (Color, Attrs, &str), joint: Joint) -> View {
+pub(crate) fn name_box(
+    border: (Color, Attrs),
+    (icon_color, icon): (Color, char),
+    name: (Color, Attrs, &str),
+    joint: Joint,
+) -> View {
     let (color, attrs) = border;
     let (name_color, name_attrs, value) = name;
-    let inner = width::string_width(value);
+    let inner = BOX_SIDES - 2 + width::string_width(value);
     let edge = |left: char, joined: char, right: char| {
         let is_joined = |at| matches!(joint, Joint::Ends(joint) if joint == at);
         let middle = (0..inner).map(|at| if is_joined(at) { joined } else { '─' });
@@ -160,6 +165,7 @@ pub(crate) fn name_box(border: (Color, Attrs), name: (Color, Attrs, &str), joint
         0,
         vec![
             styled(color, attrs, left),
+            styled(icon_color, Attrs::DIM, &format!("{icon} ")),
             styled(name_color, name_attrs, value),
             styled(color, attrs, right),
         ],

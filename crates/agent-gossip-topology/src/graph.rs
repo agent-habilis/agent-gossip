@@ -120,12 +120,18 @@ fn link_label(route: &Route, link: &Link, light: Light) -> View {
         Light::Color => (path_color(path), Attrs::NONE),
         Light::Dim => (Color::BrightBlack, Attrs::DIM),
     };
+    // As the icon of a card, unless the box has the color of its line.
+    let icon = match light {
+        Light::Plain => Color::White,
+        Light::Color => path_color(path),
+        Light::Dim => Color::BrightBlack,
+    };
     let joint = if label.is_flat {
         Joint::Sides
     } else {
         Joint::Ends(usize::try_from(label.column - first - 1).unwrap_or(0))
     };
-    let boxed = name_box(border, (color, attrs, path.label()), joint);
+    let boxed = name_box(border, (icon, LINK), (color, attrs, path.label()), joint);
     at((first, label.row - BOX_ROWS / 2), boxed)
 }
 
@@ -157,6 +163,7 @@ pub(crate) const PEER: char = '\u{f167a}';
 const OBSERVER: char = '\u{f0208}';
 const HARNESS: char = '\u{f018d}';
 const MODEL: char = '\u{f01a7}';
+const LINK: char = '\u{f0318}';
 const PING: char = '\u{f0430}';
 const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';

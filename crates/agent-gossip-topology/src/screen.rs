@@ -782,7 +782,13 @@ mod tests {
         };
         assert_eq!(cells(row - 1), border('╭', top, '╮'), "{route:?}");
         let name = link.path.label();
-        assert_eq!(cells(row), format!("{left}{name}{right}"), "{route:?}");
+        assert_eq!(
+            cells(row),
+            format!("{left}\u{f0318} {name}{right}"),
+            "{route:?}"
+        );
+        let icon = cell(columns.start + 1, row);
+        assert!(buffer.attrs[icon] & 2 != 0, "an icon is dim: {route:?}");
         assert_eq!(cells(row + 1), border('╰', bottom, '╯'), "{route:?}");
         // The end of a line has its color; a line that moves has dots of another.
         let (end, last) = route.points[route.points.len() - 1];
@@ -1040,7 +1046,7 @@ mod tests {
     #[test]
     fn all_that_does_not_belong_to_the_selected_peer_is_dim() {
         const DIM: u8 = 2;
-        let size = (120, 120);
+        let size = (120, 200);
         let shown = shown_at(60);
         shown.set_selected(Some(3));
         let buffer = paint(&shown, size);
@@ -1067,7 +1073,7 @@ mod tests {
 
     #[test]
     fn only_the_selected_card_has_the_color_of_the_selection() {
-        let size = (120, 120);
+        let size = (120, 200);
         let shown = shown_at(60);
         for peer in [0, 3, 8] {
             shown.set_selected(Some(peer));
@@ -1096,7 +1102,7 @@ mod tests {
 
     #[test]
     fn each_card_shows_the_ping_or_for_how_long_the_peer_is_quiet() {
-        let size = (120, 120);
+        let size = (120, 200);
         for step in [2, 60] {
             let screen = rows(step, 9, size);
             let topology = mock::at(step, 9);
