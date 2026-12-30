@@ -1,7 +1,6 @@
-# The components of the two terminal crates are generators, so that a component keeps its state in
-# its locals. `.cargo/config.toml` sets RUSTC_BOOTSTRAP for these two crates only.
-feature|crates/agent-gossip-topology/src/lib.rs|1|A component of the screen is a native generator.
-feature|crates/visage-tui/src/lib.rs|1|A component is a native generator, which keeps its locals between renders.
+# `coroutines` only, in these two crates. `.cargo/config.toml` sets RUSTC_BOOTSTRAP for them only.
+feature|crates/agent-gossip-topology/src/lib.rs|1|visage-tui is a generator-based library, copied from agent-graph, and the project has 1 Rust version that has yields and Kani.
+feature|crates/visage-tui/src/lib.rs|1|visage-tui is a generator-based library, copied from agent-graph, and the project has 1 Rust version that has yields and Kani.
 # `Attrs` is a set of flags, and `|` joins them.
 operator|crates/visage-tui/src/style.rs|1|A flag set joins flags.
 # Both functions keep the list in the `View` that they return.
