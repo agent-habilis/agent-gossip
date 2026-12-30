@@ -44,7 +44,8 @@ These make the next build slow:
 
 In a new worktree, before its first build, run `cargo task warm <worktree>`
 from a checkout that is built. It copies the target folder, so the worktree
-builds no dependency again. Never copy `target` by hand: cargo trusts the age of
+builds no dependency again. On 1 Mac, `warm` and the first `quick` took about
+48 s in place of about 144 s (1 run each). Never copy `target` by hand: cargo trusts the age of
 a file, so a copied build of a workspace crate can pass for a build of other
 sources, and a red test then shows green.
 
