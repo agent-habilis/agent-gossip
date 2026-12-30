@@ -681,6 +681,11 @@ async fn an_approval_that_the_overlay_lost_is_sent_again() {
             .is_some_and(|text| text.ends_with("send the approval again if no end comes")),
         "the initiator must learn that the approval is open: {lost}"
     );
+    worker
+        .session
+        .drop_task_legs(0)
+        .await
+        .expect("the worker session stays connected to the mesh for the whole test");
     let again = initiator
         .a2a_call(&worker.nickname, "SendMessage", approval)
         .await;

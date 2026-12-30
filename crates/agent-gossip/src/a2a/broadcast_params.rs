@@ -1837,7 +1837,7 @@ fn say_where_the_end_stands(verdict: SendVerdict, end: TaskEnd) -> SendVerdict {
     };
     let state = TaskPhase::Ended(end).state().friendly_name();
     SendVerdict::Unconfirmed(format!(
-        "{reason}; the task is recorded as {state}, and the end goes out again when the peer shows the task as open"
+        "{reason}; the task is recorded as {state} unless it ended in another way first, and the end goes out again when the peer shows the task as open"
     ))
 }
 
@@ -4487,7 +4487,7 @@ mod own_end_tests {
 
         assert_eq!(
             heard,
-            "not confirmed: no answer; the task is recorded as failed, and the end goes out again when the peer shows the task as open",
+            "not confirmed: no answer; the task is recorded as failed unless it ended in another way first, and the end goes out again when the peer shows the task as open",
             "an agent that reads only the refusal sends the end again"
         );
     }
