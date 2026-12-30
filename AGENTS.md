@@ -318,7 +318,7 @@ versions together. Install it 1 time:
   is missing or is no success, on a failure count above 0, and on a count that
   differs from the harnesses in the source. In the terse output it also fails
   on a line that it does not know. The full output holds the free text of CBMC,
-  so there the guard checks only the counts.
+  so there an unknown line is no finding.
 
 Rules of a proof:
 
