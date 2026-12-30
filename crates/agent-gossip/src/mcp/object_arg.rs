@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn a_required_object_refuses_null_and_names_a_wrong_type_without_its_value() {
         for merge in [json!(null), json!(""), json!("null")] {
-            let refused = serde_json::from_value::<Required>(json!({ "merge": merge.clone() }));
+            let refused = serde_json::from_value::<Required>(json!({ "merge": merge }));
             assert!(
                 refused.is_err(),
                 "{merge} gives the daemon no keys to patch"
@@ -129,7 +129,7 @@ mod tests {
             json!({}),
             json!("{}"),
         ] {
-            let read: Optional = serde_json::from_value(json!({ "params": params.clone() }))
+            let read: Optional = serde_json::from_value(json!({ "params": params }))
                 .expect("weak models send these for an unused argument");
             assert!(
                 read.params.is_none(),

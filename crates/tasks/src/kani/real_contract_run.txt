@@ -1,0 +1,48 @@
+Kani Rust Verifier 0.69.0 (cargo plugin)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+Thread 6: Checking harness contracts::a_caller_uses_the_contract...
+Thread 6:   - Verified stub: demo::half
+Thread 6: 
+Thread 6: VERIFICATION RESULT:
+Thread 6:  ** 0 of 45 failed (1 unreachable)
+Thread 6: 
+Thread 6:  ** 1 of 1 cover properties satisfied
+Thread 6: 
+Thread 6: 
+Thread 6: VERIFICATION:- SUCCESSFUL
+Thread 6: Verification Time: 0.02908575s
+
+Thread 7: Checking harness contracts::never_is_vacuous...
+Thread 8: Checking harness contracts::half_holds_its_contract...
+Thread 7: 
+Thread 7: VERIFICATION RESULT:
+Thread 7:  ** 0 of 73 failed (3 unreachable)
+Thread 7: 
+Thread 7:  ** 0 of 1 cover properties satisfied (1 unreachable)
+Thread 7: 
+Thread 7: Vacuous harness: the precondition of the function under verification is never satisfied. No input of the harness satisfies its `requires` clauses, so the contract check checks nothing.
+Thread 7: 
+Thread 7: VERIFICATION:- FAILED
+Thread 7: Verification Time: 0.09059951s
+
+Thread 8: 
+Thread 8: VERIFICATION RESULT:
+Thread 8:  ** 0 of 79 failed (4 unreachable)
+Thread 8: 
+Thread 8:  ** 1 of 1 cover properties satisfied
+Thread 8: 
+Thread 8: 
+Thread 8: VERIFICATION:- SUCCESSFUL
+Thread 8: Verification Time: 0.11777341s
+
+Manual Harness Summary:
+Verification failed for - contracts::never_is_vacuous
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.

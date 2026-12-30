@@ -151,15 +151,13 @@ pub(crate) fn absent_peers<'view>(
 ) -> Vec<&'view str> {
     let is_absent =
         |slot: &&str| !own.matches_hex(slot) && !live.iter().any(|key| key.matches_hex(slot));
-    view.as_object()
-        .map(|slices| {
-            slices
-                .keys()
-                .map(String::as_str)
-                .filter(is_absent)
-                .collect()
-        })
-        .unwrap_or_default()
+    view.as_object().map_or_default(|slices| {
+        slices
+            .keys()
+            .map(String::as_str)
+            .filter(is_absent)
+            .collect()
+    })
 }
 
 #[cfg(test)]

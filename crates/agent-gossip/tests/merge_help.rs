@@ -14,10 +14,7 @@ fn the_merge_field_help_says_the_top_level_is_an_object() {
             .get_arguments()
             .find(|arg| arg.get_id() == "merge")
             .unwrap_or_else(|| panic!("`{group} {subcommand}` takes --merge"));
-        let help = field
-            .get_help()
-            .map(ToString::to_string)
-            .unwrap_or_default();
+        let help = field.get_help().map_or_default(ToString::to_string);
         assert!(
             help.contains("JSON object"),
             "the --merge help of `{group} {subcommand}` must name the object rule, because a scalar write is refused: {help}"

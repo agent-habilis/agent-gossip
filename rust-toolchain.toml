@@ -1,12 +1,13 @@
 [toolchain]
 # Single source of truth for the toolchain on every env (local + CI).
-# One toolchain for build, lint, test and fmt. The pin is nightly-2026-08-21
-# (rustc 1.100.0-nightly), the toolchain of habilis-network since v0.8.5.
-# Pinned by date: rustfmt.toml needs unstable options, which only nightly
-# rustfmt honours, and those options change between nightlies. The date is
-# bumped by hand. CI reads this file via
+# One toolchain for build, lint, test, fmt and proofs. The pin is the toolchain
+# that Kani 0.69.0 builds with, so a Kani upgrade moves it, and nothing else
+# does. habilis-network has the same pin. CI reads this file via
 # actions-rust-lang/setup-rust-toolchain — do not duplicate the version in
 # the workflows.
-channel = "nightly-2026-08-21"
+# `rust-version` in Cargo.toml has 2 checks: clippy `incompatible_msrv` refuses
+# a std item that is newer, and a beta refuses an unstable feature. No gate
+# builds the workspace on that version itself.
+channel = "beta-2026-12-22"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

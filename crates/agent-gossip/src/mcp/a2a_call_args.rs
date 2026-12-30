@@ -88,7 +88,7 @@ mod tests {
             let args: A2aCallArgs = serde_json::from_value(json!({
                 "to": "worker",
                 "text": "compute 10!",
-                "params": params.clone(),
+                "params": params,
             }))
             .expect("a filler params is accepted");
             assert!(args.params.is_none(), "{params} leaves the sugar in charge");

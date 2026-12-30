@@ -1,0 +1,39 @@
+Kani Rust Verifier 0.69.0 (cargo plugin)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+Thread 5: Checking harness contracts::fails_an_assertion...
+Thread 8: Checking harness contracts::overflows...
+Thread 8: 
+Thread 8: VERIFICATION RESULT:
+Thread 8:  ** 1 of 2 failed
+Thread 8: 
+Thread 8:  ** 1 of 1 cover properties satisfied
+Thread 8: 
+Thread 8: Failed Checks: attempt to add with overflow
+Thread 8:  File: "src/contracts.rs", line 13, in contracts::overflows
+Thread 8: 
+Thread 8: VERIFICATION:- FAILED
+Thread 8: Verification Time: 0.00860725s
+
+Thread 5: 
+Thread 5: VERIFICATION RESULT:
+Thread 5:  ** 1 of 1 failed
+Thread 5: 
+Thread 5:  ** 1 of 1 cover properties satisfied
+Thread 5: 
+Thread 5: Failed Checks: "small"
+Thread 5:  File: "src/contracts.rs", line 11, in contracts::fails_an_assertion
+Thread 5: 
+Thread 5: VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)
+Thread 5: Verification Time: 0.010018458s
+
+Manual Harness Summary:
+Verification failed for - contracts::overflows
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
