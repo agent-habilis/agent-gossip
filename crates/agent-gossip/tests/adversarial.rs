@@ -26,10 +26,10 @@ use agent_gossip::harness::test_key::{self, CraftedMsg, SliceParams};
 use agent_gossip::{Channel, OutputEvent};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, POLL};
-use habilis_network::protocol::AuthorKey;
+use habilis_network::protocol::{AuthorKey, MeshId};
 use habilis_network::util::tuning;
 use habilis_network::x25519_dalek::PublicKey;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A victim + attacker pair on a fresh loopback mesh, **meshed** (a warmup
 /// from the attacker is observed by the victim) so injected bytes are
@@ -1626,6 +1626,17 @@ async fn cross_author_group_reuse_cannot_corrupt_a_genuine_body() {
     attacker.leave().await;
 }
 
+/// The params of a `method` call about the task `id`.
+fn params_about(mesh: &MeshId, method: &str, id: &str) -> Value {
+    if method != "SendMessage" {
+        return json!({ "id": id });
+    }
+    let payload = status_update_params::send_message_payload(mesh, None, "go on", None);
+    let mut message = json!(payload);
+    message["taskId"] = json!(id);
+    json!({ "message": message })
+}
+
 /// The screen of a gossip hears of a task that it has no part in. What it hears must not be a way
 /// into the task.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1666,19 +1677,7 @@ async fn the_digest_of_a_task_opens_nothing() {
     let mut calls = 0;
     for method in ["GetTask", "CancelTask", "SubscribeToTask", "SendMessage"] {
         let refusal_of = async |id: &str| {
-            let params = if method == "SendMessage" {
-                let payload = status_update_params::send_message_payload(
-                    watcher.session.mesh_id(),
-                    None,
-                    "go on",
-                    None,
-                );
-                let mut message = json!(payload);
-                message["taskId"] = json!(id);
-                json!({ "message": message })
-            } else {
-                json!({ "id": id })
-            };
+            let params = params_about(watcher.session.mesh_id(), method, id);
             let reply = watcher
                 .a2a_call_retrying(&worker.nickname, method, params)
                 .await;
