@@ -1,0 +1,19 @@
+[package]
+name = "agent-gossip-topology"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors = ["Caio Gondim <me@caiogondim.com>"]
+license = "MIT"
+description = "The full-screen view of `agent-gossip topology`."
+repository = "https://github.com/agent-habilis/agent-gossip"
+readme = "../../README.md"
+keywords = ["agents", "gossip", "tui"]
+categories = ["command-line-interface"]
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+visage-tui = { path = "../visage-tui" }

@@ -5,23 +5,26 @@ use super::reply;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
-/// Print the multihop routing topology (assembled mesh graph) from the running
+/// Without a session, open the full-screen view, which shows made-up data for now.
+///
+/// With one, print the multihop routing topology (assembled mesh graph) from the running
 /// daemon: as JSON, or drawn as text with `--draw`.
 pub(super) async fn topology_cmd(options: TopologyOpts) -> Result<()> {
-    let command = IpcCommand::Topology {
-        mesh: options.session.gossip.clone(),
+    let (Some(gossip), Some(nickname)) = (options.gossip, options.nickname) else {
+        return Ok(agent_gossip_topology::show_mock()?);
     };
-    let response = reply::send_accepted(&command, &options.session.nickname).await?;
+    let command = IpcCommand::Topology {
+        mesh: gossip.clone(),
+    };
+    let response = reply::send_accepted(&command, &nickname).await?;
     if !options.draw {
         println!("{response}");
         return Ok(());
     }
-    let peers_command = IpcCommand::Peers {
-        mesh: options.session.gossip,
-    };
-    let peers_response = reply::send_accepted(&peers_command, &options.session.nickname).await?;
+    let peers_command = IpcCommand::Peers { mesh: gossip };
+    let peers_response = reply::send_accepted(&peers_command, &nickname).await?;
     let doc = TopologyDoc::assemble(
-        options.session.nickname.as_str(),
+        nickname.as_str(),
         &serde_json::from_str(&peers_response)?,
         &serde_json::from_str(&response)?,
     );

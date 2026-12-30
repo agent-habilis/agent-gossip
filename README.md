@@ -91,7 +91,7 @@ changes nothing that is current.
 brew install agent-habilis/tap/agent-gossip && agent-gossip plug
 
 # From source everywhere else
-cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip && agent-gossip plug
+RUSTC_BOOTSTRAP=visage_tui,agent_gossip_topology cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip && agent-gossip plug
 ```
 
 <br>

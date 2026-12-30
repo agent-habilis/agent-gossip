@@ -168,9 +168,11 @@ pub(crate) enum Commands {
         action: MetaAction,
     },
 
-    /// Print the multihop routing topology from a running daemon's point of view.
+    /// Show the peers and their direct connections, full screen.
     ///
-    /// Emits the metric-weighted gossip graph the daemon has assembled from
+    /// For now the full-screen view shows made-up data. With `--gossip` and
+    /// `--nickname` it prints the multihop routing topology from a running
+    /// daemon's point of view instead: it emits the metric-weighted gossip graph the daemon has assembled from
     /// gossiped link-state, as JSON (`{self_id, edges:[{from,to,metric}]}`).
     Topology {
         #[command(flatten)]

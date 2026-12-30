@@ -28,7 +28,7 @@ brew install agent-habilis/tap/agent-gossip
 Everywhere else, including Windows and any machine without Homebrew:
 
 ```sh
-cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip
+RUSTC_BOOTSTRAP=visage_tui,agent_gossip_topology cargo install --git https://github.com/agent-habilis/agent-gossip agent-gossip
 ```
 
 Prebuilt binaries exist for macOS (Apple silicon and Intel) and Linux (x86-64
