@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fs::{self, File, TryLockError};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use super::{Invocation, Workspace, output, workspace};
 
@@ -12,7 +13,16 @@ const MAX_KIB: u64 = 20 << 20;
 /// The next one waits until the folder grew by this much.
 const STEP_KIB: u64 = 5 << 20;
 
-/// Past this size each start names it: the limit moves up with the folder, and only a person
+/// `du` reads each file of a folder, so a start this soon after a check does not measure.
+const CHECK_EVERY: Duration = Duration::from_mins(30);
+
+/// A check that a held lock stopped from a cleanup counts as this old, so the next one comes 5
+/// minutes later, not 30.
+const BLOCKED_AGE: Duration = Duration::from_mins(25);
+
+const CHECK_RECORD: &str = "tasks.checked";
+
+/// Past this size each check names it: the limit moves up with the folder, and only a person
 /// removes the dependencies.
 const WARN_KIB: u64 = 2 * MAX_KIB;
 
@@ -42,7 +52,7 @@ fn warn(error: &dyn Error) {
 fn lock_target(workspace: &Workspace, claim: Claim) -> Result<File, Box<dyn Error>> {
     fs::create_dir_all(&workspace.target)?;
     let lock = File::create(workspace.target.join("tasks.lock"))?;
-    if matches!(claim, Claim::CleanFirst) {
+    if matches!(claim, Claim::CleanFirst) && check_is_due(&workspace.target) {
         match lock.try_lock() {
             Ok(()) => {
                 // Not `?`: this task uses the folder also when the cleanup fails.
@@ -52,16 +62,43 @@ fn lock_target(workspace: &Workspace, claim: Claim) -> Result<File, Box<dyn Erro
                 lock.unlock()?;
             }
             // Tasks that overlap would else never name the size.
-            Err(TryLockError::WouldBlock) => match kib(&workspace.target) {
-                Ok(size) => warn_if_too_large(size),
-                Err(error) => warn(error.as_ref()),
-            },
+            Err(TryLockError::WouldBlock) => {
+                match kib(&workspace.target) {
+                    Ok(size) => warn_if_too_large(size),
+                    Err(error) => warn(error.as_ref()),
+                }
+                note_check(&workspace.target, SystemTime::now() - BLOCKED_AGE);
+            }
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
     }
     // Waits only while another task cleans the folder.
     lock.lock_shared()?;
     Ok(lock)
+}
+
+/// Whether the last check is old enough, and if so, notes this one. A time in the future comes
+/// from a clock that was wrong, so it counts as old.
+fn check_is_due(target: &Path) -> bool {
+    let record = fs::metadata(target.join(CHECK_RECORD)).ok();
+    let checked: Option<SystemTime> = record
+        .filter(fs::Metadata::is_file)
+        .and_then(|record| record.modified().ok());
+    let age: Option<Duration> = checked.and_then(|at| at.elapsed().ok());
+    let young = age.is_some_and(|age| age < CHECK_EVERY);
+    if !young {
+        note_check(target, SystemTime::now());
+    }
+    !young
+}
+
+/// A record that cannot be written, as on a full disk, warns and stops nothing: that is when the
+/// cleanup is needed most.
+fn note_check(target: &Path, at: SystemTime) {
+    let record = File::create(target.join(CHECK_RECORD));
+    if let Err(error) = record.and_then(|record| record.set_modified(at)) {
+        warn(&error);
+    }
 }
 
 fn clean_if_large(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
