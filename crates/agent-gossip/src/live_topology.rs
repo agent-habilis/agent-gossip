@@ -15,6 +15,10 @@ const TEXT_CHARS: usize = 80;
 
 const KEY_CHARS: usize = 8;
 
+/// A new daemon learns its roster over a few seconds. A member that shows up in this time was
+/// there before, as far as anyone can tell.
+const SETTLE: Duration = Duration::from_secs(10);
+
 /// The daemon that the screen reads from.
 pub(crate) struct Viewer {
     /// The name of the gossip it watches.
@@ -98,7 +102,6 @@ pub(crate) struct LiveTopology {
     /// In the order of the screen, so that the graph does not move when one comes.
     members: Vec<Member>,
     log: VecDeque<Line>,
-    is_started: bool,
 }
 
 impl LiveTopology {
@@ -107,7 +110,6 @@ impl LiveTopology {
             viewer,
             members: Vec::new(),
             log: VecDeque::new(),
-            is_started: false,
         }
     }
 
@@ -162,18 +164,19 @@ impl LiveTopology {
             lines.extend(member.follow(row, &moment.clock));
             row.is_some()
         });
+        let is_settled = moment.elapsed >= SETTLE;
         let mut new: Vec<Member> = present
             .into_iter()
             .map(|(key, row)| Member {
                 key: key.to_owned(),
                 nickname: clean(row["nickname"].as_str().unwrap_or_default()),
                 quiet: is_quiet(row),
-                arrived: self.is_started.then_some(moment.elapsed),
+                arrived: is_settled.then_some(moment.elapsed),
             })
             .collect();
         new.sort_by(|left, right| (&left.nickname, &left.key).cmp(&(&right.nickname, &right.key)));
         new.truncate(MEMBERS.saturating_sub(self.members.len()));
-        if self.is_started {
+        if is_settled {
             lines.extend(new.iter().map(|member| Line {
                 clock: moment.clock.clone(),
                 kind: EventKind::Presence,
@@ -183,7 +186,6 @@ impl LiveTopology {
             }));
         }
         self.members.extend(new);
-        self.is_started = true;
         for line in lines {
             self.note(line);
         }
@@ -462,7 +464,7 @@ mod tests {
             "who is there at the start did not just join"
         );
 
-        let second = tracker.snapshot(&replies(&[row("alice", ALICE, "ip"), bob]), &at(5));
+        let second = tracker.snapshot(&replies(&[row("alice", ALICE, "ip"), bob]), &at(20));
         assert_eq!(
             names(&second),
             ["observer-1", "bob", "alice"],

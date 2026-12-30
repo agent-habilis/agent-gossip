@@ -1026,7 +1026,8 @@ COMMANDS
               path, and the links between other peers, whose path it cannot
               tell. It shows no tasks. The log tells who joined, left, went
               quiet and came back, and the first line of each broadcast, with
-              times in UTC. When the daemon does not answer, the screen says
+              times in UTC. A peer that shows up in the
+              first 10 seconds counts as one that was there before. When the daemon does not answer, the screen says
               for how long.
 
        topology --mock
