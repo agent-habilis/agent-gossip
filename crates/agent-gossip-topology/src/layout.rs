@@ -4,7 +4,7 @@ use std::ops::Range;
 use visage_tui::tui::width;
 
 use crate::topology::{Link, Path, Topology};
-use crate::widgets::OUTLINE_CELLS;
+use crate::widgets::{BOX_ROWS, BOX_SIDES};
 
 /// The border and one empty column, at both sides of a card.
 const CARD_SIDES: i32 = 4;
@@ -477,7 +477,7 @@ fn card_height(peer: usize) -> i32 {
 /// The columns of the name of `path` on a line that goes down in `column`.
 pub(crate) fn label_columns(path: Option<Path>, column: i32) -> Range<i32> {
     // A line with no name takes its own column.
-    let length = path.map_or(1, |path| path.label().len() + OUTLINE_CELLS);
+    let length = path.map_or(1, |path| path.label().len() + BOX_SIDES);
     let length = i32::try_from(length).unwrap_or(1);
     let first = column - length / 2;
     first..first + length
@@ -546,7 +546,7 @@ impl Channel {
 
 /// The way of one link: the column in which it goes down in each channel, from the one below its
 /// upper card, and the column of its end.
-/// Takes the name off each line where the line of another card touches it: with no room, a
+/// Takes the name off each line where another line touches its box: with no room, a
 /// line goes beside a name before it goes nowhere.
 fn drop_touched_names(routes: &mut [Route], ways: &[&Way]) {
     let touched: Vec<usize> = routes
@@ -557,10 +557,11 @@ fn drop_touched_names(routes: &mut [Route], ways: &[&Way]) {
             let (column, row) = route.label?;
             let name = label_columns(way.named, column);
             let near = name.start - 1..name.end + 1;
-            let mut others = routes.iter();
-            others
-                .any(|other| other.ends.0 != route.ends.0 && other.covers(&near, row))
-                .then_some(at)
+            let is_touched = (row - BOX_ROWS / 2..=row + BOX_ROWS / 2).any(|row| {
+                let mut others = routes.iter().enumerate();
+                others.any(|(other, line)| other != at && line.covers(&near, row))
+            });
+            is_touched.then_some(at)
         })
         .collect();
     for at in touched {
@@ -851,16 +852,17 @@ impl Router {
             let kept = fixed.map_or(used_tracks[index], |told| told[index]);
             let spare = i32::try_from(kept).unwrap_or(0);
             rows.retain(|_, track| *track < spare);
-            // One row for the names at the cards above, and one for those at the cards below, so
-            // that each line touches its card.
+            // The names at the cards above are over the sideways lines and those at the cards
+            // below are under them, each with a row of its line between it and its card.
             for track in rows.values_mut() {
-                *track += 1;
+                *track += BOX_ROWS;
             }
             tracks.push(rows);
+            let names_above = 1 + BOX_ROWS + spare;
             row += if index + 1 == count {
-                spare + 2
+                names_above
             } else {
-                spare + 4
+                names_above + BOX_ROWS + 1
             };
         }
         starts.push(row + 1);
@@ -888,7 +890,12 @@ impl Router {
             } else {
                 self.lines[way.last() + 1][0].top - 1
             };
-            let label_row = if way.back_up { end + 1 } else { end - 1 };
+            let to_name = 1 + BOX_ROWS / 2;
+            let label_row = if way.back_up {
+                end + to_name
+            } else {
+                end - to_name
+            };
             Route {
                 points: way.points((below(way.ends.0), end), (&tracks, &starts)),
                 ends: way.ends,

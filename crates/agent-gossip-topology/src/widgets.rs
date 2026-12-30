@@ -126,24 +126,33 @@ impl Pill {
     }
 }
 
-const OUTLINE_LEFT: &str = "\u{e0b7}";
-const OUTLINE_RIGHT: &str = "\u{e0b5}";
+/// The cells that the sides of a name box take.
+pub(crate) const BOX_SIDES: usize = 2;
 
-/// The cells that the ends of an outlined pill take.
-pub(crate) const OUTLINE_CELLS: usize = 2;
+/// The rows of a name box.
+pub(crate) const BOX_ROWS: i32 = 3;
 
-/// A text between thin half circles, with no color behind it.
-pub(crate) fn outlined(ends: (Color, Attrs), name: (Color, Attrs, &str)) -> View {
-    let (color, attrs) = ends;
+/// A text in a round box with no padding. `joint` is the column, after the left side, at which a
+/// line comes in at the top and goes out at the bottom.
+pub(crate) fn name_box(border: (Color, Attrs), name: (Color, Attrs, &str), joint: usize) -> View {
+    let (color, attrs) = border;
     let (name_color, name_attrs, value) = name;
-    row(
+    let inner = width::string_width(value);
+    let edge = |left: char, joined: char, right: char| {
+        let middle = (0..inner).map(|at| if at == joint { joined } else { '─' });
+        let middle: String = middle.collect();
+        styled(color, attrs, &format!("{left}{middle}{right}"))
+    };
+    let side = || styled(color, attrs, "│");
+    let middle = row(
         0,
-        vec![
-            styled(color, attrs, OUTLINE_LEFT),
-            styled(name_color, name_attrs, value),
-            styled(color, attrs, OUTLINE_RIGHT),
-        ],
-    )
+        vec![side(), styled(name_color, name_attrs, value), side()],
+    );
+    let rows = DivProps {
+        flex_direction: FlexDirection::Column,
+        ..DivProps::default()
+    };
+    View::div(rows, vec![edge('╭', '┴', '╮'), middle, edge('╰', '┬', '╯')])
 }
 
 pub(crate) fn bar(left: View, right: View) -> View {

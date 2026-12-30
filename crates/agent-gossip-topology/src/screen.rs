@@ -687,9 +687,9 @@ mod tests {
         }
     }
 
-    /// No name touches another name, or a line that is not its own.
+    /// The box of a name is 3 rows high, and touches no other box, line or card.
     fn assert_names_are_clear(topology: &Topology, layout: &Layout) {
-        let names: Vec<(usize, Range<i32>, i32)> = layout
+        let boxes: Vec<(usize, Range<i32>, i32)> = layout
             .routes
             .iter()
             .enumerate()
@@ -699,30 +699,38 @@ mod tests {
                 Some((at, columns, row))
             })
             .collect();
-        for (at, columns, row) in &names {
+        for (at, columns, row) in &boxes {
             let near = columns.start - 1..columns.end + 1;
-            let hit = names.iter().find(|(other, theirs, their_row)| {
-                other != at
-                    && their_row == row
-                    && theirs.start < near.end
-                    && near.start < theirs.end
+            let other_box = boxes.iter().find(|(other, theirs, their_row)| {
+                let is_level = (their_row - row).abs() < 3;
+                other != at && is_level && theirs.start < near.end && near.start < theirs.end
             });
-            assert!(
-                hit.is_none(),
-                "two names touch: {:?} {hit:?}",
-                layout.routes[*at]
-            );
             let route = &layout.routes[*at];
-            let crossing = layout
-                .routes
-                .iter()
-                .find(|other| other.ends.0 != route.ends.0 && other.covers(&near, *row));
-            assert!(crossing.is_none(), "{route:?} is touched by {crossing:?}");
+            assert!(
+                other_box.is_none(),
+                "two boxes touch: {route:?} {other_box:?}"
+            );
+            assert_nothing_is_by(layout, *at, (&near, *row));
         }
     }
 
+    fn assert_nothing_is_by(layout: &Layout, at: usize, (near, middle): (&Range<i32>, i32)) {
+        let route = &layout.routes[at];
+        for row in middle - 1..=middle + 1 {
+            let mut others = layout.routes.iter().enumerate();
+            let line = others.find(|(other, line)| *other != at && line.covers(near, row));
+            assert!(line.is_none(), "{route:?} is touched by {line:?}");
+        }
+        // A row of its line is between a box and a card.
+        let card = layout.cards.iter().find(|card| {
+            let is_level = card.top <= middle + 2 && middle - 2 < card.top + card.height;
+            is_level && card.left < near.end && near.start < card.left + card.width
+        });
+        assert!(card.is_none(), "{route:?} is touched by {card:?}");
+    }
+
     #[test]
-    fn the_name_of_a_path_sits_between_half_circles_of_the_color_of_its_line() {
+    fn the_name_of_a_path_is_in_a_box_on_its_line_with_the_color_of_the_line() {
         let size = (120, 90);
         let shown = shown_at(60);
         for selected in [None, Some(3)] {
@@ -730,12 +738,12 @@ mod tests {
             let buffer = paint(&shown, size);
             let scene = shown.scene(size);
             for route in &scene.layout.routes {
-                assert_outlined(&buffer, (size.0, &scene), (route, selected));
+                assert_boxed(&buffer, (size.0, &scene), (route, selected));
             }
         }
     }
 
-    fn assert_outlined(
+    fn assert_boxed(
         buffer: &ScreenBuffer,
         (width, scene): (i32, &Scene),
         (route, selected): (&Route, Option<usize>),
@@ -749,20 +757,29 @@ mod tests {
         };
         let link = &scene.topology.links[route.link];
         let columns = label_columns(Some(link.path), column);
-        let cells = cell(columns.start, row)..cell(columns.end, row);
-        let name = buffer.chars[cells.clone()].concat();
-        let expected = format!("\u{e0b7}{}\u{e0b5}", link.path.label());
-        assert_eq!(name, expected, "{route:?}");
+        let cells =
+            |down: i32| buffer.chars[cell(columns.start, down)..cell(columns.end, down)].concat();
+        let inner = usize::try_from(columns.end - columns.start - 2).expect("a name");
+        let before = usize::try_from(column - columns.start - 1).expect("a joint");
+        let border = |left: char, joint: char, right: char| {
+            let mut middle = vec!['─'; inner];
+            middle[before] = joint;
+            let middle: String = middle.into_iter().collect();
+            format!("{left}{middle}{right}")
+        };
+        assert_eq!(cells(row - 1), border('╭', '┴', '╮'), "{route:?}");
+        assert_eq!(cells(row), format!("│{}│", link.path.label()), "{route:?}");
+        assert_eq!(cells(row + 1), border('╰', '┬', '╯'), "{route:?}");
         // The end of a line has its color; a line that moves has dots of another.
         let (end, last) = route.points[route.points.len() - 1];
         let wanted = buffer.fg[cell(end, last)];
         let is_related = selected.is_none_or(|peer| route.ends.0 == peer || route.ends.1 == peer);
-        for cap in [cells.start, cells.end - 1] {
+        for at in [cell(columns.start, row - 1), cell(columns.end - 1, row)] {
             assert!(
-                link.sender.is_some() || buffer.fg[cap] == wanted,
-                "a cap of another color than its line: {route:?}"
+                link.sender.is_some() || buffer.fg[at] == wanted,
+                "a box of another color than its line: {route:?}"
             );
-            assert_eq!(buffer.attrs[cap] & 2 != 0, !is_related, "{route:?}");
+            assert_eq!(buffer.attrs[at] & 2 != 0, !is_related, "{route:?}");
         }
     }
 
@@ -1009,7 +1026,7 @@ mod tests {
     #[test]
     fn all_that_does_not_belong_to_the_selected_peer_is_dim() {
         const DIM: u8 = 2;
-        let size = (120, 60);
+        let size = (120, 120);
         let shown = shown_at(60);
         shown.set_selected(Some(3));
         let buffer = paint(&shown, size);
@@ -1036,7 +1053,7 @@ mod tests {
 
     #[test]
     fn only_the_selected_card_has_the_color_of_the_selection() {
-        let size = (120, 60);
+        let size = (120, 120);
         let shown = shown_at(60);
         for peer in [0, 3, 8] {
             shown.set_selected(Some(peer));
@@ -1065,7 +1082,7 @@ mod tests {
 
     #[test]
     fn each_card_shows_the_ping_or_for_how_long_the_peer_is_quiet() {
-        let size = (120, 70);
+        let size = (120, 120);
         for step in [2, 60] {
             let screen = rows(step, 9, size);
             let topology = mock::at(step, 9);
@@ -1240,7 +1257,7 @@ mod tests {
 
     #[test]
     fn a_line_has_a_color_only_when_it_belongs_to_the_selected_peer() {
-        let size = (120, 60);
+        let size = (120, 120);
         let shown = shown_at(60);
         let ends = |selected| {
             shown.set_selected(selected);

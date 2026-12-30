@@ -7,7 +7,7 @@ use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position
 use crate::layout::{Card, Layout, Route, label_columns};
 use crate::panels::{SIDES, dots};
 use crate::topology::{Link, Path, Peer, Topology};
-use crate::widgets::{SELECTED, flexible, outlined, row, styled, text};
+use crate::widgets::{BOX_ROWS, SELECTED, flexible, name_box, row, styled, text};
 
 /// The selected peer, its links, and the peers at their other ends.
 struct Focus {
@@ -103,7 +103,7 @@ enum Light {
     Dim,
 }
 
-/// The name of the path, on its line.
+/// The name of the path, in a box on its line.
 fn link_label(route: &Route, link: &Link, light: Light) -> Option<View> {
     let path = link.path;
     let (column, row) = route.label?;
@@ -114,16 +114,15 @@ fn link_label(route: &Route, link: &Link, light: Light) -> Option<View> {
         Light::Dim => (Color::White, Attrs::DIM),
     };
     let first = label_columns(Some(path), column).start;
-    // The ends are part of the line, so they have its color.
-    let ends = match light {
+    // The box is part of the line, so it has its color.
+    let border = match light {
         Light::Plain => (Color::BrightBlack, Attrs::NONE),
         Light::Color => (path_color(path), Attrs::NONE),
         Light::Dim => (Color::BrightBlack, Attrs::DIM),
     };
-    Some(at(
-        (first, row),
-        outlined(ends, (color, attrs, path.label())),
-    ))
+    let joint = usize::try_from(column - first - 1).unwrap_or(0);
+    let boxed = name_box(border, (color, attrs, path.label()), joint);
+    Some(at((first, row - BOX_ROWS / 2), boxed))
 }
 
 /// A line that moves shows who works for whom: from the sender to the other end.
