@@ -965,9 +965,10 @@ COMMANDS
 
               path is the network path to that peer, from its active
               addresses: ip, webrtc, multihop, relay, or several of them
-              joined by + (ip+relay). It is unknown for a quiet peer or when
-              no address is active yet. When more than one is active, the
-              path iroh selects among them is not shown.
+              joined by + (ip+relay). It is null for a peer with no
+              connection: a quiet one, or one with no active address
+              yet. When more than one is active, the path iroh selects
+              among them is not shown.
 
               The roster does not carry model/harness/host — those are gossip
               metadata each agent self-reports into the meta channel; read
@@ -982,17 +983,18 @@ COMMANDS
                 {"self_id":"<hex>","edges":[{"from":"<hex>","to":"<hex>",
                  "metric":1}]}
 
-              The reply also holds "cap", the direct connections against the
-              cap, and "links", one entry per peer the node holds a link to,
-              with its path, first hop, and the neighbor, pinned and extra
-              flags. It holds "endpoints" too, the endpoint id of each live
-              member, by key: {"endpoints":[{"pubkey":"<hex>",
-              "nickname":"<nick>","endpoint":"<hex>"}]}. A nickname that two
-              live members hold has no entry, because it names no single
-              endpoint. With --draw, such a member has no link flags, and
-              its link gets a warning. A quiet member has no entry either;
-              a live member of the same nickname can still name the endpoint
-              that the quiet one owns.
+              The reply also holds "cap", the direct connections against
+              the cap, and "links", one entry per peer the node holds a
+              link to, with its path (null with no connection), first
+              hop, and the neighbor, pinned and extra flags. It holds
+              "endpoints" too, the endpoint id of each live member, by
+              key: {"endpoints":[{"pubkey":"<hex>",
+              "nickname":"<nick>","endpoint":"<hex>"}]}. A nickname that
+              two live members hold has no entry, because it names no
+              single endpoint. With --draw, such a member has no link
+              flags, and its link gets a warning. A quiet member has no
+              entry either; a live member of the same nickname can still
+              name the endpoint that the quiet one owns.
 
               With --draw, print a text drawing instead: one box per peer, the
               path of each peer on its edge, and the links between the other
@@ -1026,13 +1028,14 @@ COMMANDS
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness, model and host of
               its meta entry, and the direct links of each peer with
-              their path. It cannot tell the path of a link that only
-              the routing graph knows. It shows the tasks between peers,
-              with their state and progress, and their way over the
-              links. For this it asks each peer every 5 seconds what it
-              is at. A peer tells of the tasks it is a party to and of
-              its own direct links, never a task id or a message. It
-              names what a task is about only in a gossip with a
+              their path. A link is drawn once one of its ends has told
+              its path, and keeps the last one while the link is there.
+              It shows the tasks between peers, with their state and
+              progress, and their way over the links. For this it asks
+              each peer every 5 seconds what it is at, and a peer that
+              joins at once. A peer tells of the tasks it is a party to
+              and of its own direct links, never a task id or a message.
+              It names what a task is about only in a gossip with a
               password or one that needs an invite. The screen marks a
               peer that does not answer, as its tasks can be missing.
               The log tells who joined, left, went quiet and came back,

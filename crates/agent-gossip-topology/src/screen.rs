@@ -1487,7 +1487,7 @@ mod tests {
         let shown = Shown::new(topology, Fed::default());
         shown.set_selected(Some(1));
         let screen = frame(&shown, size).join("\n");
-        assert!(screen.contains("tasks unknown"), "{screen}");
+        assert!(screen.contains("no task report"), "{screen}");
         assert!(screen.contains("working"), "{screen}");
         assert!(!screen.contains("joined"), "{screen}");
         assert!(!screen.contains('○'), "no bar without a percent: {screen}");

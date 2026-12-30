@@ -89,7 +89,6 @@ fn path_color(path: Path) -> Color {
         Path::Ip => Color::Green,
         Path::Webrtc => Color::Cyan,
         Path::Relay | Path::IpRelay => Color::Yellow,
-        Path::Unknown => Color::Red,
     }
 }
 

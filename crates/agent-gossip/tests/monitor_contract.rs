@@ -1592,7 +1592,10 @@ async fn test_peers_roster_shape() {
             reach == "direct" || reach == "gossip",
             "unexpected reach: {reach}"
         );
-        assert!(entry["path"].is_string(), "path is a string: {entry}");
+        assert!(
+            entry["path"].is_string() || entry["path"].is_null(),
+            "path is a string, or null with no connection: {entry}"
+        );
     }
     let ip_path = |entry: &serde_json::Value| {
         entry["path"]

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -101,7 +101,7 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
     let mut pinged: Option<Instant> = None;
     let mut shown: Option<(Topology, Instant)> = None;
     let mut told: Option<JoinHandle<HashMap<String, TelemetryReport>>> = None;
-    let mut asked: Option<Instant> = None;
+    let mut asked: Option<Asked> = None;
     loop {
         if told.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(done) = told.take()
@@ -109,13 +109,16 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
         {
             watch.replies.telemetry = reports;
         }
-        let is_due = asked.is_none_or(|at| at.elapsed() >= TELEMETRY_EVERY);
-        if told.is_none() && is_due && !watch.live_keys().is_empty() {
-            asked = Some(Instant::now());
+        let keys = watch.live_keys();
+        if told.is_none() && is_due(asked.as_ref(), &keys) {
+            asked = Some(Asked {
+                at: Instant::now(),
+                keys: keys.iter().copied().collect(),
+            });
             told = Some(tokio::spawn(asked_telemetry(
                 watch.daemon.mesh.clone(),
                 watch.daemon.nickname.clone(),
-                watch.live_keys(),
+                keys,
             )));
         }
         if ping.as_ref().is_some_and(JoinHandle::is_finished)
@@ -148,6 +151,21 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
         }
         tokio::time::sleep(ROUND_EVERY).await;
     }
+}
+
+/// The last round of task questions.
+struct Asked {
+    at: Instant,
+    /// The live members of that round, so no more than the roster holds.
+    keys: HashSet<AuthorKey>,
+}
+
+/// A peer that the last round did not ask is asked at once, so that its links show.
+fn is_due(last: Option<&Asked>, keys: &[AuthorKey]) -> bool {
+    !keys.is_empty()
+        && last.is_none_or(|last| {
+            last.at.elapsed() >= TELEMETRY_EVERY || keys.iter().any(|key| !last.keys.contains(key))
+        })
 }
 
 fn publish(latest: &Latest, topology: Topology) {
@@ -250,5 +268,28 @@ impl Watch {
         let mut mapped = Topology::new(snapshot)?;
         mapped.mark_flow();
         Ok(mapped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use habilis_network::protocol::AuthorKey;
+
+    use super::{Asked, is_due};
+
+    #[test]
+    fn a_new_peer_is_asked_at_once() {
+        let key = |byte: &str| AuthorKey::decode_hex(&byte.repeat(32)).expect("64 hex digits");
+        let (alice, bob) = (key("aa"), key("bb"));
+        assert!(!is_due(None, &[]), "nobody to ask");
+        assert!(is_due(None, &[alice]), "the first round");
+        let asked = Asked {
+            at: Instant::now(),
+            keys: [alice].into(),
+        };
+        assert!(!is_due(Some(&asked), &[alice]), "not before the next round");
+        assert!(is_due(Some(&asked), &[alice, bob]), "bob came");
     }
 }

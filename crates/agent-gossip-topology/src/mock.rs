@@ -114,11 +114,12 @@ const SILENCES: [(usize, i32, i32); 2] = [(4, 44, 66), (8, 50, 110)];
 /// The steps in which the daemon does not answer.
 const LOSS: (i32, i32) = (146, 153);
 /// Links that change: the peer, the step, and the path from then on.
-const CHANGES: [(usize, i32, Path); 4] = [
-    (3, 0, Path::Unknown),
-    (3, 3, Path::Ip),
-    (4, 72, Path::IpRelay),
-    (4, 80, Path::Ip),
+const CHANGES: [(usize, i32, Option<Path>); 4] = [
+    // Not connected yet.
+    (3, 0, None),
+    (3, 3, Some(Path::Ip)),
+    (4, 72, Some(Path::IpRelay)),
+    (4, 80, Some(Path::Ip)),
 ];
 
 /// The ticks of the screen in one step.
@@ -198,17 +199,17 @@ fn gossip(step: i32, size: usize) -> Topology {
     let links = LINKS
         .iter()
         .filter(|(one, two, _)| *one < count && *two < count);
-    let links = links.map(|&(one, two, path)| {
+    let links = links.filter_map(|&(one, two, path)| {
         let path = if one == 0 {
-            path_at(step, two, path)
+            path_at(step, two, path)?
         } else {
             path
         };
-        Link {
+        Some(Link {
             ends: (one, two),
             path,
             sender: None,
-        }
+        })
     });
     let links = links.collect();
     let snapshot = Snapshot {
@@ -231,23 +232,22 @@ fn silence(place: usize, step: i32) -> Option<i32> {
     found.map(|(_, from, _)| step - from)
 }
 
-fn path_at(step: i32, peer: usize, path: Path) -> Path {
+fn path_at(step: i32, peer: usize, path: Path) -> Option<Path> {
     let mut changes = CHANGES.iter().rev();
     let last = changes.find(|(who, from, _)| *who == peer && *from <= step);
-    last.map_or(path, |(_, _, path)| *path)
+    last.map_or(Some(path), |(_, _, path)| *path)
 }
 
-fn latency(path: Path, peer: usize, step: i32) -> Option<i32> {
+fn latency(path: Path, peer: usize, step: i32) -> i32 {
     let base = match path {
         Path::Ip => 6,
         Path::Webrtc => 31,
         Path::Relay => 92,
         Path::IpRelay => 48,
-        Path::Unknown => return None,
     };
     // Changes every third step, by up to a third.
     let peer = i32::try_from(peer).unwrap_or(0);
-    Some(base + (step / 3 * 7 + peer * 5) % (base / 3 + 2))
+    base + (step / 3 * 7 + peer * 5) % (base / 3 + 2)
 }
 
 /// A peer behind others answers through them, and each link between them takes some time too.
@@ -262,7 +262,7 @@ fn ping(topology: &mut Topology, step: i32) {
         let path = links
             .find(|link| link.ends == (0, first))
             .map(|link| link.path);
-        let direct = path.and_then(|path| latency(path, first, step));
+        let direct = path.map(|path| latency(path, first, step));
         let hops = i32::try_from(route.len()).unwrap_or(2) - 2;
         topology.peers[peer].ping = direct.map(|direct| direct + hops * HOP);
     }
@@ -330,7 +330,10 @@ fn log(step: i32, size: usize, count: usize) -> Vec<Event> {
         add(to, EventKind::Presence, peer, "back", "");
     }
     for (peer, at, path) in CHANGES {
-        add(at, EventKind::Link, peer, "path", path.label());
+        // A link that is not there has no path to tell of.
+        if let Some(path) = path {
+            add(at, EventKind::Link, peer, "path", path.label());
+        }
     }
     for (from, to, label, start, end, last) in TASKS {
         // A log line names the peer that acts: the sender first, and then the worker.

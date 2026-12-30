@@ -22,8 +22,8 @@ pub(crate) struct PeerView {
     pub pubkey: Option<String>,
     /// Endpoint id in hex; the key of the link-state edges.
     pub endpoint: Option<String>,
-    /// The path label of `peers`: `ip`, `webrtc`, `relay`, `ip+relay`, `unknown`.
-    pub path: String,
+    /// The path label of `peers`, such as `ip` or `ip+relay`; `None` with no connection.
+    pub path: Option<String>,
     /// The lane of a directed send: `unicast`, `multihop`, `relay-only`, ...
     pub lane: Option<String>,
     pub quiet: bool,
@@ -124,7 +124,7 @@ impl TopologyDoc {
             if peer.pinned == Some(true)
                 && let Some(path) = link["path"].as_str()
             {
-                path.clone_into(&mut peer.path);
+                peer.path = Some(path.to_owned());
             }
         }
         let named: Vec<Option<String>> =
@@ -200,7 +200,7 @@ fn peer_view(row: &Value, endpoint_of: &dyn Fn(&str, Option<&str>) -> Option<Str
     let text = |key: &str| row[key].as_str().map(str::to_owned);
     let flag = |key: &str| row[key].as_bool();
     let nickname = text("nickname").unwrap_or_default();
-    let path = text("path").unwrap_or_else(|| "unknown".to_owned());
+    let path = text("path");
     let pubkey = text("pubkey");
     PeerView {
         endpoint: endpoint_of(&nickname, pubkey.as_deref()),
@@ -251,8 +251,8 @@ pub(crate) fn warnings(doc: &TopologyDoc) -> Vec<String> {
         ));
     }
     for peer in &doc.peers {
-        if !peer.quiet && peer.path == "unknown" {
-            lines.push(format!("warning: {} has no known path", peer.nickname));
+        if !peer.quiet && peer.path.is_none() {
+            lines.push(format!("warning: {} has no connection", peer.nickname));
         }
     }
     let mut unknown: BTreeSet<&str> = BTreeSet::new();
@@ -341,12 +341,14 @@ pub(crate) fn render(doc: &TopologyDoc) -> String {
 fn edge_label(peer: &PeerView) -> String {
     use std::fmt::Write as _;
 
-    let mut label = peer.path.clone();
+    let mut label = peer.path.clone().unwrap_or_else(|| "–".to_owned());
     if let Some(via) = &peer.via {
         let _ = write!(label, " via {via}");
     }
     let lane = peer.lane.as_deref();
-    if let Some(lane) = lane.filter(|lane| *lane != "unicast" && *lane != peer.path) {
+    if let Some(lane) =
+        lane.filter(|lane| *lane != "unicast" && Some(*lane) != peer.path.as_deref())
+    {
         let _ = write!(label, " · {lane}");
     }
     label
@@ -424,7 +426,7 @@ mod tests {
         let peers = json!({"ok": true, "peers": [
             {"nickname": "zed", "path": "webrtc", "quiet": false, "transport": "multihop"},
             {"nickname": "amy", "path": "ip", "quiet": false, "transport": "unicast"},
-            {"nickname": "old", "path": "unknown", "quiet": true, "transport": "unreachable"},
+            {"nickname": "old", "path": null, "quiet": true, "transport": "unreachable"},
         ]});
         let edges = if with_edges {
             json!([
@@ -459,16 +461,16 @@ mod tests {
 ┌──────────┐
 │ me (you) │
 └──────────┘
-  │                           ┌─────┐
-  ├─ ip ────────────────────▶ │ amy │
-  │                           └─────┘
-  │                           ┌─────┐
-  ├─ webrtc · multihop ─────▶ │ zed │
-  │                           └─────┘
-                              ┌───────┐
-  └─ unknown · unreachable ─▶ │ old   │
-                              │ quiet │
-                              └───────┘
+  │                       ┌─────┐
+  ├─ ip ────────────────▶ │ amy │
+  │                       └─────┘
+  │                       ┌─────┐
+  ├─ webrtc · multihop ─▶ │ zed │
+  │                       └─────┘
+                          ┌───────┐
+  └─ – · unreachable ───▶ │ old   │
+                          │ quiet │
+                          └───────┘
 
 links between other peers
   amy ──3─▶ zed
@@ -575,13 +577,13 @@ links between other peers
     #[test]
     fn warns_about_unknown_endpoints_and_missing_paths() {
         let (mut peers, topology) = responses(true);
-        peers["peers"][0]["path"] = json!("unknown");
+        peers["peers"][0]["path"] = json!(null);
         let doc = TopologyDoc::assemble("me", &peers, &topology);
 
         assert_eq!(
             warnings(&doc),
             [
-                "warning: zed has no known path",
+                "warning: zed has no connection",
                 "warning: link endpoint ffffffff is not in the roster",
             ],
             "the warnings, in order"

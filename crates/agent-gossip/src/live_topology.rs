@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use agent_gossip_topology::topology::{
@@ -135,8 +135,8 @@ pub(crate) struct LiveTopology {
     members: Vec<Member>,
     log: VecDeque<Line>,
     tasks_seen: HashMap<LiveTask, Seen>,
-    /// The path of each link of the last round, and who told it. One round holds at most the
-    /// links of its reports, so the next one takes its place.
+    /// The path of each link of the last round, and who told it. A link is between two members,
+    /// so `MEMBERS` bounds it.
     paths_seen: HashMap<(String, String), (String, Path)>,
 }
 
@@ -430,8 +430,8 @@ impl LiveTopology {
         Some((endpoint, self.index_of(key)?))
     }
 
-    /// The links that an end tells, with their paths, and then those that only the link-state
-    /// graph tells.
+    /// The links with the paths that an end told. A link whose round has no reading keeps the
+    /// last one while it is still there.
     fn links(&mut self, replies: &Replies, moment: &Moment) -> Vec<Link> {
         let topology = &replies.topology;
         let endpoints = items(&topology["endpoints"]).iter();
@@ -445,6 +445,14 @@ impl LiveTopology {
         let index_of = |link: &Value| index_of_endpoint.get(link["endpoint"].as_str()?).copied();
         let pinned: HashSet<usize> = pinned_links.filter_map(index_of).collect();
         let claims = self.link_claims(replies, &pinned);
+        let graph: HashSet<(usize, usize)> = items(&topology["topology"]["edges"])
+            .iter()
+            .filter_map(|edge| {
+                let from = *index_of_endpoint.get(edge["from"].as_str()?)?;
+                let to = *index_of_endpoint.get(edge["to"].as_str()?)?;
+                Some((from.min(to), from.max(to)))
+            })
+            .collect();
         let mut paths = HashMap::new();
         let mut changes = Vec::new();
         let mut links = Vec::new();
@@ -470,27 +478,42 @@ impl LiveTopology {
                 sender: None,
             });
         }
+        for (ends, seen) in &self.paths_seen {
+            if paths.contains_key(ends) {
+                continue;
+            }
+            let (Some(one), Some(two)) = (self.index_of(&ends.0), self.index_of(&ends.1)) else {
+                continue;
+            };
+            let indices = (one.min(two), one.max(two));
+            let is_direct = [one, two]
+                .iter()
+                .all(|end| !pinned.contains(end) && !self.is_quiet_at(*end));
+            // An end that did not answer may hold the connection still.
+            let is_silent = [&ends.0, &ends.1]
+                .into_iter()
+                .any(|end| *end != self.viewer.pubkey && !replies.telemetry.contains_key(end));
+            if is_direct && (is_silent || graph.contains(&indices)) {
+                paths.insert(ends.clone(), seen.clone());
+                links.push(Link {
+                    ends: indices,
+                    path: seen.1,
+                    sender: None,
+                });
+            }
+        }
         links.sort_by_key(|link| link.ends);
-        let told: HashSet<(usize, usize)> = links.iter().map(|link| link.ends).collect();
-        let others: BTreeSet<(usize, usize)> = items(&topology["topology"]["edges"])
-            .iter()
-            .filter_map(|edge| {
-                let from = *index_of_endpoint.get(edge["from"].as_str()?)?;
-                let to = *index_of_endpoint.get(edge["to"].as_str()?)?;
-                let ends = (from.min(to), from.max(to));
-                (from != to && ends.0 != 0 && !told.contains(&ends)).then_some(ends)
-            })
-            .collect();
-        links.extend(others.into_iter().map(|ends| Link {
-            ends,
-            path: Path::Unknown,
-            sender: None,
-        }));
         self.paths_seen = paths;
         for change in changes {
             self.note(change);
         }
         links
+    }
+
+    /// Whether the member at `index` of the screen is quiet. The viewer never is.
+    fn is_quiet_at(&self, index: usize) -> bool {
+        let member = index.checked_sub(1).and_then(|at| self.members.get(at));
+        member.is_some_and(|member| member.quiet)
     }
 
     fn link_claims(&self, replies: &Replies, pinned: &HashSet<usize>) -> LinkClaims<Path> {
@@ -571,7 +594,6 @@ fn path_name(path: Path) -> &'static str {
         Path::Webrtc => "webrtc",
         Path::Relay => "relay",
         Path::IpRelay => "ip+relay",
-        Path::Unknown => "unknown",
     }
 }
 
@@ -679,6 +701,7 @@ mod tests {
         LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, Viewer, clock_of,
         pings_of,
     };
+    use crate::a2a::telemetry_report::TelemetryReport;
 
     const ME: &str = "00000000aaaaaaaa";
     const ALICE: &str = "11111111bbbbbbbb";
@@ -761,7 +784,7 @@ mod tests {
         let mut alice = row("alice", ALICE, "ip");
         tracker.snapshot(&replies(&[alice.clone()]), &at(0));
         alice["quiet"] = true.into();
-        alice["path"] = "unknown".into();
+        alice["path"] = Value::Null;
         let quiet = tracker.snapshot(&replies(&[alice.clone()]), &at(1));
         assert_eq!(quiet.peers[1].quiet, Some(3), "the silence of the roster");
         assert_eq!(quiet.links, [], "a quiet peer has no path, so no link");
@@ -778,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn links_come_from_own_paths_and_from_the_link_state_graph() {
+    fn an_edge_of_the_link_state_graph_is_no_link() {
         let mut replies = replies(&[row("alice", ALICE, "relay"), row("bob", BOB, "ip")]);
         replies.topology = json!({
             "topology": {"edges": [
@@ -801,8 +824,69 @@ mod tests {
             .collect();
         assert_eq!(
             links,
-            [((0, 1), Path::Relay), ((1, 2), Path::Unknown)],
-            "a pinned peer is no direct link, and two directions are one"
+            [((0, 1), Path::Relay)],
+            "no end told the path of alice and bob, and a pinned peer is no direct link"
+        );
+    }
+
+    #[test]
+    fn a_link_keeps_its_last_path_while_it_is_still_there() {
+        let mut tracker = tracker();
+        // A report names a peer by a whole key.
+        let (alice, bob) = ("aa".repeat(32), "bb".repeat(32));
+        let (alice, bob) = (alice.as_str(), bob.as_str());
+        let rows = [row("alice", alice, "ip"), row("bob", bob, "ip")];
+        let report = |peer: Option<&str>| -> TelemetryReport {
+            let links: Vec<Value> = peer
+                .into_iter()
+                .map(|peer| json!({"peer": peer, "paths": ["relay"]}))
+                .collect();
+            serde_json::from_value(json!({"tasks": [], "links": links})).expect("a report")
+        };
+        let round = |live: &mut LiveTopology, told: &[(&str, Option<&str>)], edges: Value| {
+            let mut replies = replies(&rows);
+            replies.topology = json!({
+                "topology": {"edges": edges},
+                "endpoints": [
+                    {"pubkey": alice, "endpoint": "ea"},
+                    {"pubkey": bob, "endpoint": "eb"},
+                ],
+            });
+            replies.telemetry = told
+                .iter()
+                .map(|(teller, peer)| ((*teller).to_owned(), report(*peer)))
+                .collect();
+            let snapshot = live.snapshot(&replies, &at(0));
+            let mut links = snapshot.links.iter();
+            links.find(|link| link.ends == (1, 2)).map(|link| link.path)
+        };
+        let both = [(alice, None), (bob, None)];
+        let edges = json!([{"from": "ea", "to": "eb", "metric": 1}]);
+        assert_eq!(
+            round(&mut tracker, &both, edges.clone()),
+            None,
+            "never read"
+        );
+        let told = [(alice, Some(bob)), (bob, None)];
+        assert_eq!(
+            round(&mut tracker, &told, json!([])),
+            Some(Path::Relay),
+            "one end is enough"
+        );
+        assert_eq!(
+            round(&mut tracker, &both, edges),
+            Some(Path::Relay),
+            "the graph still has it"
+        );
+        assert_eq!(
+            round(&mut tracker, &[(alice, None)], json!([])),
+            Some(Path::Relay),
+            "bob did not answer"
+        );
+        assert_eq!(
+            round(&mut tracker, &both, json!([])),
+            None,
+            "both ends say that it is gone"
         );
     }
 

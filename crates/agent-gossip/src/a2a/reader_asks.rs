@@ -24,22 +24,20 @@ const KIND_ORDER: [&str; 5] = ["ip", "webrtc", "multihop", "custom", "relay"];
 /// link that stays on `ip` keeps the `ip` label even if `remote_info`'s active address list drops
 /// the IP address and lists only the relay. Falls back to active addresses when the engine has no
 /// selected-path reading yet.
-pub(crate) fn peer_row_path(selected: PathLabel, active: &[TransportAddr]) -> String {
+pub(crate) fn peer_row_path(selected: PathLabel, active: &[TransportAddr]) -> Option<String> {
     if selected != PathLabel::Unknown {
-        return selected.as_str().to_owned();
+        return Some(selected.as_str().to_owned());
     }
     path_label(active)
 }
 
-pub(crate) fn path_label(active: &[TransportAddr]) -> String {
+/// `None` with no active address: there is no connection.
+pub(crate) fn path_label(active: &[TransportAddr]) -> Option<String> {
     let matching = KIND_ORDER
         .into_iter()
         .filter(|kind| active.iter().any(|address| kind_of(address) == Some(kind)));
     let kinds: Vec<&str> = matching.collect();
-    if kinds.is_empty() {
-        return "unknown".to_owned();
-    }
-    kinds.join("+")
+    (!kinds.is_empty()).then(|| kinds.join("+"))
 }
 
 fn kind_of(address: &TransportAddr) -> Option<&'static str> {
@@ -111,7 +109,7 @@ pub(crate) fn respond_with_paths(
         for (row, (peer, selected)) in rows.iter_mut().zip(endpoints) {
             let label = match (peer, selected) {
                 (Some(id), Some(path)) => active_path(&endpoint, id, path).await,
-                _ => "unknown".to_owned(),
+                _ => None,
             };
             if let Some(fields) = row.as_object_mut() {
                 fields.insert("path".to_owned(), label.into());
@@ -257,7 +255,7 @@ async fn active_path(
     endpoint: &Endpoint,
     peer: habilis_network::iroh::EndpointId,
     selected: PathLabel,
-) -> String {
+) -> Option<String> {
     if selected != PathLabel::Unknown {
         return peer_row_path(selected, &[]);
     }
@@ -307,42 +305,46 @@ mod tests {
     fn selected_ip_path_stays_ip_when_active_addrs_lose_ip() {
         assert_eq!(
             peer_row_path(PathLabel::Ip, &[relay()]),
-            "ip",
+            Some("ip".to_owned()),
             "the engine's selected ip path wins even when active addresses list only relay"
         );
         assert_eq!(
             peer_row_path(PathLabel::Multihop, &[relay()]),
-            "multihop",
+            Some("multihop".to_owned()),
             "a selected multihop path wins over active relay addresses"
         );
         assert_eq!(
             peer_row_path(PathLabel::Unknown, &[ip(), relay()]),
-            "ip+relay",
+            Some("ip+relay".to_owned()),
             "when the engine has no selected path yet, active addresses decide"
         );
     }
 
     #[test]
     fn labels_each_kind_of_active_address() {
-        assert_eq!(path_label(&[ip()]), "ip", "an ip path is labelled ip");
+        assert_eq!(
+            path_label(&[ip()]),
+            Some("ip".to_owned()),
+            "an ip path is labelled ip"
+        );
         assert_eq!(
             path_label(&[relay()]),
-            "relay",
+            Some("relay".to_owned()),
             "a relay path is labelled relay"
         );
         assert_eq!(
             path_label(&[custom(WEBRTC_TRANSPORT_ID)]),
-            "webrtc",
+            Some("webrtc".to_owned()),
             "the webrtc transport is labelled webrtc"
         );
         assert_eq!(
             path_label(&[custom(MULTIHOP_TRANSPORT_ID)]),
-            "multihop",
+            Some("multihop".to_owned()),
             "the multihop transport is labelled multihop"
         );
         assert_eq!(
             path_label(&[custom(7)]),
-            "custom",
+            Some("custom".to_owned()),
             "an unknown transport is labelled custom"
         );
     }
@@ -351,12 +353,12 @@ mod tests {
     fn joins_several_kinds_in_a_fixed_order_without_repeats() {
         assert_eq!(
             path_label(&[relay(), ip(), ip()]),
-            "ip+relay",
+            Some("ip+relay".to_owned()),
             "the labels of several hops are joined in order"
         );
         assert_eq!(
             path_label(&[relay(), custom(WEBRTC_TRANSPORT_ID)]),
-            "webrtc+relay",
+            Some("webrtc+relay".to_owned()),
             "a webrtc hop after a relay hop is labelled in order"
         );
     }
@@ -392,12 +394,8 @@ mod tests {
     }
 
     #[test]
-    fn no_active_address_is_unknown() {
-        assert_eq!(
-            path_label(&[]),
-            "unknown",
-            "no path gives the unknown label"
-        );
+    fn no_active_address_is_no_path() {
+        assert_eq!(path_label(&[]), None, "no connection, so no label");
     }
 }
 

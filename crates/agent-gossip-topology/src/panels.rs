@@ -325,7 +325,7 @@ fn facts(topology: &Topology, selected: usize) -> Vec<String> {
             .map(|joined| format!("joined {} ago", span(joined))),
     );
     if !peer.reports_tasks {
-        facts.push("tasks unknown".to_owned());
+        facts.push("no task report".to_owned());
     }
     facts
 }

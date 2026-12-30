@@ -13,8 +13,6 @@ pub enum Path {
     Relay,
     /// Both work, and the connection has not settled on one.
     IpRelay,
-    /// The source cannot tell.
-    Unknown,
 }
 
 impl Path {
@@ -24,7 +22,6 @@ impl Path {
             Self::Webrtc => "webrtc",
             Self::Relay => "relay",
             Self::IpRelay => "ip+relay",
-            Self::Unknown => "unknown",
         }
     }
 }
@@ -410,7 +407,7 @@ mod tests {
     fn link(one: usize, two: usize) -> Link {
         Link {
             ends: (one, two),
-            path: Path::Unknown,
+            path: Path::Ip,
             sender: Some(one),
         }
     }
