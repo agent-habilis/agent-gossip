@@ -53,11 +53,16 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
         (Some(_), true) => Light::Dim,
         (Some(_), false) => Light::Color,
     };
-    let wires = routes.iter().map(|route| {
-        let link = &topology.links[route.link];
-        wire(route, link, light(route))
-    });
-    let mut views = vec![View::wires(wires.collect())];
+    // The arms of a cell join within one layer, and the layer above takes the whole cell. So a
+    // line of the selected peer shows no arm of another one.
+    let layer = |is_above: bool| {
+        let wires = routes
+            .iter()
+            .filter(|route| (light(route) == Light::Color) == is_above);
+        let wires = wires.map(|route| wire(route, &topology.links[route.link], light(route)));
+        View::wires(wires.collect())
+    };
+    let mut views = vec![layer(false), layer(true)];
     if let Some(focus) = &focus {
         let boxes = layout.boxes(topology, &focus.links).into_iter();
         views.extend(boxes.map(|(at, label)| {

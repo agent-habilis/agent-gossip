@@ -754,6 +754,101 @@ mod tests {
         }
     }
 
+    /// The character of each cell that `routes` go through, with the arms of them all.
+    fn line_chars<'route>(
+        routes: impl Iterator<Item = &'route Route>,
+    ) -> BTreeMap<(i32, i32), &'static str> {
+        let mut arms: BTreeMap<(i32, i32), [bool; 4]> = BTreeMap::new();
+        for pair in routes.flat_map(|route| route.points.windows(2)) {
+            let (low, high) = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+            let cells =
+                (low.0..=high.0).flat_map(|column| (low.1..=high.1).map(move |row| (column, row)));
+            for (column, row) in cells {
+                let [up, down, left, right] = arms.entry((column, row)).or_default();
+                *up |= row > low.1;
+                *down |= row < high.1;
+                *left |= column > low.0;
+                *right |= column < high.0;
+            }
+        }
+        arms.into_iter()
+            .map(|(cell, arms)| (cell, joint_char(arms)))
+            .collect()
+    }
+
+    fn joint_char([up, down, left, right]: [bool; 4]) -> &'static str {
+        match (up, down, left, right) {
+            (true, true, true, true) => "┼",
+            (true, true, true, false) => "┤",
+            (true, true, false, true) => "├",
+            (true, false, true, true) => "┴",
+            (false, true, true, true) => "┬",
+            (true, false, true, false) => "╯",
+            (true, false, false, true) => "╰",
+            (false, true, true, false) => "╮",
+            (false, true, false, true) => "╭",
+            (_, _, false, false) => "│",
+            (false, false, _, _) => "─",
+        }
+    }
+
+    /// Each cell of a line that no card and no box covers shows the arms of the lines of the
+    /// selected peer alone when one of them goes through it, and else those of all its lines.
+    fn assert_joins_of_the_selection(topology: &Topology, selected: Option<usize>) {
+        let size = (120, 200);
+        let shown = shown_at(60);
+        put(&shown, topology.clone());
+        shown.set_selected(selected);
+        let buffer = paint(&shown, size);
+        let scene = shown.scene(size);
+        let is_lit = |link: usize| {
+            let (one, two) = scene.topology.links[link].ends;
+            selected.is_some_and(|peer| one == peer || two == peer)
+        };
+        let lit: BTreeSet<usize> = (0..scene.topology.links.len())
+            .filter(|link| is_lit(*link))
+            .collect();
+        let boxes = scene.layout.boxes(&scene.topology, &lit);
+        let is_covered = |(column, row): (i32, i32)| {
+            let on_card = scene.layout.cards.iter().any(|card| {
+                (card.left..card.left + card.width).contains(&column)
+                    && (card.top..card.top + card.height).contains(&row)
+            });
+            on_card
+                || boxes.iter().any(|(at, label)| {
+                    let path = scene.topology.links[scene.layout.routes[*at].link].path;
+                    label_columns(path, label).contains(&column) && (row - label.row).abs() <= 1
+                })
+        };
+        let routes = &scene.layout.routes;
+        let mut expected = line_chars(routes.iter());
+        expected.extend(line_chars(routes.iter().filter(|route| is_lit(route.link))));
+        for ((column, row), wanted) in expected {
+            if is_covered((column, row)) {
+                continue;
+            }
+            let at = (row - scene.offset + 2) * size.0 + column + 2;
+            let shown_char = &buffer.chars[usize::try_from(at).expect("a cell")];
+            // A dot of a flow stands in place of the line.
+            assert!(
+                shown_char == wanted || shown_char == "•",
+                "{shown_char} for {wanted} at {column},{row} with {selected:?} selected"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_of_the_selected_peer_has_no_stub_to_a_line_of_another() {
+        let paths = [Path::Ip, Path::Relay, Path::IpRelay, Path::Webrtc];
+        let meshes = (2..=9).map(|size| full_mesh(size, false, &paths));
+        for topology in meshes.chain([mock::at(60, 9)]) {
+            let peers = (0..topology.peers.len()).map(Some);
+            for selected in peers.chain([None]) {
+                assert_joins_of_the_selection(&topology, selected);
+            }
+        }
+    }
+
     #[test]
     fn with_no_selection_no_line_has_a_box_and_a_selection_moves_nothing() {
         let size = (120, 200);
