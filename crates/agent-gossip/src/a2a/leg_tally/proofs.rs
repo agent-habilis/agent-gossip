@@ -11,76 +11,83 @@ fn any_arrival() -> Arrival {
     }
 }
 
-/// The syncs of a peer that never answers stop: each one adds a leg, and the cancel leaves the list
-/// at the cap. No sync sends a leg that the list has no room for, so no receipt goes unread.
-///
-/// The loop here stands for `UnconfirmedCancels::note_resent`. The unit tests of that type show
-/// that the list obeys the tally.
-#[kani::proof]
-#[kani::unwind(10)]
-fn a_silent_peer_ends_the_syncs() {
-    let mut tally = LegTally::default();
-    let mut syncs = 0;
-    let never_resent: bool = kani::any();
-    if never_resent {
-        tally.count(Arrival::Unknown);
-    }
-    while tally.stays() && syncs <= LEGS_MAX {
-        assert!(
-            tally.is_due(Some(RESEND_COOLDOWN)),
-            "a listed cancel with no leg in flight would never go out"
-        );
-        assert!(
-            tally.has_room(),
-            "a receipt for this leg would find no cancel"
-        );
-        tally.count(Arrival::Unknown);
-        syncs += 1;
-    }
-    kani::cover!(syncs == LEGS_MAX, "a cancel whose first leg did not leave");
-    kani::cover!(syncs == LEGS_MAX - 1, "a cancel whose first leg left");
-    assert!(syncs <= LEGS_MAX, "a sync would repeat the cancel for ever");
+/// The list takes a leg only while it has room, so no tally counts more than [`LEGS_MAX`].
+fn any_tally() -> LegTally {
+    let tally = LegTally {
+        awaited: kani::any(),
+        unknown: kani::any(),
+        is_proven: kani::any(),
+    };
+    kani::assume(tally.awaited <= LEGS_MAX && tally.unknown <= LEGS_MAX - tally.awaited);
+    tally
 }
 
-/// Whatever the verdicts of up to [`LEGS_MAX`] legs, the cancel stays while it can still arrive or
-/// be sent, and only then.
+fn room(tally: LegTally) -> usize {
+    LEGS_MAX - tally.awaited - tally.unknown
+}
+
+/// The syncs of a peer that never answers stop: a listed cancel has room for the leg of the next
+/// sync, and that leg takes room for good. No sync sends a leg that the list has no room for, so no
+/// receipt goes unread.
+///
+/// The step here stands for `UnconfirmedCancels::note_resent`. The unit tests of that type show
+/// that the list obeys the tally.
 #[kani::proof]
-#[kani::unwind(9)]
+fn a_silent_peer_ends_the_syncs() {
+    let tally = any_tally();
+    kani::assume(tally.stays() && tally.awaited == 0);
+    assert!(
+        tally.is_due(Some(RESEND_COOLDOWN)),
+        "a listed cancel with no leg in flight would never go out"
+    );
+    assert!(
+        tally.has_room(),
+        "a receipt for this leg would find no cancel"
+    );
+    let mut resent = tally;
+    resent.count(Arrival::Unknown);
+    kani::cover!(resent.stays(), "a later sync sends the cancel again");
+    kani::cover!(!resent.stays(), "the last sync of a silent peer");
+    assert!(
+        room(resent) < room(tally),
+        "a sync would repeat the cancel for ever"
+    );
+}
+
+/// Whatever the verdict of one more leg, the cancel stays while it can still arrive or be sent, and
+/// only then.
+#[kani::proof]
 fn a_cancel_leaves_the_list_only_for_a_reason() {
-    let mut tally = LegTally::default();
-    let (mut proven, mut open, mut in_flight) = (false, 0_usize, false);
-    let legs: usize = kani::any();
-    kani::assume(legs <= LEGS_MAX);
-    for _ in 0..legs {
-        let arrival = any_arrival();
-        proven |= arrival == Arrival::Proven;
-        in_flight |= arrival == Arrival::Awaited;
-        open += usize::from(matches!(arrival, Arrival::Awaited | Arrival::Unknown));
-        tally.count(arrival);
-    }
+    let before = any_tally();
+    kani::assume(before.has_room());
+    let arrival = any_arrival();
+    let mut after = before;
+    after.count(arrival);
+    let is_proven = before.is_proven || arrival == Arrival::Proven;
+    let in_flight = before.awaited > 0 || arrival == Arrival::Awaited;
     kani::cover!(
-        proven && in_flight,
+        is_proven && in_flight,
         "one leg arrived while another is in flight"
     );
-    kani::cover!(!tally.stays() && !proven, "the cap forgets a cancel");
-    if tally.stays() {
-        assert!(!proven, "the peer has the cancel, so a copy is noise");
+    kani::cover!(!after.stays() && !is_proven, "the cap forgets a cancel");
+    if after.stays() {
+        assert!(!is_proven, "the peer has the cancel, so a copy is noise");
     } else {
         assert!(
-            proven || (open == LEGS_MAX && !in_flight),
+            is_proven || (arrival == Arrival::Unknown && room(before) == 1 && !in_flight),
             "a cancel is forgotten before the peer can know of it"
         );
     }
     let since = Duration::from_secs(kani::any());
     if since < RESEND_COOLDOWN {
         assert!(
-            !tally.is_due(Some(since)),
+            !after.is_due(Some(since)),
             "each sync would send the cancel again before the peer can answer"
         );
     }
     if in_flight {
         assert!(
-            !tally.is_due(Some(since)),
+            !after.is_due(Some(since)),
             "a sync would send a copy of a leg that may still arrive"
         );
     }
