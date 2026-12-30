@@ -223,6 +223,18 @@ const PAIR_BYTES_RECEIVED = `(async () => {
 const PAIR_COUNTER_SETTLE_MS = 5_000
 
 /**
+ * Beats and gossip traffic cross the pair with nothing sent: up to 9.3 KB in 17 s (4 windows, both
+ * tabs, in steps of up to 4 KB), which is as long as the sends and the wait for their counters may
+ * take. So a small message proves nothing, since it may go through the relay while the idle traffic
+ * adds its size to the pair. The browser client sends a message in one frame (3840 bytes) and drops
+ * a longer text, so the size comes from a burst: 30 messages of 3000 bytes, about 10 times the idle
+ * growth, and the pair has to grow by both.
+ */
+const PAIR_IDLE_BYTES = 10_000
+const PAIR_MESSAGES = 30
+const PAIR_MESSAGE_BYTES = 3_000
+
+/**
  * The most times tab 2 reloads, and how long tab 1 has to see its old name leave. Without the
  * `Left` of a goodbye, tab 1 keeps the name for the 90 s of the alive timeout, so a name that
  * leaves in time proves the goodbye.
@@ -274,17 +286,23 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
   // A pair can be selected while the traffic goes through the iroh relay, which is a WebSocket and
   // not an ICE candidate. So the bytes must grow on the pair.
   await test('a message sent in each direction travels over the WebRTC path', async () => {
-    const text = 'x'.repeat(1000)
-    for (const [from, to] of [[one, two], [two, one]] as const) {
+    const sent = PAIR_MESSAGES * PAIR_MESSAGE_BYTES
+    const bar = sent + PAIR_IDLE_BYTES
+    // Texts per direction and per message: a receiver already shows its own texts as they are.
+    for (const [from, to, way] of [[one, two, 'x'], [two, one, 'y']] as const) {
+      const texts = Array.from({ length: PAIR_MESSAGES }, (_, n) => `${way}${n}.`.padEnd(PAIR_MESSAGE_BYTES, way))
       const before = Number(await to.evaluate(PAIR_BYTES_RECEIVED))
-      await sendOnce(from, to, text)
+      for (const text of texts) await from.enter('[data-field=composer]', text)
+      const all = `${JSON.stringify(texts)}.every((text) => document.querySelector('[data-text="' + text + '"]') !== null)`
+      await until(`all ${PAIR_MESSAGES} messages of the first send`, () => to.evaluate<boolean>(all), FIRST_SEND_MS)
       // The counters of the pair update about 250 ms after the text shows in the page, so one read
       // right after the send read 0 in 7 of 10 runs. The poll ends as soon as the bytes show.
       let grown = 0
-      for (const end = Date.now() + PAIR_COUNTER_SETTLE_MS; Date.now() < end && grown < text.length; await Bun.sleep(250)) {
+      for (const end = Date.now() + PAIR_COUNTER_SETTLE_MS; Date.now() < end && grown < bar; await Bun.sleep(250)) {
         grown = Number(await to.evaluate(PAIR_BYTES_RECEIVED)) - before
       }
-      assert(grown >= text.length, `the receiving tab got ${grown} bytes on its WebRTC pair, for a ${text.length}-byte message`)
+      console.log(`        the receiving pair grew by ${grown} bytes, for ${sent} bytes of text`)
+      assert(grown >= bar, `the receiving tab got ${grown} bytes on its WebRTC pair, below ${bar}`)
     }
   })
 
