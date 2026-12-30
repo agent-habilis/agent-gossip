@@ -609,7 +609,42 @@ function countPreludeImports(raw: string): number {
   return imports.filter(([statement]) => !PRELUDE_ALLOWED.test(statement.replace(/\s+/g, " "))).length;
 }
 
+/** Where the body of the fn whose name ends at `from` opens: -1 for a fn with no body. */
+function bodyOf(text: string, from: number): number {
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === "(" || text[i] === "[") depth++;
+    else if (text[i] === ")" || text[i] === "]") depth--;
+    else if (depth === 0 && text[i] === "{") return i;
+    else if (depth === 0 && text[i] === ";") return -1;
+  }
+  return -1;
+}
+
+// A test that calls Property::new starts with prop_: the nightly job selects the properties by that name.
+function countUnprefixedProperties(raw: string): number {
+  // A brace in a string, a char or a comment must not open or close a body.
+  const text = replaceLexemes(blankStrings(stripComments(raw)), (lexeme) => (lexeme.startsWith("'") ? "' '" : lexeme));
+  const bodies = [...text.matchAll(/\bfn\s+(\w+)/g)].flatMap((found) => {
+    const open = bodyOf(text, found.index! + found[0].length);
+    return open < 0 ? [] : [{ name: found[1]!, open, close: closeBrace(text, open) }];
+  });
+  let count = 0;
+  for (const call of text.matchAll(/\bProperty::new\(/g)) {
+    // The bodies are in the order of the text, so the last one around the call is the innermost.
+    const around = bodies.filter((body) => body.open < call.index! && call.index! < body.close).at(-1);
+    if (around !== undefined && !around.name.startsWith("prop_")) count++;
+  }
+  return count;
+}
+
 const RULES: Rule[] = [
+  {
+    name: "property_name",
+    scan: countUnprefixedProperties,
+    glob: "*.rs",
+    why: "Start the name of a test that runs a property with prop_: the nightly job selects it by that name.",
+  },
   {
     name: "poison",
     pattern: /PoisonError|unwrap_or_else\([|][^|]*[|][^)]*into_inner/,

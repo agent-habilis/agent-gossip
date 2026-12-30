@@ -1,5 +1,4 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MessageKind, Nickname};
@@ -64,7 +63,9 @@ pub(crate) enum TaskOrigin {
 #[derive(Clone, Debug)]
 pub(crate) struct SurfacedTap {
     events: mpsc::Sender<OutputEvent>,
-    lost: Arc<AtomicU64>,
+    /// The events dropped since the last drain. A send and a drain hold this lock, so the count
+    /// that a drain takes is of events that are all newer than the ones it takes.
+    lost: Arc<Mutex<u64>>,
 }
 
 impl SurfacedTap {
@@ -72,7 +73,7 @@ impl SurfacedTap {
         let (events, receiver) = mpsc::channel(capacity);
         let tap = Self {
             events,
-            lost: Arc::new(AtomicU64::new(0)),
+            lost: Arc::new(Mutex::new(0)),
         };
         (tap, receiver)
     }
@@ -83,14 +84,26 @@ impl SurfacedTap {
         if !node::is_pollable(&event) {
             return;
         }
+        let mut lost = self.lock();
         if let Err(TrySendError::Full(_)) = self.events.try_send(event) {
-            self.lost.fetch_add(1, Ordering::Relaxed);
+            *lost = lost.saturating_add(1);
         }
     }
 
-    /// The events dropped since the last call.
-    pub(crate) fn take_lost(&self) -> u64 {
-        self.lost.swap(0, Ordering::Relaxed)
+    /// The queued events of `receiver`, and how many were dropped after the last of them.
+    pub(crate) fn drain(
+        &self,
+        receiver: &mut mpsc::Receiver<OutputEvent>,
+    ) -> (Vec<OutputEvent>, u64) {
+        let mut lost = self.lock();
+        let events = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        (events, std::mem::take(&mut *lost))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, u64> {
+        self.lost
+            .lock()
+            .expect("no code panics while it holds the loss count")
     }
 }
 
@@ -425,10 +438,10 @@ mod tests {
     use std::sync::Arc;
 
     use habilis_network::embed::{NodeEvent, NodeSink};
-    use habilis_network::protocol::{Channel, Identity, Message, MessageKind};
+    use habilis_network::protocol::{Channel, Identity, Message, MessageKind, Nickname};
     use tokio::sync::mpsc::{Receiver, UnboundedReceiver, unbounded_channel};
 
-    use super::{Output, SurfacedTap};
+    use super::{Output, ReceiptParams, SurfacedTap};
     use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
     use crate::a2a::surfaced_event::SurfacedEvent;
     use crate::a2a::tuning::{SURFACED_EVENTS_CAP, SURFACED_TAP_CAP};
@@ -551,12 +564,64 @@ mod tests {
             output.error(&format!("error {index}"));
         }
 
+        let (queued, lost) = ring_tap.drain(&mut ring);
         assert_eq!(
-            drain_ring(&mut ring).len(),
+            queued.len(),
             0,
             "the tap holds nothing the ring would not keep"
         );
-        assert_eq!(ring_tap.take_lost(), 0, "no loss is counted for them");
+        assert_eq!(lost, 0, "no loss is counted for them");
+    }
+
+    /// A reader of the ring reads each jump right after the marker that counts it. The sender runs
+    /// on its own thread, as the echo of a send does, so it fills the tap while the loop drains it.
+    #[test]
+    fn each_gap_in_the_ring_follows_its_loss_marker() {
+        const SENT: u64 = 20_000;
+        let (live_tx, _live) = unbounded_channel();
+        let io = SurfacedIo::with_tap_capacity(Output::capture(live_tx), 8);
+        let mut app = A2aApp::new_with_io(io);
+        let output = app.output.clone();
+        let sender = std::thread::spawn(move || {
+            let from = Nickname::from("bob");
+            for ts in 0..SENT {
+                output.receipt(ReceiptParams {
+                    from: &from,
+                    ref_id: "ref",
+                    state: "read",
+                    ts,
+                });
+            }
+        });
+        let (mut cursor, mut read) = (None, Vec::new());
+        loop {
+            let finished = sender.is_finished();
+            app.drain_surfaced_ring();
+            let batch = app.surfaced.poll_since(cursor).events;
+            cursor = batch.last().map_or(cursor, |item| Some(item.seq));
+            read.extend(batch.into_iter().map(|item| item.event));
+            if finished {
+                break;
+            }
+        }
+        sender.join().expect("the sender thread ends");
+
+        let (mut next, mut pending, mut lost, mut delivered) = (0, 0, 0, 0);
+        for event in &read {
+            if let OutputEvent::EventsLost { lost: count } = event {
+                pending += count;
+                lost += count;
+                continue;
+            }
+            let OutputEvent::Receipt { ts, .. } = event else {
+                panic!("the sender sends receipts only, got {event:?}");
+            };
+            assert_eq!(*ts, next + pending, "a gap came with no marker before it");
+            next = ts + 1;
+            pending = 0;
+            delivered += 1;
+        }
+        assert_eq!(delivered + lost, SENT, "each event is delivered or counted");
     }
 
     /// The live stream is what an in-process reader sees, so it keeps the whole document.

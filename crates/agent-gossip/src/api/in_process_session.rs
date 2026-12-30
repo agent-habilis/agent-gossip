@@ -10,10 +10,16 @@ use super::a2a_call_params::{A2aCallParams, TaskArtifactParams, TaskStatusParams
 use super::advertiser::Advertiser;
 use super::session_error::SessionError;
 use super::spawn_env::SpawnEnv;
+#[cfg(feature = "adversarial")]
+use crate::a2a::TaskId;
+#[cfg(feature = "adversarial")]
+use crate::a2a::TaskState;
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::session_request::SessionRequest;
+#[cfg(feature = "adversarial")]
+use crate::a2a::session_request::TaskProbe;
 use crate::a2a::surfaced_event::PollBatch;
 
 /// The in-process session core shared by the public [`MeshSession`](crate::api::MeshSession) and the MCP
@@ -304,7 +310,7 @@ impl InProcessSession {
     /// Fails if the event loop has stopped.
     #[cfg(feature = "adversarial")]
     pub(crate) async fn drop_task_legs(&self, count: usize) -> Result<(), SessionError> {
-        self.call(|response| SessionRequest::DropTaskLegs { count, response })
+        self.call(|response| SessionRequest::TaskProbe(TaskProbe::DropLegs { count, response }))
             .await
     }
 
@@ -319,6 +325,15 @@ impl InProcessSession {
         key: AuthorKey,
     ) -> Result<Option<habilis_network::x25519_dalek::PublicKey>, SessionError> {
         self.call(|response| SessionRequest::SealKeyOf { key, response })
+            .await
+    }
+
+    #[cfg(feature = "adversarial")]
+    pub(crate) async fn task_state_of(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<TaskState>, SessionError> {
+        self.call(|response| SessionRequest::TaskProbe(TaskProbe::StateOf { task_id, response }))
             .await
     }
 

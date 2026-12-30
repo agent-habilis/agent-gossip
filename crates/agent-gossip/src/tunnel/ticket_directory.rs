@@ -80,17 +80,23 @@ pub(crate) struct TicketListings {
 
 impl TicketListings {
     /// Process one directory message body. A valid [`TicketAd`] whose ticket
-    /// decodes as an a2a ticket refreshes liveness; the listing for a new
-    /// ticket or a changed label, `None` for an unchanged re-ad, a non-a2a
-    /// ticket, or an unparseable body.
-    pub(crate) fn note(&mut self, body: &str, now: Instant) -> Option<&TicketListing> {
-        let ad = TicketAd::parse(body)?;
+    /// decodes as an a2a ticket refreshes liveness. The events are what a reader
+    /// of the listings must hear: `Lost` for the listing that a new ticket evicts at
+    /// the cap, then `Found` for a new ticket or a changed label. There is none for
+    /// an unchanged re-ad, a non-a2a ticket, or an unparseable body.
+    pub(crate) fn note(&mut self, body: &str, now: Instant) -> Vec<TicketDirectoryEvent> {
+        let Some(ad) = TicketAd::parse(body) else {
+            return Vec::new();
+        };
         // The structural ticket decode is the validity gate (prefix + checksum).
-        let password = A2aTicket::decode(&ad.ticket).ok()?.password;
+        let Ok(A2aTicket { password, .. }) = A2aTicket::decode(&ad.ticket) else {
+            return Vec::new();
+        };
         let label: Option<String> = ad
             .label
             .map(|label| label.chars().take(MAX_LABEL_CHARS).collect());
 
+        let mut events = Vec::new();
         if !self.entries.contains_key(&ad.ticket)
             && self.entries.len() >= MAX_LISTINGS
             && let Some((ticket, _)) = self
@@ -100,34 +106,39 @@ impl TicketListings {
         {
             let stalest = ticket.clone();
             self.entries.remove(&stalest);
+            events.push(TicketDirectoryEvent::Lost(stalest));
         }
-        match self.entries.entry(ad.ticket) {
+        let found = match self.entries.entry(ad.ticket) {
             Entry::Occupied(occupied) => {
                 let listing = occupied.into_mut();
                 listing.last_seen = now;
                 if listing.label == label {
-                    return None;
+                    None
+                } else {
+                    listing.label = label;
+                    Some(listing.clone())
                 }
-                listing.label = label;
-                Some(listing)
             }
             Entry::Vacant(vacant) => {
                 let ticket = vacant.key().clone();
-                Some(vacant.insert(TicketListing {
+                let listing = vacant.insert(TicketListing {
                     ticket,
                     label,
                     password,
                     last_seen: now,
-                }))
+                });
+                Some(listing.clone())
             }
-        }
+        };
+        events.extend(found.map(TicketDirectoryEvent::Found));
+        events
     }
 
     /// Record the ad that `frame` carries. An ad rides a broadcast chat frame, so the ad is the text of the
     /// payload, not the frame body: that body is a serialized A2A message.
-    fn note_frame(&mut self, frame: &Message, now: Instant) -> Option<&TicketListing> {
-        let ad_text = status_update_params::chat_text(frame)?;
-        self.note(&ad_text, now)
+    fn note_frame(&mut self, frame: &Message, now: Instant) -> Vec<TicketDirectoryEvent> {
+        status_update_params::chat_text(frame)
+            .map_or_else(Vec::new, |ad_text| self.note(&ad_text, now))
     }
 
     /// Drop every listing whose last ad is older than `ttl`, returning the
@@ -241,8 +252,8 @@ impl TicketDirectory {
                     received = inbound.recv() => match received {
                         Ok(message) => {
                             let now = Instant::now();
-                            if let Some(listing) = listings.note_frame(&message, now) {
-                                events_tx.publish(TicketDirectoryEvent::Found(listing.clone()));
+                            for event in listings.note_frame(&message, now) {
+                                events_tx.publish(event);
                             }
                         }
                         // A slow consumer dropped inbound — listings self-heal on
@@ -281,11 +292,12 @@ impl TicketDirectory {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::time::{Duration, Instant};
 
     use habilis_network::protocol::{AppFrameParams, LookupOpts, MeshId, Message, Nickname};
 
-    use super::{TicketAd, TicketListings};
+    use super::{MAX_LISTINGS, TicketAd, TicketDirectoryEvent, TicketListings};
     use crate::a2a::{status_update_params, wire};
     use crate::tunnel::a2a_ticket::A2aTicket;
     use crate::tunnel::tests as fixtures;
@@ -334,9 +346,8 @@ mod tests {
             Instant::now(),
         );
 
-        assert_eq!(
-            listing.map(|listing| listing.ticket.clone()),
-            Some(ticket),
+        assert!(
+            matches!(&listing[..], [TicketDirectoryEvent::Found(found)] if found.ticket == ticket),
             "the advertiser sends the ad through `MeshSession::broadcast`, so `a2a discover` never lists a bridge"
         );
     }
@@ -357,7 +368,7 @@ mod tests {
         let start = Instant::now();
 
         assert!(
-            dir.note(&ad_body(&ticket, Some("one")), start).is_some(),
+            !dir.note(&ad_body(&ticket, Some("one")), start).is_empty(),
             "the first ad is a new listing"
         );
         assert!(
@@ -365,7 +376,7 @@ mod tests {
                 &ad_body(&ticket, Some("one")),
                 start + Duration::from_secs(20)
             )
-            .is_none(),
+            .is_empty(),
             "an unchanged re-ad refreshes liveness without an event"
         );
         assert!(
@@ -373,7 +384,8 @@ mod tests {
                 &ad_body(&ticket, Some("two")),
                 start + Duration::from_secs(30)
             )
-            .is_some(),
+            .len()
+                == 1,
             "a changed label is an update"
         );
         assert_eq!(
@@ -387,6 +399,65 @@ mod tests {
         assert!(
             dir.snapshot().is_empty(),
             "the lost listing leaves the snapshot"
+        );
+    }
+
+    fn numbered_ticket(number: usize) -> String {
+        let mut secret = [0; 32];
+        secret[..8].copy_from_slice(&number.to_le_bytes());
+        A2aTicket {
+            address: fixtures::sample_addr(1),
+            secret: habilis_network::protocol::TicketSecret::from(secret),
+            lookups: LookupOpts::loopback(),
+            password: false,
+        }
+        .encode()
+    }
+
+    /// What a reader of the events holds.
+    fn apply(listed: &mut BTreeSet<String>, event: TicketDirectoryEvent) {
+        match event {
+            TicketDirectoryEvent::Found(listing) => {
+                listed.insert(listing.ticket);
+            }
+            TicketDirectoryEvent::Lost(ticket) => {
+                assert!(
+                    listed.remove(&ticket),
+                    "a reader cannot drop a row that it never got"
+                );
+            }
+            TicketDirectoryEvent::EventsLost(count) => {
+                unreachable!("only the feed makes this event, and none runs here: {count}")
+            }
+        }
+    }
+
+    #[test]
+    fn replaying_the_events_past_the_cap_gives_the_listings() {
+        let mut dir = TicketListings::default();
+        let start = Instant::now();
+        let mut listed = BTreeSet::new();
+
+        for number in 0..MAX_LISTINGS * 10 {
+            let at = start + Duration::from_secs(u64::try_from(number).expect("a small count"));
+            for event in dir.note(&ad_body(&numbered_ticket(number), None), at) {
+                apply(&mut listed, event);
+            }
+        }
+
+        let held: BTreeSet<String> = dir
+            .snapshot()
+            .into_iter()
+            .map(|listing| listing.ticket)
+            .collect();
+        assert_eq!(
+            held.len(),
+            MAX_LISTINGS,
+            "an ad is anyone's to send, so a flood must not grow the listings"
+        );
+        assert_eq!(
+            listed, held,
+            "a reader that adds on Found and removes on Lost holds what the directory holds"
         );
     }
 
@@ -415,21 +486,96 @@ mod tests {
     fn junk_and_malformed_tickets_are_ignored() {
         let mut dir = TicketListings::default();
         assert!(
-            dir.note("", Instant::now()).is_none(),
-            "an empty note is ignored"
+            dir.note("", Instant::now()).is_empty(),
+            "an ad with no text lists nothing"
         );
         assert!(
-            dir.note("not json", Instant::now()).is_none(),
+            dir.note("not json", Instant::now()).is_empty(),
             "a note that is not json is ignored"
         );
         assert!(
             dir.note(r#"{"ticket":"not-a-real-token"}"#, Instant::now())
-                .is_none(),
+                .is_empty(),
             "a ticket that fails the checksum decode is dropped"
         );
         assert!(
             dir.snapshot().is_empty(),
             "an ignored note leaves the snapshot empty"
         );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use habilis_network::protocol::TicketSecret;
+    use habilis_network_property::Property;
+
+    use super::{MAX_LABEL_CHARS, TicketAd, TicketDirectoryEvent, TicketListings};
+    use crate::property_input;
+    use crate::tunnel::a2a_ticket::A2aTicket;
+    use crate::tunnel::tests as fixtures;
+
+    fn apply(held: &mut HashMap<String, Option<String>>, event: TicketDirectoryEvent) {
+        match event {
+            TicketDirectoryEvent::Found(listing) => {
+                held.insert(listing.ticket, listing.label);
+            }
+            TicketDirectoryEvent::Lost(ticket) => {
+                held.remove(&ticket);
+            }
+            TicketDirectoryEvent::EventsLost(count) => {
+                panic!("only a full feed loses events, got {count}");
+            }
+        }
+    }
+
+    fn apply_all(held: &mut HashMap<String, Option<String>>, events: Vec<TicketDirectoryEvent>) {
+        for event in events {
+            apply(held, event);
+        }
+    }
+
+    #[test]
+    fn prop_the_events_of_any_ads_replay_to_the_listings() {
+        let ticket = |number: u8| {
+            A2aTicket {
+                address: fixtures::sample_addr(number),
+                secret: TicketSecret::from([number; 32]),
+                lookups: habilis_network::protocol::LookupOpts::loopback(),
+                password: false,
+            }
+            .encode()
+        };
+        let tickets = [ticket(0), ticket(1), ticket(2), ticket(3)];
+        let mut listed_ads = 0_u32;
+        Property::new(4096).check(|input| {
+            let mut listings = TicketListings::default();
+            let mut held = HashMap::new();
+            for _ in 0..input.int_in_range(1_u8..=12)? {
+                let ad = TicketAd {
+                    ticket: input.choose(&tickets)?.clone(),
+                    label: Some(habilis_network_property::unicode_text(input, 0..=80)?),
+                };
+                let body = serde_json::to_string(&ad).expect("an ad serializes");
+                let text = property_input::near(input, &body)?;
+                apply_all(&mut held, listings.note(&text, Instant::now()));
+            }
+            let snapshot = listings.snapshot().into_iter();
+            let listed: HashMap<String, Option<String>> = snapshot
+                .map(|listing| (listing.ticket, listing.label))
+                .collect();
+            listed_ads += u32::try_from(listed.len()).expect("4 tickets at most");
+            assert_eq!(listed, held, "a reader of the events holds other listings");
+            let mut labels = listed.values().flatten();
+            let long = labels.any(|label| label.chars().count() > MAX_LABEL_CHARS);
+            assert!(!long, "a label over the cap: {listed:?}");
+            Ok(())
+        });
+
+        let floor = property_input::REACH_FLOOR;
+        assert!(listed_ads >= floor, "too few ads were listed: {listed_ads}");
     }
 }

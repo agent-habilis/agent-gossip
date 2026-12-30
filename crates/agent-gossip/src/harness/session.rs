@@ -39,13 +39,25 @@ impl MeshSession {
     }
 
     /// Drop the next `count` task legs that arrive at this node, as a lossy overlay would: the
-    /// frame is lost on the way, after its sender counted it as sent. Beats are not legs and are
-    /// not dropped. Adversarial-suite only.
+    /// frame is lost on the way, after its sender counted it as sent. An approval of the initiator
+    /// counts as a leg. Beats are not legs and are not dropped. Adversarial-suite only.
     ///
     /// # Errors
     /// Fails if the event loop has stopped.
     pub async fn drop_task_legs(&self, count: usize) -> Result<(), crate::api::SessionError> {
         self.core.drop_task_legs(count).await
+    }
+
+    /// The state of the task in the own record of this node, or `None` with no record. It reads
+    /// the record only and sends nothing. Adversarial-suite only.
+    ///
+    /// # Errors
+    /// Fails if the event loop has stopped.
+    pub async fn task_state_of(
+        &self,
+        task_id: crate::a2a::TaskId,
+    ) -> Result<Option<crate::a2a::TaskState>, crate::api::SessionError> {
+        self.core.task_state_of(task_id).await
     }
 
     /// The seal key of the member `key`, or `None` while the engine does not hold it.

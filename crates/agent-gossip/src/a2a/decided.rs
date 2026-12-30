@@ -35,6 +35,20 @@ impl Decided {
         Self(verdict_rx)
     }
 
+    /// A layer above the decision that tells the caller more than the send did: the caller hears
+    /// what `reword` makes of the verdict.
+    pub(crate) fn reword(
+        decided: Self,
+        reword: impl FnOnce(SendVerdict) -> SendVerdict + Send + 'static,
+    ) -> Self {
+        let (verdict_tx, verdict_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let verdict = reword(first_verdict(vec![decided]).await);
+            let _ = verdict_tx.send(verdict);
+        });
+        Self(verdict_rx)
+    }
+
     /// A layer above the decision: `effect` runs with the verdict that `decided` gives, and the caller
     /// hears the same verdict after it. There is no deadline here: `decide` answers by its own.
     pub(crate) fn follow(

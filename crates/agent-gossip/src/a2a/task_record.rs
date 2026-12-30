@@ -17,7 +17,7 @@
 //! record is frozen. Local triggers (the timeout) *broadcast* a terminal
 //! `canceled` status so the other side converges.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -1583,7 +1583,7 @@ pub(crate) async fn tick_task_sweep(
 ) {
     let now = Instant::now();
     let timeout = Duration::from_secs(task_timeout_secs());
-    let (expired, reaped) = sweep_registry(&mut app.tasks, &mut app.closed_tasks, now, timeout);
+    let (expired, reaped) = sweep_tasks(app, now, timeout);
 
     for (task_id, peer_key) in &expired {
         out.task_timeout(task_id, emission::TaskGoneReason::Timeout);
@@ -1613,6 +1613,18 @@ pub(crate) async fn tick_task_sweep(
     }
 }
 
+/// The registry part of a tick: the legs that have their verdict enter the records, then the sweep
+/// passes over each task that nothing holds.
+pub(crate) fn sweep_tasks(
+    app: &mut A2aApp,
+    now: Instant,
+    timeout: Duration,
+) -> (Vec<(TaskId, AuthorKey)>, Vec<TaskId>) {
+    app.drain_delivered_legs();
+    let held = app.held_from_sweep();
+    sweep_registry(&mut app.tasks, &mut app.closed_tasks, now, (timeout, &held))
+}
+
 /// The registry half of [`tick_task_sweep`]: cancel what has gone idle, then
 /// drop terminal records past the dedup window. Returns the cancelled tasks
 /// (with the peer each must be told about) and the ids that were reaped.
@@ -1628,16 +1640,16 @@ pub(crate) async fn tick_task_sweep(
 /// and be minted live again by the next `GetTask` — while the worker's own
 /// `a2a artifact` for it failed as an unknown task instead of surfacing the
 /// cancel.
-fn sweep_registry(
+pub(crate) fn sweep_registry(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     closed: &mut ClosedTasks,
     now: Instant,
-    timeout: Duration,
+    (timeout, held): (Duration, &HashSet<TaskId>),
 ) -> (Vec<(TaskId, AuthorKey)>, Vec<TaskId>) {
     let mut expired = Vec::new();
     for (task_id, rec) in in_opening_order(tasks) {
         let peer_silent = now.duration_since(rec.last_peer_activity) > timeout;
-        if !rec.phase.is_ended() && peer_silent {
+        if !rec.phase.is_ended() && !held.contains(task_id) && peer_silent {
             rec.close(TaskEnd::Canceled, now);
             expired.push((task_id.clone(), rec.peer_key));
         }
@@ -1688,14 +1700,18 @@ fn in_opening_order(tasks: &mut HashMap<TaskId, TaskRecord>) -> Vec<(&TaskId, &m
 /// insert), and the only other holder just left. Freezing the record also
 /// stops [`tick_task_keepalive`] (`should_keepalive` gates on non-terminal),
 /// and the frozen record ages into [`tick_task_sweep`]'s GC as usual.
+///
+/// An approved task stays: the worker ends it by its own word, which can come behind the `Left`.
+/// The set differs from the one of the sweep: after a `Left` no approval call is parked.
 pub(crate) fn fail_tasks_for_departed_peer(
     tasks: &mut HashMap<TaskId, TaskRecord>,
-    peer_key: &AuthorKey,
+    (peer_key, ending): (&AuthorKey, &HashSet<TaskId>),
     out: &emission::Output,
 ) {
     let now = Instant::now();
     for (task_id, rec) in in_opening_order(tasks) {
-        if rec.peer_key == *peer_key && !rec.phase.is_ended() {
+        let outlives_the_left = ending.contains(task_id) || rec.phase == TaskPhase::Approved;
+        if rec.peer_key == *peer_key && !rec.phase.is_ended() && !outlives_the_left {
             rec.cancel_without_leg(now);
             out.task_timeout(task_id, emission::TaskGoneReason::PeerLeft);
             tracing::debug!(%task_id, peer = %peer_key, "task canceled (peer left)");
@@ -1789,7 +1805,7 @@ mod proofs;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
@@ -1944,7 +1960,8 @@ mod tests {
         let mut tasks = HashMap::new();
         apply(&mut tasks, &leg(LegKind::Offer, false), day_ago);
 
-        let (expired, _) = super::sweep_registry(&mut tasks, &mut closed(), now, timeout);
+        let (expired, _) =
+            super::sweep_registry(&mut tasks, &mut closed(), now, (timeout, &HashSet::new()));
         assert_eq!(expired.len(), 1, "the one expired task is reported");
     }
 
@@ -4189,7 +4206,8 @@ mod tests {
             .expect("the test instant is far from the clock origin");
 
         let mut reaped_ids = closed();
-        let (_, reaped) = super::sweep_registry(&mut tasks, &mut reaped_ids, now, timeout);
+        let (_, reaped) =
+            super::sweep_registry(&mut tasks, &mut reaped_ids, now, (timeout, &HashSet::new()));
         assert_eq!(reaped, vec![tid()], "the reaped task list holds the task");
         assert!(tasks.is_empty(), "the registry is empty after the reap");
         let late = status_leg(false);
@@ -4223,7 +4241,12 @@ mod tests {
         rec.last_activity = now
             .checked_sub(timeout * 2)
             .expect("the test instant is far from the clock origin");
-        super::sweep_registry(&mut app.tasks, &mut app.closed_tasks, now, timeout);
+        super::sweep_registry(
+            &mut app.tasks,
+            &mut app.closed_tasks,
+            now,
+            (timeout, &HashSet::new()),
+        );
         assert!(app.tasks.is_empty(), "the app has no tasks after the reap");
 
         let params = json!({"id": tid().as_str()});
@@ -4596,7 +4619,8 @@ mod tests {
             .expect("the test inserted this task earlier");
         rec.last_peer_activity = now.checked_sub(timeout * 2).expect("test clock");
 
-        let (expired, reaped) = super::sweep_registry(&mut tasks, &mut closed(), now, timeout);
+        let (expired, reaped) =
+            super::sweep_registry(&mut tasks, &mut closed(), now, (timeout, &HashSet::new()));
 
         assert_eq!(expired.len(), 1, "the idle task is cancelled");
         assert!(
@@ -4612,7 +4636,7 @@ mod tests {
         // It reaps once it has actually been terminal for the window.
         let later = now.checked_add(timeout * 2).expect("test clock");
         let (still_live, now_reaped) =
-            super::sweep_registry(&mut tasks, &mut closed(), later, timeout);
+            super::sweep_registry(&mut tasks, &mut closed(), later, (timeout, &HashSet::new()));
         assert!(
             still_live.is_empty(),
             "a terminal record is not re-cancelled"
@@ -4639,7 +4663,8 @@ mod tests {
             .expect("the test inserted this task earlier");
         rec.last_activity = now;
 
-        let (expired, _) = super::sweep_registry(&mut tasks, &mut closed(), now, timeout);
+        let (expired, _) =
+            super::sweep_registry(&mut tasks, &mut closed(), now, (timeout, &HashSet::new()));
         assert_eq!(
             expired.len(),
             1,
@@ -4650,7 +4675,8 @@ mod tests {
         let mut beaten = HashMap::new();
         open_as_initiator(&mut beaten, long_ago);
         apply(&mut beaten, &leg(LegKind::Beat, false), now);
-        let (still_live, _) = super::sweep_registry(&mut beaten, &mut closed(), now, timeout);
+        let (still_live, _) =
+            super::sweep_registry(&mut beaten, &mut closed(), now, (timeout, &HashSet::new()));
         assert!(still_live.is_empty(), "the peer's beat keeps the task live");
     }
 
@@ -4769,11 +4795,21 @@ mod tests {
         let alarmed: Vec<TaskId> = overdue.into_iter().map(|notice| notice.task_id).collect();
         assert_eq!(alarmed, made, "the alarms of one tick");
 
-        let (expired, _) = super::sweep_registry(&mut tasks, &mut closed(), start + hour * 3, hour);
+        let (expired, _) = super::sweep_registry(
+            &mut tasks,
+            &mut closed(),
+            start + hour * 3,
+            (hour, &HashSet::new()),
+        );
         let timed_out: Vec<TaskId> = expired.into_iter().map(|(task_id, _)| task_id).collect();
         assert_eq!(timed_out, made, "the timeouts of one sweep");
 
-        let (_, reaped) = super::sweep_registry(&mut tasks, &mut closed(), start + hour * 6, hour);
+        let (_, reaped) = super::sweep_registry(
+            &mut tasks,
+            &mut closed(),
+            start + hour * 6,
+            (hour, &HashSet::new()),
+        );
         assert_eq!(reaped, made, "the tasks one sweep forgets");
     }
 
@@ -4807,7 +4843,7 @@ mod tests {
             .phase = TaskPhase::of_state(TaskState::Completed);
 
         let out = crate::emission::Output::silent();
-        super::fail_tasks_for_departed_peer(&mut tasks, &departed, &out);
+        super::fail_tasks_for_departed_peer(&mut tasks, (&departed, &HashSet::new()), &out);
 
         assert_eq!(
             tasks[&TaskId::from(live_id)].state(),
@@ -5371,7 +5407,8 @@ mod tests {
         let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
         rec.phase = TaskPhase::Working(WorkWait::OnUser);
 
-        let (expired, _) = super::sweep_registry(&mut tasks, &mut closed(), now, timeout);
+        let (expired, _) =
+            super::sweep_registry(&mut tasks, &mut closed(), now, (timeout, &HashSet::new()));
 
         assert_eq!(expired.len(), 1, "the sweep canceled the one silent task");
         assert!(
@@ -5391,7 +5428,11 @@ mod tests {
         rec.phase = TaskPhase::Working(WorkWait::OnUser);
 
         let out = crate::emission::Output::silent();
-        super::fail_tasks_for_departed_peer(&mut tasks, &peer_key("calm-otter"), &out);
+        super::fail_tasks_for_departed_peer(
+            &mut tasks,
+            (&peer_key("calm-otter"), &HashSet::new()),
+            &out,
+        );
 
         assert!(
             tasks[&tid()].phase.waiting() != Waiting::User,
@@ -5804,7 +5845,12 @@ mod tests {
 
         let mut reaped = closed();
         let timeout = Duration::from_secs(1);
-        super::sweep_registry(&mut tasks, &mut reaped, later(start, timeout * 2), timeout);
+        super::sweep_registry(
+            &mut tasks,
+            &mut reaped,
+            later(start, timeout * 2),
+            (timeout, &HashSet::new()),
+        );
         assert_eq!(
             reaped.get(&tid()).map(|task| task.seq),
             Some(2),
@@ -6017,7 +6063,11 @@ mod tests {
             .expect("the test inserted this task earlier")
             .seqs = SeqLedger::at((3, 0), 0);
         let out = crate::emission::Output::silent();
-        super::fail_tasks_for_departed_peer(&mut left, &peer_key("calm-otter"), &out);
+        super::fail_tasks_for_departed_peer(
+            &mut left,
+            (&peer_key("calm-otter"), &HashSet::new()),
+            &out,
+        );
         assert_eq!(
             left[&tid()].seqs.sent(),
             4,
@@ -6475,7 +6525,11 @@ mod tests {
         apply(&mut tasks, &offer(twin_id, "calm-otter-twin"), now);
 
         let out = crate::emission::Output::silent();
-        super::fail_tasks_for_departed_peer(&mut tasks, &peer_key("calm-otter"), &out);
+        super::fail_tasks_for_departed_peer(
+            &mut tasks,
+            (&peer_key("calm-otter"), &HashSet::new()),
+            &out,
+        );
 
         assert_eq!(
             tasks[&TaskId::from(left_id)].state(),
@@ -6485,6 +6539,314 @@ mod tests {
         assert!(
             !tasks[&TaskId::from(twin_id)].state().is_terminal(),
             "the task of the key that stays is untouched, though it shares the name"
+        );
+    }
+}
+
+#[cfg(test)]
+mod queued_end_tests {
+    use std::collections::HashSet;
+    use std::time::{Duration, Instant};
+
+    use habilis_network::ops::SendVerdict;
+    use habilis_network::protocol::{
+        AppFrameParams, Identity, MeshId, Message, MessageBody, Nickname,
+    };
+    use tokio::sync::oneshot;
+
+    use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
+    use crate::a2a::task_phase::ReachablePhases;
+    use crate::a2a::{TaskId, TaskState, status_update_params, wire};
+
+    const TIMEOUT: Duration = Duration::from_secs(120);
+
+    fn worker_with_a_task(silent_for: Duration) -> (A2aApp, TaskId, Identity, Instant) {
+        let peer = Identity::generate();
+        let now = Instant::now() + silent_for;
+        let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let mut app = A2aApp::new();
+        let record = super::TaskRecord::open(
+            (peer.author_key(), Nickname::from("calm-otter")),
+            super::TaskRole::Receiver,
+            super::TaskPhase::Offered,
+            Instant::now(),
+        );
+        app.tasks.insert(task_id.clone(), record);
+        (app, task_id, peer, now)
+    }
+
+    fn worker_with_a_queued_completion(
+        silent_for: Duration,
+    ) -> (
+        A2aApp,
+        TaskId,
+        Identity,
+        oneshot::Sender<SendVerdict>,
+        Instant,
+    ) {
+        let (mut app, task_id, peer, now) = worker_with_a_task(silent_for);
+        let verdict = queue_end(&mut app, &task_id, &peer, TaskState::Completed);
+        assert_eq!(
+            app.reachable_phases(&task_id)
+                .and_then(ReachablePhases::possible_end)
+                .map(super::TaskPhase::state),
+            Some(TaskState::Completed),
+            "the queued leg is a completion"
+        );
+        (app, task_id, peer, verdict, now)
+    }
+
+    fn queue_end(
+        app: &mut A2aApp,
+        task_id: &TaskId,
+        peer: &Identity,
+        state: TaskState,
+    ) -> oneshot::Sender<SendVerdict> {
+        let mesh = MeshId::from("test");
+        let payload = status_update_params::status_update(
+            &mesh,
+            status_update_params::StatusUpdateParams::new(task_id, state),
+        );
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let echo = Message::new_app(
+            &mesh,
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(peer.author_key()),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&Identity::generate())
+        .authored();
+        let (verdict, delivered) = oneshot::channel();
+        app.queue_own_leg(
+            DeliveredLeg {
+                echo,
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+        verdict
+    }
+
+    fn sweep(app: &mut A2aApp, now: Instant) -> Vec<TaskId> {
+        let ending: HashSet<TaskId> = app.held_from_sweep();
+        let (expired, _) = super::sweep_registry(
+            &mut app.tasks,
+            &mut app.closed_tasks,
+            now,
+            (TIMEOUT, &ending),
+        );
+        expired.into_iter().map(|(task_id, _)| task_id).collect()
+    }
+
+    #[test]
+    fn the_sweep_does_not_cancel_a_task_whose_completion_is_queued() {
+        let (mut app, task_id, _peer, verdict, now) = worker_with_a_queued_completion(TIMEOUT * 2);
+        let expired = sweep(&mut app, now);
+        verdict
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
+        app.drain_delivered_legs();
+        assert_eq!(
+            (expired.len(), app.tasks[&task_id].state()),
+            (0, TaskState::Completed),
+            "(cancels sent, state after the completion is delivered)"
+        );
+    }
+
+    #[test]
+    fn a_departed_peer_does_not_cancel_a_task_whose_completion_is_delivered() {
+        let (mut app, task_id, peer, verdict, _) = worker_with_a_queued_completion(Duration::ZERO);
+        verdict
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
+        app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
+        app.drain_delivered_legs();
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Completed,
+            "the state after a delivered completion and a Left"
+        );
+    }
+
+    /// The skip ends with the verdict: without it, a queued end would hold its task open for ever.
+    #[test]
+    fn a_queued_completion_that_fails_leaves_its_task_to_the_next_sweep() {
+        let (mut app, task_id, _peer, verdict, now) = worker_with_a_queued_completion(TIMEOUT * 2);
+        assert_eq!(
+            sweep(&mut app, now),
+            Vec::new(),
+            "the send has no verdict yet"
+        );
+
+        verdict
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
+        app.drain_delivered_legs();
+
+        assert_eq!(
+            sweep(&mut app, now),
+            vec![task_id],
+            "the next sweep cancels it"
+        );
+        assert_eq!(sweep(&mut app, now), Vec::new(), "1 cancel, and no more");
+    }
+
+    #[test]
+    fn a_completion_that_fails_after_its_peer_left_leaves_its_task_to_the_sweep() {
+        let (mut app, task_id, peer, verdict, now) = worker_with_a_queued_completion(TIMEOUT * 2);
+        app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
+
+        verdict
+            .send(SendVerdict::NotDelivered("no dial".to_owned()))
+            .expect("the queue holds the receiver");
+        app.drain_delivered_legs();
+
+        assert_eq!(sweep(&mut app, now), vec![task_id], "no task stays open");
+    }
+
+    /// The question can be lost, and then the rejection ends the task: the projection alone says
+    /// that a task which asked takes no rejection.
+    #[test]
+    fn a_rejection_behind_a_queued_question_holds_its_task() {
+        let (mut app, task_id, peer, _) = worker_with_a_task(Duration::ZERO);
+        let _question = queue_end(&mut app, &task_id, &peer, TaskState::InputRequired);
+        let _rejection = queue_end(&mut app, &task_id, &peer, TaskState::Rejected);
+
+        assert!(
+            app.ends_in_queue().contains(&task_id),
+            "the rejection can end the task"
+        );
+    }
+
+    /// The completion can be lost, so the task can also stay where it is.
+    #[test]
+    fn one_queued_end_holds_a_working_task() {
+        let (mut app, task_id, peer, _) = worker_with_a_task(Duration::ZERO);
+        app.tasks
+            .get_mut(&task_id)
+            .expect("the helper opened the record")
+            .phase = super::TaskPhase::of_state(TaskState::Working);
+        let _completion = queue_end(&mut app, &task_id, &peer, TaskState::Completed);
+
+        assert!(
+            app.ends_in_queue().contains(&task_id),
+            "the completion can end the task"
+        );
+    }
+
+    #[test]
+    fn the_sweep_cancels_a_task_with_no_queued_end() {
+        let (mut app, task_id, _peer, now) = worker_with_a_task(TIMEOUT * 2);
+
+        assert_eq!(sweep(&mut app, now), vec![task_id], "the peer is silent");
+    }
+
+    #[test]
+    fn an_end_whose_send_task_was_dropped_is_in_the_record() {
+        let (mut app, task_id, _, verdict, _) = worker_with_a_queued_completion(Duration::ZERO);
+
+        drop(verdict);
+        app.drain_delivered_legs();
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Completed,
+            "no outcome is an unknown outcome"
+        );
+    }
+
+    #[test]
+    fn a_verdict_that_comes_after_the_left_still_ends_the_task() {
+        let (mut app, task_id, peer, verdict, _) = worker_with_a_queued_completion(Duration::ZERO);
+        app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
+
+        verdict
+            .send(SendVerdict::Delivered)
+            .expect("the queue holds the receiver");
+        app.drain_delivered_legs();
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Completed,
+            "not canceled"
+        );
+    }
+
+    /// A record in review takes no rejection, so a queued one does not end the task.
+    #[test]
+    fn a_queued_end_that_the_record_refuses_does_not_keep_its_task_open() {
+        let (mut app, task_id, peer, now) = worker_with_a_task(TIMEOUT * 2);
+        app.tasks
+            .get_mut(&task_id)
+            .expect("the helper inserted it")
+            .phase = super::TaskPhase::InReview;
+        let _verdict = queue_end(&mut app, &task_id, &peer, TaskState::Rejected);
+
+        assert_eq!(sweep(&mut app, now), vec![task_id], "the peer is silent");
+    }
+
+    #[test]
+    fn a_departed_peer_cancels_a_task_with_no_queued_end() {
+        let (mut app, task_id, peer, _) = worker_with_a_task(Duration::ZERO);
+
+        app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Canceled,
+            "the peer left"
+        );
+    }
+
+    /// The behavior of today and not the goal: each side keeps the end that it took first.
+    #[test]
+    fn an_end_that_the_initiator_made_itself_stays_over_a_late_end_of_the_worker() {
+        let (worker, initiator) = (Identity::generate(), Identity::generate());
+        let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let record = |other: &Identity, role, phase| {
+            let other = (other.author_key(), Nickname::from("other"));
+            let record = super::TaskRecord::open(other, role, phase, Instant::now());
+            std::collections::HashMap::from([(task_id.clone(), record)])
+        };
+        let canceled = super::TaskPhase::Ended(super::TaskEnd::Canceled);
+        let mut tasks = record(&worker, super::TaskRole::Initiator, canceled);
+        let mesh = MeshId::from("test");
+        let payload = status_update_params::status_update(
+            &mesh,
+            status_update_params::StatusUpdateParams::new(&task_id, TaskState::Completed),
+        );
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let completion = Message::new_app(
+            &mesh,
+            &Nickname::from("worker-bot"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(initiator.author_key()),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&worker)
+        .authored();
+
+        super::ingest(
+            &mut tasks,
+            super::IngestLegParams {
+                frame: &completion,
+                task_id: &task_id,
+                mine: false,
+                now: Instant::now(),
+            },
+        );
+
+        assert_eq!(
+            tasks[&task_id].state(),
+            TaskState::Canceled,
+            "the late end changes nothing"
         );
     }
 }
