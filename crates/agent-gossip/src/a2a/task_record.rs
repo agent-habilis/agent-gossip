@@ -1704,6 +1704,7 @@ fn in_opening_order(tasks: &mut HashMap<TaskId, TaskRecord>) -> Vec<(&TaskId, &m
 /// and the frozen record ages into [`tick_task_sweep`]'s GC as usual.
 ///
 /// An approved task stays: the worker ends it by its own word, which can come behind the `Left`.
+/// The set differs from the one of the sweep: after a `Left` no approval call is parked.
 pub(crate) fn fail_tasks_for_departed_peer(
     tasks: &mut HashMap<TaskId, TaskRecord>,
     (peer_key, ending): (&AuthorKey, &HashSet<TaskId>),
@@ -6633,6 +6634,20 @@ mod queued_end_tests {
     }
 
     #[test]
+    fn an_end_whose_send_task_was_dropped_is_in_the_record() {
+        let (mut app, task_id, _, verdict, _) = worker_with_a_queued_completion(Duration::ZERO);
+
+        drop(verdict);
+        app.drain_delivered_legs();
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::Completed,
+            "no outcome is an unknown outcome"
+        );
+    }
+
+    #[test]
     fn a_verdict_that_comes_after_the_left_still_ends_the_task() {
         let (mut app, task_id, peer, verdict, _) = worker_with_a_queued_completion(Duration::ZERO);
         app.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
@@ -6675,7 +6690,7 @@ mod queued_end_tests {
         );
     }
 
-    /// The 2 ends stay different here: each side keeps the end that it took first.
+    /// The behavior of today and not the goal: each side keeps the end that it took first.
     #[test]
     fn an_end_that_the_initiator_made_itself_stays_over_a_late_end_of_the_worker() {
         let (worker, initiator) = (Identity::generate(), Identity::generate());
@@ -6719,7 +6734,7 @@ mod queued_end_tests {
         assert_eq!(
             tasks[&task_id].state(),
             TaskState::Canceled,
-            "the agent of the initiator already heard the cancel as the end of the task"
+            "the late end changes nothing"
         );
     }
 }

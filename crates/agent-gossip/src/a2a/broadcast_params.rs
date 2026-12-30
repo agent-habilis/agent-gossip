@@ -1802,6 +1802,10 @@ fn ingest_own_leg_when_sent(
     let Some(task_id) = task_id else {
         return pending;
     };
+    let end = match task_record::own_phase_leg(&echo) {
+        Some(PhaseLeg::End(end)) => Some(end),
+        _ => None,
+    };
     let delivered = DeliveredLeg {
         echo,
         task_id: task_id.clone(),
@@ -1815,9 +1819,26 @@ fn ingest_own_leg_when_sent(
     }
     let (queue_tx, queue_rx) = oneshot::channel();
     app.queue_own_leg(delivered, queue_rx);
-    vec![Decided::follow(pending, move |verdict| {
+    let recorded = Decided::follow(pending, move |verdict| {
         let _ = queue_tx.send(verdict.clone());
+    });
+    let Some(end) = end else {
+        return vec![recorded];
+    };
+    vec![Decided::reword(recorded, move |verdict| {
+        say_where_the_end_stands(verdict, end)
     })]
+}
+
+/// What the caller of an end with an unknown outcome hears: the record took it all the same.
+fn say_where_the_end_stands(verdict: SendVerdict, end: TaskEnd) -> SendVerdict {
+    let SendVerdict::Unconfirmed(reason) = verdict else {
+        return verdict;
+    };
+    let state = TaskPhase::Ended(end).state().friendly_name();
+    SendVerdict::Unconfirmed(format!(
+        "{reason}; the task is recorded as {state}, and the end goes out again when the peer shows the task as open"
+    ))
 }
 
 /// Ask the authors of our stalled big (unlogged) partial groups to re-send the
@@ -3255,9 +3276,9 @@ mod sharded_leg_tests {
         vec![Decided::decide(vec![verdict(outcome)], |_| {})]
     }
 
-    /// The record of an own task leg is a function of what the node knows: it takes a leg that the
-    /// peer confirmed and no other. The resend of a leg that was not confirmed is a new leg, and it
-    /// enters the record when the peer confirms it.
+    /// The record takes a leg that the peer confirmed, and an end with an unknown outcome. A leg that
+    /// is no end and was not confirmed stays out. Its resend is a new leg, and it enters the record
+    /// when the peer confirms it.
     #[tokio::test]
     async fn a_leg_that_is_not_confirmed_stays_out_of_the_record_and_its_resend_enters_it() {
         let mut app = A2aApp::new();
@@ -4206,13 +4227,14 @@ mod approval_tests {
     use std::time::Instant;
 
     use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
+    use tokio::sync::oneshot;
 
     use super::{CallPeer, stamp_send_message};
-    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, FollowUp};
     use crate::a2a::rpc_error::PeerRef;
     use crate::a2a::task_phase::{TaskEnd, TaskPhase};
-    use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState};
+    use crate::a2a::task_record::{self, ClosedTask, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, wire};
 
     fn bob() -> CallPeer {
         CallPeer {
@@ -4253,6 +4275,49 @@ mod approval_tests {
             let stamped = stamp_send_message(&mut params, &bob(), &mut app);
             assert_eq!(stamped.is_ok(), admitted, "{phase:?}");
         }
+    }
+
+    #[test]
+    fn after_a_left_the_approval_can_go_out_again_with_the_next_seq() {
+        let (mut app, task_id) = opened(TaskPhase::InReview);
+        task_record::note_follow_up_sent(&mut app.tasks, &task_id, &bob().key, (1, Instant::now()));
+        task_record::note_approval_sent(&mut app.tasks, &task_id);
+        let (responder, mut answer) = oneshot::channel();
+        app.a2a_waiters.push(A2aWaiter {
+            corr: wire::corr_id("approval"),
+            peer_key: bob().key,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_mins(5),
+            responder: A2aResponder::Typed(responder),
+            opening: None,
+            mesh: MeshId::from("test"),
+            follow_up: Some(FollowUp {
+                task_id: task_id.clone(),
+                seq: 1,
+                approves: true,
+            }),
+        });
+
+        app.peer_left((&bob().key, &Nickname::from("bob")));
+
+        let answer = answer.try_recv().expect("the call is over");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .is_some_and(|text| text.ends_with("send the approval again if no end comes")),
+            "the agent of the initiator must learn what to do: {answer}"
+        );
+        assert_eq!(
+            app.tasks[&task_id].phase,
+            TaskPhase::Approved,
+            "the Left says nothing about the result"
+        );
+        let mut again = approval(&task_id);
+        let stamped = stamp_send_message(&mut again, &bob(), &mut app);
+        assert!(stamped.is_ok(), "the record still takes an approval");
+        assert_eq!(
+            again["message"]["metadata"]["mesh:seq"], 2,
+            "a worker that returns takes it as news"
+        );
     }
 
     /// An approval of a task that already completed asks for the end it has: the call is answered
@@ -4326,7 +4391,10 @@ mod own_end_tests {
     }
 
     /// A worker that sent `state`, and whose send gave `outcome`.
-    async fn worker_after(state: TaskState, outcome: SendVerdict) -> (A2aApp, TaskId, Identity) {
+    async fn worker_after(
+        state: TaskState,
+        outcome: SendVerdict,
+    ) -> (A2aApp, TaskId, Identity, String) {
         let peer = Identity::generate();
         let task_id = TaskId::random();
         let mut app = A2aApp::new();
@@ -4367,8 +4435,12 @@ mod own_end_tests {
             },
             vec![Decided::decide(vec![verdict_rx], |_| {})],
         );
-        assert_eq!(first_verdict(pending).await, outcome, "the caller hears it");
-        (app, task_id, peer)
+        let heard = first_verdict(pending).await;
+        assert!(
+            heard.to_string().starts_with(&outcome.to_string()),
+            "clients read the start of the answer"
+        );
+        (app, task_id, peer, heard.to_string())
     }
 
     #[tokio::test]
@@ -4378,7 +4450,7 @@ mod own_end_tests {
             (TaskState::Failed, TaskEnd::Failed),
             (TaskState::Rejected, TaskEnd::Rejected),
         ] {
-            let (mut swept, task_id, _) = worker_after(state, unconfirmed()).await;
+            let (mut swept, task_id, ..) = worker_after(state, unconfirmed()).await;
             swept.drain_delivered_legs();
             let ending = swept.ends_in_queue();
 
@@ -4396,7 +4468,7 @@ mod own_end_tests {
                 "the sweep reaps the record of an ended task, with the end that was sent"
             );
 
-            let (mut left, left_task, peer) = worker_after(state, unconfirmed()).await;
+            let (mut left, left_task, peer, _) = worker_after(state, unconfirmed()).await;
             left.peer_left((&peer.author_key(), &Nickname::from("calm-otter")));
             assert_eq!(
                 left.tasks[&left_task].state(),
@@ -4407,9 +4479,20 @@ mod own_end_tests {
     }
 
     #[tokio::test]
+    async fn an_end_that_is_not_confirmed_tells_where_the_task_stands() {
+        let (.., heard) = worker_after(TaskState::Failed, unconfirmed()).await;
+
+        assert_eq!(
+            heard,
+            "not confirmed: no answer; the task is recorded as failed, and the end goes out again when the peer shows the task as open",
+            "an agent that reads only the refusal sends the end again"
+        );
+    }
+
+    #[tokio::test]
     async fn an_end_that_was_not_delivered_leaves_the_task_open() {
         let not_delivered = SendVerdict::NotDelivered("no dial".to_owned());
-        let (mut app, task_id, _) = worker_after(TaskState::Completed, not_delivered).await;
+        let (mut app, task_id, ..) = worker_after(TaskState::Completed, not_delivered).await;
 
         app.drain_delivered_legs();
 
@@ -4422,7 +4505,7 @@ mod own_end_tests {
 
     #[tokio::test]
     async fn a_new_message_of_the_initiator_settles_an_end_that_is_not_confirmed() {
-        let (mut app, task_id, _) = worker_after(TaskState::Completed, unconfirmed()).await;
+        let (mut app, task_id, ..) = worker_after(TaskState::Completed, unconfirmed()).await;
 
         app.settle_own_legs_of(&task_id, false);
 

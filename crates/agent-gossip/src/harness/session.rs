@@ -39,8 +39,8 @@ impl MeshSession {
     }
 
     /// Drop the next `count` task legs that arrive at this node, as a lossy overlay would: the
-    /// frame is lost on the way, after its sender counted it as sent. Beats are not legs and are
-    /// not dropped. Adversarial-suite only.
+    /// frame is lost on the way, after its sender counted it as sent. An approval of the initiator
+    /// counts as a leg. Beats are not legs and are not dropped. Adversarial-suite only.
     ///
     /// # Errors
     /// Fails if the event loop has stopped.

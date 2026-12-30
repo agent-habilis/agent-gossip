@@ -889,6 +889,13 @@ async fn handle_a2a_req(
     let (failure_log, served) = read_request(message.body.as_str(), &requester_key, app);
     let outcome: Result<serde_json::Value, RpcError> = match served {
         Served::Op(op) => rpc_error::handle_op(op, app, state, context).await,
+        #[cfg(feature = "adversarial")]
+        Served::Ingest(payload)
+            if app.legs_to_drop > 0 && status_update_params::is_approval(&payload) =>
+        {
+            app.legs_to_drop -= 1;
+            return;
+        }
         Served::Ingest(payload) => {
             let remote = RemoteRequest {
                 key: &requester_key,
@@ -1432,6 +1439,7 @@ async fn complete_on_approval(
 mod classify_tests {
     use std::time::{Duration, Instant};
 
+    use habilis_network::ops::SendVerdict;
     use habilis_network::protocol::messages::Authored;
     use habilis_network::protocol::{
         AppFrameParams, AuthorKey, Identity, MeshId, Message, MessageBody, MessageId, MessageKind,
@@ -1444,11 +1452,13 @@ mod classify_tests {
         RemoteLeg, RemoteRequest, apply_remote_leg, classify, is_replayed_chat, pushes, seals,
         surface_chat, wakes,
     };
-    use crate::a2a::a2a_app::{A2aApp, A2aResponder, A2aWaiter, Opening, SurfacedIo};
-    use crate::a2a::rpc_error::RpcError;
+    use crate::a2a::a2a_app::{
+        A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, SurfacedIo,
+    };
+    use crate::a2a::rpc_error::{self, RpcError};
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, tuning, wire};
+    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, task_record, tuning, wire};
     use crate::emission::{Output, OutputEvent};
     use crate::output_event::{GapNotice, LegNews};
 
@@ -2145,6 +2155,82 @@ mod classify_tests {
     ) -> Result<RemoteLeg, RpcError> {
         let sent = (peer, UnixSecs::now(), Instant::now());
         serve_sent(app, message, sent)
+    }
+
+    /// The worker completed, the send stayed unconfirmed and the initiator did not get it. The
+    /// follow-up of the initiator then reads the end in the answer.
+    #[test]
+    fn the_answer_to_a_follow_up_ends_the_task_that_the_worker_completed_unheard() {
+        let task_id = TaskId::random();
+        let record = |name: &str, role, phase| {
+            let peer = (key(name), Nickname::from(name));
+            let record = TaskRecord::open(peer, role, phase, Instant::now());
+            let mut app = A2aApp::new();
+            app.tasks.insert(task_id.clone(), record);
+            app
+        };
+        let mut worker = record("initiator", TaskRole::Receiver, TaskPhase::Offered);
+        let mut initiator = record("worker", TaskRole::Initiator, TaskPhase::Offered);
+        let params = status_update_params::StatusUpdateParams::new(&task_id, TaskState::Completed)
+            .with_metadata(serde_json::json!({ super::META_SEQ: 1 }));
+        let payload = status_update_params::status_update(&mesh(), params);
+        let body = serde_json::to_string(&payload).expect("a test value is valid");
+        let echo = Message::new_app(
+            &mesh(),
+            &Nickname::from("worker"),
+            AppFrameParams::new(
+                wire::app_tag(wire::STATUS),
+                Some(key("initiator")),
+                None,
+                MessageBody::try_new(&body).expect("a test value is valid"),
+            ),
+        )
+        .sign(&Identity::generate())
+        .authored();
+        let (verdict, delivered) = oneshot::channel();
+        worker.queue_own_leg(
+            DeliveredLeg {
+                echo,
+                task_id: task_id.clone(),
+            },
+            delivered,
+        );
+        verdict
+            .send(SendVerdict::Unconfirmed("no answer".to_owned()))
+            .expect("the queue holds the receiver");
+
+        worker.settle_own_legs_of(&task_id, false);
+        serve(&mut worker, &stamped(Some(&task_id), Some(2)), "initiator")
+            .expect("the worker holds the task");
+        let task = rpc_error::get_task(&worker, &task_id, &mesh()).expect("the task is held");
+        let reply = rpc_error::reply_body(Ok(serde_json::json!({ "task": task }))).to_string();
+        task_record::note_follow_up_sent(
+            &mut initiator.tasks,
+            &task_id,
+            &key("worker"),
+            (2, Instant::now()),
+        );
+        let (responder, _answer) = oneshot::channel();
+        initiator.a2a_waiters.push(A2aWaiter {
+            corr: wire::corr_id("follow-up"),
+            peer_key: key("worker"),
+            deadline: tokio::time::Instant::now() + Duration::from_mins(5),
+            responder: A2aResponder::Typed(responder),
+            opening: None,
+            mesh: mesh(),
+            follow_up: Some(FollowUp {
+                task_id: task_id.clone(),
+                seq: 2,
+                approves: false,
+            }),
+        });
+        initiator.fulfill_a2a_waiter(&wire::corr_id("follow-up"), &key("worker"), &reply);
+
+        assert_eq!(
+            initiator.tasks[&task_id].state(),
+            TaskState::Completed,
+            "the snapshot repairs the lost end"
+        );
     }
 
     /// Apply `message` from the initiator to `app`, served at `now`.

@@ -257,7 +257,7 @@ pub(crate) const SEND_BACKSTOP_MARGIN: Duration = Duration::from_secs(6);
 pub(crate) const SEND_BACKSTOP: Duration = LONGEST_SEND_CALL.saturating_add(SEND_BACKSTOP_MARGIN);
 const _: () = assert!(
     SEND_BACKSTOP.as_secs() < TASK_TIMEOUT_SECS,
-    "a queued end has its verdict before the sweep gives up on a silent peer"
+    "a queued end has its verdict before the default of task_timeout_secs passes"
 );
 
 pub(crate) fn task_keepalive_secs() -> u64 {

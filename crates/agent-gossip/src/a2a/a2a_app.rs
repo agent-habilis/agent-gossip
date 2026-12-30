@@ -267,13 +267,13 @@ struct QueuedLeg {
     /// The place of the leg in send order, among all the own legs.
     send_order: u64,
     leg: DeliveredLeg,
-    /// Whether the send of the leg reached the peer. Resolved when the send has an outcome.
+    /// The verdict of the send of the leg. Resolved when the send has an outcome.
     delivered: Receiver<SendVerdict>,
 }
 
 /// Whether the record takes an own leg with `verdict`. An end with an unknown outcome counts: the
 /// peer can hold it, and a task that this node then canceled would end in 2 ways. A beat of a peer
-/// that did not get it brings the end again.
+/// that did not get it brings the end again, while that peer still beats.
 fn record_takes(leg: &DeliveredLeg, verdict: &SendVerdict) -> bool {
     match verdict {
         SendVerdict::Delivered => true,
@@ -439,7 +439,7 @@ impl A2aApp {
     }
 
     /// Queue an own task leg behind the legs of its task that were sent before it. `delivered`
-    /// resolves to whether the peer got the leg.
+    /// resolves to the verdict of its send.
     pub(crate) fn queue_own_leg(&mut self, leg: DeliveredLeg, delivered: Receiver<SendVerdict>) {
         let send_order = self.next_own_leg;
         self.next_own_leg += 1;
@@ -453,10 +453,10 @@ impl A2aApp {
             });
     }
 
-    /// The legs at the head of each task queue that the peer got, in the order they were sent
+    /// The legs at the head of each task queue that the record takes, in the order they were sent
     /// (across the tasks too: the order of the queues in the map does not show). A leg whose send
     /// has no outcome yet holds back the legs of its own task behind it, and no other. A leg that
-    /// was not delivered is dropped, and a queue that is empty is removed.
+    /// the record does not take is dropped, and a queue that is empty is removed.
     pub(crate) fn take_delivered_legs(&mut self) -> Vec<DeliveredLeg> {
         let mut ready = Vec::new();
         for queue in self.own_legs.values_mut() {
@@ -515,7 +515,7 @@ impl A2aApp {
 
     /// The tasks that a queued own leg ends. A path that cancels a task of its own accord leaves
     /// these alone: the peer can have the end already. The send of each leg gets its verdict by
-    /// `SEND_BACKSTOP`, which is shorter than the silence of `TASK_TIMEOUT_SECS`, so a task leaves
+    /// `SEND_BACKSTOP`, which is shorter than the default of `task_timeout_secs`, so a task leaves
     /// this set, with its end or without it. The drain comes first, so that a leg with a verdict is
     /// in the record and not in this set.
     pub(crate) fn ends_in_queue(&self) -> HashSet<TaskId> {
@@ -531,17 +531,33 @@ impl A2aApp {
     /// answer is the word of the worker, and the deadline of the call bounds the wait.
     pub(crate) fn held_from_sweep(&self) -> HashSet<TaskId> {
         let mut held = self.ends_in_queue();
-        let approvals = self.a2a_waiters.iter().filter_map(|waiter| {
-            let follow_up = waiter.follow_up.as_ref()?;
-            let record = self.tasks.get(&follow_up.task_id)?;
-            (follow_up.approves && record.phase == TaskPhase::Approved)
-                .then(|| follow_up.task_id.clone())
-        });
+        let approvals = self
+            .a2a_waiters
+            .iter()
+            .filter_map(|waiter| self.approval_in_wait(waiter).cloned());
         held.extend(approvals);
         held
     }
 
-    /// Ingest the own task legs that the peer got since the last call.
+    /// The task whose approval `waiter` still waits on: the call approves, no later message of this
+    /// node replaced it, and the record is still approved.
+    fn approval_in_wait<'waiter>(&self, waiter: &'waiter A2aWaiter) -> Option<&'waiter TaskId> {
+        let follow_up = waiter.follow_up.as_ref().filter(|sent| sent.approves)?;
+        let record = self.tasks.get(&follow_up.task_id)?;
+        (record.seq == follow_up.seq && record.phase == TaskPhase::Approved)
+            .then_some(&follow_up.task_id)
+    }
+
+    /// What the error of a call that ends with no answer adds. Nothing sends an approval again, so
+    /// its caller must hear that it has to.
+    fn unanswered_note(&self, waiter: &A2aWaiter) -> &'static str {
+        match self.approval_in_wait(waiter) {
+            Some(_) => UNANSWERED_APPROVAL,
+            None => "",
+        }
+    }
+
+    /// Ingest the own task legs that the record takes since the last call.
     pub(crate) fn drain_delivered_legs(&mut self) {
         for DeliveredLeg { echo, task_id } in self.take_delivered_legs() {
             broadcast_params::ingest_own_leg(self, &echo, &task_id);
@@ -898,9 +914,10 @@ impl A2aApp {
                 .partition(|waiter| waiter.deadline <= now);
         self.a2a_waiters = survivors;
         for waiter in expired {
+            let note = self.unanswered_note(&waiter);
             match self.unconfirmed_reply(&waiter) {
                 Some(body) => waiter.responder.send_response(&body),
-                None => waiter.responder.send_timeout(),
+                None => waiter.responder.send_timeout_with(note),
             }
         }
     }
@@ -922,7 +939,8 @@ impl A2aApp {
 
     /// A peer left the mesh gracefully. Waiters first: an opening that waits on the peer takes its
     /// record back, so the caller who is told that the peer left never sees a `task_timeout` for a
-    /// task id it never got. The tasks that remain are then ended.
+    /// task id it never got. The tasks that remain are then ended, but for one with a queued end and
+    /// an approved one.
     pub(crate) fn peer_left(&mut self, (peer_key, peer): (&AuthorKey, &Nickname)) {
         self.drain_delivered_legs();
         self.fail_a2a_waiters_for_peer((peer_key, peer));
@@ -939,8 +957,9 @@ impl A2aApp {
             .into_iter()
             .filter_map(|waiter| {
                 if waiter.peer_key == *peer_key {
+                    let note = self.unanswered_note(&waiter);
                     self.withdraw_opening(waiter.opening.as_ref(), &waiter.mesh);
-                    waiter.responder.send_peer_left(peer);
+                    waiter.responder.send_peer_left(peer, note);
                     None
                 } else {
                     Some(waiter)
@@ -950,6 +969,8 @@ impl A2aApp {
         self.a2a_waiters = survivors;
     }
 }
+
+const UNANSWERED_APPROVAL: &str = "; the approval is not confirmed, the task stays approved, send the approval again if no end comes";
 
 /// How a fulfilled/expired gossip A2A call's response is delivered, per
 /// transport: the CLI/IPC path wants the JSON-RPC response string to print;
@@ -984,13 +1005,19 @@ impl A2aResponder {
 
     /// Deliver a timeout (no response arrived before the deadline).
     pub(crate) fn send_timeout(self) {
-        self.send_error("a2a request timed out (peer unreachable or slow)");
+        self.send_timeout_with("");
+    }
+
+    fn send_timeout_with(self, note: &str) {
+        self.send_error(&format!(
+            "a2a request timed out (peer unreachable or slow){note}"
+        ));
     }
 
     /// Deliver a peer-left error (the addressee broadcast a graceful `Left`,
     /// so no response can come).
-    pub(crate) fn send_peer_left(self, peer: &Nickname) {
-        self.send_error(&format!("a2a peer '{peer}' left the mesh"));
+    pub(crate) fn send_peer_left(self, peer: &Nickname, note: &str) {
+        self.send_error(&format!("a2a peer '{peer}' left the mesh{note}"));
     }
 
     /// Fail the call with `-32000` and `message`, in each transport's shape.
@@ -1495,7 +1522,8 @@ mod tests {
         );
     }
 
-    /// A send whose task ended without an outcome is a failed send.
+    /// A send whose task ended without an outcome is unconfirmed: a leg that is no end stays out of
+    /// the record.
     #[test]
     fn a_leg_whose_send_task_was_dropped_is_not_delivered() {
         let mut app = super::A2aApp::new();
@@ -2358,6 +2386,73 @@ mod approval_in_call_tests {
             TaskPhase::Approved,
             "the answer ends it"
         );
+    }
+
+    #[test]
+    fn a_follow_up_that_approves_nothing_holds_nothing() {
+        let (mut app, _, _) = approved(far());
+        app.a2a_waiters[0]
+            .follow_up
+            .iter_mut()
+            .for_each(|sent| sent.approves = false);
+
+        assert_eq!(
+            sweep(&mut app),
+            1,
+            "only an approval ends without the worker's agent"
+        );
+    }
+
+    #[test]
+    fn an_approval_call_of_an_earlier_message_holds_nothing() {
+        let (mut app, _, _) = approved(far());
+        app.a2a_waiters[0]
+            .follow_up
+            .iter_mut()
+            .for_each(|sent| sent.seq = 0);
+
+        assert_eq!(sweep(&mut app), 1, "its answer settles nothing any more");
+    }
+
+    #[test]
+    fn an_approval_that_was_taken_back_holds_nothing() {
+        let (mut app, task_id, _) = approved(far());
+        task_record::take_back_approval(&mut app.tasks, &task_id);
+
+        assert_eq!(
+            sweep(&mut app),
+            1,
+            "the task waits on a silent worker again"
+        );
+    }
+
+    #[test]
+    fn an_approval_with_no_answer_says_to_send_it_again() {
+        let note = "; the approval is not confirmed, the task stays approved, send the approval again if no end comes";
+        for left in [true, false] {
+            let now = tokio::time::Instant::now();
+            let (mut app, _, worker) = approved(now);
+            let (responder, mut answer) = oneshot::channel();
+            app.a2a_waiters[0].responder = A2aResponder::Typed(responder);
+
+            if left {
+                leave(&mut app, &worker);
+            } else {
+                app.expire_a2a_waiters(now + Duration::from_secs(1));
+            }
+
+            let answer = answer.try_recv().expect("the call is over");
+            let start = if left {
+                "a2a peer 'worker-bot' left the mesh"
+            } else {
+                "a2a request timed out (peer unreachable or slow)"
+            };
+            assert_eq!(
+                answer["error"]["message"],
+                format!("{start}{note}"),
+                "clients read the start, the agent reads what to do"
+            );
+        }
     }
 
     #[test]
