@@ -159,6 +159,9 @@ harness = false
 # Adversarial / malicious-peer integration suite. Needs `adversarial` for the
 # crafted-message injector that reaches `pub(crate)` message internals; the
 # default `cargo test` skips it, `cargo task test`/`ci` enable the feature.
+# `test = false`: they enable it in the run of the workspace too, so that both runs have 1 feature
+# set, and this suite wants its own thread count. Only `--test adversarial` runs it.
 [[test]]
 name = "adversarial"
 required-features = ["adversarial"]
+test = false

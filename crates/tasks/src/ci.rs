@@ -19,20 +19,6 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
         return crate::test::run(selection);
     }
 
-    // The `bench` feature builds the bench shim and the benches, which no other
-    // step compiles.
-    output::status("Checking", "benches");
-    Invocation::cargo([
-        "check",
-        "-p",
-        "agent-gossip",
-        "--features",
-        "bench",
-        "--benches",
-    ])
-    .quiet()
-    .run()?;
-
     // `-D warnings` turns the `[workspace.lints.rustdoc]` levels and every other rustdoc warning
     // into an error. `--document-private-items` so a broken link in the doc of a private item
     // fails too: most items of this workspace are private, and rustdoc skips them otherwise.

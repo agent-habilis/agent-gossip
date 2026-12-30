@@ -21,14 +21,15 @@ a comment next to it. A few examples of what a bare `cargo test` gets wrong:
   adversarial suite is the reverse — it needs the worker threads higher
   parallelism provides to keep its mesh responsive, and flakes at `-j2`. So:
   everything except adversarial at 2, then the adversarial suite alone at 4.
+  Both runs have 1 feature set, so the second one compiles no crate again.
 - **`test` and `lint` are `--workspace`, not `-p agent-gossip`.** The root
   manifest is virtual and pins `default-members` to the app, so an unscoped
   invocation would silently skip the shared test harness
   (`agent-gossip-test-fixtures`).
 - **`lint` passes `--features agent-gossip/adversarial`.** The adversarial suite
-  is `required-features`-gated, so clippy skips it otherwise. The feature stays
-  *qualified* because a bare feature name is ambiguous in a workspace-wide
-  invocation.
+  is `required-features`-gated, so clippy skips it otherwise. It also has
+  `test = false`, so a second clippy run names it. The feature stays *qualified*
+  because a bare feature name is ambiguous in a workspace-wide invocation.
 - **`install` needs both `--force` and `--locked`.** Without `--force`,
   `cargo install` reads the unchanged crate version as "already up to date" and
   skips the rebuild, which shipped a stale binary to fleet hosts whose git-hash
@@ -41,11 +42,12 @@ justification travels with the command.
 ## The tasks
 
 - `test`: the suite. Two runs at different `--test-threads`,
-  `--no-fail-fast`, then prunes stale `target/` artifacts.
-- `ci`: the full gate: `fmt --check` → clippy → bench check → rustdoc →
+  `--no-fail-fast`.
+- `ci`: the full gate: `fmt --check` → clippy → rustdoc →
   tests.
 - `lint`: `cargo clippy --workspace --all-targets --features
-  agent-gossip/adversarial,tasks/app,tasks/cross -- -D warnings`.
+  agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross
+  -- -D warnings`, then the same with `--test adversarial`.
 - `fmt`: `cargo fmt --all`.
 - `proptest`: the property-based tests only (`prop_`).
 - `coverage`: `cargo llvm-cov`, installing it on demand.
@@ -94,9 +96,15 @@ task runs itself again with its feature on, so the command that you type stays t
   tree via `agent_gossip::cli_command()` and emits one page per subcommand. This
   is why the task runner depends on [`agent-gossip`](../agent-gossip) — and why
   the mangen dependency lives *here* and never in the shipped binary.
-- **`cargo-llvm-cov` and `cargo-sweep`** are installed on
-  demand by `ensure_installed`, which probes first and never aborts the calling
-  task on a hiccup.
+- **`cargo-llvm-cov`** is installed on demand by `ensure_installed`, which
+  probes first and never aborts the calling task on a hiccup.
+- **The target folder** has a limit of 20 GiB. Past it, the start of `quick`,
+  `test` and `ci` removes the crates of the workspace from it and keeps the
+  dependencies. It does so only if no other of these tasks, and no `bench`,
+  `coverage` or `proptest`, runs. A plain `cargo test` is not protected from
+  this cleanup. If the folder stays past the limit, the next cleanup comes
+  after 5 GiB of growth; `cargo task clean` removes the dependencies too.
+  Past 40 GiB each start says so.
 
 ## Releasing
 
