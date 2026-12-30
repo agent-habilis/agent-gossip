@@ -199,7 +199,7 @@ fn main() -> ExitCode {
         Some(util::Claim::CleanFirst)
     } else if matches!(
         cli.task,
-        Task::Proptest | Task::Bench { .. } | Task::Coverage | Task::E2e { .. } | Task::Run { .. }
+        Task::Property | Task::Bench { .. } | Task::Coverage | Task::E2e { .. } | Task::Run { .. }
     ) {
         Some(util::Claim::Keep)
     } else {

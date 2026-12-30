@@ -343,7 +343,7 @@ fn the_folder_that_cargo_names_is_the_one_that_is_cleaned() {
 fn a_task_that_starts_programs_holds_the_target_and_cleans_nothing() {
     let _turn = turn();
     for (task, cargo_task) in [
-        ("proptest", "test"),
+        ("property", "test"),
         ("bench", "bench"),
         ("coverage", "llvm-cov"),
         ("run", "run"),
