@@ -1,5 +1,7 @@
 use crate::source::Source;
-use crate::topology::{Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState, Topology};
+use crate::topology::{
+    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState, Topology,
+};
 
 /// The steps of the story, one for each second of it. Then it starts again.
 pub(crate) const LENGTH: i32 = 160;
@@ -389,7 +391,7 @@ fn log(step: i32, size: usize, count: usize) -> Vec<Event> {
         .map(|(at, kind, peer, other, action, detail)| Event {
             time: format!("14:{:02}:{:02}", 2 + at / 60, at % 60),
             kind,
-            peer,
+            actor: Actor::Peer(peer),
             other,
             action,
             detail,
@@ -444,7 +446,10 @@ mod tests {
                     "a task goes between agents, never the observer: {size} at {step}"
                 );
                 assert!(
-                    topology.log.iter().all(|event| is_agent(event.peer)),
+                    topology
+                        .log
+                        .iter()
+                        .all(|event| event.actor.peer().is_some_and(is_agent)),
                     "only an agent writes a log line: {size} at {step}"
                 );
             }

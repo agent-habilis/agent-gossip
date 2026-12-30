@@ -1126,7 +1126,7 @@ mod tests {
     fn assert_log_row(screen: &[String], topology: &Topology, (event, start): (&LogEvent, usize)) {
         let row: Option<&String> = screen.iter().find(|row| {
             row.contains(&event.time)
-                && row.contains(&topology.name(event.peer))
+                && row.contains(&topology.actor_name(&event.actor))
                 && row.contains(event.action)
         });
         let row = row.unwrap_or_else(|| panic!("{event:?}"));

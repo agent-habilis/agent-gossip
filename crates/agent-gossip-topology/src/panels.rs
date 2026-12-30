@@ -282,7 +282,11 @@ pub(crate) fn log(topology: &Topology, focus: Option<usize>, room: Room) -> View
     let first = end.saturating_sub(room.entries());
     let peers = name_width(topology);
     let rows = all[first..end].iter().map(|event| {
-        let peer = styled(Color::White, Attrs::BOLD, &topology.name(event.peer));
+        let peer = styled(
+            Color::White,
+            Attrs::BOLD,
+            &topology.actor_name(&event.actor),
+        );
         let mut cells = vec![
             column(peers, peer),
             column(ACTION, text(event_color(event), event.action)),

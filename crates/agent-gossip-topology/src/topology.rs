@@ -149,7 +149,9 @@ impl Topology {
         let workers = tasks
             .iter()
             .flat_map(|task| [Some(task.sender), Some(task.worker)]);
-        let actors = log.iter().flat_map(|event| [Some(event.peer), event.other]);
+        let actors = log
+            .iter()
+            .flat_map(|event| [event.actor.peer(), event.other]);
         let mut named = ends.chain(workers).chain(actors).flatten();
         if let Some(index) = named.find(|index| *index >= peers.len()) {
             return Err(InvalidSnapshot::UnknownPeer(index));
@@ -192,6 +194,14 @@ impl Topology {
         let percents: Vec<i32> = told.map(|percent| percent.clamp(0, 100)).collect();
         let count = i32::try_from(percents.len()).ok()?;
         percents.iter().sum::<i32>().checked_div(count)
+    }
+
+    /// The name of the one that did a line of the log.
+    pub(crate) fn actor_name(&self, actor: &Actor) -> String {
+        match actor {
+            Actor::Peer(peer) => self.name(*peer),
+            Actor::Gone(nickname) => format!("<{nickname}>"),
+        }
     }
 
     pub(crate) fn is_namesake(&self, peer: usize) -> bool {
@@ -300,7 +310,7 @@ pub struct Task {
 
 impl Event {
     pub(crate) fn is_about(&self, peer: usize) -> bool {
-        self.peer == peer || self.other == Some(peer)
+        self.actor.peer() == Some(peer) || self.other == Some(peer)
     }
 }
 
@@ -326,6 +336,24 @@ pub enum EventKind {
     Problem,
 }
 
+/// Who did what a line of the log tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Actor {
+    /// A peer of the topology, by index.
+    Peer(usize),
+    /// One that left the gossip, so that no peer stands for it, by nickname.
+    Gone(String),
+}
+
+impl Actor {
+    pub(crate) fn peer(&self) -> Option<usize> {
+        match self {
+            Self::Peer(peer) => Some(*peer),
+            Self::Gone(_) => None,
+        }
+    }
+}
+
 /// One line of the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
@@ -333,8 +361,8 @@ pub struct Event {
     pub time: String,
     /// What sort of event it is.
     pub kind: EventKind,
-    /// The peer that did it.
-    pub peer: usize,
+    /// Who did it.
+    pub actor: Actor,
     /// The other end of the task that it is about.
     pub other: Option<usize>,
     /// What it did, in one or two words.
