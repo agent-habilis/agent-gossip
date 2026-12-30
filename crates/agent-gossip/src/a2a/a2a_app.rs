@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -488,6 +488,17 @@ impl A2aApp {
         }))
     }
 
+    /// The tasks that a queued own leg ends. A path that cancels a task of its own accord leaves
+    /// these alone: the peer can have the end already. The send of each leg gets its verdict by
+    /// `SEND_BACKSTOP`, so a task leaves this set, with its end or without it.
+    pub(crate) fn ends_in_queue(&self) -> HashSet<TaskId> {
+        let ends = |task_id: &&TaskId| {
+            let phase = self.projected_phase(task_id);
+            phase.is_some_and(TaskPhase::is_ended)
+        };
+        self.own_legs.keys().filter(ends).cloned().collect()
+    }
+
     /// Ingest the own task legs that the peer got since the last call.
     pub(crate) fn drain_delivered_legs(&mut self) {
         for DeliveredLeg { echo, task_id } in self.take_delivered_legs() {
@@ -873,7 +884,8 @@ impl A2aApp {
     pub(crate) fn peer_left(&mut self, (peer_key, peer): (&AuthorKey, &Nickname)) {
         self.fail_a2a_waiters_for_peer((peer_key, peer));
         let out = self.output.clone();
-        task_record::fail_tasks_for_departed_peer(&mut self.tasks, peer_key, &out);
+        let ending = self.ends_in_queue();
+        task_record::fail_tasks_for_departed_peer(&mut self.tasks, (peer_key, &ending), &out);
     }
 
     /// Resolve every parked A2A call to `peer` with a peer-left error, now —
