@@ -189,7 +189,7 @@ fn starts_a_daemon(source: &str) -> bool {
     by_fixture || by_command
 }
 
-fn lists_a_test(list: &str) -> bool {
+pub(crate) fn lists_a_test(list: &str) -> bool {
     list.lines().any(|line| line.ends_with(": test"))
 }
 
