@@ -30,6 +30,7 @@ SYNOPSIS
        agent-gossip peers --gossip GOSSIP --nickname NAME
 
        agent-gossip topology --gossip GOSSIP --nickname NAME [--draw]
+       agent-gossip topology [--mock]
 
        agent-gossip a2a broadcast --gossip GOSSIP --nickname NAME --text TEXT
        agent-gossip a2a msg --gossip GOSSIP --nickname NAME --to NICK --text TEXT
@@ -996,6 +997,10 @@ COMMANDS
 
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.
+
+       topology [--mock]
+              Open the full-screen view of a gossip. The data is made up for
+              now, with or without --mock. It needs a terminal.
 
        leave [GOSSIP | --gossip GOSSIP] [--nickname NAME] [--session-pid PID]
               Leave a gossip: stop the local create/join/topic daemon.

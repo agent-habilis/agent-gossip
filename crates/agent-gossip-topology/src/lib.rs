@@ -3,8 +3,19 @@
 
 mod graph;
 mod layout;
-mod mock;
+/// A made-up gossip, as a source of the screen.
+pub mod mock;
 mod panels;
+/// The full-screen view.
 pub mod screen;
-mod topology;
+/// Where the snapshots come from.
+pub mod source;
+/// What the screen shows.
+#[expect(
+    clippy::exhaustive_enums,
+    clippy::exhaustive_structs,
+    reason = "a source in another crate builds these by their fields, and a new one must break it, \
+              so that it says what it knows and makes nothing up"
+)]
+pub mod topology;
 mod widgets;

@@ -116,7 +116,10 @@ pub(crate) fn dots(percent: i32) -> String {
 /// for the sender.
 fn state_text(task: &Task) -> String {
     let name = match task.state {
-        TaskState::Working => return dots(task.percent),
+        TaskState::Working => match task.percent {
+            Some(percent) => return dots(percent),
+            None => "working",
+        },
         TaskState::Waiting => "waiting",
         TaskState::Question => "question",
         TaskState::Result => "result",
@@ -241,7 +244,8 @@ fn task_row(
         flexible(vec![text(label, &task.label)]),
     ];
     if has_age {
-        cells.push(text(Color::BrightBlack, &format!("{:>3}", span(task.age))));
+        let age = task.age.map_or_else(|| "–".to_owned(), span);
+        cells.push(text(Color::BrightBlack, &format!("{age:>3}")));
     }
     row(2, cells)
 }
@@ -305,7 +309,13 @@ fn facts(topology: &Topology, selected: usize) -> Vec<String> {
         facts.push(status(peer));
     }
     facts.extend(peer.host.clone());
-    facts.push(format!("joined {} ago", span(peer.joined)));
+    facts.extend(
+        peer.joined
+            .map(|joined| format!("joined {} ago", span(joined))),
+    );
+    if !peer.reports_tasks {
+        facts.push("tasks unknown".to_owned());
+    }
     facts
 }
 
@@ -414,14 +424,14 @@ mod tests {
         TaskState::Canceled,
     ];
 
-    fn task(state: TaskState, percent: i32) -> Task {
+    fn task(state: TaskState, percent: Option<i32>) -> Task {
         Task {
             label: String::new(),
             sender: 1,
             worker: 2,
             state,
             percent,
-            age: 0,
+            age: Some(0),
         }
     }
 
@@ -429,7 +439,7 @@ mod tests {
     fn each_state_has_an_emoji_of_two_cells_and_a_text_that_fits() {
         for state in STATES {
             assert_eq!(width::string_width(icon(state)), 2, "{state:?}");
-            let text = state_text(&task(state, 50));
+            let text = state_text(&task(state, Some(50)));
             assert!(width::string_width(&text) <= 10, "{text}");
         }
     }
@@ -447,7 +457,7 @@ mod tests {
         ] {
             let bar = format!("{}{}", "●".repeat(full), "○".repeat(10 - full));
             assert_eq!(
-                state_text(&task(TaskState::Working, percent)),
+                state_text(&task(TaskState::Working, Some(percent))),
                 bar,
                 "{percent}%"
             );

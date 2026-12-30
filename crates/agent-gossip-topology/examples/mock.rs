@@ -2,6 +2,10 @@
 
 use std::io;
 
+use agent_gossip_topology::mock::Mock;
+use agent_gossip_topology::screen;
+
 fn main() -> io::Result<()> {
-    agent_gossip_topology::screen::show_mock()
+    let mock = Mock::default();
+    screen::show(mock.topology(), mock)
 }

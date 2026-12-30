@@ -1,7 +1,9 @@
 //! The state of the full-screen view, its keys and its mouse.
 
+use std::cell::RefCell;
 use std::io;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 use std::time::Duration;
 
 use visage_tui::terminal::{
@@ -9,64 +11,58 @@ use visage_tui::terminal::{
 };
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
+use crate::graph;
 use crate::layout::Layout;
 use crate::panels::{
     BOX_PADDING, Footer, Kind, PANEL, Room, events_of, footer, gossip_pill, log, log_title, tasks,
     tasks_of, tasks_title,
 };
+use crate::source::Source;
 use crate::topology::Topology;
 use crate::widgets::{column, flexible, panel, row};
-use crate::{graph, mock};
 
 /// The time between two ticks, as in the agent-gossip plugins.
 const TICK: Duration = Duration::from_millis(130);
-/// The ticks of one step of the mock.
-const STEP: i32 = 4;
 /// With this many columns or more, the tasks and the log are side by side.
 const WIDE: i32 = 120;
 /// The rows of one key press or one wheel step.
 const SCROLL: i32 = 3;
-/// Shows a made-up gossip until the user quits.
+/// Shows `first`, and then what `source` hands out, until the user quits.
 ///
 /// ```no_run
-/// agent_gossip_topology::screen::show_mock()?;
+/// use agent_gossip_topology::{mock::Mock, screen};
+///
+/// let mock = Mock::default();
+/// screen::show(mock.topology(), mock)?;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 ///
 /// # Errors
 ///
 /// When stdin or stdout is not a terminal, or on an I/O error of it.
-pub fn show_mock() -> io::Result<()> {
-    let state = Shown::new();
+pub fn show(first: Topology, source: impl Source + 'static) -> io::Result<()> {
+    let state = Shown::new(first, source);
     let (shown, ticking) = (state.clone(), state.clone());
     terminal::run_with_ticks(
         |size| screen(shown, size),
         |event, size| on_event(&state, event, size),
         TICK,
-        || {
-            if !ticking.paused.peek() {
-                let tick = ticking.tick.peek() + 1;
-                ticking.tick.set(tick);
-                if tick % STEP == 0 {
-                    ticking.step.set((ticking.step.peek() + 1) % mock::LENGTH);
-                }
-            }
-        },
+        || ticking.tick(),
     )
 }
 
 #[derive(Clone)]
 struct Shown {
-    step: Signal<i32>,
+    topology: Signal<Rc<Topology>>,
+    source: Rc<RefCell<dyn Source>>,
     /// Moves the wave of the tasks.
     tick: Signal<i32>,
-    /// The index in [`mock::SIZES`].
-    size: Signal<usize>,
     paused: Signal<bool>,
     /// The first row in the window.
     top: Signal<i32>,
-    /// The peer that the user looks at.
-    selected: Signal<Option<usize>>,
+    /// The key of the peer that the user looks at. An index would move to another peer when a
+    /// snapshot lists them in another way.
+    selected: Signal<Option<String>>,
     /// The box that fills the window, if one does.
     full: Signal<Option<Kind>>,
     /// The entries that the user scrolled past in a list that fills the window.
@@ -78,11 +74,11 @@ struct Shown {
 }
 
 impl Shown {
-    fn new() -> Self {
+    fn new(first: Topology, source: impl Source + 'static) -> Self {
         Self {
-            step: Signal::new(0),
+            topology: Signal::new(Rc::new(first)),
+            source: Rc::new(RefCell::new(source)),
             tick: Signal::new(0),
-            size: Signal::new(0),
             paused: Signal::new(false),
             top: Signal::new(0),
             selected: Signal::new(None),
@@ -93,9 +89,29 @@ impl Shown {
         }
     }
 
+    fn tick(&self) {
+        if self.paused.peek() {
+            return;
+        }
+        self.tick.set(self.tick.peek() + 1);
+        let next = self.source.borrow_mut().poll();
+        if let Some(topology) = next {
+            self.topology.set(Rc::new(topology));
+        }
+    }
+
+    fn switch(&self) {
+        let next = self.source.borrow_mut().switch();
+        if let Some(topology) = next {
+            self.topology.set(Rc::new(topology));
+            self.top.set(0);
+            self.selected.set(None);
+        }
+    }
+
     /// What is on the screen now, for the keys and the mouse.
     fn scene(&self, size: Size) -> Scene {
-        let topology = mock::at(self.step.peek(), mock::SIZES[self.size.peek()]);
+        let topology = self.topology.peek();
         let view = Viewpoint {
             top: self.top.peek(),
             selected: self.selected.peek(),
@@ -113,7 +129,7 @@ impl Shown {
 
     /// Selects a peer, and scrolls until its card is in the window.
     fn select(&self, size: Size, peer: usize) {
-        self.selected.set(Some(peer));
+        self.set_selected(Some(peer));
         let scene = self.scene(size);
         let Some(card) = scene.layout.cards.iter().find(|card| card.peer == peer) else {
             return;
@@ -137,6 +153,12 @@ impl Shown {
             (Some(at), true) => (at + cards.len() - 1) % cards.len(),
         };
         self.select(size, cards[next].peer);
+    }
+
+    fn set_selected(&self, peer: Option<usize>) {
+        let topology = self.topology.peek();
+        let key = peer.map(|peer| topology.peers[peer].key.clone());
+        self.selected.set(key);
     }
 
     fn show_full(&self, full: Option<Kind>) {
@@ -169,7 +191,7 @@ impl Shown {
             (card.left..card.left + card.width).contains(&column)
                 && (card.top..card.top + card.height).contains(&row)
         });
-        self.selected.set(card.map(|card| card.peer));
+        self.set_selected(card.map(|card| card.peer));
     }
 
     fn scroll(&self, size: Size, rows: i32) {
@@ -230,9 +252,7 @@ fn on_event(shown: &Shown, event: &Event, size: Size) -> ControlFlow<()> {
         } else if key.code == KeyCode::Char('p') {
             shown.paused.set(!shown.paused.peek());
         } else if key.code == KeyCode::Char('m') {
-            shown.size.set((shown.size.peek() + 1) % mock::SIZES.len());
-            shown.top.set(0);
-            shown.selected.set(None);
+            shown.switch();
         } else if let Some(rows) = key_scroll(key.code, window(size, shown.full.peek()).1) {
             shown.scroll(size, rows);
         }
@@ -282,17 +302,17 @@ fn tasks_width(width: i32) -> i32 {
 }
 
 /// What the user chose to look at.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Viewpoint {
     top: i32,
-    selected: Option<usize>,
+    selected: Option<String>,
     full: Option<Kind>,
     skipped: i32,
 }
 
 /// One state of the gossip, and where all of it goes in a window.
 struct Scene {
-    topology: Topology,
+    topology: Rc<Topology>,
     layout: Layout,
     /// The peer that the user looks at, if it is still there.
     selected: Option<usize>,
@@ -306,12 +326,15 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(topology: Topology, view: Viewpoint, size: Size) -> Self {
+    fn new(topology: Rc<Topology>, view: Viewpoint, size: Size) -> Self {
         let (width, height) = window(size, view.full);
         let layout = Layout::new(&topology, width);
         let hidden = layout.height - height;
         Self {
-            selected: view.selected.filter(|peer| *peer < topology.peers.len()),
+            selected: view.selected.and_then(|key| {
+                let mut peers = topology.peers.iter();
+                peers.position(|peer| peer.key == key)
+            }),
             offset: if hidden < 0 {
                 hidden / 2
             } else {
@@ -452,7 +475,7 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
         #[coroutine]
         static move || {
             loop {
-                let topology = mock::at(shown.step.get(), mock::SIZES[shown.size.get()]);
+                let topology = shown.topology.get();
                 let view = Viewpoint {
                     top: shown.top.get(),
                     selected: shown.selected.get(),
@@ -468,8 +491,10 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::BTreeSet;
     use std::ops::{ControlFlow, Range};
+    use std::rc::Rc;
 
     use visage_tui::runtime::{Runtime, render_frame};
     use visage_tui::terminal::{
@@ -482,15 +507,26 @@ mod tests {
 
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
     use crate::layout::{Card, Layout, Route, label_columns};
-    use crate::mock;
+    use crate::mock::{self, Mock};
+    use crate::source::Source;
     use crate::topology::{Event as LogEvent, Topology};
 
+    /// The screen of the mock at `step` of its story, with its first gossip.
+    fn shown_at(step: i32) -> Shown {
+        Shown::new(mock::at(step, mock::SIZES[0]), Mock::default())
+    }
+
+    fn set_story(shown: &Shown, step: i32, peers: usize) {
+        shown.topology.set(Rc::new(mock::at(step, peers)));
+    }
+
+    fn selected_peer(shown: &Shown) -> Option<usize> {
+        shown.scene((80, 40)).selected
+    }
+
     fn rows(step: i32, peers: usize, size: Size) -> Vec<String> {
-        let shown = Shown::new();
-        shown.step.set(step);
-        let index = mock::SIZES.iter().position(|count| *count == peers);
-        let index = index.expect("the mock has a gossip of this size");
-        shown.size.set(index);
+        let shown = shown_at(step);
+        set_story(&shown, step, peers);
         frame(&shown, size)
     }
 
@@ -717,8 +753,7 @@ mod tests {
     #[test]
     fn a_scroll_moves_only_the_topology() {
         let size = (64, 50);
-        let shown = Shown::new();
-        shown.step.set(60);
+        let shown = shown_at(60);
         let before = frame(&shown, size);
         shown.scroll(size, 1000);
         let after = frame(&shown, size);
@@ -756,16 +791,15 @@ mod tests {
     #[test]
     fn tab_goes_to_each_peer_and_keeps_its_card_in_the_window() {
         for (index, size) in [(0, (64, 40)), (1, (120, 40)), (3, (64, 40))] {
-            let shown = Shown::new();
-            shown.step.set(60);
-            shown.size.set(index);
+            let shown = shown_at(60);
+            set_story(&shown, 60, mock::SIZES[index]);
             let mut seen = BTreeSet::new();
             for _ in 0..mock::SIZES[index] {
                 assert!(
                     press(&shown, KeyCode::Tab, size).is_continue(),
                     "tab selects and does not quit, {size:?}"
                 );
-                let peer = shown.selected.peek().expect("tab always selects one");
+                let peer = selected_peer(&shown).expect("tab always selects one");
                 seen.insert(peer);
                 let topology = mock::at(60, mock::SIZES[index]);
                 let nickname = format!("<{}>", topology.peers[peer].nickname);
@@ -791,8 +825,7 @@ mod tests {
     #[test]
     fn a_click_selects_the_card_under_it_and_escape_goes_back() {
         for size in [(90, 80), (90, 40)] {
-            let shown = Shown::new();
-            shown.step.set(60);
+            let shown = shown_at(60);
             let before = frame(&shown, size);
             let row = before
                 .iter()
@@ -804,11 +837,11 @@ mod tests {
                 .expect("the nickname is below the top of its own card");
             let column = before[row][..byte].chars().count();
             click(&shown, (column, row), size);
-            assert_eq!(shown.selected.peek(), Some(3), "{size:?}");
+            assert_eq!(selected_peer(&shown), Some(3), "{size:?}");
             // The gap at the right of the card.
             click(&shown, (column + 16, row), size);
             assert_eq!(
-                shown.selected.peek(),
+                selected_peer(&shown),
                 None,
                 "the click lands outside each card, so it selects nothing: {size:?}"
             );
@@ -817,7 +850,7 @@ mod tests {
                 press(&shown, KeyCode::Esc, size).is_continue(),
                 "the first esc only drops the selection, {size:?}"
             );
-            assert_eq!(shown.selected.peek(), None, "{size:?}");
+            assert_eq!(selected_peer(&shown), None, "{size:?}");
             assert!(
                 press(&shown, KeyCode::Esc, size).is_break(),
                 "the second one quits"
@@ -828,10 +861,9 @@ mod tests {
     #[test]
     fn a_selected_peer_filters_the_tasks_and_the_logs() {
         let size = (160, 60);
-        let shown = Shown::new();
-        shown.step.set(50);
+        let shown = shown_at(50);
         let below = |peer| {
-            shown.selected.set(Some(peer));
+            shown.set_selected(Some(peer));
             let screen = frame(&shown, size);
             screen[screen.len() - usize::from(PANEL) - 1..].join("\n")
         };
@@ -876,8 +908,7 @@ mod tests {
 
         // The title and the border keep their colors.
         let first_row = |step| {
-            let shown = Shown::new();
-            shown.step.set(step);
+            let shown = shown_at(step);
             let buffer = paint(&shown, (80, 40));
             let colors = buffer.fg[..80].iter().chain(&buffer.bg[..80]);
             let colors: BTreeSet<_> = colors.copied().collect();
@@ -907,9 +938,8 @@ mod tests {
     fn all_that_does_not_belong_to_the_selected_peer_is_dim() {
         const DIM: u8 = 2;
         let size = (120, 60);
-        let shown = Shown::new();
-        shown.step.set(60);
-        shown.selected.set(Some(3));
+        let shown = shown_at(60);
+        shown.set_selected(Some(3));
         let buffer = paint(&shown, size);
         let is_dim = |(column, row): (i32, i32)| {
             let at = usize::try_from((row + 2) * size.0 + column + 2).expect("a cell");
@@ -935,10 +965,9 @@ mod tests {
     #[test]
     fn only_the_selected_card_has_the_color_of_the_selection() {
         let size = (120, 60);
-        let shown = Shown::new();
-        shown.step.set(60);
+        let shown = shown_at(60);
         for peer in [0, 3, 8] {
-            shown.selected.set(Some(peer));
+            shown.set_selected(Some(peer));
             let buffer = paint(&shown, size);
             let scene = shown.scene(size);
             let corner = |card: &Card| {
@@ -968,7 +997,7 @@ mod tests {
         for step in [2, 60] {
             let screen = rows(step, 9, size);
             let topology = mock::at(step, 9);
-            let scene = Scene::new(topology, Viewpoint::default(), size);
+            let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size);
             for card in &scene.layout.cards {
                 let row = usize::try_from(card.top + 4 - scene.offset + 2)
                     .expect("the card is below the top of the window");
@@ -1006,8 +1035,7 @@ mod tests {
                 ("\u{f0756} tasks", Kind::Tasks),
                 ("\u{f02da} logs", Kind::Log),
             ] {
-                let shown = Shown::new();
-                shown.step.set(100);
+                let shown = shown_at(100);
                 assert_fills_and_goes_back(&shown, (title, kind), size);
                 assert!(
                     press(&shown, KeyCode::Char('q'), size).is_break(),
@@ -1050,8 +1078,7 @@ mod tests {
             (Kind::Log, events.collect()),
         ];
         for (kind, texts) in entries {
-            let shown = Shown::new();
-            shown.step.set(140);
+            let shown = shown_at(140);
             shown.show_full(Some(kind));
             let mut seen = String::new();
             assert!(
@@ -1082,9 +1109,8 @@ mod tests {
             names.map(|name| width::string_width(&name)).max()
         };
         for (index, step) in [(0, 60), (1, 100), (2, 140)] {
-            let shown = Shown::new();
-            shown.step.set(step);
-            shown.size.set(index);
+            let shown = shown_at(step);
+            set_story(&shown, step, mock::SIZES[index]);
             shown.show_full(Some(Kind::Log));
             let topology = mock::at(step, mock::SIZES[index]);
             // The border, the padding, the time, and two gaps.
@@ -1114,9 +1140,9 @@ mod tests {
     #[test]
     fn the_columns_of_the_tasks_do_not_move() {
         let size = (100, 60);
-        let shown = Shown::new();
+        let shown = shown_at(20);
         for step in 20..mock::LENGTH {
-            shown.step.set(step);
+            set_story(&shown, step, 9);
             let topology = mock::at(step, 9);
             let names = (0..topology.peers.len()).map(|peer| topology.name(peer));
             let longest = names.map(|name| width::string_width(&name)).max();
@@ -1143,10 +1169,9 @@ mod tests {
     #[test]
     fn a_line_has_a_color_only_when_it_belongs_to_the_selected_peer() {
         let size = (120, 60);
-        let shown = Shown::new();
-        shown.step.set(60);
+        let shown = shown_at(60);
         let ends = |selected| {
-            shown.selected.set(selected);
+            shown.set_selected(selected);
             let buffer = paint(&shown, size);
             let scene = shown.scene(size);
             let routes = scene.layout.routes.iter().filter(|route| {
@@ -1177,7 +1202,7 @@ mod tests {
         let mut topology = mock::at(60, 9);
         topology.peers[1].nickname = "a-nickname-that-is-too-long".to_owned();
         topology.peers[2].model = Some("a model with a long name".to_owned());
-        let scene = Scene::new(topology, Viewpoint::default(), size);
+        let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size);
         let mut view = Some(scene.view(size, 0));
         let mut app = Runtime::terminal(Box::pin(
             #[coroutine]
@@ -1225,7 +1250,7 @@ mod tests {
         let mut counts = BTreeSet::new();
         for step in [2, 30, 60, 100, 150] {
             let screen = rows(step, 9, size);
-            let scene = Scene::new(mock::at(step, 9), Viewpoint::default(), size);
+            let scene = Scene::new(Rc::new(mock::at(step, 9)), Viewpoint::default(), size);
             for card in &scene.layout.cards {
                 counts.extend(assert_progress(&screen, &scene, card));
             }
@@ -1239,7 +1264,7 @@ mod tests {
     fn assert_progress(screen: &[String], scene: &Scene, card: &Card) -> Option<i32> {
         let tasks = scene.topology.tasks.iter();
         let open = tasks.filter(|task| task.state.is_open() && task.is_of(card.peer));
-        let percents: Vec<i32> = open.map(|task| task.percent).collect();
+        let percents: Vec<i32> = open.filter_map(|task| task.percent).collect();
         let last = usize::try_from(card.top + card.height - 2 - scene.offset + 2);
         let left = usize::try_from(card.left + 4).expect("a column");
         let row = screen.get(last.expect("the card is below the top of the window"))?;
@@ -1259,8 +1284,7 @@ mod tests {
     #[test]
     fn the_border_tells_the_observer_and_a_quiet_peer_from_the_others() {
         let size = (120, 90);
-        let shown = Shown::new();
-        shown.step.set(60);
+        let shown = shown_at(60);
         let buffer = paint(&shown, size);
         let scene = shown.scene(size);
         let color = |card: &Card, column: i32, row: i32| {
@@ -1331,10 +1355,9 @@ mod tests {
     #[test]
     fn only_the_direct_connections_of_the_selected_peer_are_not_dim() {
         let size = (120, 90);
-        let shown = Shown::new();
-        shown.step.set(60);
+        let shown = shown_at(60);
         for selected in 0..9 {
-            shown.selected.set(Some(selected));
+            shown.set_selected(Some(selected));
             let buffer = paint(&shown, size);
             let scene = shown.scene(size);
             for card in &scene.layout.cards {
@@ -1344,5 +1367,84 @@ mod tests {
                 assert_dim(&buffer, place, card, !is_bright);
             }
         }
+    }
+
+    /// A source that hands out what a test puts in it.
+    #[derive(Default)]
+    struct Fed(Rc<RefCell<Option<Topology>>>);
+
+    impl Source for Fed {
+        fn poll(&mut self) -> Option<Topology> {
+            self.0.borrow_mut().take()
+        }
+    }
+
+    #[test]
+    fn a_new_snapshot_shows_at_the_next_tick_and_not_while_paused() {
+        let size = (120, 70);
+        let fed = Fed::default();
+        let next = Rc::clone(&fed.0);
+        let shown = Shown::new(mock::at(60, 3), fed);
+        let before = frame(&shown, size);
+        shown.tick();
+        assert!(before[0].contains("#misty-harbor 2"), "{}", before[0]);
+
+        assert!(
+            press(&shown, KeyCode::Char('p'), size).is_continue(),
+            "p pauses"
+        );
+        next.replace(Some(mock::at(60, 9)));
+        shown.tick();
+        assert!(
+            frame(&shown, size)[0].contains("#misty-harbor 2"),
+            "the screen does not poll"
+        );
+
+        assert!(
+            press(&shown, KeyCode::Char('p'), size).is_continue(),
+            "p goes on"
+        );
+        shown.tick();
+        assert!(
+            frame(&shown, size)[0].contains("#misty-harbor 8"),
+            "resumed"
+        );
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_peer_when_the_peers_change_places() {
+        let shown = shown_at(60);
+        shown.set_selected(Some(2));
+        let mut moved = mock::at(60, 9);
+        moved.peers.swap(2, 3);
+        moved.links.clear();
+        moved.tasks.clear();
+        shown.topology.set(Rc::new(moved));
+        assert_eq!(
+            selected_peer(&shown),
+            Some(3),
+            "its key went to the place 3"
+        );
+    }
+
+    #[test]
+    fn what_a_source_does_not_know_is_not_made_up() {
+        let size = (160, 70);
+        let mut topology = mock::at(60, 3);
+        for peer in &mut topology.peers {
+            peer.joined = None;
+            peer.reports_tasks = false;
+        }
+        for task in &mut topology.tasks {
+            task.percent = None;
+            task.age = None;
+        }
+        let shown = Shown::new(topology, Fed::default());
+        shown.set_selected(Some(1));
+        let screen = frame(&shown, size).join("\n");
+        assert!(screen.contains("tasks unknown"), "{screen}");
+        assert!(screen.contains("working"), "{screen}");
+        assert!(!screen.contains("joined"), "{screen}");
+        assert!(!screen.contains('○'), "no bar without a percent: {screen}");
     }
 }

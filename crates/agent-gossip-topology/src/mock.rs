@@ -1,4 +1,5 @@
-use crate::topology::{Event, EventKind, Link, Path, Peer, Task, TaskState, Topology};
+use crate::source::Source;
+use crate::topology::{Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState, Topology};
 
 /// The steps of the story, one for each second of it. Then it starts again.
 pub(crate) const LENGTH: i32 = 160;
@@ -118,13 +119,46 @@ const CHANGES: [(usize, i32, Path); 4] = [
     (4, 80, Path::Ip),
 ];
 
+/// The ticks of the screen in one step.
+const STEP: i32 = 4;
+
+/// A made-up gossip that goes through a story, and starts it again at its end.
+#[derive(Debug, Default)]
+pub struct Mock {
+    ticks: i32,
+    step: i32,
+    /// The index in [`SIZES`].
+    size: usize,
+}
+
+impl Mock {
+    /// The gossip at this moment of the story.
+    #[must_use]
+    pub fn topology(&self) -> Topology {
+        at(self.step, SIZES[self.size])
+    }
+}
+
+impl Source for Mock {
+    fn poll(&mut self) -> Option<Topology> {
+        self.ticks = (self.ticks + 1) % STEP;
+        if self.ticks != 0 {
+            return None;
+        }
+        self.step = (self.step + 1) % LENGTH;
+        Some(self.topology())
+    }
+
+    fn switch(&mut self) -> Option<Topology> {
+        self.size = (self.size + 1) % SIZES.len();
+        Some(self.topology())
+    }
+}
+
 pub(crate) fn at(step: i32, size: usize) -> Topology {
     if (LOSS.0..LOSS.1).contains(&step) {
         let mut topology = gossip(LOSS.0 - 1, size);
-        topology.lost = Some(step - LOSS.0 + 1);
-        for link in &mut topology.links {
-            link.sender = None;
-        }
+        topology.lose(step - LOSS.0 + 1);
         return topology;
     }
     gossip(step, size)
@@ -145,11 +179,12 @@ fn gossip(step: i32, size: usize) -> Topology {
         harness: optional(harness),
         model: optional(model),
         host: optional(host),
-        joined: if place + 1 == size && is_late(place) {
+        joined: Some(if place + 1 == size && is_late(place) {
             step - LATE
         } else {
             i32::try_from(place).unwrap_or(0) * 97 + 240 + step
-        },
+        }),
+        reports_tasks: true,
         quiet: silence(place, step),
         ping: None,
     });
@@ -170,14 +205,14 @@ fn gossip(step: i32, size: usize) -> Topology {
         }
     });
     let links = links.collect();
-    let mut topology = Topology {
+    let snapshot = Snapshot {
         gossip: "misty-harbor".to_owned(),
         peers,
         links,
         tasks: tasks(step, count),
-        log: log(step, size),
-        lost: None,
+        log: log(step, size, count),
     };
+    let mut topology = Topology::new(snapshot).expect("the story names only the peers it has");
     flow(&mut topology);
     ping(&mut topology, step);
     topology
@@ -272,8 +307,8 @@ fn tasks(step: i32, count: usize) -> Vec<Task> {
             sender: from,
             worker: to,
             state,
-            percent: work(step.min(end)) * 100 / work(end).max(1),
-            age: step.min(end) - start,
+            percent: Some(work(step.min(end)) * 100 / work(end).max(1)),
+            age: Some(step.min(end) - start),
         }
     });
     // The newest first, and the sort keeps that order in each part.
@@ -285,7 +320,7 @@ fn tasks(step: i32, count: usize) -> Vec<Task> {
 /// The step, the kind, the peer, the other end of a task, the action and the detail.
 type EventRow = (i32, EventKind, usize, Option<usize>, &'static str, String);
 
-fn log(step: i32, size: usize) -> Vec<Event> {
+fn log(step: i32, size: usize, count: usize) -> Vec<Event> {
     let mut events: Vec<EventRow> = Vec::new();
     let mut add = |at, kind, peer, action, detail: &str| {
         events.push((at, kind, peer, None, action, detail.to_owned()));
@@ -345,7 +380,9 @@ fn log(step: i32, size: usize) -> Vec<Event> {
             | TaskState::Overdue => task(end, EventKind::Task, to, "done"),
         }
     }
-    events.retain(|(at, _, peer, ..)| *at <= step && *peer < size);
+    events.retain(|(at, _, peer, other, ..)| {
+        *at <= step && *peer < count && other.is_none_or(|other| other < count)
+    });
     events.sort_by_key(|(at, ..)| *at);
     let events = events
         .into_iter()
