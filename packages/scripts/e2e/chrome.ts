@@ -5,7 +5,22 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const CHROME = Bun.env['CHROME'] ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+/** `CHROME`, or else the usual place of Chrome on this platform. */
+function findChrome(): string {
+  const named = Bun.env['CHROME']
+  if (named) {
+    if (!existsSync(named)) throw new Error(`CHROME names no file: ${named}`)
+    return named
+  }
+  const usual =
+    process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : process.platform === 'linux'
+        ? Bun.which('google-chrome')
+        : null
+  if (usual && existsSync(usual)) return usual
+  throw new Error(`no Chrome found on ${process.platform}: set CHROME to a Chrome binary`)
+}
 
 /** Poll `probe` until it returns a truthy value, and return that value. */
 export async function until<T>(
@@ -53,11 +68,11 @@ export class Browser {
   }
 
   static async launch(profile: string, beforeLoad?: string): Promise<Browser> {
-    if (!existsSync(CHROME)) throw new Error(`no Chrome at ${CHROME}; set CHROME`)
+    const chrome = findChrome()
     mkdirSync(profile, { recursive: true })
     const proc = Bun.spawn(
       [
-        CHROME,
+        chrome,
         '--headless=new',
         '--remote-debugging-port=0',
         `--user-data-dir=${profile}`,
