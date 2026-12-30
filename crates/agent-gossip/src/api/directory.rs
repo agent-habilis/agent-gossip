@@ -45,7 +45,7 @@ pub enum DirectoryEvent {
     Found(MeshListing),
     /// An already-listed mesh re-advertised (refreshed count/freshness).
     Updated(MeshListing),
-    /// A mesh's ads stopped and its listing aged out.
+    /// A mesh left the listing: its ads stopped, or a full directory removed it.
     Lost(MeshId),
     /// The feed dropped this many events since the last one it sent, so the listing may be stale:
     /// list again.
@@ -232,17 +232,9 @@ impl Directory {
                             let Some(ad_text) = status_update_params::chat_text(&message) else {
                                 continue;
                             };
-                            let event: Option<DirectoryEvent> = match listings.note(&ad_text, now) {
-                                Some(ListingChange::Found(id)) => listings
-                                    .get(&id)
-                                    .map(|listing| DirectoryEvent::Found(public_listing(listing))),
-                                Some(ListingChange::Updated(id)) => listings
-                                    .get(&id)
-                                    .map(|listing| DirectoryEvent::Updated(public_listing(listing))),
-                                _ => None,
-                            };
+                            let events = note(&mut listings, &ad_text, now);
                             publish_snapshot(&snapshot_tx, &listings);
-                            if let Some(event) = event {
+                            for event in events {
                                 events_tx.publish(event);
                             }
                         }
@@ -311,6 +303,81 @@ pub(crate) fn resolve_lookups_or_public(public: bool, lookups: LookupSet) -> Loo
         LookupOpts::public_preset()
     } else {
         resolve_lookups(lookups)
+    }
+}
+
+/// The events of 1 ad. A full directory removes a mesh before it admits a new one.
+fn note(listings: &mut Listings, ad_text: &str, now: Instant) -> Vec<DirectoryEvent> {
+    let changes: Vec<ListingChange> = listings.note(ad_text, now).collect();
+    let listed = |id: &MeshId| listings.get(id).map(public_listing);
+    changes
+        .into_iter()
+        .filter_map(|change| match change {
+            ListingChange::Found(id) => listed(&id).map(DirectoryEvent::Found),
+            ListingChange::Updated(id) => listed(&id).map(DirectoryEvent::Updated),
+            ListingChange::Lost(id) => Some(DirectoryEvent::Lost(id)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod eviction_tests {
+    use std::collections::HashSet;
+    use std::time::Instant;
+
+    use habilis_network::ops::directory::Listings;
+    use habilis_network::protocol::{Mesh, MeshConfig, MeshId, MeshName, Seed};
+
+    use super::DirectoryEvent;
+
+    fn ad(number: u16) -> String {
+        let mut seed = [0; 32];
+        seed[..2].copy_from_slice(&number.to_le_bytes());
+        let name = MeshName::try_new("chat").expect("the test literal is a valid mesh name");
+        let config = MeshConfig::resolve(&[], None, &[]).expect("a loopback mesh");
+        let mesh = Mesh::try_new(Seed::new(seed), name, config)
+            .expect("the name and the config are valid, so no seed is refused");
+        format!(r#"{{"id":"{mesh}","peers":1}}"#)
+    }
+
+    fn apply(held: &mut HashSet<MeshId>, event: DirectoryEvent) {
+        match event {
+            DirectoryEvent::Found(listing) => {
+                held.insert(listing.mesh);
+            }
+            DirectoryEvent::Lost(mesh) => {
+                held.remove(&mesh);
+            }
+            DirectoryEvent::Updated(_) | DirectoryEvent::EventsLost(_) => {
+                panic!("each ad names a new mesh, and no feed is in between");
+            }
+        }
+    }
+
+    fn apply_all(held: &mut HashSet<MeshId>, events: Vec<DirectoryEvent>) {
+        for event in events {
+            apply(held, event);
+        }
+    }
+
+    /// The cap of the listings is 256.
+    #[test]
+    fn a_full_directory_reports_the_mesh_that_it_evicts() {
+        let mut listings = Listings::new();
+        let mut held = HashSet::new();
+        for number in 0..=256 {
+            apply_all(
+                &mut held,
+                super::note(&mut listings, &ad(number), Instant::now()),
+            );
+        }
+
+        assert_eq!(
+            held.len(),
+            listings.snapshot().count(),
+            "a reader of the events holds a mesh that the cap removed"
+        );
     }
 }
 
