@@ -256,7 +256,7 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         "mesh:role": role(rec.role),
         "mesh:ball": role(phase.ball()),
         "mesh:review": phase.review() == task_record::Review::Awaiting,
-        META_SEQ: rec.applied_seq,
+        META_SEQ: rec.seqs.applied(),
     });
     if !phase.waiting().is_nobody() {
         metadata[META_WAITING] = Value::from(phase.waiting().as_str());

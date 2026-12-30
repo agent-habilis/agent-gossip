@@ -57,7 +57,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Style rules without a lint
         run: |
-          bun test scripts/style-check/style-check.test.ts
+          bun test scripts/style-check
           bun scripts/style-check/style-check.ts
       - name: Script language
         run: |
@@ -380,6 +380,41 @@ jobs:
       - run: >-
           cargo test -p agent-gossip --features adversarial --test adversarial
           --profile ci --no-fail-fast -- --test-threads=4
+
+  # The Kani proofs. `cargo task ci` leaves them out, so the local gate needs no CBMC.
+  kani:
+    runs-on: ubuntu-latest
+    # A proof that does not end holds the runner for 6 hours by default.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # `rust-toolchain.toml` names the toolchain that Kani 0.69.0 pins.
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: kani-0.69.0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The next cache holds the Kani binaries, with the version in its key.
+          cache-bin: false
+      - name: Cache Kani
+        id: kani-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+          key: kani-0.69.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Install Kani
+        if: steps.kani-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked kani-verifier --version 0.69.0
+          cargo kani setup
+      - run: cargo task kani
 
   # The browser client sits outside the workspace (`exclude` in the root manifest),
   # so no job above compiles it. This checks it against the pinned engine.

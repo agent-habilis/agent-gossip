@@ -205,6 +205,54 @@ impl TaskPhase {
         }
     }
 
+    /// The phase after the initiator took in the worker's snapshot `word`, whose seq is above each
+    /// one it took in: legs were lost on the way, and the snapshot stands for them. `None` when the
+    /// snapshot is no word that a worker can give then: an ended task takes none, and no leg leads
+    /// back to an offer.
+    pub(crate) fn after_lost_legs(self, word: Self) -> Option<Self> {
+        let steps_back = word == Self::Offered && self != Self::Offered;
+        (!self.is_ended() && !steps_back).then_some(word)
+    }
+
+    /// The phase after the answer `word` to the initiator's latest leg, when no leg of the worker
+    /// was lost. A message of the initiator leaves the worker working, or where it was: any other
+    /// phase is no word that the worker can give, and an approval is the initiator's own mark.
+    pub(crate) fn after_answer(self, word: Self) -> Self {
+        if matches!(word, Self::Working(_)) && self != Self::Approved && !self.is_ended() {
+            word
+        } else {
+            self
+        }
+    }
+
+    /// The phase after this node ends the task with no leg that the machine judges: an end that a
+    /// snapshot names, a peer that left, or the sweep.
+    pub(crate) fn end(self, end: TaskEnd) -> Self {
+        if self.is_ended() {
+            self
+        } else {
+            Self::Ended(end)
+        }
+    }
+
+    /// The phase after the initiator sent its approval.
+    pub(crate) fn approve(self) -> Self {
+        if self.is_ended() {
+            self
+        } else {
+            Self::Approved
+        }
+    }
+
+    /// The phase after the worker refused the approval: it works again.
+    pub(crate) fn withdraw_approval(self) -> Self {
+        if self == Self::Approved {
+            Self::Working(WorkWait::Free)
+        } else {
+            self
+        }
+    }
+
     /// Why the worker's agent may not send `leg` on a task in this phase, if it may not. Stricter
     /// than [`after`](Self::after), which also takes legs of older builds: while a result waits on
     /// review the worker sends no check-in and no question, since either would withdraw the
@@ -270,6 +318,9 @@ impl TaskPhase {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

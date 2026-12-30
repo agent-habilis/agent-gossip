@@ -1,0 +1,53 @@
+Kani Rust Verifier 0.69.0 (cargo plugin)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+
+Thread 0: Checking harness proofs::unreachable_cover...
+Thread 2: Checking harness proofs::unsatisfied...
+Thread 3: Checking harness proofs::clean...
+Thread 1: Checking harness proofs::no_cover...
+Thread 0: 
+Thread 0: VERIFICATION RESULT:
+Thread 0:  ** 0 of 0 failed
+Thread 0: 
+Thread 0:  ** 1 of 2 cover properties satisfied (1 unreachable)
+Thread 0: 
+Thread 0: 
+Thread 0: VERIFICATION:- SUCCESSFUL
+Thread 0: Verification Time: 0.009109625s
+
+Thread 2: 
+Thread 2: VERIFICATION RESULT:
+Thread 2:  ** 0 of 0 failed
+Thread 2: 
+Thread 2:  ** 1 of 2 cover properties satisfied
+Thread 2: 
+Thread 2: 
+Thread 2: VERIFICATION:- SUCCESSFUL
+Thread 2: Verification Time: 0.0079575s
+
+Thread 1: 
+Thread 1: VERIFICATION RESULT:
+Thread 1:  ** 0 of 3 failed
+Thread 1: 
+Thread 1: VERIFICATION:- SUCCESSFUL
+Thread 1: Verification Time: 0.009777709s
+
+Thread 3: 
+Thread 3: VERIFICATION RESULT:
+Thread 3:  ** 0 of 3 failed
+Thread 3: 
+Thread 3:  ** 2 of 2 cover properties satisfied
+Thread 3: 
+Thread 3: 
+Thread 3: VERIFICATION:- SUCCESSFUL
+Thread 3: Verification Time: 0.012183208s
+
+Manual Harness Summary:
+Complete - 4 successfully verified harnesses, 0 failures, 4 total.
