@@ -4402,6 +4402,42 @@ mod unconfirmed_leg_tests {
         );
     }
 
+    /// While 1 check-in is open, the task can still leave the question. Once each one failed, the
+    /// peer still waits for its answer, and only a new leg helps: the refusal must not say "wait".
+    #[tokio::test]
+    async fn a_rejection_behind_2_checkins_that_fail_gets_the_refusal_of_a_question() {
+        let mut task = BothRecords::in_phase(TaskPhase::Asked);
+        let first = task
+            .send(TaskState::Working)
+            .expect("a check-in answers for the question");
+        let second = task
+            .send(TaskState::Working)
+            .expect("a check-in can follow a check-in");
+
+        assert!(!task.settle(first, false).await, "the send failed");
+        let behind_the_second = task.send(TaskState::Rejected).err().unwrap_or_default();
+        assert!(
+            behind_the_second.contains("is not confirmed yet"),
+            "the second check-in can still arrive: {behind_the_second:?}"
+        );
+
+        assert!(!task.settle(second, false).await, "the send failed");
+        assert_eq!(
+            task.states(),
+            (TaskState::InputRequired, TaskState::InputRequired),
+            "the peer still has the question, so the refusal below is true for it too"
+        );
+        let on_the_question = task.send(TaskState::Rejected).err().unwrap_or_default();
+        assert!(
+            on_the_question.contains("takes no rejection"),
+            "no check-in is left to wait for: {on_the_question:?}"
+        );
+        assert!(
+            task.send(TaskState::Failed).is_ok(),
+            "the way out that the refusal names"
+        );
+    }
+
     /// A worker that declines right after its first check-in must not wait for the verdict.
     #[tokio::test]
     async fn a_rejection_behind_a_checkin_on_an_offer_goes_out_at_once() {
