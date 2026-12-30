@@ -1476,6 +1476,10 @@ NETWORKING
                        --lookup relay with no --relay-url uses the default
                        relay list.
 
+       The app sends its name and version, and the version of its engine, to
+       our own relays, and to no other relay. It sends no user data with them,
+       and there is no setting for this.
+
        Each lookup is sufficient on its own; combining them only adds
        reliability. Name mdns,dht,relay unless you must restrict reach. For
        discover, the flags must match whatever the advertiser used.
@@ -2420,12 +2424,6 @@ ENVIRONMENT
               sent and received, with their state). The header still shows.
               Unset or any other value keeps the task list. Set it the same
               way as AGENT_GOSSIP_HIDE_HEADER.
-
-       DO_NOT_TRACK
-              When set to a value other than 0 or false, the name and version
-              of this binary, and the version of its engine, are not sent to
-              our own relays. An empty or blank value does not stop them. They
-              are never sent to another relay.
 
        RUST_LOG
               Tracing filter for developer logs (e.g. info, debug, or a
