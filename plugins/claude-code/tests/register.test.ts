@@ -497,10 +497,13 @@ test("draws the daemon's rows like native todo", () => {
     syncTaskBoard(live, [{ ...brief, state: 'working', ...row }], 'room-1');
     return formatTaskRow(live.tasks.get('t-1')!);
   };
-  expect(drawn({ state: 'submitted' })).toBe('⏳ <stack-mast>  waiting  calculate 10!');
-  expect(drawn({ progress: 50 })).toBe('🔄 <stack-mast>  ●●●●●○○○○○  calculate 10!');
-  expect(drawn({ state: 'input-required', review: true, progress: 75 })).toBe('⏳ <stack-mast>  result  calculate 10!');
-  expect(drawn({ state: 'completed' })).toBe('✅ <stack-mast>  done  calculate 10!');
+  expect(drawn({ state: 'submitted' })).toBe('⏳ → <stack-mast>  waiting  calculate 10!');
+  expect(drawn({ progress: 50 })).toBe('🔄 → <stack-mast>  ●●●●●○○○○○  calculate 10!');
+  expect(drawn({ state: 'input-required', review: true, progress: 75 })).toBe('⏳ → <stack-mast>  result  calculate 10!');
+  expect(drawn({ state: 'completed' })).toBe('✅ → <stack-mast>  done  calculate 10!');
+  expect(drawn({ direction: 'received' }), 'a task of this agent has the arrow from the peer').toBe(
+    '🔄 ← <stack-mast>  working  calculate 10!',
+  );
 
   const rows: TaskRow[] = [{ id: 't-7', peer: 'stack-mast', direction: 'sent', state: 'working', label: 'task 7' }];
   for (let idx = 6; idx >= 2; idx -= 1) {
@@ -807,17 +810,17 @@ test('with the header hidden, a blank row still sits above the task list', async
 test('the task list lines up its columns and draws progress as dots with no number', () => {
   const base = { gossip: 'g', taskId: 't', updatedAt: 0 };
   const tasks: TrackedTask[] = [
-    { ...base, counterparty: 'kelp-triple', label: 'measure', badge: 'working', status: 'open', progress: 88 },
-    { ...base, counterparty: 'keen-hive', label: 'assign', badge: 'working', status: 'open' },
-    { ...base, counterparty: 'page-hatch', label: 'review', badge: 'done', status: 'done' },
+    { ...base, counterparty: 'kelp-triple', direction: 'sent', label: 'measure', badge: 'working', status: 'open', progress: 88 },
+    { ...base, counterparty: 'keen-hive', direction: 'received', label: 'assign', badge: 'working', status: 'open' },
+    { ...base, counterparty: 'page-hatch', direction: 'sent', label: 'review', badge: 'done', status: 'done' },
   ];
   const lines = layoutTaskRows(tasks, 80).map(
-    (row) => `${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`,
+    (row) => `${row.icon}${row.arrow}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`,
   );
   expect(lines).toEqual([
-    '🔄 <kelp-triple>  ●●●●●●●●●○  measure',
-    '🔄 <keen-hive>    working     assign',
-    '✅ <page-hatch>   done        review',
+    '🔄 → <kelp-triple>  ●●●●●●●●●○  measure',
+    '🔄 ← <keen-hive>    working     assign',
+    '✅ → <page-hatch>   done        review',
   ]);
   expect(lines.join('\n')).not.toContain('%');
 });
@@ -828,6 +831,7 @@ test('the bar is at least 8 cells of label away from the edge, and cuts the labe
     taskId: 't',
     updatedAt: 0,
     counterparty: 'kelp-triple',
+    direction: 'sent',
     label: 'a label far longer than the room this row has left',
     badge: 'working',
     status: 'open',
@@ -837,7 +841,7 @@ test('the bar is at least 8 cells of label away from the edge, and cuts the labe
   if (!row) throw new Error('one task lays out as one row');
   expect(row.stateShimmer).toBe('●●●○○○○○○○');
   expect(row.label.endsWith('…')).toBe(true);
-  expect(cellWidth(`${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`)).toBeLessThanOrEqual(40);
+  expect(cellWidth(`${row.icon}${row.arrow}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`)).toBeLessThanOrEqual(40);
 });
 
 test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2, and no cut splits one', () => {
@@ -847,7 +851,7 @@ test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2
   expect(cellWidth('👩‍💻'), 'a ZWJ sequence is one grapheme').toBe(2);
   expect(cellWidth('💬️'), 'an emoji with its presentation selector is one grapheme').toBe(2);
   expect(cellWidth('é'), 'a combining accent adds no cell').toBe(1);
-  expect(cellWidth('●○◌…✓'), 'the bar, the ellipsis and a check mark are one cell each').toBe(5);
+  expect(cellWidth('●○◌…✓→←'), 'the bar, the ellipsis, a check mark and the arrows are one cell each').toBe(7);
 
   const cut = truncate('ab😀cd', 4);
   expect(cut, 'the emoji that would overflow is left out whole').toBe('ab…');
@@ -861,12 +865,13 @@ test('widths are terminal cells by grapheme: an emoji or a CJK character takes 2
     taskId: counterparty,
     updatedAt: 0,
     counterparty,
+    direction: 'sent',
     label,
     badge: 'waiting',
     status: 'open',
   });
   const rows = layoutTaskRows([task('漢字', '始めるタスクの長いラベル'), task('bob', 'short')], 30);
-  const lines = rows.map((row) => `${row.icon}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`);
+  const lines = rows.map((row) => `${row.icon}${row.arrow}${row.nick}${row.stateShimmer}${row.stateRest}${row.label}`);
   expect(cellWidth(rows[0]!.nick), 'a CJK nick pads to the same cells as an ASCII one').toBe(cellWidth(rows[1]!.nick));
   for (const line of lines) expect(cellWidth(line), 'a CJK label is cut to the columns').toBeLessThanOrEqual(30);
 });

@@ -98,11 +98,11 @@ export function widgetLines(
         // Dim runs with no accent inside: an accented nick would reset the color and leave the rest bright. A closed
         // row stays gray but for its state, which reads at a glance: done green, ended red.
         const state = (row.task.status === 'done' ? paint.success : paint.error)(row.stateRest);
-        lines.push(`${paint.dim(`${row.icon}${row.nick}`)}${state}${paint.dim(row.label)}`);
+        lines.push(`${paint.dim(`${row.icon}${row.arrow}${row.nick}`)}${state}${paint.dim(row.label)}`);
         continue;
       }
       lines.push(
-        `${row.icon}${paint.accent(row.nick.trimEnd())}${row.nick.slice(row.nick.trimEnd().length)}${shimmer}${row.stateRest}${row.label}`,
+        `${row.icon}${row.arrow}${paint.accent(row.nick.trimEnd())}${row.nick.slice(row.nick.trimEnd().length)}${shimmer}${row.stateRest}${row.label}`,
       );
     }
     if (overflowFooter) lines.push(paint.dim(overflowFooter));

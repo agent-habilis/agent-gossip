@@ -526,7 +526,7 @@ export function register(on: On): void {
             // One row per task: the label is fitted above, and the edge cuts anything wider still.
             wrap: 'truncate-end',
             children: [
-              Text({ dimColor: isClosed, children: [row.icon] }),
+              Text({ dimColor: isClosed, children: [`${row.icon}${row.arrow}`] }),
               Text({ color: INLINE_CODE_COLOR, dimColor: isClosed, children: [row.nick] }),
               ...shimmerNodes,
               Text({ color: closedColor, children: [row.stateRest] }),
