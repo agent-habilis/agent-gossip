@@ -52,7 +52,8 @@ pub struct Peer {
     pub ping: Option<i32>,
 }
 
-/// A direct connection between two peers, by index.
+/// A direct connection between two peers, by index. One of the observer carries the messages of
+/// others too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Link {
     /// The two peers.
@@ -65,8 +66,8 @@ pub struct Link {
 
 /// What a source knows about a gossip at one moment. [`Topology::new`] checks it.
 ///
-/// The peer at index 0 is the observer: the node of this dashboard. It is a member that only looks.
-/// It has no agent, so it takes no part in a task, and nothing goes through it. A link, a task and
+/// The peer at index 0 is the observer: the node of this dashboard. It has no agent, so it takes no
+/// part in a task. It forwards like any member, so a message may go through it. A link, a task and
 /// an event name their peers by their index in `peers`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -228,9 +229,6 @@ impl Topology {
         let mut before = vec![None; self.peers.len()];
         let mut queue = VecDeque::from([from]);
         while let Some(at) = queue.pop_front() {
-            if at == 0 && from != 0 {
-                continue;
-            }
             let mut new = self.neighbors(at);
             new.retain(|next| *next != from && before[*next].is_none());
             for next in &new {
@@ -482,5 +480,25 @@ mod tests {
         topology.lose(3);
         assert_eq!(topology.lost, Some(3), "the screen tells for how long");
         assert_eq!(topology.links[0].sender, None, "no task flows");
+    }
+
+    #[test]
+    fn a_message_may_go_through_the_observer() {
+        let link = |other| Link {
+            ends: (0, other),
+            path: Path::Ip,
+            sender: None,
+        };
+        let snapshot = Snapshot {
+            peers: vec![peer("observer"), peer("one"), peer("two")],
+            links: vec![link(1), link(2)],
+            ..Snapshot::default()
+        };
+        let topology = Topology::new(snapshot).expect("each link names a peer of the list");
+        assert_eq!(
+            topology.route(1, 2),
+            [1, 0, 2],
+            "it is a hop like any member"
+        );
     }
 }

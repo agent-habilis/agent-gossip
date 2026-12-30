@@ -8,6 +8,8 @@ use agent_gossip_test_fixtures::{
     cli_task_create_raw, test_cmd, wait_until,
 };
 
+const GOODBYE_WAIT: Duration = Duration::from_secs(10);
+
 /// The process that owns an observer, as the screen does.
 fn owner() -> KillOnDrop {
     let child = Command::new("sleep")
@@ -145,6 +147,12 @@ fn an_observer_sees_everybody_and_does_nothing() {
     assert!(
         becomes(CONNECT_TIMEOUT, || has_ended(pid)),
         "the observer leaves when the screen quits"
+    );
+    // Well under the alive timeout: only a goodbye takes it off the roster so soon.
+    assert!(
+        becomes(GOODBYE_WAIT, || !cli_peers(&mesh, "bob")
+            .contains("observer-test")),
+        "the neighbors hear that it left, and route around it at once"
     );
 }
 

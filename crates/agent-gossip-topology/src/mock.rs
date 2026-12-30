@@ -414,7 +414,6 @@ mod tests {
     fn hops_of(topology: &Topology, task: &Task) -> Vec<(usize, usize)> {
         let route = topology.route(task.sender, task.worker);
         assert!(route.len() > 1, "no way for {task:?}");
-        assert!(!route.contains(&0), "through the observer: {task:?}");
         let hops = route.windows(2);
         hops.map(|hop| (hop[0].min(hop[1]), hop[0].max(hop[1])))
             .collect()

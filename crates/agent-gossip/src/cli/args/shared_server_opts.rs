@@ -79,7 +79,7 @@ pub(crate) struct SharedServerOpts {
     #[arg(long, hide = true, default_value_t = false)]
     pub password_stdin: bool,
 
-    /// Internal: the daemon of a screen that only watches the gossip. It sends nothing, takes no
+    /// Internal: the daemon of a screen that only watches the gossip. It forwards as any member does, takes no
     /// task, and keeps no member key.
     #[arg(
         long,

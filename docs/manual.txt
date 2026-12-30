@@ -1011,10 +1011,14 @@ COMMANDS
               The command starts a daemon of its own, `observer-` and a
               random part, that leaves when the screen quits, and stops
               within seconds if the screen is killed. The others see it as
-              a peer. It sends nothing and changes nothing: it takes no
+              a peer. It starts no message and changes nothing: it takes no
               task, and no receipt of it says that an agent read a message.
               No command of a session lists or leaves it. It uses no state
               file, inbox or watch of an agent.
+
+              While the screen is open, the observer helps to carry the
+              traffic of the gossip, as any member does, and it says goodbye
+              when the screen quits.
 
               The screen asks its daemon every 2 seconds and pings every 15.
               It shows each peer with the harness, model and host of its
