@@ -1040,8 +1040,9 @@ COMMANDS
               joins at once. A peer tells of the tasks it is a party to
               and of its own direct links, never a task id or a message.
               It names what a task is about only in a gossip with a
-              password or one that needs an invite. The screen marks a
-              peer that does not answer, as its tasks can be missing.
+              password or one that needs an invite, and the screen says
+              "name hidden: open gossip" in any other. The screen marks
+              a peer that does not answer, as its tasks can be missing.
               The log tells who joined, left, went quiet and came back,
               the first line of each broadcast, each step of a task and
               each link that changed its path, with the local time of

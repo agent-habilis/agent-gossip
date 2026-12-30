@@ -118,7 +118,7 @@ fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
 
 /// Whether the reply names what a task is about. It is a matter of the gossip of this node, never
 /// of what the asker says.
-fn labels_shown(mesh: &MeshId) -> bool {
+pub(crate) fn labels_shown(mesh: &MeshId) -> bool {
     let parsed: Result<LockedMesh, _> = mesh.as_str().parse();
     parsed.is_ok_and(|own| own.requires_password() || own.requires_invite())
 }

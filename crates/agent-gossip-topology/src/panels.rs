@@ -6,7 +6,7 @@ use visage_tui::tui::width;
 use visage_tui::{Attrs, Color, Padding, View};
 
 use crate::graph::{CHAT, PEER, TASKS, span, status};
-use crate::topology::{Event, EventKind, Task, TaskState, Topology};
+use crate::topology::{Event, EventKind, Task, TaskLabel, TaskState, Topology};
 use crate::widgets::{Pill, bar, column, flexible, panel, row, styled, text};
 
 /// The rows of the tasks and of the log, next to the topology.
@@ -201,13 +201,15 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
     let shown = all.iter().skip(room.skipped(all.len()));
     let shown: Vec<&Task> = shown.take(room.entries()).copied().collect();
     let ends = |task: &Task| (topology.name(task.sender), topology.name(task.worker));
-    let peers = name_width(topology);
+    // Of the tasks in view, not of all peers, so that the label gets the room.
+    let pairs = shown.iter().map(|task| pair_width(&ends(task)));
+    let pair = pairs.max().unwrap_or(0);
     let has_age = room.columns >= AGE_WIDTH;
     let mut rows = Vec::new();
     for (task, place) in shown.iter().zip(0..) {
         // The rows do not wave in step, and with no daemon nothing is live.
         let tick = topology.lost.map_or(tick + place * 7, |_| 0);
-        rows.push(task_row(task, &ends(task), (peers, has_age), tick));
+        rows.push(task_row(task, &ends(task), (pair, has_age), tick));
     }
     if rows.is_empty() {
         rows.push(text(Color::BrightBlack, "no tasks"));
@@ -216,10 +218,17 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
     panel(&title, room.height(), BOX_PADDING, rows)
 }
 
+/// The columns of `<sender> → <worker>`.
+fn pair_width((sender, worker): &(String, String)) -> u16 {
+    let columns =
+        width::string_width(sender) + width::string_width(" → ") + width::string_width(worker);
+    u16::try_from(columns).unwrap_or(0)
+}
+
 fn task_row(
     task: &Task,
     (sender, worker): &(String, String),
-    (peers, has_age): (u16, bool),
+    (pair, has_age): (u16, bool),
     tick: i32,
 ) -> View {
     let value = state_text(task);
@@ -239,16 +248,16 @@ fn task_row(
     } else {
         (Color::BrightBlack, Color::BrightBlack, Color::BrightBlack)
     };
-    let ends = vec![
-        View::text(icon(task.state)),
-        column(peers, text(peer, sender)),
-        text(plain, "→"),
-        column(peers, text(peer, worker)),
-    ];
+    let parts = vec![text(peer, sender), text(plain, "→"), text(peer, worker)];
+    let ends = vec![View::text(icon(task.state)), column(pair, row(1, parts))];
+    let label = match task.label {
+        TaskLabel::Hidden => Color::BrightBlack,
+        TaskLabel::Named(_) | TaskLabel::Unnamed => label,
+    };
     let mut cells = vec![
         row(1, ends),
         column(STATE, state),
-        flexible(vec![text(label, &task.label)]),
+        flexible(vec![text(label, task.label.text())]),
     ];
     if has_age {
         let age = task.age.map_or_else(|| "–".to_owned(), span);
@@ -427,7 +436,7 @@ mod tests {
     use visage_tui::tui::width;
 
     use super::{icon, lit, state_text};
-    use crate::topology::{Task, TaskState};
+    use crate::topology::{Task, TaskLabel, TaskState};
 
     const STATES: [TaskState; 10] = [
         TaskState::Waiting,
@@ -444,7 +453,7 @@ mod tests {
 
     fn task(state: TaskState, percent: Option<i32>) -> Task {
         Task {
-            label: String::new(),
+            label: TaskLabel::Unnamed,
             sender: 1,
             worker: 2,
             state,

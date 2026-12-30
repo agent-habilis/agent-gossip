@@ -1,6 +1,6 @@
 use crate::source::Source;
 use crate::topology::{
-    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState, Topology,
+    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskLabel, TaskState, Topology,
 };
 
 /// The steps of the story, one for each second of it. Then it starts again.
@@ -292,7 +292,7 @@ fn tasks(step: i32, count: usize) -> Vec<Task> {
             stop(label, step).unwrap_or(TaskState::Working)
         };
         Task {
-            label: label.to_owned(),
+            label: TaskLabel::Named(label.to_owned()),
             sender: from,
             worker: to,
             state,

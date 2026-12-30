@@ -532,7 +532,7 @@ mod tests {
     use crate::layout::{Card, Label, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
     use crate::source::Source;
-    use crate::topology::{Event as LogEvent, Link, Path, Topology};
+    use crate::topology::{Event as LogEvent, Link, Path, Task, Topology};
 
     /// The screen of the mock at `step` of its story, with its first gossip.
     fn shown_at(step: i32) -> Shown {
@@ -1229,8 +1229,8 @@ mod tests {
             assert!(wren.contains(&title), "{title}: {wren}");
         }
         for part in [
-            "<swift-wren>  → <misty-owl>",
-            "<misty-owl>   → <swift-wren>",
+            "<swift-wren> → <misty-owl>",
+            "<misty-owl> → <swift-wren>",
             // Another peer did it, but the task is one of the selected peer.
             "<misty-owl>    asks user",
             "<swift-wren>   quiet",
@@ -1424,7 +1424,10 @@ mod tests {
     fn a_full_list_shows_each_entry_when_it_scrolls() {
         let size = (80, 12);
         let topology = mock::at(140, 9);
-        let labels = topology.tasks.iter().map(|task| task.label.clone());
+        let labels = topology
+            .tasks
+            .iter()
+            .map(|task| task.label.text().to_owned());
         let events = topology.log.iter();
         let events = events.map(|event| format!("{:<9}  {}", event.action, event.detail));
         let entries: [(Kind, Vec<String>); 2] = [
@@ -1492,32 +1495,57 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_of_the_tasks_do_not_move() {
+    fn a_task_reads_as_one_pair_and_its_label_follows_the_longest_pair_in_view() {
         let size = (100, 60);
         let shown = shown_at(20);
         for step in 20..mock::LENGTH {
             set_story(&shown, step, 9);
             let topology = mock::at(step, 9);
-            let names = (0..topology.peers.len()).map(|peer| topology.name(peer));
-            let longest = names.map(|name| width::string_width(&name)).max();
-            let longest = longest.expect("a peer");
+            let in_view = topology.tasks.iter().take(5);
+            let pair = |task: &Task| {
+                let (sender, worker) = (topology.name(task.sender), topology.name(task.worker));
+                format!("{sender} → {worker}")
+            };
+            let widths = in_view.clone().map(|task| width::string_width(&pair(task)));
+            let longest = widths.max().expect("the story has tasks from step 20");
             let screen = frame(&shown, size);
-            for task in topology.tasks.iter().take(5) {
+            for task in in_view {
                 // An emoji takes two cells, and it is one character.
-                let row = screen
-                    .iter()
-                    .find(|row| row.contains('→') && row.contains(&task.label));
+                let is_of_task =
+                    |row: &&String| row.contains(&pair(task)) && row.contains(task.label.text());
+                let row = screen.iter().find(is_of_task);
                 let row = row.unwrap_or_else(|| panic!("{task:?} at step {step}"));
                 let place = |part: &str| row.find(part).map(|byte| row[..byte].chars().count());
-                let worker = 2 + 1 + 1 + longest + 3;
-                assert_eq!(place("→"), Some(worker - 2), "{row}");
                 assert_eq!(
-                    place(&task.label),
-                    Some(worker + longest + 2 + 10 + 2),
+                    place(task.label.text()),
+                    Some(4 + longest + 2 + 10 + 2),
                     "{row}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_narrow_task_list_cuts_the_label_before_it_drops_the_age() {
+        let row_of = |columns| {
+            let shown = shown_at(50);
+            let screen = frame(&shown, (columns, 60));
+            let found = screen
+                .into_iter()
+                .find(|row| row.contains("│ 🔄 <misty-owl> → "));
+            found.expect("the story has this task at step 50")
+        };
+        let narrow = row_of(60);
+        assert!(
+            narrow.contains("… "),
+            "the label gives its room first: {narrow}"
+        );
+        assert!(
+            narrow.ends_with("26s │"),
+            "the age is still there: {narrow}"
+        );
+        let narrower = row_of(55);
+        assert!(!narrower.contains("26s"), "then the age goes: {narrower}");
     }
 
     #[test]
