@@ -31,6 +31,11 @@ pub(crate) fn run(checkout: &Path) -> TaskOutcome {
     let source = util::workspace_of(&root)?;
     // Read before the copy, so that a failure leaves no folder.
     let new = util::workspace_of(&checkout)?;
+    let same = fs::canonicalize(&new.target).ok() == fs::canonicalize(&source.target).ok();
+    if new.target == source.target || (new.target.exists() && same) {
+        let name = new.target.display();
+        return Err(format!("both checkouts build in {name}: nothing to warm").into());
+    }
     let mut half = OsString::from(&new.target);
     half.push(".tmp");
     let half = PathBuf::from(half);
@@ -39,6 +44,7 @@ pub(crate) fn run(checkout: &Path) -> TaskOutcome {
         return Err(format!("the checkout already has {taken}; delete it first").into());
     }
     let _alone = util::lock_alone(&source.target)?;
+    refuse_a_link(&source.target, LINK_DEPTH)?;
     output::status("Warming", &new.target.display().to_string());
     copy(&source.target, &half)?;
     remove_what_clean_misses(&half)?;
@@ -48,6 +54,28 @@ pub(crate) fn run(checkout: &Path) -> TaskOutcome {
         clean(manifest_folder, &half, members)?;
     }
     fs::rename(&half, &new.target)?;
+    Ok(())
+}
+
+/// The levels of folders in which a link to a folder is refused: a profile or a triple, a profile
+/// of a triple, and `build` inside it.
+const LINK_DEPTH: u8 = 3;
+
+/// `cp` copies a link as a link, so a removal in the copy would follow it out of the copy.
+fn refuse_a_link(folder: &Path, depth: u8) -> TaskOutcome {
+    if folder.is_symlink() {
+        let name = folder.display();
+        return Err(format!("{name} is a link to a folder: warm copies no link").into());
+    }
+    let Some(below) = depth.checked_sub(1) else {
+        return Ok(());
+    };
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            refuse_a_link(&path, below)?;
+        }
+    }
     Ok(())
 }
 
@@ -140,7 +168,9 @@ fn clean(checkout: &Path, target: &Path, members: &[Member]) -> TaskOutcome {
     ] {
         let flags = ["clean", "--quiet", "--locked", "--manifest-path"];
         let packages = members.iter().flat_map(|member| ["-p", &member.id]);
-        let clean = Invocation::cargo(flags).args([&manifest]);
+        let clean = Invocation::cargo(flags)
+            .args([&manifest])
+            .current_dir(checkout);
         let clean = clean.args(["--profile", profile, "--target-dir"]);
         clean.args([folder]).args(packages).quiet().run()?;
     }

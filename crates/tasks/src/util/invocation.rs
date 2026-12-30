@@ -55,7 +55,6 @@ impl Invocation {
         self
     }
 
-    #[cfg(feature = "app")]
     pub(crate) fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.command.current_dir(dir);
         self

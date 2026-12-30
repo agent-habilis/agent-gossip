@@ -20,7 +20,8 @@ pub(crate) fn workspace() -> Result<Workspace, Box<dyn Error>> {
     workspace_of(&repo_root())
 }
 
-/// The workspace of the checkout at `root`.
+/// The workspace of the checkout at `root`. Cargo reads its configs from its working folder, not
+/// from `--manifest-path`, so it runs there.
 pub(crate) fn workspace_of(root: &Path) -> Result<Workspace, Box<dyn Error>> {
     let flags = [
         "metadata",
@@ -30,7 +31,7 @@ pub(crate) fn workspace_of(root: &Path) -> Result<Workspace, Box<dyn Error>> {
         "--manifest-path",
     ];
     let asked = Invocation::cargo(flags).args([root.join("Cargo.toml")]);
-    let printed = asked.quiet().read()?;
+    let printed = asked.current_dir(root).quiet().read()?;
     let metadata: serde_json::Value = serde_json::from_str(&printed)?;
     let target = metadata["target_directory"].as_str();
     let packages = metadata["packages"].as_array().ok_or("no package list")?;

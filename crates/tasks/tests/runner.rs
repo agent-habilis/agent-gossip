@@ -16,7 +16,7 @@ use std::{env, fs, thread};
 /// its arguments beside the stand-in. A folder `new` beside it is a second checkout, with its own
 /// `target` and 1 more crate, and with `FAKE_NEW_UNREADABLE` set its `metadata` fails.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
-    new=\"${0%/cargo}/new\"; case \"$*\" in *\"$new/\"*) if [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; printf '{\"target_directory\":\"%s/target\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"$new\"; exit; fi;; esac\n\
+    new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_TARGET:-$new/target}\"; exit; fi\n\
     if [ $1 = metadata ]; then printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"}]}' \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
     if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
@@ -796,6 +796,37 @@ fn warm_waits_while_a_task_uses_the_folder_that_it_copies() {
     assert!(
         status.success() && new.join("target/debug/build/built").is_file(),
         "it goes on after the wait"
+    );
+}
+
+#[test]
+fn warm_refuses_a_link_to_a_folder_before_any_copy() {
+    let _turn = turn();
+    for (name, link) in [
+        ("warm-link-top", "target/linked"),
+        ("warm-link-deep", "target/debug/build/linked"),
+    ] {
+        let (fake, new) = warm_fake(name);
+        let outside = fake.dir.join("outside");
+        fs::create_dir(&outside).expect("the folder is writable");
+        symlink(&outside, fake.dir.join(link)).expect("the folder is writable");
+        let errors = refused(warm(&fake, &new));
+        assert!(errors.contains("is a link to a folder"), "{errors}");
+        assert!(!new.join("target.tmp").exists(), "nothing was copied");
+    }
+}
+
+#[test]
+fn warm_of_checkouts_with_1_target_folder_has_nothing_to_do() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-shared");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_TARGET", fake.dir.join("target"));
+    let errors = refused(command);
+    assert!(errors.contains("nothing to warm"), "{errors}");
+    assert!(
+        !errors.contains("delete"),
+        "it is the folder of the source: {errors}"
     );
 }
 
