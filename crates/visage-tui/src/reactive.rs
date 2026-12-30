@@ -2,13 +2,13 @@
 //! signal is a value plus a set of subscribers, "this render is a
 //! dependency of this signal" is recorded by opening a tracking window
 //! before a render and closing it after, and a write schedules every
-//! current subscriber onto a queue that [`flush`] drains shallowest-first.
+//! current subscriber onto a queue that [`take_queue`] drains.
 //!
 //! Ported deliberately differently in one place: the original threads a
 //! module-level mutable global (`currentDeps`) and defers flushing to a
 //! microtask. Rust has neither a natural module-global reactive context nor
 //! a microtask queue, so tracking is a `thread_local!`, and flushing is an
-//! explicit [`flush`] call the driver makes at a defined point in its own
+//! explicit [`take_queue`] call the driver makes at a defined point in its own
 //! loop (see the crate's `visage-tui/src/index.ts` frame-loop note: "drain
 //! the reactive queue, then if anything committed, repaint once").
 
@@ -41,7 +41,7 @@ pub(crate) fn next_signal_id() -> SignalId {
 }
 
 /// Mints a fresh id for a new component instance (or any other
-/// [`Subscriber`]).
+/// subscriber).
 #[must_use]
 pub fn next_subscriber_id() -> SubscriberId {
     NEXT_SUBSCRIBER_ID.with(|next| {

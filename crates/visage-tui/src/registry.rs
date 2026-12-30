@@ -12,7 +12,7 @@ pub(crate) struct Registry {
     /// every signal read into it; `None` means untracked (setup code, or a
     /// read from outside any render at all).
     pub(crate) current_deps: RefCell<Option<HashSet<SignalId>>>,
-    /// Subscribers waiting for [`flush`], deduplicated by id.
+    /// Subscribers waiting for [`take_queue`](crate::reactive::take_queue), deduplicated by id.
     pub(crate) queue: RefCell<Vec<SubscriberId>>,
     pub(crate) queue_set: RefCell<HashSet<SubscriberId>>,
 }

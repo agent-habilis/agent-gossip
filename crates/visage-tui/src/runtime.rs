@@ -1,7 +1,8 @@
-//! Ties [`reactive`], [`component`], [`reconcile`], and a [`Host`]
+//! Ties [`reactive`], [`component`](crate::component),
+//! [`reconcile`], and a [`Host`]
 //! together into a running app. The root is mounted the same way any
 //! nested [`crate::view::View::component`] is — a
-//! [`component_mount::ComponentMount`] — so [`Runtime::tick`]'s dirty-set walk
+//! [`ComponentMount`](crate::component_mount::ComponentMount) — so [`Runtime::tick`]'s dirty-set walk
 //! treats the whole tree uniformly: whichever instance's own signal
 //! changed is the one that re-renders, root or nested, ancestor or leaf.
 

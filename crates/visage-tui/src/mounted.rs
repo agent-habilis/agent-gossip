@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::component_mount::ComponentMount;
 use crate::view::{DivProps, TextProps, Wire};
 
-/// The host-tree shadow of a [`View`], remembered so the next render knows
+/// The host-tree shadow of a [`View`](crate::view::View), remembered so the next render knows
 /// what shape (and, for `Component`, *which* instance) produced each
 /// node — the minimum a non-keyed reconciler needs to decide "patch in
 /// place" vs "replace".
