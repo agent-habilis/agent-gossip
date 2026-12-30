@@ -15,12 +15,15 @@ type Import = {
   group: number;
   /** An attribute or a comment is on the item, so rustfmt neither merges nor splits it. */
   isPinned: boolean;
+  /** rustfmt leaves the item as it is, and starts a new block after it. */
+  isSkipped: boolean;
   /** The blank lines between this import and the one before it. */
   blankLines: number;
 };
 
 const USE = /^[ \t]*(pub(?:\([^)]*\))?\s+)?use\s+([^;$]+);/gm;
 const ATTRIBUTE = /#\[[^\]]*\]/g;
+const OWN_ATTRIBUTES = /(?:#\[[^\]]*\]\s*)+$/;
 
 /** `text` with each comment and string blanked. The length and the line breaks stay. */
 function mask(text: string): string {
@@ -45,7 +48,10 @@ function split(tree: string): { module: string; names: string[] } {
   return { module: path.slice(0, open).replace(/::\s*$/, ""), names: inner.split(",").map((name) => name.trim()) };
 }
 
-/** The runs of imports: only blank space, comments and attributes are between 2 imports of a run. */
+/**
+ * The runs of imports: only blank space, comments and attributes are between 2 imports of a run. An import with
+ * `#[rustfmt::skip]` is a run of its own.
+ */
 function runsOf(text: string): Import[][] {
   const masked = mask(text);
   const runs: Import[][] = [];
@@ -56,9 +62,10 @@ function runsOf(text: string): Import[][] {
     const continues = end >= 0 && between.replace(ATTRIBUTE, "").trim() === "";
     const { module, names } = split(found[2] ?? "");
     const after = start + found[0].length;
+    const attributes = OWN_ATTRIBUTES.exec(between)?.[0] ?? "";
     // A doc comment is an attribute.
     const hasAttribute =
-      /#\[[^\]]*\]\s*$/.test(between) || /^[ \t]*\/\/\/[^\n]*\n$/m.test(text.slice(0, start).split(/(?<=\n)/).at(-1) ?? "");
+      attributes !== "" || /^[ \t]*\/\/\/[^\n]*\n$/m.test(text.slice(0, start).split(/(?<=\n)/).at(-1) ?? "");
     // A comment above the first import of a run belongs to no import.
     const hasLeadComment = continues && text.slice(end, start) !== between;
     const hasInnerComment = text.slice(start, after) !== masked.slice(start, after);
@@ -69,10 +76,12 @@ function runsOf(text: string): Import[][] {
       names,
       group: groupOf((found[2] ?? "").trim()),
       isPinned: hasAttribute || hasLeadComment || hasInnerComment || hasTrailComment,
+      isSkipped: attributes.includes("#[rustfmt::skip]"),
       blankLines: text.slice(Math.max(end, 0), start).split("\n").slice(1, -1).filter((line) => line.trim() === "").length,
     };
     const run = runs.at(-1);
-    if (continues && run) run.push(next);
+    const isBoundary = next.isSkipped || run?.at(-1)?.isSkipped;
+    if (continues && run && !isBoundary) run.push(next);
     else runs.push([next]);
     end = after;
   }

@@ -84,6 +84,16 @@ test("granularity: rustfmt merges no use that has an attribute or a comment", ()
   granularity("use a::B; // why\nuse a::C;\n", 0);
   granularity("use a::{B /* why */, D};\nuse a::C;\n", 0);
 });
+test("granularity: a skipped use ends the block on both sides", () => {
+  granularity("use a::B;\n#[rustfmt::skip]\nuse a::C;\nuse a::D;\n", 0);
+  granularity("use a::B;\n#[cfg(unix)]\n#[rustfmt::skip]\nuse a::C;\nuse a::D;\nuse a::E;\n", 1);
+  // Any other attribute pins its use and ends nothing.
+  granularity("use a::B;\n#[cfg(unix)]\nuse a::C;\nuse a::D;\n", 1);
+});
+test("groups: a skipped use ends the block on both sides", () => {
+  groups("use crate::z::Z;\n#[rustfmt::skip]\nuse std::fs;\nuse b::Y;\n", 0);
+  groups("#[rustfmt::skip]\nfn a() {}\nuse b::Y;\nuse std::fs;\n", 1);
+});
 test("granularity: a comment above the first use pins nothing", () => {
   granularity("//! The module.\n\nuse a::B;\nuse a::C;\n", 1);
   granularity("// Why.\nuse a::B;\nuse a::C;\n", 1);
