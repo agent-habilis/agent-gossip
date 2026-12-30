@@ -70,6 +70,23 @@ async fn a_file_result_is_offloaded_as_a_url_reference() {
         part["raw"]
     );
 
+    // The worker's blob spool is under the base its session was given, not under the host's base.
+    let mesh_dirs =
+        std::fs::read_dir(bob.session.base()).expect("the session base exists while it runs");
+    let mut spools = 0;
+    for mesh_dir in mesh_dirs.filter_map(Result::ok) {
+        let spool = mesh_dir.path().join("t-blob-bob.blobs");
+        if spool.is_dir() {
+            spools += 1;
+        }
+    }
+    assert_eq!(
+        spools,
+        1,
+        "the offload spool of the worker is in its own session base: {}",
+        bob.session.base().display()
+    );
+
     std::fs::remove_file(&path).ok();
     alice.leave().await;
     bob.leave().await;

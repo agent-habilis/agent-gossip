@@ -9,7 +9,6 @@ use habilis_network::util::tuning::MAX_CONNECTIONS;
 use tokio::sync::{broadcast, mpsc};
 
 use super::a2a_call_params::{A2aCallParams, TaskArtifactParams, TaskStatusParams};
-use super::advertiser::Advertiser;
 use super::create_error::{CreateError, JoinError};
 use super::in_process_session::InProcessSession;
 use super::join_config::{CreateConfig, JoinConfig, TopicConfig};
@@ -58,8 +57,12 @@ impl MeshSession {
         base: PathBuf,
     ) -> Result<Self, JoinError> {
         let (output, events_rx) = capture_events::capture_events();
-        let (elc, io) = join_setup(config, output, base).await?;
-        Ok(Self::with_events(elc, io, None, events_rx))
+        let (elc, io) = join_setup(config, output, base.clone()).await?;
+        let env = SpawnEnv {
+            advertiser: None,
+            base,
+        };
+        Ok(Self::with_events(elc, io, env, events_rx))
     }
 
     /// Join a topic — a public mesh derived deterministically from
@@ -82,8 +85,12 @@ impl MeshSession {
         base: PathBuf,
     ) -> Result<Self, JoinError> {
         let (output, events_rx) = capture_events::capture_events();
-        let (elc, io) = topic_setup(config, output, base).await?;
-        Ok(Self::with_events(elc, io, None, events_rx))
+        let (elc, io) = topic_setup(config, output, base.clone()).await?;
+        let env = SpawnEnv {
+            advertiser: None,
+            base,
+        };
+        Ok(Self::with_events(elc, io, env, events_rx))
     }
 
     /// Create a new mesh and spawn its event loop in the background.
@@ -105,8 +112,13 @@ impl MeshSession {
         base: PathBuf,
     ) -> Result<Self, CreateError> {
         let (output, events_rx) = capture_events::capture_events();
-        let (elc, io, advertiser) = create_setup(config, output, base).await?;
-        Ok(Self::with_events(elc, io, advertiser, events_rx))
+        let (elc, io, advertiser) = create_setup(config, output, base.clone()).await?;
+        Ok(Self::with_events(
+            elc,
+            io,
+            SpawnEnv { advertiser, base },
+            events_rx,
+        ))
     }
 
     /// Join an already-decoded [`Mesh`] with an explicit co-host policy —
@@ -141,11 +153,15 @@ impl MeshSession {
             // (see `tunnel::expose`), so there is no accept() loop to share.
             SetupParams::new(author, sink)
                 .max_connections(MAX_CONNECTIONS)
-                .runtime_base(base)
+                .runtime_base(base.clone())
                 .cohost(cohost),
         )
         .await?;
-        Ok(Self::with_env(elc, io, SpawnEnv { advertiser: None }, None))
+        let env = SpawnEnv {
+            advertiser: None,
+            base,
+        };
+        Ok(Self::with_env(elc, io, env, None))
     }
 
     /// The events presentation: a broadcast for inbound traffic plus the
@@ -154,10 +170,10 @@ impl MeshSession {
     fn with_events(
         elc: EventLoopConfig,
         io: SurfacedIo,
-        advertiser: Option<Advertiser>,
+        env: SpawnEnv,
         events_rx: mpsc::UnboundedReceiver<OutputEvent>,
     ) -> Self {
-        Self::with_env(elc, io, SpawnEnv { advertiser }, Some(events_rx))
+        Self::with_env(elc, io, env, Some(events_rx))
     }
 
     /// A session over a freshly-spawned [`InProcessSession`], with the captured

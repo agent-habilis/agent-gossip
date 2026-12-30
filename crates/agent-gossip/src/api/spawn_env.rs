@@ -152,9 +152,11 @@ async fn resolved_setup(
     Ok((elc, io))
 }
 
-/// The advertiser handle shared by `InProcessSession::spawn` and
+/// The advertiser handle and the runtime base shared by `InProcessSession::spawn` and
 /// `MeshSession::with_env`: the part of the spawn call that is about the
 /// process environment rather than the mesh itself.
 pub(super) struct SpawnEnv {
     pub(super) advertiser: Option<Advertiser>,
+    /// The runtime base the session was set up with: the app writes its files under it.
+    pub(super) base: PathBuf,
 }

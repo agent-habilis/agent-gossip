@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -174,6 +174,8 @@ pub(crate) struct A2aApp {
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
     task_list: Option<TaskListFile>,
+    /// The runtime base the session was set up with. The blob offload makes its spool under it.
+    runtime_base: PathBuf,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -324,6 +326,7 @@ impl A2aApp {
             member: None,
             ownership: DaemonOwnership::default(),
             task_list: None,
+            runtime_base: crate::runtime_base(),
             output,
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),
@@ -518,6 +521,15 @@ impl A2aApp {
 
     pub(crate) fn set_member(&mut self, member: Option<AuthorKey>) {
         self.member = member;
+    }
+
+    /// The runtime base of the session, for a session set up with a base of its own.
+    pub(crate) fn set_runtime_base(&mut self, base: PathBuf) {
+        self.runtime_base = base;
+    }
+
+    pub(crate) fn runtime_base(&self) -> &Path {
+        &self.runtime_base
     }
 
     pub(crate) fn set_ownership(&mut self, ownership: DaemonOwnership) {
