@@ -1955,12 +1955,12 @@ JSON EVENTS
               With missing_result, a result has not arrived. It can still
               come, and its task event then names the same mesh:seq in
               older_result. You hear of it at the next beat of the worker, or
-              30 seconds after the end of the task. While the task is open, do
-              not approve: send a follow-up on the task that asks the worker to
-              send again everything after the result after_result, not only its
-              last result. When the task is over, it takes no follow-up: ask
-              the worker in a message, or open a new task. A canceled task
-              raises no such event.
+              1 beat interval (30 seconds by default) after the end of the
+              task. While the task is open, do not approve: send a follow-up on
+              the task that asks the worker to send again everything after the
+              result after_result, not only its last result. When the task is
+              over, it takes no follow-up: ask the worker in a message, or open
+              a new task. A canceled task raises no such event.
               With state input-required, the question of the worker was
               lost: answer it with a follow-up on the task, or read the task
               with GetTask or ask the worker what it needs when there is no
