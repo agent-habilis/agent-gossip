@@ -111,7 +111,7 @@ fn stream_kani(extra: &[String]) -> Result<KaniRun, Box<dyn error::Error>> {
 /// `--cbmc-args` takes every word after it, so it goes after `extra`, and a caller that sets it replaces the
 /// default.
 fn kani_arguments(extra: &[String]) -> Vec<String> {
-    let object_bits = if extra.iter().any(|flag| flag == "--cbmc-args") {
+    let object_bits = if extra.iter().any(|flag| sets_cbmc_arguments(flag)) {
         &[]
     } else {
         OBJECT_BITS
@@ -126,6 +126,12 @@ fn kani_arguments(extra: &[String]) -> Vec<String> {
         owned(object_bits),
     ]
     .concat()
+}
+
+/// Whether `flag` is `--cbmc-args`, alone or with a value after `=`.
+fn sets_cbmc_arguments(flag: &str) -> bool {
+    flag.strip_prefix("--cbmc-args")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
 }
 
 /// The flags that verify the harnesses on every core, without the ones that `extra` sets itself. Kani
@@ -278,6 +284,16 @@ mod tests {
         assert!(
             words.any(|word| word == "--cbmc-args") && !words.any(|word| word == "--cbmc-args"),
             "the second flag would go to CBMC as a word: {arguments:?}"
+        );
+    }
+
+    #[test]
+    fn a_caller_that_joins_the_flag_of_cbmc_to_its_value_replaces_the_default() {
+        let own = flags(&["--cbmc-args=--trace"]);
+        let arguments = kani_arguments(&own);
+        assert!(
+            arguments.ends_with(&own),
+            "CBMC would get 12 bits that the caller did not ask for: {arguments:?}"
         );
     }
 
