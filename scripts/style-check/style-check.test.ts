@@ -677,3 +677,19 @@ test("property_name: a test that runs a property has the prop_ prefix", () => {
 test("property_name: a name with the prefix passes", () => {
   expectExit("src/a.rs", property("prop_the_parse_is_total"), 0);
 });
+
+const withHelper = (name: string, helper: string) =>
+  `#[test]\nfn ${name}() {\n    fn ${helper}() {}\n    Property::new(8).check(|input| run(input));\n}`;
+
+test("property_name: a helper before the call does not name the test", () => {
+  expectExit("src/a.rs", withHelper("prop_the_parse_is_total", "generate"), 0);
+});
+
+test("property_name: a helper with the prefix does not cover the test", () => {
+  expectExit("src/a.rs", withHelper("the_parse_is_total", "prop_generate"), 1);
+});
+
+test("property_name: a brace in a string, a char or a comment does not end a body", () => {
+  const body = `let open = ('}', "}}"); // }\n    /* } */`;
+  expectExit("src/a.rs", `fn outer() {}\nfn parse() {\n    ${body}\n    Property::new(8).check(run);\n}`, 1);
+});
