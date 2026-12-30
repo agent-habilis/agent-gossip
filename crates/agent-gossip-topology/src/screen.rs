@@ -7,14 +7,15 @@ use std::time::Duration;
 use visage_tui::terminal::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Size,
 };
-use visage_tui::{ComponentBox, DivProps, Padding, Signal, Step, View};
+use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph::canvas;
 use crate::layout::Layout;
 use crate::mock;
 use crate::model::Topology;
 use crate::panels::{
-    Kind, PANEL, Room, events_of, footer, gossip_pill, log, log_title, tasks, tasks_of, tasks_title,
+    BOX_PADDING, Kind, PANEL, Room, events_of, footer, gossip_pill, log, log_title, tasks,
+    tasks_of, tasks_title,
 };
 use crate::widgets::{column, flexible, panel, row};
 
@@ -22,13 +23,6 @@ use crate::widgets::{column, flexible, panel, row};
 const TICK: Duration = Duration::from_millis(130);
 /// The ticks of one step of the mock.
 const STEP: i32 = 4;
-/// The padding of the topology box.
-const GRAPH_PADDING: Padding = Padding {
-    top: 1,
-    right: 1,
-    bottom: 0,
-    left: 1,
-};
 /// With this many columns or more, the tasks and the log are side by side.
 const WIDE: i32 = 120;
 /// The rows of one key press or one wheel step.
@@ -160,8 +154,8 @@ impl Shown {
         }
         let (columns, rows) = window(size, scene.full);
         // The border and the padding.
-        let column = i32::from(mouse.column) - 1 - i32::from(GRAPH_PADDING.left);
-        let row = i32::from(mouse.row) - 1 - i32::from(GRAPH_PADDING.top);
+        let column = i32::from(mouse.column) - 1 - i32::from(BOX_PADDING.left);
+        let row = i32::from(mouse.row) - 1 - i32::from(BOX_PADDING.top);
         if !(0..columns).contains(&column) || !(0..rows).contains(&row) {
             return;
         }
@@ -273,8 +267,8 @@ fn window((width, height): Size, full: Option<Kind>) -> Size {
         None if width >= WIDE => 1,
         None => 2,
     };
-    let taken = 1 + panels * i32::from(PANEL) + 2 + i32::from(GRAPH_PADDING.top);
-    let sides = 2 + i32::from(GRAPH_PADDING.left + GRAPH_PADDING.right);
+    let taken = 1 + panels * i32::from(PANEL) + 2 + i32::from(BOX_PADDING.top);
+    let sides = 2 + i32::from(BOX_PADDING.left + BOX_PADDING.right);
     ((width - sides).max(0), (height - taken).max(0))
 }
 
@@ -327,11 +321,11 @@ impl Scene {
         }
     }
 
-    /// The room of a list that fills the window: all but its border and the footer.
+    /// The room of a list that fills the window: all but its border, its padding and the footer.
     fn full_room(&self, (width, height): Size) -> Room {
         Room {
             columns: width,
-            rows: Some((height - 3).max(0)),
+            rows: Some((height - 3 - i32::from(BOX_PADDING.top)).max(0)),
             offset: self.skipped,
         }
     }
@@ -410,7 +404,7 @@ impl Scene {
         };
         let graph = View::div(props, canvas(&self.topology, &self.layout, self.selected));
         let title = gossip_pill(&self.topology, self.selected, width);
-        panel(&title, None, GRAPH_PADDING, vec![graph])
+        panel(&title, None, BOX_PADDING, vec![graph])
     }
 
     /// The topology, and below it the tasks and the log.
@@ -471,7 +465,7 @@ mod tests {
     use visage_tui::{Signal, Step};
 
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
-    use crate::layout::{Layout, label_columns};
+    use crate::layout::{Card, Layout, label_columns};
     use crate::mock;
     use crate::model::Topology;
 
@@ -596,7 +590,7 @@ mod tests {
                 let missing = (layout.undrawn, layout.unnamed);
                 // One column of cards has few lanes next to it. The footer counts what is missing.
                 let limit = if (peers, width) == (20, 36) {
-                    (2, 1)
+                    (3, 0)
                 } else {
                     (0, 0)
                 };
@@ -784,7 +778,7 @@ mod tests {
         let below = |peer| {
             shown.selected.set(Some(peer));
             let screen = frame(&shown, size);
-            screen[screen.len() - 8..].join("\n")
+            screen[screen.len() - usize::from(PANEL) - 1..].join("\n")
         };
         let wren = below(4);
         let title = &frame(&shown, size)[0];
@@ -876,21 +870,21 @@ mod tests {
         let size = (120, 60);
         let shown = Shown::new();
         shown.step.set(60);
-        let plain = paint(&shown, size);
         for peer in [0, 3, 8] {
             shown.selected.set(Some(peer));
             let buffer = paint(&shown, size);
             let scene = shown.scene(size);
+            let corner = |card: &Card| {
+                let at = (card.top - scene.offset + 2) * size.0 + card.left + 2;
+                let at = usize::try_from(at).expect("a cell");
+                assert_eq!(buffer.chars[at], "╭", "{card:?}");
+                buffer.fg[at]
+            };
+            let mut cards = scene.layout.cards.iter();
+            let selected = cards.find(|card| card.peer == peer).expect("the card");
             let cards = scene.layout.cards.iter();
-            let backgrounds = cards.map(|card| {
-                let row = card.top - scene.offset + 2;
-                let middle = row * size.0 + card.left + card.width / 2 + 2;
-                let at = usize::try_from(middle).expect("a cell");
-                (card.peer, buffer.bg[at] != plain.bg[at])
-            });
-            let changed = backgrounds.filter(|(_, is_changed)| *is_changed);
-            let changed: Vec<usize> = changed.map(|(peer, _)| peer).collect();
-            assert_eq!(changed, [peer]);
+            let same = cards.filter(|card| corner(card) == corner(selected));
+            assert_eq!(same.map(|card| card.peer).collect::<Vec<_>>(), [peer]);
         }
     }
 
@@ -909,9 +903,9 @@ mod tests {
                 let peer = &scene.topology.peers[card.peer];
                 let expected = match (card.peer, peer.quiet, peer.ping) {
                     (0, ..) => continue,
-                    (_, Some(quiet), _) => format!("quiet {quiet}s"),
-                    (_, None, Some(ping)) => format!("{ping}ms"),
-                    (_, None, None) => "–".to_owned(),
+                    (_, Some(quiet), _) => format!("\u{f04b2} quiet {quiet}s"),
+                    (_, None, Some(ping)) => format!("\u{f0430} {ping}ms"),
+                    (_, None, None) => "\u{f0430} –".to_owned(),
                 };
                 assert_eq!(shown.trim(), expected, "{} at step {step}", peer.nickname);
             }
@@ -1134,6 +1128,117 @@ mod tests {
                     .map(ToString::to_string)
                     .collect();
                 assert!(!text.trim().is_empty(), "{card:?} at {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_has_the_average_progress_of_the_open_tasks_of_its_peer() {
+        let size = (120, 70);
+        let mut counts = BTreeSet::new();
+        for step in [2, 30, 60, 100, 150] {
+            let screen = rows(step, 9, size);
+            let scene = Scene::new(mock::at(step, 9), Viewpoint::default(), size);
+            for card in &scene.layout.cards {
+                let tasks = scene.topology.tasks.iter();
+                let open = tasks.filter(|task| task.state.is_open() && task.is_of(card.peer));
+                let percents: Vec<i32> = open.map(|task| task.percent).collect();
+                let last = usize::try_from(card.top + card.height - 2 - scene.offset + 2);
+                let left = usize::try_from(card.left + 4).expect("a column");
+                let Some(row) = screen.get(last.expect("a row")) else {
+                    continue;
+                };
+                let text: String = row.chars().skip(left).take(12).collect();
+                let count = i32::try_from(percents.len()).expect("a count");
+                counts.insert(count);
+                if count == 0 {
+                    assert!(!text.contains('○'), "{card:?} at step {step}: {text}");
+                    continue;
+                }
+                let full = (percents.iter().sum::<i32>() / count + 5) / 10;
+                let full = usize::try_from(full).expect("a count");
+                let bar = format!("{}{}", "●".repeat(full), "○".repeat(10 - full));
+                assert_eq!(text, format!("\u{f0756} {bar}"), "{card:?} at step {step}");
+            }
+        }
+        assert!(counts.contains(&0) && counts.contains(&1), "{counts:?}");
+        assert!(counts.iter().any(|count| *count > 1), "{counts:?}");
+    }
+
+    #[test]
+    fn the_border_tells_the_observer_and_a_quiet_peer_from_the_others() {
+        let size = (120, 90);
+        let shown = Shown::new();
+        shown.step.set(60);
+        let buffer = paint(&shown, size);
+        let scene = shown.scene(size);
+        let color = |card: &Card, column: i32, row: i32| {
+            let at = (card.top + row - scene.offset + 2) * size.0 + card.left + column + 2;
+            buffer.fg[usize::try_from(at).expect("a cell")]
+        };
+        let attrs = |card: &Card, column: i32, row: i32| {
+            let at = (card.top + row - scene.offset + 2) * size.0 + card.left + column + 2;
+            buffer.attrs[usize::try_from(at).expect("a cell")]
+        };
+        let find = |is_wanted: &dyn Fn(usize) -> bool| {
+            let mut cards = scene.layout.cards.iter();
+            cards.find(|card| is_wanted(card.peer)).expect("a card")
+        };
+        let peers = &scene.topology.peers;
+        let observer = find(&|peer| peer == 0);
+        let quiet = find(&|peer| peer != 0 && peers[peer].quiet.is_some());
+        let plain = find(&|peer| peer != 0 && peers[peer].quiet.is_none());
+        let borders = [observer, quiet, plain].map(|card| color(card, 0, 1));
+        assert_eq!(
+            borders.iter().collect::<BTreeSet<_>>().len(),
+            3,
+            "{borders:?}"
+        );
+        let names = [observer, quiet, plain].map(|card| color(card, 4, 1));
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), 1, "{names:?}");
+        for card in [quiet, plain] {
+            for row in 1..card.height - 1 {
+                // `quiet 42s` has the color of the border.
+                let is_quiet = card.peer == quiet.peer && row == 4;
+                let expected = if is_quiet { borders[1] } else { names[0] };
+                assert_eq!(color(card, 4, row), expected, "{card:?} at {row}");
+                let is_dim = |column| attrs(card, column, row) & 2 != 0;
+                assert!(
+                    is_dim(2) && !is_dim(4),
+                    "only the icon is dim: {card:?} at {row}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_direct_connections_of_the_selected_peer_are_not_dim() {
+        const DIM: u8 = 2;
+        let size = (120, 90);
+        let shown = Shown::new();
+        shown.step.set(60);
+        for selected in 0..9 {
+            shown.selected.set(Some(selected));
+            let buffer = paint(&shown, size);
+            let scene = shown.scene(size);
+            for card in &scene.layout.cards {
+                let mut links = scene.topology.links.iter();
+                let is_direct = links.any(|link| {
+                    [(selected, card.peer), (card.peer, selected)].contains(&link.ends)
+                });
+                let is_bright = is_direct || card.peer == selected;
+                for row in 0..card.height {
+                    // The border, and the text after the icon.
+                    let column = if row == 0 || row == card.height - 1 {
+                        0
+                    } else {
+                        4
+                    };
+                    let at = (card.top + row - scene.offset + 2) * size.0 + card.left + column + 2;
+                    let at = usize::try_from(at).expect("a cell");
+                    let is_dim = buffer.attrs[at] & DIM != 0;
+                    assert_eq!(is_dim, !is_bright, "{selected} selected: {card:?} at {row}");
+                }
             }
         }
     }

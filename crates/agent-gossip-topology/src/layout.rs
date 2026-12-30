@@ -7,9 +7,11 @@ use crate::model::{Path, Topology};
 
 /// The border and one empty column, at both sides of a card.
 const CARD_SIDES: i32 = 4;
-/// The columns of the text in a card. The low end is for the status, which changes all the time and
-/// must not move the cards. A longer text than the high end is cut.
-const CARD_TEXT: (i32, i32) = (9, 26);
+/// The icon before each text, and a space.
+const ICON: i32 = 2;
+/// The columns of the text in a card. The low end is for the status and the progress, which
+/// change all the time and must not move the cards. A longer text than the high end is cut.
+const CARD_TEXT: (i32, i32) = (10, 26);
 /// Two borders, and the nickname, the harness, the model and the status.
 const CARD_HEIGHT: i32 = 6;
 /// Two borders, the nickname and `observer`. The observer is alone on its line.
@@ -69,13 +71,16 @@ impl Layout {
         let widths: Vec<i32> = (0..topology.peers.len())
             .map(|peer| card_width(topology, peer))
             .collect();
+        let heights: Vec<i32> = (0..topology.peers.len())
+            .map(|peer| card_height(topology, peer))
+            .collect();
         let widest = widths.iter().copied().max().unwrap_or(0);
         let mut best: Option<Self> = None;
         // More side lanes leave room for fewer columns, so take the fewest that show every link
         // with its name.
         let mut lanes = 0;
         while lanes == 0 || width - 2 * LANE * lanes >= widest {
-            let lines = lines(&layers, &widths, width, lanes);
+            let lines = lines(&layers, (&widths, &heights), width, lanes);
             let missing = |layout: &Self| (layout.undrawn, layout.unnamed);
             // The links that found no room go first in the next try.
             let mut first = Vec::new();
@@ -153,11 +158,26 @@ fn card_width(topology: &Topology, peer: usize) -> i32 {
     let texts = [Some(&name), peer.harness.as_ref(), peer.model.as_ref()];
     let cells = texts.into_iter().flatten().map(|text| string_width(text));
     let cells = i32::try_from(cells.max().unwrap_or(0)).unwrap_or(i32::MAX);
-    cells.clamp(CARD_TEXT.0, CARD_TEXT.1) + CARD_SIDES
+    cells.clamp(CARD_TEXT.0, CARD_TEXT.1) + ICON + CARD_SIDES
+}
+
+/// The progress of the open tasks takes one row more.
+fn card_height(topology: &Topology, peer: usize) -> i32 {
+    let height = if peer == 0 {
+        OBSERVER_HEIGHT
+    } else {
+        CARD_HEIGHT
+    };
+    height + i32::from(topology.progress(peer).is_some())
 }
 
 /// The cards, line by line. Their `top` is still 0: it depends on the lines between them.
-fn lines(layers: &[Vec<usize>], widths: &[i32], width: i32, lanes: i32) -> Vec<Vec<Card>> {
+fn lines(
+    layers: &[Vec<usize>],
+    (widths, heights): (&[i32], &[i32]),
+    width: i32,
+    lanes: i32,
+) -> Vec<Vec<Card>> {
     let usable = width - 2 * LANE * lanes;
     let mut lines: Vec<Vec<Card>> = Vec::new();
     for layer in layers {
@@ -175,11 +195,7 @@ fn lines(layers: &[Vec<usize>], widths: &[i32], width: i32, lanes: i32) -> Vec<V
                 left,
                 top: 0,
                 width: card_width,
-                height: if *peer == 0 {
-                    OBSERVER_HEIGHT
-                } else {
-                    CARD_HEIGHT
-                },
+                height: heights[*peer],
             });
             left += card_width + GAP;
         }
@@ -471,7 +487,13 @@ impl Router {
             let mut height = 0;
             for card in cards {
                 card.top = row;
-                height = card.height;
+                // The row of the progress is always free, so a task that starts or ends moves nothing.
+                let most = if card.peer == 0 {
+                    card.height
+                } else {
+                    CARD_HEIGHT + 1
+                };
+                height = height.max(most);
             }
             row += height;
             starts.push(row);
@@ -495,8 +517,14 @@ impl Router {
             };
         }
         starts.push(row + 1);
+        // The cards of a line can have different heights, and each line touches its card.
+        let below = |peer: usize| {
+            let (line, index) = self.places[&peer];
+            let card = &self.lines[line][index];
+            card.top + card.height
+        };
         let routes = ways.iter().map(|way| {
-            let mut points = vec![(way.columns[0], starts[way.first])];
+            let mut points = vec![(way.columns[0], below(way.ends.0))];
             let mut channel = way.first;
             let nexts = way.columns[1..].iter().chain([&way.end]);
             let mut column = way.columns[0];
@@ -509,7 +537,7 @@ impl Router {
                 channel += 1;
             }
             let end = if way.back_up {
-                starts[way.first]
+                below(way.ends.1)
             } else {
                 self.lines[channel][0].top - 1
             };

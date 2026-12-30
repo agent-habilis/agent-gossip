@@ -2,17 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use visage_tui::{
-    AlignItems, Animation, Attrs, Border, Color, DivProps, JustifyContent, Position, View, Wire,
-};
+use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position, View, Wire};
 
 use crate::layout::{Card, Layout, Route, label_columns};
 use crate::model::{Link, Path, Peer, Topology};
-use crate::panels::SIDES;
-use crate::widgets::{SELECTED, styled, text};
+use crate::panels::{SIDES, dots};
+use crate::widgets::{SELECTED, flexible, row, styled, text};
 
-/// What belongs to the selected peer: its links, and the way from the observer to it. All else is dim,
-/// so that only this stands out.
+/// The selected peer, its links, and the peers at their other ends.
 struct Focus {
     selected: usize,
     links: BTreeSet<usize>,
@@ -21,14 +18,9 @@ struct Focus {
 
 impl Focus {
     fn new(topology: &Topology, selected: usize) -> Self {
-        let route = topology.route(0, selected);
-        let is_hop = |(one, two): (usize, usize)| {
-            let mut hops = route.windows(2);
-            hops.any(|hop| (hop[0], hop[1]) == (one, two) || (hop[1], hop[0]) == (one, two))
-        };
         let links = topology.links.iter().enumerate().filter(|(_, link)| {
             let (one, two) = link.ends;
-            one == selected || two == selected || is_hop(link.ends)
+            one == selected || two == selected
         });
         let links: BTreeSet<usize> = links.map(|(index, _)| index).collect();
         let ends = links.iter().map(|index| topology.links[*index].ends);
@@ -119,7 +111,8 @@ fn link_label(route: &Route, link: &Link, light: Light) -> Option<View> {
     let (color, attrs) = match light {
         Light::Plain => (Color::BrightBlack, Attrs::NONE),
         Light::Color => (path_color(path), Attrs::NONE),
-        Light::Dim => (Color::BrightBlack, Attrs::DIM),
+        // As the text of a card.
+        Light::Dim => (Color::White, Attrs::DIM),
     };
     let first = label_columns(Some(path), column).start;
     Some(at((first, row), styled(color, attrs, path.label())))
@@ -143,75 +136,91 @@ fn wire(route: &Route, link: &Link, light: Light) -> Wire {
         animation: sender.map(|_| Animation::Dots),
         animation_color: dots,
         dim: Some(light == Light::Dim),
+        rounded: true,
         ..Wire::default()
     }
 }
 
-/// The rows of a card are the same for each peer, so that all cards have one size.
+/// The icons of agent-statusline for a peer and its model, and more of the same set.
+pub(crate) const PEER: char = '\u{f167a}';
+const OBSERVER: char = '\u{f0208}';
+const HARNESS: char = '\u{f018d}';
+const MODEL: char = '\u{f01a7}';
+const PING: char = '\u{f0430}';
+const QUIET: char = '\u{f04b2}';
+pub(crate) const TASKS: char = '\u{f0756}';
+pub(crate) const CHAT: char = '\u{f0ede}';
+
+/// The rows of a card are the same for each peer. A peer with an open task has one more, with the
+/// progress.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
     let is_observer = card.peer == 0;
     let is_selected = focus.is_some_and(|focus| focus.selected == card.peer);
     let is_dim = focus.is_some_and(|focus| !focus.peers.contains(&card.peer));
     let title = topology.is_namesake(card.peer).then(|| peer.key.clone());
-    let color = if is_selected {
-        Color::Black
-    } else if is_dim || peer.quiet.is_some() {
+    // Some terminals make a dark gray text lighter, so that it is easy to read. They do not do that
+    // to a light text that is dim.
+    let color = Color::White;
+    let border = if is_selected {
+        SELECTED
+    } else if is_dim {
         Color::BrightBlack
     } else if is_observer {
-        // As the border of the topology box: all that is in it comes from this node.
+        Color::BrightBlue
+    } else if peer.quiet.is_some() {
         Color::BrightYellow
     } else {
-        Color::White
+        color
     };
     let props = DivProps {
         position: Position::At(card.left, card.top),
         width: u16::try_from(card.width).ok(),
         height: u16::try_from(card.height).ok(),
-        border: if is_observer || is_selected {
-            Border::Bold
-        } else {
-            Border::Round
-        },
-        // The selected card is one block of its color.
-        border_fg: if is_selected { SELECTED } else { color },
+        // A color behind the selected card has to fill whole cells, so it cannot have round corners.
+        border: Border::Round,
+        border_fg: border,
         fg: color,
-        bg: if is_selected {
-            SELECTED
-        } else {
-            Color::Inherit
-        },
         attrs: if is_dim { Attrs::DIM } else { Attrs::NONE },
         title,
         padding: SIDES,
-        align_items: AlignItems::Center,
-        justify_content: JustifyContent::Center,
+        // The icons are in one column.
+        align_items: AlignItems::FlexStart,
         ..DivProps::default()
     };
-    // In the selected card all is black, and in a dim one nothing stands out.
-    let or_plain = |other: Color| {
-        if is_selected || is_dim { color } else { other }
+    // The icon is dim, so that the text stands out.
+    let line = |icon: char, value: View| {
+        let color = if is_dim { Color::BrightBlack } else { color };
+        let icon = styled(color, Attrs::DIM, &icon.to_string());
+        row(1, vec![icon, flexible(vec![value])])
     };
-    let optional = |value: &Option<String>| {
-        let value = value.as_deref().unwrap_or("–");
-        text(or_plain(Color::BrightBlack), value)
-    };
-    let status_color = match (peer.quiet, peer.ping) {
-        (Some(_), _) => Color::Yellow,
-        (None, Some(_)) => Color::White,
-        (None, None) => Color::BrightBlack,
-    };
-    let nickname = styled(color, Attrs::BOLD, &format!("<{}>", peer.nickname));
-    let rows = if is_observer {
-        vec![nickname, text(color, "observer")]
+    let plain = |icon: char, value: &str| line(icon, text(color, value));
+    let optional =
+        |icon: char, value: &Option<String>| plain(icon, value.as_deref().unwrap_or("–"));
+    let nickname = line(
+        PEER,
+        styled(color, Attrs::BOLD, &format!("<{}>", peer.nickname)),
+    );
+    let mut rows = if is_observer {
+        vec![nickname, plain(OBSERVER, "observer")]
     } else {
+        let status = if peer.quiet.is_some() {
+            // In a dim card nothing stands out.
+            let yellow = if is_dim { color } else { Color::BrightYellow };
+            line(QUIET, text(yellow, &status(peer)))
+        } else {
+            plain(PING, &status(peer))
+        };
         vec![
             nickname,
-            optional(&peer.harness),
-            optional(&peer.model),
-            text(or_plain(status_color), &status(peer)),
+            optional(HARNESS, &peer.harness),
+            optional(MODEL, &peer.model),
+            status,
         ]
     };
+    if let Some(percent) = topology.progress(card.peer) {
+        rows.push(plain(TASKS, &dots(percent)));
+    }
     View::div(props, rows)
 }
 

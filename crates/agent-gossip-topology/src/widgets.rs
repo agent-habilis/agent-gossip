@@ -6,8 +6,8 @@ use visage_tui::{
     View,
 };
 
-/// The color of the selected peer. Nothing else has it.
-pub(crate) const SELECTED: Color = Color::BrightCyan;
+/// The border of the selected peer. No other card and no line has this color.
+pub(crate) const SELECTED: Color = Color::BrightMagenta;
 
 /// A box with a pill on its top border. With no height it takes the rows that its siblings leave.
 pub(crate) fn panel(title: &Pill, height: Option<u16>, padding: Padding, rows: Vec<View>) -> View {

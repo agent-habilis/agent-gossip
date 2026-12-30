@@ -5,15 +5,22 @@ use std::ops::Range;
 use visage_tui::tui::width;
 use visage_tui::{Attrs, Color, Padding, View};
 
-use crate::graph::{span, status};
+use crate::graph::{CHAT, PEER, TASKS, span, status};
 use crate::model::{Event, EventKind, Task, TaskState, Topology};
 use crate::widgets::{Pill, bar, column, flexible, panel, row, styled, text};
 
 /// The rows of the tasks and of the log, next to the topology.
 const ENTRIES: u16 = 5;
-/// The height of their boxes, with the border.
-pub(crate) const PANEL: u16 = ENTRIES + 2;
-/// The padding of their boxes.
+/// The height of their boxes, with the border and the padding.
+pub(crate) const PANEL: u16 = ENTRIES + 2 + BOX_PADDING.top;
+/// The padding of the 3 boxes of the window.
+pub(crate) const BOX_PADDING: Padding = Padding {
+    top: 1,
+    right: 1,
+    bottom: 0,
+    left: 1,
+};
+/// The padding of a card.
 pub(crate) const SIDES: Padding = Padding {
     top: 0,
     right: 1,
@@ -98,15 +105,18 @@ fn icon(state: TaskState) -> &'static str {
     }
 }
 
-/// The bar of a task in work, a dot for each tenth, or the name of another state, as `openBadge`
-/// of the plugins has it for the sender.
-fn state_text(task: &Task) -> String {
+/// A dot for each tenth.
+pub(crate) fn dots(percent: i32) -> String {
     const DOTS: usize = 10;
+    let full = usize::try_from((percent.clamp(0, 100) + 5) / 10).unwrap_or(0);
+    format!("{}{}", "●".repeat(full), "○".repeat(DOTS - full))
+}
+
+/// The bar of a task in work, or the name of another state, as `openBadge` of the plugins has it
+/// for the sender.
+fn state_text(task: &Task) -> String {
     let name = match task.state {
-        TaskState::Working => {
-            let full = usize::try_from((task.percent.clamp(0, 100) + 5) / 10).unwrap_or(0);
-            return format!("{}{}", "●".repeat(full), "○".repeat(DOTS - full));
-        }
+        TaskState::Working => return dots(task.percent),
         TaskState::Waiting => "waiting",
         TaskState::Question => "question",
         TaskState::Result => "result",
@@ -167,7 +177,7 @@ pub(crate) fn tasks_title(topology: &Topology, focus: Option<usize>) -> Pill {
             focus.map_or(count, |peer| topology.name(peer)),
             Color::Green,
         )),
-        ..Pill::one("\u{f0756} tasks", Color::BrightGreen)
+        ..Pill::one(format!("{TASKS} tasks"), Color::BrightGreen)
     }
 }
 
@@ -190,7 +200,7 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
         rows.push(text(Color::BrightBlack, "no tasks"));
     }
     let title = tasks_title(topology, focus);
-    panel(&title, room.height(), SIDES, rows)
+    panel(&title, room.height(), BOX_PADDING, rows)
 }
 
 fn task_row(
@@ -278,7 +288,7 @@ pub(crate) fn log(topology: &Topology, focus: Option<usize>, room: Room) -> View
         rows.push(text(Color::BrightBlack, "no events"));
     }
     let title = log_title(topology, focus);
-    panel(&title, room.height(), SIDES, rows)
+    panel(&title, room.height(), BOX_PADDING, rows)
 }
 
 /// What the observer knows about a peer, the most useful first.
@@ -315,13 +325,13 @@ fn path_text(topology: &Topology, peer: usize) -> String {
 pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32) -> Pill {
     let name = topology.name(focus.unwrap_or(0));
     let count = topology.peers.len().saturating_sub(1);
-    let mut right = format!("\u{f0ede} #{} {count}", topology.gossip);
+    let mut right = format!("{CHAT} #{} {count}", topology.gossip);
     if let Some(lost) = topology.lost {
         right = format!("no answer for {}", span(lost));
     }
     let mut pill = Pill {
         right: Some((right, Color::Yellow)),
-        ..Pill::one(format!("\u{f167a} {name}"), Color::BrightYellow)
+        ..Pill::one(format!("{PEER} {name}"), Color::BrightYellow)
     };
     // Two columns of the border are at each side.
     if pill.width() + 4 > usize::try_from(width).unwrap_or(0) {

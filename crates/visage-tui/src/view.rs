@@ -187,6 +187,8 @@ pub struct Wire {
     /// Whether the part that does not move is dim. With `None`, it is dim only if there is an
     /// animation.
     pub dim: Option<bool>,
+    /// Whether the corners are round. There are no characters for round places where lines join.
+    pub rounded: bool,
 }
 
 /// How a [`Wire`] shows its flow. Wires that start at the same point move

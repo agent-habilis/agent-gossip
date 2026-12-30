@@ -147,6 +147,17 @@ const WIRE_CHARS: [&str; 16] = [
     " ", "│", "│", "│", "─", "┘", "┐", "┤", "─", "└", "┌", "├", "─", "┴", "┬", "┼",
 ];
 
+/// The line of a cell of a wire with round corners.
+fn rounded_char(sides: usize) -> &'static str {
+    match WIRE_CHARS[sides] {
+        "┌" => "╭",
+        "┐" => "╮",
+        "└" => "╰",
+        "┘" => "╯",
+        other => other,
+    }
+}
+
 /// How a wire shows a cell at one step of the clock. Where wires share a cell, the
 /// later one of these goes over the earlier one.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -185,6 +196,8 @@ struct WireCell {
     sides: usize,
     fg: i32,
     flow: Flow,
+    /// All wires in the cell have round corners.
+    rounded: bool,
 }
 
 /// Collects the sides of each visible cell first, and draws after, so wires that
@@ -231,6 +244,8 @@ fn paint_wires(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, style: Sty
     for ((x, y), cell) in cells {
         let glyph = if cell.flow == Flow::Dot {
             "•"
+        } else if cell.rounded {
+            rounded_char(cell.sides)
         } else {
             WIRE_CHARS[cell.sides]
         };
@@ -278,7 +293,13 @@ fn add_wire_cell(
     } else {
         wire.color.packed()
     };
-    let cell = cells.entry(at).or_insert(WireCell { sides, fg, flow });
+    let cell = cells.entry(at).or_insert(WireCell {
+        sides,
+        fg,
+        flow,
+        rounded: true,
+    });
+    cell.rounded &= wire.rounded;
     cell.sides |= sides;
     if flow >= cell.flow {
         cell.fg = fg;

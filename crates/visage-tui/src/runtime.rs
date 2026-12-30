@@ -289,6 +289,27 @@ mod tests {
         assert_eq!(screen(view, 10, 3), ["    │", "┌───┴───┐", "│      end"]);
     }
 
+    #[test]
+    fn a_rounded_wire_has_round_corners_and_joins_as_before() {
+        let view = || {
+            let props = DivProps {
+                flex_grow: 1,
+                ..DivProps::default()
+            };
+            let rounded = |points: &[(i32, i32)]| Wire {
+                rounded: true,
+                ..wire(points, None)
+            };
+            let wires = vec![
+                rounded(&[(4, 0), (4, 1), (0, 1), (0, 3), (3, 3)]),
+                rounded(&[(4, 0), (4, 1), (8, 1), (8, 3), (5, 3)]),
+            ];
+            View::div(props, vec![View::wires(wires)])
+        };
+        let expected = ["    │", "╭───┴───╮", "│       │", "╰─── ───╯"];
+        assert_eq!(screen(view, 10, 4), expected);
+    }
+
     fn wire(points: &[(i32, i32)], animation: Option<Animation>) -> Wire {
         Wire {
             points: points.to_vec(),

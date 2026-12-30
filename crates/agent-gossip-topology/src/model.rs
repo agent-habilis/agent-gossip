@@ -76,6 +76,15 @@ impl Topology {
         }
     }
 
+    /// The average percent of the open tasks that the peer sent or works on, if it has one.
+    pub(crate) fn progress(&self, peer: usize) -> Option<i32> {
+        let tasks = self.tasks.iter();
+        let open = tasks.filter(|task| task.state.is_open() && task.is_of(peer));
+        let percents: Vec<i32> = open.map(|task| task.percent.clamp(0, 100)).collect();
+        let count = i32::try_from(percents.len()).ok()?;
+        percents.iter().sum::<i32>().checked_div(count)
+    }
+
     pub(crate) fn is_namesake(&self, peer: usize) -> bool {
         let nickname = &self.peers[peer].nickname;
         let same = self
