@@ -1809,12 +1809,18 @@ fn test_topology_reports_the_cap_and_the_links() {
         "joiner socket never appeared\nlog tail:\n{}",
         joiner.log_tail(15),
     );
+    // A link is listed before the nickname of its peer is known.
+    let names_the_joiner = |reply: &serde_json::Value| {
+        let links = reply["links"].as_array();
+        links.is_some_and(|links| {
+            links
+                .iter()
+                .any(|link| link["nickname"] == joiner.nickname.as_str())
+        })
+    };
     let mut reply = topology_reply(&mesh, &creator.nickname, "creator");
     for _ in 0..40 {
-        if reply["links"]
-            .as_array()
-            .is_some_and(|links| !links.is_empty())
-        {
+        if names_the_joiner(&reply) {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -1828,13 +1834,8 @@ fn test_topology_reports_the_cap_and_the_links() {
         reply["cap"]["connected_cap"], 16,
         "the total cap is twice the flag\n{reply}"
     );
-    let links = reply["links"]
-        .as_array()
-        .unwrap_or_else(|| panic!("the daemon sent no links\n{reply}"));
     assert!(
-        links
-            .iter()
-            .any(|link| link["nickname"] == joiner.nickname.as_str()),
+        names_the_joiner(&reply),
         "the creator holds a link to the joiner\n{reply}"
     );
 }
