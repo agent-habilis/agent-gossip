@@ -781,13 +781,15 @@ fn result_after_end(
     let before = record.seqs.results();
     let (is_news, untold) = record.seqs.take_in_result(seq, facts.previous);
     log_result(task_id, before, facts, is_news);
-    if !is_news {
-        return Some(Applied::NONE);
-    }
-    let missing = missing_result(tasks, task_id);
+    let leg_news = if is_news {
+        let missing = missing_result(tasks, task_id);
+        LegNews::OlderResult { seq, missing }
+    } else {
+        LegNews::Quiet
+    };
     Some(Applied {
-        news: true,
-        leg_news: LegNews::OlderResult { seq, missing },
+        news: is_news,
+        leg_news,
         action: untold.map(LegAction::TellMissingResult),
     })
 }
@@ -3643,6 +3645,42 @@ mod tests {
                 applied,
                 super::Applied::NONE,
                 "copy {copy}: the sign covers its content"
+            );
+        }
+    }
+
+    /// The losses fill the chain, and result 6 finds no place. The sign that asks for it must reach the
+    /// agent, on an open task and on one that its worker ended: the chain gives it 1 time.
+    #[test]
+    fn a_dropped_result_leaves_its_sign() {
+        for is_ended in [false, true] {
+            let mut tasks = working_task_we_opened(Instant::now());
+            for (named, seq) in [(3, 4), (7, 8), (11, 12), (15, 16)] {
+                receive(&mut tasks, &result_after(named, seq));
+            }
+            if is_ended {
+                receive(&mut tasks, &end_after(TaskState::Completed, 16, 17));
+            }
+            let gap = ResultGap {
+                missing: 3,
+                after: 0,
+            };
+            let dropped = receive(&mut tasks, &result_after(5, 6));
+            let only_the_sign = super::Applied {
+                action: Some(super::LegAction::TellMissingResult(gap)),
+                ..super::Applied::NONE
+            };
+            assert_eq!(
+                dropped, only_the_sign,
+                "nothing else tells the agent of the losses, ended: {is_ended}"
+            );
+            let again = receive(&mut tasks, &result_after(5, 6));
+            assert_eq!(again, super::Applied::NONE, "1 sign covers all of them");
+            let beat = receive(&mut tasks, &beat_with_progress(10, 16));
+            let sweep = signs_after(&mut tasks, Duration::from_secs(60));
+            assert!(
+                beat.action.is_none() && sweep.is_empty(),
+                "the agent would hear of 1 loss 2 times, ended: {is_ended}"
             );
         }
     }
