@@ -3013,9 +3013,7 @@ fn a_second_join_with_one_invite_starts_no_second_daemon() {
         tool_result_json(&busy).is_some(),
         "the status is set: {busy}"
     );
-    let document = meta
-        .map(|meta| meta["document"].to_string())
-        .unwrap_or_default();
+    let document = meta.map_or_default(|meta| meta["document"].to_string());
     assert!(
         document.contains("\"busy\""),
         "the rejoin must not set the member back to idle: {document}"

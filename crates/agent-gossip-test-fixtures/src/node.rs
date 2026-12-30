@@ -289,9 +289,8 @@ impl Node {
             let stat: std::io::Result<std::process::Output> = Command::new("ps")
                 .args(["-o", "stat=", "-p", &pid_arg])
                 .output();
-            last_state = stat
-                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-                .unwrap_or_default();
+            last_state =
+                stat.map_or_default(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
             if !last_state.is_empty() && last_state.starts_with('T') == want_stopped {
                 return;
             }

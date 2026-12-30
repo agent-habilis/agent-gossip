@@ -1,0 +1,27 @@
+Kani Rust Verifier 0.69.0 (cargo plugin)
+CBMC 6.11.0
+warning: use of an unstable feature
+ --> <crate attribute>:1:12
+  |
+1 | #![feature(register_tool)]
+  |            ^^^^^^^^^^^^^
+  |
+  = note: requested on the command line with `--force-warn unstable-features`
+  = note: the `unstable_features` lint ignores `-D warnings`
+
+warning: Found the following unsupported constructs:
+             - caller_location (1)
+             - foreign function (2)
+         
+         Verification will fail if one or more of these constructs is reachable.
+         See https://model-checking.github.io/kani/rust-feature-support.html for more details.
+
+Thread 9: Checking harness chunk_map::proofs::a_push_panics_exactly_for_a_misplaced_or_too_long_chunk...
+Thread 9:   - Stub: crate :: chunk_hash :: chunk_hash -> any_hash
+Thread 9: 
+Thread 9: CBMC failed with status 6
+Thread 9: VERIFICATION:- FAILED
+
+Manual Harness Summary:
+Verification failed for - chunk_map::proofs::a_push_panics_exactly_for_a_misplaced_or_too_long_chunk
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

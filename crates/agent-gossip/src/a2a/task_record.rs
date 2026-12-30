@@ -28,10 +28,11 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Message, MessageKind, Nickname, UnixSecs};
 
 use super::extensions::META_SEQ;
+use super::seq_ledger::{SeqLedger, SeqVerdict};
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
-use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase, WorkWait};
+use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
@@ -139,18 +140,8 @@ pub(crate) struct TaskRecord {
     pub overdue_alarms: u32,
     /// The last beat of the worker, for the alarm line.
     pub peer_beat: Option<PeerBeat>,
-    /// The `mesh:seq` of the last leg that this node sent in the task. The initiator's opening is
-    /// 1 and each follow-up one more; the worker numbers its status and artifact legs from 1. The
-    /// peer's counter is separate: it is [`peer_seq`](Self::peer_seq).
-    pub seq: u64,
-    /// The highest `mesh:seq` among the own legs that the record has taken. A leg takes its seq
-    /// when it is built and its state when it has been delivered, so the two differ while a leg
-    /// is in flight. A beat, `GetTask` and an end state this one: the state they carry is the
-    /// state of the record, so the seq must be too.
-    pub applied_seq: u64,
-    /// The highest `mesh:seq` that this node took in from the peer. A leg of the peer is news only
-    /// above it: a replay and a leg that arrives behind a newer one are dropped whole.
-    pub peer_seq: u64,
+    /// The `mesh:seq` counters of the task, for the legs of both parties.
+    pub seqs: SeqLedger,
     /// When this node asked the worker about a leg that a beat showed and that never arrived.
     /// One ask is in flight per task: the reply clears it, and one whose reply never came
     /// (refused, timed out, or lost) lapses after one call timeout, so a later beat asks again.
@@ -197,9 +188,7 @@ impl TaskRecord {
             last_notice: None,
             overdue_alarms: 0,
             peer_beat: None,
-            seq: 0,
-            applied_seq: 0,
-            peer_seq: 0,
+            seqs: SeqLedger::default(),
             asked_at: None,
         }
     }
@@ -207,7 +196,7 @@ impl TaskRecord {
     /// End the task as `end`. Stamping `last_activity` starts the freeze window the GC waits
     /// for, so a late leg is still recognized as a duplicate and not as an unknown task.
     pub(crate) fn close(&mut self, end: TaskEnd, now: Instant) {
-        self.phase = TaskPhase::Ended(end);
+        self.phase = self.phase.end(end);
         self.last_activity = now;
     }
 
@@ -221,7 +210,7 @@ impl TaskRecord {
     /// again later is no repeat of a seq that the peer may already hold.
     pub(crate) fn cancel_without_leg(&mut self, now: Instant) {
         self.close(TaskEnd::Canceled, now);
-        self.take_seq_applied(self.seq.saturating_add(1));
+        self.seqs.apply_next();
     }
 
     /// What the beat of this record adds. Only the worker states an age, a progress and a seq: the
@@ -230,6 +219,7 @@ impl TaskRecord {
     /// shows no seq yet.
     pub(crate) fn beat_extras(&self, now: Instant) -> BeatExtras {
         let from_worker = self.role == TaskRole::Receiver;
+        let applied = self.seqs.applied();
         BeatExtras {
             progress: if from_worker {
                 self.shown_progress
@@ -238,14 +228,13 @@ impl TaskRecord {
             },
             checkin_age_secs: from_worker
                 .then(|| now.duration_since(self.last_worker_leg).as_secs()),
-            seq: from_worker.then_some(self.applied_seq),
+            seq: from_worker.then_some(applied),
         }
     }
 
-    /// Count `seq` as sent and applied at once: a leg that the record takes as it is built.
-    pub(crate) fn take_seq_applied(&mut self, seq: u64) {
-        self.seq = self.seq.max(seq);
-        self.applied_seq = self.applied_seq.max(seq);
+    /// The state that the record holds, with the seq of the own leg that brought it.
+    pub(crate) fn held(&self) -> (TaskState, u64) {
+        (self.state(), self.seqs.applied())
     }
 
     /// Both parties beat every live task, whoever holds the ball: a human
@@ -532,7 +521,8 @@ pub(crate) fn apply_leg(
             ..Applied::NONE
         };
     }
-    let taken_in = tasks.get(task_id).map_or(0, |rec| rec.peer_seq);
+    let seqs = tasks.get(task_id).map_or_default(|rec| rec.seqs);
+    let verdict = seqs.judge(facts.seq);
     // Read before the leg moves the phase: a check-in that parks is news only when it starts a park.
     let parked_before = tasks
         .get(task_id)
@@ -548,7 +538,7 @@ pub(crate) fn apply_leg(
         && tasks
             .get(task_id)
             .is_some_and(|rec| rec.phase == TaskPhase::Approved && rec.peer_key == *peer_key);
-    let fresh = mine || facts.kind == LegKind::Beat || facts.seq.is_some_and(|seq| seq > taken_in);
+    let fresh = mine || facts.kind == LegKind::Beat || verdict != SeqVerdict::Replay;
     let reach = apply(
         tasks,
         &LegInfo {
@@ -579,18 +569,17 @@ pub(crate) fn apply_leg(
         return Applied::NONE;
     }
     if reach == Reach::Live
-        && fresh
         && !mine
         && facts.kind != LegKind::Beat
-        && let (Some(seq), Some(record)) = (facts.seq, tasks.get_mut(task_id))
+        && let (SeqVerdict::New(seq), Some(record)) = (verdict, tasks.get_mut(task_id))
     {
-        record.peer_seq = seq;
+        record.seqs.take_in(seq);
     }
     if reach == Reach::Live
         && mine
         && let (Some(seq), Some(record)) = (facts.seq, tasks.get_mut(task_id))
     {
-        record.applied_seq = record.applied_seq.max(seq);
+        record.seqs.apply(seq);
     }
     let from_peer_beat = facts.kind == LegKind::Beat && !mine;
     let checkin = record_frame_facts(tasks, task_id, &facts, (mine, fresh, parked_before));
@@ -620,7 +609,7 @@ fn asks_for_repair(rec: &mut TaskRecord, beat_seq: Option<u64>, now: Instant) ->
     let in_flight = rec
         .asked_at
         .is_some_and(|at| now.duration_since(at) < call_timeout);
-    let shows_missing = beat_seq.is_some_and(|seq| seq > rec.peer_seq);
+    let shows_missing = rec.seqs.judge(beat_seq) != SeqVerdict::Replay;
     if in_flight || !shows_missing || rec.role != TaskRole::Initiator || rec.phase.is_ended() {
         return false;
     }
@@ -1155,16 +1144,18 @@ pub(crate) fn reconcile_initiator(
     // taken in quietly, since no leg of the worker was lost. A known loss on the other path: an
     // answer with a newer seq that overtakes a large result still on its way moves the seq past
     // it, so the result lands as a replay; the worker reworks on this node's message anyway.
-    if answers_latest && snapshot.seq == Some(rec.peer_seq) {
-        // A message of this node leaves the worker working, or where it was: any other phase at
-        // the same seq is no word the worker can give, and an approval is this node's own mark.
-        if matches!(phase, TaskPhase::Working(_)) && rec.phase != TaskPhase::Approved {
-            rec.phase = phase;
-        }
+    if answers_latest && snapshot.seq == Some(rec.seqs.taken_in()) {
+        rec.phase = rec.phase.after_answer(phase);
         return None;
     }
-    let seq = snapshot.seq.filter(|seq| *seq > rec.peer_seq)?;
-    rec.peer_seq = seq;
+    let SeqVerdict::New(seq) = rec.seqs.judge(snapshot.seq) else {
+        return None;
+    };
+    // Refused whole, as a snapshot that names no phase is: its seq stays open for the real leg, so
+    // the next beat with that seq asks again. A correct worker sends no such snapshot: its record
+    // leaves the offer in the same step that gives it a seq to state.
+    let phase = rec.phase.after_lost_legs(phase)?;
+    rec.seqs.take_in(seq);
     // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
     // agent already knows. Read before the end clears the review.
     let approved_end =
@@ -1228,7 +1219,7 @@ pub(crate) fn record_own_cancel(
     task_id: &TaskId,
     now: Instant,
 ) {
-    let Some((peer_key, seq)) = tasks.get(task_id).map(|rec| (rec.peer_key, rec.seq)) else {
+    let Some(peer_key) = tasks.get(task_id).map(|rec| rec.peer_key) else {
         return;
     };
     apply(
@@ -1245,7 +1236,7 @@ pub(crate) fn record_own_cancel(
         now,
     );
     if let Some(rec) = tasks.get_mut(task_id) {
-        rec.take_seq_applied(seq);
+        rec.seqs.apply_sent();
     }
 }
 
@@ -1264,7 +1255,7 @@ pub(crate) fn note_follow_up_sent(
     }) else {
         return;
     };
-    rec.take_seq_applied(seq);
+    rec.seqs.apply(seq);
     apply(
         tasks,
         &LegInfo {
@@ -1287,9 +1278,9 @@ pub(crate) fn note_follow_up_sent(
 pub(crate) fn note_approval_sent(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId) {
     if let Some(rec) = tasks
         .get_mut(task_id)
-        .filter(|rec| rec.role == TaskRole::Initiator && !rec.phase.is_ended())
+        .filter(|rec| rec.role == TaskRole::Initiator)
     {
-        rec.phase = TaskPhase::Approved;
+        rec.phase = rec.phase.approve();
     }
 }
 
@@ -1298,31 +1289,29 @@ pub(crate) fn note_approval_sent(tasks: &mut HashMap<TaskId, TaskRecord>, task_i
 pub(crate) fn take_back_approval(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId) {
     if let Some(rec) = tasks
         .get_mut(task_id)
-        .filter(|rec| rec.role == TaskRole::Initiator && rec.phase == TaskPhase::Approved)
+        .filter(|rec| rec.role == TaskRole::Initiator)
     {
-        rec.phase = TaskPhase::Working(WorkWait::Free);
+        rec.phase = rec.phase.withdraw_approval();
     }
 }
 
 /// The seq that the next leg of `task_id` takes, when we hold the task. Nothing is consumed until
 /// [`take_seq`], so a leg that fails before it leaves leaves the counter where it was.
 pub(crate) fn next_seq(tasks: &HashMap<TaskId, TaskRecord>, task_id: &TaskId) -> Option<u64> {
-    tasks.get(task_id)?.seq.checked_add(1)
+    tasks.get(task_id)?.seqs.next()
 }
 
 /// Count `seq` as sent: the leg that carries it is about to leave.
 pub(crate) fn take_seq(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId, seq: u64) {
     if let Some(rec) = tasks.get_mut(task_id) {
-        rec.seq = rec.seq.max(seq);
+        rec.seqs.send(seq);
     }
 }
 
 /// Give `seq` back when its leg failed before it left, unless a later leg took a higher one.
 pub(crate) fn give_back_seq(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &TaskId, seq: u64) {
-    if let Some(rec) = tasks.get_mut(task_id)
-        && rec.seq == seq
-    {
-        rec.seq = seq.saturating_sub(1);
+    if let Some(rec) = tasks.get_mut(task_id) {
+        rec.seqs.give_back(seq);
     }
 }
 
@@ -1488,7 +1477,7 @@ fn owed_end_legs(
             let from_record = tasks
                 .get(task_id)
                 .filter(|rec| owes_end(rec))
-                .map(|rec| (rec.state(), rec.applied_seq));
+                .map(TaskRecord::held);
             let reaped = closed.get(task_id).filter(|reaped| reaped.owes_end());
             let from_reaped: Option<(TaskState, u64)> =
                 reaped.map(|reaped| (reaped.state(), reaped.seq));
@@ -1561,8 +1550,8 @@ async fn send_timeout_cancel(
     let mut metadata = serde_json::json!({});
     metadata[META_REASON] = "timeout".into();
     if let Some(rec) = app.tasks.get_mut(task_id) {
-        rec.take_seq_applied(rec.seq.saturating_add(1));
-        metadata[META_SEQ] = rec.applied_seq.into();
+        rec.seqs.apply_next();
+        metadata[META_SEQ] = rec.seqs.applied().into();
     }
     let update = status_update_params::status_update(
         context.mesh,
@@ -1669,7 +1658,7 @@ fn sweep_registry(
                     peer: rec.peer.clone(),
                     role: rec.role,
                     end,
-                    seq: rec.applied_seq,
+                    seq: rec.seqs.applied(),
                 },
             );
             reaped.push(task_id.clone());
@@ -1795,6 +1784,9 @@ async fn broadcast_status(
     habilis_network::ops::deliver_in_background(&message, bytes, state, context.sender).await
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1809,6 +1801,7 @@ mod tests {
         IngestLegParams, LegInfo, LegKind, Reach, Review, TaskRecord, TaskRole, TaskState,
         Unanswered, apply,
     };
+    use crate::a2a::seq_ledger::SeqLedger;
     use crate::a2a::status_update_params::Progress;
     use crate::a2a::task_phase::{TaskEnd, TaskPhase, WorkWait};
     use crate::a2a::tuning::{TASK_STATUS_TEXT_MAX_CHARS, TASK_UNANSWERED_TEXT_MAX_CHARS};
@@ -2555,7 +2548,7 @@ mod tests {
             let mut tasks = working_task_we_opened(start);
             if let Some(rec) = tasks.get_mut(&tid()) {
                 rec.phase = before;
-                rec.peer_seq = 4;
+                rec.seqs = SeqLedger::at((0, 0), 4);
             }
             let notice = super::reconcile_initiator(
                 &mut tasks,
@@ -2585,7 +2578,7 @@ mod tests {
     fn a_park_that_only_a_reply_showed_raises_one_notice() {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
-        let peer_seq = tasks[&tid()].peer_seq;
+        let peer_seq = tasks[&tid()].seqs.taken_in();
         let parked = super::Snapshot {
             waiting: Waiting::Initiator,
             ..snapshot_at(TaskState::Working, peer_seq + 1)
@@ -2625,7 +2618,7 @@ mod tests {
             (TaskState::Unspecified, false, Waiting::Nobody),
         ] {
             let mut tasks = working_task_we_opened(start);
-            let peer_seq = tasks[&tid()].peer_seq;
+            let peer_seq = tasks[&tid()].seqs.taken_in();
             let notice = super::reconcile_initiator(
                 &mut tasks,
                 super::ReconcileParams {
@@ -2643,10 +2636,58 @@ mod tests {
             let rec = &tasks[&tid()];
             assert!(notice.is_none(), "{state:?} {review} {waiting:?}");
             assert_eq!(
-                (rec.phase, rec.peer_seq),
+                (rec.phase, rec.seqs.taken_in()),
                 (TaskPhase::Working(WorkWait::Free), peer_seq),
                 "the record and its seq stay: {state:?} {review} {waiting:?}"
             );
+            assert_eq!(
+                rec.last_peer_activity, later,
+                "the reply shows the worker alive"
+            );
+        }
+    }
+
+    /// No leg leads back to an offer, so a snapshot that names one is refused whole once the task
+    /// has started: the phase and the seq stay, and the reply still shows the worker alive.
+    #[test]
+    fn a_snapshot_takes_no_started_task_back_to_its_offer() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(5);
+        for phase in [
+            TaskPhase::Working(WorkWait::Free),
+            TaskPhase::Working(WorkWait::OnUser),
+            TaskPhase::Parked,
+            TaskPhase::Asked,
+            TaskPhase::InReview,
+            TaskPhase::Approved,
+        ] {
+            let mut tasks = working_task_we_opened(start);
+            let peer_seq = {
+                let rec = tasks
+                    .get_mut(&tid())
+                    .expect("the test inserted this task earlier");
+                rec.phase = phase;
+                rec.asked_at = Some(start);
+                rec.seqs.taken_in()
+            };
+            let notice = super::reconcile_initiator(
+                &mut tasks,
+                super::ReconcileParams {
+                    task_id: &tid(),
+                    peer_key: &peer_key("calm-otter"),
+                    snapshot: snapshot_at(TaskState::Submitted, 9),
+                    now: later,
+                    answers_latest: false,
+                },
+            );
+            let rec = &tasks[&tid()];
+            assert_eq!(
+                (rec.phase, rec.seqs.taken_in()),
+                (phase, peer_seq),
+                "the alarm would say that nobody took the task up"
+            );
+            assert!(notice.is_none(), "a refused snapshot is no news");
+            assert_eq!(rec.asked_at, None, "the next beat can ask again");
             assert_eq!(
                 rec.last_peer_activity, later,
                 "the reply shows the worker alive"
@@ -3200,29 +3241,41 @@ mod tests {
         worker
             .get_mut(&tid())
             .expect("the test inserted this task earlier")
-            .seq = 9;
+            .seqs = SeqLedger::at((9, 0), 0);
         assert!(
             receive_follow_up(&mut worker, 2, start).news,
             "the worker's own count does not make the sender's follow-up late"
         );
         assert_eq!(
-            worker[&tid()].peer_seq,
+            worker[&tid()].seqs.taken_in(),
             2,
             "the worker took the follow-up in"
         );
-        assert_eq!(worker[&tid()].seq, 9, "and its own count is unchanged");
+        assert_eq!(
+            worker[&tid()].seqs.sent(),
+            9,
+            "and its own count is unchanged"
+        );
 
         let mut sender = working_task_we_opened(start);
         sender
             .get_mut(&tid())
             .expect("the test inserted this task earlier")
-            .seq = 5;
+            .seqs = SeqLedger::at((5, 0), 0);
         assert!(
             receive(&mut sender, &seq_leg(Waiting::Nobody, 1)).news,
             "the sender's own count does not make the worker's first leg late"
         );
-        assert_eq!(sender[&tid()].peer_seq, 1, "the sender took the leg in");
-        assert_eq!(sender[&tid()].seq, 5, "and its own count is unchanged");
+        assert_eq!(
+            sender[&tid()].seqs.taken_in(),
+            1,
+            "the sender took the leg in"
+        );
+        assert_eq!(
+            sender[&tid()].seqs.sent(),
+            5,
+            "and its own count is unchanged"
+        );
     }
 
     /// A leg takes its seq when it is built and its state when it was delivered. What the worker
@@ -3239,9 +3292,13 @@ mod tests {
             start,
         );
         super::take_seq(&mut tasks, &tid(), 1);
-        assert_eq!(tasks[&tid()].seq, 1, "the leg in flight took its seq");
         assert_eq!(
-            tasks[&tid()].applied_seq,
+            tasks[&tid()].seqs.sent(),
+            1,
+            "the leg in flight took its seq"
+        );
+        assert_eq!(
+            tasks[&tid()].seqs.applied(),
             0,
             "but the record does not hold its state yet, so it shows no seq for it"
         );
@@ -3278,7 +3335,7 @@ mod tests {
             },
         );
         assert_eq!(
-            tasks[&tid()].applied_seq,
+            tasks[&tid()].seqs.applied(),
             1,
             "the leg was delivered: the record holds its state and shows its seq"
         );
@@ -3317,7 +3374,7 @@ mod tests {
         super::take_seq(&mut tasks, &tid(), 2);
         super::give_back_seq(&mut tasks, &tid(), 1);
         assert_eq!(
-            tasks[&tid()].seq,
+            tasks[&tid()].seqs.sent(),
             2,
             "a seq that a later leg passed stays taken"
         );
@@ -3344,7 +3401,7 @@ mod tests {
             &status_frame(TaskState::Working, Some(metadata)),
         );
         assert_eq!(
-            tasks[&tid()].peer_seq,
+            tasks[&tid()].seqs.taken_in(),
             0,
             "a beat does not count in the sequence"
         );
@@ -3365,8 +3422,7 @@ mod tests {
             let rec = tasks
                 .get_mut(&tid())
                 .expect("the test inserted this task earlier");
-            rec.seq = 40;
-            rec.peer_seq = 1;
+            rec.seqs = SeqLedger::at((40, 0), 1);
         }
         let cancel = status_frame(
             TaskState::Canceled,
@@ -3741,7 +3797,7 @@ mod tests {
             rec.peer_beat.is_none(),
             "a stranger's beat is not the worker's"
         );
-        assert_eq!(rec.peer_seq, 0, "a stranger's seq is not taken in");
+        assert_eq!(rec.seqs.taken_in(), 0, "a stranger's seq is not taken in");
         assert!(
             rec.phase.waiting() != Waiting::User,
             "a stranger cannot name whom the worker waits on"
@@ -5188,7 +5244,7 @@ mod tests {
             "the wake still compares against the check-ins"
         );
         assert_eq!(
-            tasks[&tid()].peer_seq,
+            tasks[&tid()].seqs.taken_in(),
             6,
             "a beat never advances the sequence of legs"
         );
@@ -5256,8 +5312,7 @@ mod tests {
                 .expect("the test inserted this task earlier");
             // The leg of the cancel took seq 5 when it was built; the record shows seq 4 until it
             // has been delivered.
-            rec.seq = 5;
-            rec.applied_seq = 4;
+            rec.seqs = SeqLedger::at((5, 4), 0);
         }
 
         super::record_own_cancel(&mut tasks, &tid(), start);
@@ -5433,7 +5488,7 @@ mod tests {
         tasks
             .get_mut(&tid())
             .expect("the test inserted this task earlier")
-            .peer_seq = 2;
+            .seqs = SeqLedger::at((0, 0), 2);
         let beat = beat_with_progress(10, 5);
 
         assert!(
@@ -5453,7 +5508,7 @@ mod tests {
             "a beat at the seq that is held shows nothing lost"
         );
         assert_eq!(
-            tasks[&tid()].peer_seq,
+            tasks[&tid()].seqs.taken_in(),
             2,
             "the question alone does not move the sequence"
         );
@@ -5507,7 +5562,7 @@ mod tests {
 
         reconcile(&mut tasks, snapshot(7, 60, "built it"));
         assert_eq!(
-            tasks[&tid()].peer_seq,
+            tasks[&tid()].seqs.taken_in(),
             7,
             "the seq of the snapshot is taken in"
         );
@@ -5721,8 +5776,7 @@ mod tests {
             let rec = tasks
                 .get_mut(&tid())
                 .expect("the test inserted this task earlier");
-            rec.seq = 3;
-            rec.applied_seq = 2;
+            rec.seqs = SeqLedger::at((3, 2), 0);
         }
 
         assert_eq!(
@@ -5768,7 +5822,7 @@ mod tests {
         tasks
             .get_mut(&tid())
             .expect("the test inserted this task earlier")
-            .peer_seq = 5;
+            .seqs = SeqLedger::at((0, 0), 5);
 
         let applied = receive(&mut tasks, &beat_with_progress(10, 2));
         assert_eq!(applied.beat, None, "the beat asks and ends nothing");
@@ -5777,7 +5831,11 @@ mod tests {
             TaskState::Working,
             "the task goes on"
         );
-        assert_eq!(tasks[&tid()].peer_seq, 5, "the seq held does not move back");
+        assert_eq!(
+            tasks[&tid()].seqs.taken_in(),
+            5,
+            "the seq held does not move back"
+        );
         assert_eq!(tasks[&tid()].asked_at, None, "and no ask is marked");
     }
 
@@ -5791,7 +5849,7 @@ mod tests {
         let rec = tasks
             .get_mut(&tid())
             .expect("the test inserted this task earlier");
-        rec.peer_seq = 2;
+        rec.seqs = SeqLedger::at((0, 0), 2);
         assert!(
             super::asks_for_repair(rec, Some(5), start),
             "the first beat at seq 5 asks"
@@ -5957,10 +6015,14 @@ mod tests {
         let mut left = working_task_we_opened(start);
         left.get_mut(&tid())
             .expect("the test inserted this task earlier")
-            .seq = 3;
+            .seqs = SeqLedger::at((3, 0), 0);
         let out = crate::emission::Output::silent();
         super::fail_tasks_for_departed_peer(&mut left, &peer_key("calm-otter"), &out);
-        assert_eq!(left[&tid()].seq, 4, "an end by a departure takes one too");
+        assert_eq!(
+            left[&tid()].seqs.sent(),
+            4,
+            "an end by a departure takes one too"
+        );
     }
 
     /// A relay can replay the last beat of the worker, even within its second: the replay must not
@@ -6024,7 +6086,7 @@ mod tests {
             "the check-in clock stays where the last accepted leg put it"
         );
         assert_eq!(
-            tasks[&tid()].peer_seq,
+            tasks[&tid()].seqs.taken_in(),
             0,
             "a leg that is not accepted takes no seq in"
         );
@@ -6080,14 +6142,22 @@ mod tests {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
         super::note_follow_up_sent(&mut tasks, &tid(), &peer_key("stranger"), (2, start));
-        assert_eq!(tasks[&tid()].seq, 0, "another peer is not the worker");
+        assert_eq!(
+            tasks[&tid()].seqs.sent(),
+            0,
+            "another peer is not the worker"
+        );
 
         tasks
             .get_mut(&tid())
             .expect("the test inserted this task earlier")
             .close(TaskEnd::Completed, start);
         super::note_follow_up_sent(&mut tasks, &tid(), &peer_key("calm-otter"), (2, start));
-        assert_eq!(tasks[&tid()].seq, 0, "a finished task takes no more seq");
+        assert_eq!(
+            tasks[&tid()].seqs.sent(),
+            0,
+            "a finished task takes no more seq"
+        );
     }
 
     /// A leg that arrives after the task is over changes nothing, shown progress and beats
@@ -6105,7 +6175,7 @@ mod tests {
         );
         let before = (
             tasks[&tid()].shown_progress,
-            tasks[&tid()].peer_seq,
+            tasks[&tid()].seqs.taken_in(),
             tasks[&tid()].phase.waiting() == Waiting::User,
             tasks[&tid()].peer_beat.is_some(),
         );
@@ -6125,7 +6195,7 @@ mod tests {
 
         let after = (
             tasks[&tid()].shown_progress,
-            tasks[&tid()].peer_seq,
+            tasks[&tid()].seqs.taken_in(),
             tasks[&tid()].phase.waiting() == Waiting::User,
             tasks[&tid()].peer_beat.is_some(),
         );
