@@ -1,4 +1,4 @@
-use super::{RUN_CAP, ResultChain, Run};
+use super::{RUN_CAP, ResultChain, ResultGap, Run};
 
 /// Any seq. The proof is sound because the code does no arithmetic on a seq and knows no constant
 /// but 0: it only compares. A step from any state holds at most 15 seqs beside the 0, so 16
@@ -36,105 +36,191 @@ fn the_first_state_is_valid() {
     );
 }
 
+/// What a result did to the chain. Each value has its own proof, because 1 proof for all of them takes
+/// more than 3 minutes in CI. The `match` in `Step::outcome` has no other case, so the 3 proofs leave
+/// nothing out.
+#[derive(PartialEq, Eq)]
+enum Outcome {
+    NoNews,
+    News,
+    /// The result found no place at first, so the agent hears of the losses.
+    Sign,
+}
+
 /// 1 result, from any state and with any claim of the worker, a wrong one included.
-///
-/// The state stays valid. A result is news 1 time, and each result is news, except a late one that no
-/// other result names, at a full chain. A hole closes only when its content comes, or when a newer
-/// result needs its place after the sign.
+struct Step {
+    before: ResultChain,
+    chain: ResultChain,
+    seq: u64,
+    named: Option<u64>,
+    is_news: bool,
+    gap: Option<ResultGap>,
+}
+
+/// A result that was missing before the step, other than the one that came.
+struct Hole {
+    is_given_up: bool,
+    is_known: bool,
+}
+
+impl Step {
+    fn any_with(outcome: Outcome) -> Self {
+        let before = any_chain();
+        let mut chain = before;
+        let seq: u64 = any_seq();
+        let named: Option<u64> = kani::any::<bool>().then(any_seq);
+        let (is_news, gap) = chain.receive(seq, named);
+        let step = Self {
+            before,
+            chain,
+            seq,
+            named,
+            is_news,
+            gap,
+        };
+        kani::assume(step.outcome() == outcome);
+        step
+    }
+
+    fn outcome(&self) -> Outcome {
+        match (self.is_news, self.gap) {
+            (_, Some(_)) => Outcome::Sign,
+            (true, None) => Outcome::News,
+            (false, None) => Outcome::NoNews,
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.before.held_runs().count() == RUN_CAP
+    }
+
+    /// The state stays valid. A result is news 1 time, and each result is news, except a late one that no
+    /// other result names, at a full chain.
+    fn check(&self) {
+        let Self {
+            before,
+            chain,
+            seq,
+            named,
+            is_news,
+            gap,
+        } = *self;
+        let is_known_hole = before.holes().any(|hole| hole == seq);
+        let known = before.known_below(seq);
+        let claimed = named.filter(|named| *named < seq);
+        let start = claimed.map_or(known, |named| named.max(known));
+        let joins = before.held_runs().any(|run| run.last == start);
+        let has_no_place = self.is_full() && !is_known_hole && !joins && seq < before.newest;
+        assert!(
+            chain.is_valid(),
+            "the next event starts from a different state"
+        );
+        assert!(chain.floor >= before.floor, "a replay would be news again");
+        assert!(
+            gap.is_some() || chain.told == before.told,
+            "the mark of the sign moved with no sign"
+        );
+        assert!(
+            is_news || gap.is_some() || chain == before,
+            "a result with no news left a trace"
+        );
+        assert!(
+            chain.told >= before.told && chain.answered >= before.answered,
+            "a sign was forgotten"
+        );
+        assert!(
+            !is_news || (chain.holds(seq) && !before.holds(seq)),
+            "a result is news 2 times"
+        );
+        assert!(
+            seq < before.newest || before.holds(seq) || is_news,
+            "the newest result was dropped"
+        );
+        assert!(
+            is_news || before.holds(seq) || has_no_place,
+            "a late result was dropped"
+        );
+        assert!(
+            is_news || chain.untold_gap().is_none() || before.holds(seq),
+            "a drop with no sign"
+        );
+        assert!(
+            gap.is_none() || gap == before.untold_gap(),
+            "the sign skips a loss"
+        );
+        assert!(
+            gap.is_none() || chain.approvable().is_none(),
+            "the sign opened the approval"
+        );
+        assert!(
+            gap.is_none() || chain.untold_gap().is_none(),
+            "the agent would hear of 1 loss 2 times"
+        );
+    }
+
+    /// A hole closes only when its content comes, or when a newer result needs its place after the sign.
+    fn check_any_hole(&self) -> Hole {
+        let Self {
+            before,
+            chain,
+            seq,
+            gap,
+            ..
+        } = *self;
+        let hole: u64 = any_seq();
+        kani::assume(before.holes().any(|other| other == hole) && hole != seq);
+        let is_given_up = chain.holds(hole);
+        let is_known = hole <= before.told || gap.is_some();
+        assert!(
+            !is_given_up || (is_known && seq >= before.told),
+            "a loss was given up with no sign, or for a result older than the sign"
+        );
+        assert!(
+            chain.approvable().is_none()
+                || hole <= before.answered
+                || (hole <= before.told && seq > before.newest),
+            "the approval opened over a loss that nobody answered"
+        );
+        Hole {
+            is_given_up,
+            is_known,
+        }
+    }
+}
+
 #[kani::proof]
 #[kani::unwind(7)]
-fn a_result_keeps_the_chain_true() {
-    let before = any_chain();
-    let mut chain = before;
-    let seq: u64 = any_seq();
-    let named: Option<u64> = kani::any::<bool>().then(any_seq);
-    let (is_news, gap) = chain.receive(seq, named);
+fn a_result_with_no_news_keeps_the_chain_true() {
+    let step = Step::any_with(Outcome::NoNews);
+    kani::cover!(step.before.holds(step.seq), "a replay");
+    kani::cover!(
+        !step.before.holds(step.seq),
+        "a late result finds no place, and the agent knows of each loss"
+    );
+    step.check();
+    let hole = step.check_any_hole();
+    kani::cover!(!hole.is_known, "a replay tells of no loss");
+}
 
-    let is_full = before.held_runs().count() == RUN_CAP;
-    let is_known_hole = before.holes().any(|hole| hole == seq);
-    let known = before.known_below(seq);
-    let claimed = named.filter(|named| *named < seq);
-    let start = claimed.map_or(known, |named| named.max(known));
-    let joins = before.held_runs().any(|run| run.last == start);
-    let has_no_place = is_full && !is_known_hole && !joins && seq < before.newest;
+#[kani::proof]
+#[kani::unwind(7)]
+fn a_result_with_a_place_keeps_the_chain_true() {
+    let step = Step::any_with(Outcome::News);
+    let (before, chain, seq) = (step.before, step.chain, step.seq);
+    kani::cover!(step.named.is_none(), "a result that names nothing is news");
     kani::cover!(
-        !is_news && !before.holds(seq),
-        "a late result finds no place"
-    );
-    kani::cover!(
-        is_news && gap.is_some(),
-        "a new result comes after the sign"
-    );
-    kani::cover!(
-        is_news && named.is_none(),
-        "a result that names nothing is news"
-    );
-    kani::cover!(
-        is_full && before.untold_gap().is_some(),
-        "a full chain waits for the sign"
-    );
-    kani::cover!(
-        is_full && before.answered < before.told,
+        step.is_full() && before.answered < before.told,
         "a full chain waits for the answer to a sign"
     );
-    assert!(
-        chain.is_valid(),
-        "the next event starts from a different state"
-    );
-    assert!(chain.floor >= before.floor, "a replay would be news again");
-    assert!(
-        gap.is_some() || chain.told == before.told,
-        "the mark of the sign moved with no sign"
-    );
-    assert!(
-        is_news || gap.is_some() || chain == before,
-        "a result with no news left a trace"
-    );
-    assert!(
-        chain.told >= before.told && chain.answered >= before.answered,
-        "a sign was forgotten"
-    );
-    assert!(
-        !is_news || (chain.holds(seq) && !before.holds(seq)),
-        "a result is news 2 times"
-    );
-    assert!(
-        seq < before.newest || before.holds(seq) || is_news,
-        "the newest result was dropped"
-    );
-    assert!(
-        is_news || before.holds(seq) || has_no_place,
-        "a late result was dropped"
-    );
-    assert!(
-        is_news || chain.untold_gap().is_none() || before.holds(seq),
-        "a drop with no sign"
-    );
-    assert!(
-        gap.is_none() || gap == before.untold_gap(),
-        "the sign skips a loss"
-    );
-
-    assert!(
-        gap.is_none() || chain.approvable().is_none(),
-        "the sign opened the approval"
-    );
-    assert!(
-        gap.is_none() || chain.untold_gap().is_none(),
-        "the agent would hear of 1 loss 2 times"
-    );
-
-    let hole: u64 = any_seq();
-    kani::assume(before.holes().any(|other| other == hole) && hole != seq);
-    let is_given_up = chain.holds(hole);
-    let is_known = hole <= before.told || gap.is_some();
-    kani::cover!(is_given_up, "a full chain gives up its lowest hole");
+    step.check();
+    let hole = step.check_any_hole();
+    kani::cover!(hole.is_given_up, "a full chain gives up its lowest hole");
     kani::cover!(
-        is_given_up && seq == before.told,
+        hole.is_given_up && seq == before.told,
         "the newest result of the sign pushes out a hole"
     );
     kani::cover!(
-        is_given_up && seq < before.newest,
+        hole.is_given_up && seq < before.newest,
         "a late result pushes out a told hole"
     );
     kani::cover!(
@@ -142,7 +228,7 @@ fn a_result_keeps_the_chain_true() {
         "the answer to a sign opens the approval"
     );
     kani::cover!(
-        is_news && seq == before.newest && chain.approvable().is_some(),
+        seq == before.newest && chain.approvable().is_some(),
         "a result comes after its snapshot and opens the approval"
     );
     let is_new_hole = |hole| !before.holes().any(|other| other == hole);
@@ -154,23 +240,35 @@ fn a_result_keeps_the_chain_true() {
         "a late result shows a hole inside the range of an answered sign"
     );
     kani::cover!(
-        is_news && !is_given_up && !is_known,
+        !hole.is_given_up && !hole.is_known,
         "a hole that nobody told stays open"
-    );
-    assert!(
-        !is_given_up || (is_known && seq >= before.told),
-        "a loss was given up with no sign, or for a result older than the sign"
-    );
-    assert!(
-        chain.approvable().is_none()
-            || hole <= before.answered
-            || (hole <= before.told && seq > before.newest),
-        "the approval opened over a loss that nobody answered"
     );
 }
 
-/// A result that is here stays here, so its replay is never news again. With the proof above and the
-/// next one this holds over any number of steps: a result reaches the agent at most 1 time.
+#[kani::proof]
+#[kani::unwind(7)]
+fn a_result_after_a_sign_keeps_the_chain_true() {
+    let step = Step::any_with(Outcome::Sign);
+    kani::cover!(
+        step.is_full() && step.before.untold_gap().is_some(),
+        "a full chain waits for the sign"
+    );
+    kani::cover!(step.is_news, "a new result comes after the sign");
+    kani::cover!(
+        !step.is_news && !step.before.holds(step.seq),
+        "a late result finds no place after the sign"
+    );
+    step.check();
+    let hole = step.check_any_hole();
+    kani::cover!(
+        hole.is_given_up,
+        "the sign and the loss of the first hole come in 1 step"
+    );
+}
+
+/// A result that is here stays here, so its replay is never news again. With the 3
+/// proofs above and the next one this holds over any number of steps: a result reaches the agent at most
+/// 1 time.
 #[kani::proof]
 #[kani::unwind(7)]
 fn a_result_that_is_here_stays_here() {
