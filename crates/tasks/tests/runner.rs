@@ -574,7 +574,8 @@ fn a_record_that_cannot_be_written_warns_and_the_cleanup_still_runs() {
         .expect("cargo builds the runner before this test");
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "a cleanup is no check: {errors}");
-    assert!(errors.contains("no cleanup"), "{errors}");
+    assert!(errors.contains("the time of this check"), "{errors}");
+    assert!(!errors.contains("no cleanup"), "the cleanup runs: {errors}");
     assert!(
         fake.dir.join("cargo.clean.log").exists(),
         "a full disk is when the cleanup is needed most"

@@ -97,7 +97,8 @@ fn check_is_due(target: &Path) -> bool {
 fn note_check(target: &Path, at: SystemTime) {
     let record = File::create(target.join(CHECK_RECORD));
     if let Err(error) = record.and_then(|record| record.set_modified(at)) {
-        warn(&error);
+        let text = format!("cannot write the time of this check: {error}");
+        output::status_on_stderr("Warning", &text);
     }
 }
 
