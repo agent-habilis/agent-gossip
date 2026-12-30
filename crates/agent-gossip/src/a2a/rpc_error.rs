@@ -54,6 +54,16 @@ impl RpcError {
         }
     }
 
+    /// The same code for a task that is not over yet: an end of this node can still arrive.
+    pub(crate) fn task_end_in_flight(task_id: &TaskId, state: TaskState) -> Self {
+        RpcError {
+            code: -32002,
+            message: format!(
+                "task {task_id} cannot be canceled now: an end as {state} is on its way to the peer. Cancel again if that send fails"
+            ),
+        }
+    }
+
     /// A2A's `TaskNotCancelableError`: the task is over, so there is nothing left to cancel.
     pub(crate) fn task_not_cancelable(task_id: &TaskId, state: TaskState) -> Self {
         RpcError {
@@ -373,12 +383,16 @@ pub(crate) async fn cancel_task(
 /// over. An end of this node that is still on its way to the peer counts: the peer can get it,
 /// and a cancel after it would leave the two records apart.
 pub(crate) fn cancel_refusal(app: &A2aApp, task_id: &TaskId) -> Option<RpcError> {
-    match (app.reachable_phases(task_id), app.closed_tasks.get(task_id)) {
-        (Some(reachable), _) => reachable
-            .possible_end()
-            .map(|end| RpcError::task_not_cancelable(task_id, end.state())),
-        (None, Some(closed)) => Some(RpcError::task_not_cancelable(task_id, closed.state())),
-        (None, None) => Some(RpcError::task_not_found(task_id)),
+    if let Some(rec) = app.tasks.get(task_id) {
+        if rec.phase.is_ended() {
+            return Some(RpcError::task_not_cancelable(task_id, rec.state()));
+        }
+        let end = app.reachable_phases(task_id)?.possible_end()?;
+        return Some(RpcError::task_end_in_flight(task_id, end.state()));
+    }
+    match app.closed_tasks.get(task_id) {
+        Some(closed) => Some(RpcError::task_not_cancelable(task_id, closed.state())),
+        None => Some(RpcError::task_not_found(task_id)),
     }
 }
 
@@ -673,6 +687,13 @@ mod cancel_tests {
 
         let refusal = super::cancel_refusal(&app, &task_id).expect("the end is on its way");
         assert_eq!(refusal.code, -32002, "the refusal is not-cancelable");
+        assert_eq!(
+            refusal.message,
+            format!(
+                "task {task_id} cannot be canceled now: an end as completed is on its way to the peer. Cancel again if that send fails"
+            ),
+            "the record is not ended, so the task is not already completed"
+        );
 
         verdict
             .send(SendVerdict::NotDelivered("no dial".to_owned()))
