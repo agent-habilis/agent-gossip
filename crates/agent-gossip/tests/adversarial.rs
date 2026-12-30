@@ -727,7 +727,7 @@ async fn a_beat_of_the_worker_tells_of_a_lost_result() {
         "result 2 never arrived"
     );
 
-    let arrived = std::time::Instant::now();
+    let arrived = Instant::now();
     // The check-in is leg 1 of the worker, so the 2 results are legs 2 and 3.
     let told = initiator
         .wait_for(Duration::from_secs(120), |events| {
