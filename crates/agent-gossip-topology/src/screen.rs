@@ -532,7 +532,7 @@ mod tests {
     use crate::layout::{Card, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
     use crate::source::Source;
-    use crate::topology::{Event as LogEvent, Topology};
+    use crate::topology::{Event as LogEvent, Link, Path, Topology};
 
     /// The screen of the mock at `step` of its story, with its first gossip.
     fn shown_at(step: i32) -> Shown {
@@ -680,29 +680,24 @@ mod tests {
             let missing = (layout.undrawn, layout.unnamed);
             assert_eq!(
                 missing,
-                limit(peers, width),
-                "a narrow window drops links, {peers} peers at {width}"
+                (0, 0),
+                "each link has a line with a name, {peers} peers at {width}"
             );
-            let routes = layout.routes.iter().enumerate();
-            let named =
-                routes.filter_map(|(at, route)| route.label.map(|label| (at, route, label)));
-            for (index, route, (column, row)) in named {
-                let path = topology.links[route.link].path;
-                let columns = label_columns(Some(path), column);
-                let mut others = layout.routes.iter().enumerate();
-                let hit = others.find(|(at, other)| *at != index && covers(other, &columns, row));
-                assert!(hit.is_none(), "{peers} peers at {width}: {route:?} {hit:?}");
-            }
+            assert_names_are_clear(&topology, &layout);
         }
     }
 
-    /// The links with no line, and the lines with no name, that a layout can have. One column
-    /// of cards has few lanes next to it, and the footer counts what is missing.
-    fn limit(peers: usize, width: i32) -> (usize, usize) {
-        if (peers, width) == (20, 36) {
-            (3, 0)
-        } else {
-            (0, 0)
+    /// No line of another card goes through the name of a path.
+    fn assert_names_are_clear(topology: &Topology, layout: &Layout) {
+        for route in &layout.routes {
+            let Some((column, row)) = route.label else {
+                continue;
+            };
+            let columns = label_columns(Some(topology.links[route.link].path), column);
+            let mut others = layout.routes.iter();
+            let hit =
+                others.find(|other| other.ends.0 != route.ends.0 && covers(other, &columns, row));
+            assert!(hit.is_none(), "{route:?} is crossed by {hit:?}");
         }
     }
 
@@ -1575,9 +1570,9 @@ mod tests {
         let count = meshed.peers.len();
         for one in 1..count {
             let ends = (one, one % (count - 1) + 1);
-            meshed.links.push(crate::topology::Link {
+            meshed.links.push(Link {
                 ends,
-                path: crate::topology::Path::Relay,
+                path: Path::Relay,
                 sender: None,
             });
         }
@@ -1678,5 +1673,78 @@ mod tests {
         told.peers[1].model = Some("x".to_owned());
         put(&shown, told);
         assert_eq!(places(&shown, size), after, "a later change moves nothing");
+    }
+
+    /// A gossip of `size` peers, each with a link to each other one.
+    fn full_mesh(size: usize, is_wide: bool, paths: &[Path]) -> Topology {
+        let mut topology = mock::at(60, 9);
+        topology.peers.truncate(size);
+        for peer in &mut topology.peers[1..] {
+            let text = is_wide.then(|| "a model with a long name".to_owned());
+            peer.harness.clone_from(&text);
+            peer.model = text;
+        }
+        let ends = (0..size).flat_map(|one| (one + 1..size).map(move |two| (one, two)));
+        topology.links = ends
+            .zip(paths.iter().cycle())
+            .map(|(ends, path)| Link {
+                ends,
+                path: *path,
+                sender: None,
+            })
+            .collect();
+        topology.tasks.clear();
+        topology.log.clear();
+        topology
+    }
+
+    /// The links of `mesh` with no line, on the cards that were placed for it, or before its
+    /// links came when `is_late`.
+    fn undrawn_links(mesh: &Topology, width: i32, is_late: bool) -> usize {
+        let mut first = mesh.clone();
+        if is_late {
+            first.links.clear();
+        }
+        let mut placement = None;
+        let before = Layout::placed(&mut placement, &first, width).cards;
+        let layout = Layout::placed(&mut placement, mesh, width);
+        assert_eq!(layout.cards, before, "a link moves no card at {width}");
+        assert_names_are_clear(mesh, &layout);
+        layout.undrawn
+    }
+
+    /// The full meshes of 2 to 8 peers that miss a line, when the links are there as the cards
+    /// are placed, and when they come later.
+    fn undrawn_meshes(paths: &[Path]) -> Vec<(usize, i32, bool, bool, usize)> {
+        let mut missing = Vec::new();
+        let sizes = (2..=8).flat_map(|size| [60, 80, 120, 200].map(|width| (size, width)));
+        let cases = sizes.flat_map(|(size, width)| {
+            [(false, false), (false, true), (true, false), (true, true)]
+                .map(|(is_wide, is_late)| (size, width, is_wide, is_late))
+        });
+        for (size, width, is_wide, is_late) in cases {
+            let mesh = full_mesh(size, is_wide, paths);
+            let undrawn = undrawn_links(&mesh, width, is_late);
+            if undrawn > 0 {
+                missing.push((size, width, is_wide, is_late, undrawn));
+            }
+        }
+        missing
+    }
+
+    #[test]
+    fn a_full_mesh_is_drawn_whole() {
+        for path in [Path::Ip, Path::Relay, Path::IpRelay] {
+            assert_eq!(undrawn_meshes(&[path]), [], "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_full_mesh_of_several_paths_is_drawn_whole() {
+        assert_eq!(
+            undrawn_meshes(&[Path::Ip, Path::Relay, Path::IpRelay]),
+            [],
+            "each path of a peer has its own line"
+        );
     }
 }

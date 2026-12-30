@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use visage_tui::tui::width;
@@ -24,12 +24,13 @@ const OVERHANG: i32 = 3;
 const LANE: i32 = 2;
 /// How often to route the links, each time in another order.
 const TRIES: usize = 4;
-/// The rows for sideways lines that a channel keeps at least, at most this many, one for each card
-/// next to it. A link that comes later finds room there and moves no card.
-const SPARE_TRACKS: usize = 2;
+/// A channel keeps a row for the sideways lines of each card above it, up to this many: that is
+/// room for a full mesh of this size and one peer more, so that a link that comes later moves no
+/// card.
+const RESERVED_TRACKS: usize = 8;
 pub(crate) type Point = (i32, i32);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Card {
     pub peer: usize,
     pub left: i32,
@@ -309,8 +310,8 @@ impl Placement {
 
     /// The rows that the channel below `line` keeps for links to come.
     fn spare(&self, line: usize) -> usize {
-        let below = self.lines.get(line + 1).map_or(0, Vec::len);
-        self.lines[line].len().max(below).min(SPARE_TRACKS)
+        let above = self.lines[..=line].iter().map(Vec::len);
+        above.sum::<usize>().min(RESERVED_TRACKS)
     }
 
     /// The cards, line by line. Their `top` is still 0: the router gives it.
@@ -428,11 +429,17 @@ pub(crate) fn label_columns(path: Option<Path>, column: i32) -> Range<i32> {
 struct Channel {
     /// The columns with a vertical line, and the net of each one.
     columns: BTreeMap<i32, usize>,
+    /// The columns with the name of a path, which no line may go through.
+    names: BTreeSet<i32>,
     /// The first and the last column of each net.
     spans: BTreeMap<usize, (i32, i32)>,
 }
 
 impl Channel {
+    fn is_named(&self, column: i32) -> bool {
+        self.names.contains(&column)
+    }
+
     /// Two lines next to each other are hard to tell apart, so both neighbors count.
     fn is_free(&self, column: i32, net: usize) -> bool {
         let mut near = self.columns.range(column - 1..=column + 1);
@@ -474,8 +481,8 @@ impl Channel {
 
 /// The way of one link: the column in which it goes down in each channel, from the one below its
 /// upper card, and the column of its end.
-/// The place of the upper card of a net, and the path of its links.
-type Net = ((usize, usize), Path);
+/// The place of the upper card of a net.
+type Net = (usize, usize);
 
 /// The columns of a line, the column of its end, if it goes up again, and the path whose
 /// name it has.
@@ -556,7 +563,7 @@ impl Router {
         }
     }
 
-    /// The links of one upper card with one path are a net: they share their lines.
+    /// The links of one upper card are a net: they share their lines.
     /// The nets with a link of `first` are the first to take their columns.
     fn route(mut self, topology: &Topology, (order, first): (&[usize], &[usize])) -> Layout {
         let mut nets: BTreeMap<Net, Vec<(usize, usize)>> = BTreeMap::new();
@@ -568,7 +575,7 @@ impl Router {
             } else {
                 (two, one)
             };
-            let net = nets.entry((self.places[&upper], link.path)).or_default();
+            let net = nets.entry(self.places[&upper]).or_default();
             net.push((lower, index));
             let back_up = self.places[&one].0 == self.places[&two].0;
             let arrivals = self.arrivals.entry((lower, back_up)).or_default();
@@ -588,10 +595,11 @@ impl Router {
             let place = places.position(|link| targets.iter().any(|(_, other)| other == link));
             place.unwrap_or(first.len())
         });
-        for (net, ((place, path), mut targets)) in nets.into_iter().enumerate() {
+        for (net, (place, mut targets)) in nets.into_iter().enumerate() {
             targets.sort_by_key(|(target, _)| self.places[target]);
             let mut trunk = Vec::new();
             for (target, link) in targets {
+                let path = topology.links[link].path;
                 match self.way(place, (target, path), (net, &mut trunk)) {
                     Some((columns, end, back_up, named)) => ways.push(Way {
                         first: place.0,
@@ -633,13 +641,14 @@ impl Router {
             let channel = first + trunk.len() - 1;
             let from = trunk[trunk.len() - 1];
             let lanes = self.lanes(channel + 1);
-            let column: i32 = lanes
-                .into_iter()
-                .filter(|lane| {
-                    self.channels[channel].is_free(*lane, net)
-                        && self.channels[channel + 1].is_free(*lane, net)
-                })
-                .min_by_key(|lane| (lane - from).abs() + (lane - goal).abs())?;
+            let both = [&self.channels[channel], &self.channels[channel + 1]];
+            let is_clear = |lane: &i32| both.iter().all(|each| !each.is_named(*lane));
+            let open = lanes.into_iter().filter(is_clear);
+            // With no column of its own, a line shares one: that is better than no line.
+            let column: i32 = open.min_by_key(|lane| {
+                let is_shared = !both.iter().all(|each| each.is_free(*lane, net));
+                (is_shared, (lane - from).abs() + (lane - goal).abs())
+            })?;
             self.channels[channel].take(column, net);
             self.channels[channel + 1].take(column, net);
             trunk.push(column);
@@ -669,25 +678,33 @@ impl Router {
         self.channels[last].take(end, net);
         for column in label_columns(named, end) {
             self.channels[last].columns.insert(column, net);
+            if named.is_some() {
+                self.channels[last].names.insert(column);
+            }
         }
         Some((columns, end, back_up, named))
     }
 
-    /// The column of a card that is nearest to `near`, with room for the name of the path.
+    /// The column of a card that is nearest to `near`, with room for the name of the path. A line
+    /// with no name takes a column of its own if there is one, and else shares one.
     fn port(
         &self,
         card: &Card,
         (near, channel): (i32, usize),
         (net, path): (usize, Option<Path>),
     ) -> Option<i32> {
-        (card.left + 1..card.left + card.width - 1)
-            .filter(|column| {
-                let mut columns = label_columns(path, *column);
-                columns.start >= (card.left - OVERHANG).max(0)
-                    && columns.end <= (card.left + card.width + OVERHANG).min(self.width)
-                    && columns.all(|cell| self.channels[channel].is_free(cell, net))
-            })
-            .min_by_key(|column| (column - near).abs())
+        let channel = &self.channels[channel];
+        let is_open = |column: &i32| {
+            let mut columns = label_columns(path, *column);
+            columns.start >= (card.left - OVERHANG).max(0)
+                && columns.end <= (card.left + card.width + OVERHANG).min(self.width)
+                && columns.all(|cell| match path {
+                    Some(_) => channel.is_free(cell, net),
+                    None => !channel.is_named(cell),
+                })
+        };
+        let open = (card.left + 1..card.left + card.width - 1).filter(is_open);
+        open.min_by_key(|column| (!channel.is_free(*column, net), (column - near).abs()))
     }
 
     /// The columns in which a line can go past the cards of a line.
