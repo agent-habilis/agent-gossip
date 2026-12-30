@@ -1600,11 +1600,11 @@ async fn test_peers_roster_shape() {
     let ip_path = |entry: &serde_json::Value| {
         entry["path"]
             .as_str()
-            .is_some_and(|path| path.starts_with("ip"))
+            .is_some_and(|path| path.starts_with("udp"))
     };
     assert!(
         peers.iter().any(ip_path),
-        "at least one peer should have an active ip path in a localhost mesh: {roster}"
+        "at least one peer should have an active udp path in a localhost mesh: {roster}"
     );
     assert!(
         reach_values(&roster).iter().any(|reach| reach == "direct"),

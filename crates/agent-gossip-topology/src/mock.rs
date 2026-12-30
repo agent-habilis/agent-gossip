@@ -37,33 +37,33 @@ const PEERS: [PeerRow; 20] = [
 const LATE: i32 = 10;
 
 const LINKS: [(usize, usize, Path); 28] = [
-    (0, 1, Path::Ip),
+    (0, 1, Path::Udp),
     (0, 2, Path::Webrtc),
-    (0, 3, Path::Ip),
+    (0, 3, Path::Udp),
     (0, 4, Path::Relay),
-    (1, 2, Path::Ip),
-    (1, 5, Path::Ip),
+    (1, 2, Path::Udp),
+    (1, 5, Path::Udp),
     (2, 6, Path::Webrtc),
     (3, 4, Path::Relay),
-    (4, 5, Path::Ip),
+    (4, 5, Path::Udp),
     (4, 7, Path::Webrtc),
-    (6, 7, Path::Ip),
+    (6, 7, Path::Udp),
     (7, 8, Path::Relay),
     (0, 9, Path::Webrtc),
-    (9, 10, Path::Ip),
+    (9, 10, Path::Udp),
     (9, 11, Path::Webrtc),
-    (10, 11, Path::Ip),
-    (3, 12, Path::Ip),
+    (10, 11, Path::Udp),
+    (3, 12, Path::Udp),
     (12, 13, Path::Relay),
     (13, 14, Path::Webrtc),
-    (5, 14, Path::Ip),
+    (5, 14, Path::Udp),
     (8, 15, Path::Webrtc),
-    (15, 16, Path::Ip),
+    (15, 16, Path::Udp),
     (6, 16, Path::Relay),
-    (10, 17, Path::Ip),
-    (17, 18, Path::Ip),
+    (10, 17, Path::Udp),
+    (17, 18, Path::Udp),
     (18, 19, Path::Webrtc),
-    (12, 19, Path::Ip),
+    (12, 19, Path::Udp),
     (2, 13, Path::Relay),
 ];
 
@@ -117,9 +117,9 @@ const LOSS: (i32, i32) = (146, 153);
 const CHANGES: [(usize, i32, Option<Path>); 4] = [
     // Not connected yet.
     (3, 0, None),
-    (3, 3, Some(Path::Ip)),
-    (4, 72, Some(Path::IpRelay)),
-    (4, 80, Some(Path::Ip)),
+    (3, 3, Some(Path::Udp)),
+    (4, 72, Some(Path::UdpRelay)),
+    (4, 80, Some(Path::Udp)),
 ];
 
 /// The ticks of the screen in one step.
@@ -240,10 +240,10 @@ fn path_at(step: i32, peer: usize, path: Path) -> Option<Path> {
 
 fn latency(path: Path, peer: usize, step: i32) -> i32 {
     let base = match path {
-        Path::Ip => 6,
+        Path::Udp => 6,
         Path::Webrtc => 31,
         Path::Relay => 92,
-        Path::IpRelay => 48,
+        Path::UdpRelay => 48,
     };
     // Changes every third step, by up to a third.
     let peer = i32::try_from(peer).unwrap_or(0);

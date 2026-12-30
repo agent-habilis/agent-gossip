@@ -22,7 +22,7 @@ pub(crate) struct PeerView {
     pub pubkey: Option<String>,
     /// Endpoint id in hex; the key of the link-state edges.
     pub endpoint: Option<String>,
-    /// The path label of `peers`, such as `ip` or `ip+relay`; `None` with no connection.
+    /// The path label of `peers`, such as `udp` or `udp+relay`; `None` with no connection.
     pub path: Option<String>,
     /// The lane of a directed send: `unicast`, `multihop`, `relay-only`, ...
     pub lane: Option<String>,
@@ -425,7 +425,7 @@ mod tests {
     fn responses(with_edges: bool) -> (serde_json::Value, serde_json::Value) {
         let peers = json!({"ok": true, "peers": [
             {"nickname": "zed", "path": "webrtc", "quiet": false, "transport": "multihop"},
-            {"nickname": "amy", "path": "ip", "quiet": false, "transport": "unicast"},
+            {"nickname": "amy", "path": "udp", "quiet": false, "transport": "unicast"},
             {"nickname": "old", "path": null, "quiet": true, "transport": "unreachable"},
         ]});
         let edges = if with_edges {
@@ -462,7 +462,7 @@ mod tests {
 │ me (you) │
 └──────────┘
   │                       ┌─────┐
-  ├─ ip ────────────────▶ │ amy │
+  ├─ udp ───────────────▶ │ amy │
   │                       └─────┘
   │                       ┌─────┐
   ├─ webrtc · multihop ─▶ │ zed │
@@ -485,7 +485,7 @@ links between other peers
     #[test]
     fn an_endpoint_joins_the_row_of_its_key_and_not_of_its_nickname() {
         let row = |pubkey: &str| {
-            json!({"pubkey": pubkey, "nickname": "twin", "path": "ip",
+            json!({"pubkey": pubkey, "nickname": "twin", "path": "udp",
                    "quiet": false, "transport": "unicast"})
         };
         let peers = json!({"ok": true, "peers": [row("k1"), row("k2")]});
@@ -512,7 +512,7 @@ links between other peers
     #[test]
     fn two_endpoints_of_one_name_are_two_links_with_distinct_labels() {
         let row = |pubkey: &str, nickname: &str| {
-            json!({"pubkey": pubkey, "nickname": nickname, "path": "ip",
+            json!({"pubkey": pubkey, "nickname": nickname, "path": "udp",
                    "quiet": false, "transport": "unicast"})
         };
         let peers = json!({"ok": true, "peers": [
@@ -600,7 +600,7 @@ links between other peers
             "used": 8, "max_connections": 8, "connected_peers": 11, "connected_cap": 16
         });
         topology["links"] = json!([
-            {"endpoint": ONE, "nickname": "amy", "path": "ip", "via": null,
+            {"endpoint": ONE, "nickname": "amy", "path": "udp", "via": null,
              "neighbor": true, "pinned": false, "extra": false},
             {"endpoint": TWO, "nickname": "zed", "path": "multihop", "via": ONE,
              "neighbor": false, "pinned": true, "extra": true},
@@ -659,7 +659,7 @@ links between other peers
         let (peers, mut topology) = responses(false);
         topology["topology"]["edges"] = json!([{"from": ME, "to": "eeeeeeeeeeee", "metric": 1}]);
         topology["links"] = json!([
-            {"endpoint": "eeeeeeeeeeee", "nickname": "ghost", "path": "ip", "neighbor": true},
+            {"endpoint": "eeeeeeeeeeee", "nickname": "ghost", "path": "udp", "neighbor": true},
         ]);
         let doc = TopologyDoc::assemble("me", &peers, &topology);
 
@@ -675,8 +675,8 @@ links between other peers
     fn warns_about_a_link_with_no_roster_row() {
         let (peers, mut topology) = responses(false);
         topology["links"] = json!([
-            {"endpoint": ONE, "nickname": "amy", "path": "ip", "neighbor": true},
-            {"endpoint": "eeeeeeeeeeee", "path": "ip", "neighbor": true},
+            {"endpoint": ONE, "nickname": "amy", "path": "udp", "neighbor": true},
+            {"endpoint": "eeeeeeeeeeee", "path": "udp", "neighbor": true},
         ]);
         let doc = TopologyDoc::assemble("me", &peers, &topology);
 

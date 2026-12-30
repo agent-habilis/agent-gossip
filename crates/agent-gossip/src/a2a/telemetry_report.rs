@@ -59,7 +59,7 @@ pub(crate) struct TaskReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum PathKind {
-    Ip,
+    Udp,
     Webrtc,
     Relay,
 }
@@ -68,7 +68,7 @@ impl PathKind {
     /// A path that goes through other members is no direct link.
     fn of(label: PathLabel) -> Option<Self> {
         match label {
-            PathLabel::Ip => Some(Self::Ip),
+            PathLabel::Ip => Some(Self::Udp),
             PathLabel::Webrtc => Some(Self::Webrtc),
             PathLabel::Relay => Some(Self::Relay),
             PathLabel::Multihop | PathLabel::Unknown | _ => None,
@@ -357,7 +357,7 @@ mod tests {
         }
         let link = LinkReport {
             peer: Identity::generate().author_key(),
-            paths: vec![PathKind::Ip],
+            paths: vec![PathKind::Udp],
         };
         let links = vec![link; LINKS_MAX];
         let reply = report(&tasks, links, &invite_gossip(), now);

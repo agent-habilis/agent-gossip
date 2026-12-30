@@ -436,7 +436,7 @@ fn full_mesh(topology: &Topology) -> Topology {
         .map(|ends| Link {
             ends,
             // The widest name.
-            path: Path::IpRelay,
+            path: Path::UdpRelay,
             sender: None,
         })
         .collect();

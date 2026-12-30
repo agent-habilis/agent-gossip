@@ -94,9 +94,9 @@ fn at((column, row): (i32, i32), view: View) -> View {
 
 fn path_color(path: Path) -> Color {
     match path {
-        Path::Ip => Color::Green,
+        Path::Udp => Color::Green,
         Path::Webrtc => Color::Cyan,
-        Path::Relay | Path::IpRelay => Color::Yellow,
+        Path::Relay | Path::UdpRelay => Color::Yellow,
     }
 }
 

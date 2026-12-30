@@ -6,22 +6,22 @@ use std::{error, fmt};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Path {
     /// A direct address.
-    Ip,
+    Udp,
     /// A WebRTC data channel.
     Webrtc,
     /// Through a relay server.
     Relay,
     /// Both work, and the connection has not settled on one.
-    IpRelay,
+    UdpRelay,
 }
 
 impl Path {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Ip => "ip",
+            Self::Udp => "udp",
             Self::Webrtc => "webrtc",
             Self::Relay => "relay",
-            Self::IpRelay => "ip+relay",
+            Self::UdpRelay => "udp+relay",
         }
     }
 }
@@ -407,7 +407,7 @@ mod tests {
     fn link(one: usize, two: usize) -> Link {
         Link {
             ends: (one, two),
-            path: Path::Ip,
+            path: Path::Udp,
             sender: Some(one),
         }
     }
@@ -503,7 +503,7 @@ mod tests {
     fn a_message_may_go_through_the_observer() {
         let link = |other| Link {
             ends: (0, other),
-            path: Path::Ip,
+            path: Path::Udp,
             sender: None,
         };
         let snapshot = Snapshot {

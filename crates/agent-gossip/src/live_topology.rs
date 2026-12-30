@@ -590,21 +590,21 @@ fn step_to(state: TaskState, before: TaskState) -> (EventKind, &'static str) {
 
 fn path_name(path: Path) -> &'static str {
     match path {
-        Path::Ip => "ip",
+        Path::Udp => "udp",
         Path::Webrtc => "webrtc",
         Path::Relay => "relay",
-        Path::IpRelay => "ip+relay",
+        Path::UdpRelay => "udp+relay",
     }
 }
 
 fn path_of_kinds(paths: &[PathKind]) -> Option<Path> {
-    let is_ip = paths.contains(&PathKind::Ip);
+    let is_udp = paths.contains(&PathKind::Udp);
     let is_relay = paths.contains(&PathKind::Relay);
-    if is_ip && is_relay {
-        return Some(Path::IpRelay);
+    if is_udp && is_relay {
+        return Some(Path::UdpRelay);
     }
     paths.first().map(|kind| match kind {
-        PathKind::Ip => Path::Ip,
+        PathKind::Udp => Path::Udp,
         PathKind::Webrtc => Path::Webrtc,
         PathKind::Relay => Path::Relay,
     })
@@ -656,10 +656,10 @@ fn clean(text: &str) -> String {
 
 fn path_of(label: &str) -> Option<Path> {
     match label {
-        "ip" => Some(Path::Ip),
+        "udp" => Some(Path::Udp),
         "webrtc" => Some(Path::Webrtc),
         "relay" => Some(Path::Relay),
-        "ip+relay" => Some(Path::IpRelay),
+        "udp+relay" => Some(Path::UdpRelay),
         _ => None,
     }
 }
@@ -754,7 +754,7 @@ mod tests {
     #[test]
     fn the_observer_is_first_and_a_newcomer_goes_last() {
         let mut tracker = tracker();
-        let bob = row("bob", BOB, "ip");
+        let bob = row("bob", BOB, "udp");
         let first = tracker.snapshot(&replies(std::slice::from_ref(&bob)), &at(0));
         assert_eq!(names(&first), ["observer-1", "bob"], "the viewer leads");
         assert_eq!(first.peers[1].joined, None, "nobody saw bob come");
@@ -764,7 +764,7 @@ mod tests {
             "who is there at the start did not just join"
         );
 
-        let second = tracker.snapshot(&replies(&[row("alice", ALICE, "ip"), bob]), &at(20));
+        let second = tracker.snapshot(&replies(&[row("alice", ALICE, "udp"), bob]), &at(20));
         assert_eq!(
             names(&second),
             ["observer-1", "bob", "alice"],
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn silence_return_and_leaving_go_to_the_log() {
         let mut tracker = tracker();
-        let mut alice = row("alice", ALICE, "ip");
+        let mut alice = row("alice", ALICE, "udp");
         tracker.snapshot(&replies(&[alice.clone()]), &at(0));
         alice["quiet"] = true.into();
         alice["path"] = Value::Null;
@@ -802,7 +802,7 @@ mod tests {
 
     #[test]
     fn an_edge_of_the_link_state_graph_is_no_link() {
-        let mut replies = replies(&[row("alice", ALICE, "relay"), row("bob", BOB, "ip")]);
+        let mut replies = replies(&[row("alice", ALICE, "relay"), row("bob", BOB, "udp")]);
         replies.topology = json!({
             "topology": {"edges": [
                 {"from": "ea", "to": "eb", "metric": 1},
@@ -835,7 +835,7 @@ mod tests {
         // A report names a peer by a whole key.
         let (alice, bob) = ("aa".repeat(32), "bb".repeat(32));
         let (alice, bob) = (alice.as_str(), bob.as_str());
-        let rows = [row("alice", alice, "ip"), row("bob", bob, "ip")];
+        let rows = [row("alice", alice, "udp"), row("bob", bob, "udp")];
         let report = |peer: Option<&str>| -> TelemetryReport {
             let links: Vec<Value> = peer
                 .into_iter()
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn what_a_peer_says_about_itself_is_cleaned() {
-        let mut replies = replies(&[row("al\u{1b}[2Jice", ALICE, "ip"), row("bob", BOB, "ip")]);
+        let mut replies = replies(&[row("al\u{1b}[2Jice", ALICE, "udp"), row("bob", BOB, "udp")]);
         replies.meta = json!({"document": {ALICE: {
             "model": "m\n1", "harness": "h\u{202e}", "host": "",
         }}});
@@ -914,7 +914,7 @@ mod tests {
     #[test]
     fn a_broadcast_is_one_short_line_and_the_log_is_bounded() {
         let mut tracker = tracker();
-        let peers = replies(&[row("alice", ALICE, "ip")]);
+        let peers = replies(&[row("alice", ALICE, "udp")]);
         tracker.snapshot(&peers, &at(0));
         let spoken = json!([
             {"type": "broadcast", "pubkey": ALICE, "author": "alice", "body": "hi\nsecond", "self": false,
@@ -949,7 +949,7 @@ mod tests {
 
     /// The round in which carl and dora answer with `tasks` and `paths` of a link between them.
     fn asked(carl: (&Value, &[&str]), dora: (&Value, &[&str])) -> Replies {
-        let mut replies = replies(&[row("carl", CARL, "ip"), row("dora", DORA, "ip")]);
+        let mut replies = replies(&[row("carl", CARL, "udp"), row("dora", DORA, "udp")]);
         let report = |(tasks, paths): (&Value, &[&str]), other: &str| {
             let links = json!([{"peer": other, "paths": paths}]);
             serde_json::from_value(json!({"tasks": tasks, "links": links}))
@@ -969,7 +969,7 @@ mod tests {
         sent["overdue"] = true.into();
         let mut done = told(CARL, "worker", "TASK_STATE_WORKING", 4);
         done["percent"] = 60.into();
-        let replies = asked((&json!([sent]), &["relay"]), (&json!([done]), &["ip"]));
+        let replies = asked((&json!([sent]), &["relay"]), (&json!([done]), &["udp"]));
         let snapshot = tracker().snapshot(&replies, &at(20));
         let [task] = snapshot.tasks.as_slice() else {
             panic!("one task, not {:?}", snapshot.tasks);
@@ -998,7 +998,7 @@ mod tests {
         let claimed = told(ABE, "worker", "TASK_STATE_FAILED", 4);
         let mut replies = asked((&json!([real]), &[]), (&json!([claimed]), &[]));
         replies.peers = json!({"peers": [
-            row("abe", ABE, "ip"), row("carl", CARL, "ip"), row("dora", DORA, "ip"),
+            row("abe", ABE, "udp"), row("carl", CARL, "udp"), row("dora", DORA, "udp"),
         ]});
         let snapshot = tracker().snapshot(&replies, &at(20));
         let tasks: Vec<(usize, usize, TaskState)> = snapshot
@@ -1017,7 +1017,7 @@ mod tests {
         let mut tracker = tracker();
         tracker.snapshot(&replies(&[]), &at(0));
         let empty = json!([]);
-        let step = |carl: Value, dora: Value| asked((&carl, &["ip"]), (&dora, &["ip"]));
+        let step = |carl: Value, dora: Value| asked((&carl, &["udp"]), (&dora, &["udp"]));
         let working = step(
             json!([told(DORA, "sender", "TASK_STATE_SUBMITTED", 1)]),
             json!([told(CARL, "worker", "TASK_STATE_WORKING", 1)]),
@@ -1037,7 +1037,7 @@ mod tests {
             (&json!([]), &["relay"]),
             (
                 &json!([told(CARL, "worker", "TASK_STATE_WORKING", 9)]),
-                &["ip"],
+                &["udp"],
             ),
         );
         let last = tracker.snapshot(&changed, &at(35));

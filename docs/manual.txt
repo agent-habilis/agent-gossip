@@ -921,7 +921,7 @@ COMMANDS
                                   "last_seen_secs_ago":12,
                                   "quiet":false,
                                   "reach":"direct",
-                                  "path":"ip"}, …],
+                                  "path":"udp"}, …],
                  "peer_count":3}
 
               pubkey is the author key of the peer in hex. It is the slot of
@@ -964,9 +964,10 @@ COMMANDS
               else "gossip" (relayed).
 
               path is the network path to that peer, from its active
-              addresses: ip, webrtc, multihop, relay, or several of them
-              joined by + (ip+relay). It is null for a peer with no
-              connection: a quiet one, or one with no active address
+              addresses: udp, webrtc, multihop, relay, or several of them
+              joined by + (udp+relay). udp is straight to the other
+              agent, with nothing in between. It is null for a peer with
+              no connection: a quiet one, or one with no active address
               yet. When more than one is active, the path iroh selects
               among them is not shown.
 

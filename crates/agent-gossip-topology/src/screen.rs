@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn each_link_of_a_selected_peer_of_a_full_mesh_has_a_box() {
-        let paths = [Path::Ip, Path::Relay, Path::IpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
         for size in 2..=9 {
             let mesh = full_mesh(size, false, &paths);
             for width in [60, 80, 120] {
@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn a_line_of_the_selected_peer_has_no_stub_to_a_line_of_another() {
-        let paths = [Path::Ip, Path::Relay, Path::IpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
         let meshes = (2..=9).map(|size| full_mesh(size, false, &paths));
         for topology in meshes.chain([mock::at(60, 9)]) {
             let peers = (0..topology.peers.len()).map(Some);
@@ -887,10 +887,11 @@ mod tests {
 
     /// The links with no place off the other lines of their peer, on any part of their line: in
     /// most, two sideways lines are a row apart, and a box is 3 rows.
-    const NO_PLACE: [&str; 31] = [
+    const NO_PLACE: [&str; 34] = [
         "mesh 4@120 peer 3 link 5",
         "mesh 4@80 peer 3 link 5",
         "mesh 5@120 peer 4 link 9",
+        "mesh 5@80 peer 4 link 8",
         "mesh 6@120 peer 5 link 14",
         "mesh 6@60 peer 5 link 13",
         "mesh 6@60 peer 5 link 14",
@@ -905,6 +906,8 @@ mod tests {
         "mesh 8@60 peer 5 link 19",
         "mesh 8@60 peer 7 link 26",
         "mesh 8@60 peer 7 link 27",
+        "mesh 8@80 peer 6 link 16",
+        "mesh 8@80 peer 7 link 26",
         "mesh 9@120 peer 6 link 18",
         "mesh 9@120 peer 8 link 25",
         "mesh 9@120 peer 8 link 35",
@@ -923,7 +926,7 @@ mod tests {
 
     #[test]
     fn a_box_lies_on_another_line_of_the_selected_peer_only_with_no_other_place() {
-        let paths = [Path::Ip, Path::Relay, Path::IpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
         let meshes = (2..=9).map(|size| (format!("mesh {size}"), full_mesh(size, false, &paths)));
         let mocks = [3, 9, 20].map(|size| (format!("mock {size}"), mock::at(60, size)));
         let mut found = Vec::new();
@@ -2131,7 +2134,7 @@ mod tests {
 
     #[test]
     fn a_full_mesh_is_drawn_whole() {
-        for path in [Path::Ip, Path::Relay, Path::Webrtc, Path::IpRelay] {
+        for path in [Path::Udp, Path::Relay, Path::Webrtc, Path::UdpRelay] {
             assert_eq!(undrawn_meshes(&[path]), [], "{path:?}");
         }
     }
@@ -2139,7 +2142,7 @@ mod tests {
     #[test]
     fn a_full_mesh_of_several_paths_is_drawn_whole() {
         assert_eq!(
-            undrawn_meshes(&[Path::Ip, Path::Relay, Path::IpRelay]),
+            undrawn_meshes(&[Path::Udp, Path::Relay, Path::UdpRelay]),
             [],
             "each path of a peer has its own line"
         );

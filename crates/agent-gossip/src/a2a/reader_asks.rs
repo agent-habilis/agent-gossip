@@ -15,20 +15,24 @@ use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::served::READER_GET;
 use crate::a2a::tuning::POLL_WAITERS_CAP;
 
-const KIND_ORDER: [&str; 5] = ["ip", "webrtc", "multihop", "custom", "relay"];
+const KIND_ORDER: [&str; 5] = ["udp", "webrtc", "multihop", "custom", "relay"];
 
 // Built from the *active* addresses, not the one iroh selected: `remote_info`
 // cannot say which is selected, so a pair with both a direct path and the
-// relay live reads `ip+relay` rather than a guess.
+// relay live reads `udp+relay` rather than a guess.
 /// The `path` label of a `peers` row: the engine's selected path wins whenever it is known, so a
-/// link that stays on `ip` keeps the `ip` label even if `remote_info`'s active address list drops
+/// link that stays on `udp` keeps the `udp` label even if `remote_info`'s active address list drops
 /// the IP address and lists only the relay. Falls back to active addresses when the engine has no
 /// selected-path reading yet.
 pub(crate) fn peer_row_path(selected: PathLabel, active: &[TransportAddr]) -> Option<String> {
-    if selected != PathLabel::Unknown {
-        return Some(selected.as_str().to_owned());
+    match selected {
+        PathLabel::Unknown => path_label(active),
+        // The engine of this pin names the direct path `ip`.
+        PathLabel::Ip => Some("udp".to_owned()),
+        PathLabel::Webrtc | PathLabel::Multihop | PathLabel::Relay | _ => {
+            Some(selected.as_str().to_owned())
+        }
     }
-    path_label(active)
 }
 
 /// `None` with no active address: there is no connection.
@@ -42,7 +46,7 @@ pub(crate) fn path_label(active: &[TransportAddr]) -> Option<String> {
 
 fn kind_of(address: &TransportAddr) -> Option<&'static str> {
     match address {
-        TransportAddr::Ip(_) => Some("ip"),
+        TransportAddr::Ip(_) => Some("udp"),
         TransportAddr::Relay(_) => Some("relay"),
         TransportAddr::Custom(custom) => Some(match custom.id() {
             WEBRTC_TRANSPORT_ID => "webrtc",
@@ -288,7 +292,7 @@ mod tests {
         assert_eq!(row["nickname"], "twin", "the other fields stay");
     }
 
-    fn ip() -> TransportAddr {
+    fn udp() -> TransportAddr {
         TransportAddr::Ip(SocketAddr::from(([127, 0, 0, 1], 4433)))
     }
 
@@ -302,11 +306,11 @@ mod tests {
     }
 
     #[test]
-    fn selected_ip_path_stays_ip_when_active_addrs_lose_ip() {
+    fn selected_udp_path_stays_udp_when_active_addrs_lose_it() {
         assert_eq!(
             peer_row_path(PathLabel::Ip, &[relay()]),
-            Some("ip".to_owned()),
-            "the engine's selected ip path wins even when active addresses list only relay"
+            Some("udp".to_owned()),
+            "the engine's selected udp path wins even when active addresses list only relay"
         );
         assert_eq!(
             peer_row_path(PathLabel::Multihop, &[relay()]),
@@ -314,8 +318,8 @@ mod tests {
             "a selected multihop path wins over active relay addresses"
         );
         assert_eq!(
-            peer_row_path(PathLabel::Unknown, &[ip(), relay()]),
-            Some("ip+relay".to_owned()),
+            peer_row_path(PathLabel::Unknown, &[udp(), relay()]),
+            Some("udp+relay".to_owned()),
             "when the engine has no selected path yet, active addresses decide"
         );
     }
@@ -323,9 +327,9 @@ mod tests {
     #[test]
     fn labels_each_kind_of_active_address() {
         assert_eq!(
-            path_label(&[ip()]),
-            Some("ip".to_owned()),
-            "an ip path is labelled ip"
+            path_label(&[udp()]),
+            Some("udp".to_owned()),
+            "an IP address is labelled udp"
         );
         assert_eq!(
             path_label(&[relay()]),
@@ -352,8 +356,8 @@ mod tests {
     #[test]
     fn joins_several_kinds_in_a_fixed_order_without_repeats() {
         assert_eq!(
-            path_label(&[relay(), ip(), ip()]),
-            Some("ip+relay".to_owned()),
+            path_label(&[relay(), udp(), udp()]),
+            Some("udp+relay".to_owned()),
             "the labels of several hops are joined in order"
         );
         assert_eq!(
