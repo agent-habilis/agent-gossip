@@ -11,7 +11,8 @@ fn any_arrival() -> Arrival {
     }
 }
 
-/// The list takes a leg only while it has room, so no tally counts more than [`LEGS_MAX`].
+/// The list takes a leg only while it has room, so no tally counts more than [`LEGS_MAX`]:
+/// [`a_cancel_leaves_the_list_only_for_a_reason`] shows that 1 more leg keeps this.
 fn any_tally() -> LegTally {
     let tally = LegTally {
         awaited: kani::any(),
@@ -63,6 +64,11 @@ fn a_cancel_leaves_the_list_only_for_a_reason() {
     let arrival = any_arrival();
     let mut after = before;
     after.count(arrival);
+    let taken = usize::from(matches!(arrival, Arrival::Awaited | Arrival::Unknown));
+    assert!(
+        room(after) + taken == room(before),
+        "the list would hold more legs, or fewer, than the cap allows"
+    );
     let is_proven = before.is_proven || arrival == Arrival::Proven;
     let in_flight = before.awaited > 0 || arrival == Arrival::Awaited;
     kani::cover!(
