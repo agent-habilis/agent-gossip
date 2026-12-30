@@ -57,14 +57,15 @@ no mesh-id check:
 
 ```sh
 bun test        # unit — happy-dom, milliseconds
-bun run e2e     # end-to-end — headless Chrome, about a minute
+bun run e2e     # end-to-end — headless Chrome, about two minutes
 ```
 
 `bun run e2e` builds the site, serves it on a free port, and drives headless
 Chrome over the DevTools protocol with Bun's own WebSocket, so it needs no test
 library. It builds the bundle that ships: there is no test-only define. In its
 last section one browser creates a gossip, another joins it, and messages cross
-in both directions, so it needs the internet too. CI does not run it.
+in both directions, so it needs the internet too. CI runs it in the `browser` job
+of `ci.yml`.
 
 `--no-build` reuses `web/out/`. `CHROME` names the Chrome binary; without it the
 suite takes Google Chrome on macOS and `google-chrome` on Linux. The WebMCP cases
