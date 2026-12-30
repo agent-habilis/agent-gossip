@@ -12,7 +12,6 @@ use habilis_network::protocol::{
 };
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::mpsc;
-use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender};
 use tokio::time::Instant as TokioInstant;
 
@@ -23,6 +22,7 @@ use crate::a2a::extensions::{
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+use crate::a2a::send_outcome::SendOutcome;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label, last_result};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
@@ -257,6 +257,16 @@ struct QueuedLeg {
     leg: DeliveredLeg,
     /// Whether the send of the leg reached the peer. Resolved when the send has an outcome.
     delivered: Receiver<bool>,
+    /// The outcome as of the last poll. Read it with `poll_outcome`.
+    outcome: SendOutcome,
+}
+
+impl QueuedLeg {
+    /// The outcome of the send by now. Every reader asks here, so that none of them uses the verdict up.
+    fn poll_outcome(&mut self) -> SendOutcome {
+        self.outcome = self.outcome.after(&self.delivered.try_recv());
+        self.outcome
+    }
 }
 
 /// The legs at the head of one task queue whose send has an outcome, in order: the ones that the peer
@@ -264,18 +274,17 @@ struct QueuedLeg {
 fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)> {
     let mut ready = Vec::new();
     while let Some(head) = queue.front_mut() {
-        let delivered = match head.delivered.try_recv() {
-            Ok(delivered) => delivered,
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Closed) => false,
-        };
+        let outcome = head.poll_outcome();
+        if outcome == SendOutcome::Pending {
+            break;
+        }
         let Some(QueuedLeg {
             send_order, leg, ..
         }) = queue.pop_front()
         else {
             break;
         };
-        if delivered {
+        if outcome == SendOutcome::Delivered {
             ready.push((send_order, leg));
         }
     }
@@ -419,6 +428,7 @@ impl A2aApp {
                 send_order,
                 leg,
                 delivered,
+                outcome: SendOutcome::Pending,
             });
     }
 
@@ -445,9 +455,18 @@ impl A2aApp {
             .tasks
             .get(task_id)
             .map_or(0, |rec| rec.seqs.own_result());
-        let queued = self.own_legs.get(task_id).into_iter().flatten();
-        let waiting = queued.filter_map(|queued| task_record::own_result_seq(&queued.leg.echo));
-        waiting.fold(taken, u64::max)
+        let can_arrive = self.legs_that_can_arrive(task_id);
+        let results = can_arrive.filter_map(|leg| task_record::own_result_seq(&leg.echo));
+        results.fold(taken, u64::max)
+    }
+
+    /// The queued own legs of `task_id` that the peer got or can still get. A leg whose send failed can
+    /// stay in the queue behind a slow one, and it counts for nothing there.
+    fn legs_that_can_arrive(&mut self, task_id: &TaskId) -> impl Iterator<Item = &DeliveredLeg> {
+        let queued = self.own_legs.get_mut(task_id).into_iter().flatten();
+        queued.filter_map(|queued| {
+            (queued.poll_outcome() != SendOutcome::Failed).then_some(&queued.leg)
+        })
     }
 
     /// Remember that `ref_id` went to `to`, so its receipts can be checked.
@@ -470,13 +489,11 @@ impl A2aApp {
         let Some(queue) = self.own_legs.remove(task_id) else {
             return;
         };
-        for QueuedLeg {
-            leg, mut delivered, ..
-        } in queue
-        {
+        for mut queued in queue {
             // A leg whose send failed never reached the peer, and its agent heard so. An approval
             // proves only the result it approves, not a later leg that failed.
-            let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
+            let failed = queued.poll_outcome() == SendOutcome::Failed;
+            let leg = queued.leg;
             let is_proven = task_record::own_result_seq(&leg.echo).is_some_and(|seq| {
                 approved.is_some_and(|approved| approved.other_than(seq).is_none())
             });
@@ -489,12 +506,13 @@ impl A2aApp {
     /// Every phase that `task_id` can reach once the own legs still waiting on their delivery have
     /// a verdict: the record learns of a leg only as the peer gets it, and drops one whose send
     /// failed.
-    pub(crate) fn reachable_phases(&self, task_id: &TaskId) -> Option<ReachablePhases> {
+    pub(crate) fn reachable_phases(&mut self, task_id: &TaskId) -> Option<ReachablePhases> {
         let rec = self.tasks.get(task_id)?;
-        let queued = self.own_legs.get(task_id).into_iter().flatten();
-        let legs = queued.filter_map(|queued| task_record::own_phase_leg(&queued.leg.echo));
-        Some(legs.fold(ReachablePhases::of(rec.phase), |reachable, leg| {
-            reachable.with_queued(leg, rec.role)
+        let (phase, role) = (rec.phase, rec.role);
+        let can_arrive = self.legs_that_can_arrive(task_id);
+        let legs = can_arrive.filter_map(|leg| task_record::own_phase_leg(&leg.echo));
+        Some(legs.fold(ReachablePhases::of(phase), |reachable, leg| {
+            reachable.with_queued(leg, role)
         }))
     }
 

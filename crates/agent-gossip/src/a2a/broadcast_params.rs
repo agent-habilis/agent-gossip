@@ -2562,7 +2562,7 @@ pub(crate) async fn emit_agent_task_artifact(
 /// no place in a phase that the own legs still in flight can leave. A task with no record is
 /// left to the emitter, which says whether it ended or was never known.
 fn agent_leg_refusal(
-    app: &A2aApp,
+    app: &mut A2aApp,
     task_id: &crate::a2a::TaskId,
     leg: PhaseLeg,
 ) -> Option<anyhow::Error> {
@@ -4116,11 +4116,14 @@ mod other_peers_task_tests {
 mod agent_leg_refusal_tests {
     use std::time::Instant;
 
-    use habilis_network::protocol::{AuthorKey, Identity, MeshId, Message, MessageKind, Nickname};
+    use habilis_network::protocol::{
+        AuthorKey, Identity, MeshId, Message, MessageBody, MessageKind, Nickname,
+    };
     use tokio::sync::oneshot;
 
     use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
     use crate::a2a::approval_verdict::ApprovedResult;
+    use crate::a2a::status_update_params::StatusUpdateParams;
     use crate::a2a::task_phase::{PhaseLeg, TaskPhase, WorkWait};
     use crate::a2a::task_record::{self, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, wire};
@@ -4142,11 +4145,40 @@ mod agent_leg_refusal_tests {
             status_update_params::artifact_update(&MeshId::from("test"), task_id, "the result", 2);
         let body =
             status_update_params::payload_body(&artifact).expect("an artifact update serializes");
+        queue_leg(app, task_id, wire::ARTIFACT, body)
+    }
+
+    /// Queue leg 1 of the worker, a check-in.
+    fn queue_checkin(app: &mut A2aApp, task_id: &TaskId) -> oneshot::Sender<bool> {
+        queue_status(app, task_id, TaskState::Working, 1)
+    }
+
+    fn queue_status(
+        app: &mut A2aApp,
+        task_id: &TaskId,
+        state: TaskState,
+        seq: u64,
+    ) -> oneshot::Sender<bool> {
+        let params = StatusUpdateParams::new(task_id, state)
+            .with_note("builds")
+            .with_metadata(serde_json::json!({ "mesh:seq": seq }));
+        let update = status_update_params::status_update(&MeshId::from("test"), params);
+        let body = status_update_params::payload_body(&update)
+            .expect("the update holds only text and numbers");
+        queue_leg(app, task_id, wire::STATUS, body)
+    }
+
+    fn queue_leg(
+        app: &mut A2aApp,
+        task_id: &TaskId,
+        tag: &'static str,
+        body: MessageBody,
+    ) -> oneshot::Sender<bool> {
         let frame = Message::new_frame(
             &MeshId::from("test"),
             &Nickname::from("alice"),
             MessageKind::App {
-                tag: wire::app_tag(wire::ARTIFACT),
+                tag: wire::app_tag(tag),
                 to: Some(AuthorKey::from([0xb0; 32])),
                 corr: None,
             },
@@ -4206,6 +4238,95 @@ mod agent_leg_refusal_tests {
         }
     }
 
+    /// A leg whose send is slow keeps the legs behind it in the queue, and each of them can have its
+    /// verdict already. A failed one never reached the peer, so it is not named. To ask for the name does
+    /// not use a verdict up: the settlement still finds it.
+    #[test]
+    fn a_result_behind_a_slow_leg_is_named_by_its_verdict() {
+        for (verdict, approved, named, after) in [
+            (true, None, 2, TaskPhase::InReview),
+            (false, None, 0, TaskPhase::Working(WorkWait::Free)),
+            (false, Some(ApprovedResult::Seq(2)), 0, TaskPhase::InReview),
+        ] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let _slow = queue_checkin(&mut app, &task_id);
+            let sender = queue_result(&mut app, &task_id);
+            assert_eq!(app.last_own_result(&task_id), 2, "it can still arrive");
+            let _ = sender.send(verdict);
+            for read in 1..=2 {
+                assert_eq!(
+                    app.last_own_result(&task_id),
+                    named,
+                    "a send that ended with {verdict}, asked {read} times"
+                );
+            }
+            app.settle_own_legs_of(&task_id, approved);
+            assert_eq!(
+                app.tasks[&task_id].phase, after,
+                "the verdict {verdict} is still known, with {approved:?}"
+            );
+        }
+    }
+
+    /// The agent heard that its result failed and goes on with the work. The slow leg before the result
+    /// must not keep the task in review for it.
+    #[test]
+    fn a_failed_result_behind_a_slow_leg_refuses_no_later_leg() {
+        for (verdict, is_refused) in [(None, true), (Some(false), false)] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let _slow = queue_checkin(&mut app, &task_id);
+            let mut sender = Some(queue_result(&mut app, &task_id));
+            if let Some((sender, verdict)) = sender.take_if(|_| verdict.is_some()).zip(verdict) {
+                let _ = sender.send(verdict);
+            }
+            assert_eq!(
+                super::agent_leg_refusal(&mut app, &task_id, checkin()).is_some(),
+                is_refused,
+                "{verdict:?}"
+            );
+        }
+    }
+
+    /// The agent heard that its end failed and sends it again. The task is over on no side, so the slow
+    /// leg before the end must not make this node say that it is.
+    #[test]
+    fn a_failed_end_behind_a_slow_leg_can_be_sent_again() {
+        let (mut app, task_id) = app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+        let _slow = queue_checkin(&mut app, &task_id);
+        let _ = queue_status(&mut app, &task_id, TaskState::Completed, 2).send(false);
+        let completed = task_record::status_phase_leg(TaskState::Completed, Waiting::Nobody);
+        assert_eq!(
+            super::agent_leg_refusal(&mut app, &task_id, completed).map(|why| why.to_string()),
+            None,
+            "the first copy never reached the peer"
+        );
+    }
+
+    /// The same queue, when the slow leg arrives: the record takes the result only if it arrived too, and
+    /// the read before it changes nothing.
+    #[test]
+    fn a_result_enters_the_record_by_its_verdict_once_the_slow_leg_arrives() {
+        for (verdict, named, after) in [
+            (true, 2, TaskPhase::InReview),
+            (false, 0, TaskPhase::Working(WorkWait::Free)),
+        ] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let slow = queue_checkin(&mut app, &task_id);
+            let _ = queue_result(&mut app, &task_id).send(verdict);
+            assert_eq!(app.last_own_result(&task_id), named, "the slow leg waits");
+            let _ = slow.send(true);
+            assert_eq!(app.last_own_result(&task_id), named, "the slow leg arrived");
+            assert_eq!(app.own_legs_len(), 0, "nothing waits any more");
+            assert_eq!(
+                app.tasks[&task_id].phase, after,
+                "the record holds what the peer got"
+            );
+        }
+    }
+
     fn checkin() -> PhaseLeg {
         task_record::status_phase_leg(TaskState::Working, Waiting::Nobody)
     }
@@ -4225,7 +4346,7 @@ mod agent_leg_refusal_tests {
             "the record takes the result only once the initiator has it"
         );
         let refused =
-            super::agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+            super::agent_leg_refusal(&mut app, &task_id, checkin()).map(|error| error.to_string());
         assert!(
             refused
                 .as_deref()
@@ -4234,16 +4355,16 @@ mod agent_leg_refusal_tests {
         );
         let question = task_record::status_phase_leg(TaskState::InputRequired, Waiting::Nobody);
         assert!(
-            super::agent_leg_refusal(&app, &task_id, question).is_some(),
+            super::agent_leg_refusal(&mut app, &task_id, question).is_some(),
             "nor a question"
         );
         assert!(
-            super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_none(),
+            super::agent_leg_refusal(&mut app, &task_id, PhaseLeg::Result).is_none(),
             "a new result replaces the one in review"
         );
         let failed = task_record::status_phase_leg(TaskState::Failed, Waiting::Nobody);
         assert!(
-            super::agent_leg_refusal(&app, &task_id, failed).is_none(),
+            super::agent_leg_refusal(&mut app, &task_id, failed).is_none(),
             "an end is the worker's to send"
         );
     }
@@ -4252,9 +4373,9 @@ mod agent_leg_refusal_tests {
     /// no one, so it is refused with the tool that does the job.
     #[test]
     fn a_worker_leg_on_a_task_this_node_opened_is_refused() {
-        let (app, task_id) = app_with(TaskRole::Initiator, TaskPhase::Working(WorkWait::Free));
+        let (mut app, task_id) = app_with(TaskRole::Initiator, TaskPhase::Working(WorkWait::Free));
         let refused =
-            super::agent_leg_refusal(&app, &task_id, checkin()).map(|error| error.to_string());
+            super::agent_leg_refusal(&mut app, &task_id, checkin()).map(|error| error.to_string());
         assert!(
             refused
                 .as_deref()
@@ -4268,12 +4389,12 @@ mod agent_leg_refusal_tests {
     #[test]
     fn an_ended_task_refuses_every_leg_and_names_how_it_ended() {
         let completed = task_record::status_phase_leg(TaskState::Completed, Waiting::Nobody);
-        let (app, task_id) = app_with(
+        let (mut app, task_id) = app_with(
             TaskRole::Receiver,
             TaskPhase::of_state(TaskState::Completed),
         );
         let again =
-            super::agent_leg_refusal(&app, &task_id, completed).map(|error| error.to_string());
+            super::agent_leg_refusal(&mut app, &task_id, completed).map(|error| error.to_string());
         assert!(
             again
                 .as_deref()
@@ -4281,7 +4402,7 @@ mod agent_leg_refusal_tests {
             "{again:?}"
         );
         assert!(
-            super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_some(),
+            super::agent_leg_refusal(&mut app, &task_id, PhaseLeg::Result).is_some(),
             "no result after the end"
         );
     }
@@ -4353,7 +4474,7 @@ mod unconfirmed_leg_tests {
         /// The agent sends a status: the refusal, or the leg on its way.
         fn send(&mut self, state: TaskState) -> Result<InFlight, String> {
             let leg = task_record::status_phase_leg(state, Waiting::Nobody);
-            if let Some(why) = super::agent_leg_refusal(&self.worker_app, &self.task_id, leg) {
+            if let Some(why) = super::agent_leg_refusal(&mut self.worker_app, &self.task_id, leg) {
                 return Err(why.to_string());
             }
             self.last_seq += 1;
