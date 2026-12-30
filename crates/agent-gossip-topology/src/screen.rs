@@ -531,8 +531,9 @@ mod tests {
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
     use crate::layout::{Card, Label, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
+    use crate::panels::{state_text, tasks_of};
     use crate::source::Source;
-    use crate::topology::{Event as LogEvent, Link, Path, Task, Topology};
+    use crate::topology::{Event as LogEvent, Link, Path, Topology};
 
     /// The screen of the mock at `step` of its story, with its first gossip.
     fn shown_at(step: i32) -> Shown {
@@ -1229,8 +1230,8 @@ mod tests {
             assert!(wren.contains(&title), "{title}: {wren}");
         }
         for part in [
-            "<swift-wren> → <misty-owl>",
-            "<misty-owl> → <swift-wren>",
+            "🔄 <misty-owl> ",
+            "🔄 <quiet-river> ",
             // Another peer did it, but the task is one of the selected peer.
             "<misty-owl>    asks user",
             "<swift-wren>   quiet",
@@ -1494,35 +1495,81 @@ mod tests {
         assert!(detail.starts_with(&head), "{event:?}: {row}");
     }
 
+    /// The tasks box is the left one of its band.
+    fn task_cells(screen: &[String]) -> impl Iterator<Item = &str> {
+        screen.iter().filter_map(|row| row.split("││").next())
+    }
+
     #[test]
-    fn a_task_reads_as_one_pair_and_its_label_follows_the_longest_pair_in_view() {
+    fn a_task_row_names_only_the_other_party() {
+        let shown = shown_at(50);
+        let row_of = |selected, label: &str| {
+            shown.set_selected(selected);
+            let screen = frame(&shown, (160, 60));
+            let is_row = |cell: &&str| cell.starts_with("│ 🔄 ") && cell.contains(label);
+            let found = task_cells(&screen).find(is_row);
+            found
+                .expect("the story has this task at step 50")
+                .to_owned()
+        };
+        for (selected, label, name) in [
+            (None, "render the graph", "<swift-wren>"),
+            (None, "choose the edge routing", "<misty-owl>"),
+            // The selected peer does the one and sent the other.
+            (Some(4), "render the graph", "<misty-owl>"),
+            (Some(4), "choose the edge routing", "<misty-owl>"),
+        ] {
+            let row = row_of(selected, label);
+            assert!(row.starts_with(&format!("│ 🔄 {name} ")), "{row}");
+            let has_arrow = row.contains('→') || row.contains('←');
+            assert!(!has_arrow && row.matches('<').count() == 1, "{row}");
+        }
+    }
+
+    #[test]
+    fn the_columns_of_the_tasks_are_as_wide_as_the_rows_in_view() {
         let size = (100, 60);
         let shown = shown_at(20);
         for step in 20..mock::LENGTH {
             set_story(&shown, step, 9);
             let topology = mock::at(step, 9);
-            let in_view = topology.tasks.iter().take(5);
-            let pair = |task: &Task| {
-                let (sender, worker) = (topology.name(task.sender), topology.name(task.worker));
-                format!("{sender} → {worker}")
-            };
-            let widths = in_view.clone().map(|task| width::string_width(&pair(task)));
-            let longest = widths.max().expect("the story has tasks from step 20");
+            let in_view = tasks_of(&topology, None).into_iter().take(5);
+            let workers = in_view.clone().map(|task| topology.name(task.worker));
+            let name = workers.map(|name| width::string_width(&name)).max();
+            let states = in_view
+                .clone()
+                .map(|task| width::string_width(&state_text(task)));
+            let state = states.max();
+            let (name, state) = name.zip(state).expect("the story has tasks from step 20");
             let screen = frame(&shown, size);
             for task in in_view {
-                // An emoji takes two cells, and it is one character.
+                let worker = topology.name(task.worker);
                 let is_of_task =
-                    |row: &&String| row.contains(&pair(task)) && row.contains(task.label.text());
-                let row = screen.iter().find(is_of_task);
+                    |cell: &&str| cell.contains(&worker) && cell.contains(task.label.text());
+                let row = task_cells(&screen).find(is_of_task);
                 let row = row.unwrap_or_else(|| panic!("{task:?} at step {step}"));
-                let place = |part: &str| row.find(part).map(|byte| row[..byte].chars().count());
-                assert_eq!(
-                    place(task.label.text()),
-                    Some(4 + longest + 2 + 10 + 2),
-                    "{row}"
-                );
+                let byte = row
+                    .find(task.label.text())
+                    .expect("the row was found by it");
+                // The border, the padding and an emoji of two cells, which is one character.
+                let place = 2 + 2 + name + 2 + state + 2;
+                assert_eq!(row[..byte].chars().count(), place, "{row}");
             }
         }
+    }
+
+    #[test]
+    fn the_open_tasks_come_before_the_closed_ones() {
+        let topology = mock::at(mock::LENGTH - 1, 9);
+        let open = tasks_of(&topology, None)
+            .into_iter()
+            .map(|task| task.state.is_open());
+        let open: Vec<bool> = open.collect();
+        assert!(open.is_sorted_by(|left, right| left >= right), "{open:?}");
+        assert!(
+            open.contains(&false),
+            "the story has closed tasks by its end"
+        );
     }
 
     #[test]
@@ -1532,10 +1579,10 @@ mod tests {
             let screen = frame(&shown, (columns, 60));
             let found = screen
                 .into_iter()
-                .find(|row| row.contains("│ 🔄 <misty-owl> → "));
+                .find(|row| row.contains("│ 🔄 <swift-wren>  "));
             found.expect("the story has this task at step 50")
         };
-        let narrow = row_of(60);
+        let narrow = row_of(50);
         assert!(
             narrow.contains("… "),
             "the label gives its room first: {narrow}"
@@ -1544,7 +1591,7 @@ mod tests {
             narrow.ends_with("26s │"),
             "the age is still there: {narrow}"
         );
-        let narrower = row_of(55);
+        let narrower = row_of(46);
         assert!(!narrower.contains("26s"), "then the age goes: {narrower}");
     }
 

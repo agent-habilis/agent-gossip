@@ -27,10 +27,13 @@ pub(crate) const SIDES: Padding = Padding {
     bottom: 0,
     left: 1,
 };
-/// With fewer columns than this, a task has no age.
-const AGE_WIDTH: i32 = 56;
+/// The columns of a task row that are no nickname, state, label or age: the border and the padding
+/// of the box, the emoji and its space, and the two gaps around the state.
+const ROW_EDGES: i32 = 4 + 3 + 4;
+/// The age and the gap before it.
+const AGE_COLUMNS: i32 = 5;
+const LABEL_LEAST: i32 = 8;
 /// The columns of the state of a task: its bar.
-const STATE: u16 = 10;
 /// The columns of the longest action of an event, `asks user`.
 const ACTION: u16 = 9;
 /// With fewer columns than this, an event has no time.
@@ -121,7 +124,7 @@ pub(crate) fn dots(percent: i32) -> String {
 
 /// The bar of a task in work, or the name of another state, as `openBadge` of the plugins has it
 /// for the sender.
-fn state_text(task: &Task) -> String {
+pub(crate) fn state_text(task: &Task) -> String {
     let name = match task.state {
         TaskState::Working => match task.percent {
             Some(percent) => return dots(percent),
@@ -176,8 +179,11 @@ fn name_width(topology: &Topology) -> u16 {
 /// With a selected peer, only the tasks that it sent or received.
 pub(crate) fn tasks_of(topology: &Topology, focus: Option<usize>) -> Vec<&Task> {
     let all = topology.tasks.iter();
-    all.filter(|task| focus.is_none_or(|peer| task.is_of(peer)))
-        .collect()
+    let of_focus = all.filter(|task| focus.is_none_or(|peer| task.is_of(peer)));
+    let mut found: Vec<&Task> = of_focus.collect();
+    // The open ones first. The source gives the newest first, and the sort keeps that.
+    found.sort_by_key(|task| !task.state.is_open());
+    found
 }
 
 /// The closed tasks of all, or the selected peer.
@@ -194,22 +200,33 @@ pub(crate) fn tasks_title(topology: &Topology, focus: Option<usize>) -> Pill {
     }
 }
 
-/// The task list of the agent-gossip plugins (`layoutTaskRows`): the emoji, the peers, the
-/// state, and the label, in columns.
+/// The task list of the agent-gossip plugins (`layoutTaskRows`): the emoji, the other party, the
+/// state, and the label, in columns as wide as their widest row in view.
 pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick: i32) -> View {
     let all = tasks_of(topology, focus);
     let shown = all.iter().skip(room.skipped(all.len()));
-    let shown: Vec<&Task> = shown.take(room.entries()).copied().collect();
-    let ends = |task: &Task| (topology.name(task.sender), topology.name(task.worker));
-    // Of the tasks in view, not of all peers, so that the label gets the room.
-    let pairs = shown.iter().map(|task| pair_width(&ends(task)));
-    let pair = pairs.max().unwrap_or(0);
-    let has_age = room.columns >= AGE_WIDTH;
+    let shown = shown.take(room.entries()).map(|task| {
+        let name = topology.name(other_party(task, focus));
+        (*task, name)
+    });
+    let shown: Vec<(&Task, String)> = shown.collect();
+    let names = shown.iter().map(|(_, name)| columns_of(name));
+    let states = shown.iter().map(|(task, _)| columns_of(&state_text(task)));
+    let widest_name = names.max().unwrap_or(0);
+    let widest_state = states.max().unwrap_or(0);
+    // The age goes before the label is cut below its least width.
+    let fixed = ROW_EDGES + i32::from(widest_name) + i32::from(widest_state) + AGE_COLUMNS;
+    let label = room.columns - fixed;
+    let columns = Columns {
+        name: widest_name,
+        state: widest_state,
+        has_age: label >= LABEL_LEAST,
+    };
     let mut rows = Vec::new();
-    for (task, place) in shown.iter().zip(0..) {
+    for ((task, name), place) in shown.iter().zip(0..) {
         // The rows do not wave in step, and with no daemon nothing is live.
         let tick = topology.lost.map_or(tick + place * 7, |_| 0);
-        rows.push(task_row(task, &ends(task), (pair, has_age), tick));
+        rows.push(task_row(task, name, &columns, tick));
     }
     if rows.is_empty() {
         rows.push(text(Color::BrightBlack, "no tasks"));
@@ -218,19 +235,27 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
     panel(&title, room.height(), BOX_PADDING, rows)
 }
 
-/// The columns of `<sender> → <worker>`.
-fn pair_width((sender, worker): &(String, String)) -> u16 {
-    let columns =
-        width::string_width(sender) + width::string_width(" → ") + width::string_width(worker);
-    u16::try_from(columns).unwrap_or(0)
+/// The one who does the task, or, when that is the selected peer, the one who sent it.
+fn other_party(task: &Task, focus: Option<usize>) -> usize {
+    if focus == Some(task.worker) {
+        task.sender
+    } else {
+        task.worker
+    }
 }
 
-fn task_row(
-    task: &Task,
-    (sender, worker): &(String, String),
-    (pair, has_age): (u16, bool),
-    tick: i32,
-) -> View {
+fn columns_of(value: &str) -> u16 {
+    u16::try_from(width::string_width(value)).unwrap_or(0)
+}
+
+/// The widths of the columns of the task list.
+struct Columns {
+    name: u16,
+    state: u16,
+    has_age: bool,
+}
+
+fn task_row(task: &Task, name: &str, columns: &Columns, tick: i32) -> View {
     let value = state_text(task);
     let state = match task.state {
         TaskState::Done => text(Color::BrightGreen, &value),
@@ -243,23 +268,25 @@ fn task_row(
         | TaskState::Overdue => text(Color::BrightYellow, &value),
         TaskState::Waiting => wave(&value, Color::BrightBlack, tick),
     };
-    let (peer, plain, label) = if task.state.is_open() {
-        (Color::BrightBlue, Color::Inherit, Color::White)
+    let (peer, label) = if task.state.is_open() {
+        (Color::BrightBlue, Color::White)
     } else {
-        (Color::BrightBlack, Color::BrightBlack, Color::BrightBlack)
+        (Color::BrightBlack, Color::BrightBlack)
     };
-    let parts = vec![text(peer, sender), text(plain, "→"), text(peer, worker)];
-    let ends = vec![View::text(icon(task.state)), column(pair, row(1, parts))];
     let label = match task.label {
         TaskLabel::Hidden => Color::BrightBlack,
         TaskLabel::Named(_) | TaskLabel::Unnamed => label,
     };
+    let head = vec![
+        View::text(icon(task.state)),
+        column(columns.name, text(peer, name)),
+    ];
     let mut cells = vec![
-        row(1, ends),
-        column(STATE, state),
+        row(1, head),
+        column(columns.state, state),
         flexible(vec![text(label, task.label.text())]),
     ];
-    if has_age {
+    if columns.has_age {
         let age = task.age.map_or_else(|| "–".to_owned(), span);
         cells.push(text(Color::BrightBlack, &format!("{age:>3}")));
     }

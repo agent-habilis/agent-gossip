@@ -14,7 +14,7 @@ use crate::live_task::{self, LinkClaims, LiveTask, Told};
 /// The lines of the log that are kept: the oldest goes first. More than any screen shows.
 const LOG_LINES: usize = 200;
 
-/// The tasks of one snapshot, the ones to look at first.
+/// The tasks of one snapshot: the open ones first, the newest first.
 const TASKS_SHOWN: usize = 256;
 
 /// The tasks whose state is remembered, for the log. The one that was last heard of the longest
@@ -329,7 +329,7 @@ impl LiveTopology {
                 label: Some(label.as_str()),
             };
             let started = self.follow_task(&key, &news, moment);
-            let place = (live_task::rank(state), Reverse(started), key.digest);
+            let place = (claim.is_ended(), Reverse(started), key.digest);
             let task = Task {
                 label: self.label_of(label),
                 sender,

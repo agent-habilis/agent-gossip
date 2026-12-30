@@ -132,12 +132,3 @@ impl<Route: Copy> LinkClaims<Route> {
             .map(|(ends, (teller, path))| (ends, teller.as_str(), *path))
     }
 }
-
-/// The order of the screen: what waits on somebody, then the other open tasks, then the ended.
-pub(crate) fn rank(state: Shown) -> u8 {
-    match state {
-        Shown::Question | Shown::Result | Shown::WaitingUser | Shown::Parked | Shown::Overdue => 0,
-        Shown::Waiting | Shown::Working => 1,
-        Shown::Done | Shown::Failed | Shown::Canceled => 2,
-    }
-}
