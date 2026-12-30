@@ -4,7 +4,14 @@ fn any_ledger() -> SeqLedger {
     let sent: u64 = kani::any();
     let applied: u64 = kani::any();
     kani::assume(applied <= sent);
-    SeqLedger::at((sent, applied), kani::any())
+    let mut ledger = SeqLedger::at((sent, applied), kani::any());
+    ledger.missing_result = kani::any();
+    kani::assume(
+        ledger
+            .missing_result
+            .is_none_or(|seq| seq <= ledger.taken_in),
+    );
+    ledger
 }
 
 /// The state that a record holds is of a leg that was sent, after each step and for every seq.
@@ -22,6 +29,8 @@ fn no_step_applies_a_seq_that_was_not_sent() {
         4 => {
             ledger.apply_sent();
         }
+        5 => ledger.take_in_result(seq),
+        6 => ledger.miss_result(seq),
         _ => ledger.take_in(seq),
     }
     kani::cover!(step == 1 && ledger != before, "a seq goes back");
@@ -37,6 +46,56 @@ fn no_step_applies_a_seq_that_was_not_sent() {
     assert!(
         ledger.taken_in() >= before.taken_in(),
         "a replay would be news again"
+    );
+}
+
+/// The guard on the approval, as 1 step from any state. `shown` is the newest result that this node
+/// knows of, and `held` says whether it has its content. The step keeps the 2 in line with the
+/// ledger, so it holds for a task of any length.
+#[kani::proof]
+fn an_approval_is_of_a_result_that_this_node_holds() {
+    let mut ledger = any_ledger();
+    let mut shown: u64 = kani::any();
+    let mut held: bool = kani::any();
+    kani::assume(shown <= ledger.taken_in());
+    kani::assume(ledger.missing_result == (!held).then_some(shown));
+
+    let seq: u64 = kani::any();
+    let is_result: bool = kani::any();
+    let is_snapshot: bool = kani::any();
+    let is_new = ledger.judge(Some(seq)) == SeqVerdict::New(seq);
+    let is_late = is_result && !is_snapshot && ledger.is_missing_result(Some(seq));
+    if is_new && is_snapshot && is_result {
+        ledger.miss_result(seq);
+        (shown, held) = (seq, false);
+    } else if is_result && !is_snapshot && (is_new || is_late) {
+        ledger.take_in_result(seq);
+        (shown, held) = (seq, true);
+    } else if is_new {
+        ledger.take_in(seq);
+    }
+
+    kani::cover!(is_late, "a missing result arrives late");
+    kani::cover!(
+        is_new && !is_result && !held,
+        "a later leg leaves the result missing"
+    );
+    kani::cover!(is_new && is_result && held, "a newer result arrives");
+    assert!(
+        ledger.misses_result() != held,
+        "an approval would close the task on a result that nobody read"
+    );
+    assert!(
+        !held || !ledger.is_missing_result(Some(shown)),
+        "the agent would get 1 result 2 times"
+    );
+    assert!(
+        !(is_result && !is_snapshot && seq == shown) || held,
+        "a result that arrived would be dropped"
+    );
+    assert!(
+        ledger.missing_result == (!held).then_some(shown) && shown <= ledger.taken_in(),
+        "the next step starts from a different state"
     );
 }
 

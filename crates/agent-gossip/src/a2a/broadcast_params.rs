@@ -1974,6 +1974,11 @@ fn stamp_send_message(
                 rec.state().friendly_name()
             )));
         }
+        if message["metadata"][META_APPROVE] == true && rec.seqs.misses_result() {
+            return Err(RpcError::invalid_params(&format!(
+                "the result of task {named} never arrived, so there is nothing to approve yet: send a follow-up without approve, and ask the worker to send its result again"
+            )));
+        }
         // The record takes the seq when the follow-up was sent, not before: a failed send
         // consumes none.
         let seq = rec
@@ -4468,8 +4473,10 @@ mod approval_tests {
     use crate::a2a::a2a_app::A2aApp;
     use crate::a2a::rpc_error::PeerRef;
     use crate::a2a::task_phase::{TaskEnd, TaskPhase};
-    use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
-    use crate::a2a::{TaskId, TaskState};
+    use crate::a2a::task_record::{
+        self, ClosedTask, ReconcileParams, Snapshot, TaskRecord, TaskRole,
+    };
+    use crate::a2a::{TaskId, TaskState, Waiting};
 
     fn bob() -> CallPeer {
         CallPeer {
@@ -4510,6 +4517,65 @@ mod approval_tests {
             let stamped = stamp_send_message(&mut params, &bob(), &mut app);
             assert_eq!(stamped.is_ok(), admitted, "{phase:?}");
         }
+    }
+
+    /// A snapshot can show a result in review that never arrived. An approval would then close the
+    /// task on a result that the agent did not see, also when it approved an older one before.
+    #[test]
+    fn an_approval_waits_for_the_missing_result() {
+        for before in [TaskPhase::of_state(TaskState::Working), TaskPhase::Approved] {
+            let (mut app, task_id) = opened(before);
+            let gap = task_record::reconcile_initiator(
+                &mut app.tasks,
+                ReconcileParams {
+                    task_id: &task_id,
+                    peer_key: &AuthorKey::from([0xb0; 32]),
+                    snapshot: Snapshot {
+                        state: TaskState::InputRequired,
+                        seq: Some(3),
+                        progress: None,
+                        text: None,
+                        waiting: Waiting::Nobody,
+                        review: true,
+                    },
+                    now: Instant::now(),
+                    answers_latest: false,
+                },
+            );
+            assert!(gap.is_some(), "the agent hears that the result was lost");
+
+            let refused = stamp_send_message(&mut approval(&task_id), &bob(), &mut app)
+                .expect_err("the agent has no result to approve");
+            assert!(
+                refused.message.contains("send its result again"),
+                "the refusal says how to go on: {}",
+                refused.message
+            );
+            let mut follow_up = approval(&task_id);
+            follow_up["message"]["metadata"] = serde_json::json!({});
+            assert!(
+                stamp_send_message(&mut follow_up, &bob(), &mut app).is_ok(),
+                "the way out is a follow-up, so it must go"
+            );
+        }
+    }
+
+    /// The phase machine keeps a review for a message of the worker. No such message may go out: the
+    /// last seq of a worker in review must be that of its result, or the initiator misses the wrong
+    /// leg.
+    #[test]
+    fn a_worker_sends_no_message_into_a_task_that_it_serves() {
+        let (mut app, task_id) = opened(TaskPhase::InReview);
+        app.tasks
+            .get_mut(&task_id)
+            .expect("the test opened this task")
+            .role = TaskRole::Receiver;
+        let mut note = approval(&task_id);
+        note["message"]["metadata"] = serde_json::json!({});
+        assert!(
+            stamp_send_message(&mut note, &bob(), &mut app).is_err(),
+            "only the initiator sends messages into a task"
+        );
     }
 
     /// An approval of a task that already completed asks for the end it has: the call is answered

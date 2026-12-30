@@ -8,6 +8,9 @@ pub(crate) struct SeqLedger {
     sent: u64,
     applied: u64,
     taken_in: u64,
+    /// The seq of the result that a snapshot showed in review and that never arrived. It is never
+    /// above `taken_in`, and a newer result replaces it.
+    missing_result: Option<u64>,
 }
 
 /// Whether a leg of the peer is new to this node.
@@ -87,6 +90,33 @@ impl SeqLedger {
     pub(crate) fn take_in(&mut self, seq: u64) {
         self.taken_in = self.taken_in.max(seq);
     }
+
+    /// Count the result `seq` of the peer as taken in: this node holds the content of the result
+    /// that the task waits on.
+    pub(crate) fn take_in_result(&mut self, seq: u64) {
+        self.take_in(seq);
+        self.missing_result = None;
+    }
+
+    /// Count `seq` as taken in by a snapshot that shows a result in review. A snapshot carries no
+    /// result, so this node still misses it.
+    ///
+    /// The seq is that of the result: while the worker is in review, the last leg that its record
+    /// took is its last result.
+    pub(crate) fn miss_result(&mut self, seq: u64) {
+        self.take_in(seq);
+        self.missing_result = Some(seq);
+    }
+
+    /// Whether `seq` is that of the missing result. Its leg is no replay, whatever arrived since.
+    pub(crate) fn is_missing_result(self, seq: Option<u64>) -> bool {
+        seq.is_some() && seq == self.missing_result
+    }
+
+    /// Whether the last result that this node knows of never arrived.
+    pub(crate) fn misses_result(self) -> bool {
+        self.missing_result.is_some()
+    }
 }
 
 #[cfg(any(test, kani))]
@@ -98,6 +128,7 @@ impl SeqLedger {
             sent,
             applied,
             taken_in,
+            missing_result: None,
         }
     }
 }

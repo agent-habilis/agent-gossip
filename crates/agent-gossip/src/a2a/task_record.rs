@@ -558,6 +558,10 @@ pub(crate) fn apply_leg(
             .get(task_id)
             .is_some_and(|rec| rec.phase == TaskPhase::Approved && rec.peer_key == *peer_key);
     let fresh = mine || facts.kind == LegKind::Beat || verdict != SeqVerdict::Replay;
+    // A snapshot moved the task into review ahead of this result. The leg moves no phase then, and
+    // it is news, because it is the only copy of the content.
+    let late_result = !mine && facts.kind == LegKind::Artifact && seqs.is_missing_result(facts.seq);
+    let is_news = fresh || late_result;
     let reach = apply(
         tasks,
         &LegInfo {
@@ -590,9 +594,14 @@ pub(crate) fn apply_leg(
     if reach == Reach::Live
         && !mine
         && facts.kind != LegKind::Beat
-        && let (SeqVerdict::New(seq), Some(record)) = (verdict, tasks.get_mut(task_id))
+        && is_news
+        && let (Some(seq), Some(record)) = (facts.seq, tasks.get_mut(task_id))
     {
-        record.seqs.take_in(seq);
+        if facts.kind == LegKind::Artifact {
+            record.seqs.take_in_result(seq);
+        } else {
+            record.seqs.take_in(seq);
+        }
     }
     if reach == Reach::Live
         && mine
@@ -608,7 +617,7 @@ pub(crate) fn apply_leg(
             .get_mut(task_id)
             .is_some_and(|rec| asks_for_repair(rec, facts.seq, now));
     Applied {
-        news: fresh && !finished && reach != Reach::Unknown,
+        news: is_news && !finished && reach != Reach::Unknown,
         leg_news: if finished {
             LegNews::Quiet
         } else if approved_end {
@@ -1160,9 +1169,7 @@ pub(crate) fn reconcile_initiator(
     // A message of this node moves the worker's phase without a leg of the worker, so the answer
     // to this node's latest leg shows a phase that the seq alone cannot tell is new: one that
     // crossed a leg of the worker on the way, and only the worker's word can settle it. It is
-    // taken in quietly, since no leg of the worker was lost. A known loss on the other path: an
-    // answer with a newer seq that overtakes a large result still on its way moves the seq past
-    // it, so the result lands as a replay; the worker reworks on this node's message anyway.
+    // taken in quietly, since no leg of the worker was lost.
     if answers_latest && snapshot.seq == Some(rec.seqs.taken_in()) {
         rec.phase = rec.phase.after_answer(phase);
         return None;
@@ -1174,7 +1181,11 @@ pub(crate) fn reconcile_initiator(
     // the next beat with that seq asks again. A correct worker sends no such snapshot: its record
     // leaves the offer in the same step that gives it a seq to state.
     let phase = rec.phase.after_lost_legs(phase)?;
-    rec.seqs.take_in(seq);
+    if phase == TaskPhase::InReview {
+        rec.seqs.miss_result(seq);
+    } else {
+        rec.seqs.take_in(seq);
+    }
     // The answer to an approval shows the end that the approval asked for: no leg was lost, and the
     // agent already knows. Read before the end clears the review.
     let approved_end =
@@ -1822,7 +1833,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use habilis_network::protocol::messages::Authored;
-    use habilis_network::protocol::{AuthorKey, Identity, Message, Nickname, UnixSecs};
+    use habilis_network::protocol::{
+        AuthorKey, Identity, Message, MessageKind, Nickname, UnixSecs,
+    };
 
     use super::{
         IngestLegParams, LegInfo, LegKind, Reach, Review, TaskRecord, TaskRole, TaskState,
@@ -3222,6 +3235,114 @@ mod tests {
         );
     }
 
+    /// Take in a snapshot of the worker of `tid()` that shows a result in review at `seq`.
+    fn snapshot_in_review(tasks: &mut HashMap<TaskId, TaskRecord>, seq: u64) {
+        let snapshot = super::Snapshot {
+            review: true,
+            ..snapshot_at(TaskState::InputRequired, seq)
+        };
+        let notice = super::reconcile_initiator(
+            tasks,
+            super::ReconcileParams {
+                task_id: &tid(),
+                peer_key: &peer_key("calm-otter"),
+                snapshot,
+                now: Instant::now(),
+                answers_latest: false,
+            },
+        );
+        assert!(notice.is_some(), "the agent hears that a result was lost");
+    }
+
+    /// Only the result itself fills the gap: another leg with its seq brings no content.
+    #[test]
+    fn a_check_in_with_the_seq_of_the_missing_result_is_no_news() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        snapshot_in_review(&mut tasks, 7);
+
+        let applied = receive(&mut tasks, &seq_leg(Waiting::Nobody, 7));
+
+        assert!(!applied.news, "the agent would see a replay");
+        assert!(
+            tasks[&tid()].seqs.is_missing_result(Some(7)),
+            "the result is still missing"
+        );
+    }
+
+    /// The answer of the worker can overtake a large result. The snapshot moves the task into
+    /// review with no result, so the leg that carries it is still the only copy that the agent gets.
+    #[test]
+    fn a_result_that_a_snapshot_overtook_is_news_once() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        snapshot_in_review(&mut tasks, 7);
+
+        assert!(
+            !receive(&mut tasks, &seq_leg(Waiting::Nobody, 7)).news,
+            "only a result can be the missing result"
+        );
+        assert!(
+            !receive(&mut tasks, &artifact_leg(6)).news,
+            "an older result is not the one in review"
+        );
+        assert!(
+            receive(&mut tasks, &artifact_leg(7)).news,
+            "the agent never got this result"
+        );
+        assert_eq!(
+            tasks[&tid()].phase,
+            TaskPhase::InReview,
+            "the result is the one that the task already waits on"
+        );
+        assert!(
+            !receive(&mut tasks, &artifact_leg(7)).news,
+            "the second copy is a replay"
+        );
+    }
+
+    /// The agent asked for the result again, and the first copy arrives after that. It shows the
+    /// result, and the task stays with the worker, which works on the follow-up.
+    #[test]
+    fn a_missing_result_that_arrives_after_the_follow_up_moves_no_phase() {
+        let now = Instant::now();
+        let mut tasks = working_task_we_opened(now);
+        snapshot_in_review(&mut tasks, 7);
+        super::note_follow_up_sent(&mut tasks, &tid(), &peer_key("calm-otter"), (2, now));
+
+        assert!(
+            receive(&mut tasks, &artifact_leg(7)).news,
+            "the agent never got this result"
+        );
+        assert_eq!(
+            tasks[&tid()].state(),
+            TaskState::Working,
+            "the worker has the follow-up to answer"
+        );
+    }
+
+    /// A bystander cannot hand in the missing result of another worker.
+    #[test]
+    fn a_missing_result_is_taken_only_from_its_worker() {
+        let now = Instant::now();
+        let mut tasks = working_task_we_opened(now);
+        snapshot_in_review(&mut tasks, 7);
+        let forged = super::Leg {
+            task_id: &tid(),
+            peer_key: &peer_key("bystander"),
+            peer: None,
+            source: super::LegSource::Frame(&authored_by("bystander", &artifact_leg(7))),
+            mine: false,
+            now,
+        };
+        assert!(
+            !super::apply_leg(&mut tasks, &closed(), forged).news,
+            "a stranger speaks for no worker"
+        );
+        assert!(
+            receive(&mut tasks, &artifact_leg(7)).news,
+            "the forged leg did not use up the place of the real one"
+        );
+    }
+
     /// An end that no leg of the worker carried has no words of the worker. The text of the last
     /// check-in would read as the reason of the end.
     #[test]
@@ -3698,6 +3819,152 @@ mod tests {
             rec.status_text.as_deref(),
             Some("the disk is full"),
             "an answer about the ended task gives its reason, not an older check-in"
+        );
+    }
+
+    /// Record an own leg of the worker of `tid()`: a status, or a result when there is no `status`.
+    fn ingest_own(tasks: &mut HashMap<TaskId, TaskRecord>, status: Option<TaskState>, seq: u64) {
+        let mut frame = status.map_or_else(
+            || artifact_leg(seq),
+            |state| raw_status_frame(state, Some(serde_json::json!({ "mesh:seq": seq }))),
+        );
+        if let MessageKind::App { to, .. } = &mut frame.kind {
+            *to = Some(peer_key("calm-otter"));
+        }
+        super::ingest(
+            tasks,
+            IngestLegParams {
+                frame: &authored_by("worker-bot", &frame),
+                task_id: &tid(),
+                mine: true,
+                now: Instant::now(),
+            },
+        );
+    }
+
+    /// The initiator reads the seq of a snapshot in review as the seq of the result that it misses.
+    /// Each order of 3 own legs must keep that true.
+    #[test]
+    fn a_snapshot_in_review_carries_the_seq_of_the_last_result() {
+        // A check-in, a question and a result.
+        let kinds = [
+            Some(TaskState::Working),
+            Some(TaskState::InputRequired),
+            None,
+        ];
+        let mut reviews = 0;
+        for code in 0..27_usize {
+            let order = [code / 9, code / 3 % 3, code % 3].map(|digit| kinds[digit]);
+            let mut tasks = task_we_serve(Instant::now());
+            let mut last_result = None;
+            for (seq, status) in (1..).zip(order) {
+                ingest_own(&mut tasks, status, seq);
+                last_result = status.map_or(Some(seq), |_| last_result);
+                let rec = &tasks[&tid()];
+                let in_review = rec.phase == TaskPhase::InReview;
+                reviews += usize::from(in_review);
+                assert!(
+                    !in_review || Some(rec.seqs.applied()) == last_result,
+                    "{order:?}: the initiator would miss a leg that is no result"
+                );
+            }
+        }
+        assert_eq!(reviews, 27, "each of the 27 results leads to a review");
+    }
+
+    /// An initiator, with what it must know of the results of its worker.
+    struct Reviewer {
+        tasks: HashMap<TaskId, TaskRecord>,
+        newest: Option<u64>,
+        held: Option<u64>,
+        lost: Option<u64>,
+    }
+
+    impl Reviewer {
+        fn receive_result(&mut self, seq: u64) {
+            if receive(&mut self.tasks, &artifact_leg(seq)).news {
+                self.held = Some(seq);
+            }
+        }
+
+        fn receive_late(&mut self) {
+            if let Some(late) = self.lost.take() {
+                let is_only_copy = self.newest == Some(late);
+                self.receive_result(late);
+                assert_eq!(
+                    self.held == Some(late),
+                    is_only_copy,
+                    "result {late} reaches the agent, unless a newer one took its place"
+                );
+            }
+        }
+
+        fn step(&mut self, event: usize, seq: u64) {
+            match event {
+                0 => {
+                    self.newest = Some(seq);
+                    self.receive_result(seq);
+                }
+                1 => {
+                    receive(&mut self.tasks, &seq_leg(Waiting::Nobody, seq));
+                }
+                2 => {
+                    snapshot_in_review(&mut self.tasks, seq);
+                    self.newest = Some(seq);
+                    self.lost = Some(seq);
+                }
+                3 => {
+                    super::reconcile_initiator(
+                        &mut self.tasks,
+                        super::ReconcileParams {
+                            task_id: &tid(),
+                            peer_key: &peer_key("calm-otter"),
+                            snapshot: snapshot_at(TaskState::Working, seq),
+                            now: Instant::now(),
+                            answers_latest: false,
+                        },
+                    );
+                }
+                4 => super::note_follow_up_sent(
+                    &mut self.tasks,
+                    &tid(),
+                    &peer_key("calm-otter"),
+                    (seq + 1, Instant::now()),
+                ),
+                _ => self.receive_late(),
+            }
+        }
+    }
+
+    /// Each sequence of 4 events on the real functions: in review, this node holds the newest result
+    /// that it knows of, or it knows that this result is missing.
+    #[test]
+    fn in_review_the_result_is_here_or_known_to_be_missing() {
+        let (mut here, mut missing) = (0, 0);
+        for code in 0..6_usize.pow(4) {
+            let events = [code / 216, code / 36 % 6, code / 6 % 6, code % 6];
+            let mut node = Reviewer {
+                tasks: working_task_we_opened(Instant::now()),
+                newest: None,
+                held: None,
+                lost: None,
+            };
+            for (seq, event) in (1..).zip(events) {
+                node.step(event, seq);
+                let rec = &node.tasks[&tid()];
+                let in_review = rec.phase == TaskPhase::InReview;
+                let is_here = node.held == node.newest;
+                here += usize::from(in_review && is_here);
+                missing += usize::from(in_review && !is_here);
+                assert!(
+                    !in_review || is_here != rec.seqs.misses_result(),
+                    "{events:?}: an approval is open for a result that is here, and only then"
+                );
+            }
+        }
+        assert!(
+            here > 0 && missing > 0,
+            "the sequences reach a review of both kinds"
         );
     }
 

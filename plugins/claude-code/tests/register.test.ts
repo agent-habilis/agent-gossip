@@ -1096,6 +1096,13 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
   expect(prompt).toContain('failed');
 });
 
+test('a task_gap in review says that the result is missing, and a question does not', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const gap = { seq: 1, event: 'task_gap', task_id: 't-1', peer: 'dave-oak', state: 'input-required', is_visible: false, wakes: true };
+  expect(formatPushPrompt(room, [{ ...gap, review: true }]), 'the agent must not approve a result that it never got').toContain('do not approve');
+  expect(formatPushPrompt(room, [{ ...gap, text: 'which port?' }]), 'a question has its own words').not.toContain('approve');
+});
+
 test('a waking task_overdue asks Claude to act, and a quiet one stays a transcript line', () => {
   const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
   const overdue = (seq: number, fields: Record<string, unknown>) => ({

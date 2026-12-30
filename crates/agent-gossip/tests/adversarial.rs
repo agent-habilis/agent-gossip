@@ -607,6 +607,67 @@ async fn working_task(tag: &str) -> (InProcNode, InProcNode, TaskId) {
     (initiator, worker, task_id)
 }
 
+/// A result that the overlay loses moves the sender into review by the beat that follows. An
+/// approval of it is refused, because it would close the task on a result that nobody read. The
+/// follow-up asks for the result again, and that one can be approved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_result_is_approved_only_after_it_arrived() {
+    let (mut initiator, worker, task_id) = working_task("adv-lost-result").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "the first copy").await;
+    let told = initiator
+        .wait_for(Duration::from_secs(120), |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, OutputEvent::TaskGap { notice } if notice.review))
+        })
+        .await;
+    assert!(told, "no beat showed the lost result");
+
+    let worker_nick = worker.nickname.clone();
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        initiator.session.mesh_id(),
+        Some(&task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = json!({ "mesh:approve": true });
+    let approval = json!({ "message": message });
+    let blind = initiator
+        .a2a_call(&worker_nick, "SendMessage", approval.clone())
+        .await;
+    assert_eq!(
+        blind["error"]["code"], -32602,
+        "the sender never got the result that it approves: {blind}"
+    );
+
+    initiator
+        .task_message(&worker_nick, &task_id, "send the result again")
+        .await;
+    worker.task_artifact(&task_id, "the second copy").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "the second copy never arrived"
+    );
+    let approved = initiator
+        .a2a_call(&worker_nick, "SendMessage", approval)
+        .await;
+    assert_eq!(
+        approved["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "a result that arrived is approved as before: {approved}"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
 /// A failure that the overlay loses is sent again when the sender beats. The words of the worker
 /// must come with it: they are the only reason that the sender gets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -828,8 +828,8 @@ COMMANDS
                   no wake of yours for that end. Its text is only a note for
                   the record (default "approved"): it cannot ask for anything.
                   --approve on a task whose result does not wait on your
-                  review is refused with -32602, and --approve beside --params
-                  is refused. An approval that is lost
+                  review, or whose result never arrived, is refused with
+                  -32602, and --approve beside --params is refused. An approval that is lost
                   leaves the task working, so the overdue alarm raises it;
                   --approve may then be sent again. --approve on a task that
                   already completed is answered with the task, and nothing
@@ -1934,8 +1934,8 @@ JSON EVENTS
               lost: answer it with a follow-up on the task, or read the task
               with GetTask or ask the worker what it needs when there is no
               text. With review true, the task waits for review with no
-              result: send a follow-up on the task asking the worker to
-              resend its result. With a state that ends the task, the
+              result: do not approve it. Send a follow-up on the task asking
+              the worker to resend its result. With a state that ends the task, the
               catch-up found the task already ended, and the reader handles
               it as the event of that state.
 
@@ -1946,9 +1946,14 @@ JSON EVENTS
               result is not repaired by the daemon. The snapshot moves the
               mesh:seq of the worker, as the sender sees it, up to the seq of
               the snapshot, so a leg of the worker still on its way with a seq
-              at or below that is dropped whole when it arrives. This is a
-              known limit. When the task waits for review with no result, send
-              a follow-up on the task asking the worker to resend its result.
+              at or below that is dropped whole when it arrives. The one
+              exception is the result that the task waits on: if it still
+              arrives, it is shown like any result. Until then an approval is
+              refused with -32602, because it would close the task on a result
+              that nobody read. Send a follow-up on the task asking the worker
+              to resend its result. A known limit: when an older result is
+              there and a newer one was lost, an approval that leaves before
+              the next beat of the worker closes the task on the newer one.
               A task that ended takes no follow-up: when it ended with no
               result, open a new task to the worker that asks it to resend the
               result of the task with that id. A peer that keeps beating on a

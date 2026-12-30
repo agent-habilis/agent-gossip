@@ -418,6 +418,7 @@ export function formatEventLine(ev: SurfacedEvent): string {
 export const WORKER_TASK_CUE = '[worker: task_status / task_artifact; an approval closes the task for you]';
 export const INITIATOR_TASK_CUE = '[reply: a2a_call with task_id]';
 export const RESULT_CUE = '[review: a2a_call with task_id and approve: true closes it; to ask for changes, a follow-up without it]';
+export const LOST_RESULT_CUE = '[the result was lost: do not approve; a2a_call with task_id asks the worker to send it again]';
 // The cues of an overdue alarm. A follow-up from the initiator's agent is what usually unsticks a
 // quiet worker; on the last nudge the user decides, and a task that was never picked up gets its ask
 // again on the same task, since a new one would leave the first open.
@@ -474,8 +475,9 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
       lines.push(`💬 task parked from ${formatNickRef(ev.peer ?? ev.author)} in ${where} (task_id=${ev.task_id ?? ''}) ${PARKED_CUE}${note}`);
     } else if (ev.event === 'checkin_due' || ev.event === 'task_gap') {
       const state = ev.state ? `, state=${ev.state}` : '';
+      const cue = ev.event === 'task_gap' && ev.review ? ` ${LOST_RESULT_CUE}` : '';
       const text = ev.text ? `: ${ev.text}` : '';
-      lines.push(`${formatEventLine(ev)} in ${where} (task_id=${ev.task_id ?? ''}${state})${text}`);
+      lines.push(`${formatEventLine(ev)} in ${where} (task_id=${ev.task_id ?? ''}${state})${cue}${text}`);
     } else if (ev.event === 'message') {
       // The room names where the chat came from, so the agent answers there and not in this chat. It goes
       // first: the daemon's line ends with the body, where it would read as the peer's words.
