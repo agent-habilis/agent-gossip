@@ -829,13 +829,17 @@ async fn an_approval_of_result_1_does_not_close_the_task_on_result_2() {
         "the worker refuses it, not the sender's own node: {answer}"
     );
 
+    // The refusal makes this node ask the worker for the task, and only the answer can tell it in
+    // 10 s: a beat could tell it too, but the next one leaves 30 s after the last leg of the worker.
+    let refused = Instant::now();
     let told = initiator
-        .wait_for(MSG_TIMEOUT, |events| {
+        .wait_for(Duration::from_secs(10), |events| {
             events
                 .iter()
                 .any(|event| matches!(event, OutputEvent::TaskGap { notice } if notice.review))
         })
         .await;
+    println!("the sign: {told}, {} ms", refused.elapsed().as_millis());
     assert!(told, "the sender hears at once that result 2 was lost");
 
     initiator.leave().await;

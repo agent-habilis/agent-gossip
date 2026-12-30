@@ -157,9 +157,9 @@ pub(crate) struct A2aApp {
     /// holds one frame's pushes at most.
     owed_ends: Vec<(TaskId, AuthorKey)>,
     pub(crate) unconfirmed_cancels: UnconfirmedCancels,
-    /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
-    /// the receive path asks each worker for its task after the frame that showed it, so the Vec
-    /// holds one frame's pushes at most.
+    /// Tasks that a frame put in doubt, with the key of the worker: a beat showed a leg that never
+    /// arrived, or the worker refused an approval. The receive path asks each worker for its task
+    /// after that frame, so the Vec holds one frame's pushes at most.
     to_ask: Vec<(TaskId, AuthorKey)>,
     /// The localhost A2A JSON-RPC binding's bound port + bearer token, set by
     /// [`serve_a2a`](Self::serve_a2a) when `--a2a-serve` is on. `None` (the

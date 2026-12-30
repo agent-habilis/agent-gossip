@@ -56,10 +56,17 @@ impl NodeApp for A2aApp {
         let tag = message.kind.app_tag().map(AppTag::as_str);
         if tag == Some(wire::REQ) || tag == Some(wire::RESP) {
             handle_a2a_rpc(message, state, self, context).await;
+            // The refusal of an approval makes this node ask for the task, and no other frame has to
+            // come after it.
+            ask_workers(self, state, context).await;
             return false;
         }
         let routed = route_content(message, surfaceable, self, context);
-        answer_beats(self, state, context).await;
+        ask_workers(self, state, context).await;
+        // A beat of a peer that is still at work on a task that this node ended: send the end again.
+        if self.owes_ends() {
+            task_record::send_owed_ends(state, self, context).await;
+        }
         if routed.fresh_for_us {
             let receipt = Receipt {
                 ref_id: message.id.as_str().to_owned(),
@@ -599,10 +606,9 @@ fn surface_receipt(message: &Authored, app: &mut A2aApp) {
     });
 }
 
-/// Do what the beat of the frame just handled calls for. A beat of a worker that shows a leg that
-/// never arrived makes this node ask the worker for its task, and a beat of a peer that is still at
-/// work on a task that this node ended makes it send the end again. Everything else is plumbing.
-async fn answer_beats(app: &mut A2aApp, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
+/// Ask the workers for the tasks that the frame just handled put in doubt: a beat shows a leg that
+/// never arrived, or the worker refused an approval.
+async fn ask_workers(app: &mut A2aApp, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
     for (task_id, peer_key) in app.take_to_ask() {
         let (reply_tx, mut reply_rx) = oneshot::channel();
         broadcast_params::broadcast_a2a_call(
@@ -627,9 +633,6 @@ async fn answer_beats(app: &mut A2aApp, state: &mut EventLoopState, context: &Ha
         if reply_rx.try_recv().is_ok() {
             task_record::forget_ask(&mut app.tasks, &task_id);
         }
-    }
-    if app.owes_ends() {
-        task_record::send_owed_ends(state, app, context).await;
     }
 }
 
