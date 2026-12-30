@@ -25,7 +25,7 @@ use crate::a2a::task_phase::TaskPhase;
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, ipc_command, rpc_error, served,
-    status_update_params, task_record, tuning, wire,
+    status_update_params, task_record, telemetry_report, tuning, wire,
 };
 use crate::cli::bell;
 use crate::emission;
@@ -916,6 +916,13 @@ async fn handle_a2a_req(
                             "bell": bell,
                             "last_poll_secs_ago": last_poll_secs_ago,
                         }))
+                    }
+                    Served::TelemetryGet => {
+                        if app.telemetry_budget.admit(requester_key, Instant::now()) {
+                            telemetry_report::answer(state, app, context.mesh)
+                        } else {
+                            Err(RpcError::too_many_asks(served::TELEMETRY_GET))
+                        }
                     }
                     Served::Reject(error) => Err(error),
                 }

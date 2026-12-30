@@ -10,6 +10,9 @@ use crate::a2a::role::Role;
 /// The internal method `peers` uses to ask a peer whether it has a reader.
 pub(crate) const READER_GET: &str = "mesh/reader.get";
 
+/// The internal method that the screen of a gossip uses to ask a peer what it is at.
+pub(crate) const TELEMETRY_GET: &str = "mesh/telemetry.get";
+
 /// What a classified gossip request resolves to.
 ///
 /// The localhost JSON-RPC binding (`--a2a-serve`) is bearer-authenticated and
@@ -37,6 +40,9 @@ pub(crate) enum Served {
     /// A `mesh/reader.get` ask: answered from memory and the bell lock, with
     /// no event and no ring entry.
     ReaderGet,
+    /// A `mesh/telemetry.get` ask: what this node itself is at, with no event, no ring entry and
+    /// no record.
+    TelemetryGet,
     /// Not permitted over gossip (unknown method, or one that would author on
     /// the caller's behalf).
     Reject(RpcError),
@@ -145,6 +151,9 @@ pub(crate) fn classify(
             }
         }
         READER_GET => Served::ReaderGet,
+        // The one answer about tasks that goes to a member with no part in them. It names a task
+        // by a one-way digest only, so it gives no handle to a task.
+        TELEMETRY_GET => Served::TelemetryGet,
         // Authoring global state on the caller's behalf, or anything else.
         "mesh/state.merge" | "mesh/meta.merge" => Served::Reject(RpcError::not_permitted(method)),
         other => Served::Reject(RpcError::method_not_found(other)),
@@ -364,7 +373,8 @@ mod tests {
                 Served::Op(_)
                 | Served::Ingest(_)
                 | Served::ShardRepair { .. }
-                | Served::ReaderGet => {
+                | Served::ReaderGet
+                | Served::TelemetryGet => {
                     panic!("expected a rejection")
                 }
             };

@@ -17,10 +17,10 @@ use tokio::sync::oneshot::{Receiver, Sender};
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
+use crate::a2a::ask_budget::{AskBudget, REPAIR_LIMITS, TELEMETRY_LIMITS};
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
-use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::role::Role;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
@@ -212,7 +212,8 @@ pub(crate) struct A2aApp {
     pub(crate) sent_refs: BoundedFifoSet<(String, AuthorKey)>,
     /// How many `shard/repair` asks we serve in a window, by member and in all. The table holds
     /// at most 32 keys and is cleared every 5 s, so it needs no other bound.
-    pub(crate) repair_budget: RepairBudget,
+    pub(crate) repair_budget: AskBudget,
+    pub(crate) telemetry_budget: AskBudget,
     /// How many cached shard frames this node re-sent to requesters. Adversarial-suite only: it
     /// proves that a repair ask was served, whatever else delivers the body.
     #[cfg(feature = "adversarial")]
@@ -336,7 +337,8 @@ impl A2aApp {
             next_own_leg: 0,
             unsent_legs: Vec::new(),
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
-            repair_budget: RepairBudget::new(Instant::now()),
+            repair_budget: AskBudget::new(REPAIR_LIMITS, Instant::now()),
+            telemetry_budget: AskBudget::new(TELEMETRY_LIMITS, Instant::now()),
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
             #[cfg(feature = "adversarial")]

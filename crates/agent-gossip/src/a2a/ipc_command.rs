@@ -27,7 +27,7 @@ use crate::a2a::role::Role;
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
-use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
+use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt, telemetry_asks};
 use crate::emission;
 
 /// Command sent from CLI to the running server over IPC. App-side because its
@@ -109,6 +109,9 @@ pub(crate) enum IpcCommand {
     /// task sender's target picker and nickname validation.
     #[serde(rename = "peers")]
     Peers { mesh: MeshId },
+    /// Ask the peers of these keys, in hex, what each is at, for the screen of a gossip.
+    #[serde(rename = "telemetry")]
+    Telemetry { mesh: MeshId, keys: Vec<AuthorKey> },
     /// Apply an RFC 7386 JSON Merge Patch to the mesh's shared state. `merge` is
     /// a JSON object merged into the document (a scalar, an array or `null` at
     /// the top level is refused; an object deep-merges, `null` deletes a key,
@@ -182,6 +185,7 @@ impl Addressed for IpcCommand {
             | IpcCommand::A2aStatus { mesh, .. }
             | IpcCommand::A2aArtifact { mesh, .. }
             | IpcCommand::Peers { mesh }
+            | IpcCommand::Telemetry { mesh, .. }
             | IpcCommand::StateMerge { mesh, .. }
             | IpcCommand::StateGet { mesh }
             | IpcCommand::MetaMerge { mesh, .. }
@@ -215,6 +219,7 @@ impl IpcCommand {
             | IpcCommand::TaskList { .. }
             | IpcCommand::Ping { .. }
             | IpcCommand::Peers { .. }
+            | IpcCommand::Telemetry { .. }
             | IpcCommand::StateGet { .. }
             | IpcCommand::MetaGet { .. }
             | IpcCommand::Topology { .. }
@@ -501,6 +506,19 @@ impl IpcRequest<'_> {
         true
     }
 
+    async fn telemetry(self, keys: Vec<AuthorKey>) -> bool {
+        let Self {
+            resp_tx,
+            state,
+            app,
+            context,
+            ..
+        } = self;
+        let asks = telemetry_asks::ask_telemetry(keys, state, app, context).await;
+        asks.answer(resp_tx);
+        false
+    }
+
     async fn peers(self) -> bool {
         let Self {
             resp_tx,
@@ -743,6 +761,7 @@ pub(crate) async fn handle_ipc_command(
             request.task_artifact(task_id, text, file).await
         }
         IpcCommand::Peers { mesh: _ } => request.peers().await,
+        IpcCommand::Telemetry { mesh: _, keys } => request.telemetry(keys).await,
         IpcCommand::StateMerge { mesh: _, merge } => request.merge(Channel::State, merge).await,
         IpcCommand::StateGet { mesh: _ } => request.state_get(),
         IpcCommand::MetaMerge { mesh: _, merge } => request.merge(Channel::Meta, merge).await,

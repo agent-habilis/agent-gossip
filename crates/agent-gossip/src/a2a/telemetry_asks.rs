@@ -1,0 +1,104 @@
+use std::time::Duration;
+
+use habilis_network::embed::{EventLoopState, HandlerCtx};
+use habilis_network::protocol::AuthorKey;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tokio::time::Instant as TokioInstant;
+
+use crate::a2a::a2a_app::{A2aApp, A2aResponder};
+use crate::a2a::broadcast_params::{BroadcastA2aCallParams, broadcast_a2a_call};
+use crate::a2a::rpc_error::PeerRef;
+use crate::a2a::served::TELEMETRY_GET;
+use crate::a2a::telemetry_report::{LINKS_MAX, TASKS_MAX, TelemetryReport};
+use crate::a2a::tuning::POLL_WAITERS_CAP;
+
+/// The most peers that one command asks. The asker sends the rest in its next command, so that
+/// real `a2a call`s keep the other half of the waiter registry.
+pub(crate) const BATCH_MAX: usize = POLL_WAITERS_CAP / 2 - 1;
+
+/// How long the asks of one command wait for their answers, all together.
+pub(crate) const ASK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Asks that are on their way.
+pub(crate) struct TelemetryAsks {
+    pending: Vec<(AuthorKey, oneshot::Receiver<Value>)>,
+    deadline: TokioInstant,
+}
+
+/// Send `mesh/telemetry.get` to each of `keys` that is a live peer.
+pub(crate) async fn ask_telemetry(
+    keys: Vec<AuthorKey>,
+    state: &mut EventLoopState,
+    app: &mut A2aApp,
+    context: &HandlerCtx<'_>,
+) -> TelemetryAsks {
+    let room = (POLL_WAITERS_CAP / 2)
+        .saturating_sub(app.a2a_waiters.len())
+        .min(BATCH_MAX);
+    let snapshot = state.roster_snapshot();
+    let live: Vec<AuthorKey> = snapshot
+        .peers
+        .iter()
+        .filter(|entry| !entry.quiet)
+        .map(|entry| entry.key)
+        .collect();
+    let deadline = TokioInstant::now() + ASK_TIMEOUT;
+    let asked = keys.into_iter().filter(|key| live.contains(key)).take(room);
+    let mut pending = Vec::new();
+    for key in asked {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        broadcast_a2a_call(
+            BroadcastA2aCallParams {
+                mesh: context.mesh,
+                author: context.author,
+                peer: PeerRef::Key(key),
+                method: TELEMETRY_GET,
+                params: json!({}),
+                timeout: ASK_TIMEOUT,
+                responder: A2aResponder::Typed(reply_tx),
+                file: None,
+            },
+            state,
+            app,
+            context.sender,
+        )
+        .await;
+        pending.push((key, reply_rx));
+    }
+    TelemetryAsks { pending, deadline }
+}
+
+impl TelemetryAsks {
+    /// Answer the command once the peers did, on a task of its own: the event loop must not wait.
+    pub(crate) fn answer(self, resp_tx: oneshot::Sender<String>) {
+        let Self { pending, deadline } = self;
+        tokio::spawn(async move {
+            let peers = answered(pending, deadline).await;
+            let _ = resp_tx.send(json!({ "ok": true, "peers": peers }).to_string());
+        });
+    }
+}
+
+async fn answered(
+    pending: Vec<(AuthorKey, oneshot::Receiver<Value>)>,
+    deadline: TokioInstant,
+) -> Vec<Value> {
+    let mut peers = Vec::new();
+    for (key, reply_rx) in pending {
+        let reply = tokio::time::timeout_at(deadline, reply_rx).await;
+        let report = reply.ok().and_then(Result::ok);
+        let report = report.as_ref().and_then(report_of);
+        peers.extend(report.map(|report| json!({ "key": key, "report": report })));
+    }
+    peers
+}
+
+/// The report of a reply, cut to what one report may hold. An error or another shape gives none.
+fn report_of(reply: &Value) -> Option<TelemetryReport> {
+    let result = reply.get("result")?;
+    let mut report: TelemetryReport = serde_json::from_value(result.clone()).ok()?;
+    report.tasks.truncate(TASKS_MAX);
+    report.links.truncate(LINKS_MAX);
+    Some(report)
+}

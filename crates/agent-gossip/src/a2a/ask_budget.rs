@@ -6,27 +6,40 @@ use habilis_network::protocol::AuthorKey;
 /// The window of one count.
 const WINDOW: Duration = Duration::from_secs(5);
 
-/// The `shard/repair` asks that one member can make in one window.
-const PER_MEMBER_MAX: u32 = 8;
+/// What one kind of ask may cost in one window.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) per_member: u32,
+    /// The table of members holds at most this many keys, because a key enters it only with an
+    /// ask that this cap admits, and it is cleared with each window.
+    pub(crate) global: u32,
+}
 
-/// The `shard/repair` asks that all members can make in one window. The table of members holds at
-/// most this many keys, because a key enters the table only with an ask that this cap admits, and
-/// the table is cleared with each window.
-const GLOBAL_MAX: u32 = 32;
+/// One small ask makes this node send the cached frames of a whole group again.
+pub(crate) const REPAIR_LIMITS: Limits = Limits {
+    per_member: 8,
+    global: 32,
+};
 
-/// How many `shard/repair` asks this node serves. One small ask makes this node send the cached
-/// frames of a whole group again, so a member must not be able to take the whole service.
-///
-/// A refused ask is not served, and the member asks again on its next tick.
-pub(crate) struct RepairBudget {
+/// An observer asks each peer once in a round, and a round starts at most once in a window. The
+/// global cap serves many screens on one gossip.
+pub(crate) const TELEMETRY_LIMITS: Limits = Limits {
+    per_member: 2,
+    global: 32,
+};
+
+/// How many asks of one kind this node serves, so that a member cannot take the whole service.
+pub(crate) struct AskBudget {
+    limits: Limits,
     window_start: Instant,
     total: u32,
     per_member: HashMap<AuthorKey, u32>,
 }
 
-impl RepairBudget {
-    pub(crate) fn new(now: Instant) -> Self {
+impl AskBudget {
+    pub(crate) fn new(limits: Limits, now: Instant) -> Self {
         Self {
+            limits,
             window_start: now,
             total: 0,
             per_member: HashMap::new(),
@@ -40,11 +53,11 @@ impl RepairBudget {
             self.total = 0;
             self.per_member.clear();
         }
-        if self.total >= GLOBAL_MAX {
+        if self.total >= self.limits.global {
             return false;
         }
         let asked = self.per_member.entry(member).or_insert(0);
-        if *asked >= PER_MEMBER_MAX {
+        if *asked >= self.limits.per_member {
             return false;
         }
         *asked += 1;
@@ -59,7 +72,7 @@ mod tests {
 
     use habilis_network::protocol::AuthorKey;
 
-    use super::{GLOBAL_MAX, PER_MEMBER_MAX, RepairBudget, WINDOW};
+    use super::{AskBudget, REPAIR_LIMITS, TELEMETRY_LIMITS, WINDOW};
 
     fn member(byte: u8) -> AuthorKey {
         AuthorKey::from([byte; 32])
@@ -68,12 +81,12 @@ mod tests {
     #[test]
     fn one_member_gets_its_share_and_no_more_in_one_window() {
         let now = Instant::now();
-        let mut budget = RepairBudget::new(now);
-        let served = (0..PER_MEMBER_MAX * 10)
+        let mut budget = AskBudget::new(REPAIR_LIMITS, now);
+        let served = (0..REPAIR_LIMITS.per_member * 10)
             .filter(|_| budget.admit(member(1), now))
             .count();
         assert_eq!(
-            served, PER_MEMBER_MAX as usize,
+            served, REPAIR_LIMITS.per_member as usize,
             "10 times the share of one member serves exactly the share"
         );
     }
@@ -81,15 +94,15 @@ mod tests {
     #[test]
     fn all_members_together_get_the_global_cap_and_no_more() {
         let now = Instant::now();
-        let mut budget = RepairBudget::new(now);
-        let asks = (0..=255u8).flat_map(|byte| (0..PER_MEMBER_MAX).map(move |_| byte));
+        let mut budget = AskBudget::new(REPAIR_LIMITS, now);
+        let asks = (0..=255u8).flat_map(|byte| (0..REPAIR_LIMITS.per_member).map(move |_| byte));
         let served = asks.filter(|byte| budget.admit(member(*byte), now)).count();
         assert_eq!(
-            served, GLOBAL_MAX as usize,
+            served, REPAIR_LIMITS.global as usize,
             "256 members that ask at the cap are served the global cap"
         );
         assert!(
-            budget.per_member.len() <= GLOBAL_MAX as usize,
+            budget.per_member.len() <= REPAIR_LIMITS.global as usize,
             "the table of members never holds more keys than the global cap"
         );
     }
@@ -97,8 +110,8 @@ mod tests {
     #[test]
     fn a_new_window_serves_a_member_again_and_clears_the_table() {
         let now = Instant::now();
-        let mut budget = RepairBudget::new(now);
-        for _ in 0..PER_MEMBER_MAX {
+        let mut budget = AskBudget::new(REPAIR_LIMITS, now);
+        for _ in 0..REPAIR_LIMITS.per_member {
             assert!(budget.admit(member(1), now), "the share is served");
         }
         assert!(!budget.admit(member(1), now), "the next ask is refused");
@@ -111,6 +124,19 @@ mod tests {
             budget.per_member.len(),
             1,
             "the table holds only the member of the new window"
+        );
+    }
+
+    #[test]
+    fn a_screen_that_asks_too_often_is_refused() {
+        let now = Instant::now();
+        let mut budget = AskBudget::new(TELEMETRY_LIMITS, now);
+        let served = (0..TELEMETRY_LIMITS.per_member * 10)
+            .filter(|_| budget.admit(member(1), now))
+            .count();
+        assert_eq!(
+            served, TELEMETRY_LIMITS.per_member as usize,
+            "10 times the share of one screen serves exactly the share"
         );
     }
 }

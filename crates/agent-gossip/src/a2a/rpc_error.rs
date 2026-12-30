@@ -86,6 +86,13 @@ impl RpcError {
         }
     }
 
+    pub(crate) fn too_many_asks(method: &str) -> Self {
+        RpcError {
+            code: -32003,
+            message: format!("too many {method} asks: ask again later"),
+        }
+    }
+
     pub(crate) fn observer_refuses(method: &str) -> Self {
         RpcError {
             code: -32003,

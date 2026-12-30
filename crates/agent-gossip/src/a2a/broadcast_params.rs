@@ -215,7 +215,7 @@ pub(crate) enum FailureLog {
 impl FailureLog {
     /// The level for a request of `method` and for the reply that answers it.
     pub(crate) fn of(method: &str) -> Self {
-        if method == served::READER_GET {
+        if method == served::READER_GET || method == served::TELEMETRY_GET {
             Self::Debug
         } else {
             Self::Warn
