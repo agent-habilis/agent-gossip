@@ -150,8 +150,8 @@ const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
 pub(crate) const CHAT: char = '\u{f0ede}';
 
-/// The rows of a card are the same for each peer. The last one has the progress of its open
-/// tasks, and is empty when it has none.
+/// The rows of a card are the same for each peer. One with an open task has one more, with the
+/// progress.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
     let is_observer = card.peer == 0;

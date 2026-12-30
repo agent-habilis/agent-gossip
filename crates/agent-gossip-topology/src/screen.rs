@@ -1232,16 +1232,11 @@ mod tests {
         ));
         let buffer = render_frame(&mut app, &mut LayoutState::new(), None, size).1;
         for card in &scene.layout.cards {
-            let has_blank_row = card.peer != 0 && scene.topology.progress(card.peer).is_none();
-            assert_fits_its_text(&buffer, (size.0, scene.offset), (card, has_blank_row));
+            assert_fits_its_text(&buffer, (size.0, scene.offset), card);
         }
     }
 
-    fn assert_fits_its_text(
-        buffer: &ScreenBuffer,
-        (width, offset): (i32, i32),
-        (card, has_blank_row): (&Card, bool),
-    ) {
+    fn assert_fits_its_text(buffer: &ScreenBuffer, (width, offset): (i32, i32), card: &Card) {
         let at = |row: i32, column: i32| {
             let at = (row - offset + 2) * width + column + 2;
             usize::try_from(at).expect("a cell")
@@ -1257,21 +1252,13 @@ mod tests {
             touches |= ends.iter().all(|column| !is_empty(*column));
         }
         assert!(touches, "{card:?}");
-        // No empty row at the top or at the bottom, but the one for the progress of a peer with no
-        // task.
-        for (row, is_blank) in [
-            (card.top + 1, false),
-            (card.top + card.height - 2, has_blank_row),
-        ] {
+        // No empty row at the top or at the bottom.
+        for row in [card.top + 1, card.top + card.height - 2] {
             let first = at(row, card.left + 1);
             let last =
                 first + usize::try_from(card.width - 2).expect("a card is wider than its border");
             let text = buffer.chars[first..last].concat();
-            assert_eq!(
-                text.trim().is_empty(),
-                is_blank,
-                "{card:?} at {row}: {text}"
-            );
+            assert!(!text.trim().is_empty(), "{card:?} at {row}");
         }
     }
 
@@ -1383,10 +1370,6 @@ mod tests {
             };
             let at = (card.top + row - offset + 2) * width + card.left + column + 2;
             let at = usize::try_from(at).expect("a cell");
-            // The row for the progress of a peer with no task has no text.
-            if buffer.chars[at].trim().is_empty() {
-                continue;
-            }
             let is_dim = buffer.attrs[at] & DIM != 0;
             assert_eq!(is_dim, is_wanted, "{card:?} at {row}");
         }
@@ -1489,13 +1472,13 @@ mod tests {
     }
 
     /// Where each card is, by the key of its peer.
-    fn places(shown: &Shown, size: Size) -> BTreeMap<String, (i32, i32, i32, i32)> {
+    fn places(shown: &Shown, size: Size) -> BTreeMap<String, (i32, i32, i32)> {
         let scene = shown.scene(size);
         let cards = scene.layout.cards.iter();
         cards
             .map(|card| {
                 let key = scene.topology.peers[card.peer].key.clone();
-                (key, (card.left, card.top, card.width, card.height))
+                (key, (card.left, card.top, card.width))
             })
             .collect()
     }
@@ -1646,9 +1629,7 @@ mod tests {
         let narrow = places(&shown, (60, 60));
         assert_ne!(wide, narrow, "the cards are placed for the width");
         assert!(
-            narrow
-                .values()
-                .all(|(left, _, width, _)| left + width <= 56),
+            narrow.values().all(|(left, _, width)| left + width <= 56),
             "no card leaves the narrow window"
         );
         assert_eq!(places(&shown, (150, 60)), wide, "and back");
@@ -1746,5 +1727,48 @@ mod tests {
             [],
             "each path of a peer has its own line"
         );
+    }
+
+    #[test]
+    fn a_task_makes_only_the_bottom_of_its_card_and_the_ends_of_its_lines_move() {
+        let fixed = mock::at(60, 9);
+        for width in [60, 80, 120, 200] {
+            let mut placement = None;
+            let mut idle = fixed.clone();
+            idle.tasks.clear();
+            let idle = Layout::placed(&mut placement, &idle, width);
+            for step in 60..120 {
+                let mut topology = fixed.clone();
+                topology.tasks = mock::at(step, 9).tasks;
+                let layout = Layout::placed(&mut placement, &topology, width);
+                assert_grown_by_tasks(&topology, (&idle, &layout));
+            }
+        }
+    }
+
+    /// `layout` is `idle` with one more row for each card with a task, and the lines go to the
+    /// border of each card.
+    fn assert_grown_by_tasks(topology: &Topology, (idle, layout): (&Layout, &Layout)) {
+        let grows = |peer: usize| i32::from(topology.progress(peer).is_some());
+        for (card, before) in layout.cards.iter().zip(&idle.cards) {
+            let expected = Card {
+                height: before.height + grows(card.peer),
+                ..before.clone()
+            };
+            assert_eq!(
+                *card, expected,
+                "only the height of a card follows its task"
+            );
+        }
+        for (route, before) in layout.routes.iter().zip(&idle.routes) {
+            assert_eq!(columns_of(route), columns_of(before), "each lane stays");
+            let last = route.points[route.points.len() - 1];
+            assert_touches(layout, route, (route.ends.0, route.points[0]), i32::MAX);
+            assert_touches(layout, route, (route.ends.1, last), i32::MAX);
+        }
+    }
+
+    fn columns_of(route: &Route) -> Vec<i32> {
+        route.points.iter().map(|(column, _)| *column).collect()
     }
 }

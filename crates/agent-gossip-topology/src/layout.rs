@@ -71,6 +71,18 @@ pub(crate) struct Layout {
     used_tracks: Vec<usize>,
 }
 
+impl Route {
+    /// Takes the end at `peer` one row up, from the row `below` its card.
+    fn shorten(&mut self, peer: usize, below: i32) {
+        let last = self.points.len() - 1;
+        for (end, at) in [(self.ends.0, 0), (self.ends.1, last)] {
+            if end == peer && self.points[at].1 == below {
+                self.points[at].1 -= 1;
+            }
+        }
+    }
+}
+
 impl Layout {
     /// A layout with no history, as for a screen that just opened.
     #[cfg(test)]
@@ -90,7 +102,23 @@ impl Layout {
             Some(_) | None => placement.insert(Placement::fresh(topology, width)),
         };
         let cards = placement.cards(topology);
-        best_route(topology, &cards, width, Some(&placement.tracks))
+        let mut layout = best_route(topology, &cards, width, Some(&placement.tracks));
+        layout.cut_idle_cards(topology);
+        layout
+    }
+
+    /// Takes the row for the progress off each card with no open task, and takes its lines on to
+    /// the border. All that is placed and routed counts the row, so that a task moves nothing else.
+    fn cut_idle_cards(&mut self, topology: &Topology) {
+        // The observer is a party to no task, so its card has no such row.
+        let idle = self.cards.iter_mut().filter(|card| card.peer != 0);
+        for card in idle.filter(|card| topology.progress(card.peer).is_none()) {
+            let below = card.top + card.height;
+            card.height -= 1;
+            for route in &mut self.routes {
+                route.shorten(card.peer, below);
+            }
+        }
     }
 
     /// The links, of `count`, with no line or no name.
@@ -405,8 +433,7 @@ fn card_width(topology: &Topology, peer: usize) -> i32 {
     cells.clamp(CARD_TEXT.0, CARD_TEXT.1) + ICON + CARD_SIDES
 }
 
-/// The row for the progress of the open tasks is always there, so that a task that starts or
-/// ends moves nothing.
+/// The height with the row for the progress of the open tasks, the room that a card is given.
 fn card_height(peer: usize) -> i32 {
     if peer == 0 {
         OBSERVER_HEIGHT
