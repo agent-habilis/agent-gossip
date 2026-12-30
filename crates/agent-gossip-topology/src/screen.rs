@@ -687,29 +687,83 @@ mod tests {
         }
     }
 
-    /// No line of another card goes through the name of a path.
+    /// No name touches another name, or a line that is not its own.
     fn assert_names_are_clear(topology: &Topology, layout: &Layout) {
-        for route in &layout.routes {
-            let Some((column, row)) = route.label else {
-                continue;
-            };
-            let columns = label_columns(Some(topology.links[route.link].path), column);
-            let mut others = layout.routes.iter();
-            let hit =
-                others.find(|other| other.ends.0 != route.ends.0 && covers(other, &columns, row));
-            assert!(hit.is_none(), "{route:?} is crossed by {hit:?}");
+        let names: Vec<(usize, Range<i32>, i32)> = layout
+            .routes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, route)| {
+                let (column, row) = route.label?;
+                let columns = label_columns(Some(topology.links[route.link].path), column);
+                Some((at, columns, row))
+            })
+            .collect();
+        for (at, columns, row) in &names {
+            let near = columns.start - 1..columns.end + 1;
+            let hit = names.iter().find(|(other, theirs, their_row)| {
+                other != at
+                    && their_row == row
+                    && theirs.start < near.end
+                    && near.start < theirs.end
+            });
+            assert!(
+                hit.is_none(),
+                "two names touch: {:?} {hit:?}",
+                layout.routes[*at]
+            );
+            let route = &layout.routes[*at];
+            let crossing = layout
+                .routes
+                .iter()
+                .find(|other| other.ends.0 != route.ends.0 && other.covers(&near, *row));
+            assert!(crossing.is_none(), "{route:?} is touched by {crossing:?}");
         }
     }
 
-    /// A line of `route` goes through one of `columns` in `row`.
-    fn covers(route: &Route, columns: &Range<i32>, row: i32) -> bool {
-        route.points.windows(2).any(|pair| {
-            let (from, to) = (pair[0].min(pair[1]), pair[0].max(pair[1]));
-            from.0 < columns.end
-                && to.0 >= columns.start
-                && from.1.min(to.1) <= row
-                && from.1.max(to.1) >= row
-        })
+    #[test]
+    fn the_name_of_a_path_sits_between_half_circles_of_the_color_of_its_line() {
+        let size = (120, 90);
+        let shown = shown_at(60);
+        for selected in [None, Some(3)] {
+            shown.set_selected(selected);
+            let buffer = paint(&shown, size);
+            let scene = shown.scene(size);
+            for route in &scene.layout.routes {
+                assert_outlined(&buffer, (size.0, &scene), (route, selected));
+            }
+        }
+    }
+
+    fn assert_outlined(
+        buffer: &ScreenBuffer,
+        (width, scene): (i32, &Scene),
+        (route, selected): (&Route, Option<usize>),
+    ) {
+        let Some((column, row)) = route.label else {
+            return;
+        };
+        let cell = |across: i32, down: i32| {
+            let at = (down - scene.offset + 2) * width + across + 2;
+            usize::try_from(at).expect("a cell")
+        };
+        let link = &scene.topology.links[route.link];
+        let columns = label_columns(Some(link.path), column);
+        let cells = cell(columns.start, row)..cell(columns.end, row);
+        let name = buffer.chars[cells.clone()].concat();
+        let expected = format!("\u{e0b7}{}\u{e0b5}", link.path.label());
+        assert_eq!(name, expected, "{route:?}");
+        // The end of a line has its color; a line that moves has dots of another.
+        let (end, last) = route.points[route.points.len() - 1];
+        let wanted = buffer.fg[cell(end, last)];
+        let is_related = selected.is_none_or(|peer| route.ends.0 == peer || route.ends.1 == peer);
+        for cap in [cells.start, cells.end - 1] {
+            assert!(
+                link.sender.is_some() || buffer.fg[cap] == wanted,
+                "a cap of another color than its line: {route:?}"
+            );
+            assert_eq!(buffer.attrs[cap] & 2 != 0, !is_related, "{route:?}");
+        }
     }
 
     #[test]

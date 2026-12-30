@@ -7,7 +7,7 @@ use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position
 use crate::layout::{Card, Layout, Route, label_columns};
 use crate::panels::{SIDES, dots};
 use crate::topology::{Link, Path, Peer, Topology};
-use crate::widgets::{SELECTED, flexible, row, styled, text};
+use crate::widgets::{SELECTED, flexible, outlined, row, styled, text};
 
 /// The selected peer, its links, and the peers at their other ends.
 struct Focus {
@@ -114,7 +114,16 @@ fn link_label(route: &Route, link: &Link, light: Light) -> Option<View> {
         Light::Dim => (Color::White, Attrs::DIM),
     };
     let first = label_columns(Some(path), column).start;
-    Some(at((first, row), styled(color, attrs, path.label())))
+    // The ends are part of the line, so they have its color.
+    let ends = match light {
+        Light::Plain => (Color::BrightBlack, Attrs::NONE),
+        Light::Color => (path_color(path), Attrs::NONE),
+        Light::Dim => (Color::BrightBlack, Attrs::DIM),
+    };
+    Some(at(
+        (first, row),
+        outlined(ends, (color, attrs, path.label())),
+    ))
 }
 
 /// A line that moves shows who works for whom: from the sender to the other end.
