@@ -38,12 +38,12 @@ impl VacuousCover {
     /// The covers of `output` that fail the guard: one whose status is not `SATISFIED` (`UNSATISFIABLE`, `UNREACHABLE`, or a status that a later Kani adds), and a harness
     /// whose covers were not all read and satisfied. A harness that prints cover checks must print the
     /// summary `** X of Y cover properties satisfied` with `X == Y` and `Y` cover checks above it, so a
-    /// change in the format of the output fails the guard instead of passing it. `scope` is the part of
-    /// the `cargo kani` command line that selects the crate of the call (`-p <crate>`, and `--features` when
-    /// the crate needs one), so that the hint of a finding can be run as it stands.
-    pub(crate) fn in_output(output: &str, scope: &str) -> Vec<Self> {
+    /// change in the format of the output fails the guard instead of passing it. `command` is the
+    /// task that ran the harnesses. The hint of a finding goes through it, so that a repeated harness gets the
+    /// flags of the task.
+    pub(crate) fn in_output(output: &str, command: &str) -> Vec<Self> {
         if output.lines().any(is_terse) {
-            return Self::in_terse_output(output, scope);
+            return Self::in_terse_output(output, command);
         }
         let mut found = Vec::new();
         let mut harness = String::new();
@@ -108,7 +108,7 @@ impl VacuousCover {
     /// result, which ends with `VERIFICATION:- `. The result names no cover, only the summary `** X of Y cover
     /// properties satisfied`, and has no summary at all for a harness with no cover. A result of a thread that
     /// started no harness fails the guard as a change of format.
-    fn in_terse_output(output: &str, scope: &str) -> Vec<Self> {
+    fn in_terse_output(output: &str, command: &str) -> Vec<Self> {
         let mut found = Vec::new();
         let mut running: BTreeMap<&str, Running> = BTreeMap::new();
         let mut harnesses = 0_usize;
@@ -142,7 +142,7 @@ impl VacuousCover {
                     harness.and_modify(|harness| harness.summary = Some((satisfied, total)));
                 }
                 TerseLine::End(verdict) => match running.remove(thread) {
-                    Some(harness) => found.extend(harness.findings(verdict, scope)),
+                    Some(harness) => found.extend(harness.findings(verdict, command)),
                     None => found.push(format_change(
                         format!("thread {thread} printed a result and started no harness"),
                         "MISCOUNTED",
@@ -289,13 +289,13 @@ impl Running {
     }
 
     /// The findings at the end of the harness: its verdict must be a success, and its covers satisfied.
-    fn findings(self, verdict: &str, scope: &str) -> impl Iterator<Item = VacuousCover> {
+    fn findings(self, verdict: &str, command: &str) -> impl Iterator<Item = VacuousCover> {
         let failed = VacuousCover::of_verdict(&self.harness, verdict);
-        failed.into_iter().chain(self.cover_finding(scope))
+        failed.into_iter().chain(self.cover_finding(command))
     }
 
     /// The finding of the covers: the harness must have one, and all of them satisfied.
-    fn cover_finding(self, scope: &str) -> Option<VacuousCover> {
+    fn cover_finding(self, command: &str) -> Option<VacuousCover> {
         let Self { harness, summary } = self;
         match summary {
             None => Some(VacuousCover {
@@ -307,7 +307,7 @@ impl Running {
             }),
             Some((satisfied, total)) if satisfied != total => Some(VacuousCover {
                 description: format!(
-                    "{satisfied} of {total} covers satisfied; run `cargo kani {scope} --harness {harness}` to see which"
+                    "{satisfied} of {total} covers satisfied; run `{command} --output-format=regular --harness {harness}` to see which"
                 ),
                 harness,
                 status: "UNSATISFIED".to_owned(),
@@ -449,7 +449,7 @@ mod tests {
 
     const COMPLETE: &str = "Complete - 1 successfully verified harnesses, 0 failures, 1 total.\n";
 
-    const SCOPE: &str = "-p habilis-network-util";
+    const COMMAND: &str = "cargo task kani";
 
     const PASSING: &str = r#"
 Checking harness demo::proofs::a_harness...
@@ -501,7 +501,7 @@ Complete - 1 successfully verified harnesses, 0 failures, 1 total.
     #[test]
     fn a_passing_run_has_no_vacuous_cover() {
         assert_eq!(
-            VacuousCover::in_output(PASSING, SCOPE),
+            VacuousCover::in_output(PASSING, COMMAND),
             Vec::new(),
             "the CBMC line and satisfied covers are no finding"
         );
@@ -510,7 +510,7 @@ Complete - 1 successfully verified harnesses, 0 failures, 1 total.
     #[test]
     fn an_unsatisfiable_cover_is_named_with_its_harness() {
         assert_eq!(
-            VacuousCover::in_output(UNSATISFIABLE, SCOPE),
+            VacuousCover::in_output(UNSATISFIABLE, COMMAND),
             [VacuousCover {
                 harness: "demo::proofs::a_harness".to_owned(),
                 description: "a witness that no input gives".to_owned(),
@@ -538,7 +538,7 @@ Complete - 1 successfully verified harnesses, 0 failures, 1 total.
 
     /// The harness and the status of each finding of a run.
     fn harness_statuses(run: &str) -> Vec<(String, String)> {
-        VacuousCover::in_output(run, SCOPE)
+        VacuousCover::in_output(run, COMMAND)
             .into_iter()
             .map(|cover| (cover.harness, cover.status))
             .collect()
@@ -632,7 +632,7 @@ Complete - 1 successfully verified harnesses, 0 failures, 1 total.
     #[test]
     fn an_unreachable_cover_is_found_and_an_unreachable_assertion_is_not() {
         assert_eq!(
-            VacuousCover::in_output(UNREACHABLE, SCOPE),
+            VacuousCover::in_output(UNREACHABLE, COMMAND),
             [VacuousCover {
                 harness: "demo::proofs::other".to_owned(),
                 description: "code that the assumptions cut off".to_owned(),
@@ -644,7 +644,7 @@ Complete - 1 successfully verified harnesses, 0 failures, 1 total.
 
     /// The statuses of the findings of a terse run.
     fn statuses(run: &str) -> Vec<String> {
-        VacuousCover::in_output(run, SCOPE)
+        VacuousCover::in_output(run, COMMAND)
             .into_iter()
             .map(|cover| cover.status)
             .collect()
@@ -747,18 +747,18 @@ Complete - 2 successfully verified harnesses, 0 failures, 2 total.
     }
 
     #[test]
-    fn the_hint_of_a_finding_names_the_crate_and_its_feature() {
+    fn the_hint_of_a_finding_repeats_the_harness_through_the_task() {
         let run = "Thread 0: Checking harness demo::proofs::a...
 Thread 0: 
 Thread 0:  ** 1 of 2 cover properties satisfied
 Thread 0: VERIFICATION:- SUCCESSFUL
 Complete - 1 successfully verified harnesses, 0 failures, 1 total.
 ";
-        let found = VacuousCover::in_output(run, "-p demo --features native");
+        let found = VacuousCover::in_output(run, "cargo task kani");
         assert_eq!(
             found.first().map(|cover| cover.description.as_str()),
             Some(
-                "1 of 2 covers satisfied; run `cargo kani -p demo --features native --harness demo::proofs::a` to see which"
+                "1 of 2 covers satisfied; run `cargo task kani --output-format=regular --harness demo::proofs::a` to see which"
             ),
             "the hint can be run as it stands"
         );
@@ -864,6 +864,18 @@ Complete - 0 successfully verified harnesses, 1 failures, 1 total.
                 finding("", "FAILED"),
             ],
             "a harness that should panic and does is no finding"
+        );
+    }
+
+    /// A real run of Kani 0.69 with `--object-bits 3`: CBMC stops before it checks anything, and the terse result
+    /// gives no reason.
+    #[test]
+    fn a_real_run_with_too_few_object_bits_is_a_failed_harness() {
+        let statuses = harness_statuses(include_str!("real_too_few_object_bits.txt"));
+        let harness = "chunk_map::proofs::a_push_panics_exactly_for_a_misplaced_or_too_long_chunk";
+        assert!(
+            statuses.contains(&finding(harness, "FAILED")),
+            "a harness that CBMC did not check is no proof: {statuses:?}"
         );
     }
 

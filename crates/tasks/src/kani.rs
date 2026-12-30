@@ -12,8 +12,23 @@ mod vacuous_cover;
 /// The one crate that holds proofs.
 const PROOF_CRATE: &str = "agent-gossip";
 
-/// What the contracts of the proofs need: the attributes, and `stub_verified`.
-const CONTRACT_FLAGS: [&str; 4] = ["-Z", "function-contracts", "-Z", "stubbing"];
+/// The unstable features of Kani that a run uses: the attributes of a contract need the first, `stub_verified`
+/// needs the second, and `--cbmc-args` needs the third.
+const UNSTABLE: &[&str] = &[
+    "-Z",
+    "function-contracts",
+    "-Z",
+    "stubbing",
+    "-Z",
+    "unstable-options",
+];
+
+/// The number of address bits that name an object in CBMC, where Kani takes 16.
+///
+/// The check of a contract allocates sets with an entry for each object that these bits can name, so fewer
+/// bits make it faster. A harness with more objects than fit fails, so it cannot pass by mistake.
+/// The largest harnesses of habilis-network need 11 bits, and 12 leave room.
+const OBJECT_BITS: &[&str] = &["--cbmc-args", "--object-bits", "12"];
 
 const INSTALL: &str = "cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup";
 
@@ -39,7 +54,7 @@ pub(crate) fn run(extra: &[String]) -> TaskOutcome {
     if run.stdout.contains(NO_HARNESS_MATCHED) {
         return Err("the filter matched no harness: nothing was verified".into());
     }
-    let mut findings = VacuousCover::in_output(&run.stdout, &format!("-p {PROOF_CRATE}"));
+    let mut findings = VacuousCover::in_output(&run.stdout, "cargo task kani");
     if !names_a_harness(extra) {
         let sources = repo_root().join("crates").join(PROOF_CRATE).join("src");
         let verified = harness_total(&run.stdout).unwrap_or(0);
@@ -72,11 +87,7 @@ struct KaniRun {
 /// Run `cargo kani` with its stdout shown as it comes and kept for the guard.
 fn stream_kani(extra: &[String]) -> Result<KaniRun, Box<dyn error::Error>> {
     let mut command = Command::new("cargo");
-    command.args(["kani", "-p", PROOF_CRATE]);
-    command
-        .args(CONTRACT_FLAGS)
-        .args(parallel(extra))
-        .args(extra);
+    command.args(kani_arguments(extra));
     command.current_dir(repo_root()).stdout(Stdio::piped());
     let mut child = command.spawn()?;
     let mut kept = String::new();
@@ -93,6 +104,28 @@ fn stream_kani(extra: &[String]) -> Result<KaniRun, Box<dyn error::Error>> {
         stdout: kept,
         status,
     })
+}
+
+/// The arguments of `cargo` for the run.
+///
+/// `--cbmc-args` takes every word after it, so it goes after `extra`, and a caller that sets it replaces the
+/// default.
+fn kani_arguments(extra: &[String]) -> Vec<String> {
+    let object_bits = if extra.iter().any(|flag| flag == "--cbmc-args") {
+        &[]
+    } else {
+        OBJECT_BITS
+    };
+    let owned =
+        |words: &[&str]| -> Vec<String> { words.iter().map(|&word| word.to_owned()).collect() };
+    [
+        owned(&["kani", "-p", PROOF_CRATE]),
+        owned(UNSTABLE),
+        owned(parallel(extra)),
+        extra.to_vec(),
+        owned(object_bits),
+    ]
+    .concat()
 }
 
 /// The flags that verify the harnesses on every core, without the ones that `extra` sets itself. Kani
@@ -155,8 +188,8 @@ fn count_finding(declared: usize, verified: usize) -> Option<VacuousCover> {
 #[cfg(test)]
 mod tests {
     use super::{
-        NO_HARNESS_MATCHED, PROOF_CRATE, count_finding, names_a_harness, parallel, proofs_in,
-        proofs_under,
+        NO_HARNESS_MATCHED, PROOF_CRATE, count_finding, kani_arguments, names_a_harness, parallel,
+        proofs_in, proofs_under,
     };
     use crate::util::repo_root;
 
@@ -210,6 +243,41 @@ mod tests {
             parallel(&flags(&["--harness", "one"])),
             ["--jobs", "--output-format=terse"],
             "a filter alone still runs on every core"
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_flag_of_the_caller_has_the_defaults_in_their_order() {
+        assert_eq!(
+            kani_arguments(&[]).join(" "),
+            "kani -p agent-gossip -Z function-contracts -Z stubbing -Z unstable-options --jobs --output-format=terse \
+             --cbmc-args --object-bits 12",
+            "`--cbmc-args` takes every word after it"
+        );
+    }
+
+    #[test]
+    fn the_flag_of_cbmc_comes_after_the_flags_of_the_caller() {
+        let arguments = kani_arguments(&flags(&["--harness", "one"]));
+        let after_the_defaults = flags(&["--harness", "one", "--cbmc-args", "--object-bits", "12"]);
+        assert!(
+            arguments.ends_with(&after_the_defaults),
+            "CBMC would take the filter of the caller: {arguments:?}"
+        );
+    }
+
+    #[test]
+    fn a_caller_that_sets_the_flag_of_cbmc_replaces_the_default() {
+        let own = flags(&["--cbmc-args", "--object-bits", "14"]);
+        let arguments = kani_arguments(&own);
+        assert!(
+            arguments.ends_with(&own),
+            "CBMC would read 2 values: {arguments:?}"
+        );
+        let mut words = arguments.iter();
+        assert!(
+            words.any(|word| word == "--cbmc-args") && !words.any(|word| word == "--cbmc-args"),
+            "the second flag would go to CBMC as a word: {arguments:?}"
         );
     }
 

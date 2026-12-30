@@ -310,6 +310,12 @@ versions together. Install it 1 time:
 - `cargo task kani` runs every proof. Extra arguments go to `cargo kani`:
   `cargo task kani --harness a2a::seq_ledger::proofs::<name>` runs 1 proof. To
   see each check, add `--output-format=regular`.
+- The run ends with `--cbmc-args --object-bits 12`: CBMC names an object with 12
+  bits, where Kani takes 16, and the check of a contract gets faster. A harness
+  with more than 4096 objects fails with `CBMC failed with status 6`: make the
+  harness smaller, or raise `OBJECT_BITS` in `crates/tasks/src/kani.rs`.
+  `--cbmc-args` takes every word after it. A `--cbmc-args` of your own replaces
+  the default and brings back 16 bits, so add `--object-bits 12` to its words.
 - The `kani` job of CI runs it. `cargo task ci` does not, so the local gate
   works without Kani.
 - Kani exits 0 for a proof whose assumptions leave no execution. So
