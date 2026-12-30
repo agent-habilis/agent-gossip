@@ -95,14 +95,17 @@ fn stream_kani(extra: &[String]) -> Result<KaniRun, Box<dyn error::Error>> {
     })
 }
 
-/// The flags that verify the harnesses on every core. None when `extra` sets the jobs or the format
-/// itself, so a caller can still ask for one thread or for the full output of one harness.
+/// The flags that verify the harnesses on every core, without the ones that `extra` sets itself. Kani
+/// refuses a job count with any format but the terse one, so a caller that sets the format gets no jobs.
 fn parallel(extra: &[String]) -> &'static [&'static str] {
-    let sets_own: bool = extra.iter().any(|flag| {
-        flag.starts_with("-j") || flag.starts_with("--jobs") || flag.starts_with("--output-format")
-    });
-    if sets_own {
+    let sets = |names: &[&str]| {
+        let mut flags = extra.iter();
+        flags.any(|flag| names.iter().any(|name| flag.starts_with(name)))
+    };
+    if sets(&["--output-format"]) {
         &[]
+    } else if sets(&["-j", "--jobs"]) {
+        &["--output-format=terse"]
     } else {
         &["--jobs", "--output-format=terse"]
     }
@@ -187,14 +190,25 @@ mod tests {
 
     #[test]
     fn a_caller_keeps_its_own_jobs_and_format() {
-        for own in [&["-j4"][..], &["--jobs=1"], &["--output-format=regular"]] {
+        for own in [&["-j4"][..], &["--jobs=1"], &["--jobs", "4"]] {
+            assert_eq!(
+                parallel(&flags(own)),
+                ["--output-format=terse"],
+                "Kani refuses a job count with its regular format: {own:?}"
+            );
+        }
+        for own in [
+            &["--output-format=regular"][..],
+            &["--jobs=1", "--output-format=terse"],
+        ] {
             assert!(
                 parallel(&flags(own)).is_empty(),
                 "Kani refuses a flag that is there 2 times: {own:?}"
             );
         }
-        assert!(
-            !parallel(&flags(&["--harness", "one"])).is_empty(),
+        assert_eq!(
+            parallel(&flags(&["--harness", "one"])),
+            ["--jobs", "--output-format=terse"],
             "a filter alone still runs on every core"
         );
     }

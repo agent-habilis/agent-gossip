@@ -315,8 +315,10 @@ versions together. Install it 1 time:
 - Kani exits 0 for a proof whose assumptions leave no execution. So
   `cargo task kani` also reads the output, and fails on a harness with no
   `kani::cover!`, on a cover that is not satisfied, on a harness whose verdict
-  is missing or is no success, on a failure count above 0, on a line that it
-  does not know, and on a count that differs from the harnesses in the source.
+  is missing or is no success, on a failure count above 0, and on a count that
+  differs from the harnesses in the source. In the terse output it also fails
+  on a line that it does not know. The full output holds the free text of CBMC,
+  so there the guard checks only the counts.
 
 Rules of a proof:
 

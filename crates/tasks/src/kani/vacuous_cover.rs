@@ -13,6 +13,15 @@ const VACUOUS: &str = "Vacuous harness: ";
 /// The start of the line that ends the result of a harness.
 const VERDICT: &str = "VERIFICATION:- ";
 
+/// The start of the line with which a harness starts.
+const CHECKING: &str = "Checking harness ";
+
+/// The line above the result of a harness in the terse format. The full format has `RESULTS:` there.
+const TERSE_RESULT: &str = "VERIFICATION RESULT:";
+
+/// The name of the thread of a run whose lines name none.
+const ONLY_THREAD: &str = "";
+
 /// A cover that a run did not reach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VacuousCover {
@@ -33,7 +42,7 @@ impl VacuousCover {
     /// the `cargo kani` command line that selects the crate of the call (`-p <crate>`, and `--features` when
     /// the crate needs one), so that the hint of a finding can be run as it stands.
     pub(crate) fn in_output(output: &str, scope: &str) -> Vec<Self> {
-        if output.lines().any(|line| thread_line(line).is_some()) {
+        if output.lines().any(is_terse) {
             return Self::in_terse_output(output, scope);
         }
         let mut found = Vec::new();
@@ -45,7 +54,7 @@ impl VacuousCover {
         let mut cover_status: Option<&str> = None;
         for line in output.lines() {
             let line = line.trim();
-            if let Some(name) = line.strip_prefix("Checking harness ") {
+            if let Some(name) = line.strip_prefix(CHECKING) {
                 Self::close(&harness, &blocks, &mut found);
                 name.trim_end_matches("...").clone_into(&mut harness);
                 harnesses += 1;
@@ -67,6 +76,7 @@ impl VacuousCover {
                 && let Some(status) = cover_status
                 && status != "SATISFIED"
             {
+                blocks.reported += 1;
                 found.push(Self {
                     harness: harness.clone(),
                     description: description.trim_matches('"').to_owned(),
@@ -92,8 +102,9 @@ impl VacuousCover {
         found
     }
 
-    /// The covers of a run with `--jobs`, which Kani prints only in its terse format. Each worker thread runs one
-    /// harness at a time, and each of its lines starts with `Thread N: `: `Checking harness <name>...`, then the
+    /// The covers of a run in the terse format, the only one that Kani prints with `--jobs`. Each worker thread runs
+    /// one harness at a time, and each of its lines starts with `Thread N: `, which a run of 1 thread leaves out:
+    /// `Checking harness <name>...`, then the
     /// result, which ends with `VERIFICATION:- `. The result names no cover, only the summary `** X of Y cover
     /// properties satisfied`, and has no summary at all for a harness with no cover. A result of a thread that
     /// started no harness fails the guard as a change of format.
@@ -108,7 +119,11 @@ impl VacuousCover {
             status: status.to_owned(),
         };
         for line in output.lines() {
-            let Some((thread, rest)) = thread_line(line) else {
+            let of_only_thread = || {
+                let is_of_harness = running.contains_key(ONLY_THREAD) || line.starts_with(CHECKING);
+                is_of_harness.then(|| (ONLY_THREAD, line.trim()))
+            };
+            let Some((thread, rest)) = thread_line(line).or_else(of_only_thread) else {
                 run_counts = RunCounts::of(line.trim()).or(run_counts);
                 continue;
             };
@@ -239,6 +254,15 @@ impl VacuousCover {
                     "MISCOUNTED",
                 ));
             }
+            Some((satisfied, total)) if satisfied + blocks.reported != total => {
+                found.push(gap(
+                    format!(
+                        "{satisfied} of {total} covers satisfied, and {} of the others were read whole",
+                        blocks.reported
+                    ),
+                    "UNSATISFIED",
+                ));
+            }
             Some(_) => {}
         }
     }
@@ -312,7 +336,7 @@ enum TerseLine<'line> {
 impl<'line> TerseLine<'line> {
     /// The starts of the lines that are a [`TerseLine::Detail`].
     const DETAILS: [&'static str; 11] = [
-        "VERIFICATION RESULT:",
+        TERSE_RESULT,
         "Verification Time: ",
         "- Stub: ",
         "- Verified stub: ",
@@ -326,7 +350,7 @@ impl<'line> TerseLine<'line> {
     ];
 
     fn of(rest: &'line str) -> Self {
-        if let Some(name) = rest.strip_prefix("Checking harness ") {
+        if let Some(name) = rest.strip_prefix(CHECKING) {
             Self::Start(name.trim_end_matches("..."))
         } else if let Some((satisfied, total)) = cover_summary(rest) {
             Self::Covers(satisfied, total)
@@ -350,6 +374,11 @@ pub(crate) fn harness_total(output: &str) -> Option<usize> {
     let mut lines = output.lines().rev();
     let counts = lines.find_map(|line| RunCounts::of(line.trim()))?;
     Some(counts.total)
+}
+
+/// Whether only the terse format prints `line`.
+fn is_terse(line: &str) -> bool {
+    thread_line(line).is_some() || line.trim() == TERSE_RESULT
 }
 
 /// A line of a run with `--jobs`, `Thread N: <rest>`, as the thread number and the rest.
@@ -406,6 +435,8 @@ struct Blocks {
     read: usize,
     /// Those read with the status `SATISFIED`.
     satisfied: usize,
+    /// Those with a finding of their own, which needs their status and their description.
+    reported: usize,
     /// The summary line, `(satisfied, total)`.
     summary: Option<(usize, usize)>,
     /// Whether the harness printed its verdict.
@@ -573,6 +604,21 @@ Complete - 1 successfully verified harnesses, 0 failures, 1 total.
         );
     }
 
+    /// A cover that fails and whose block has no status or no description, in a run that agrees with itself.
+    #[test]
+    fn a_failed_cover_is_a_finding_with_half_of_its_block() {
+        for half in ["- Status: UNSATISFIABLE", "- Description: \"a witness\""] {
+            let run = format!(
+                "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t {half}\n ** 0 of 1 cover properties satisfied\nVERIFICATION:- SUCCESSFUL\n{COMPLETE}"
+            );
+            assert_eq!(
+                statuses(&run),
+                ["UNSATISFIED"],
+                "the summary alone says that no execution reaches the cover: {half}"
+            );
+        }
+    }
+
     #[test]
     fn a_run_that_counts_more_harnesses_than_it_shows_fails() {
         let run = "Checking harness demo::proofs::a_harness...\nCheck 1: demo::proofs::a_harness.cover.1\n\t - Status: SATISFIED\n\t - Description: \"one\"\n ** 1 of 1 cover properties satisfied\nVERIFICATION:- SUCCESSFUL\nComplete - 2 successfully verified harnesses, 0 failures, 2 total.\n";
@@ -659,6 +705,44 @@ Complete - 2 successfully verified harnesses, 0 failures, 2 total.
             statuses(include_str!("real_terse_single.txt")),
             Vec::<String>::new(),
             "a captured run of one harness reads clean"
+        );
+    }
+
+    /// A real run with `--jobs=1 --output-format=terse`: with 1 thread, Kani prints no `Thread N: `.
+    #[test]
+    fn a_real_terse_run_of_one_thread_is_clean() {
+        assert_eq!(
+            statuses(include_str!("real_terse_one_thread.txt")),
+            Vec::<String>::new(),
+            "a captured run of 2 clean harnesses reads clean"
+        );
+    }
+
+    #[test]
+    fn a_terse_run_of_one_thread_flags_each_bad_harness() {
+        let run = "Checking harness demo::proofs::a...
+
+VERIFICATION RESULT:
+ ** 1 of 2 cover properties satisfied
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.1s
+
+Checking harness demo::proofs::b...
+
+VERIFICATION RESULT:
+A new kind of line
+VERIFICATION:- SUCCESSFUL
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
+";
+        assert_eq!(
+            harness_statuses(run),
+            [
+                finding("demo::proofs::a", "UNSATISFIED"),
+                finding("", "UNKNOWN LINE"),
+                finding("demo::proofs::b", "NO COVER"),
+            ],
+            "a run of 1 thread gets the checks of a run of many"
         );
     }
 
