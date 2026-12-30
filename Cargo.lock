@@ -64,6 +64,7 @@ dependencies = [
  "async-trait",
  "bs58",
  "bytes",
+ "chrono",
  "clap",
  "divan",
  "futures-util",

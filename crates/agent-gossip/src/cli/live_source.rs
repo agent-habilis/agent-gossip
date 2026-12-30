@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agent_gossip_topology::source::Source;
 use agent_gossip_topology::topology::Topology;
 use anyhow::{Context as _, Result};
+use chrono::Local;
 use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
 use serde_json::Value;
 use tokio::runtime::Builder;
@@ -87,6 +88,7 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
         gossip: daemon.name.clone(),
         nickname: daemon.nickname.as_str().to_owned(),
         pubkey: daemon.pubkey.clone(),
+        clock: local_clock,
     };
     let mut watch = Watch {
         live: LiveTopology::new(viewer),
@@ -194,6 +196,10 @@ fn reports_of(answer: &str) -> Vec<(String, TelemetryReport)> {
     reports.collect()
 }
 
+fn local_clock(unix: u64) -> String {
+    clock_of(unix, &Local)
+}
+
 impl Watch {
     /// The peers to ask about their tasks: a quiet one does not answer.
     fn live_keys(&self) -> Vec<AuthorKey> {
@@ -237,7 +243,7 @@ impl Watch {
             .unwrap_or_default();
         let moment = Moment {
             elapsed: self.started.elapsed(),
-            clock: clock_of(now.as_secs()),
+            clock: local_clock(now.as_secs()),
         };
         self.live.hear(&events);
         let snapshot = self.live.snapshot(&self.replies, &moment);

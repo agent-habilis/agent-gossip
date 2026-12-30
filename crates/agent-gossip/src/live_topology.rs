@@ -5,6 +5,7 @@ use std::time::Duration;
 use agent_gossip_topology::topology::{
     Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState,
 };
+use chrono::{TimeZone, Timelike};
 use serde_json::Value;
 
 use crate::a2a::telemetry_report::{PathKind, TelemetryReport};
@@ -38,6 +39,8 @@ pub(crate) struct Viewer {
     pub(crate) gossip: String,
     pub(crate) nickname: String,
     pub(crate) pubkey: String,
+    /// The time of day of `unix` seconds, as the log shows it.
+    pub(crate) clock: fn(u64) -> String,
 }
 
 /// What the daemon answered in one round.
@@ -176,7 +179,7 @@ impl LiveTopology {
             };
             let body = event["body"].as_str().unwrap_or_default();
             self.note(Line {
-                clock: clock_of(event["ts"].as_u64().unwrap_or_default()),
+                clock: (self.viewer.clock)(event["ts"].as_u64().unwrap_or_default()),
                 kind: EventKind::Message,
                 subject,
                 other: None,
@@ -585,10 +588,21 @@ fn path_of_kinds(paths: &[PathKind]) -> Option<Path> {
     })
 }
 
-/// The time of day of `unix` seconds, in UTC: the log has no date and no time zone.
-pub(crate) fn clock_of(unix: u64) -> String {
-    let day = unix % 86_400;
-    format!("{:02}:{:02}:{:02}", day / 3600, day / 60 % 60, day % 60)
+/// The time of day of `unix` seconds in `zone`, with the offset that the zone had at that time,
+/// so that a clock change does not shift the lines from before it. The log has no date.
+pub(crate) fn clock_of<Zone: TimeZone>(unix: u64, zone: &Zone) -> String {
+    let at = i64::try_from(unix)
+        .ok()
+        .and_then(|seconds| zone.timestamp_opt(seconds, 0).single());
+    at.map_or_else(String::new, |at| {
+        let time = at.naive_local().time();
+        format!(
+            "{:02}:{:02}:{:02}",
+            time.hour(),
+            time.minute(),
+            time.second()
+        )
+    })
 }
 
 /// A round trip reply as the round trips by nickname. A nickname that answers twice has none.
@@ -658,21 +672,30 @@ mod tests {
     use std::time::Duration;
 
     use agent_gossip_topology::topology::{Actor, Path, Snapshot, TaskState, Topology};
+    use chrono::FixedOffset;
     use serde_json::{Value, json};
 
     use super::{
-        LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, Viewer, pings_of,
+        LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, Viewer, clock_of,
+        pings_of,
     };
 
     const ME: &str = "00000000aaaaaaaa";
     const ALICE: &str = "11111111bbbbbbbb";
     const BOB: &str = "22222222cccccccc";
 
+    /// A fixed offset, so that no test reads the time zone of the machine.
+    fn in_india(unix: u64) -> String {
+        let zone = FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("less than a day");
+        clock_of(unix, &zone)
+    }
+
     fn tracker() -> LiveTopology {
         LiveTopology::new(Viewer {
             gossip: "room".to_owned(),
             nickname: "observer-1".to_owned(),
             pubkey: ME.to_owned(),
+            clock: in_india,
         })
     }
 
@@ -825,8 +848,8 @@ mod tests {
         );
         assert_eq!(snapshot.log[0].actor, Actor::Peer(1), "alice spoke");
         assert_eq!(
-            snapshot.log[0].time, "00:00:01",
-            "the time of day of its frame"
+            snapshot.log[0].time, "05:30:01",
+            "the local time of its frame"
         );
     }
 

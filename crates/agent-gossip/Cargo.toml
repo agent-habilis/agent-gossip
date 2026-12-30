@@ -83,6 +83,7 @@ anstyle.workspace = true
 anstream.workspace = true
 rand.workspace = true
 sha2.workspace = true
+chrono.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "schemars", "elicitation"] }

@@ -1037,10 +1037,10 @@ COMMANDS
               peer that does not answer, as its tasks can be missing.
               The log tells who joined, left, went quiet and came back,
               the first line of each broadcast, each step of a task and
-              each link that changed its path, with times in UTC. A peer
-              that shows up in the first 10 seconds counts as one that
-              was there before. When the daemon does not answer, the
-              screen says for how long.
+              each link that changed its path, with the local time of
+              this machine. A peer that shows up in the first 10 seconds
+              counts as one that was there before. When the daemon does
+              not answer, the screen says for how long.
 
        topology --mock
               Open the full-screen view with a made-up gossip. `m` changes
