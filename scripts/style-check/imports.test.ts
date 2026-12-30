@@ -92,6 +92,49 @@ test("granularity: a skipped use ends the block on both sides", () => {
   // Any other attribute pins its use and ends nothing.
   granularity("use a::B;\n#[cfg(unix)]\nuse a::C;\nuse a::D;\n", 1);
 });
+type Line = "plain" | "skip" | "cfg" | "comment";
+const LINES: Line[] = ["plain", "skip", "cfg", "comment"];
+
+function sequences(length: number): Line[][] {
+  if (length === 0) return [[]];
+  return sequences(length - 1).flatMap((shorter) => LINES.map((line) => [...shorter, line]));
+}
+
+const source = (lines: Line[]) =>
+  lines
+    .map((line, index) => {
+      if (line === "comment") return "// Why.\n";
+      const attribute = { plain: "", skip: "#[rustfmt::skip]\n", cfg: "#[cfg(unix)]\n" }[line];
+      return `${attribute}use a::N${index};\n`;
+    })
+    .join("");
+
+/** The uses of module `a` that rustfmt merges into an earlier one, by the rule in words. */
+function mergedUses(lines: Line[]): number {
+  let merged = 0;
+  let isFirstOfRun = true;
+  let hasTarget = false;
+  lines.forEach((line, index) => {
+    if (line === "comment") return;
+    // A skipped use is a run of its own, so the next use starts a run.
+    if (line === "skip") {
+      isFirstOfRun = true;
+      hasTarget = false;
+      return;
+    }
+    // A comment above a use pins it, but not above the first use of a run. A cfg pins its use and ends no run.
+    const isPinned = line === "cfg" || (!isFirstOfRun && lines[index - 1] === "comment");
+    isFirstOfRun = false;
+    if (isPinned) return;
+    if (hasTarget) merged++;
+    hasTarget = true;
+  });
+  return merged;
+}
+
+test("granularity: each sequence of up to 4 plain, skipped, cfg and comment lines follows the rule", () => {
+  for (const lines of [1, 2, 3, 4].flatMap(sequences)) granularity(source(lines), mergedUses(lines));
+});
 test("groups: a skipped use ends the block on both sides", () => {
   groups("use crate::z::Z;\n#[rustfmt::skip]\nuse std::fs;\nuse b::Y;\n", 0);
   groups("#[rustfmt::skip]\nfn a() {}\nuse b::Y;\nuse std::fs;\n", 1);
