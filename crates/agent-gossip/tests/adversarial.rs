@@ -694,11 +694,17 @@ async fn an_approval_that_the_overlay_lost_is_sent_again() {
         again["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
         "the second approval completes the task of the worker: {again}"
     );
-    assert!(
-        initiator
-            .wait_task_state(TaskState::Completed, MSG_TIMEOUT)
-            .await,
-        "the initiator never saw the end"
+    // The record, not an event: the answer and the end leg race, and the one that comes second is
+    // no news.
+    let held = initiator
+        .session
+        .task_state_of(task_id.clone())
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    assert_eq!(
+        held,
+        Some(TaskState::Completed),
+        "the answer of the second approval or the end leg closes the record of the initiator"
     );
 
     initiator.leave().await;

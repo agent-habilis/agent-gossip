@@ -48,6 +48,18 @@ impl MeshSession {
         self.core.drop_task_legs(count).await
     }
 
+    /// The state of the task in the own record of this node, or `None` with no record. It reads
+    /// the record only and sends nothing. Adversarial-suite only.
+    ///
+    /// # Errors
+    /// Fails if the event loop has stopped.
+    pub async fn task_state_of(
+        &self,
+        task_id: crate::a2a::TaskId,
+    ) -> Result<Option<crate::a2a::TaskState>, crate::api::SessionError> {
+        self.core.task_state_of(task_id).await
+    }
+
     /// The seal key of the member `key`, or `None` while the engine does not hold it.
     /// Adversarial-suite only: the suite seals a crafted frame to an honest member with it.
     ///

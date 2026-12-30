@@ -2845,9 +2845,8 @@ pub(crate) async fn handle_session_request(
             false
         }
         #[cfg(feature = "adversarial")]
-        SessionRequest::DropTaskLegs { count, response } => {
-            app.legs_to_drop = count;
-            let _ = response.send(());
+        SessionRequest::TaskProbe(probe) => {
+            app.serve_task_probe(probe);
             false
         }
         #[cfg(feature = "adversarial")]

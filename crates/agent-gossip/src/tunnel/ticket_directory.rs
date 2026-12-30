@@ -138,8 +138,7 @@ impl TicketListings {
     /// payload, not the frame body: that body is a serialized A2A message.
     fn note_frame(&mut self, frame: &Message, now: Instant) -> Vec<TicketDirectoryEvent> {
         status_update_params::chat_text(frame)
-            .map(|ad_text| self.note(&ad_text, now))
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |ad_text| self.note(&ad_text, now))
     }
 
     /// Drop every listing whose last ad is older than `ttl`, returning the

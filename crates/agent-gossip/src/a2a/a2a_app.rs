@@ -23,10 +23,14 @@ use crate::a2a::extensions::{
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+#[cfg(feature = "adversarial")]
+use crate::a2a::session_request::TaskProbe;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
 use crate::a2a::task_phase::{PhaseLeg, TaskPhase};
+#[cfg(feature = "adversarial")]
+use crate::a2a::task_record::ClosedTask;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
@@ -616,6 +620,21 @@ impl A2aApp {
     pub(crate) fn refresh_task_list(&mut self) {
         if let Some(task_list) = self.task_list.as_mut() {
             task_list.refresh(&self.tasks);
+        }
+    }
+
+    #[cfg(feature = "adversarial")]
+    pub(crate) fn serve_task_probe(&mut self, probe: TaskProbe) {
+        match probe {
+            TaskProbe::DropLegs { count, response } => {
+                self.legs_to_drop = count;
+                let _ = response.send(());
+            }
+            TaskProbe::StateOf { task_id, response } => {
+                let open = self.tasks.get(&task_id).map(|record| record.phase.state());
+                let closed = || self.closed_tasks.get(&task_id).map(ClosedTask::state);
+                let _ = response.send(open.or_else(closed));
+            }
         }
     }
 
@@ -2333,14 +2352,7 @@ mod approval_in_call_tests {
 
     /// The sweep of a tick at a time when the peer was silent for too long.
     fn sweep(app: &mut A2aApp) -> usize {
-        app.drain_delivered_legs();
-        let held = app.held_from_sweep();
-        let (expired, _) = task_record::sweep_registry(
-            &mut app.tasks,
-            &mut app.closed_tasks,
-            Instant::now() + TIMEOUT * 2,
-            (TIMEOUT, &held),
-        );
+        let (expired, _) = task_record::sweep_tasks(app, Instant::now() + TIMEOUT * 2, TIMEOUT);
         expired.len()
     }
 

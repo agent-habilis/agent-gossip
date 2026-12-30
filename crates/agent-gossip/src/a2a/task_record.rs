@@ -1583,10 +1583,7 @@ pub(crate) async fn tick_task_sweep(
 ) {
     let now = Instant::now();
     let timeout = Duration::from_secs(task_timeout_secs());
-    app.drain_delivered_legs();
-    let held = app.held_from_sweep();
-    let (expired, reaped) =
-        sweep_registry(&mut app.tasks, &mut app.closed_tasks, now, (timeout, &held));
+    let (expired, reaped) = sweep_tasks(app, now, timeout);
 
     for (task_id, peer_key) in &expired {
         out.task_timeout(task_id, emission::TaskGoneReason::Timeout);
@@ -1614,6 +1611,18 @@ pub(crate) async fn tick_task_sweep(
     for task_id in &reaped {
         tracing::info!(target: "agent_gossip::a2a", %task_id, "task reaped");
     }
+}
+
+/// The registry part of a tick: the legs that have their verdict enter the records, then the sweep
+/// passes over each task that nothing holds.
+pub(crate) fn sweep_tasks(
+    app: &mut A2aApp,
+    now: Instant,
+    timeout: Duration,
+) -> (Vec<(TaskId, AuthorKey)>, Vec<TaskId>) {
+    app.drain_delivered_legs();
+    let held = app.held_from_sweep();
+    sweep_registry(&mut app.tasks, &mut app.closed_tasks, now, (timeout, &held))
 }
 
 /// The registry half of [`tick_task_sweep`]: cancel what has gone idle, then
