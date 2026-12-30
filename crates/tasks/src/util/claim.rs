@@ -77,6 +77,21 @@ fn lock_target(workspace: &Workspace, claim: Claim) -> Result<File, Box<dyn Erro
     Ok(lock)
 }
 
+/// The lock of the target folder, held alone: no task builds in it or runs its programs.
+pub(crate) fn lock_alone(target: &Path) -> Result<File, Box<dyn Error>> {
+    fs::create_dir_all(target)?;
+    let lock = File::create(target.join("tasks.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            output::status_on_stderr("Waiting", "for another task that uses the target folder");
+            lock.lock()?;
+        }
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+    Ok(lock)
+}
+
 /// Whether the last check is old enough, and if so, notes this one. A time in the future comes
 /// from a clock that was wrong, so it counts as old.
 fn check_is_due(target: &Path) -> bool {

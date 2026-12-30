@@ -37,6 +37,7 @@ mod test;
 mod test_runs;
 mod uninstall;
 mod util;
+mod warm;
 
 /// Task result; any `Err` is printed and turns into a non-zero exit.
 pub(crate) type TaskOutcome = Result<(), Box<dyn std::error::Error>>;
@@ -137,6 +138,12 @@ enum Task {
     Lint,
     /// Remove build artifacts.
     Clean,
+    /// Give a new checkout of this repository the target folder of this one, so that it builds no
+    /// dependency again.
+    Warm {
+        /// The top folder of the other checkout. It has no target folder yet.
+        checkout: std::path::PathBuf,
+    },
     /// Print the logs directory (creating it if missing).
     Logs,
     /// Generate roff man pages into `target/man/` (needs `clap_mangen`).
@@ -225,6 +232,7 @@ fn main() -> ExitCode {
         Task::Fmt => fmt::run(),
         Task::Lint => lint::run(),
         Task::Clean => clean::run(),
+        Task::Warm { checkout } => warm::run(&checkout),
         #[cfg(not(feature = "app"))]
         Task::Logs | Task::Man | Task::Mcpb { .. } => util::reexec::with_feature("app"),
         #[cfg(feature = "app")]
