@@ -1,6 +1,6 @@
 //! The application seam the engine drives, and the buffer the page polls.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -32,19 +32,30 @@ struct Peer<'source> {
     nickname: &'source str,
 }
 
+/// The cap of the inbox, counted by `cost`. The oldest messages go first. The newest one stays even
+/// when it alone is larger, so the bound is this value or the largest body the engine reassembles.
+const INBOX_MAX_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, Default)]
 struct Buffered {
-    messages: Vec<ChatMessage>,
+    messages: VecDeque<ChatMessage>,
+    bytes: usize,
     peers: BTreeSet<String>,
     next_seq: u32,
+}
+
+/// The part of the inbox that one message holds. The struct counts too, so that empty texts are
+/// bounded as well.
+fn cost(message: &ChatMessage) -> usize {
+    size_of::<ChatMessage>() + message.from.len() + message.text.len()
 }
 
 /// The page's view of the mesh: written by the event loop, read from JS.
 ///
 /// A mutex rather than a channel because the reader polls — it wants
 /// "everything since seq N" on demand, not a stream it must drain to stay
-/// current. A tab backgrounded for a minute then asking once must not have
-/// missed anything.
+/// current. A tab backgrounded for a minute then asking once gets all that
+/// came in that time, up to the cap.
 #[derive(Clone, Debug)]
 pub(crate) struct Inbox {
     self_nick: String,
@@ -74,12 +85,20 @@ impl Inbox {
         self.with(|buffered| {
             buffered.next_seq += 1;
             let seq = buffered.next_seq;
-            buffered.messages.push(ChatMessage {
+            let message = ChatMessage {
                 seq,
                 from,
                 text,
                 kind,
-            });
+            };
+            buffered.bytes += cost(&message);
+            buffered.messages.push_back(message);
+            while buffered.bytes > INBOX_MAX_BYTES
+                && buffered.messages.len() > 1
+                && let Some(oldest) = buffered.messages.pop_front()
+            {
+                buffered.bytes -= cost(&oldest);
+            }
         });
     }
 
@@ -110,17 +129,14 @@ impl Inbox {
 
     pub(crate) fn messages_json(&self, after: u32) -> String {
         self.with(|buffered| {
-            // The buffer is append-only and sorted by seq, so the fresh tail is
-            // a binary search rather than a scan of everything ever received —
+            // The buffer is sorted by seq, so the fresh tail is
+            // a binary search rather than a scan of everything kept —
             // which the page asks for twice a second, forever.
             let from = buffered
                 .messages
                 .partition_point(|message| message.seq <= after);
-            let fresh = &buffered.messages[from..];
-            if fresh.is_empty() {
-                return "[]".to_owned();
-            }
-            serde_json::to_string(fresh).unwrap_or_else(|_| "[]".to_owned())
+            let fresh: Vec<&ChatMessage> = buffered.messages.range(from..).collect();
+            serde_json::to_string(&fresh).unwrap_or_else(|_| "[]".to_owned())
         })
         .unwrap_or_else(|| "[]".to_owned())
     }
@@ -334,7 +350,66 @@ fn broadcast_text(body: &str) -> Option<String> {
 mod tests {
     use habilis_network::protocol::{AppTag, AuthorKey, MessageKind, Nickname};
 
-    use super::{held_by_a_live_key, is_for_another_key};
+    use super::{INBOX_MAX_BYTES, Inbox, held_by_a_live_key, is_for_another_key};
+
+    fn served(inbox: &Inbox, after: u32) -> Vec<serde_json::Value> {
+        serde_json::from_str(&inbox.messages_json(after))
+            .expect("the inbox serves an array it built")
+    }
+
+    fn filled() -> Inbox {
+        let inbox = Inbox::new("me".to_owned());
+        for _ in 0..100_000 {
+            inbox.push("peer".to_owned(), "x".repeat(1024), "broadcast");
+        }
+        inbox
+    }
+
+    #[test]
+    fn the_inbox_stays_under_its_cap() {
+        let kept = served(&filled(), 0);
+
+        let mut bytes = 0;
+        for message in &kept {
+            bytes += message["text"].as_str().map_or(0, str::len);
+        }
+        assert!(bytes <= INBOX_MAX_BYTES, "a tab lives for days: {bytes}");
+        assert_eq!(
+            kept.last().and_then(|message| message["seq"].as_u64()),
+            Some(100_000),
+            "the oldest messages are the ones to go"
+        );
+    }
+
+    #[test]
+    fn a_cursor_older_than_the_oldest_kept_message_gets_what_is_left() {
+        let inbox = filled();
+
+        let left = served(&inbox, 1);
+
+        assert_eq!(
+            left.len(),
+            served(&inbox, 0).len(),
+            "the page read seq 1, and all that is kept came after it"
+        );
+        assert!(
+            left.first().and_then(|message| message["seq"].as_u64()) > Some(2),
+            "the messages between are gone"
+        );
+    }
+
+    #[test]
+    fn a_message_larger_than_the_cap_is_still_served() {
+        let inbox = Inbox::new("me".to_owned());
+
+        inbox.push(
+            "peer".to_owned(),
+            "x".repeat(INBOX_MAX_BYTES + 1),
+            "broadcast",
+        );
+
+        assert_eq!(served(&inbox, 0).len(), 1, "the page has not read it yet");
+    }
 
     fn app_to(key: AuthorKey) -> MessageKind {
         MessageKind::App {
