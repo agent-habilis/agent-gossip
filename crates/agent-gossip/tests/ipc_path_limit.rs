@@ -4,8 +4,7 @@
 )]
 
 use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -16,15 +15,20 @@ struct Scratch {
     root: PathBuf,
 }
 
+/// The folder and its parents with mode 0700.
+fn private_folders(path: &Path) {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let mut builder = DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(path).expect("the parent is writable");
+}
+
 impl Scratch {
     fn new(name: &str) -> Self {
         let root = PathBuf::from(format!("/tmp/ag-ipl-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&root)
-            .expect("the folder is writable");
+        private_folders(&root);
         Self { root }
     }
 }
@@ -39,7 +43,10 @@ impl Drop for Scratch {
 const LONG_BASE_LEN: usize = 120;
 
 /// The bytes of `sun_path`, minus 1 for the closing NUL.
-const LIMIT: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+#[cfg(target_os = "linux")]
+const LIMIT: usize = 107;
+#[cfg(not(target_os = "linux"))]
+const LIMIT: usize = 103;
 
 #[test]
 fn a_runtime_dir_that_puts_the_ipc_socket_over_the_path_limit_ends_the_start() {
@@ -48,18 +55,17 @@ fn a_runtime_dir_that_puts_the_ipc_socket_over_the_path_limit_ends_the_start() {
     while base.as_os_str().len() < LONG_BASE_LEN {
         base.push("long-folder-name");
     }
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&base)
-        .expect("the long folder is writable");
-    let mut child = test_cmd()
+    private_folders(&base);
+    let mut command = test_cmd();
+    command
         .env("AGENT_GOSSIP_RUNTIME_DIR", &base)
         // No `--owner-pid`: that flag detaches the daemon, and the launcher then exits 0 at once.
-        .args(["create", "--nickname", "pathlimit"])
+        .args(["create", "--nickname", "pathlimit"]);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
         .spawn()
         .expect("the test binary is built before the suite runs");
     let deadline = Instant::now() + Duration::from_secs(20);
