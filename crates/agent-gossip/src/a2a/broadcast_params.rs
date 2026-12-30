@@ -1830,15 +1830,22 @@ fn ingest_own_leg_when_sent(
     })]
 }
 
-/// What the caller of an end with an unknown outcome hears: the record took it all the same.
+/// What the caller of an end with an unknown outcome hears. The record takes each such end but one: a
+/// rejection can stand on an earlier leg that is then dropped, and the text is made before the record
+/// reads it.
 fn say_where_the_end_stands(verdict: SendVerdict, end: TaskEnd) -> SendVerdict {
     let SendVerdict::Unconfirmed(reason) = verdict else {
         return verdict;
     };
-    let state = TaskPhase::Ended(end).state().friendly_name();
-    SendVerdict::Unconfirmed(format!(
-        "{reason}; the task is recorded as {state} unless it ended in another way first, and the end goes out again when the peer shows the task as open"
-    ))
+    let stands = if end == TaskEnd::Rejected {
+        "the rejection is not confirmed, and the task can still be open".to_owned()
+    } else {
+        let state = TaskPhase::Ended(end).state().friendly_name();
+        format!(
+            "the task is recorded as {state} unless it ended in another way first, and the end goes out again when the peer shows the task as open"
+        )
+    };
+    SendVerdict::Unconfirmed(format!("{reason}; {stands}"))
 }
 
 /// Ask the authors of our stalled big (unlogged) partial groups to re-send the
@@ -4488,6 +4495,29 @@ mod own_end_tests {
             heard,
             "not confirmed: no answer; the task is recorded as failed unless it ended in another way first, and the end goes out again when the peer shows the task as open",
             "an agent that reads only the refusal sends the end again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejection_that_the_record_refuses_is_not_told_as_recorded() {
+        let (mut app, task_id, _, heard) = worker_after(TaskState::Rejected, unconfirmed()).await;
+        // The check-in that let the rejection in was not confirmed, so it never entered the record.
+        app.tasks
+            .get_mut(&task_id)
+            .expect("the helper opened the record")
+            .phase = TaskPhase::Asked;
+
+        app.drain_delivered_legs();
+
+        assert_eq!(
+            app.tasks[&task_id].state(),
+            TaskState::InputRequired,
+            "a task that waits on an answer takes no rejection"
+        );
+        assert_eq!(
+            heard,
+            "not confirmed: no answer; the rejection is not confirmed, and the task can still be open",
+            "the worker must not count on an end that no record holds"
         );
     }
 
