@@ -156,6 +156,25 @@ pub(crate) fn unserved_socket(path: &Path) {
     }
 }
 
+/// The output of `wait`, or a panic with `what` after 10 s of real time. The peer of the wait is a real socket, and
+/// a paused clock moves by itself while a test waits for a socket, so a limit of paused time can fire too early.
+#[cfg(test)]
+pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    use std::thread;
+
+    use tokio::sync::oneshot;
+
+    let (alarm, expired) = oneshot::channel::<()>();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(10));
+        alarm.send(()).ok();
+    });
+    tokio::select! {
+        output = wait => output,
+        _ = expired => panic!("{what}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::future;

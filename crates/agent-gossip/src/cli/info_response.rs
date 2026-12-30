@@ -184,11 +184,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("ag-end-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the temp folder is writable");
         let path = folder.join("end.ipc.sock");
-        let listener = UnixListener::bind(&path).expect("the socket path is free and short");
+        let listener = net::UnixListener::bind(&path).expect("the socket path is free and short");
         let ends = async {
             tokio::time::sleep(Duration::from_secs(1)).await;
             // The open connection is held, so the question ends at its limit and not before.
-            let held = listener.accept().expect("the question connected");
+            let held = listener.accept().await.expect("the question connected");
             std::fs::remove_file(&path).expect("the socket file is there");
             drop(listener);
             held
@@ -196,7 +196,7 @@ mod tests {
 
         let (scan, held) = tokio::join!(
             super::probe_all(&folder, std::iter::once(path.clone())),
-            ends
+            daemon_probe::within_real_time("no question connected in 10 s", ends)
         );
 
         drop(held);
@@ -297,7 +297,10 @@ mod tests {
         };
 
         let paths = [fresh, taken, mute.clone()].into_iter();
-        let (scan, _streams) = tokio::join!(super::probe_all(&base, paths), takes_over);
+        let (scan, _streams) = tokio::join!(
+            super::probe_all(&base, paths),
+            daemon_probe::within_real_time("2 questions did not connect in 10 s", takes_over)
+        );
 
         let _ = std::fs::remove_dir_all(&base);
         let named: Vec<_> = scan.mute.iter().map(|socket| &socket.path).collect();

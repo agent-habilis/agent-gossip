@@ -308,7 +308,10 @@ mod tests {
 
         let command = IpcCommand::Peers { mesh: mesh.clone() };
         let sent = super::send_under(&base, &command, &nickname);
-        let (outcome, ()) = tokio::join!(sent, takes_over);
+        let (outcome, ()) = tokio::join!(
+            sent,
+            daemon_probe::within_real_time("the client did not ask `info` in 10 s", takes_over)
+        );
 
         let _ = std::fs::remove_dir_all(&base);
         let said = outcome.unwrap_or_else(|error| error.to_string());
