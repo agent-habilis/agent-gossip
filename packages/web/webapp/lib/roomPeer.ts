@@ -11,6 +11,8 @@ export interface RoomPeer {
   current(): Joined | undefined
   /** The messages that came since the last call. */
   fresh(): readonly GossipMessage[]
+  /** A line of the page itself, such as a send that failed. */
+  notice(text: string): GossipMessage
   /** For `pagehide`. */
   hide(): void
   /** For a `pageshow` out of the back/forward cache. */
@@ -38,11 +40,11 @@ function free(peer: Joined): void {
  */
 export function roomPeer(join: () => Promise<Joined>, events: RoomPeerEvents): RoomPeer {
   let slot: Slot = { at: 'joining', hidden: false }
-  // Each engine counts `seq` from 1: `cursor` is in the count of the current
-  // peer, and `offset` keeps the numbers of the page unique across peers.
+  // Each engine counts `seq` from 1, and the page adds lines of its own: `cursor`
+  // is in the count of the current peer, and `shown` numbers the lines of the
+  // page, which uses them as list keys.
   let cursor = 0
-  let offset = 0
-  let last = 0
+  let shown = 0
 
   function arrive(peer: Joined) {
     if (slot.at === 'closed') {
@@ -53,7 +55,6 @@ export function roomPeer(join: () => Promise<Joined>, events: RoomPeerEvents): R
     } else {
       slot = { at: 'joined', peer }
       cursor = 0
-      offset = last
       events.ready()
     }
   }
@@ -75,10 +76,9 @@ export function roomPeer(join: () => Promise<Joined>, events: RoomPeerEvents): R
     fresh() {
       const messages = current()?.messages(cursor) ?? []
       cursor = messages.at(-1)?.seq ?? cursor
-      const numbered = messages.map((message) => ({ ...message, seq: offset + message.seq }))
-      last = numbered.at(-1)?.seq ?? last
-      return numbered
+      return messages.map((message) => ({ ...message, seq: ++shown }))
     },
+    notice: (text) => ({ seq: ++shown, from: 'system', kind: 'system', text }),
     hide() {
       if (slot.at === 'joining') slot.hidden = true
       if (slot.at !== 'joined') return

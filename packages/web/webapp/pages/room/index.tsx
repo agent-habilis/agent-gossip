@@ -93,14 +93,8 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
     void joined.broadcast(text).catch((error: unknown) => {
       // The text is already out of the composer, so silence here loses it. The
       // Rust driver reports its own send failures the same way.
-      messages.value = appendMessages(messages.value, [
-        {
-          seq: (messages.value.at(-1)?.seq ?? 0) + 1,
-          from: 'system',
-          kind: 'system',
-          text: `could not send: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      ])
+      const reason = error instanceof Error ? error.message : String(error)
+      messages.value = appendMessages(messages.value, [room.notice(`could not send: ${reason}`)])
     })
   }
 

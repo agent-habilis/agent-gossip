@@ -29,7 +29,7 @@ function fakePeer(texts: readonly string[] = []) {
       calls.push('goodbye')
     },
   }
-  return { peer, calls }
+  return { peer, calls, inbox }
 }
 
 /** Joins that resolve when the test says so. */
@@ -132,4 +132,18 @@ test('a closed room leaves the peer that a pending join brings', async () => {
 
   expect(late.calls).toEqual(['leave'])
   expect(room.current()).toBeUndefined()
+})
+
+test('a line of the page does not take a seq that a later message gets', async () => {
+  const joins = fakeJoins()
+  const room = roomPeer(joins.join, quiet)
+  const only = fakePeer(['one'])
+  await joins.settle(0, only.peer)
+  const before = room.fresh()
+
+  const line = room.notice('could not send')
+  only.inbox.push({ seq: 2, from: 'peer', kind: 'broadcast', text: 'two' })
+
+  const seqs = [...before, line, ...room.fresh()].map((message) => message.seq)
+  expect(seqs).toEqual([1, 2, 3])
 })
