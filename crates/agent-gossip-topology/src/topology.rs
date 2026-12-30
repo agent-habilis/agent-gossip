@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{HashSet, VecDeque};
 use std::{error, fmt};
 
@@ -165,6 +166,25 @@ impl Topology {
             log,
             lost: None,
         })
+    }
+
+    /// Marks the links on the way of each open task, with the end that it comes from. Where two
+    /// tasks share a link, the newer one wins.
+    pub fn mark_flow(&mut self) {
+        let mut open: Vec<&Task> = self.tasks.iter().collect();
+        open.retain(|task| task.state.is_open());
+        open.sort_by_key(|task| Reverse(task.age));
+        let routes: Vec<Vec<usize>> = open
+            .iter()
+            .map(|task| self.route(task.sender, task.worker))
+            .collect();
+        for hop in routes.iter().flat_map(|route| route.windows(2)) {
+            let ends = [(hop[0], hop[1]), (hop[1], hop[0])];
+            let mut links = self.links.iter_mut();
+            if let Some(link) = links.find(|link| ends.contains(&link.ends)) {
+                link.sender = Some(hop[0]);
+            }
+        }
     }
 
     /// Marks that the daemon did not answer for `seconds`. The rest is its last answer, and

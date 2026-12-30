@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_gossip_topology::source::Source;
 use agent_gossip_topology::topology::Topology;
 use anyhow::{Context as _, Result};
-use habilis_network::protocol::{MeshId, Nickname};
+use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
 use serde_json::Value;
 use tokio::runtime::Builder;
 use tokio::task::JoinHandle;
@@ -12,12 +13,19 @@ use tokio::task::JoinHandle;
 use super::send;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
+use crate::a2a::telemetry_asks::BATCH_MAX;
+use crate::a2a::telemetry_report::TelemetryReport;
 use crate::live_topology::{LiveTopology, Moment, Replies, Viewer, clock_of, pings_of};
 
 /// How long from one round of questions to the next.
 const ROUND_EVERY: Duration = Duration::from_secs(2);
 /// A ping goes to every peer and back, so it is rare.
 const PING_EVERY: Duration = Duration::from_secs(15);
+/// How long from one round of task questions to the next.
+const TELEMETRY_EVERY: Duration = Duration::from_secs(5);
+/// How long one such round may take, all its batches together. A peer that is not reached in it
+/// counts as one that does not answer.
+const TELEMETRY_WAIT: Duration = Duration::from_secs(4);
 /// A daemon that takes longer for one answer counts as one that does not answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// How long the first snapshot may take.
@@ -90,7 +98,24 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
     let mut ping: Option<JoinHandle<Option<Value>>> = None;
     let mut pinged: Option<Instant> = None;
     let mut shown: Option<(Topology, Instant)> = None;
+    let mut told: Option<JoinHandle<HashMap<String, TelemetryReport>>> = None;
+    let mut asked: Option<Instant> = None;
     loop {
+        if told.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(done) = told.take()
+            && let Ok(reports) = done.await
+        {
+            watch.replies.telemetry = reports;
+        }
+        let is_due = asked.is_none_or(|at| at.elapsed() >= TELEMETRY_EVERY);
+        if told.is_none() && is_due && !watch.live_keys().is_empty() {
+            asked = Some(Instant::now());
+            told = Some(tokio::spawn(asked_telemetry(
+                watch.daemon.mesh.clone(),
+                watch.daemon.nickname.clone(),
+                watch.live_keys(),
+            )));
+        }
         if ping.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(done) = ping.take()
             && let Ok(Some(reply)) = done.await
@@ -136,7 +161,48 @@ async fn asked_ping(mesh: MeshId, nickname: Nickname) -> Option<Value> {
     serde_json::from_str(&answer).ok()
 }
 
+/// Ask all of `keys`, batch by batch, so that the daemon keeps room for other calls.
+async fn asked_telemetry(
+    mesh: MeshId,
+    nickname: Nickname,
+    keys: Vec<AuthorKey>,
+) -> HashMap<String, TelemetryReport> {
+    let deadline = tokio::time::Instant::now() + TELEMETRY_WAIT;
+    let mut reports = HashMap::new();
+    for batch in keys.chunks(BATCH_MAX) {
+        let command = IpcCommand::Telemetry {
+            mesh: mesh.clone(),
+            keys: batch.to_vec(),
+        };
+        let sent = send::send(&command, &nickname);
+        let Ok(Ok(answer)) = tokio::time::timeout_at(deadline, sent).await else {
+            break;
+        };
+        reports.extend(reports_of(&answer));
+    }
+    reports
+}
+
+fn reports_of(answer: &str) -> Vec<(String, TelemetryReport)> {
+    let answer: Value = serde_json::from_str(answer).unwrap_or_default();
+    let peers = answer["peers"].as_array().into_iter().flatten();
+    let reports = peers.filter_map(|peer| {
+        let key = peer["key"].as_str()?;
+        let report = serde_json::from_value(peer["report"].clone()).ok()?;
+        Some((key.to_owned(), report))
+    });
+    reports.collect()
+}
+
 impl Watch {
+    /// The peers to ask about their tasks: a quiet one does not answer.
+    fn live_keys(&self) -> Vec<AuthorKey> {
+        let rows = self.replies.peers["peers"].as_array().into_iter().flatten();
+        let live = rows.filter(|row| row["quiet"] != true);
+        let keys = live.filter_map(|row| row["pubkey"].as_str());
+        keys.filter_map(AuthorKey::decode_hex).collect()
+    }
+
     async fn ask(&self, command: IpcCommand) -> Result<Value> {
         let answer = tokio::time::timeout(ANSWER_WAIT, send::send(&command, &self.daemon.nickname))
             .await
@@ -164,6 +230,7 @@ impl Watch {
             topology,
             meta,
             pings: std::mem::take(&mut self.replies.pings),
+            telemetry: std::mem::take(&mut self.replies.telemetry),
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -174,6 +241,8 @@ impl Watch {
         };
         self.live.hear(&events);
         let snapshot = self.live.snapshot(&self.replies, &moment);
-        Ok(Topology::new(snapshot)?)
+        let mut mapped = Topology::new(snapshot)?;
+        mapped.mark_flow();
+        Ok(mapped)
     }
 }

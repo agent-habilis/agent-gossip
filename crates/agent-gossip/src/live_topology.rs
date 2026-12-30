@@ -1,11 +1,24 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use agent_gossip_topology::topology::{Actor, Event, EventKind, Link, Path, Peer, Snapshot};
+use agent_gossip_topology::topology::{
+    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState,
+};
 use serde_json::Value;
+
+use crate::a2a::telemetry_report::{PathKind, TelemetryReport};
+use crate::live_task::{self, LinkClaims, LiveTask, Told};
 
 /// The lines of the log that are kept: the oldest goes first. More than any screen shows.
 const LOG_LINES: usize = 200;
+
+/// The tasks of one snapshot, the ones to look at first.
+const TASKS_SHOWN: usize = 256;
+
+/// The tasks whose state is remembered, for the log. The one that was last heard of the longest
+/// ago goes first.
+const TASKS_SEEN: usize = 1024;
 
 /// The members that are followed, past which the rest are left out. A gossip is far below it.
 const MEMBERS: usize = 512;
@@ -36,6 +49,8 @@ pub(crate) struct Replies {
     /// The round trips of the last ping, in milliseconds, by nickname. A nickname that two peers
     /// hold has none.
     pub(crate) pings: HashMap<String, u64>,
+    /// What each peer that answered tells about itself, by its key.
+    pub(crate) telemetry: HashMap<String, TelemetryReport>,
 }
 
 /// The time of one round.
@@ -68,6 +83,7 @@ impl Member {
             clock: clock.to_owned(),
             kind,
             subject: self.subject(),
+            other: None,
             action,
             detail: String::new(),
         })
@@ -92,8 +108,21 @@ struct Line {
     clock: String,
     kind: EventKind,
     subject: Subject,
+    /// The other end of a task or a link.
+    other: Option<Subject>,
     action: &'static str,
     detail: String,
+}
+
+/// What the log knows of a task.
+struct Seen {
+    state: TaskState,
+    /// Whether it ended, and whether the worker told it: a weaker answer does not take back what
+    /// a stronger one said, so a worker that misses a round makes no line.
+    weight: (bool, bool),
+    /// When it started, in seconds since the screen opened.
+    started: i64,
+    heard: Duration,
 }
 
 /// What one round cannot tell: the order of the members, when they came, and the log.
@@ -102,6 +131,10 @@ pub(crate) struct LiveTopology {
     /// In the order of the screen, so that the graph does not move when one comes.
     members: Vec<Member>,
     log: VecDeque<Line>,
+    tasks_seen: HashMap<LiveTask, Seen>,
+    /// The path of each link of the last round, and who told it. One round holds at most the
+    /// links of its reports, so the next one takes its place.
+    paths_seen: HashMap<(String, String), (String, Path)>,
 }
 
 impl LiveTopology {
@@ -110,19 +143,22 @@ impl LiveTopology {
             viewer,
             members: Vec::new(),
             log: VecDeque::new(),
+            tasks_seen: HashMap::new(),
+            paths_seen: HashMap::new(),
         }
     }
 
     pub(crate) fn snapshot(&mut self, replies: &Replies, moment: &Moment) -> Snapshot {
         self.follow(rows(&replies.peers), moment);
         let peers = self.peers(replies, moment);
-        let links = self.links(replies);
+        let tasks = self.tasks(replies, moment);
+        let links = self.links(replies, moment);
         let log = self.events();
         Snapshot {
             gossip: clean(&self.viewer.gossip),
             peers,
             links,
-            tasks: Vec::new(),
+            tasks,
             log,
         }
     }
@@ -143,6 +179,7 @@ impl LiveTopology {
                 clock: clock_of(event["ts"].as_u64().unwrap_or_default()),
                 kind: EventKind::Message,
                 subject,
+                other: None,
                 action: "says",
                 detail: clean(first_line(body)),
             });
@@ -181,6 +218,7 @@ impl LiveTopology {
                 clock: moment.clock.clone(),
                 kind: EventKind::Presence,
                 subject: member.subject(),
+                other: None,
                 action: "joined",
                 detail: String::new(),
             }));
@@ -234,7 +272,7 @@ impl LiveTopology {
             model: None,
             host: None,
             joined: Some(seconds(moment.elapsed)),
-            reports_tasks: false,
+            reports_tasks: true,
             quiet: None,
             ping: None,
         }];
@@ -250,6 +288,8 @@ impl LiveTopology {
             let ping = replies.pings.get(&member.nickname);
             let ping = ping.filter(|_| is_alone && !member.quiet);
             let ping = ping.copied().map(capped);
+            let quiet = member.quiet.then_some(silent);
+            let reports_tasks = replies.telemetry.contains_key(&member.key);
             Peer {
                 nickname: member.nickname.clone(),
                 key: short_key(&member.key),
@@ -259,12 +299,125 @@ impl LiveTopology {
                 joined: member
                     .arrived
                     .map(|arrived| seconds(moment.elapsed.saturating_sub(arrived))),
-                reports_tasks: false,
-                quiet: member.quiet.then_some(silent),
+                reports_tasks,
+                quiet,
                 ping,
             }
         }));
         peers
+    }
+
+    /// The tasks between members: the screen's own node has no agent, so it is a party to none.
+    fn tasks(&mut self, replies: &Replies, moment: &Moment) -> Vec<Task> {
+        let mut rows = Vec::new();
+        for (key, told) in live_task::merged(&replies.telemetry) {
+            let member = |of: &str| self.index_of(of).filter(|index| *index != 0);
+            let (Some(sender), Some(worker)) = (member(&key.sender), member(&key.worker)) else {
+                continue;
+            };
+            let claim = told.claim;
+            let state = live_task::shown_state(claim);
+            let label = told.label.map_or_default(clean);
+            let report = claim.row();
+            let news = Told {
+                claim,
+                label: Some(label.as_str()),
+            };
+            let started = self.follow_task(&key, &news, moment);
+            let place = (live_task::rank(state), Reverse(started), key.digest);
+            let task = Task {
+                label: if label.is_empty() {
+                    "–".to_owned()
+                } else {
+                    label
+                },
+                sender,
+                worker,
+                state,
+                percent: report.percent.map(|percent| i32::from(percent.min(100))),
+                age: Some(capped(report.age_secs)),
+            };
+            rows.push((place, task));
+        }
+        self.forget_tasks();
+        rows.sort_by(|left, right| left.0.cmp(&right.0));
+        rows.truncate(TASKS_SHOWN);
+        rows.into_iter().map(|(_, task)| task).collect()
+    }
+
+    /// Log what is new about one task, and give when it started.
+    fn follow_task(&mut self, key: &LiveTask, task: &Told<'_>, moment: &Moment) -> i64 {
+        let claim = task.claim;
+        let state = live_task::shown_state(claim);
+        let weight = (claim.is_ended(), claim.is_by_worker());
+        let elapsed = moment.elapsed.as_secs();
+        let age = claim.row().age_secs;
+        let detail = task.label.unwrap_or_default();
+        let line = |actor: &str, other: &str, kind, action| Line {
+            clock: moment.clock.clone(),
+            kind,
+            subject: self.subject_of(actor),
+            other: Some(self.subject_of(other)),
+            action,
+            detail: detail.to_owned(),
+        };
+        let (started, news) = match self.tasks_seen.get(key) {
+            None => {
+                let started = elapsed.cast_signed().saturating_sub_unsigned(age);
+                // One that is older than the screen was not sent in front of it.
+                let news = (age <= elapsed)
+                    .then(|| line(&key.sender, &key.worker, EventKind::Task, "sent"));
+                (started, news)
+            }
+            Some(seen) if weight < seen.weight => return seen.started,
+            Some(seen) if seen.state == state => (seen.started, None),
+            Some(seen) => {
+                let (kind, action) = step_to(state, seen.state);
+                let (actor, other) = if state == TaskState::Canceled {
+                    (&key.sender, &key.worker)
+                } else {
+                    (&key.worker, &key.sender)
+                };
+                (seen.started, Some(line(actor, other, kind, action)))
+            }
+        };
+        let seen = Seen {
+            state,
+            weight,
+            started,
+            heard: moment.elapsed,
+        };
+        self.tasks_seen.insert(key.clone(), seen);
+        if let Some(news) = news {
+            self.note(news);
+        }
+        started
+    }
+
+    fn forget_tasks(&mut self) {
+        let Some(over) = self.tasks_seen.len().checked_sub(TASKS_SEEN) else {
+            return;
+        };
+        let mut oldest: Vec<(Duration, LiveTask)> = self
+            .tasks_seen
+            .iter()
+            .map(|(key, seen)| (seen.heard, key.clone()))
+            .collect();
+        oldest.sort();
+        for (_, key) in oldest.into_iter().take(over) {
+            self.tasks_seen.remove(&key);
+        }
+    }
+
+    fn subject_of(&self, key: &str) -> Subject {
+        let member = self.members.iter().find(|member| member.key == key);
+        member.map_or_else(
+            || Subject {
+                key: key.to_owned(),
+                nickname: String::new(),
+            },
+            Member::subject,
+        )
     }
 
     /// The endpoint of an entry of the `topology` reply, with the index of its member.
@@ -274,9 +427,9 @@ impl LiveTopology {
         Some((endpoint, self.index_of(key)?))
     }
 
-    /// The links of the viewer, with their paths, and then those between others, as the
-    /// link-state graph tells them.
-    fn links(&self, replies: &Replies) -> Vec<Link> {
+    /// The links that an end tells, with their paths, and then those that only the link-state
+    /// graph tells.
+    fn links(&mut self, replies: &Replies, moment: &Moment) -> Vec<Link> {
         let topology = &replies.topology;
         let endpoints = items(&topology["endpoints"]).iter();
         let index_of_endpoint: HashMap<&str, usize> = endpoints
@@ -288,23 +441,41 @@ impl LiveTopology {
             .filter(|link| link["pinned"].as_bool() == Some(true));
         let index_of = |link: &Value| index_of_endpoint.get(link["endpoint"].as_str()?).copied();
         let pinned: HashSet<usize> = pinned_links.filter_map(index_of).collect();
-        let own = rows(&replies.peers).iter().filter_map(|row| {
-            let index = self.index_of(row["pubkey"].as_str()?)?;
-            let path = path_of(row["path"].as_str()?)?;
-            let is_direct = index != 0 && !pinned.contains(&index);
-            is_direct.then_some(Link {
-                ends: (0, index),
+        let claims = self.link_claims(replies, &pinned);
+        let mut paths = HashMap::new();
+        let mut changes = Vec::new();
+        let mut links = Vec::new();
+        for (ends, teller, path) in claims.told() {
+            let (Some(one), Some(two)) = (self.index_of(&ends.0), self.index_of(&ends.1)) else {
+                continue;
+            };
+            let before = self.paths_seen.get(ends);
+            if before.is_some_and(|(told_by, seen)| told_by == teller && *seen != path) {
+                changes.push(Line {
+                    clock: moment.clock.clone(),
+                    kind: EventKind::Link,
+                    subject: self.subject_of(&ends.0),
+                    other: Some(self.subject_of(&ends.1)),
+                    action: "path",
+                    detail: path_name(path).to_owned(),
+                });
+            }
+            paths.insert(ends.clone(), (teller.to_owned(), path));
+            links.push(Link {
+                ends: (one.min(two), one.max(two)),
                 path,
                 sender: None,
-            })
-        });
-        let mut links: Vec<Link> = own.collect();
+            });
+        }
+        links.sort_by_key(|link| link.ends);
+        let told: HashSet<(usize, usize)> = links.iter().map(|link| link.ends).collect();
         let others: BTreeSet<(usize, usize)> = items(&topology["topology"]["edges"])
             .iter()
             .filter_map(|edge| {
                 let from = *index_of_endpoint.get(edge["from"].as_str()?)?;
                 let to = *index_of_endpoint.get(edge["to"].as_str()?)?;
-                (from != to && from != 0 && to != 0).then(|| (from.min(to), from.max(to)))
+                let ends = (from.min(to), from.max(to));
+                (from != to && ends.0 != 0 && !told.contains(&ends)).then_some(ends)
             })
             .collect();
         links.extend(others.into_iter().map(|ends| Link {
@@ -312,25 +483,106 @@ impl LiveTopology {
             path: Path::Unknown,
             sender: None,
         }));
+        self.paths_seen = paths;
+        for change in changes {
+            self.note(change);
+        }
         links
     }
 
-    fn events(&self) -> Vec<Event> {
-        let events = self.log.iter().map(|line| {
-            let index = self.index_of(&line.subject.key);
-            let actor =
-                index.map_or_else(|| Actor::Gone(line.subject.nickname.clone()), Actor::Peer);
-            Event {
-                time: line.clock.clone(),
-                kind: line.kind,
-                actor,
-                other: None,
-                action: line.action,
-                detail: line.detail.clone(),
+    fn link_claims(&self, replies: &Replies, pinned: &HashSet<usize>) -> LinkClaims<Path> {
+        let viewer = self.viewer.pubkey.as_str();
+        let is_pinned = |key: &str| {
+            let index = self.index_of(key);
+            index.is_some_and(|index| pinned.contains(&index))
+        };
+        let mut claims = LinkClaims::new();
+        for row in rows(&replies.peers) {
+            let (Some(key), Some(path)) = (row["pubkey"].as_str(), row["path"].as_str()) else {
+                continue;
+            };
+            if let Some(path) = path_of(path)
+                && !is_pinned(key)
+            {
+                claims.hear(viewer, key, path);
             }
-        });
+        }
+        let told = replies
+            .telemetry
+            .iter()
+            .flat_map(|(teller, report)| report.links.iter().map(move |link| (teller, link)));
+        for (teller, link) in told {
+            let other = link.peer.to_string();
+            let is_relayed = (other == viewer && is_pinned(teller)) || is_pinned(&other);
+            if let Some(path) = path_of_kinds(&link.paths)
+                && !is_relayed
+            {
+                claims.hear(teller, &other, path);
+            }
+        }
+        claims
+    }
+
+    fn events(&self) -> Vec<Event> {
+        let events = self.log.iter().map(|line| self.event(line));
         events.collect()
     }
+
+    fn event(&self, line: &Line) -> Event {
+        let index = self.index_of(&line.subject.key);
+        let actor = index.map_or_else(|| Actor::Gone(line.subject.nickname.clone()), Actor::Peer);
+        let other = line.other.as_ref();
+        let other = other.and_then(|other| self.index_of(&other.key));
+        let detail = line.detail.clone();
+        Event {
+            time: line.clock.clone(),
+            kind: line.kind,
+            actor,
+            other,
+            action: line.action,
+            detail,
+        }
+    }
+}
+
+/// The words of the log for a task that went from `before` to `state`.
+fn step_to(state: TaskState, before: TaskState) -> (EventKind, &'static str) {
+    match state {
+        TaskState::Waiting => (EventKind::Task, "waits"),
+        TaskState::Working if before == TaskState::Waiting => (EventKind::Task, "started"),
+        TaskState::Working => (EventKind::Task, "goes on"),
+        TaskState::Question => (EventKind::Problem, "asks"),
+        TaskState::Result => (EventKind::Problem, "result"),
+        TaskState::WaitingUser => (EventKind::Problem, "asks user"),
+        TaskState::Parked => (EventKind::Problem, "parked"),
+        TaskState::Overdue => (EventKind::Problem, "overdue"),
+        TaskState::Done => (EventKind::Task, "done"),
+        TaskState::Failed => (EventKind::Problem, "failed"),
+        TaskState::Canceled => (EventKind::Task, "canceled"),
+    }
+}
+
+fn path_name(path: Path) -> &'static str {
+    match path {
+        Path::Ip => "ip",
+        Path::Webrtc => "webrtc",
+        Path::Relay => "relay",
+        Path::IpRelay => "ip+relay",
+        Path::Unknown => "unknown",
+    }
+}
+
+fn path_of_kinds(paths: &[PathKind]) -> Option<Path> {
+    let is_ip = paths.contains(&PathKind::Ip);
+    let is_relay = paths.contains(&PathKind::Relay);
+    if is_ip && is_relay {
+        return Some(Path::IpRelay);
+    }
+    paths.first().map(|kind| match kind {
+        PathKind::Ip => Path::Ip,
+        PathKind::Webrtc => Path::Webrtc,
+        PathKind::Relay => Path::Relay,
+    })
 }
 
 /// The time of day of `unix` seconds, in UTC: the log has no date and no time zone.
@@ -405,7 +657,7 @@ fn items(value: &Value) -> &[Value] {
 mod tests {
     use std::time::Duration;
 
-    use agent_gossip_topology::topology::{Actor, Path, Snapshot, Topology};
+    use agent_gossip_topology::topology::{Actor, Path, Snapshot, TaskState, Topology};
     use serde_json::{Value, json};
 
     use super::{LOG_LINES, LiveTopology, Moment, Replies, Viewer, pings_of};
@@ -574,5 +826,119 @@ mod tests {
             snapshot.log[0].time, "00:00:01",
             "the time of day of its frame"
         );
+    }
+
+    const CARL: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    const DORA: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+    const ABE: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef";
+
+    fn told(peer: &str, role: &str, state: &str, age: u64) -> Value {
+        json!({"digest": DIGEST, "peer": peer, "role": role, "state": state, "review": false,
+            "overdue": false, "waiting": "nobody", "percent": null, "age_secs": age})
+    }
+
+    /// The round in which carl and dora answer with `tasks` and `paths` of a link between them.
+    fn asked(carl: (&Value, &[&str]), dora: (&Value, &[&str])) -> Replies {
+        let mut replies = replies(&[row("carl", CARL, "ip"), row("dora", DORA, "ip")]);
+        let report = |(tasks, paths): (&Value, &[&str]), other: &str| {
+            let links = json!([{"peer": other, "paths": paths}]);
+            serde_json::from_value(json!({"tasks": tasks, "links": links}))
+                .expect("a report of this shape is what a daemon sends")
+        };
+        replies.telemetry = [
+            (CARL.to_owned(), report(carl, DORA)),
+            (DORA.to_owned(), report(dora, CARL)),
+        ]
+        .into();
+        replies
+    }
+
+    #[test]
+    fn both_parties_tell_one_task_and_the_worker_is_believed() {
+        let mut sent = told(DORA, "sender", "TASK_STATE_WORKING", 4);
+        sent["overdue"] = true.into();
+        let mut done = told(CARL, "worker", "TASK_STATE_WORKING", 4);
+        done["percent"] = 60.into();
+        let replies = asked((&json!([sent]), &["relay"]), (&json!([done]), &["ip"]));
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        let [task] = snapshot.tasks.as_slice() else {
+            panic!("one task, not {:?}", snapshot.tasks);
+        };
+        assert_eq!((task.sender, task.worker), (1, 2), "carl gave it to dora");
+        assert_eq!(task.percent, Some(60), "only the worker knows");
+        assert_eq!(task.state, TaskState::Overdue, "only the sender can tell");
+        assert!(
+            snapshot.peers.iter().all(|peer| peer.reports_tasks),
+            "both answered, and the observer has none to tell"
+        );
+        let link = snapshot.links.iter().find(|link| link.ends == (1, 2));
+        assert_eq!(
+            link.map(|link| link.path),
+            Some(Path::Relay),
+            "the end with the lower key is believed"
+        );
+        let mut topology = Topology::new(snapshot).expect("the parts agree");
+        topology.mark_flow();
+    }
+
+    #[test]
+    fn a_member_that_tells_of_the_work_of_others_is_heard_about_itself_only() {
+        let real = told(DORA, "sender", "TASK_STATE_COMPLETED", 4);
+        // Dora claims the digest with a party that does not name it.
+        let claimed = told(ABE, "worker", "TASK_STATE_FAILED", 4);
+        let mut replies = asked((&json!([real]), &[]), (&json!([claimed]), &[]));
+        replies.peers = json!({"peers": [
+            row("abe", ABE, "ip"), row("carl", CARL, "ip"), row("dora", DORA, "ip"),
+        ]});
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        let tasks: Vec<(usize, usize, TaskState)> = snapshot
+            .tasks
+            .iter()
+            .map(|task| (task.sender, task.worker, task.state))
+            .collect();
+        assert!(
+            tasks.contains(&(2, 3, TaskState::Done)) && tasks.contains(&(1, 3, TaskState::Failed)),
+            "two tasks, each as its teller has it: {tasks:?}"
+        );
+    }
+
+    #[test]
+    fn the_log_follows_a_task_and_a_silent_worker_adds_nothing() {
+        let mut tracker = tracker();
+        tracker.snapshot(&replies(&[]), &at(0));
+        let empty = json!([]);
+        let step = |carl: Value, dora: Value| asked((&carl, &["ip"]), (&dora, &["ip"]));
+        let working = step(
+            json!([told(DORA, "sender", "TASK_STATE_SUBMITTED", 1)]),
+            json!([told(CARL, "worker", "TASK_STATE_WORKING", 1)]),
+        );
+        tracker.snapshot(&working, &at(20));
+        let worker_missed = step(
+            json!([told(DORA, "sender", "TASK_STATE_SUBMITTED", 6)]),
+            empty.clone(),
+        );
+        tracker.snapshot(&worker_missed, &at(25));
+        let finished = step(
+            json!([told(DORA, "sender", "TASK_STATE_COMPLETED", 9)]),
+            empty,
+        );
+        tracker.snapshot(&finished, &at(30));
+        let changed = asked(
+            (&json!([]), &["relay"]),
+            (
+                &json!([told(CARL, "worker", "TASK_STATE_WORKING", 9)]),
+                &["ip"],
+            ),
+        );
+        let last = tracker.snapshot(&changed, &at(35));
+        let said: Vec<&str> = last.log.iter().map(|event| event.action).collect();
+        let tasks_said: Vec<&str> = said
+            .iter()
+            .copied()
+            .filter(|action| !matches!(*action, "joined" | "path"))
+            .collect();
+        assert_eq!(tasks_said, ["sent", "done"], "an end does not come undone");
+        assert_eq!(said.last(), Some(&"path"), "carl reads another path now");
     }
 }

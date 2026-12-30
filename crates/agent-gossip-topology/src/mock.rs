@@ -219,7 +219,7 @@ fn gossip(step: i32, size: usize) -> Topology {
         log: log(step, size, count),
     };
     let mut topology = Topology::new(snapshot).expect("the story names only the peers it has");
-    flow(&mut topology);
+    topology.mark_flow();
     ping(&mut topology, step);
     topology
 }
@@ -265,23 +265,6 @@ fn ping(topology: &mut Topology, step: i32) {
         let direct = path.and_then(|path| latency(path, first, step));
         let hops = i32::try_from(route.len()).unwrap_or(2) - 2;
         topology.peers[peer].ping = direct.map(|direct| direct + hops * HOP);
-    }
-}
-
-/// Marks the links on the way of each open task. The newest task wins.
-fn flow(topology: &mut Topology) {
-    let mut open: Vec<Task> = topology.tasks.clone();
-    open.retain(|task| task.state.is_open());
-    open.sort_by_key(|task| std::cmp::Reverse(task.age));
-    for task in open {
-        let route = topology.route(task.sender, task.worker);
-        for hop in route.windows(2) {
-            let ends = [(hop[0], hop[1]), (hop[1], hop[0])];
-            let mut links = topology.links.iter_mut();
-            if let Some(link) = links.find(|link| ends.contains(&link.ends)) {
-                link.sender = Some(hop[0]);
-            }
-        }
     }
 }
 
