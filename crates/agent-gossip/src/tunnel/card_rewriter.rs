@@ -595,7 +595,11 @@ mod properties {
             Ok(())
         });
 
-        assert!(rewritten > 0, "no case rewrote a card");
+        let floor = property_input::REACH_FLOOR;
+        assert!(
+            rewritten >= floor,
+            "too few cards were rewritten: {rewritten}"
+        );
     }
 
     fn byte(input: &mut Unstructured<'_>) -> Result<u8> {

@@ -2205,11 +2205,20 @@ mod properties {
 
     #[test]
     fn prop_a_reply_of_a_peer_gives_a_bounded_task_and_no_panic() {
-        let mut kept_texts = 0_u32;
+        let (mut kept_texts, mut cut_texts) = (0_u32, 0_u32);
         Property::new(8192).check(|input| {
             let states = ["TASK_STATE_WORKING", "TASK_STATE_COMPLETED", "working", ""];
-            let note = habilis_network_property::unicode_text(input, 0..=64)?
-                .repeat(input.int_in_range(1_usize..=40)?);
+            let drawn = habilis_network_property::unicode_text(input, 0..=64)?;
+            // Half of the notes pass the cap: a draw of the length alone does it too seldom.
+            let note = if input.arbitrary()? {
+                // The margin is wide: the cap removes the control characters before it counts.
+                let over = input.int_in_range(
+                    3 * TASK_STATUS_TEXT_MAX_CHARS / 2..=2 * TASK_STATUS_TEXT_MAX_CHARS,
+                )?;
+                drawn.chars().cycle().take(over).collect()
+            } else {
+                drawn
+            };
             let task = serde_json::json!({
                 "id": TaskId::from("550e8400-e29b-41d4-a716-446655440000").as_str(),
                 "status": {"state": input.choose(&states)?},
@@ -2218,16 +2227,22 @@ mod properties {
                     META_PROGRESS: input.arbitrary::<u16>()?,
                 },
             });
-            let body = if input.arbitrary()? {
+            let reply = if input.arbitrary()? {
                 serde_json::json!({"result": {"task": task}})
             } else {
                 serde_json::json!({"result": task, "error": {"code": input.arbitrary::<i64>()?}})
             };
-            let body = property_input::near(input, &body.to_string())?;
+            let sent = reply.to_string();
+            let body = if input.arbitrary()? {
+                sent
+            } else {
+                property_input::near(input, &sent)?
+            };
 
             let text = super::returned_task(&body).and_then(|returned| returned.snapshot.text);
             if let Some(text) = text {
                 kept_texts += 1;
+                cut_texts += u32::from(text.truncated);
                 let kept = text.text.chars().count();
                 assert!(kept <= TASK_STATUS_TEXT_MAX_CHARS, "{kept} characters kept");
             }
@@ -2235,6 +2250,14 @@ mod properties {
             Ok(())
         });
 
-        assert!(kept_texts > 0, "no reply gave a task with a text");
+        let floor = property_input::REACH_FLOOR;
+        assert!(
+            kept_texts >= floor,
+            "too few replies with a text: {kept_texts}"
+        );
+        assert!(
+            cut_texts >= floor,
+            "too few notes above the cap: {cut_texts}"
+        );
     }
 }

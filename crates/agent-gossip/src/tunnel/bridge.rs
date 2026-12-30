@@ -308,9 +308,16 @@ mod properties {
             "Content-Length: 2".to_owned(),
         ];
         let mut head = "POST /message HTTP/1.1".to_owned();
-        for _ in 0..input.int_in_range(0_u8..=4)? {
+        // 3 of 4 heads start as a client sends them, so that enough heads pass the gate.
+        if input.int_in_range(0_u8..=3)? > 0 {
+            head = format!("{head}\r\nHost: {AUTHORITY}\r\n{TOKEN_HEADER}: {token}");
+        }
+        for _ in 0..input.int_in_range(0_u8..=2)? {
             head.push_str("\r\n");
             head.push_str(input.choose(&lines)?);
+        }
+        if input.arbitrary()? {
+            return Ok(head);
         }
         property_input::near(input, &head)
     }
@@ -350,10 +357,11 @@ mod properties {
         names
     }
 
-    /// The read loop sees the request in parts, so each split must give the same answer.
+    /// The read loop sees the request in parts, so each split must give the same answer. No head
+    /// that the gate accepts has an `Origin`: the gate refuses each head with one.
     #[test]
     fn prop_a_screened_head_has_no_token_and_no_origin_at_each_split() {
-        let mut forwarded_heads = 0_u32;
+        let (mut forwarded_heads, mut with_token) = (0_u32, 0_u32);
         Property::new(4096).check(|input| {
             let (gate, token) = LocalGate::new(AUTHORITY.to_owned(), input.arbitrary()?);
             let mut request = head(input, token.as_deref().unwrap_or("none"))?.into_bytes();
@@ -367,6 +375,8 @@ mod properties {
             check_each_split(&request, end, &gate, &whole);
             if let Ok(forwarded) = whole {
                 forwarded_heads += 1;
+                let sent = header_names(&request);
+                with_token += u32::from(sent.iter().any(|name| name == TOKEN_HEADER));
                 let names = header_names(&forwarded);
                 let secret = |name: &String| name == "origin" || name == TOKEN_HEADER;
                 assert!(!names.iter().any(secret), "a header passed: {names:?}");
@@ -374,6 +384,14 @@ mod properties {
             Ok(())
         });
 
-        assert!(forwarded_heads > 0, "the gate refused each head");
+        let floor = property_input::REACH_FLOOR;
+        assert!(
+            forwarded_heads >= floor,
+            "too few heads passed: {forwarded_heads}"
+        );
+        assert!(
+            with_token >= floor,
+            "too few of them had the token: {with_token}"
+        );
     }
 }

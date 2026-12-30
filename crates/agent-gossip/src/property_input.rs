@@ -1,6 +1,9 @@
 use arbitrary::{Result, Unstructured};
 use habilis_network_property::unicode_text;
 
+/// The fewest cases of a run that must reach the main assertion of a property that can skip it.
+pub(crate) const REACH_FLOOR: u32 = 16;
+
 /// The characters that a damaged input gets: the ones that JSON, HTTP and the sanitizers read.
 const MARKS: &[char] = &[
     '"', '{', '}', '[', ']', ':', ',', '\\', '/', '\r', '\n', '\t', ' ', '+', '-', '.', '0', '9',

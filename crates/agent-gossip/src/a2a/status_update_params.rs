@@ -1066,6 +1066,7 @@ mod properties {
     use habilis_network_property::Property;
 
     use super::CappedText;
+    use crate::property_input;
 
     #[test]
     fn prop_a_sanitized_text_is_bounded_and_does_not_change_again() {
@@ -1101,9 +1102,10 @@ mod properties {
             Ok(())
         });
 
+        let floor = property_input::REACH_FLOOR;
         assert!(
-            lines > 0 && texts > 0,
-            "no case kept a text: {lines} {texts}"
+            lines >= floor && texts >= floor,
+            "too few texts: {lines} {texts}"
         );
     }
 }

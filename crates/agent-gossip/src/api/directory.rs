@@ -366,13 +366,15 @@ mod eviction_tests {
     fn a_full_directory_reports_the_mesh_that_it_evicts() {
         let mut listings = Listings::new();
         let mut held = HashSet::new();
+        let mut lost = 0;
         for number in 0..=256 {
-            apply_all(
-                &mut held,
-                super::note(&mut listings, &ad(number), Instant::now()),
-            );
+            let events = super::note(&mut listings, &ad(number), Instant::now());
+            let removed = |event: &&DirectoryEvent| matches!(event, DirectoryEvent::Lost(_));
+            lost += events.iter().filter(removed).count();
+            apply_all(&mut held, events);
         }
 
+        assert_eq!(lost, 1, "the 257th mesh takes the place of 1 mesh");
         assert_eq!(
             held.len(),
             listings.snapshot().count(),

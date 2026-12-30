@@ -656,3 +656,14 @@ test("str_replace: the word in a string or a comment is clean", () => {
 test("str_replace: a test file counts too", () => {
   expectExit("crates/demo/tests/t.rs", '#[test]\nfn t() {\n    let _ = "a".replace(\'a\', "b");\n}', 1);
 });
+
+const property = (name: string) =>
+  `#[test]\nfn ${name}() {\n    let _guard = init();\n    Property::new(8).check(|input| run(input));\n}`;
+
+test("property_name: a test that runs a property has the prop_ prefix", () => {
+  expectExit("src/a.rs", property("the_parse_is_total"), 1);
+});
+
+test("property_name: a name with the prefix passes", () => {
+  expectExit("src/a.rs", property("prop_the_parse_is_total"), 0);
+});

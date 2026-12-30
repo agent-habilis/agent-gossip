@@ -551,7 +551,7 @@ mod properties {
             .encode()
         };
         let tickets = [ticket(0), ticket(1), ticket(2), ticket(3)];
-        let mut listed_ads = 0_usize;
+        let mut listed_ads = 0_u32;
         Property::new(4096).check(|input| {
             let mut listings = TicketListings::default();
             let mut held = HashMap::new();
@@ -568,7 +568,7 @@ mod properties {
             let listed: HashMap<String, Option<String>> = snapshot
                 .map(|listing| (listing.ticket, listing.label))
                 .collect();
-            listed_ads += listed.len();
+            listed_ads += u32::try_from(listed.len()).expect("4 tickets at most");
             assert_eq!(listed, held, "a reader of the events holds other listings");
             let mut labels = listed.values().flatten();
             let long = labels.any(|label| label.chars().count() > MAX_LABEL_CHARS);
@@ -576,6 +576,7 @@ mod properties {
             Ok(())
         });
 
-        assert!(listed_ads > 0, "no ad was listed");
+        let floor = property_input::REACH_FLOOR;
+        assert!(listed_ads >= floor, "too few ads were listed: {listed_ads}");
     }
 }

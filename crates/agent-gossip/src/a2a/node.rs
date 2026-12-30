@@ -2520,11 +2520,19 @@ mod properties {
             _ => status_update_params::payload_body(&chat),
         };
         let valid = valid.expect("a built payload serializes");
-        let Ok(body) = MessageBody::try_new(&property_input::near(input, valid.as_str())?) else {
+        let sent = if input.arbitrary()? {
+            valid.as_str().to_owned()
+        } else {
+            property_input::near(input, valid.as_str())?
+        };
+        let Ok(body) = MessageBody::try_new(&sent) else {
             return Ok(None);
         };
         let id = MessageId::try_new(chat.message_id.as_str()).expect("an a2a id is a frame id");
-        let to = input.arbitrary::<bool>()?.then(|| AuthorKey::from([1; 32]));
+        // The gate takes a broadcast with no address and each other tag with one. 1 frame of 8 has
+        // the wrong one, so that the refusal runs too.
+        let directed = (tag != wire::BROADCAST) != (input.int_in_range(0_u8..=7)? == 0);
+        let to = directed.then(|| AuthorKey::from([1; 32]));
         let params = AppFrameParams::new(wire::app_tag(tag), to, None, body);
         Ok(Some((
             Message::new_app(&mesh, &Nickname::from("bob"), params).id(id),
@@ -2568,10 +2576,10 @@ mod properties {
             Ok(())
         });
 
-        assert_eq!(
-            printed.len(),
-            4,
-            "a tag never reached the printer: {printed:?}"
+        let floor = property_input::REACH_FLOOR;
+        assert!(
+            printed.len() == 4 && printed.values().all(|count| *count >= floor),
+            "too few frames of a tag reached the printer: {printed:?}"
         );
     }
 }

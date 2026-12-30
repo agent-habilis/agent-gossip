@@ -329,6 +329,7 @@ mod properties {
             Ok(())
         });
 
-        assert!(tokens > 0, "no case gave a token");
+        let floor = property_input::REACH_FLOOR;
+        assert!(tokens >= floor, "too few texts gave a token: {tokens}");
     }
 }
