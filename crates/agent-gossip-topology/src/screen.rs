@@ -739,6 +739,22 @@ mod tests {
     }
 
     #[test]
+    fn a_box_with_room_has_its_line_in_the_middle() {
+        let mesh = full_mesh(2, false, &[Path::Relay]);
+        for width in [60, 80, 120] {
+            let layout = Layout::new(&mesh, width);
+            let boxes = layout.boxes(&mesh, &BTreeSet::from([0]));
+            let label = boxes[0].1;
+            let columns = label_columns(Path::Relay, &label);
+            assert_eq!(
+                label.column,
+                i32::midpoint(columns.start, columns.end),
+                "a line at a side of its box reads as passing it at {width}"
+            );
+        }
+    }
+
+    #[test]
     fn with_no_selection_no_line_has_a_box_and_a_selection_moves_nothing() {
         let size = (120, 200);
         let shown = shown_at(60);

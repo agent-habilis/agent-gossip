@@ -90,11 +90,12 @@ impl Route {
         let mut places = Vec::new();
         for pair in self.points.windows(2).rev() {
             let [from, to] = [pair[0], pair[1]];
-            let start = places.len();
+            let is_to_the_end = to.0 + to.1 >= from.0 + from.1;
             if from.1 == to.1 {
                 // The corners stay out of the box.
                 let (first, last) = (from.0.min(to.0) + 1, from.0.max(to.0) - 1);
-                places.extend((first..=last - length + 1).map(|left| Label {
+                let lefts = from_end((first, last - length + 1), is_to_the_end);
+                places.extend(lefts.into_iter().map(|left| Label {
                     column: left + middle,
                     row: from.1,
                     left,
@@ -104,10 +105,8 @@ impl Route {
                 let (first, last) = (from.1.min(to.1) + 2, from.1.max(to.1) - 2);
                 let mut lefts: Vec<i32> = (from.0 - length + 2..from.0).collect();
                 lefts.sort_by_key(|left| (left - (from.0 - middle)).abs());
-                places.extend((first..=last).flat_map(|row| slid(&lefts, (from.0, row))));
-            }
-            if to.0 + to.1 >= from.0 + from.1 {
-                places[start..].reverse();
+                let rows = from_end((first, last), is_to_the_end).into_iter();
+                places.extend(rows.flat_map(|row| slid(&lefts, (from.0, row))));
             }
         }
         places
@@ -700,6 +699,15 @@ fn card_height(peer: usize) -> i32 {
     } else {
         CARD_HEIGHT + 1
     }
+}
+
+/// The numbers from `first` to `last`, from `last` down when `is_downward`.
+fn from_end((first, last): (i32, i32), is_downward: bool) -> Vec<i32> {
+    let mut numbers: Vec<i32> = (first..=last).collect();
+    if is_downward {
+        numbers.reverse();
+    }
+    numbers
 }
 
 /// The boxes on the cell `(column, row)` of a segment that goes down, one for each left side.
