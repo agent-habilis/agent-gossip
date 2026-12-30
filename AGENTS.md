@@ -624,5 +624,8 @@ stay.
 ## Agent Restrictions
 
 - Commit and push on a feature branch, and open or update its pull request.
-- **NEVER** commit or push to `main`, and **NEVER** merge a pull request. The
-  human user merges.
+- **NEVER** commit, merge or push to `main`, and **NEVER** merge a pull request.
+  The human user merges.
+- Every other merge is permitted. When a pull request conflicts with `main`,
+  GitHub runs no CI on it: merge `origin/main` into the feature branch, and push
+  the branch.
