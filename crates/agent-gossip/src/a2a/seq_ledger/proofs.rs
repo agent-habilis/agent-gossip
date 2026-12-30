@@ -24,7 +24,9 @@ fn no_step_applies_a_seq_that_was_not_sent() {
         4 => {
             ledger.apply_sent();
         }
-        5 => ledger.take_in_result(seq, None),
+        5 => {
+            ledger.take_in_result(seq, None);
+        }
         6 => ledger.miss_result(seq),
         _ => ledger.take_in(seq),
     }

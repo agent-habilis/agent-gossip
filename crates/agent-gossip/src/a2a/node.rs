@@ -696,12 +696,13 @@ fn handle_task_leg(
         if task_record::is_end_leg(message) {
             app.unconfirmed_cancels.confirm_ended(&task_id, &peer_key);
         }
-        match applied.beat {
-            Some(task_record::BeatAction::Ask) => app.ask_for_task(&task_id, &peer_key),
-            Some(task_record::BeatAction::Resend) => app.owe_end(&task_id, &peer_key),
-            Some(task_record::BeatAction::TellMissingResult) => {
-                if let Some(gap) = task_record::tell_missing_result(&mut app.tasks, &task_id) {
-                    app.output.task_gap(&gap);
+        match applied.action {
+            Some(task_record::LegAction::Ask) => app.ask_for_task(&task_id, &peer_key),
+            Some(task_record::LegAction::Resend) => app.owe_end(&task_id, &peer_key),
+            Some(task_record::LegAction::TellMissingResult(gap)) => {
+                let notice = task_record::missing_result_notice(&app.tasks, &task_id, gap);
+                if let Some(notice) = notice {
+                    app.output.task_gap(&notice);
                 }
             }
             None => {}

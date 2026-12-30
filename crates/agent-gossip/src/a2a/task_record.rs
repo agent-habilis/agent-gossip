@@ -32,6 +32,7 @@ use super::seq_ledger::{SeqLedger, SeqVerdict};
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::result_chain::ResultGap;
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
@@ -219,20 +220,6 @@ impl TaskRecord {
         })
     }
 
-    /// Count the seq of a leg that is news, on the side that sent it. A beat takes none.
-    fn count_leg(&mut self, facts: &Facts, mine: bool) {
-        let Some(seq) = facts.seq else {
-            return;
-        };
-        match facts.kind {
-            LegKind::Artifact if mine => self.seqs.apply_result(seq),
-            LegKind::Artifact => self.seqs.take_in_result(seq, facts.previous),
-            LegKind::Beat => {}
-            LegKind::Offer | LegKind::Text | LegKind::Status(_) if mine => self.seqs.apply(seq),
-            LegKind::Offer | LegKind::Text | LegKind::Status(_) => self.seqs.take_in(seq),
-        }
-    }
-
     /// Whether the content of the result `seq` of the worker is not here. Only the initiator gets
     /// results.
     fn misses_result(&self, seq: Option<u64>) -> bool {
@@ -410,15 +397,16 @@ pub(crate) enum LegSource<'caller> {
 
 /// What a beat of the peer asks of this node, for the layer that sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BeatAction {
+pub(crate) enum LegAction {
     /// The beat of the worker shows a leg that never arrived, and this node has not asked the
     /// worker about that seq yet: ask for the task.
     Ask,
     /// The beat reached a task that this node ended by its own leg, which the peer never got: send
     /// the end again.
     Resend,
-    /// The beat came after a result that names a lost one: the agent hears that it is missing.
-    TellMissingResult,
+    /// The agent hears that a result is missing: a beat came after a result that names it, or too
+    /// many are missing to wait for the beat.
+    TellMissingResult(ResultGap),
 }
 
 /// What a received leg turned out to be, for the layer that surfaces it.
@@ -431,8 +419,8 @@ pub(crate) struct Applied {
     /// What the leg is news of beyond its state: a check-in's move, or an end that this node
     /// asked for.
     pub leg_news: LegNews,
-    /// What a beat of the peer calls for, if it calls for anything.
-    pub beat: Option<BeatAction>,
+    /// What this node does before the leg reaches the agent, if there is anything to do.
+    pub action: Option<LegAction>,
 }
 
 impl Applied {
@@ -440,7 +428,7 @@ impl Applied {
     const NONE: Self = Self {
         news: false,
         leg_news: LegNews::Quiet,
-        beat: None,
+        action: None,
     };
 }
 
@@ -589,11 +577,11 @@ pub(crate) fn apply_leg(
         let non_terminal = !matches!(facts.kind, LegKind::Status(state) if state.is_terminal());
         let resend = non_terminal && !mine && reaped.owes_end() && reaped.peer_key == *peer_key;
         return Applied {
-            beat: resend.then_some(BeatAction::Resend),
+            action: resend.then_some(LegAction::Resend),
             ..Applied::NONE
         };
     }
-    let seqs = tasks.get(task_id).map_or_default(|rec| rec.seqs);
+    let mut seqs = tasks.get(task_id).map_or_default(|rec| rec.seqs);
     let verdict = seqs.judge(facts.seq);
     // Read before the leg moves the phase: a check-in that parks is news only when it starts a park.
     let parked_before = tasks
@@ -619,7 +607,12 @@ pub(crate) fn apply_leg(
         && tasks
             .get(task_id)
             .is_some_and(|rec| rec.misses_result(facts.seq));
-    let is_news = fresh || late_result;
+    // Counted before the phase moves, so that a result with no place moves nothing.
+    let (is_news, untold) = if fresh || late_result {
+        count_leg(&mut seqs, task_id, &facts, mine)
+    } else {
+        (false, None)
+    };
     let reach = apply(
         tasks,
         &LegInfo {
@@ -628,7 +621,7 @@ pub(crate) fn apply_leg(
             peer,
             kind: facts.kind,
             mine,
-            news: fresh,
+            news: fresh && is_news,
             wait,
         },
         now,
@@ -642,7 +635,7 @@ pub(crate) fn apply_leg(
             .get(task_id)
             .is_some_and(|rec| owes_end(rec) && rec.peer_key == *peer_key);
         return Applied {
-            beat: resend.then_some(BeatAction::Resend),
+            action: resend.then_some(LegAction::Resend),
             ..Applied::NONE
         };
     }
@@ -650,21 +643,21 @@ pub(crate) fn apply_leg(
         return Applied::NONE;
     }
     if reach == Reach::Live
-        && is_news
         && let Some(record) = tasks.get_mut(task_id)
     {
-        record.count_leg(&facts, mine);
+        record.seqs = seqs;
     }
     let from_peer_beat = facts.kind == LegKind::Beat && !mine;
     let checkin = record_frame_facts(tasks, task_id, &facts, (mine, fresh, parked_before));
     let finished = closed.get(task_id).is_some();
     let older_result = facts.seq.filter(|seq| {
         let rec = tasks.get(task_id);
-        late_result && !rec.is_some_and(|rec| rec.has_in_review(*seq))
+        late_result && is_news && !rec.is_some_and(|rec| rec.has_in_review(*seq))
     });
     // A lost leg comes first: the answer to the ask can show a newer result that is missing.
     let beaten = tasks.get_mut(task_id).filter(|_| from_peer_beat);
     let beat = beaten.and_then(|rec| beat_action(rec, facts.seq, now));
+    let action = untold.map(LegAction::TellMissingResult).or(beat);
     Applied {
         news: is_news && !finished && reach != Reach::Unknown,
         leg_news: if finished {
@@ -679,20 +672,72 @@ pub(crate) fn apply_leg(
         } else {
             checkin
         },
-        beat,
+        action,
     }
+}
+
+/// Count the seq of a leg on the side that sent it. A beat takes none. Says whether the leg is news
+/// still, and which gap the agent must hear of before it.
+fn count_leg(
+    seqs: &mut SeqLedger,
+    task_id: &TaskId,
+    facts: &Facts,
+    mine: bool,
+) -> (bool, Option<ResultGap>) {
+    let Some(seq) = facts.seq else {
+        return (true, None);
+    };
+    match facts.kind {
+        LegKind::Artifact if mine => seqs.apply_result(seq),
+        LegKind::Artifact => return take_in_result(seqs, task_id, (seq, facts.previous)),
+        LegKind::Beat => {}
+        LegKind::Offer | LegKind::Text | LegKind::Status(_) if mine => seqs.apply(seq),
+        LegKind::Offer | LegKind::Text | LegKind::Status(_) => seqs.take_in(seq),
+    }
+    (true, None)
+}
+
+/// Take in a result of the peer that is not here. The log says when a result is dropped, and when its
+/// name is wrong.
+fn take_in_result(
+    seqs: &mut SeqLedger,
+    task_id: &TaskId,
+    (seq, named): (u64, Option<u64>),
+) -> (bool, Option<ResultGap>) {
+    if named.is_some_and(|named| !seqs.results().fits(seq, named)) {
+        tracing::warn!(
+            target: "agent_gossip::a2a",
+            %task_id,
+            seq,
+            named,
+            "a result names one before it, but this node knows of a later one"
+        );
+    }
+    let (is_news, gap) = seqs.take_in_result(seq, named);
+    if !is_news {
+        tracing::warn!(
+            target: "agent_gossip::a2a",
+            %task_id,
+            seq,
+            "a late result was dropped: too many results of the task are missing"
+        );
+    }
+    (is_news, gap)
 }
 
 /// What a beat of the peer that states `beat_seq` asks of this node.
-fn beat_action(rec: &mut TaskRecord, beat_seq: Option<u64>, now: Instant) -> Option<BeatAction> {
+fn beat_action(rec: &mut TaskRecord, beat_seq: Option<u64>, now: Instant) -> Option<LegAction> {
     if asks_for_repair(rec, beat_seq, now) {
-        return Some(BeatAction::Ask);
+        return Some(LegAction::Ask);
     }
-    rec.misses_untold_result(beat_seq)
-        .then_some(BeatAction::TellMissingResult)
+    if !rec.misses_untold_result(beat_seq) {
+        return None;
+    }
+    rec.seqs.tell_results().map(LegAction::TellMissingResult)
 }
 
-/// The first result of `task_id` that has not arrived.
+/// The first result of `task_id` that has not arrived. The line of a late result names it, but does not
+/// say what to ask for: it can still be on its way. So it does not count as the sign.
 fn missing_result(tasks: &HashMap<TaskId, TaskRecord>, task_id: &TaskId) -> Option<u64> {
     let results = tasks.get(task_id)?.seqs.results();
     results.gap().map(|gap| gap.missing)
@@ -1285,15 +1330,13 @@ pub(crate) fn reconcile_initiator(
         .then(|| gap_notice(task_id, rec, &snapshot, approved_end))
 }
 
-/// The notice that a result of `task_id` has not arrived. The agent hears it 1 time.
-pub(crate) fn tell_missing_result(
-    tasks: &mut HashMap<TaskId, TaskRecord>,
+/// The notice that the result `gap.missing` of `task_id` has not arrived.
+pub(crate) fn missing_result_notice(
+    tasks: &HashMap<TaskId, TaskRecord>,
     task_id: &TaskId,
+    gap: ResultGap,
 ) -> Option<GapNotice> {
-    let rec = tasks.get_mut(task_id)?;
-    let results = rec.seqs.results();
-    let gap = results.untold_gap()?;
-    rec.seqs.tell_results();
+    let rec = tasks.get(task_id)?;
     Some(GapNotice {
         task_id: task_id.clone(),
         peer: rec.peer.clone(),
@@ -1302,6 +1345,7 @@ pub(crate) fn tell_missing_result(
         text: None,
         truncated: false,
         review: rec.phase == TaskPhase::InReview,
+        // The result that did arrive is owed a review, so the agent must see this notice.
         waiting: Waiting::Nobody,
         approved: false,
         missing_result: Some(gap.missing),
@@ -1953,6 +1997,7 @@ mod tests {
         IngestLegParams, LegInfo, LegKind, Reach, Review, TaskRecord, TaskRole, TaskState,
         Unanswered, apply,
     };
+    use crate::a2a::result_chain::ResultGap;
     use crate::a2a::seq_ledger::SeqLedger;
     use crate::a2a::status_update_params::Progress;
     use crate::a2a::task_phase::{TaskEnd, TaskPhase, WorkWait};
@@ -3377,21 +3422,26 @@ mod tests {
             receive(&mut tasks, &result_after(1, 2)).news,
             "the result that arrived is news"
         );
-        let mut beat = |seq| receive(&mut tasks, &beat_with_progress(10, seq)).beat;
+        let gap = ResultGap {
+            missing: 1,
+            after: 0,
+        };
+        let mut beat = |seq| receive(&mut tasks, &beat_with_progress(10, seq)).action;
         assert_eq!(beat(1), None, "this beat left before result 2");
         assert_eq!(
             beat(2),
-            Some(super::BeatAction::TellMissingResult),
+            Some(super::LegAction::TellMissingResult(gap)),
             "result 1 had its time to arrive"
         );
-        let notice = super::tell_missing_result(&mut tasks, &tid()).expect("result 1 is missing");
+        let notice = super::missing_result_notice(&tasks, &tid(), gap)
+            .expect("the record of the task is here");
         assert_eq!(
             (notice.missing_result, notice.after_result, notice.review),
             (Some(1), Some(0), true),
             "the agent must know what to ask for"
         );
         assert_eq!(
-            receive(&mut tasks, &beat_with_progress(10, 2)).beat,
+            receive(&mut tasks, &beat_with_progress(10, 2)).action,
             None,
             "the agent hears it 1 time"
         );
@@ -3407,6 +3457,88 @@ mod tests {
         assert_eq!(results.approvable(), Some(2), "both results are here");
     }
 
+    /// 4 results wait above lost ones, and 1 more comes. The agent hears of the lost ones first. Any
+    /// peer of the mesh can replay the frame, so a second copy must not reach the agent.
+    #[test]
+    fn a_result_at_a_full_chain_comes_1_time_and_after_its_sign() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        for seq in [3, 5, 7, 9] {
+            let applied = receive(&mut tasks, &result_after(seq - 1, seq));
+            assert_eq!(
+                (applied.news, applied.action),
+                (true, None),
+                "{seq} waits for the beat"
+            );
+        }
+        let gap = ResultGap {
+            missing: 2,
+            after: 0,
+        };
+        let first = receive(&mut tasks, &result_after(10, 11));
+        assert!(first.news, "the agent never got its content");
+        assert_eq!(
+            first.action,
+            Some(super::LegAction::TellMissingResult(gap)),
+            "the losses come before the content"
+        );
+        let second = receive(&mut tasks, &result_after(10, 11));
+        assert_eq!(
+            (second.news, second.action),
+            (false, None),
+            "the agent has it"
+        );
+
+        let approvable =
+            |held: &HashMap<TaskId, TaskRecord>| held[&tid()].seqs.results().approvable();
+        assert_eq!(
+            approvable(&tasks),
+            None,
+            "result 11 is no answer to the sign"
+        );
+        assert!(
+            receive(&mut tasks, &result_after(11, 13)).news,
+            "the answer"
+        );
+        assert_eq!(approvable(&tasks), Some(13), "it opens the approval");
+    }
+
+    /// The agent knows of 4 losses, and no result names 6. The sign covers it, so it is not shown.
+    #[test]
+    fn a_late_result_with_no_place_is_no_news() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        for (named, seq) in [(3, 4), (7, 8), (11, 12), (15, 16)] {
+            assert!(
+                receive(&mut tasks, &result_after(named, seq)).news,
+                "the content of {seq} came for the first time"
+            );
+        }
+        assert!(
+            receive(&mut tasks, &beat_with_progress(10, 16))
+                .action
+                .is_some(),
+            "the agent hears of the losses"
+        );
+        let clocks = |held: &HashMap<TaskId, TaskRecord>| {
+            let rec = &held[&tid()];
+            (
+                rec.phase,
+                rec.last_activity,
+                rec.last_peer_activity,
+                rec.last_worker_leg,
+            )
+        };
+        let before = clocks(&tasks);
+        for copy in 1..=2 {
+            let applied = receive(&mut tasks, &result_after(5, 6));
+            assert_eq!(clocks(&tasks), before, "a dropped leg moves nothing");
+            assert_eq!(
+                applied,
+                super::Applied::NONE,
+                "copy {copy}: the sign covers its content"
+            );
+        }
+    }
+
     /// Results that only arrive in another order give no sign before the next beat.
     #[test]
     fn results_that_change_places_give_no_sign() {
@@ -3414,7 +3546,7 @@ mod tests {
         receive(&mut tasks, &result_after(1, 2));
         receive(&mut tasks, &result_after(0, 1));
         assert_eq!(
-            receive(&mut tasks, &beat_with_progress(10, 2)).beat,
+            receive(&mut tasks, &beat_with_progress(10, 2)).action,
             None,
             "nothing is missing"
         );
@@ -6230,19 +6362,19 @@ mod tests {
         let beat = beat_with_progress(10, 5);
 
         assert!(
-            receive(&mut tasks, &beat).beat == Some(super::BeatAction::Ask),
+            receive(&mut tasks, &beat).action == Some(super::LegAction::Ask),
             "a beat at seq 5 shows legs after seq 2"
         );
         assert!(
-            receive(&mut tasks, &beat).beat != Some(super::BeatAction::Ask),
+            receive(&mut tasks, &beat).action != Some(super::LegAction::Ask),
             "the same seq is asked about once"
         );
         assert!(
-            receive(&mut tasks, &beat_with_progress(10, 6)).beat != Some(super::BeatAction::Ask),
+            receive(&mut tasks, &beat_with_progress(10, 6)).action != Some(super::LegAction::Ask),
             "a higher seq waits for the ask in flight"
         );
         assert!(
-            receive(&mut tasks, &beat_with_progress(10, 2)).beat != Some(super::BeatAction::Ask),
+            receive(&mut tasks, &beat_with_progress(10, 2)).action != Some(super::LegAction::Ask),
             "a beat at the seq that is held shows nothing lost"
         );
         assert_eq!(
@@ -6259,7 +6391,7 @@ mod tests {
         let start = Instant::now();
         let mut worker = task_we_serve(start);
         assert!(
-            receive(&mut worker, &beat_with_progress(10, 9)).beat != Some(super::BeatAction::Ask),
+            receive(&mut worker, &beat_with_progress(10, 9)).action != Some(super::LegAction::Ask),
             "a worker asks no one"
         );
         let mut ended = working_task_we_opened(start);
@@ -6268,7 +6400,7 @@ mod tests {
             .expect("the test inserted this task earlier")
             .close(TaskEnd::Failed, start);
         assert!(
-            receive(&mut ended, &beat_with_progress(10, 9)).beat != Some(super::BeatAction::Ask),
+            receive(&mut ended, &beat_with_progress(10, 9)).action != Some(super::LegAction::Ask),
             "a task that is over asks nothing"
         );
     }
@@ -6395,7 +6527,7 @@ mod tests {
             .expect("the test inserted this task earlier")
             .close(TaskEnd::Completed, start);
         assert!(
-            receive(&mut worker, &beat).beat == Some(super::BeatAction::Resend),
+            receive(&mut worker, &beat).action == Some(super::LegAction::Resend),
             "a worker that completed the task sends the end again"
         );
 
@@ -6405,7 +6537,7 @@ mod tests {
             .expect("the test inserted this task earlier")
             .close(TaskEnd::Completed, start);
         assert!(
-            receive(&mut sender, &beat).beat != Some(super::BeatAction::Resend),
+            receive(&mut sender, &beat).action != Some(super::LegAction::Resend),
             "the sender was told that the task completed, and has nothing to announce"
         );
 
@@ -6415,7 +6547,7 @@ mod tests {
             .expect("the test inserted this task earlier")
             .close(TaskEnd::Canceled, start);
         assert!(
-            receive(&mut canceled, &beat).beat == Some(super::BeatAction::Resend),
+            receive(&mut canceled, &beat).action == Some(super::LegAction::Resend),
             "either side that canceled the task sends the cancel again"
         );
     }
@@ -6434,14 +6566,14 @@ mod tests {
 
         let working = status_frame(TaskState::Working, None);
         assert_eq!(
-            receive(&mut canceled, &working).beat,
-            Some(super::BeatAction::Resend),
+            receive(&mut canceled, &working).action,
+            Some(super::LegAction::Resend),
             "a working leg from a peer that missed our cancel triggers an immediate resend"
         );
 
         let completed = status_frame(TaskState::Completed, None);
         assert_eq!(
-            receive(&mut canceled, &completed).beat,
+            receive(&mut canceled, &completed).action,
             None,
             "a terminal leg means the peer already closed the task, so no resend is needed"
         );
@@ -6460,12 +6592,12 @@ mod tests {
             },
         );
         assert_eq!(
-            receive_with(&mut tasks, &reaped, &tid(), &working).beat,
-            Some(super::BeatAction::Resend),
+            receive_with(&mut tasks, &reaped, &tid(), &working).action,
+            Some(super::LegAction::Resend),
             "a working leg on a reaped canceled task also triggers resending the owed end"
         );
         assert_eq!(
-            receive_with(&mut tasks, &reaped, &tid(), &completed).beat,
+            receive_with(&mut tasks, &reaped, &tid(), &completed).action,
             None,
             "a terminal leg on a reaped canceled task does not trigger a resend"
         );
@@ -6491,7 +6623,7 @@ mod tests {
         );
         let applied = receive_with(&mut tasks, &reaped, &tid(), &beat_with_progress(10, 3));
         assert!(
-            applied.beat == Some(super::BeatAction::Resend),
+            applied.action == Some(super::LegAction::Resend),
             "a beat on a reaped task of ours asks for its end"
         );
 
@@ -6565,7 +6697,7 @@ mod tests {
             .seqs = SeqLedger::at((0, 0), 5);
 
         let applied = receive(&mut tasks, &beat_with_progress(10, 2));
-        assert_eq!(applied.beat, None, "the beat asks and ends nothing");
+        assert_eq!(applied.action, None, "the beat asks and ends nothing");
         assert_eq!(
             tasks[&tid()].state(),
             TaskState::Working,

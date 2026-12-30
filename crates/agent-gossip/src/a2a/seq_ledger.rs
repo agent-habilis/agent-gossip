@@ -1,4 +1,4 @@
-use crate::a2a::result_chain::ResultChain;
+use crate::a2a::result_chain::{ResultChain, ResultGap};
 
 /// The `mesh:seq` counters of one task on one node.
 ///
@@ -106,10 +106,14 @@ impl SeqLedger {
     }
 
     /// Take in the content of the result `seq` of the peer, which names the result `previous` before
-    /// it.
-    pub(crate) fn take_in_result(&mut self, seq: u64, previous: Option<u64>) {
+    /// it. Says what [`ResultChain::receive`] says.
+    pub(crate) fn take_in_result(
+        &mut self,
+        seq: u64,
+        previous: Option<u64>,
+    ) -> (bool, Option<ResultGap>) {
         self.take_in(seq);
-        self.results.receive(seq, previous);
+        self.results.receive(seq, previous)
     }
 
     /// Count `seq` as taken in by a snapshot that shows a result in review. A snapshot carries no
@@ -133,8 +137,10 @@ impl SeqLedger {
     }
 
     /// The agent hears of each missing result now.
-    pub(crate) fn tell_results(&mut self) {
+    pub(crate) fn tell_results(&mut self) -> Option<ResultGap> {
+        let gap = self.results.untold_gap();
         self.results.tell();
+        gap
     }
 }
 

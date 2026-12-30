@@ -1,40 +1,16 @@
-use crate::a2a::result_chain::{ABOVE_CAP, Link, ResultChain};
+use super::{RUN_CAP, ResultChain, Run};
 
-/// The rules of each state: the floor and the sign never pass the newest result, and a link lies
-/// above the floor and names a result between the two.
-fn is_valid(chain: ResultChain) -> bool {
-    let is_link_valid =
-        |link: Link| chain.floor < link.named && link.named < link.seq && link.seq <= chain.newest;
-    chain.floor <= chain.newest
-        && chain.told <= chain.newest
-        && chain.links().all(is_link_valid)
-        && has_no_double(chain)
-}
-
-fn has_no_double(chain: ResultChain) -> bool {
-    (0..ABOVE_CAP).all(|place| {
-        let earlier = &chain.above[..place];
-        chain.above[place]
-            .is_none_or(|link| !earlier.iter().flatten().any(|other| other.seq == link.seq))
-    })
-}
-
-/// Whether `link` excludes no result that this node knows of.
-fn is_consistent(chain: ResultChain, link: Link) -> bool {
-    let is_excluded = |other: Link| link.excludes(other.seq) || link.excludes(other.named);
-    !link.excludes(chain.floor) && !link.excludes(chain.newest) && !chain.links().any(is_excluded)
-}
-
-/// Any seq. The chain only compares seqs, and a step from any state holds at most 15 different ones, 0
-/// included. So 16 values give every order of them, and the proof is much faster than with 64 bits.
-pub(crate) fn any_seq() -> u64 {
+/// Any seq. The proof is sound because the code does no arithmetic on a seq and knows no constant
+/// but 0: it only compares. A step from any state holds at most 15 seqs beside the 0, so 16
+/// values give every order of them. A `seq + 1` in the code would make this wrong with no red sign.
+pub(in crate::a2a) fn any_seq() -> u64 {
     u64::from(kani::any::<u8>() & 15)
 }
 
-pub(crate) fn any_chain() -> ResultChain {
-    let link = || {
-        kani::any::<bool>().then(|| Link {
-            seq: any_seq(),
+pub(in crate::a2a) fn any_chain() -> ResultChain {
+    let run = || {
+        kani::any::<bool>().then(|| Run {
+            last: any_seq(),
             named: any_seq(),
         })
     };
@@ -42,18 +18,29 @@ pub(crate) fn any_chain() -> ResultChain {
         floor: any_seq(),
         newest: any_seq(),
         told: any_seq(),
-        above: [link(), link(), link(), link()],
+        answered: any_seq(),
+        runs: [run(), run(), run(), run()],
     };
-    kani::assume(is_valid(chain));
+    kani::assume(chain.is_valid());
     chain
 }
 
-/// 1 result, from any state and with any claim: the state stays valid, and a result above the floor
-/// that is not here is news. A result at or below the floor is dropped, also one that a later result
-/// excluded.
+#[kani::proof]
+#[kani::unwind(7)]
+fn the_first_state_is_valid() {
+    let chain = ResultChain::default();
+    kani::cover!(chain.newest == 0, "no result is known");
+    assert!(
+        chain.is_valid(),
+        "the first event starts from a different state"
+    );
+}
+
+/// 1 result, from any state and with any claim of the worker, a wrong one included.
 ///
-/// When the worker does not contradict itself, a hole goes out of the chain only for a result that
-/// came after the agent was told of it.
+/// The state stays valid. A result is news 1 time, and each result is news, except a late one that no
+/// other result names, at a full chain. A hole closes only when its content comes, or when a newer
+/// result needs its place after the sign.
 #[kani::proof]
 #[kani::unwind(7)]
 fn a_result_keeps_the_chain_true() {
@@ -61,49 +48,123 @@ fn a_result_keeps_the_chain_true() {
     let mut chain = before;
     let seq: u64 = any_seq();
     let named: Option<u64> = kani::any::<bool>().then(any_seq);
-    let is_news = chain.receive(seq, named);
+    let (is_news, gap) = chain.receive(seq, named);
 
+    let is_full = before.held_runs().count() == RUN_CAP;
+    let is_known_hole = before.holes().any(|hole| hole == seq);
+    let known = before.known_below(seq);
+    let claimed = named.filter(|named| *named < seq);
+    let start = claimed.map_or(known, |named| named.max(known));
+    let joins = before.held_runs().any(|run| run.last == start);
+    let has_no_place = is_full && !is_known_hole && !joins && seq < before.newest;
+    kani::cover!(
+        !is_news && !before.holds(seq),
+        "a late result finds no place"
+    );
+    kani::cover!(
+        is_news && gap.is_some(),
+        "a new result comes after the sign"
+    );
+    kani::cover!(
+        is_news && named.is_none(),
+        "a result that names nothing is news"
+    );
+    kani::cover!(
+        is_full && before.untold_gap().is_some(),
+        "a full chain waits for the sign"
+    );
+    kani::cover!(
+        is_full && before.answered < before.told,
+        "a full chain waits for the answer to a sign"
+    );
     assert!(
-        is_valid(chain),
+        chain.is_valid(),
         "the next event starts from a different state"
     );
     assert!(chain.floor >= before.floor, "a replay would be news again");
     assert!(
-        is_news || seq <= before.floor || before.links().any(|link| link.seq == seq),
-        "a result that is not here was dropped"
+        gap.is_some() || chain.told == before.told,
+        "the mark of the sign moved with no sign"
     );
-    // From here on, the worker names its results, and it does not contradict itself.
-    let Some(named) = named.filter(|named| *named < seq) else {
-        return;
-    };
-    kani::assume(before.links().all(|link| is_consistent(before, link)));
-    kani::assume(is_consistent(before, Link { seq, named }));
+    assert!(
+        is_news || gap.is_some() || chain == before,
+        "a result with no news left a trace"
+    );
+    assert!(
+        chain.told >= before.told && chain.answered >= before.answered,
+        "a sign was forgotten"
+    );
+    assert!(
+        !is_news || (chain.holds(seq) && !before.holds(seq)),
+        "a result is news 2 times"
+    );
+    assert!(
+        seq < before.newest || before.holds(seq) || is_news,
+        "the newest result was dropped"
+    );
+    assert!(
+        is_news || before.holds(seq) || has_no_place,
+        "a late result was dropped"
+    );
+    assert!(
+        is_news || chain.untold_gap().is_none() || before.holds(seq),
+        "a drop with no sign"
+    );
+    assert!(
+        gap.is_none() || gap == before.untold_gap(),
+        "the sign skips a loss"
+    );
+
+    assert!(
+        gap.is_none() || chain.approvable().is_none(),
+        "the sign opened the approval"
+    );
+    assert!(
+        gap.is_none() || chain.untold_gap().is_none(),
+        "the agent would hear of 1 loss 2 times"
+    );
+
     let hole: u64 = any_seq();
     kani::assume(before.holes().any(|other| other == hole) && hole != seq);
     let is_given_up = chain.holds(hole);
+    let is_known = hole <= before.told || gap.is_some();
     kani::cover!(is_given_up, "a full chain gives up its lowest hole");
     kani::cover!(
-        chain.approvable().is_some(),
+        is_given_up && seq == before.told,
+        "the newest result of the sign pushes out a hole"
+    );
+    kani::cover!(
+        is_given_up && seq < before.newest,
+        "a late result pushes out a told hole"
+    );
+    kani::cover!(
+        before.approvable().is_none() && seq > before.newest && chain.approvable().is_some(),
         "the answer to a sign opens the approval"
     );
     kani::cover!(
-        !is_given_up && is_news && hole <= before.told,
-        "a hole that the agent knows of stays open"
+        is_news && seq == before.newest && chain.approvable().is_some(),
+        "a result comes after its snapshot and opens the approval"
+    );
+    let is_new_hole = |hole| !before.holes().any(|other| other == hole);
+    kani::cover!(
+        seq < before.newest
+            && chain
+                .holes()
+                .any(|hole| is_new_hole(hole) && hole <= chain.answered),
+        "a late result shows a hole inside the range of an answered sign"
     );
     kani::cover!(
-        !is_given_up && is_news && hole > before.told,
-        "a hole that the agent does not know of stays open"
-    );
-    kani::cover!(
-        before.links().count() == ABOVE_CAP && is_given_up,
-        "the floor rises over a told hole at a full chain"
+        is_news && !is_given_up && !is_known,
+        "a hole that nobody told stays open"
     );
     assert!(
-        !is_given_up || (hole <= before.told && seq > before.told),
-        "a hole that the agent does not know of, or did not get an answer to, was given up"
+        !is_given_up || (is_known && seq >= before.told),
+        "a loss was given up with no sign, or for a result older than the sign"
     );
     assert!(
-        chain.approvable().is_none() || hole <= before.told && chain.newest > before.told,
+        chain.approvable().is_none()
+            || hole <= before.answered
+            || (hole <= before.told && seq > before.newest),
         "the approval opened over a loss that nobody answered"
     );
 }
@@ -117,18 +178,21 @@ fn a_sign_and_a_snapshot_open_no_approval() {
     let seq: u64 = any_seq();
     let is_snapshot: bool = kani::any();
     if is_snapshot {
-        kani::assume(seq > before.newest);
         chain.miss(seq);
     } else {
         chain.tell();
     }
     kani::cover!(
-        is_snapshot && before.approvable().is_some(),
+        is_snapshot && seq > before.newest && before.approvable().is_some(),
         "a newer result is lost"
+    );
+    kani::cover!(
+        is_snapshot && before.answered < before.told && chain.answered == before.told,
+        "a snapshot answers a sign"
     );
     kani::cover!(before.untold_gap().is_some(), "the agent hears of a hole");
     assert!(
-        is_valid(chain),
+        chain.is_valid(),
         "the next event starts from a different state"
     );
     assert!(
@@ -136,7 +200,16 @@ fn a_sign_and_a_snapshot_open_no_approval() {
         "the agent would hear of it 2 times"
     );
     assert!(
-        chain.approvable().is_none() || (!is_snapshot && before.gap().is_none()),
+        chain.told == chain.newest,
+        "the sign covers each known result"
+    );
+    let shows_newer = is_snapshot && seq > before.newest;
+    assert!(
+        chain.approvable().is_none() || (!shows_newer && chain.approvable() == before.approvable()),
         "a sign is no answer of the worker"
+    );
+    assert!(
+        chain.told >= before.told && chain.answered >= before.answered,
+        "a sign was forgotten"
     );
 }

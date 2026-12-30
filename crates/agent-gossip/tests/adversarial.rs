@@ -708,6 +708,44 @@ async fn an_approval_waits_for_a_lost_result_before_the_last_one() {
     worker.leave().await;
 }
 
+/// Result 1 is lost and result 2 arrives. The worker does nothing more, so only its own beat can tell
+/// the sender that result 1 is missing. It leaves within 40 s of quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_beat_of_the_worker_tells_of_a_lost_result() {
+    let (mut initiator, worker, task_id) = working_task("adv-beat-tells").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "result 1").await;
+    worker.task_artifact(&task_id, "result 2").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "result 2 never arrived"
+    );
+
+    let arrived = std::time::Instant::now();
+    // The check-in is leg 1 of the worker, so the 2 results are legs 2 and 3.
+    let told = initiator
+        .wait_for(Duration::from_secs(120), |events| {
+            events.iter().any(|event| {
+                matches!(event, OutputEvent::TaskGap { notice } if notice.missing_result == Some(2))
+            })
+        })
+        .await;
+    println!(
+        "the sign came {} ms after result 2",
+        arrived.elapsed().as_millis()
+    );
+    assert!(told, "nobody tells the sender what is missing");
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
 /// Result 1 is in review, result 2 is lost, and the approval of result 1 leaves before a beat shows
 /// result 2. The worker must not close the task on a result that the approval does not mean.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
