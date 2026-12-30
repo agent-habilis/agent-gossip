@@ -2,20 +2,25 @@
 
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 
 /// Prints its arguments and its environment, and 1 line on stderr. The subcommand that `FAKE_RED`
 /// names fails. With `FAKE_STAY` set, it notes its process id beside itself and stays. With
 /// `FAKE_WAIT` set, `test` waits for the file `go` beside it. `metadata` names 1 crate of an app and
 /// the task runner, each with its package id, and the folder `FAKE_TARGET`, or else `target` beside the stand-in. `clean` notes
-/// its arguments beside the stand-in.
+/// its arguments beside the stand-in. A folder `new` beside it is a second checkout, with its own
+/// `target` and 1 more crate, and with `FAKE_NEW_UNREADABLE` set its `metadata` fails. `FAKE_NEW_TARGET` names its target folder.
+/// `FAKE_TARGET_HERE` names a target folder in the folder that cargo runs in, as a relative one is.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
-    if [ $1 = metadata ]; then printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"}]}' \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
-    if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
+    if [ -n \"$FAKE_TARGET_HERE\" ]; then FAKE_TARGET=\"$(pwd -P)/$FAKE_TARGET_HERE\"; fi\n\
+    new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; case \"$*\" in *--locked*) [ -z \"$FAKE_STALE_LOCK\" ] || exit 101;; esac; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_NEW_TARGET:-${FAKE_TARGET:-$new/target}}\"; exit; fi\n\
+    if [ $1 = metadata ]; then printf '{%s\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"},{\"name\":\"dep\",\"id\":\"registry+dep\",\"source\":\"registry+x\"}]}' \"$FAKE_BUILD\" \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
+    if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; echo \"$CARGO_BUILD_BUILD_DIR $*\" >> \"$0.build.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
     if [ -n \"$FAKE_WAIT\" ] && [ $1 = test ]; then while [ ! -e \"$0.go\" ]; do /bin/sleep 0.02; done; fi\n\
     echo \"diagnostic of $1\" >&2\n\
@@ -23,10 +28,17 @@ const FAKE_CARGO: &str = "#!/bin/sh\n\
     /usr/bin/env\n\
     [ \"$1\" != \"$FAKE_RED\" ]\n";
 
-/// Says that each folder has `FAKE_KIB` KiB, and fails when that is not a number.
+/// Says that each folder has `FAKE_KIB` KiB, and fails when that is not a number. As `du`, it
+/// measures a link as 0 KiB unless `-H` says to follow it.
 const FAKE_DU: &str = "#!/bin/sh\n\
+    echo \"$2\" >> \"$0.log\"\n\
+    case $1 in *H*) ;; *) [ ! -L \"$2\" ] || FAKE_KIB=0;; esac\n\
     [ \"${FAKE_KIB:-0}\" -ge 0 ] || exit 1\n\
     printf '%s\\t%s\\n' \"${FAKE_KIB:-0}\" \"$2\"\n";
+
+/// Says that `new` beside it is a checkout of this repository, and that no other folder is one.
+const FAKE_GIT: &str = "#!/bin/sh\n\
+    case $2 in */stranger) exit 128;; */new) printf '/common\\n%s\\n' \"$2\";; *) printf '/common\\n/source\\n';; esac\n";
 
 /// A new folder that holds only the stand-ins, removed on drop.
 struct FakeCargo {
@@ -40,7 +52,7 @@ impl FakeCargo {
         let dir = env::temp_dir().join(format!("tasks-fake-cargo-{}-{name}", process::id()));
         fs::create_dir(&dir).expect("an old folder could hold another cargo");
         let fake = Self { dir };
-        for (program_name, script) in [("cargo", FAKE_CARGO), ("du", FAKE_DU)] {
+        for (program_name, script) in [("cargo", FAKE_CARGO), ("du", FAKE_DU), ("git", FAKE_GIT)] {
             let program = fake.dir.join(program_name);
             fs::write(&program, script).expect("the new folder is writable");
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
@@ -228,6 +240,8 @@ const PAST_THE_LIMIT: &str = "31457280";
 
 /// What `task` asked cargo to clean.
 fn cleans(fake: &FakeCargo, task: &str, kib: &str) -> (Output, String) {
+    // Each start of this helper comes long enough after the last one to measure the folder.
+    drop(fs::remove_file(fake.dir.join("target/tasks.checked")));
     let mut run = command(fake, &[task]);
     let output = run
         .env("FAKE_KIB", kib)
@@ -261,6 +275,25 @@ fn a_target_past_its_limit_loses_the_crates_of_the_workspace_but_not_the_runner(
             "1 line with both sizes"
         );
     }
+}
+
+#[test]
+fn a_target_folder_that_hangs_on_the_folder_of_the_caller_is_the_one_cleaned() {
+    let _turn = turn();
+    let fake = FakeCargo::new("caller");
+    let caller = fake.dir.join("caller");
+    fs::create_dir(&caller).expect("the new folder is writable");
+    let mut run = command(&fake, &["quick"]);
+    run.current_dir(&caller).env("FAKE_TARGET_HERE", "local");
+    let output = run
+        .env("FAKE_KIB", PAST_THE_LIMIT)
+        .output()
+        .expect("cargo builds the runner before this test");
+    assert!(output.status.success(), "quick goes on after the cleanup");
+    let log = fs::read_to_string(fake.dir.join("cargo.clean.log")).expect("cargo cleaned");
+    let target = caller.canonicalize().expect("it is there").join("local");
+    let asked = format!("--target-dir {} -p", target.display());
+    assert!(log.contains(&asked), "{asked}: {log}");
 }
 
 #[test]
@@ -511,6 +544,390 @@ fn a_cleanup_that_left_less_than_the_limit_does_not_move_it() {
     fs::write(target.join("tasks.cleaned"), gib(16)).expect("the new folder is writable");
     let (_, log) = cleans(&fake, "quick", &gib(21));
     assert_ne!(log, "", "21 GiB is past the limit of 20 GiB");
+}
+
+#[test]
+fn a_target_folder_that_is_a_link_is_measured_behind_the_link() {
+    let _turn = turn();
+    let fake = FakeCargo::new("linked-target");
+    fs::create_dir(fake.dir.join("elsewhere")).expect("the folder of the fake is new");
+    symlink("elsewhere", fake.dir.join("target")).expect("the folder of the fake is new");
+    let (_, log) = cleans(&fake, "quick", &(21_u64 << 20).to_string());
+    assert_ne!(log, "", "21 GiB behind a link is past the limit of 20 GiB");
+}
+
+/// A start with no change to the record of the last check, and how often it ran `du`.
+fn measures_of_a_start(fake: &FakeCargo) -> usize {
+    let mut quick = command(fake, &["quick"]);
+    quick.env("FAKE_KIB", "1");
+    let output = quick.output();
+    assert!(
+        output.is_ok_and(|output| output.status.success()),
+        "the task runs"
+    );
+    let log = fake.dir.join("du.log");
+    let measured = fs::read_to_string(&log).unwrap_or_default();
+    let count = measured.lines().count();
+    drop(fs::remove_file(log));
+    count
+}
+
+#[test]
+fn a_start_soon_after_a_check_measures_no_folder() {
+    let _turn = turn();
+    let fake = FakeCargo::new("young");
+    assert_eq!(measures_of_a_start(&fake), 1, "no record yet");
+    assert_eq!(measures_of_a_start(&fake), 0, "the check is young");
+}
+
+#[test]
+fn an_old_check_or_one_from_the_future_is_done_again() {
+    let _turn = turn();
+    let fake = FakeCargo::new("old-check");
+    measures_of_a_start(&fake);
+    let now = SystemTime::now();
+    for (when, at) in [
+        ("31 minutes ago", now - Duration::from_mins(31)),
+        ("in 1 hour", now + Duration::from_hours(1)),
+    ] {
+        let record = File::options()
+            .write(true)
+            .open(fake.dir.join("target/tasks.checked"));
+        let moved = record.and_then(|record| record.set_modified(at));
+        moved.expect("the last start left the record");
+        assert_eq!(measures_of_a_start(&fake), 1, "checked {when}");
+        assert_eq!(measures_of_a_start(&fake), 0, "that check counts from now");
+    }
+}
+
+#[test]
+fn a_record_that_cannot_be_written_warns_and_the_cleanup_still_runs() {
+    let _turn = turn();
+    let fake = FakeCargo::new("no-record");
+    // A folder with that name, and its change time is new, as after a full disk.
+    let record = fake.dir.join("target/tasks.checked");
+    fs::create_dir_all(record).expect("the folder of the fake is new");
+    let mut quick = command(&fake, &["quick"]);
+    quick.env("FAKE_KIB", PAST_THE_LIMIT);
+    let output = quick
+        .output()
+        .expect("cargo builds the runner before this test");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "a cleanup is no check: {errors}");
+    assert!(errors.contains("the time of this check"), "{errors}");
+    assert!(
+        !errors.contains("no cleanup"),
+        "a person would else remove the folder by hand: {errors}"
+    );
+    assert!(
+        fake.dir.join("cargo.clean.log").exists(),
+        "a full disk is when the cleanup is needed most"
+    );
+}
+
+#[test]
+fn a_held_lock_moves_the_next_check_to_5_minutes_later() {
+    let _turn = turn();
+    let fake = FakeCargo::new("held");
+    fs::create_dir(fake.dir.join("target")).expect("the folder of the fake is new");
+    let lock = File::create(fake.dir.join("target/tasks.lock")).expect("the folder is writable");
+    lock.lock_shared().expect("no other process has this file");
+    measures_of_a_start(&fake);
+    drop(lock);
+    let pass = |minutes: u64| {
+        let record = File::options()
+            .write(true)
+            .open(fake.dir.join("target/tasks.checked"))
+            .expect("the last start left the record");
+        let at = record.metadata().and_then(|data| data.modified());
+        let earlier = at.expect("a file has a change time") - Duration::from_mins(minutes);
+        record.set_modified(earlier).expect("the file is open");
+    };
+    pass(4);
+    assert_eq!(measures_of_a_start(&fake), 0, "4 minutes is too soon");
+    pass(2);
+    assert_eq!(
+        measures_of_a_start(&fake),
+        1,
+        "no cleanup ran, so 6 minutes is enough"
+    );
+}
+
+/// What a build of this checkout leaves, and a second checkout to warm.
+fn warm_fake(name: &str) -> (FakeCargo, PathBuf) {
+    let fake = FakeCargo::new(name);
+    symlink("/bin/cp", fake.dir.join("cp")).expect("the folder is writable");
+    for file in BUILT.iter().chain(&KEPT) {
+        let file = fake.dir.join(file);
+        let folder = file.parent().expect("each file is in a folder");
+        fs::create_dir_all(folder).expect("the folder is writable");
+        fs::write(&file, "").expect("the folder is writable");
+    }
+    let new = fake.dir.join("new");
+    fs::create_dir(&new).expect("the folder is writable");
+    (fake, new)
+}
+
+/// Each of these could count as a build of the new checkout.
+const BUILT: [&str; 15] = [
+    "target/debug/incremental/build_script_build-x/state",
+    "target/ci/incremental/build_script_build-x/state",
+    "target/release/incremental/build_script_build-x/state",
+    "target/quick-clippy/debug/incremental/build_script_build-x/state",
+    "target/debug/agent-gossip",
+    "target/ci/agent-gossip",
+    "target/release/agent-gossip",
+    "target/quick-clippy/debug/agent-gossip",
+    "target/doc/agent_gossip/index.html",
+    "target/llvm-cov-target/debug/build/built",
+    "target/tooling/runner/debug/tasks",
+    "target/x86_64-unknown-linux-gnu/release/agent-gossip",
+    "target/tasks.cleaned",
+    "target/tasks.checked",
+    "target/quick-clippy.lock",
+];
+
+const KEPT: [&str; 4] = [
+    "target/debug/build/built",
+    "target/ci/build/built",
+    "target/release/build/built",
+    "target/quick-clippy/debug/build/built",
+];
+
+fn warm(fake: &FakeCargo, folder: &std::path::Path) -> Command {
+    let mut command = command(fake, &["warm"]);
+    command.arg(folder);
+    // Each stand-in of cargo names the folder of its own checkout.
+    command.env_remove("CARGO_TARGET_DIR");
+    command
+}
+
+fn refused(mut command: Command) -> String {
+    let output = command
+        .output()
+        .expect("cargo builds the runner before this test");
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        !output.status.success(),
+        "a person must see the reason: {errors}"
+    );
+    errors
+}
+
+#[test]
+fn warm_copies_the_build_without_what_is_of_this_checkout() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm");
+    let output = warm(&fake, &new)
+        .output()
+        .expect("cargo builds the runner before this test");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "a warm of a new checkout works: {errors}"
+    );
+    for file in KEPT {
+        assert!(new.join(file).is_file(), "{file} holds dependencies");
+    }
+    for file in BUILT {
+        assert!(!new.join(file).exists(), "{file} is of the source");
+    }
+    assert!(!new.join("target.tmp").exists(), "the copy got its name");
+    let removed = fs::read_to_string(fake.dir.join("cargo.clean.log")).expect("cargo cleaned");
+    assert!(
+        !removed.contains("registry+dep"),
+        "a dependency stays: {removed}"
+    );
+    let log = fs::read_to_string(fake.dir.join("cargo.clean.log")).expect("cargo cleaned");
+    let half = new.join("target.tmp");
+    let half = half.display();
+    for (profile, folder) in [
+        ("dev", format!("{half}")),
+        ("ci", format!("{half}")),
+        ("release", format!("{half}")),
+        ("dev", format!("{half}/quick-clippy")),
+    ] {
+        for crates in [
+            "-p path+file:///app#0.1.0 -p path+file:///tasks#0.1.0",
+            "-p path+file:///new/moved#0.1.0",
+        ] {
+            let end = format!("--profile {profile} --target-dir {folder} {crates}");
+            assert!(log.contains(&end), "{end}: {log}");
+        }
+    }
+}
+
+#[test]
+fn warm_makes_the_folder_above_a_target_folder_that_is_not_there() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-deep");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_NEW_TARGET", new.join("apart/target"));
+    let output = command
+        .output()
+        .expect("cargo builds the runner before this test");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "a new folder is no error: {errors}"
+    );
+    for file in KEPT {
+        assert!(
+            new.join("apart").join(file).is_file(),
+            "{file} holds dependencies"
+        );
+    }
+}
+
+#[test]
+fn warm_that_stops_leaves_no_target_folder() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-stopped");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_RED", "clean");
+    refused(command);
+    assert!(
+        !new.join("target").exists(),
+        "the crates are still in the copy"
+    );
+}
+
+#[test]
+fn warm_keeps_a_target_folder_and_a_half_copy_that_are_there() {
+    let _turn = turn();
+    for (name, taken) in [("warm-taken", "target"), ("warm-half", "target.tmp")] {
+        let (fake, new) = warm_fake(name);
+        fs::create_dir(new.join(taken)).expect("the folder is writable");
+        let errors = refused(warm(&fake, &new));
+        assert!(errors.contains("delete it first"), "{errors}");
+        assert!(
+            !new.join(taken).join("debug").exists(),
+            "nothing was copied"
+        );
+    }
+}
+
+#[test]
+fn warm_copies_nothing_when_it_cannot_read_the_crates_of_the_new_checkout() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-unreadable");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_NEW_UNREADABLE", "1");
+    refused(command);
+    assert!(!new.join("target.tmp").exists(), "no half copy");
+}
+
+#[test]
+fn warm_refuses_the_source_and_a_folder_that_is_no_checkout() {
+    let _turn = turn();
+    let (fake, _) = warm_fake("warm-stranger");
+    let stranger = fake.dir.join("stranger");
+    fs::create_dir(&stranger).expect("the folder is writable");
+    let errors = refused(warm(&fake, &stranger));
+    assert!(
+        errors.contains("no checkout of this repository"),
+        "{errors}"
+    );
+    assert!(
+        !stranger.join("target").exists(),
+        "a stranger keeps its files"
+    );
+    let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let of_source = refused(warm(&fake, &source));
+    assert!(of_source.contains("is the source"), "{of_source}");
+}
+
+#[test]
+fn warm_waits_while_a_task_uses_the_folder_that_it_copies() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-waits");
+    let lock = File::create(fake.dir.join("target/tasks.lock")).expect("the folder is writable");
+    lock.lock_shared().expect("no other process has this file");
+    let said = fake.dir.join("stderr.log");
+    let errors = File::create(&said).expect("the folder is writable");
+    let mut command = warm(&fake, &new);
+    command.stdout(Stdio::null()).stderr(errors);
+    let mut runner = Group::spawn(&mut command);
+    wait_for("word of the wait", || {
+        let text = fs::read_to_string(&said).unwrap_or_default();
+        text.contains("Waiting").then_some(())
+    });
+    assert!(!new.join("target.tmp").exists(), "no copy under a build");
+    lock.unlock().expect("this test holds the lock");
+    let status = wait_for("end of the runner", || {
+        runner.0.try_wait().expect("the runner is a child")
+    });
+    assert!(
+        status.success() && new.join("target/debug/build/built").is_file(),
+        "it goes on after the wait"
+    );
+}
+
+#[test]
+fn warm_refuses_a_link_to_a_folder_before_any_copy() {
+    let _turn = turn();
+    for (name, link) in [
+        ("warm-link-top", "target/linked"),
+        ("warm-link-deep", "target/debug/build/linked"),
+    ] {
+        let (fake, new) = warm_fake(name);
+        let outside = fake.dir.join("outside");
+        fs::create_dir(&outside).expect("the folder is writable");
+        symlink(&outside, fake.dir.join(link)).expect("the folder is writable");
+        let errors = refused(warm(&fake, &new));
+        assert!(errors.contains("is a link to a folder"), "{errors}");
+        assert!(!new.join("target.tmp").exists(), "nothing was copied");
+    }
+}
+
+#[test]
+fn warm_of_checkouts_with_1_target_folder_has_nothing_to_do() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-shared");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_TARGET", fake.dir.join("target"));
+    let errors = refused(command);
+    assert!(errors.contains("nothing to warm"), "{errors}");
+    assert!(
+        !errors.contains("delete"),
+        "it is the folder of the source: {errors}"
+    );
+}
+
+#[test]
+fn warm_refuses_a_build_folder_apart_from_the_target_folder() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-build-dir");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_BUILD", "\"build_directory\":\"/apart\",");
+    let errors = refused(command);
+    assert!(errors.contains("build folder"), "{errors}");
+    assert!(!new.join("target.tmp").exists(), "nothing was copied");
+}
+
+/// A config of the new checkout can name its own target folder as the build folder, which is not
+/// the folder of the copy.
+#[test]
+fn warm_cleans_the_builds_of_the_copy_and_of_no_other_folder() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-clean-env");
+    let output = warm(&fake, &new).output().expect("the runner starts");
+    assert!(output.status.success(), "a warm of a new checkout works");
+    let log = fs::read_to_string(fake.dir.join("cargo.build.log")).expect("cargo cleaned");
+    for line in log.lines() {
+        let folder = line.split_once(' ').expect("the variable comes first").0;
+        assert!(line.contains(&format!("--target-dir {folder} ")), "{line}");
+    }
+}
+
+#[test]
+fn warm_copies_nothing_when_a_lock_file_does_not_fit() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-stale-lock");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_STALE_LOCK", "1");
+    refused(command);
+    assert!(!new.join("target.tmp").exists(), "no half copy");
 }
 
 /// The process group of a runner, ended also when an assertion fails.
