@@ -1,25 +1,17 @@
 use std::process::Stdio;
-use std::str::FromStr as _;
 
 use agent_gossip_topology::screen;
 use anyhow::{Context as _, Result, bail};
 use habilis_network::protocol::{JoinTarget, MeshId, Nickname};
 use serde_json::Value;
-use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use super::live_source::{Daemon, LiveSource};
+use super::local_gossip::LocalGossip;
 use super::{join, password_flag, session};
 
 /// The start of the nickname of a screen, so that the others see what it is.
 const NICKNAME_PREFIX: &str = "observer-";
-
-/// A gossip that a daemon of this machine is in.
-#[derive(Debug)]
-pub(super) struct LocalGossip {
-    pub(super) mesh: String,
-    pub(super) name: Option<String>,
-}
 
 /// Open the screen on a gossip: with a daemon of its own that only watches, and that ends with it.
 pub(super) async fn observe(given: Option<&str>, password_stdin: bool) -> Result<()> {
@@ -40,6 +32,8 @@ fn view(daemon: Daemon) -> Result<()> {
 /// What `join` gets for `given`: an id or an invite as it is, or the id of the local gossip of
 /// that name. With nothing given, the only local gossip.
 fn chosen(given: Option<&str>, local: &[LocalGossip]) -> Result<String> {
+    use std::str::FromStr as _;
+
     let Some(given) = given else {
         return match local {
             [] => bail!(
@@ -79,11 +73,14 @@ fn commands<'local>(gossips: impl IntoIterator<Item = &'local LocalGossip>) -> S
         let name = gossip.name.as_deref().unwrap_or("?");
         format!("  agent-gossip topology {}  # {name}", gossip.mesh)
     });
-    lines.collect::<Vec<_>>().join("\n")
+    let lines: Vec<String> = lines.collect();
+    lines.join("\n")
 }
 
 /// The password of `target`, typed at the terminal or read from stdin, and never in argv.
 fn password_of(target: &str, from_stdin: bool) -> Result<Option<String>> {
+    use std::str::FromStr as _;
+
     let parsed = JoinTarget::from_str(target)?;
     let needed = join::password_need(&parsed);
     if needed.is_none() && !from_stdin {
@@ -104,6 +101,8 @@ fn password_of(target: &str, from_stdin: bool) -> Result<Option<String>> {
 
 /// Start the observer daemon, bound to this process, and give it with its pid.
 async fn start_daemon(target: &str, password: Option<&str>) -> Result<(Daemon, u32)> {
+    use tokio::io::AsyncWriteExt as _;
+
     let random = uuid::Uuid::new_v4().simple().to_string();
     let nickname = format!("{NICKNAME_PREFIX}{}", &random[..6]);
     let owner = std::process::id().to_string();
@@ -134,6 +133,8 @@ async fn start_daemon(target: &str, password: Option<&str>) -> Result<(Daemon, u
 }
 
 fn identity_of(printed: &[u8]) -> Result<(Daemon, u32)> {
+    use std::str::FromStr as _;
+
     let identity: Value = serde_json::from_slice(printed)?;
     let text = |key: &str| identity[key].as_str().with_context(|| format!("no {key}"));
     let pid = identity["pid"]
@@ -163,7 +164,8 @@ fn stop_daemon(pid: u32) {
 mod tests {
     use habilis_network::protocol::MeshId;
 
-    use super::{LocalGossip, chosen};
+    use crate::cli::local_gossip::LocalGossip;
+    use crate::cli::observe;
 
     fn gossip(seed: &str, name: &str) -> LocalGossip {
         LocalGossip {
@@ -174,7 +176,7 @@ mod tests {
 
     #[test]
     fn with_no_gossip_here_the_error_says_how_to_give_one() {
-        let error = chosen(None, &[]).expect_err("there is nothing to watch");
+        let error = observe::chosen(None, &[]).expect_err("there is nothing to watch");
         assert!(
             error
                 .to_string()
@@ -186,14 +188,14 @@ mod tests {
     #[test]
     fn the_only_gossip_of_the_machine_needs_no_argument() {
         let one = [gossip("one", "steady")];
-        let target = chosen(None, &one).expect("there is one");
+        let target = observe::chosen(None, &one).expect("there is one");
         assert_eq!(target, one[0].mesh, "its id");
     }
 
     #[test]
     fn several_gossips_are_listed_with_the_command_of_each() {
         let two = [gossip("one", "steady"), gossip("two", "relay")];
-        let error = chosen(None, &two)
+        let error = observe::chosen(None, &two)
             .expect_err("the choice is the user's")
             .to_string();
         for listed in &two {
@@ -205,12 +207,12 @@ mod tests {
     #[test]
     fn a_name_of_this_machine_gives_its_id_and_an_id_passes_as_it_is() {
         let two = [gossip("one", "steady"), gossip("two", "relay")];
-        let by_name = chosen(Some("#relay"), &two).expect("one has this name");
+        let by_name = observe::chosen(Some("#relay"), &two).expect("one has this name");
         assert_eq!(by_name, two[1].mesh, "the # of the name is not part of it");
         let elsewhere = MeshId::from("elsewhere").to_string();
-        let by_id = chosen(Some(&elsewhere), &two).expect("an id needs no daemon here");
+        let by_id = observe::chosen(Some(&elsewhere), &two).expect("an id needs no daemon here");
         assert_eq!(by_id, elsewhere, "as it was given");
-        let error = chosen(Some("nobody"), &two).expect_err("no gossip has this name");
+        let error = observe::chosen(Some("nobody"), &two).expect_err("no gossip has this name");
         assert!(error.to_string().contains("nobody"), "got: {error}");
     }
 }

@@ -112,12 +112,13 @@ impl Shown {
     /// What is on the screen now, for the keys and the mouse.
     fn scene(&self, size: Size) -> Scene {
         let topology = self.topology.peek();
+        let switches = self.source.borrow().switches();
         let view = Viewpoint {
             top: self.top.peek(),
             selected: self.selected.peek(),
             full: self.full.peek(),
             skipped: self.skipped.peek(),
-            switches: self.source.borrow().switches(),
+            switches,
         };
         Scene::new(topology, view, size)
     }
@@ -482,12 +483,13 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
         static move || {
             loop {
                 let topology = shown.topology.get();
+                let switches = shown.source.borrow().switches();
                 let view = Viewpoint {
                     top: shown.top.get(),
                     selected: shown.selected.get(),
                     full: shown.full.get(),
                     skipped: shown.skipped.get(),
-                    switches: shown.source.borrow().switches(),
+                    switches,
                 };
                 let scene = Scene::new(topology, view, size.get());
                 yield Step::View(scene.view(size.get(), shown.tick.get()));

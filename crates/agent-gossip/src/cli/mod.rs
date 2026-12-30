@@ -34,6 +34,7 @@ mod jsonc_scan;
 mod jsonc_text;
 mod leftovers;
 mod live_source;
+mod local_gossip;
 mod mcp_entry;
 mod meta;
 mod msg_response;

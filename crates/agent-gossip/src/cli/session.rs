@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
 use super::daemon_ownership::DaemonOwnership;
-use super::observe::LocalGossip;
+use super::local_gossip::LocalGossip;
 use super::owned_daemon::OwnedDaemon;
 use super::target::Target;
 use super::{bell, leftovers, read_member, state_document};

@@ -53,7 +53,7 @@ struct Member {
 impl Member {
     /// Take the row of this round, `None` when the roster has it no more, and give what to log.
     fn follow(&mut self, row: Option<&Value>, clock: &str) -> Option<Line> {
-        let (kind, action) = match row.map(|row| row["quiet"].as_bool().unwrap_or(false)) {
+        let (kind, action) = match row.map(is_quiet) {
             None => (EventKind::Presence, "left"),
             Some(quiet) if quiet == self.quiet => return None,
             Some(true) => (EventKind::Problem, "quiet"),
@@ -93,7 +93,7 @@ struct Line {
 }
 
 /// What one round cannot tell: the order of the members, when they came, and the log.
-pub(crate) struct Tracker {
+pub(crate) struct LiveTopology {
     viewer: Viewer,
     /// In the order of the screen, so that the graph does not move when one comes.
     members: Vec<Member>,
@@ -101,7 +101,7 @@ pub(crate) struct Tracker {
     is_started: bool,
 }
 
-impl Tracker {
+impl LiveTopology {
     pub(crate) fn new(viewer: Viewer) -> Self {
         Self {
             viewer,
@@ -142,7 +142,7 @@ impl Tracker {
                 kind: EventKind::Message,
                 subject,
                 action: "says",
-                detail: clean(body.lines().next().unwrap_or_default()),
+                detail: clean(first_line(body)),
             });
         }
     }
@@ -167,7 +167,7 @@ impl Tracker {
             .map(|(key, row)| Member {
                 key: key.to_owned(),
                 nickname: clean(row["nickname"].as_str().unwrap_or_default()),
-                quiet: row["quiet"].as_bool().unwrap_or(false),
+                quiet: is_quiet(row),
                 arrived: self.is_started.then_some(moment.elapsed),
             })
             .collect();
@@ -243,9 +243,11 @@ impl Tracker {
         peers.extend(self.members.iter().map(|member| {
             let row = by_key.get(member.key.as_str());
             let silence = row.and_then(|row| row["last_seen_secs_ago"].as_u64());
+            let silent = capped(silence.unwrap_or_default());
             let is_alone = holders.get(member.nickname.as_str()) == Some(&1);
             let ping = replies.pings.get(&member.nickname);
             let ping = ping.filter(|_| is_alone && !member.quiet);
+            let ping = ping.copied().map(capped);
             Peer {
                 nickname: member.nickname.clone(),
                 key: short_key(&member.key),
@@ -256,33 +258,34 @@ impl Tracker {
                     .arrived
                     .map(|arrived| seconds(moment.elapsed.saturating_sub(arrived))),
                 reports_tasks: false,
-                quiet: member
-                    .quiet
-                    .then(|| i32::try_from(silence.unwrap_or_default()).unwrap_or(i32::MAX)),
-                ping: ping.map(|ping| i32::try_from(*ping).unwrap_or(i32::MAX)),
+                quiet: member.quiet.then_some(silent),
+                ping,
             }
         }));
         peers
+    }
+
+    /// The endpoint of an entry of the `topology` reply, with the index of its member.
+    fn endpoint_index<'reply>(&self, entry: &'reply Value) -> Option<(&'reply str, usize)> {
+        let endpoint = entry["endpoint"].as_str()?;
+        let key = entry["pubkey"].as_str()?;
+        Some((endpoint, self.index_of(key)?))
     }
 
     /// The links of the viewer, with their paths, and then those between others, as the
     /// link-state graph tells them.
     fn links(&self, replies: &Replies) -> Vec<Link> {
         let topology = &replies.topology;
-        let index_of_endpoint: HashMap<&str, usize> = items(&topology["endpoints"])
-            .iter()
-            .filter_map(|entry| {
-                let endpoint = entry["endpoint"].as_str()?;
-                Some((endpoint, self.index_of(entry["pubkey"].as_str()?)?))
-            })
+        let endpoints = items(&topology["endpoints"]).iter();
+        let index_of_endpoint: HashMap<&str, usize> = endpoints
+            .filter_map(|entry| self.endpoint_index(entry))
             .collect();
         // A pinned peer is reached through others, whatever path the roster still reads.
         let pinned_links = items(&topology["links"])
             .iter()
             .filter(|link| link["pinned"].as_bool() == Some(true));
-        let pinned: HashSet<usize> = pinned_links
-            .filter_map(|link| index_of_endpoint.get(link["endpoint"].as_str()?).copied())
-            .collect();
+        let index_of = |link: &Value| index_of_endpoint.get(link["endpoint"].as_str()?).copied();
+        let pinned: HashSet<usize> = pinned_links.filter_map(index_of).collect();
         let own = rows(&replies.peers).iter().filter_map(|row| {
             let index = self.index_of(row["pubkey"].as_str()?)?;
             let path = path_of(row["path"].as_str()?)?;
@@ -372,7 +375,20 @@ fn path_of(label: &str) -> Option<Path> {
 }
 
 fn seconds(span: Duration) -> i32 {
-    i32::try_from(span.as_secs()).unwrap_or(i32::MAX)
+    capped(span.as_secs())
+}
+
+/// The screen counts in `i32`: a number past it stays at its end.
+fn capped(number: u64) -> i32 {
+    i32::try_from(number).unwrap_or(i32::MAX)
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+fn is_quiet(row: &Value) -> bool {
+    row["quiet"].as_bool().unwrap_or(false)
 }
 
 fn rows(peers: &Value) -> &[Value] {
@@ -390,14 +406,14 @@ mod tests {
     use agent_gossip_topology::topology::{Actor, Path, Snapshot, Topology};
     use serde_json::{Value, json};
 
-    use super::{LOG_LINES, Moment, Replies, Tracker, Viewer, pings_of};
+    use super::{LOG_LINES, LiveTopology, Moment, Replies, Viewer, pings_of};
 
     const ME: &str = "00000000aaaaaaaa";
     const ALICE: &str = "11111111bbbbbbbb";
     const BOB: &str = "22222222cccccccc";
 
-    fn tracker() -> Tracker {
-        Tracker::new(Viewer {
+    fn tracker() -> LiveTopology {
+        LiveTopology::new(Viewer {
             gossip: "room".to_owned(),
             nickname: "observer-1".to_owned(),
             pubkey: ME.to_owned(),

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_gossip_topology::source::Source;
@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use super::send;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
-use crate::live_topology::{Moment, Replies, Tracker, Viewer, clock_of, pings_of};
+use crate::live_topology::{LiveTopology, Moment, Replies, Viewer, clock_of, pings_of};
 
 /// How long from one round of questions to the next.
 const ROUND_EVERY: Duration = Duration::from_secs(2);
@@ -33,7 +33,10 @@ pub(super) struct LiveSource {
 
 impl Source for LiveSource {
     fn poll(&mut self) -> Option<Topology> {
-        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut latest = self
+            .latest
+            .lock()
+            .expect("a lock with no code that can panic is not poisoned");
         latest.take()
     }
 }
@@ -64,7 +67,7 @@ impl LiveSource {
 /// What the rounds keep from one to the next.
 struct Watch {
     daemon: Daemon,
-    tracker: Tracker,
+    live: LiveTopology,
     started: Instant,
     /// The newest event that the screen read.
     cursor: u64,
@@ -78,7 +81,7 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
         pubkey: daemon.pubkey.clone(),
     };
     let mut watch = Watch {
-        tracker: Tracker::new(viewer),
+        live: LiveTopology::new(viewer),
         daemon,
         started: Instant::now(),
         cursor: 0,
@@ -121,7 +124,9 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
 }
 
 fn publish(latest: &Latest, topology: Topology) {
-    *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(topology);
+    *latest
+        .lock()
+        .expect("a lock with no code that can panic is not poisoned") = Some(topology);
 }
 
 /// A ping answers when its window closes, so it runs beside the rounds.
@@ -167,8 +172,8 @@ impl Watch {
             elapsed: self.started.elapsed(),
             clock: clock_of(now.as_secs()),
         };
-        self.tracker.hear(&events);
-        let snapshot = self.tracker.snapshot(&self.replies, &moment);
+        self.live.hear(&events);
+        let snapshot = self.live.snapshot(&self.replies, &moment);
         Ok(Topology::new(snapshot)?)
     }
 }

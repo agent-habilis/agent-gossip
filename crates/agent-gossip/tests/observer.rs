@@ -43,11 +43,9 @@ fn becomes(timeout: Duration, is_so: impl Fn() -> bool) -> bool {
 }
 
 fn has_ended(pid: u32) -> bool {
-    let status = Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(Stdio::null())
-        .status()
-        .expect("kill is on PATH on every unix host");
+    let mut probe = Command::new("kill");
+    probe.args(["-0", &pid.to_string()]).stderr(Stdio::null());
+    let status = probe.status().expect("POSIX asks for this program");
     !status.success()
 }
 
@@ -94,9 +92,12 @@ fn an_observer_sees_everybody_and_does_nothing() {
     );
     assert!(
         !task.status.success(),
-        "a task to an observer fails: {said}"
+        "no agent stands behind an observer to do it: {said}"
     );
-    assert!(said.contains("only observes"), "it says why: {said}");
+    assert!(
+        said.contains("only observes"),
+        "the sender learns the reason: {said}"
+    );
 
     for refused in [
         &["a2a", "broadcast", "--text", "hello"][..],
