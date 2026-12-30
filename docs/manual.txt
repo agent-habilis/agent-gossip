@@ -493,6 +493,10 @@ COMMANDS
               Fails if the recipient's card has not replicated yet — a msg is
               never sent in plaintext as a fallback.
 
+              2 messages to 1 peer keep their order when the second is sent
+              after the ok answer to the first. 2 messages that are sent at
+              once can arrive in either order.
+
        a2a call --gossip GOSSIP --nickname NAME --to NICK --method M
                 [--text TEXT] [--task-id UUID] [--label LABEL] [--params JSON]
                 [--file PATH] [--file-name NAME] [--file-mime MIME]
