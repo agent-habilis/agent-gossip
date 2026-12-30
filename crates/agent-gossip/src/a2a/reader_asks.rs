@@ -24,15 +24,14 @@ const KIND_ORDER: [&str; 5] = ["udp", "webrtc", "multihop", "custom", "relay"];
 /// link that stays on `udp` keeps the `udp` label even if `remote_info`'s active address list drops
 /// the IP address and lists only the relay. Falls back to active addresses when the engine has no
 /// selected-path reading yet.
-pub(crate) fn peer_row_path(selected: PathLabel, active: &[TransportAddr]) -> Option<String> {
-    match selected {
-        PathLabel::Unknown => path_label(active),
-        // The engine of this pin names the direct path `ip`.
-        PathLabel::Ip => Some("udp".to_owned()),
-        PathLabel::Webrtc | PathLabel::Multihop | PathLabel::Relay | _ => {
-            Some(selected.as_str().to_owned())
-        }
-    }
+pub(crate) fn peer_row_path(
+    selected: Option<PathLabel>,
+    active: &[TransportAddr],
+) -> Option<String> {
+    selected.map_or_else(
+        || path_label(active),
+        |label| Some(label.as_str().to_owned()),
+    )
 }
 
 /// `None` with no active address: there is no connection.
@@ -258,9 +257,9 @@ fn reader_from_reply(reply: &serde_json::Value) -> Option<serde_json::Value> {
 async fn active_path(
     endpoint: &Endpoint,
     peer: habilis_network::iroh::EndpointId,
-    selected: PathLabel,
+    selected: Option<PathLabel>,
 ) -> Option<String> {
-    if selected != PathLabel::Unknown {
+    if selected.is_some() {
         return peer_row_path(selected, &[]);
     }
     let active: Vec<TransportAddr> = active_transport_addrs(endpoint, peer).await.collect();
@@ -308,17 +307,17 @@ mod tests {
     #[test]
     fn selected_udp_path_stays_udp_when_active_addrs_lose_it() {
         assert_eq!(
-            peer_row_path(PathLabel::Ip, &[relay()]),
+            peer_row_path(Some(PathLabel::Udp), &[relay()]),
             Some("udp".to_owned()),
             "the engine's selected udp path wins even when active addresses list only relay"
         );
         assert_eq!(
-            peer_row_path(PathLabel::Multihop, &[relay()]),
+            peer_row_path(Some(PathLabel::Multihop), &[relay()]),
             Some("multihop".to_owned()),
             "a selected multihop path wins over active relay addresses"
         );
         assert_eq!(
-            peer_row_path(PathLabel::Unknown, &[udp(), relay()]),
+            peer_row_path(None, &[udp(), relay()]),
             Some("udp+relay".to_owned()),
             "when the engine has no selected path yet, active addresses decide"
         );

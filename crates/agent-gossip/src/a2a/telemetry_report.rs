@@ -68,10 +68,10 @@ impl PathKind {
     /// A path that goes through other members is no direct link.
     fn of(label: PathLabel) -> Option<Self> {
         match label {
-            PathLabel::Ip => Some(Self::Udp),
+            PathLabel::Udp => Some(Self::Udp),
             PathLabel::Webrtc => Some(Self::Webrtc),
             PathLabel::Relay => Some(Self::Relay),
-            PathLabel::Multihop | PathLabel::Unknown | _ => None,
+            PathLabel::Multihop | _ => None,
         }
     }
 }
@@ -107,7 +107,7 @@ fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
     let links = snapshot.peers.iter().filter_map(|entry| {
         let known = state.peer_endpoint(&entry.nickname);
         let endpoint = known.filter(|_| !entry.quiet)?;
-        let path = PathKind::of(state.peer_path(endpoint))?;
+        let path = PathKind::of(state.peer_path(endpoint)?)?;
         Some(LinkReport {
             peer: entry.key,
             paths: vec![path],

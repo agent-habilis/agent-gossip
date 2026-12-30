@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use habilis_network::embed::{EventLoopState, HandlerCtx, PathLabel};
-use habilis_network::iroh::EndpointId;
+use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::{
     MergeCtx, StateMergeParams, broadcast_state_merge, invite, start_ping_round,
 };
@@ -849,10 +848,7 @@ fn topology_response(state: &EventLoopState) -> String {
         "connected_peers": snapshot.connected_peers,
         "connected_cap": snapshot.connected_cap,
     });
-    let mut links = serde_json::to_value(&snapshot.peers).unwrap_or(serde_json::Value::Null);
-    for link in links.as_array_mut().into_iter().flatten() {
-        read_path(state, link);
-    }
+    let links = serde_json::to_value(&snapshot.peers).unwrap_or(serde_json::Value::Null);
     let roster = state.roster_snapshot();
     let live: Vec<&Nickname> = state.live_nicknames().collect();
     let candidates: Vec<EndpointCandidate<'_>> = roster
@@ -875,16 +871,6 @@ fn topology_response(state: &EventLoopState) -> String {
         "endpoints": endpoints,
     })
     .to_string()
-}
-
-// The engine reads a link from its path watcher alone, and `peers` from the selected path too, so
-// the two replies would not agree.
-fn read_path(state: &EventLoopState, link: &mut serde_json::Value) {
-    let endpoint = link["endpoint"].as_str();
-    let endpoint: Option<EndpointId> = endpoint.and_then(|text| text.parse().ok());
-    let path = endpoint.map_or(PathLabel::Unknown, |id| state.peer_path(id));
-    let is_connected = path != PathLabel::Unknown;
-    link["path"] = serde_json::json!(is_connected.then(|| path.as_str()));
 }
 
 /// A roster member, as the `endpoints` rule of the topology reply reads it.
