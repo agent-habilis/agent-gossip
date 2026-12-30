@@ -18,7 +18,7 @@ use std::{env, fs, thread};
 const FAKE_CARGO: &str = "#!/bin/sh\n\
     new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_TARGET:-$new/target}\"; exit; fi\n\
     if [ $1 = metadata ]; then printf '{%s\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"}]}' \"$FAKE_BUILD\" \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
-    if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
+    if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; echo \"$CARGO_BUILD_BUILD_DIR $*\" >> \"$0.build.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
     if [ -n \"$FAKE_WAIT\" ] && [ $1 = test ]; then while [ ! -e \"$0.go\" ]; do /bin/sleep 0.02; done; fi\n\
     echo \"diagnostic of $1\" >&2\n\
@@ -839,6 +839,21 @@ fn warm_refuses_a_build_folder_apart_from_the_target_folder() {
     let errors = refused(command);
     assert!(errors.contains("build folder"), "{errors}");
     assert!(!new.join("target.tmp").exists(), "nothing was copied");
+}
+
+/// A config of the new checkout can name its own target folder as the build folder, which is not
+/// the folder of the copy.
+#[test]
+fn warm_cleans_the_builds_of_the_copy_and_of_no_other_folder() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-clean-env");
+    let output = warm(&fake, &new).output().expect("the runner starts");
+    assert!(output.status.success(), "a warm of a new checkout works");
+    let log = fs::read_to_string(fake.dir.join("cargo.build.log")).expect("cargo cleaned");
+    for line in log.lines() {
+        let folder = line.split_once(' ').expect("the variable comes first").0;
+        assert!(line.contains(&format!("--target-dir {folder} ")), "{line}");
+    }
 }
 
 /// The process group of a runner, ended also when an assertion fails.

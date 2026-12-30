@@ -177,7 +177,9 @@ fn clean(checkout: &Path, target: &Path, members: &[Member]) -> TaskOutcome {
         let packages = members.iter().flat_map(|member| ["-p", &member.id]);
         let clean = Invocation::cargo(flags)
             .args([&manifest])
-            .current_dir(checkout);
+            .current_dir(checkout)
+            // It wins over a config, so no `build.build-dir` sends the removal to another folder.
+            .env("CARGO_BUILD_BUILD_DIR", folder);
         let clean = clean.args(["--profile", profile, "--target-dir"]);
         clean.args([folder]).args(packages).quiet().run()?;
     }
