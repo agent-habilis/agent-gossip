@@ -3,20 +3,20 @@ use agent_gossip_topology::screen;
 use anyhow::Result;
 
 use super::args::TopologyOpts;
-use super::reply;
+use super::{observe, reply};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
-/// With `--mock`, or without a session, open the full-screen view with made-up data.
-///
-/// With one, print the multihop routing topology (assembled mesh graph) from the running
-/// daemon: as JSON, or drawn as text with `--draw`.
+/// With `--mock`, open the full-screen view with made-up data. With a `--gossip` and a
+/// `--nickname`, print the multihop routing topology (assembled mesh graph) from that running
+/// daemon: as JSON, or drawn as text with `--draw`. Else open the view on a real gossip.
 pub(super) async fn topology_cmd(options: TopologyOpts) -> Result<()> {
-    // Until there is a live view, no session means the mock too.
-    let session = options.gossip.zip(options.nickname);
-    let Some((gossip, nickname)) = session.filter(|_| !options.mock) else {
+    if options.mock {
         let mock = Mock::default();
         return Ok(screen::show(mock.topology(), mock)?);
+    }
+    let Some((gossip, nickname)) = options.gossip.zip(options.nickname) else {
+        return observe::observe(options.target.as_deref(), options.password_stdin).await;
     };
     let command = IpcCommand::Topology {
         mesh: gossip.clone(),

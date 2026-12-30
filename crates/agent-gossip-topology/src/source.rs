@@ -10,6 +10,11 @@ pub trait Source {
     /// gets no answer hands out its last topology after [`Topology::lose`].
     fn poll(&mut self) -> Option<Topology>;
 
+    /// Whether [`Source::switch`] gives another gossip, so that the footer tells the key.
+    fn switches(&self) -> bool {
+        false
+    }
+
     /// A source with more than one gossip goes to the next one, and gives it. The key is `m`.
     fn switch(&mut self) -> Option<Topology> {
         None

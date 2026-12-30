@@ -37,6 +37,13 @@ const ACTION: u16 = 9;
 const TIME_WIDTH: i32 = 56;
 /// The first one that fits in the window is shown.
 const HELP: [&str; 4] = [
+    " q: quit   tab, click: select   j/k, wheel, drag: scroll   p: pause",
+    " q: quit   tab, click: select   j/k: scroll",
+    " q: quit   tab: select",
+    " q: quit",
+];
+/// The same, for a source with more than one gossip: the mock.
+const SWITCH_HELP: [&str; 4] = [
     " q: quit   tab, click: select   j/k, wheel, drag: scroll   m: mock size   p: pause",
     " q: quit   tab, click: select   j/k: scroll   m: size",
     " q: quit   tab: select",
@@ -362,6 +369,8 @@ pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32)
 
 /// What the footer tells about the window.
 pub(crate) struct Footer {
+    /// Whether the source has another gossip to show.
+    pub switches: bool,
     /// The links that the graph does not show.
     pub undrawn: usize,
     pub columns: i32,
@@ -375,6 +384,7 @@ pub(crate) struct Footer {
 /// so.
 pub(crate) fn footer(topology: &Topology, focus: Option<usize>, shown: &Footer) -> View {
     let Footer {
+        switches,
         undrawn,
         columns,
         progress,
@@ -399,7 +409,11 @@ pub(crate) fn footer(topology: &Topology, focus: Option<usize>, shown: &Footer) 
         let mut lines = lines.filter(|line| width::string_width(line) <= free);
         lines.next().unwrap_or_default()
     } else {
-        let help: &[&str] = if is_full { &FULL_HELP } else { &HELP };
+        let help: &[&str] = match (is_full, switches) {
+            (true, _) => &FULL_HELP,
+            (false, true) => &SWITCH_HELP,
+            (false, false) => &HELP,
+        };
         let help = help.iter().find(|help| help.len() <= free);
         help.map_or_else(String::new, |help| (*help).to_owned())
     };

@@ -151,6 +151,10 @@ impl Source for Mock {
         Some(self.topology())
     }
 
+    fn switches(&self) -> bool {
+        true
+    }
+
     fn switch(&mut self) -> Option<Topology> {
         self.size = (self.size + 1) % SIZES.len();
         Some(self.topology())

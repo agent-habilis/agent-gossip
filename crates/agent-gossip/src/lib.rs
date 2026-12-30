@@ -65,6 +65,7 @@ pub use self::output_event::{
 pub mod a2a;
 pub(crate) mod cli;
 pub(crate) mod emission;
+mod live_topology;
 pub(crate) mod mcp;
 /// The typed events a daemon writes to its `--output json` stream.
 pub mod output_event;

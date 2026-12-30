@@ -117,6 +117,7 @@ impl Shown {
             selected: self.selected.peek(),
             full: self.full.peek(),
             skipped: self.skipped.peek(),
+            switches: self.source.borrow().switches(),
         };
         Scene::new(topology, view, size)
     }
@@ -308,6 +309,7 @@ struct Viewpoint {
     selected: Option<String>,
     full: Option<Kind>,
     skipped: i32,
+    switches: bool,
 }
 
 /// One state of the gossip, and where all of it goes in a window.
@@ -318,6 +320,8 @@ struct Scene {
     selected: Option<usize>,
     full: Option<Kind>,
     skipped: i32,
+    /// Whether the source has another gossip.
+    switches: bool,
     /// The rows of the graph that do not fit. It is negative if the window has free rows.
     hidden: i32,
     /// The row of the graph that is the first in the window. A graph that is lower than the window
@@ -331,6 +335,7 @@ impl Scene {
         let layout = Layout::new(&topology, width);
         let hidden = layout.height - height;
         Self {
+            switches: view.switches,
             selected: view.selected.and_then(|key| {
                 let mut peers = topology.peers.iter();
                 peers.position(|peer| peer.key == key)
@@ -423,6 +428,7 @@ impl Scene {
                 topology,
                 self.selected,
                 &Footer {
+                    switches: self.switches,
                     undrawn,
                     columns: size.0,
                     progress,
@@ -481,6 +487,7 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
                     selected: shown.selected.get(),
                     full: shown.full.get(),
                     skipped: shown.skipped.get(),
+                    switches: shown.source.borrow().switches(),
                 };
                 let scene = Scene::new(topology, view, size.get());
                 yield Step::View(scene.view(size.get(), shown.tick.get()));
