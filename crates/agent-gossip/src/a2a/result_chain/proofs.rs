@@ -169,8 +169,8 @@ fn a_result_keeps_the_chain_true() {
     );
 }
 
-/// A result that is here stays here, so its replay is never news again. With the proof above this holds
-/// over any number of steps: a result reaches the agent at most 1 time.
+/// A result that is here stays here, so its replay is never news again. With the proof above and the
+/// next one this holds over any number of steps: a result reaches the agent at most 1 time.
 #[kani::proof]
 #[kani::unwind(7)]
 fn a_result_that_is_here_stays_here() {
@@ -188,6 +188,33 @@ fn a_result_that_is_here_stays_here() {
         "a full chain gives up a loss below a result"
     );
     assert!(chain.holds(held), "a replay of it would be news again");
+}
+
+/// Only a result brings content. Each other event leaves what is here, and what is not, as it was.
+#[kani::proof]
+#[kani::unwind(7)]
+fn no_other_event_brings_or_drops_a_result() {
+    let before = any_chain();
+    let mut chain = before;
+    let seq: u64 = any_seq();
+    match kani::any::<u8>() % 3 {
+        0 => chain.miss(seq),
+        1 => chain.end_names(seq),
+        _ => chain.tell(),
+    }
+    let asked: u64 = any_seq();
+    kani::cover!(
+        asked == seq && chain.newest > before.newest && !chain.holds(asked),
+        "an event shows a result that is not here"
+    );
+    kani::cover!(
+        asked > before.floor && before.holds(asked) && chain != before,
+        "a result above a loss stays here"
+    );
+    assert!(
+        chain.holds(asked) == before.holds(asked),
+        "a replay would be news again, or a lost result would never be"
+    );
 }
 
 /// The end names any result, and the state stays valid. A new hole is untold.
