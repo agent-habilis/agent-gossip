@@ -19,6 +19,7 @@ mod cross;
 mod e2e;
 mod fmt;
 mod install;
+mod kani;
 mod lint;
 #[cfg(feature = "app")]
 mod logs;
@@ -135,6 +136,12 @@ enum Task {
     Fmt,
     /// Run clippy lints.
     Lint,
+    /// Run the Kani proofs (needs `cargo kani`). Not part of `ci`. Extra args go to `cargo kani`
+    /// (e.g. `cargo task kani --harness <path>`).
+    Kani {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Remove build artifacts.
     Clean,
     /// Print the logs directory (creating it if missing).
@@ -224,6 +231,7 @@ fn main() -> ExitCode {
         Task::Ci { diff } => select(&diff).and_then(|selection| ci::run(&selection)),
         Task::Fmt => fmt::run(),
         Task::Lint => lint::run(),
+        Task::Kani { args } => kani::run(&args),
         Task::Clean => clean::run(),
         #[cfg(not(feature = "app"))]
         Task::Logs | Task::Man | Task::Mcpb { .. } => util::reexec::with_feature("app"),

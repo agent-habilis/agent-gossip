@@ -18,6 +18,7 @@ use crate::a2a::extensions::META_SEQ;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
+use crate::a2a::seq_ledger::SeqVerdict;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::task_phase::TaskPhase;
 use crate::a2a::task_record::TaskRecord;
@@ -1291,7 +1292,10 @@ fn ingest_remote_message(
     if let Some(task_id) = payload.task_id.as_ref()
         && serves_for(app, task_id, request.key)
         && let Some(seq) = message_seq(payload)
-        && app.tasks.get(task_id).is_some_and(|rec| seq > rec.peer_seq)
+        && app
+            .tasks
+            .get(task_id)
+            .is_some_and(|rec| rec.seqs.judge(Some(seq)) != SeqVerdict::Replay)
     {
         app.settle_own_legs_of(task_id, status_update_params::is_approval(payload));
     }
@@ -2273,7 +2277,11 @@ mod classify_tests {
             TaskState::Submitted,
             "the opening leaves it submitted"
         );
-        assert_eq!(rec.peer_seq, 1, "the record took the seq of the opening in");
+        assert_eq!(
+            rec.seqs.taken_in(),
+            1,
+            "the record took the seq of the opening in"
+        );
     }
 
     /// A second opening for a held id from the same peer is a replay: it changes nothing.
@@ -2361,10 +2369,11 @@ mod classify_tests {
             );
         }
         assert_eq!(
-            app.tasks[&opened].seq, 0,
+            app.tasks[&opened].seqs.sent(),
+            0,
             "the refused message moved no counter"
         );
-        assert_eq!(app.tasks[&opened].peer_seq, 0, "and took no seq in");
+        assert_eq!(app.tasks[&opened].seqs.taken_in(), 0, "and took no seq in");
     }
 
     /// Only an opening can create a task: a follow-up for an id that nobody holds is refused.

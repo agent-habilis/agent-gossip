@@ -22,7 +22,6 @@ pub fn http_request(port: u16, request: &str) -> (u16, String) {
         .expect("a well-formed HTTP response starts with a status line carrying a numeric code");
     let body = raw
         .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_string())
-        .unwrap_or_default();
+        .map_or_default(|(_, body)| body.to_string());
     (status, body)
 }

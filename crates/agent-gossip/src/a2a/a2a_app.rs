@@ -544,7 +544,7 @@ impl A2aApp {
     fn approval_in_wait<'waiter>(&self, waiter: &'waiter A2aWaiter) -> Option<&'waiter TaskId> {
         let follow_up = waiter.follow_up.as_ref().filter(|sent| sent.approves)?;
         let record = self.tasks.get(&follow_up.task_id)?;
-        (record.seq == follow_up.seq && record.phase == TaskPhase::Approved)
+        (record.seqs.sent() == follow_up.seq && record.phase == TaskPhase::Approved)
             .then_some(&follow_up.task_id)
     }
 
@@ -772,10 +772,10 @@ impl A2aApp {
         // The answer to this node's latest leg of the task shows the worker after that leg, so it
         // may correct the phase even with no new leg of the worker. An older answer may not: a
         // later leg of this node moved the record since.
-        let latest = waiter.follow_up.as_ref().filter(|follow_up| {
+        let latest: Option<&FollowUp> = waiter.follow_up.as_ref().filter(|follow_up| {
             self.tasks
                 .get(&follow_up.task_id)
-                .is_some_and(|rec| rec.seq == follow_up.seq)
+                .is_some_and(|rec| rec.seqs.sent() == follow_up.seq)
         });
         // An approval's answer shows the worker before its completion, or a worker that completes
         // by hand: it settles no phase, and the approval stays until the end.
@@ -1164,6 +1164,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
+    use crate::a2a::seq_ledger::SeqLedger;
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, node, tuning, wire};
@@ -1808,7 +1809,7 @@ mod tests {
                 TaskPhase::Approved,
                 Instant::now(),
             );
-            rec.seq = 3;
+            rec.seqs = SeqLedger::at((3, 0), 0);
             app.tasks.insert(task_id.clone(), rec);
             let mut parked = waiter("corr-approve");
             parked.follow_up = Some(super::FollowUp {

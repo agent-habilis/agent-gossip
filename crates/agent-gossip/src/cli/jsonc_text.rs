@@ -2,6 +2,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use serde_json::ser::PrettyFormatter;
 
+use crate::cli::jsonc_scan::{skip_trivia, string_end, value_end};
+
 /// A JSON or JSONC config, edited by splicing its text: an edit replaces the
 /// bytes of one member and nothing else, so the comments, trailing commas,
 /// layout and key order of the rest stay as the user wrote them. Adding a
@@ -489,85 +491,6 @@ fn line_end(bytes: &[u8], at: usize) -> usize {
     } else {
         at
     }
-}
-
-/// The index past the whitespace and comments at `at`.
-fn skip_trivia(bytes: &[u8], mut at: usize) -> Result<usize> {
-    loop {
-        match (bytes.get(at), bytes.get(at + 1)) {
-            (Some(byte), _) if byte.is_ascii_whitespace() => at += 1,
-            (Some(b'/'), Some(b'/')) => {
-                while bytes.get(at).is_some_and(|byte| *byte != b'\n') {
-                    at += 1;
-                }
-            }
-            (Some(b'/'), Some(b'*')) => {
-                let Some(close) = bytes[at + 2..].windows(2).position(|pair| pair == b"*/") else {
-                    bail!("a comment near byte {at} does not end");
-                };
-                at += close + 4;
-            }
-            _ => return Ok(at),
-        }
-    }
-}
-
-/// The index past the string that opens at `start`.
-fn string_end(bytes: &[u8], start: usize) -> Result<usize> {
-    let mut at = start + 1;
-    while let Some(byte) = bytes.get(at) {
-        match byte {
-            b'\\' => at += 2,
-            b'"' => return Ok(at + 1),
-            _ => at += 1,
-        }
-    }
-    bail!("a string near byte {start} does not end")
-}
-
-/// The index past the value that starts at `start`.
-fn value_end(bytes: &[u8], start: usize) -> Result<usize> {
-    match bytes.get(start) {
-        Some(b'"') => string_end(bytes, start),
-        Some(b'{' | b'[') => bracket_end(bytes, start),
-        Some(_) => {
-            let mut at = start;
-            while bytes
-                .get(at)
-                .is_some_and(|byte| !byte.is_ascii_whitespace() && !b",}]/".contains(byte))
-            {
-                at += 1;
-            }
-            if at == start {
-                bail!("the config is not valid JSON near byte {start}");
-            }
-            Ok(at)
-        }
-        None => bail!("the config ends where a value should be"),
-    }
-}
-
-/// The index past the object or array that opens at `start`.
-fn bracket_end(bytes: &[u8], start: usize) -> Result<usize> {
-    let mut depth = 0usize;
-    let mut at = start;
-    while let Some(byte) = bytes.get(at) {
-        at = match byte {
-            b'"' => string_end(bytes, at)?,
-            b'/' if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => skip_trivia(bytes, at)?,
-            b'{' | b'[' => {
-                depth += 1;
-                at + 1
-            }
-            b'}' | b']' if depth == 1 => return Ok(at + 1),
-            b'}' | b']' => {
-                depth -= 1;
-                at + 1
-            }
-            _ => at + 1,
-        };
-    }
-    bail!("a value near byte {start} does not end")
 }
 
 /// A JSONC value as plain JSON: comments and trailing commas dropped, every

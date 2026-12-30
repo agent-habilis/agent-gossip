@@ -121,6 +121,8 @@ non_ascii_idents = "deny"
 # an expression or a match arm is an error here, not a warning. A misplaced `//!` or a `///` at the
 # end of a block is already a compiler error.
 unused_doc_comments = "deny"
+# `cfg(kani)` guards the proofs. cargo does not know it, and Kani sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 # Require an explicit `unsafe {}` block inside any `unsafe fn`.
 unsafe_op_in_unsafe_fn = "deny"
 # NOTE: `unused_crate_dependencies` was evaluated and rejected — it is

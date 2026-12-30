@@ -691,9 +691,7 @@ pub fn task_text(frame: &Frame) -> String {
         }
         Some(wire::ARTIFACT) => {
             let payload: Option<TaskArtifactUpdate> = serde_json::from_str(body).ok();
-            payload
-                .map(|payload| parts_text(&payload.artifact.parts))
-                .unwrap_or_default()
+            payload.map_or_default(|payload| parts_text(&payload.artifact.parts))
         }
         _ => String::new(),
     }
