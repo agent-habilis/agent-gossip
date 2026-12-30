@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position, View, Wire};
 
-use crate::layout::{Card, Layout, Route, label_columns};
+use crate::layout::{Card, Label, Layout, Route};
 use crate::panels::{SIDES, dots};
 use crate::topology::{Link, Path, Peer, Topology};
 use crate::widgets::{BOX_ROWS, Joint, SELECTED, flexible, name_box, row, styled, text};
@@ -58,9 +58,12 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
         wire(route, link, light(route))
     });
     let mut views = vec![View::wires(wires.collect())];
-    for route in &layout.routes {
-        let link = &topology.links[route.link];
-        views.push(link_label(route, link, light(route)));
+    if let Some(focus) = &focus {
+        let boxes = layout.boxes(topology, &focus.links).into_iter();
+        views.extend(boxes.map(|(at, label)| {
+            let link = &topology.links[layout.routes[at].link];
+            link_label(label, link)
+        }));
     }
     let cards = layout.cards.iter();
     views.extend(cards.map(|card| peer_card(topology, card, focus.as_ref())));
@@ -103,35 +106,19 @@ enum Light {
     Dim,
 }
 
-/// The name of the path, in a box on its line.
-fn link_label(route: &Route, link: &Link, light: Light) -> View {
+/// The name of the path, in a box on its line, with the color of the line.
+fn link_label(label: Label, link: &Link) -> View {
     let path = link.path;
-    let label = route.label;
-    let (color, attrs) = match light {
-        Light::Plain => (Color::BrightBlack, Attrs::NONE),
-        Light::Color => (path_color(path), Attrs::NONE),
-        // As the text of a card.
-        Light::Dim => (Color::White, Attrs::DIM),
-    };
-    let first = label_columns(path, label.column).start;
-    // The box is part of the line, so it has its color.
-    let border = match light {
-        Light::Plain => (Color::BrightBlack, Attrs::NONE),
-        Light::Color => (path_color(path), Attrs::NONE),
-        Light::Dim => (Color::BrightBlack, Attrs::DIM),
-    };
-    // As the icon of a card, unless the box has the color of its line.
-    let icon = match light {
-        Light::Plain => Color::White,
-        Light::Color => path_color(path),
-        Light::Dim => Color::BrightBlack,
-    };
+    let color = path_color(path);
+    let first = label.left;
     let joint = if label.is_flat {
         Joint::Sides
     } else {
         Joint::Ends(usize::try_from(label.column - first - 1).unwrap_or(0))
     };
-    let boxed = name_box(border, (icon, LINK), (color, attrs, path.label()), joint);
+    let style = (color, Attrs::NONE);
+    let name = (color, Attrs::NONE, path.label());
+    let boxed = name_box(style, (color, LINK), name, joint);
     at((first, label.row - BOX_ROWS / 2), boxed)
 }
 

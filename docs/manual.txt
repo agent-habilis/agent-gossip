@@ -1030,6 +1030,9 @@ COMMANDS
               its meta entry, and the direct links of each peer with
               their path. A link is drawn once one of its ends has told
               its path, and keeps the last one while the link is there.
+              The type of a link, which is its path, shows when you select a
+              peer: each link of that peer then has a box with it. With no
+              peer selected, the lines have no box.
               It shows the tasks between peers, with their state and
               progress, and their way over the links. For this it asks
               each peer every 5 seconds what it is at, and a peer that

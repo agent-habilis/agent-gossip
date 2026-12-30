@@ -516,7 +516,7 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
 mod tests {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::ops::{ControlFlow, Range};
+    use std::ops::ControlFlow;
     use std::rc::Rc;
 
     use visage_tui::runtime::{Runtime, render_frame};
@@ -529,7 +529,7 @@ mod tests {
     use visage_tui::{Signal, Step};
 
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
-    use crate::layout::{Card, Layout, Route, label_columns};
+    use crate::layout::{Card, Label, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
     use crate::source::Source;
     use crate::topology::{Event as LogEvent, Link, Path, Topology};
@@ -672,82 +672,116 @@ mod tests {
         );
     }
 
-    #[test]
-    fn each_line_has_the_name_of_its_path_and_no_other_line_goes_through_it() {
-        for (peers, width, topology, layout) in
-            layouts(&[36, 60, 70, 77, 80, 88, 100, 120, 148, 200])
-        {
-            assert_eq!(
-                layout.undrawn, 0,
-                "each link has a line, {peers} peers at {width}"
-            );
-            assert_names_are_clear(&topology, &layout);
-        }
-    }
-
-    /// Each drawn link has its name, in a box that touches no other box and no card. A line may
-    /// pass behind a box, but no corner and no end of it is under one, and it does not run along
-    /// the line of the box.
-    fn assert_names_are_clear(topology: &Topology, layout: &Layout) {
-        for (at, route) in layout.routes.iter().enumerate() {
-            let columns = label_columns(topology.links[route.link].path, route.label.column);
-            let near = columns.start - 1..columns.end + 1;
-            let middle = route.label.row;
-            let other_box = layout.routes.iter().enumerate().find(|(other, theirs)| {
-                let theirs_columns =
-                    label_columns(topology.links[theirs.link].path, theirs.label.column);
-                let is_level = (theirs.label.row - middle).abs() < 3;
-                *other != at
-                    && is_level
-                    && theirs_columns.start < near.end
-                    && near.start < theirs_columns.end
-            });
+    /// The boxes of a selected `peer` are one for each of its links, whole in the window, and
+    /// none touches another box or a card.
+    fn assert_boxes_of(topology: &Topology, layout: &Layout, (peer, width): (usize, i32)) {
+        let links = topology.links.iter().enumerate().filter(|(_, link)| {
+            let (one, two) = link.ends;
+            one == peer || two == peer
+        });
+        let links: BTreeSet<usize> = links.map(|(index, _)| index).collect();
+        let boxes = layout.boxes(topology, &links);
+        let with_one = boxes.iter().map(|(at, _)| layout.routes[*at].link);
+        let with_one: BTreeSet<usize> = with_one.collect();
+        assert_eq!(with_one, links, "a box for each link of {peer} at {width}");
+        let columns =
+            |at: usize, label| label_columns(topology.links[layout.routes[at].link].path, label);
+        for (at, label) in &boxes {
+            let own = columns(*at, label);
             assert!(
-                other_box.is_none(),
-                "two boxes touch: {route:?} {other_box:?}"
+                own.start >= 0 && own.end <= width,
+                "a box that the window cuts: {label:?}"
             );
-            // A row of its line is between a box and a card.
+            let rows = label.row - 1..label.row + 2;
             let card = layout.cards.iter().find(|card| {
-                let is_level = card.top <= middle + 2 && middle - 2 < card.top + card.height;
-                is_level && card.left < near.end && near.start < card.left + card.width
+                let is_level = card.top < rows.end && rows.start < card.top + card.height;
+                is_level && card.left < own.end && own.start < card.left + card.width
             });
-            assert!(card.is_none(), "{route:?} is touched by {card:?}");
-            assert_only_passes(layout, at, (&columns, middle));
+            assert!(card.is_none(), "{label:?} is on {card:?}");
+            let other = boxes.iter().find(|(other, theirs)| {
+                let theirs_columns = columns(*other, theirs);
+                let is_level = (theirs.row - label.row).abs() < 3;
+                other != at
+                    && is_level
+                    && theirs_columns.start <= own.end
+                    && own.start <= theirs_columns.end
+            });
+            assert!(other.is_none(), "two boxes touch: {label:?} {other:?}");
         }
     }
 
-    fn assert_only_passes(layout: &Layout, at: usize, (columns, middle): (&Range<i32>, i32)) {
-        let route = &layout.routes[at];
-        let rows = middle - 1..=middle + 1;
-        for (other, line) in layout.routes.iter().enumerate() {
-            if other == at {
-                continue;
-            }
-            let corner = line
-                .points
-                .iter()
-                .find(|(column, row)| columns.contains(column) && rows.contains(row));
-            assert!(corner.is_none(), "a corner of {line:?} is under {route:?}");
-            let joint = if route.label.is_flat {
-                line.covers(columns, middle)
-            } else {
-                let own = route.label.column..route.label.column + 1;
-                rows.clone().any(|row| line.covers(&own, row))
-            };
-            assert!(!joint, "{line:?} runs along {route:?}");
+    fn assert_boxes_of_each_peer(topology: &Topology, width: i32) {
+        let layout = Layout::new(topology, width);
+        for peer in 0..topology.peers.len() {
+            assert_boxes_of(topology, &layout, (peer, width));
         }
+    }
+
+    #[test]
+    fn each_link_of_a_selected_peer_of_the_mock_has_a_box() {
+        for size in [3, 9, 20] {
+            let topology = mock::at(60, size);
+            for width in [60, 80, 120] {
+                assert_boxes_of_each_peer(&topology, width);
+            }
+        }
+    }
+
+    #[test]
+    fn each_link_of_a_selected_peer_of_a_full_mesh_has_a_box() {
+        let paths = [Path::Ip, Path::Relay, Path::IpRelay, Path::Webrtc];
+        for size in 2..=9 {
+            let mesh = full_mesh(size, false, &paths);
+            for width in [60, 80, 120] {
+                assert_boxes_of_each_peer(&mesh, width);
+            }
+        }
+    }
+
+    #[test]
+    fn with_no_selection_no_line_has_a_box_and_a_selection_moves_nothing() {
+        let size = (120, 200);
+        let shown = shown_at(60);
+        let plain = shown.scene(size).layout;
+        let has_box = |buffer: &ScreenBuffer| buffer.chars.iter().any(|cell| cell == "\u{f0318}");
+        assert!(
+            !has_box(&paint(&shown, size)),
+            "nothing tells which lines the user looks at"
+        );
+        shown.set_selected(Some(3));
+        assert!(
+            has_box(&paint(&shown, size)),
+            "the types of the links of a peer were asked for"
+        );
+        let selected = shown.scene(size).layout;
+        assert_eq!(selected.cards, plain.cards, "a selection moves no card");
+        let points = |layout: &Layout| {
+            let routes = layout.routes.iter().map(|route| route.points.clone());
+            let points: Vec<_> = routes.collect();
+            points
+        };
+        assert_eq!(
+            points(&selected),
+            points(&plain),
+            "a box lies over the drawing"
+        );
     }
 
     #[test]
     fn the_name_of_a_path_is_in_a_box_on_its_line_with_the_color_of_the_line() {
         let size = (120, 200);
         let shown = shown_at(60);
-        for selected in [None, Some(3)] {
-            shown.set_selected(selected);
+        for selected in [0, 3] {
+            shown.set_selected(Some(selected));
             let buffer = paint(&shown, size);
             let scene = shown.scene(size);
-            for route in &scene.layout.routes {
-                assert_boxed(&buffer, (size.0, &scene), (route, selected));
+            let links = scene.topology.links.iter().enumerate();
+            let links =
+                links.filter(|(_, link)| link.ends.0 == selected || link.ends.1 == selected);
+            let links: BTreeSet<usize> = links.map(|(index, _)| index).collect();
+            for (at, label) in scene.layout.boxes(&scene.topology, &links) {
+                let route = &scene.layout.routes[at];
+                assert_boxed(&buffer, (size.0, &scene), (route, label));
             }
         }
     }
@@ -755,16 +789,15 @@ mod tests {
     fn assert_boxed(
         buffer: &ScreenBuffer,
         (width, scene): (i32, &Scene),
-        (route, selected): (&Route, Option<usize>),
+        (route, label): (&Route, Label),
     ) {
-        let label = route.label;
         let (column, row) = (label.column, label.row);
         let cell = |across: i32, down: i32| {
             let at = (down - scene.offset + 2) * width + across + 2;
             usize::try_from(at).expect("a cell")
         };
         let link = &scene.topology.links[route.link];
-        let columns = label_columns(link.path, column);
+        let columns = label_columns(link.path, &label);
         let cells =
             |down: i32| buffer.chars[cell(columns.start, down)..cell(columns.end, down)].concat();
         let inner = usize::try_from(columns.end - columns.start - 2).expect("a name");
@@ -793,13 +826,11 @@ mod tests {
         // The end of a line has its color; a line that moves has dots of another.
         let (end, last) = route.points[route.points.len() - 1];
         let wanted = buffer.fg[cell(end, last)];
-        let is_related = selected.is_none_or(|peer| route.ends.0 == peer || route.ends.1 == peer);
         for at in [cell(columns.start, row - 1), cell(columns.end - 1, row)] {
             assert!(
                 link.sender.is_some() || buffer.fg[at] == wanted,
                 "a box of another color than its line: {route:?}"
             );
-            assert_eq!(buffer.attrs[at] & 2 != 0, !is_related, "{route:?}");
         }
     }
 
@@ -1788,17 +1819,6 @@ mod tests {
         let before = Layout::placed(&mut placement, &first, width).cards;
         let layout = Layout::placed(&mut placement, mesh, width);
         assert_only_rows_grow(&before, &layout.cards);
-        assert_names_are_clear(mesh, &layout);
-        if !is_late {
-            assert_no_empty_stretch(&layout);
-        }
-        for route in &layout.routes {
-            let name = label_columns(mesh.links[route.link].path, route.label.column);
-            assert!(
-                name.start >= 0 && name.end <= width,
-                "a name that the window cuts: {route:?}"
-            );
-        }
         layout.undrawn
     }
 
@@ -1816,34 +1836,6 @@ mod tests {
         }
     }
 
-    /// Between two lines of cards, no more than 3 rows in a row are with no bend of a line, no box
-    /// and no card.
-    fn assert_no_empty_stretch(layout: &Layout) {
-        let tops = layout.cards.iter().map(|card| card.top);
-        let last_line = tops.max().unwrap_or(0);
-        let mut empty = 0;
-        for row in 0..last_line {
-            let is_card = layout
-                .cards
-                .iter()
-                .any(|card| (card.top..card.top + card.height).contains(&row));
-            let is_bend = layout
-                .routes
-                .iter()
-                .any(|route| route.points.iter().any(|point| point.1 == row));
-            let is_box = layout
-                .routes
-                .iter()
-                .any(|route| (route.label.row - 1..=route.label.row + 1).contains(&row));
-            empty = if is_card || is_bend || is_box {
-                0
-            } else {
-                empty + 1
-            };
-            assert!(empty <= 3, "an empty stretch at row {row}");
-        }
-    }
-
     /// A task makes its card one row higher.
     fn without_height(cards: &[Card]) -> Vec<Card> {
         let cards = cards.iter().map(|card| Card {
@@ -1854,12 +1846,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mock_has_no_empty_stretch_and_its_cards_only_go_down() {
-        for size in [3, 9, 20] {
-            for width in [60, 80, 120, 200] {
-                assert_no_empty_stretch(&Layout::new(&mock::at(60, size), width));
-            }
-        }
+    fn the_cards_of_the_mock_only_go_down_between_joins() {
         for width in [60, 80, 120, 200] {
             let mut placement = None;
             let mut before: Option<(BTreeSet<String>, Vec<Card>)> = None;
@@ -1904,12 +1891,12 @@ mod tests {
     fn assert_same_places(first: &Layout, (lost, back): (&Layout, &Layout)) {
         assert_eq!(lost.cards, first.cards, "a lost link moves no card");
         assert_eq!(back.cards, first.cards, "a link that is back moves no card");
-        let boxes = |layout: &Layout| {
-            let labels = layout.routes.iter().map(|route| (route.link, route.label));
-            let labels: Vec<_> = labels.collect();
-            labels
+        let points = |layout: &Layout| {
+            let routes = layout.routes.iter().map(|route| route.points.clone());
+            let points: Vec<_> = routes.collect();
+            points
         };
-        assert_eq!(boxes(back), boxes(first), "a box has its old place");
+        assert_eq!(points(back), points(first), "a line has its old way");
     }
 
     /// The full meshes of 2 to 8 peers that miss a line, when the links are there as the cards
