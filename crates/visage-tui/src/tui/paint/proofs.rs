@@ -1,5 +1,5 @@
 use crate::tui::clip::Clip;
-use crate::tui::paint::{Flow, ROOT_STYLE, fill, put, screen_of};
+use crate::tui::paint::{Canvas, Flow, ROOT_STYLE, screen_of};
 use crate::tui::screen_buffer::ScreenBuffer;
 use crate::view::Animation;
 
@@ -47,7 +47,11 @@ fn a_glyph_over_any_row_leaves_no_half_glyph() {
     let is_wide: bool = kani::any();
     let was_second = x == 2 && buffer.chars[2].is_empty();
     let (cluster, width) = if is_wide { ("W", 2) } else { ("n", 1) };
-    put(&mut buffer, any_clip(), x, y, cluster, ROOT_STYLE, width);
+    let mut canvas = Canvas {
+        buffer: &mut buffer,
+        clip: any_clip(),
+    };
+    canvas.put((x, y), (cluster, width), ROOT_STYLE);
     kani::cover!(
         was_second && !buffer.chars[2].is_empty(),
         "the glyph covers the second half of another one"
@@ -67,7 +71,17 @@ fn a_box_over_any_row_leaves_no_half_glyph() {
     let screen = screen_of(&buffer);
     let starts_inside = buffer.chars[1].is_empty();
     let ends_inside = buffer.chars[3].is_empty();
-    fill(&mut buffer, screen, 1, 0, 2, 1, ROOT_STYLE);
+    let area = Clip {
+        x: 1,
+        y: 0,
+        right: 3,
+        bottom: 1,
+    };
+    let mut canvas = Canvas {
+        buffer: &mut buffer,
+        clip: screen,
+    };
+    canvas.fill(area, ROOT_STYLE);
     kani::cover!(starts_inside && ends_inside, "a glyph at each side");
     assert_no_half_glyph(&buffer);
 }
@@ -84,8 +98,8 @@ fn an_animation_moves_one_column_for_each_step() {
     kani::assume((0..1 << 20).contains(&distance) && (0..i32::MAX).contains(&clock));
     let length = if kani::any() { 1 } else { 2 };
     let rest = if kani::any() { Flow::Dim } else { Flow::Still };
-    let now = Flow::at(animation, distance, length, clock, rest);
-    let after = Flow::at(animation, distance + 1, length, clock + 1, rest);
+    let now = Flow::at(animation, (distance, length), clock, rest);
+    let after = Flow::at(animation, (distance + 1, length), clock + 1, rest);
     kani::cover!(now == Flow::Dot, "a dot");
     kani::cover!(now == Flow::Dim, "between two of them, on a dim line");
     kani::cover!(now == Flow::Still, "the same, on another line");

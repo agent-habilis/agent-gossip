@@ -487,7 +487,7 @@ mod tests {
 
     fn paint(shown: &Shown, size: Size) -> ScreenBuffer {
         let mut app = Runtime::terminal(screen(shown.clone(), Signal::new(size)));
-        render_frame(&mut app, &mut LayoutState::new(), None, size.0, size.1).1
+        render_frame(&mut app, &mut LayoutState::new(), None, size).1
     }
 
     /// `cargo test -p agent-gossip-topology print -- --ignored --nocapture`
@@ -1102,7 +1102,7 @@ mod tests {
                 }
             },
         ));
-        let buffer = render_frame(&mut app, &mut LayoutState::new(), None, size.0, size.1).1;
+        let buffer = render_frame(&mut app, &mut LayoutState::new(), None, size).1;
         for card in &scene.layout.cards {
             // The longest text fills all that the padding leaves.
             let mut touches = false;

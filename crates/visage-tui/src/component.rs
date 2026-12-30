@@ -198,24 +198,25 @@ mod tests {
         }
     }
 
+    fn counting(count: Signal<i32>, dropped: Rc<Cell<bool>>) -> ComponentBox {
+        Box::pin(
+            #[coroutine]
+            static move || {
+                let _cleanup = Cleanup(dropped);
+                let mut renders = 0;
+                loop {
+                    renders += 1;
+                    yield Step::View(View::text(&format!("{renders}: {}", count.get())));
+                }
+            },
+        )
+    }
+
     #[test]
     fn a_loop_component_keeps_its_locals_and_drops_them_with_the_instance() {
-        fn component(count: Signal<i32>, dropped: Rc<Cell<bool>>) -> ComponentBox {
-            Box::pin(
-                #[coroutine]
-                static move || {
-                    let _cleanup = Cleanup(dropped);
-                    let mut renders = 0;
-                    loop {
-                        renders += 1;
-                        yield Step::View(View::text(&format!("{renders}: {}", count.get())));
-                    }
-                },
-            )
-        }
         let count = Signal::new(0);
         let dropped = Rc::new(Cell::new(false));
-        let mut instance = Instance::new(component(count.clone(), Rc::clone(&dropped)));
+        let mut instance = Instance::new(counting(count.clone(), Rc::clone(&dropped)));
         assert_eq!(text(instance.mount()), "1: 0");
         count.set(5);
         assert_eq!(text(instance.render()), "2: 5");

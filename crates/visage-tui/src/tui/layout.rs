@@ -27,34 +27,299 @@ pub(crate) fn text_of(node: &TuiNode) -> String {
     node.text.clone().unwrap_or_default()
 }
 
-pub(crate) fn measure(arena: &mut Arena, epoch: i64, id: NodeId, avail_w: i32, avail_h: i32) {
-    {
-        let node = arena.get(id);
+/// A place and a size, in cells.
+#[derive(Clone, Copy)]
+struct Area {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// One layout of a tree.
+struct Pass<'arena> {
+    arena: &'arena mut Arena,
+    /// The key of the measure cache: see `LayoutState`.
+    epoch: i64,
+}
+
+/// Lays the tree of `root` out on a screen of `(width, height)`.
+pub(crate) fn arrange(arena: &mut Arena, epoch: i64, root: NodeId, (width, height): (i32, i32)) {
+    arena.screen = (width, height);
+    let screen = Area {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    Pass { arena, epoch }.arrange(root, screen);
+}
+
+impl Pass<'_> {
+    fn measure(&mut self, id: NodeId, (avail_w, avail_h): (i32, i32)) {
+        let epoch = self.epoch;
+        let node = self.arena.get(id);
         if node.m_epoch == epoch && node.m_avail_w == avail_w && node.m_avail_h == avail_h {
             return;
         }
-    }
-    let (tag, visible) = {
-        let node = arena.node_mut(id);
+        let node = self.arena.node_mut(id);
         node.m_epoch = epoch;
         node.m_avail_w = avail_w;
         node.m_avail_h = avail_h;
-        (node.tag, node.visible)
-    };
-    if tag == Tag::Hole || !visible {
-        let node = arena.node_mut(id);
-        node.mw = 0;
-        node.mh = 0;
-        return;
+        let (tag, visible) = (node.tag, node.visible);
+        if tag == Tag::Hole || !visible {
+            node.mw = 0;
+            node.mh = 0;
+            return;
+        }
+        if is_text(tag) {
+            measure_text(self.arena, id, avail_w, avail_h);
+        } else {
+            self.measure_box(id, (avail_w, avail_h));
+        }
     }
-    if is_text(tag) {
-        measure_text(arena, id, avail_w, avail_h);
-    } else {
-        measure_box(arena, epoch, id, avail_w, avail_h);
+
+    fn measure_box(&mut self, id: NodeId, (avail_w, avail_h): (i32, i32)) {
+        let node = self.arena.get(id);
+        let own_w = resolve_dim(node.width, avail_w);
+        let own_h = resolve_dim(node.height, avail_h);
+        let frame = 2 * frame_of(node);
+        let pad_h = frame + i32::from(node.padding.left) + i32::from(node.padding.right);
+        let pad_v = frame + i32::from(node.padding.top) + i32::from(node.padding.bottom);
+        let row = node.flex_direction == FlexDirection::Row;
+        let gap = i32::from(node.gap);
+        let inner_w = ((if own_w >= 0 { own_w } else { avail_w }) - pad_h).max(0);
+        let inner_h = ((if own_h >= 0 { own_h } else { avail_h }) - pad_v).max(0);
+
+        let kids = flow_children(self.arena, id);
+        let lines = self.split_lines(id, &kids, (inner_w, inner_h));
+        let main = lines.iter().map(|line| line.main_size(gap)).max();
+        let main = main.unwrap_or(0);
+        let cross = lines.iter().map(|line| line.cross).sum::<i32>() + gaps_of(lines.len(), gap);
+
+        let measured = self.arena.node_mut(id);
+        let (content_w, content_h) = if row { (main, cross) } else { (cross, main) };
+        measured.mw = if own_w >= 0 { own_w } else { content_w + pad_h };
+        measured.mh = if own_h >= 0 { own_h } else { content_h + pad_v };
+    }
+
+    /// Measures the children, and starts a new line where the next one does not fit, if
+    /// the node wraps.
+    fn split_lines(
+        &mut self,
+        id: NodeId,
+        kids: &[NodeId],
+        (width, height): (i32, i32),
+    ) -> Vec<Line> {
+        let node = self.arena.get(id);
+        let row = node.flex_direction == FlexDirection::Row;
+        let wrap = node.flex_wrap == FlexWrap::Wrap;
+        let gap = i32::from(node.gap);
+        let available = if row { width } else { height };
+        let mut lines: Vec<Line> = Vec::new();
+        for &kid in kids {
+            self.measure(kid, (width, height));
+            let child = self.arena.get(kid);
+            let (main, cross) = if row {
+                (child.mw, child.mh)
+            } else {
+                (child.mh, child.mw)
+            };
+            match lines.last_mut() {
+                Some(line) if !wrap || line.main_size(gap) + gap + main <= available => {
+                    line.push(kid, main, cross);
+                }
+                _ => lines.push(Line::new(kid, main, cross)),
+            }
+        }
+        lines
+    }
+
+    fn arrange(&mut self, id: NodeId, area: Area) {
+        let node = self.arena.node_mut(id);
+        node.lx = area.x;
+        node.ly = area.y;
+        node.lw = area.width;
+        node.lh = area.height;
+        if node.tag == Tag::Hole || !node.visible {
+            return;
+        }
+        if is_text(node.tag) {
+            self.wrap_to(id, area.width);
+            return;
+        }
+        let frame = frame_of(node);
+        let pad = node.padding;
+        let content = Area {
+            x: area.x + frame + i32::from(pad.left),
+            y: area.y + frame + i32::from(pad.top),
+            width: (area.width - 2 * frame - i32::from(pad.left) - i32::from(pad.right)).max(0),
+            height: (area.height - 2 * frame - i32::from(pad.top) - i32::from(pad.bottom)).max(0),
+        };
+        self.arrange_children(id, content);
+    }
+
+    /// Wraps the text of a node again, for the width that it got.
+    fn wrap_to(&mut self, id: NodeId, width: i32) {
+        let node = self.arena.get(id);
+        if node.wrap == Wrap::None && node.lines.is_some() {
+            return;
+        }
+        let columns = usize::try_from(width.max(0)).unwrap_or(0);
+        let lines: Vec<String> = wrap_text(&text_of(node), columns, node.wrap).collect();
+        self.arena.node_mut(id).lines = Some(lines);
+    }
+
+    /// A child with a position of its own, wires, or a child that is not shown.
+    fn arrange_out_of_flow(&mut self, child: NodeId, content: Area) {
+        let node = self.arena.get(child);
+        let (tag, position, visible) = (node.tag, node.position, node.visible);
+        let (screen_width, screen_height) = self.arena.screen;
+        match position {
+            Position::At(x, y) if visible => {
+                self.measure(child, (content.width, content.height));
+                let node = self.arena.get(child);
+                let area = Area {
+                    x: content.x + x,
+                    y: content.y + y,
+                    width: node.mw,
+                    height: node.mh,
+                };
+                self.arrange(child, area);
+            }
+            Position::Fixed(side) if visible => {
+                self.measure(child, (screen_width, screen_height));
+                let height = self.arena.get(child).mh;
+                let y = match side {
+                    Side::Top => 0,
+                    Side::Bottom => screen_height - height,
+                };
+                let area = Area {
+                    x: 0,
+                    y,
+                    width: screen_width,
+                    height,
+                };
+                self.arrange(child, area);
+            }
+            Position::At(..) | Position::Fixed(_) | Position::Flow => {
+                let node = self.arena.node_mut(child);
+                (node.lx, node.ly) = (content.x, content.y);
+                (node.lw, node.lh) = if tag == Tag::Wires {
+                    (content.width, content.height)
+                } else {
+                    (0, 0)
+                };
+            }
+        }
+    }
+
+    fn arrange_children(&mut self, node_id: NodeId, content: Area) {
+        let (scroll_x, scroll_y) = self.arena.get(node_id).scroll;
+        let content = Area {
+            x: content.x - scroll_x,
+            y: content.y - scroll_y,
+            ..content
+        };
+        let all_children: Vec<NodeId> = self.arena.children(node_id).collect();
+        for child in all_children {
+            if !self.arena.get(child).in_flow() {
+                self.arrange_out_of_flow(child, content);
+            }
+        }
+
+        let kids = flow_children(self.arena, node_id);
+        let mut lines = self.split_lines(node_id, &kids, (content.width, content.height));
+        let node = self.arena.get(node_id);
+        let row = node.flex_direction == FlexDirection::Row;
+        let whole_cross = if row { content.height } else { content.width };
+        if node.flex_wrap == FlexWrap::NoWrap {
+            for line in &mut lines {
+                line.cross = whole_cross;
+            }
+        }
+        let gap = i32::from(node.gap);
+        let mut area = content;
+        for line in lines {
+            let cross = line.cross;
+            if row {
+                area.height = cross;
+                self.arrange_line(node_id, line, area);
+                area.y += cross + gap;
+            } else {
+                area.width = cross;
+                self.arrange_line(node_id, line, area);
+                area.x += cross + gap;
+            }
+        }
+    }
+
+    /// Puts the children of one line in `area`.
+    fn arrange_line(&mut self, node_id: NodeId, mut line: Line, area: Area) {
+        let Area {
+            x,
+            y,
+            width,
+            height,
+        } = area;
+        let node = self.arena.get(node_id);
+        let row = node.flex_direction == FlexDirection::Row;
+        let (gap, justify, align_items) =
+            (i32::from(node.gap), node.justify_content, node.align_items);
+        let available = if row { width } else { height };
+        let missing_or_free = available - line.main_size(gap);
+        flex(self.arena, &mut line, missing_or_free);
+        let free = (available - line.main_size(gap)).max(0);
+
+        let mut used = 0;
+        let count = line.kids.len();
+        for (index, (&kid, &main)) in line.kids.iter().zip(&line.main).enumerate() {
+            let offset = used + space_before(justify, free, index, count);
+            used += main + gap;
+
+            // The size that it got can make its text wrap in another way.
+            let (kid_w, kid_h) = if row { (main, height) } else { (width, main) };
+            self.measure(kid, (kid_w, kid_h));
+            let child = self.arena.get(kid);
+            let align = child.align_self.unwrap_or(align_items);
+            let (own, measured, cross) = if row {
+                (resolve_dim(child.height, height), child.mh, height)
+            } else {
+                (resolve_dim(child.width, width), child.mw, width)
+            };
+            let size = if own >= 0 {
+                own
+            } else if align == AlignItems::Stretch {
+                cross
+            } else {
+                measured
+            };
+            let shift = match align {
+                AlignItems::FlexStart | AlignItems::Stretch => 0,
+                AlignItems::Center => (cross - size).max(0) / 2,
+                AlignItems::FlexEnd => (cross - size).max(0),
+            };
+            let place = if row {
+                Area {
+                    x: x + offset,
+                    y: y + shift,
+                    width: main,
+                    height: size,
+                }
+            } else {
+                Area {
+                    x: x + shift,
+                    y: y + offset,
+                    width: size,
+                    height: main,
+                }
+            };
+            self.arrange(kid, place);
+        }
     }
 }
 
-pub(crate) fn measure_text(arena: &mut Arena, id: NodeId, avail_w: i32, avail_h: i32) {
+fn measure_text(arena: &mut Arena, id: NodeId, avail_w: i32, avail_h: i32) {
     let (own_w, own_h, wrap, text) = {
         let node = arena.get(id);
         (
@@ -82,30 +347,6 @@ pub(crate) fn measure_text(arena: &mut Arena, id: NodeId, avail_w: i32, avail_h:
     node.mh = if own_h >= 0 { own_h } else { line_count };
 }
 
-pub(crate) fn measure_box(arena: &mut Arena, epoch: i64, id: NodeId, avail_w: i32, avail_h: i32) {
-    let node = arena.get(id);
-    let own_w = resolve_dim(node.width, avail_w);
-    let own_h = resolve_dim(node.height, avail_h);
-    let frame = 2 * frame_of(node);
-    let pad_h = frame + i32::from(node.padding.left) + i32::from(node.padding.right);
-    let pad_v = frame + i32::from(node.padding.top) + i32::from(node.padding.bottom);
-    let row = node.flex_direction == FlexDirection::Row;
-    let gap = i32::from(node.gap);
-    let inner_w = ((if own_w >= 0 { own_w } else { avail_w }) - pad_h).max(0);
-    let inner_h = ((if own_h >= 0 { own_h } else { avail_h }) - pad_v).max(0);
-
-    let kids = flow_children(arena, id);
-    let lines = split_lines(arena, epoch, id, &kids, inner_w, inner_h);
-    let main = lines.iter().map(|line| line.main_size(gap)).max();
-    let main = main.unwrap_or(0);
-    let cross = lines.iter().map(|line| line.cross).sum::<i32>() + gaps_of(lines.len(), gap);
-
-    let measured = arena.node_mut(id);
-    let (content_w, content_h) = if row { (main, cross) } else { (cross, main) };
-    measured.mw = if own_w >= 0 { own_w } else { content_w + pad_h };
-    measured.mh = if own_h >= 0 { own_h } else { content_h + pad_v };
-}
-
 /// Children that go together on the main axis.
 struct Line {
     kids: Vec<NodeId>,
@@ -116,6 +357,20 @@ struct Line {
 }
 
 impl Line {
+    fn new(kid: NodeId, main: i32, cross: i32) -> Self {
+        Self {
+            kids: vec![kid],
+            main: vec![main],
+            cross,
+        }
+    }
+
+    fn push(&mut self, kid: NodeId, main: i32, cross: i32) {
+        self.kids.push(kid);
+        self.main.push(main);
+        self.cross = self.cross.max(cross);
+    }
+
     fn main_size(&self, gap: i32) -> i32 {
         self.main.iter().sum::<i32>() + gaps_of(self.kids.len(), gap)
     }
@@ -131,234 +386,6 @@ fn flow_children(arena: &Arena, id: NodeId) -> Vec<NodeId> {
     children
         .filter(|child| arena.get(*child).in_flow())
         .collect()
-}
-
-/// Measures the children, and starts a new line where the next one does not fit, if
-/// the node wraps.
-fn split_lines(
-    arena: &mut Arena,
-    epoch: i64,
-    id: NodeId,
-    kids: &[NodeId],
-    width: i32,
-    height: i32,
-) -> Vec<Line> {
-    let node = arena.get(id);
-    let row = node.flex_direction == FlexDirection::Row;
-    let wrap = node.flex_wrap == FlexWrap::Wrap;
-    let gap = i32::from(node.gap);
-    let available = if row { width } else { height };
-    let mut lines: Vec<Line> = Vec::new();
-    for &kid in kids {
-        measure(arena, epoch, kid, width, height);
-        let child = arena.get(kid);
-        let (main, cross) = if row {
-            (child.mw, child.mh)
-        } else {
-            (child.mh, child.mw)
-        };
-        match lines.last_mut() {
-            Some(line) if !wrap || line.main_size(gap) + gap + main <= available => {
-                line.kids.push(kid);
-                line.main.push(main);
-                line.cross = line.cross.max(cross);
-            }
-            _ => lines.push(Line {
-                kids: vec![kid],
-                main: vec![main],
-                cross,
-            }),
-        }
-    }
-    lines
-}
-
-pub(crate) fn arrange(
-    arena: &mut Arena,
-    epoch: i64,
-    id: NodeId,
-    left: i32,
-    top: i32,
-    width: i32,
-    height: i32,
-) {
-    {
-        let node = arena.node_mut(id);
-        node.lx = left;
-        node.ly = top;
-        node.lw = width;
-        node.lh = height;
-    }
-    let (tag, visible) = {
-        let node = arena.get(id);
-        (node.tag, node.visible)
-    };
-    if tag == Tag::Hole || !visible {
-        return;
-    }
-    if is_text(tag) {
-        let (wrap, needs_wrap, text) = {
-            let node = arena.get(id);
-            (
-                node.wrap,
-                node.wrap != Wrap::None || node.lines.is_none(),
-                text_of(node),
-            )
-        };
-        if needs_wrap {
-            let lines: Vec<String> =
-                wrap_text(&text, usize::try_from(width.max(0)).unwrap_or(0), wrap).collect();
-            arena.node_mut(id).lines = Some(lines);
-        }
-        return;
-    }
-    let (frame, pad) = {
-        let node = arena.get(id);
-        (frame_of(node), node.padding)
-    };
-    arrange_children(
-        arena,
-        epoch,
-        id,
-        left + frame + i32::from(pad.left),
-        top + frame + i32::from(pad.top),
-        (width - 2 * frame - i32::from(pad.left) - i32::from(pad.right)).max(0),
-        (height - 2 * frame - i32::from(pad.top) - i32::from(pad.bottom)).max(0),
-    );
-}
-
-/// A child with a position of its own, wires, or a child that is not shown.
-fn arrange_out_of_flow(
-    arena: &mut Arena,
-    epoch: i64,
-    child: NodeId,
-    cx: i32,
-    cy: i32,
-    cw: i32,
-    ch: i32,
-) {
-    let (tag, position, visible) = {
-        let node = arena.get(child);
-        (node.tag, node.position, node.visible)
-    };
-    let (screen_width, screen_height) = arena.screen;
-    match position {
-        Position::At(x, y) if visible => {
-            measure(arena, epoch, child, cw, ch);
-            let node = arena.get(child);
-            let (width, height) = (node.mw, node.mh);
-            arrange(arena, epoch, child, cx + x, cy + y, width, height);
-        }
-        Position::Fixed(side) if visible => {
-            measure(arena, epoch, child, screen_width, screen_height);
-            let height = arena.get(child).mh;
-            let top = match side {
-                Side::Top => 0,
-                Side::Bottom => screen_height - height,
-            };
-            arrange(arena, epoch, child, 0, top, screen_width, height);
-        }
-        Position::At(..) | Position::Fixed(_) | Position::Flow => {
-            let node = arena.node_mut(child);
-            (node.lx, node.ly) = (cx, cy);
-            (node.lw, node.lh) = if tag == Tag::Wires { (cw, ch) } else { (0, 0) };
-        }
-    }
-}
-
-pub(crate) fn arrange_children(
-    arena: &mut Arena,
-    epoch: i64,
-    node_id: NodeId,
-    cx: i32,
-    cy: i32,
-    cw: i32,
-    ch: i32,
-) {
-    let (scroll_x, scroll_y) = arena.get(node_id).scroll;
-    let (cx, cy) = (cx - scroll_x, cy - scroll_y);
-    let all_children: Vec<NodeId> = arena.children(node_id).collect();
-    for child in all_children {
-        if !arena.get(child).in_flow() {
-            arrange_out_of_flow(arena, epoch, child, cx, cy, cw, ch);
-        }
-    }
-
-    let kids = flow_children(arena, node_id);
-    let mut lines = split_lines(arena, epoch, node_id, &kids, cw, ch);
-    let node = arena.get(node_id);
-    let row = node.flex_direction == FlexDirection::Row;
-    if node.flex_wrap == FlexWrap::NoWrap {
-        for line in &mut lines {
-            line.cross = if row { ch } else { cw };
-        }
-    }
-    let gap = i32::from(node.gap);
-    let (mut x, mut y) = (cx, cy);
-    for line in lines {
-        if row {
-            let height = line.cross;
-            arrange_line(arena, epoch, node_id, line, (x, y), (cw, height));
-            y += height + gap;
-        } else {
-            let width = line.cross;
-            arrange_line(arena, epoch, node_id, line, (x, y), (width, ch));
-            x += width + gap;
-        }
-    }
-}
-
-/// Puts the children of one line in the area at `(x, y)` with `(width, height)`.
-fn arrange_line(
-    arena: &mut Arena,
-    epoch: i64,
-    node_id: NodeId,
-    mut line: Line,
-    (x, y): (i32, i32),
-    (width, height): (i32, i32),
-) {
-    let node = arena.get(node_id);
-    let row = node.flex_direction == FlexDirection::Row;
-    let (gap, justify, align_items) = (i32::from(node.gap), node.justify_content, node.align_items);
-    let available = if row { width } else { height };
-    let missing_or_free = available - line.main_size(gap);
-    flex(arena, &mut line, missing_or_free);
-    let free = (available - line.main_size(gap)).max(0);
-
-    let mut used = 0;
-    let count = line.kids.len();
-    for (index, (&kid, &main)) in line.kids.iter().zip(&line.main).enumerate() {
-        let offset = used + space_before(justify, free, index, count);
-        used += main + gap;
-
-        // The size that it got can make its text wrap in another way.
-        let (kid_w, kid_h) = if row { (main, height) } else { (width, main) };
-        measure(arena, epoch, kid, kid_w, kid_h);
-        let child = arena.get(kid);
-        let align = child.align_self.unwrap_or(align_items);
-        let (own, measured, cross) = if row {
-            (resolve_dim(child.height, height), child.mh, height)
-        } else {
-            (resolve_dim(child.width, width), child.mw, width)
-        };
-        let size = if own >= 0 {
-            own
-        } else if align == AlignItems::Stretch {
-            cross
-        } else {
-            measured
-        };
-        let shift = match align {
-            AlignItems::FlexStart | AlignItems::Stretch => 0,
-            AlignItems::Center => (cross - size).max(0) / 2,
-            AlignItems::FlexEnd => (cross - size).max(0),
-        };
-        if row {
-            arrange(arena, epoch, kid, x + offset, y + shift, main, size);
-        } else {
-            arrange(arena, epoch, kid, x + shift, y + offset, size, main);
-        }
-    }
 }
 
 /// The part of the `free` cells that goes before the child at `index`.
@@ -456,7 +483,7 @@ mod tests {
         arena.append(root, first);
         arena.append(root, second);
 
-        LayoutState::new().layout(&mut arena, root, 20, 10);
+        LayoutState::new().layout(&mut arena, root, (20, 10));
 
         assert_eq!(
             (arena.get(first).lx, arena.get(first).lw),
@@ -482,7 +509,7 @@ mod tests {
         arena.append(root, fixed);
         arena.append(root, flexed);
 
-        LayoutState::new().layout(&mut arena, root, 30, 5);
+        LayoutState::new().layout(&mut arena, root, (30, 5));
 
         assert_eq!(arena.get(fixed).lw, 10, "the fixed child keeps its width");
         assert_eq!(
@@ -505,7 +532,7 @@ mod tests {
         arena.node_mut(first).width = 4;
         arena.append(root, first);
 
-        LayoutState::new().layout(&mut arena, root, 10, 3);
+        LayoutState::new().layout(&mut arena, root, (10, 3));
 
         assert_eq!(
             arena.get(first).lx,
@@ -527,7 +554,7 @@ mod tests {
         arena.node_mut(child).flex_grow = 1;
         arena.append(root, child);
 
-        LayoutState::new().layout(&mut arena, root, 10, 10);
+        LayoutState::new().layout(&mut arena, root, (10, 10));
 
         // 1 cell of border + 1 cell of padding on each side.
         assert_eq!(
@@ -553,7 +580,7 @@ mod tests {
         arena.append(root, hole);
         arena.append(root, first);
 
-        LayoutState::new().layout(&mut arena, root, 20, 5);
+        LayoutState::new().layout(&mut arena, root, (20, 5));
 
         assert_eq!(
             arena.get(first).lx,
@@ -587,7 +614,7 @@ mod tests {
             child(index, node);
             arena.append(root, id);
         }
-        LayoutState::new().layout(&mut arena, root, 20, 6);
+        LayoutState::new().layout(&mut arena, root, (20, 6));
         let nodes = arena.children(root).map(|id| arena.get(id));
         nodes
             .map(|node| ((node.lx, node.lw), (node.ly, node.lh)))
@@ -694,7 +721,7 @@ mod tests {
         let below = arena.create(Tag::Div);
         arena.node_mut(below).height = 1;
         arena.append(root, below);
-        LayoutState::new().layout(&mut arena, root, 20, 10);
+        LayoutState::new().layout(&mut arena, root, (20, 10));
         assert_eq!(arena.get(wrapping).lh, 5);
         assert_eq!(arena.get(below).ly, 5);
     }

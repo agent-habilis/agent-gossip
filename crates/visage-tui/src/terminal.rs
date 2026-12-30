@@ -135,7 +135,7 @@ fn show(
         runtime.set_clock(clock);
         let (width, height) = viewport.peek();
         let (bytes, buffer) =
-            render_frame(&mut runtime, &mut layout, shown.as_ref(), width, height);
+            render_frame(&mut runtime, &mut layout, shown.as_ref(), (width, height));
         let next_step = buffer
             .animated
             .then(|| start + STEP * (clock.unsigned_abs() + 1));
@@ -156,29 +156,41 @@ fn show(
             }
             // With no animation in view and no ticks, this waits for an event and does
             // no work.
-            if let Some(wake) = [next_step, next_tick].into_iter().flatten().min() {
-                let left = wake.saturating_duration_since(Instant::now());
-                if !event::poll(left)? {
-                    if next_step.is_some_and(|at| Instant::now() >= at) {
-                        break;
-                    }
-                    continue;
-                }
+            let wake = [next_step, next_tick].into_iter().flatten().min();
+            let arrives = event_arrives_by(wake)?;
+            if !arrives && next_step.is_some_and(|at| Instant::now() >= at) {
+                break;
             }
-            // Take every event that is ready before the next frame: a wheel sends
-            // many.
-            loop {
-                let event = event::read()?;
-                if let Event::Resize(..) = event {
-                    viewport.set(size()?);
-                }
-                if on_event(&event, viewport.peek()).is_break() {
-                    return Ok(());
-                }
-                if !event::poll(Duration::ZERO)? {
-                    break;
-                }
+            if arrives && take_ready_events(&viewport, &mut on_event)?.is_break() {
+                return Ok(());
             }
+        }
+    }
+}
+
+/// Waits until `deadline` for an event. With no deadline the read that follows waits.
+fn event_arrives_by(deadline: Option<Instant>) -> io::Result<bool> {
+    let Some(deadline) = deadline else {
+        return Ok(true);
+    };
+    event::poll(deadline.saturating_duration_since(Instant::now()))
+}
+
+/// Takes every event that is ready before the next frame: a wheel sends many.
+fn take_ready_events(
+    viewport: &Signal<Size>,
+    on_event: &mut impl FnMut(&Event, Size) -> ControlFlow<()>,
+) -> io::Result<ControlFlow<()>> {
+    loop {
+        let event = event::read()?;
+        if let Event::Resize(..) = event {
+            viewport.set(size()?);
+        }
+        if on_event(&event, viewport.peek()).is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
+        if !event::poll(Duration::ZERO)? {
+            return Ok(ControlFlow::Continue(()));
         }
     }
 }

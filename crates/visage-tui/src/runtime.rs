@@ -101,11 +101,10 @@ pub fn render_frame(
     runtime: &mut Runtime<tui::tui_host::TuiHost>,
     layout_state: &mut tui::layout_state::LayoutState,
     previous: Option<&tui::screen_buffer::ScreenBuffer>,
-    width: i32,
-    height: i32,
+    (width, height): (i32, i32),
 ) -> (String, tui::screen_buffer::ScreenBuffer) {
     let root = runtime.root;
-    layout_state.layout(&mut runtime.host_mut().arena, root, width, height);
+    layout_state.layout(&mut runtime.host_mut().arena, root, (width, height));
     let mut buffer = tui::screen_buffer::ScreenBuffer::new(width, height);
     buffer.clock = runtime.clock;
     tui::paint::paint(&mut buffer, &runtime.host().arena, root);
@@ -147,7 +146,7 @@ mod tests {
 
         let mut layout_state = LayoutState::new();
         let (first_bytes, first_buffer) =
-            super::render_frame(&mut app, &mut layout_state, None, 20, 1);
+            super::render_frame(&mut app, &mut layout_state, None, (20, 1));
         assert!(
             first_bytes.contains("count is 0"),
             "the first frame shows the initial count"
@@ -168,7 +167,7 @@ mod tests {
         // real assertion is against the freshly painted buffer, not the
         // diff bytes.
         let (second_bytes, second_buffer) =
-            super::render_frame(&mut app, &mut layout_state, Some(&first_buffer), 20, 1);
+            super::render_frame(&mut app, &mut layout_state, Some(&first_buffer), (20, 1));
         assert!(
             second_bytes.contains('9'),
             "the second frame shows the changed digit"
@@ -208,7 +207,7 @@ mod tests {
         let mut app = Runtime::terminal(parent(Rc::clone(&parent_renders), child_count.clone()));
 
         let mut layout_state = LayoutState::new();
-        let (_bytes, buffer) = super::render_frame(&mut app, &mut layout_state, None, 20, 1);
+        let (_bytes, buffer) = super::render_frame(&mut app, &mut layout_state, None, (20, 1));
         assert_eq!(
             *parent_renders.borrow(),
             1,
@@ -231,7 +230,7 @@ mod tests {
         );
 
         let (_, new_buffer) =
-            super::render_frame(&mut app, &mut layout_state, Some(&buffer), 20, 1);
+            super::render_frame(&mut app, &mut layout_state, Some(&buffer), (20, 1));
         assert_eq!(
             row_text(&new_buffer).trim_end(),
             "child sees 7",
@@ -257,7 +256,7 @@ mod tests {
             static move || yield Step::View(view()),
         ));
         let (_, buffer) =
-            super::render_frame(&mut app, &mut LayoutState::new(), None, width, height);
+            super::render_frame(&mut app, &mut LayoutState::new(), None, (width, height));
         let width = usize::try_from(width).expect("a test screen has a small width");
         let rows = buffer.chars.chunks(width);
         rows.map(|row| row.concat().trim_end().to_owned()).collect()
@@ -336,7 +335,7 @@ mod tests {
         let mut layout = LayoutState::new();
         let mut render = |clock: &i32| {
             app.set_clock(*clock);
-            super::render_frame(&mut app, &mut layout, None, size.0, size.1).1
+            super::render_frame(&mut app, &mut layout, None, size).1
         };
         clocks.iter().map(&mut render).collect()
     }
@@ -545,7 +544,7 @@ mod tests {
     }
 
     fn frame(app: &mut Runtime<TuiHost>, shown: Option<&ScreenBuffer>) -> (String, ScreenBuffer) {
-        super::render_frame(app, &mut LayoutState::new(), shown, 6, 3)
+        super::render_frame(app, &mut LayoutState::new(), shown, (6, 3))
     }
 
     #[test]
@@ -628,18 +627,16 @@ mod tests {
                 ..wire(&[(0, 0), (9, 0)], animation)
             };
             let frame = &frames(&[line], (10, 1), &[0])[0];
-            let mut rest = 0;
-            for (cell, attrs) in frame.chars.iter().zip(&frame.attrs) {
-                if cell == "─" {
-                    rest += 1;
-                    assert_eq!(
-                        *attrs & Attrs::DIM.bits() != 0,
-                        expected,
-                        "{animation:?} {dim:?}"
-                    );
-                }
-            }
-            assert!(rest > 5, "the line has parts that do not move");
+            let cells = frame.chars.iter().zip(&frame.attrs);
+            let rest: Vec<bool> = cells
+                .filter(|(cell, _)| *cell == "─")
+                .map(|(_, attrs)| *attrs & Attrs::DIM.bits() != 0)
+                .collect();
+            assert!(rest.len() > 5, "the line has parts that do not move");
+            assert!(
+                rest.iter().all(|is_dim| *is_dim == expected),
+                "{animation:?} {dim:?}: {rest:?}"
+            );
         }
     }
 }

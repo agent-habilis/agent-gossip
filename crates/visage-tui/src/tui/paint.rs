@@ -57,82 +57,108 @@ pub fn paint(buffer: &mut ScreenBuffer, arena: &Arena, root: NodeId) {
         right: buffer.width,
         bottom: buffer.height,
     };
-    let mut fixed = Vec::new();
-    paint_node(buffer, arena, root, clip, ROOT_STYLE, &mut fixed);
+    let mut painter = Painter {
+        buffer,
+        arena,
+        fixed: Vec::new(),
+    };
+    painter.node(root, clip, ROOT_STYLE);
     // Over all the rest, and not clipped by a parent. A fixed node can hold another.
     let mut next = 0;
-    while let Some(&(node, style)) = fixed.get(next) {
+    while let Some(&(node, style)) = painter.fixed.get(next) {
         next += 1;
-        let TuiNode { lx, ly, lw, lh, .. } = *arena.get(node);
-        fill(buffer, clip, lx, ly, lw, lh, style);
-        paint_node(buffer, arena, node, clip, style, &mut fixed);
+        let area = area_of(arena.get(node));
+        Canvas {
+            buffer: painter.buffer,
+            clip,
+        }
+        .fill(area, style);
+        painter.node(node, clip, style);
     }
 }
 
-pub(crate) fn paint_node(
-    buffer: &mut ScreenBuffer,
-    arena: &Arena,
-    id: NodeId,
-    clip: Clip,
-    inherited: Style,
-    fixed: &mut Vec<(NodeId, Style)>,
-) {
-    let node = arena.get(id);
-    if !node.visible || node.tag == Tag::Hole {
-        return;
+/// The border box of a node.
+fn area_of(node: &TuiNode) -> Clip {
+    Clip {
+        x: node.lx,
+        y: node.ly,
+        right: node.lx + node.lw,
+        bottom: node.ly + node.lh,
     }
-    if node.lw <= 0 || node.lh <= 0 {
-        return;
-    }
+}
 
-    // Inheritance: fg/bg inherit exactly when the node's own value is
-    // DEFAULT_COLOR — there is deliberately no way to reset back to the
-    // terminal default under an ancestor that set a color. `attrs` is a
-    // bitwise OR up the tree, so there is no way to un-set a parent's bit.
-    let style = Style {
-        fg: if node.fg == DEFAULT_COLOR {
-            inherited.fg
-        } else {
-            node.fg
-        },
-        bg: if node.bg == DEFAULT_COLOR {
-            inherited.bg
-        } else {
-            node.bg
-        },
-        attrs: inherited.attrs | node.attrs,
-    };
+/// The walk over the tree.
+struct Painter<'frame> {
+    buffer: &'frame mut ScreenBuffer,
+    arena: &'frame Arena,
+    /// The fixed nodes that the walk met, each with the style that it inherits.
+    fixed: Vec<(NodeId, Style)>,
+}
 
-    // The background covers the node's whole border box, text included —
-    // a stretched `text` node is a full-width highlighted row.
-    if style.bg != DEFAULT_COLOR {
-        fill(buffer, clip, node.lx, node.ly, node.lw, node.lh, style);
-    }
+impl Painter<'_> {
+    fn node(&mut self, id: NodeId, clip: Clip, inherited: Style) {
+        let arena = self.arena;
+        let node = arena.get(id);
+        if !node.visible || node.tag == Tag::Hole {
+            return;
+        }
+        if node.lw <= 0 || node.lh <= 0 {
+            return;
+        }
 
-    if node.tag == Tag::Wires {
-        paint_wires(buffer, node, clip, style);
-        return;
-    }
-    if node.tag == Tag::Text {
-        paint_text(buffer, node, clip, style);
-        return;
-    }
-    if node.border != Border::None {
-        paint_border(buffer, node, clip, style);
-    }
+        // Inheritance: fg/bg inherit exactly when the node's own value is
+        // DEFAULT_COLOR — there is deliberately no way to reset back to the
+        // terminal default under an ancestor that set a color. `attrs` is a
+        // bitwise OR up the tree, so there is no way to un-set a parent's bit.
+        let style = Style {
+            fg: if node.fg == DEFAULT_COLOR {
+                inherited.fg
+            } else {
+                node.fg
+            },
+            bg: if node.bg == DEFAULT_COLOR {
+                inherited.bg
+            } else {
+                node.bg
+            },
+            attrs: inherited.attrs | node.attrs,
+        };
 
-    let frame = i32::from(node.border != Border::None);
-    let child_clip = clip.intersect(Clip {
-        x: node.lx + frame + i32::from(node.padding.left),
-        y: node.ly + frame + i32::from(node.padding.top),
-        right: node.lx + node.lw - frame - i32::from(node.padding.right),
-        bottom: node.ly + node.lh - frame - i32::from(node.padding.bottom),
-    });
-    for child in arena.children(id) {
-        if matches!(arena.get(child).position, Position::Fixed(_)) {
-            fixed.push((child, style));
-        } else {
-            paint_node(buffer, arena, child, child_clip, style, fixed);
+        let mut canvas = Canvas {
+            buffer: self.buffer,
+            clip,
+        };
+        // The background covers the node's whole border box, text included —
+        // a stretched `text` node is a full-width highlighted row.
+        if style.bg != DEFAULT_COLOR {
+            canvas.fill(area_of(node), style);
+        }
+
+        if node.tag == Tag::Wires {
+            paint_wires(&mut canvas, node, style);
+            return;
+        }
+        if node.tag == Tag::Text {
+            paint_text(&mut canvas, node, style);
+            return;
+        }
+        if node.border != Border::None {
+            paint_border(&mut canvas, node, style);
+        }
+
+        let frame = i32::from(node.border != Border::None);
+        let child_clip = clip.intersect(Clip {
+            x: node.lx + frame + i32::from(node.padding.left),
+            y: node.ly + frame + i32::from(node.padding.top),
+            right: node.lx + node.lw - frame - i32::from(node.padding.right),
+            bottom: node.ly + node.lh - frame - i32::from(node.padding.bottom),
+        });
+        for child in arena.children(id) {
+            if matches!(arena.get(child).position, Position::Fixed(_)) {
+                self.fixed.push((child, style));
+            } else {
+                self.node(child, child_clip, style);
+            }
         }
     }
 }
@@ -180,7 +206,7 @@ impl Flow {
     /// of the clock moves the pattern one column away from the start, so it has the
     /// same speed on the screen in both directions.
     /// The parts that do not move are `rest`.
-    fn at(animation: Animation, distance: i32, length: i32, clock: i32, rest: Self) -> Self {
+    fn at(animation: Animation, (distance, length): (i32, i32), clock: i32, rest: Self) -> Self {
         let phase = |period: i32| (distance - clock).rem_euclid(period);
         match animation {
             Animation::Dots if phase(16) < length => Self::Dot,
@@ -202,7 +228,7 @@ struct WireCell {
 
 /// Collects the sides of each visible cell first, and draws after, so wires that
 /// share a cell join in it.
-fn paint_wires(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, style: Style) {
+fn paint_wires(canvas: &mut Canvas<'_>, node: &TuiNode, style: Style) {
     let mut cells: HashMap<(i32, i32), WireCell> = HashMap::new();
     for wire in node.wires.iter() {
         let rest = if wire.dim.unwrap_or(wire.animation.is_some()) {
@@ -217,26 +243,13 @@ fn paint_wires(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, style: Sty
                 start.0 == end.0 || start.1 == end.1,
                 "a wire has only straight lines"
             );
-            let (low, high) = (start.min(end), start.max(end));
-            let (x0, y0) = (node.lx + low.0, node.ly + low.1);
-            let (x1, y1) = (node.lx + high.0, node.ly + high.1);
-            for y in y0.max(clip.y)..=y1.min(clip.bottom - 1) {
-                for x in x0.max(clip.x)..=x1.min(clip.right - 1) {
-                    let sides = if y > y0 { UP } else { 0 }
-                        | if y < y1 { DOWN } else { 0 }
-                        | if x > x0 { LEFT } else { 0 }
-                        | if x < x1 { RIGHT } else { 0 };
-                    let rows = (y - node.ly - start.1).abs();
-                    let from_start = (x - node.lx - start.0).abs() + rows * COLUMNS_PER_ROW;
-                    // The first cell is also the last one of the line before it.
-                    let length = if rows == 0 { 1 } else { COLUMNS_PER_ROW };
-                    let flow = wire.animation.map_or(rest, |animation| {
-                        buffer.animated = true;
-                        Flow::at(animation, distance + from_start, length, buffer.clock, rest)
-                    });
-                    add_wire_cell(&mut cells, (x, y), sides, wire, flow);
-                }
-            }
+            let segment = Segment {
+                wire,
+                rest,
+                ends: (start, end),
+                distance,
+            };
+            add_segment(canvas, &mut cells, node, &segment);
             distance += (end.0 - start.0).abs() + (end.1 - start.1).abs() * COLUMNS_PER_ROW;
         }
     }
@@ -255,7 +268,7 @@ fn paint_wires(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, style: Sty
             attrs: style.attrs | dim,
             ..style
         };
-        put(buffer, clip, x, y, glyph, look, 1);
+        canvas.put((x, y), (glyph, 1), look);
     }
     // After all lines, so that no other wire covers an endpoint.
     for wire in node.wires.iter() {
@@ -274,16 +287,68 @@ fn paint_wires(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, style: Sty
                     fg: color_of(wire.color.packed()),
                     ..style
                 };
-                put(buffer, clip, node.lx + x, node.ly + y, glyph, look, 1);
+                canvas.put((node.lx + x, node.ly + y), (glyph, 1), look);
             }
         }
     }
 }
 
+/// One straight line of a wire.
+struct Segment<'wire> {
+    wire: &'wire Wire,
+    /// How the parts that do not move look.
+    rest: Flow,
+    ends: ((i32, i32), (i32, i32)),
+    /// The columns of the wire before this line.
+    distance: i32,
+}
+
+/// Adds the cells of `segment` that the clip shows.
+fn add_segment(
+    canvas: &mut Canvas<'_>,
+    cells: &mut HashMap<(i32, i32), WireCell>,
+    node: &TuiNode,
+    segment: &Segment<'_>,
+) {
+    let Segment {
+        wire,
+        rest,
+        ends: (start, end),
+        distance,
+    } = *segment;
+    let clip = canvas.clip;
+    let (low, high) = (start.min(end), start.max(end));
+    let (x0, y0) = (node.lx + low.0, node.ly + low.1);
+    let (x1, y1) = (node.lx + high.0, node.ly + high.1);
+    for y in y0.max(clip.y)..=y1.min(clip.bottom - 1) {
+        for x in x0.max(clip.x)..=x1.min(clip.right - 1) {
+            let sides = sides_of((x, y), (x0, y0), (x1, y1));
+            let rows = (y - node.ly - start.1).abs();
+            let from_start = (x - node.lx - start.0).abs() + rows * COLUMNS_PER_ROW;
+            // The first cell is also the last one of the line before it.
+            let length = if rows == 0 { 1 } else { COLUMNS_PER_ROW };
+            let flow = wire.animation.map_or(rest, |animation| {
+                canvas.buffer.animated = true;
+                let span = (distance + from_start, length);
+                Flow::at(animation, span, canvas.buffer.clock, rest)
+            });
+            add_wire_cell(cells, ((x, y), sides), wire, flow);
+        }
+    }
+}
+
+/// The sides that a cell of the straight line from `low` to `high` connects.
+fn sides_of((x, y): (i32, i32), low: (i32, i32), high: (i32, i32)) -> usize {
+    let up = if y > low.1 { UP } else { 0 };
+    let down = if y < high.1 { DOWN } else { 0 };
+    let left = if x > low.0 { LEFT } else { 0 };
+    let right = if x < high.0 { RIGHT } else { 0 };
+    up | down | left | right
+}
+
 fn add_wire_cell(
     cells: &mut HashMap<(i32, i32), WireCell>,
-    at: (i32, i32),
-    sides: usize,
+    (at, sides): ((i32, i32), usize),
     wire: &Wire,
     flow: Flow,
 ) {
@@ -307,7 +372,7 @@ fn add_wire_cell(
     }
 }
 
-pub(crate) fn paint_text(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, style: Style) {
+fn paint_text(canvas: &mut Canvas<'_>, node: &TuiNode, style: Style) {
     let empty = Vec::new();
     let lines = node.lines.as_ref().unwrap_or(&empty);
     let indexed_lines: Enumerate<slice::Iter<'_, String>> = lines.iter().enumerate();
@@ -326,22 +391,23 @@ pub(crate) fn paint_text(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, 
         } else {
             raw_line.clone()
         };
-        let mut x = node.lx;
-        if node.text_align != TextAlign::Left {
-            let slack = node.lw - i32::try_from(string_width(&line)).unwrap_or(0);
-            if slack > 0 {
-                x += if node.text_align == TextAlign::Center {
-                    slack / 2
-                } else {
-                    slack
-                };
-            }
-        }
-        write(buffer, clip, x, node.ly + row, &line, style);
+        canvas.write((aligned_x(node, &line), node.ly + row), &line, style);
     }
 }
 
-pub(crate) fn paint_border(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip, style: Style) {
+/// The column that a line of text starts in.
+fn aligned_x(node: &TuiNode, line: &str) -> i32 {
+    let slack = node.lw - i32::try_from(string_width(line)).unwrap_or(0);
+    let slack = slack.max(0);
+    node.lx
+        + match node.text_align {
+            TextAlign::Left => 0,
+            TextAlign::Center => slack / 2,
+            TextAlign::Right => slack,
+        }
+}
+
+fn paint_border(canvas: &mut Canvas<'_>, node: &TuiNode, style: Style) {
     let Some(chars) = border_chars(node.border) else {
         return;
     };
@@ -359,7 +425,7 @@ pub(crate) fn paint_border(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip
     let bottom = node.ly + node.lh - 1;
 
     let mut draw = |x, y, line: char| {
-        put(buffer, clip, x, y, line.encode_utf8(&mut [0; 4]), edge, 1);
+        canvas.put((x, y), (line.encode_utf8(&mut [0; 4]), 1), edge);
     };
     for x in (left + 1)..right {
         draw(x, top, chars[4]);
@@ -387,7 +453,7 @@ pub(crate) fn paint_border(buffer: &mut ScreenBuffer, node: &TuiNode, clip: Clip
                 Truncate::End
             )
         );
-        write(buffer, clip, left + 2, top, &inset, style);
+        canvas.write((left + 2, top), &inset, style);
     }
 }
 
@@ -415,100 +481,84 @@ fn cut(buffer: &mut ScreenBuffer, row: i32, column: i32) {
     }
 }
 
-pub(crate) fn fill(
-    buffer: &mut ScreenBuffer,
-    clip: Clip,
-    left: i32,
-    top: i32,
-    width: i32,
-    height: i32,
-    style: Style,
-) {
-    let area = Clip {
-        x: left,
-        y: top,
-        right: left + width,
-        bottom: top + height,
-    };
-    let area = area.intersect(clip).intersect(screen_of(buffer));
-    if area.x >= area.right {
-        return;
+/// The buffer, and the area of it that a node can draw in.
+pub(crate) struct Canvas<'frame> {
+    pub(crate) buffer: &'frame mut ScreenBuffer,
+    pub(crate) clip: Clip,
+}
+
+impl Canvas<'_> {
+    pub(crate) fn fill(&mut self, area: Clip, style: Style) {
+        let area = area.intersect(self.clip).intersect(screen_of(self.buffer));
+        if area.x >= area.right {
+            return;
+        }
+        for row in area.y..area.bottom {
+            cut(self.buffer, row, area.x);
+            cut(self.buffer, row, area.right);
+            for col in area.x..area.right {
+                set(self.buffer, (row, col), " ", style);
+            }
+        }
     }
-    for row in area.y..area.bottom {
-        cut(buffer, row, area.x);
-        cut(buffer, row, area.right);
-        for col in area.x..area.right {
-            set(buffer, row, col, " ", style);
+
+    /// The wide-character handling: writes one grapheme cluster, and — for a
+    /// two-cell-wide one — a continuation cell (`''`) carrying the *same*
+    /// style, which matters for the diff's cell-equality test. A wide glyph
+    /// clipped at the right edge downgrades its lead cell to a space, matching
+    /// what a terminal itself does.
+    pub(crate) fn put(
+        &mut self,
+        (x, y): (i32, i32),
+        (cluster, width): (&str, usize),
+        style: Style,
+    ) {
+        let clip = self.clip.intersect(screen_of(self.buffer));
+        if !clip.contains(x, y) {
+            return;
+        }
+        cut(self.buffer, y, x);
+        if width != 2 {
+            cut(self.buffer, y, x + 1);
+            set(self.buffer, (y, x), cluster, style);
+        } else if clip.contains(x + 1, y) {
+            cut(self.buffer, y, x + 2);
+            set(self.buffer, (y, x), cluster, style);
+            set(self.buffer, (y, x + 1), "", style);
+        } else {
+            cut(self.buffer, y, x + 1);
+            set(self.buffer, (y, x), " ", style);
+        }
+    }
+
+    /// Clusters left of `clip.x` are dropped by `put` but still advance
+    /// `column` — correct for a horizontally-scrolled/clipped line.
+    fn write(&mut self, (x, y): (i32, i32), text: &str, style: Style) {
+        if y < self.clip.y || y >= self.clip.bottom {
+            return;
+        }
+        let mut column = x;
+        for cluster in graphemes(text) {
+            let width = char_width(cluster);
+            if width == 0 {
+                continue; // never advances the column
+            }
+            if column >= self.clip.right {
+                break;
+            }
+            self.put((column, y), (cluster, width), style);
+            column += i32::try_from(width).unwrap_or(0);
         }
     }
 }
 
-fn set(buffer: &mut ScreenBuffer, row: i32, column: i32, cluster: &str, style: Style) {
+fn set(buffer: &mut ScreenBuffer, (row, column): (i32, i32), cluster: &str, style: Style) {
     let i = index(buffer, row, column);
     buffer.chars[i].clear();
     buffer.chars[i].push_str(cluster);
     buffer.fg[i] = style.fg;
     buffer.bg[i] = style.bg;
     buffer.attrs[i] = style.attrs;
-}
-
-/// The wide-character handling: writes one grapheme cluster, and — for a
-/// two-cell-wide one — a continuation cell (`''`) carrying the *same*
-/// style, which matters for the diff's cell-equality test. A wide glyph
-/// clipped at the right edge downgrades its lead cell to a space, matching
-/// what a terminal itself does.
-pub(crate) fn put(
-    buffer: &mut ScreenBuffer,
-    clip: Clip,
-    x: i32,
-    y: i32,
-    cluster: &str,
-    style: Style,
-    width: usize,
-) {
-    let clip = clip.intersect(screen_of(buffer));
-    if !clip.contains(x, y) {
-        return;
-    }
-    cut(buffer, y, x);
-    if width != 2 {
-        cut(buffer, y, x + 1);
-        set(buffer, y, x, cluster, style);
-    } else if clip.contains(x + 1, y) {
-        cut(buffer, y, x + 2);
-        set(buffer, y, x, cluster, style);
-        set(buffer, y, x + 1, "", style);
-    } else {
-        cut(buffer, y, x + 1);
-        set(buffer, y, x, " ", style);
-    }
-}
-
-/// Clusters left of `clip.x` are dropped by `put` but still advance
-/// `column` — correct for a horizontally-scrolled/clipped line.
-pub(crate) fn write(
-    buffer: &mut ScreenBuffer,
-    clip: Clip,
-    x: i32,
-    y: i32,
-    text: &str,
-    style: Style,
-) {
-    if y < clip.y || y >= clip.bottom {
-        return;
-    }
-    let mut column = x;
-    for cluster in graphemes(text) {
-        let width = char_width(cluster);
-        if width == 0 {
-            continue; // never advances the column
-        }
-        if column >= clip.right {
-            break;
-        }
-        put(buffer, clip, column, y, cluster, style, width);
-        column += i32::try_from(width).unwrap_or(0);
-    }
 }
 
 pub(crate) fn index(buffer: &ScreenBuffer, row: i32, col: i32) -> usize {
@@ -622,12 +672,15 @@ mod tests {
 
     #[test]
     fn a_glyph_over_one_half_of_a_wide_one_clears_the_other_half() {
-        let clip = |buffer: &super::ScreenBuffer| super::screen_of(buffer);
         for (column, expected) in [(0, ["a", " ", "z"]), (1, [" ", "a", "z"])] {
             let mut buffer = super::ScreenBuffer::new(3, 1);
-            let all = clip(&buffer);
-            super::write(&mut buffer, all, 0, 0, "\u{65e5}z", super::ROOT_STYLE);
-            super::write(&mut buffer, all, column, 0, "a", super::ROOT_STYLE);
+            let clip = super::screen_of(&buffer);
+            let mut canvas = super::Canvas {
+                buffer: &mut buffer,
+                clip,
+            };
+            canvas.write((0, 0), "\u{65e5}z", super::ROOT_STYLE);
+            canvas.write((column, 0), "a", super::ROOT_STYLE);
             assert_eq!(buffer.chars, expected);
         }
     }

@@ -14,6 +14,7 @@
 
 use crate::tui::color::{DEFAULT_COLOR, push_attrs, push_bg, push_fg};
 use crate::tui::screen_buffer::ScreenBuffer;
+use crate::tui::style::Style;
 
 const ESC: &str = "\u{1b}[";
 const CLEAR_LINE: &str = "\u{1b}[0K";
@@ -78,13 +79,12 @@ pub fn diff(previous: Option<&ScreenBuffer>, next: &ScreenBuffer) -> String {
         while x < end {
             let index = base + usize::try_from(x).unwrap_or(0);
             if !next.chars[index].is_empty() {
-                style(
-                    &mut out,
-                    &mut pen,
-                    next.fg[index],
-                    next.bg[index],
-                    next.attrs[index],
-                );
+                let cell = Style {
+                    fg: next.fg[index],
+                    bg: next.bg[index],
+                    attrs: next.attrs[index],
+                };
+                style(&mut out, &mut pen, cell);
                 out.push_str(&next.chars[index]);
             }
             x += 1;
@@ -201,7 +201,7 @@ fn blank(buffer: &ScreenBuffer, index: usize) -> bool {
 /// `push_attrs` returning `true` means it emitted SGR `0`, which resets
 /// colors too — so the pen's color beliefs are invalidated before the
 /// fg/bg comparisons, forcing them to be re-emitted.
-fn style(out: &mut String, pen: &mut Pen, fg: i32, bg: i32, attrs: u8) {
+fn style(out: &mut String, pen: &mut Pen, Style { fg, bg, attrs }: Style) {
     if pen.fg == fg && pen.bg == bg && pen.attrs == attrs {
         return;
     }
