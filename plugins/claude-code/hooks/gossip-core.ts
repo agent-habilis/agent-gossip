@@ -75,6 +75,11 @@ export interface SurfacedEvent {
   waiting?: 'user' | 'initiator';
   /** A `task_gap`: the task waits on a result to review, not on an answer to a question. */
   review?: boolean;
+  /** The seq of the first result that has not arrived, and of the last one before it (0 for none). */
+  missing_result?: number;
+  after_result?: number;
+  /** The seq of a result that arrived behind a newer leg of the worker. */
+  older_result?: number;
   progress?: number | null;
   self?: boolean;
   display?: string;
@@ -418,7 +423,20 @@ export function formatEventLine(ev: SurfacedEvent): string {
 export const WORKER_TASK_CUE = '[worker: task_status / task_artifact; an approval closes the task for you]';
 export const INITIATOR_TASK_CUE = '[reply: a2a_call with task_id]';
 export const RESULT_CUE = '[review: a2a_call with task_id and approve: true closes it; to ask for changes, a follow-up without it]';
-export const LOST_RESULT_CUE = '[the result was lost: do not approve; a2a_call with task_id asks the worker to send it again]';
+// The worker can answer with its last result alone, so the cue names where the gap starts.
+function missingResultCue(ev: SurfacedEvent): string {
+  const missing = `the result with seq ${ev.missing_result} has not arrived`;
+  if (ev.state === 'completed' || ENDED_TASK_STATES.has(ev.state ?? '')) {
+    return `[${missing}: the task takes no follow-up; ask the worker with send_msg, or open a new task]`;
+  }
+  const from = ev.after_result ? ` after the result with seq ${ev.after_result}` : '';
+  return `[${missing}: do not approve; a2a_call with task_id asks the worker to send again everything${from}, not only its last result]`;
+}
+// The task stays where the newer leg put it, so this result asks for no approval.
+function olderResultCue(ev: SurfacedEvent): string {
+  const missing = ev.missing_result ? `; the result with seq ${ev.missing_result} has still not arrived` : '';
+  return `[an older result (seq ${ev.older_result}): a newer leg of the worker came first${missing}]`;
+}
 // The cues of an overdue alarm. A follow-up from the initiator's agent is what usually unsticks a
 // quiet worker; on the last nudge the user decides, and a task that was never picked up gets its ask
 // again on the same task, since a new one would leave the first open.
@@ -442,6 +460,7 @@ function taskLine(ev: SurfacedEvent, where: string): string {
   const from = `from ${formatNickRef(ev.author)} in ${where} (task_id=${ev.task_id ?? ''})`;
   const body = ev.body ?? ev.text ?? '';
   if (ev.kind === 'message') return `💬 task ${from} ${WORKER_TASK_CUE}: ${body}`;
+  if (ev.older_result) return `💬 task result ${from} ${olderResultCue(ev)}: ${body}`;
   if (ev.state === 'input-required' && ev.kind === 'artifact-update') {
     return `💬 task result ${from} ${RESULT_CUE}: ${body}`;
   }
@@ -475,7 +494,7 @@ export function formatPushPrompt(room: RoomEntry, events: readonly SurfacedEvent
       lines.push(`💬 task parked from ${formatNickRef(ev.peer ?? ev.author)} in ${where} (task_id=${ev.task_id ?? ''}) ${PARKED_CUE}${note}`);
     } else if (ev.event === 'checkin_due' || ev.event === 'task_gap') {
       const state = ev.state ? `, state=${ev.state}` : '';
-      const cue = ev.event === 'task_gap' && ev.review ? ` ${LOST_RESULT_CUE}` : '';
+      const cue = ev.missing_result ? ` ${missingResultCue(ev)}` : '';
       const text = ev.text ? `: ${ev.text}` : '';
       lines.push(`${formatEventLine(ev)} in ${where} (task_id=${ev.task_id ?? ''}${state})${cue}${text}`);
     } else if (ev.event === 'message') {
