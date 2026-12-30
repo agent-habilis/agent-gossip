@@ -330,7 +330,6 @@ A member uses the relay that is the fastest for it.
 
 agent-gossip sends its name and version, and the version of its engine, to our
 own relays, and to no other relay. The relays count which versions are in use.
-It sends no user data with them, and there is no setting for this.
 
 `--relay-url` takes an ordered, comma-separated relay list. The beacon homes
 on the first reachable relay. It requires `relay` in `--lookup`.

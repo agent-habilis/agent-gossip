@@ -1476,10 +1476,6 @@ NETWORKING
                        --lookup relay with no --relay-url uses the default
                        relay list.
 
-       The app sends its name and version, and the version of its engine, to
-       our own relays, and to no other relay. It sends no user data with them,
-       and there is no setting for this.
-
        Each lookup is sufficient on its own; combining them only adds
        reliability. Name mdns,dht,relay unless you must restrict reach. For
        discover, the flags must match whatever the advertiser used.
