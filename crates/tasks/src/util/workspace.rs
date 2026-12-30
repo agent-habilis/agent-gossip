@@ -18,8 +18,10 @@ pub(crate) struct Member {
     pub(crate) id: String,
 }
 
+/// The workspace of this checkout, as the builds of this task see it: cargo runs in the folder of
+/// the caller, as each of those does.
 pub(crate) fn workspace() -> Result<Workspace, Box<dyn Error>> {
-    workspace_of(&repo_root(), "--no-deps")
+    read(metadata(&repo_root(), "--no-deps"))
 }
 
 /// The workspace of the checkout at `root`. Cargo reads its configs from its working folder, not
@@ -28,6 +30,10 @@ pub(crate) fn workspace() -> Result<Workspace, Box<dyn Error>> {
 /// The members are the packages with no source: with `--no-deps` those of the workspace, and with
 /// `--locked` also each crate that it reaches by path, from a lock file that fits.
 pub(crate) fn workspace_of(root: &Path, scope: &str) -> Result<Workspace, Box<dyn Error>> {
+    read(metadata(root, scope).current_dir(root))
+}
+
+fn metadata(root: &Path, scope: &str) -> Invocation {
     let flags = [
         "metadata",
         scope,
@@ -35,8 +41,11 @@ pub(crate) fn workspace_of(root: &Path, scope: &str) -> Result<Workspace, Box<dy
         "1",
         "--manifest-path",
     ];
-    let asked = Invocation::cargo(flags).args([root.join("Cargo.toml")]);
-    let printed = asked.current_dir(root).quiet().read()?;
+    Invocation::cargo(flags).args([root.join("Cargo.toml")])
+}
+
+fn read(asked: Invocation) -> Result<Workspace, Box<dyn Error>> {
+    let printed = asked.quiet().read()?;
     let metadata: serde_json::Value = serde_json::from_str(&printed)?;
     let target = metadata["target_directory"].as_str();
     let packages = metadata["packages"].as_array().ok_or("no package list")?;

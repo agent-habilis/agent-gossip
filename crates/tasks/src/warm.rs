@@ -53,6 +53,10 @@ pub(crate) fn run(checkout: &Path) -> TaskOutcome {
     let _alone = util::lock_alone(&source.target)?;
     refuse_a_link(&source.target, LINK_DEPTH)?;
     output::status("Warming", &new.target.display().to_string());
+    fs::create_dir_all(
+        half.parent()
+            .expect("a target folder of cargo is below a root"),
+    )?;
     copy(&source.target, &half)?;
     remove_what_clean_misses(&half)?;
     // A crate that was renamed or deleted here can still be in the other checkout, and the other

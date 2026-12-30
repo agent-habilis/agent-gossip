@@ -14,9 +14,11 @@ use std::{env, fs, thread};
 /// `FAKE_WAIT` set, `test` waits for the file `go` beside it. `metadata` names 1 crate of an app and
 /// the task runner, each with its package id, and the folder `FAKE_TARGET`, or else `target` beside the stand-in. `clean` notes
 /// its arguments beside the stand-in. A folder `new` beside it is a second checkout, with its own
-/// `target` and 1 more crate, and with `FAKE_NEW_UNREADABLE` set its `metadata` fails.
+/// `target` and 1 more crate, and with `FAKE_NEW_UNREADABLE` set its `metadata` fails. `FAKE_NEW_TARGET` names its target folder.
+/// `FAKE_TARGET_HERE` names a target folder in the folder that cargo runs in, as a relative one is.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
-    new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; case \"$*\" in *--locked*) [ -z \"$FAKE_STALE_LOCK\" ] || exit 101;; esac; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_TARGET:-$new/target}\"; exit; fi\n\
+    if [ -n \"$FAKE_TARGET_HERE\" ]; then FAKE_TARGET=\"$(pwd -P)/$FAKE_TARGET_HERE\"; fi\n\
+    new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; case \"$*\" in *--locked*) [ -z \"$FAKE_STALE_LOCK\" ] || exit 101;; esac; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_NEW_TARGET:-${FAKE_TARGET:-$new/target}}\"; exit; fi\n\
     if [ $1 = metadata ]; then printf '{%s\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"},{\"name\":\"dep\",\"id\":\"registry+dep\",\"source\":\"registry+x\"}]}' \"$FAKE_BUILD\" \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
     if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; echo \"$CARGO_BUILD_BUILD_DIR $*\" >> \"$0.build.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
@@ -273,6 +275,25 @@ fn a_target_past_its_limit_loses_the_crates_of_the_workspace_but_not_the_runner(
             "1 line with both sizes"
         );
     }
+}
+
+#[test]
+fn a_target_folder_that_hangs_on_the_folder_of_the_caller_is_the_one_cleaned() {
+    let _turn = turn();
+    let fake = FakeCargo::new("caller");
+    let caller = fake.dir.join("caller");
+    fs::create_dir(&caller).expect("the new folder is writable");
+    let mut run = command(&fake, &["quick"]);
+    run.current_dir(&caller).env("FAKE_TARGET_HERE", "local");
+    let output = run
+        .env("FAKE_KIB", PAST_THE_LIMIT)
+        .output()
+        .expect("cargo builds the runner before this test");
+    assert!(output.status.success(), "quick goes on after the cleanup");
+    let log = fs::read_to_string(fake.dir.join("cargo.clean.log")).expect("cargo cleaned");
+    let target = caller.canonicalize().expect("it is there").join("local");
+    let asked = format!("--target-dir {} -p", target.display());
+    assert!(log.contains(&asked), "{asked}: {log}");
 }
 
 #[test]
@@ -733,6 +754,28 @@ fn warm_copies_the_build_without_what_is_of_this_checkout() {
             let end = format!("--profile {profile} --target-dir {folder} {crates}");
             assert!(log.contains(&end), "{end}: {log}");
         }
+    }
+}
+
+#[test]
+fn warm_makes_the_folder_above_a_target_folder_that_is_not_there() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-deep");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_NEW_TARGET", new.join("apart/target"));
+    let output = command
+        .output()
+        .expect("cargo builds the runner before this test");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "a new folder is no error: {errors}"
+    );
+    for file in KEPT {
+        assert!(
+            new.join("apart").join(file).is_file(),
+            "{file} holds dependencies"
+        );
     }
 }
 

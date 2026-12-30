@@ -66,9 +66,10 @@ justification travels with the command.
 - `warm <checkout>`: gives a new checkout of this repository the builds of the
   dependencies. It clones the target folder of this checkout, then removes from
   the copy the crates of both workspaces, the programs and the records. It
-  refuses a checkout that has a target folder, a target folder that the 2 share,
-  a separate cargo build folder, and a link to a folder in the target folder.
-  Never copy a target folder by hand.
+  refuses a folder that is no other checkout of this repository, a lock file
+  that does not fit, a checkout that has a target folder, a target folder that
+  the 2 share, a separate cargo build folder, and a link to a folder in the
+  target folder. Never copy a target folder by hand.
 - `man`: renders roff man pages into `target/man/`.
 - `logs`: prints the daemon log directory, creating it if missing.
 - `clean`: `cargo clean` plus the separate llvm-cov target dir.
