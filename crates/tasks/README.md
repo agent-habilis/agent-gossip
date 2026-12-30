@@ -63,6 +63,12 @@ justification travels with the command.
   installed binary *says* its version is.
 - `uninstall`: `cargo uninstall agent-gossip`.
 - `release`: builds the release binary.
+- `warm <checkout>`: gives a new checkout of this repository the builds of the
+  dependencies. It clones the target folder of this checkout, then removes from
+  the copy the crates of both workspaces, the programs and the records. It
+  refuses a checkout that has a target folder, a target folder that the 2 share,
+  a separate cargo build folder, and a link to a folder in the target folder.
+  Never copy a target folder by hand.
 - `man`: renders roff man pages into `target/man/`.
 - `logs`: prints the daemon log directory, creating it if missing.
 - `clean`: `cargo clean` plus the separate llvm-cov target dir.

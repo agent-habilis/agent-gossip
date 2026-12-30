@@ -42,6 +42,12 @@ These make the next build slow:
 - another profile: `quick` uses `dev`; `test` and the tests of `ci` use `ci`;
 - other `RUSTFLAGS`, `cargo task clean`, or a new target folder.
 
+In a new worktree, before its first build, run `cargo task warm <worktree>`
+from a checkout that is built. It copies the target folder, so the worktree
+builds no dependency again. Never copy `target` by hand: cargo trusts the age of
+a file, so a copied build of a workspace crate can pass for a build of other
+sources, and a red test then shows green.
+
 If a test is red, run only that test again, by its name: `cargo task quick
 <name>` for a test of `quick`, or `cargo test -p agent-gossip --profile ci
 --test <program> <name>` for another one (`adversarial` also needs
