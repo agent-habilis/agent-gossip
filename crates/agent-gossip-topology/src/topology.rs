@@ -43,7 +43,7 @@ pub struct Peer {
     pub host: Option<String>,
     /// The time since it joined, when the source knows it.
     pub joined: Option<i32>,
-    /// A peer of an old version does not tell its tasks, so the tasks that are listed can miss
+    /// A peer that does not answer does not tell its tasks, so the tasks that are listed can miss
     /// some of its own.
     pub reports_tasks: bool,
     /// The time since the last sign of life, when that is too long ago.
