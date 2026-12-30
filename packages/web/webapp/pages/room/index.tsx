@@ -41,7 +41,7 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   // lengths threw away the parse and missed a same-size swap besides.
   let rosterJson = ''
 
-  const room = roomPeer(() => joinMesh(mesh, { nickname }), {
+  const room = roomPeer((kept) => joinMesh(mesh, { nickname: kept ?? nickname }), {
     connecting: () => (state.value = { phase: 'connecting' }),
     ready: () => (state.value = { phase: 'ready' }),
     failed: (error) => {

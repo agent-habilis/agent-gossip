@@ -5,7 +5,7 @@ import type { Joined } from './mesh.ts'
 import { roomPeer, type RoomPeerEvents } from './roomPeer.ts'
 
 /** A peer that counts `seq` from 1, as each new engine does. */
-function fakePeer(texts: readonly string[] = []) {
+function fakePeer(texts: readonly string[] = [], nickname = 'me') {
   const calls: string[] = []
   const inbox: GossipMessage[] = texts.map((text, index) => ({
     seq: index + 1,
@@ -16,7 +16,7 @@ function fakePeer(texts: readonly string[] = []) {
   const peer: Joined = {
     mesh: 'mesh',
     name: 'name',
-    nickname: 'me',
+    nickname,
     path: 'webrtc',
     rosterJson: () => '[]',
     peers: () => [],
@@ -28,19 +28,33 @@ function fakePeer(texts: readonly string[] = []) {
     goodbye: () => {
       calls.push('goodbye')
     },
+    publish: () => {
+      calls.push('publish')
+    },
   }
   return { peer, calls, inbox }
 }
 
 /** Joins that resolve when the test says so. */
 function fakeJoins() {
-  const pending: ((peer: Joined) => void)[] = []
-  const join = () => new Promise<Joined>((resolve) => pending.push(resolve))
+  const pending: PromiseWithResolvers<Joined>[] = []
+  const asked: (string | undefined)[] = []
+  const join = (nickname?: string) => {
+    asked.push(nickname)
+    const next = Promise.withResolvers<Joined>()
+    pending.push(next)
+    return next.promise
+  }
   const settle = async (index: number, peer: Joined) => {
-    pending[index]?.(peer)
+    pending[index]?.resolve(peer)
     await Promise.resolve()
   }
-  return { join, pending, settle }
+  const refuse = async (index: number) => {
+    pending[index]?.reject(new Error('relay closed'))
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  return { join, pending, asked, settle, refuse }
 }
 
 const quiet: RoomPeerEvents = { connecting() {}, ready() {}, failed() {} }
@@ -72,18 +86,65 @@ test('the messages of a restored page do not reuse a seq of the page', async () 
   expect(seqs).toEqual([1, 2, 3, 4])
 })
 
-test('a page hidden and shown while the join is pending keeps 1 peer', async () => {
+test('a join that was pending in the cache is replaced, and its peer is freed', async () => {
   const joins = fakeJoins()
   const room = roomPeer(joins.join, quiet)
 
   room.hide()
   room.show()
+  expect(joins.pending).toHaveLength(2)
+  const stale = fakePeer()
+  const fresh = fakePeer()
+  await joins.settle(0, stale.peer)
+  expect(room.current()).toBeUndefined()
+  await joins.settle(1, fresh.peer)
 
-  expect(joins.pending).toHaveLength(1)
-  const only = fakePeer()
-  await joins.settle(0, only.peer)
-  expect(room.current()).toBe(only.peer)
-  expect(only.calls).toEqual([])
+  expect(room.current()).toBe(fresh.peer)
+  expect(stale.calls).toEqual(['leave'])
+  expect(fresh.calls).toEqual([])
+})
+
+test('a stale join that settles last leaves the new peer in the room and published', async () => {
+  const joins = fakeJoins()
+  const room = roomPeer(joins.join, quiet)
+
+  room.hide()
+  room.show()
+  const stale = fakePeer()
+  const fresh = fakePeer()
+  await joins.settle(1, fresh.peer)
+  await joins.settle(0, stale.peer)
+
+  expect(room.current()).toBe(fresh.peer)
+  expect(stale.calls).toEqual(['leave'])
+  // The stale join took the session when it arrived, and its leave withdrew it.
+  expect(fresh.calls).toEqual(['publish'])
+})
+
+test('a stale join that fails is not reported', async () => {
+  const joins = fakeJoins()
+  const failures: unknown[] = []
+  const room = roomPeer(joins.join, { ...quiet, failed: (error) => failures.push(error) })
+
+  room.hide()
+  room.show()
+  await joins.refuse(0)
+  const fresh = fakePeer()
+  await joins.settle(1, fresh.peer)
+
+  expect(failures).toEqual([])
+  expect(room.current()).toBe(fresh.peer)
+})
+
+test('a restored page joins under the nickname it had', async () => {
+  const joins = fakeJoins()
+  const room = roomPeer(joins.join, quiet)
+  await joins.settle(0, fakePeer([], 'quiet-otter').peer)
+
+  room.hide()
+  room.show()
+
+  expect(joins.asked).toEqual([undefined, 'quiet-otter'])
 })
 
 test('a join that resolves in a hidden page says goodbye at once', async () => {

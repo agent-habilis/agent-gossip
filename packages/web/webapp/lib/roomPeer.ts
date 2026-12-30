@@ -35,21 +35,25 @@ function free(peer: Joined): void {
 }
 
 /**
- * The peer of one room, across the hides and restores of its page. There is at
- * most one join in flight and one peer held, so a tab never has two members.
+ * The peer of one room, across the hides and restores of its page. The room
+ * holds one peer at most, and the peer of a stale join is freed when it arrives.
  */
-export function roomPeer(join: () => Promise<Joined>, events: RoomPeerEvents): RoomPeer {
+export function roomPeer(
+  /** `nickname` is the one that the room had before, undefined for the first peer. */
+  join: (nickname: string | undefined) => Promise<Joined>,
+  events: RoomPeerEvents,
+): RoomPeer {
   let slot: Slot = { at: 'joining', hidden: false }
+  let nickname: string | undefined
   // Each engine counts `seq` from 1, and the page adds lines of its own: `cursor`
   // is in the count of the current peer, and `shown` numbers the lines of the
   // page, which uses them as list keys.
   let cursor = 0
   let shown = 0
 
-  function arrive(peer: Joined) {
-    if (slot.at === 'closed') {
-      free(peer)
-    } else if (slot.at === 'joining' && slot.hidden) {
+  function arrive(peer: Joined, hidden: boolean) {
+    nickname = peer.nickname
+    if (hidden) {
       peer.goodbye()
       slot = { at: 'gone', peer }
     } else {
@@ -59,17 +63,34 @@ export function roomPeer(join: () => Promise<Joined>, events: RoomPeerEvents): R
     }
   }
 
+  // Each join has a slot of its own. A join whose slot is no longer the current
+  // one is stale: its peer is freed and its error is nobody's business.
   function open() {
-    slot = { at: 'joining', hidden: false }
-    void join().then(arrive, (error: unknown) => {
-      if (slot.at === 'closed') return
-      slot = { at: 'failed' }
-      events.failed(error)
-    })
+    const mine: Slot = { at: 'joining', hidden: false }
+    slot = mine
+    void join(nickname).then(
+      (peer) => {
+        if (slot === mine) {
+          arrive(peer, mine.hidden)
+          return
+        }
+        free(peer)
+        // The stale peer took the session of the agent tools when it arrived,
+        // and freeing it withdrew that session.
+        current()?.publish()
+      },
+      (error: unknown) => {
+        if (slot !== mine) return
+        slot = { at: 'failed' }
+        events.failed(error)
+      },
+    )
+  }
+
+  function current(): Joined | undefined {
+    return slot.at === 'joined' ? slot.peer : undefined
   }
   open()
-
-  const current = () => (slot.at === 'joined' ? slot.peer : undefined)
 
   return {
     current,
@@ -86,8 +107,10 @@ export function roomPeer(join: () => Promise<Joined>, events: RoomPeerEvents): R
       slot = { at: 'gone', peer: slot.peer }
     },
     show() {
-      if (slot.at === 'joining') slot.hidden = false
-      if (slot.at !== 'gone' && slot.at !== 'failed') return
+      // The browser can close the connections of a join that was pending in the
+      // cache: it can then fail late, or bring a peer with dead links.
+      const stale = slot.at === 'joining' && slot.hidden
+      if (!stale && slot.at !== 'gone' && slot.at !== 'failed') return
       if (slot.at === 'gone') free(slot.peer)
       events.connecting()
       open()

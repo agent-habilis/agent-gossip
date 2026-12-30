@@ -26,6 +26,8 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
    * It ends this peer: open a new one when the page comes back from the cache.
    */
   goodbye(): void
+  /** Gives the WebMCP session to this peer again, after another peer took it. */
+  publish(): void
 }
 
 export interface JoinOptions {
@@ -54,12 +56,18 @@ function wrap(peer: GossipPeer): Joined {
     },
     leave: async () => {
       withdraw?.()
-      await peer.leave()
-      peer.free()
+      try {
+        await peer.leave()
+      } finally {
+        peer.free()
+      }
     },
     goodbye: () => {
       withdraw?.()
       peer.goodbye()
+    },
+    publish: () => {
+      withdraw = publishSession(session)
     },
   }
 
@@ -107,7 +115,7 @@ function wrap(peer: GossipPeer): Joined {
   }
   // Publish to the WebMCP tools, so an agent driving this tab acts on the same
   // membership the person is looking at rather than one of its own.
-  withdraw = publishSession(session)
+  joined.publish()
 
   return joined
 }
