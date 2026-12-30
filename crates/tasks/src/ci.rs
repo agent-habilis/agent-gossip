@@ -14,6 +14,11 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     output::status("Running", "clippy");
     crate::lint::run()?;
 
+    output::status("Checking", "that no release build gets arbitrary");
+    Invocation::new("bun")
+        .args(["scripts/release-graph/release-graph.ts"])
+        .run()?;
+
     // A change of test files only reaches no bench, no doc and no plugin.
     if *selection != Selection::Everything {
         return crate::test::run(selection);
