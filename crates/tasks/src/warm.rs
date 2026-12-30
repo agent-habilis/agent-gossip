@@ -31,6 +31,13 @@ pub(crate) fn run(checkout: &Path) -> TaskOutcome {
     let source = util::workspace_of(&root)?;
     // Read before the copy, so that a failure leaves no folder.
     let new = util::workspace_of(&checkout)?;
+    // `cargo clean` of the copy would remove the builds in that folder, which is not copied.
+    for asked in [&source, &new] {
+        if asked.build != asked.target {
+            let build = asked.build.display();
+            return Err(format!("cargo has the build folder {build}: warm cannot copy it").into());
+        }
+    }
     let same = fs::canonicalize(&new.target).ok() == fs::canonicalize(&source.target).ok();
     if new.target == source.target || (new.target.exists() && same) {
         let name = new.target.display();

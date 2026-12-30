@@ -7,6 +7,8 @@ use super::{Invocation, repo_root};
 /// can name another target folder than the one that it builds in.
 pub(crate) struct Workspace {
     pub(crate) target: PathBuf,
+    /// Where the intermediate builds are: the target folder, unless a config names another one.
+    pub(crate) build: PathBuf,
     pub(crate) members: Vec<Member>,
 }
 
@@ -44,8 +46,11 @@ pub(crate) fn workspace_of(root: &Path) -> Result<Workspace, Box<dyn Error>> {
             })
         })
         .collect();
+    let target: PathBuf = target.ok_or("no target folder")?.into();
+    let build = metadata["build_directory"].as_str();
     Ok(Workspace {
-        target: target.ok_or("no target folder")?.into(),
+        build: build.map_or_else(|| target.clone(), PathBuf::from),
+        target,
         members,
     })
 }

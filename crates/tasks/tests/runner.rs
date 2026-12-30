@@ -17,7 +17,7 @@ use std::{env, fs, thread};
 /// `target` and 1 more crate, and with `FAKE_NEW_UNREADABLE` set its `metadata` fails.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
     new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_TARGET:-$new/target}\"; exit; fi\n\
-    if [ $1 = metadata ]; then printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"}]}' \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
+    if [ $1 = metadata ]; then printf '{%s\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"}]}' \"$FAKE_BUILD\" \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
     if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
     if [ -n \"$FAKE_WAIT\" ] && [ $1 = test ]; then while [ ! -e \"$0.go\" ]; do /bin/sleep 0.02; done; fi\n\
@@ -828,6 +828,17 @@ fn warm_of_checkouts_with_1_target_folder_has_nothing_to_do() {
         !errors.contains("delete"),
         "it is the folder of the source: {errors}"
     );
+}
+
+#[test]
+fn warm_refuses_a_build_folder_apart_from_the_target_folder() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-build-dir");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_BUILD", "\"build_directory\":\"/apart\",");
+    let errors = refused(command);
+    assert!(errors.contains("build folder"), "{errors}");
+    assert!(!new.join("target.tmp").exists(), "nothing was copied");
 }
 
 /// The process group of a runner, ended also when an assertion fails.
