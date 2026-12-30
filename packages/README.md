@@ -69,8 +69,9 @@ of `ci.yml`.
 
 `--no-build` reuses `web/out/`. `CHROME` names the Chrome binary; without it the
 suite takes Google Chrome on macOS and `google-chrome` on Linux. The WebMCP cases
-need Chrome 150 or newer. `E2E_RELOADS` sets how many times the second tab reloads
-in the goodbye case (5). `E2E_DROP_PAGEHIDE=1` drops the `pagehide` handlers, to
+need Chrome 150 or newer. The goodbye case reloads the second tab until
+one goodbye arrives, at most 5 times; `E2E_RELOADS=<n>` runs all `n` reloads and
+prints how many arrived. `E2E_DROP_PAGEHIDE=1` drops the `pagehide` handlers, to
 show that the goodbye case fails without them.
 
 ## Driving the page with an agent

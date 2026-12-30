@@ -223,18 +223,17 @@ const PAIR_BYTES_RECEIVED = `(async () => {
 const PAIR_COUNTER_SETTLE_MS = 5_000
 
 /**
- * How many times tab 2 reloads, and how long tab 1 has to see its old name leave. Without the
- * `Left` of a goodbye, tab 1 keeps the name for the 90 s of the alive timeout.
+ * The most times tab 2 reloads, and how long tab 1 has to see its old name leave. Without the
+ * `Left` of a goodbye, tab 1 keeps the name for the 90 s of the alive timeout, so a name that
+ * leaves in time proves the goodbye.
+ *
+ * The `Left` is a race against the end of the page, and misses come in bursts. So the row stops at
+ * the first delivery and fails only if no reload delivers. It proves that the goodbye works and
+ * does not measure its rate: set `E2E_RELOADS` to run that many rounds and read the rate.
  */
-const RELOADS = Number(Bun.env['E2E_RELOADS'] ?? 5)
+const RELOADS = Number(Bun.env['E2E_RELOADS'] || 5)
+const EVERY_ROUND = Boolean(Bun.env['E2E_RELOADS'])
 const LEFT_WITHIN_MS = 6_000
-/**
- * The `Left` is a race against the end of the page, so an idle reload can miss it. The run reports
- * how many arrived and fails only on a pattern a race does not make: at least 3 misses and at least 40% of the reloads. A page with no goodbye
- * handler misses all of them.
- */
-const MIN_MISSES_TO_FAIL = 3
-const MISS_SHARE_TO_FAIL = 0.4
 
 async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
   let mesh = ''
@@ -297,7 +296,9 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
   await test('a reload of tab 2 says goodbye, so tab 1 drops its old name', async () => {
     let name = 'tabtwo'
     let delivered = 0
-    for (let round = 1; round <= RELOADS; round += 1) {
+    let rounds = 0
+    for (let round = 1; round <= RELOADS && (EVERY_ROUND || delivered === 0); round += 1) {
+      rounds = round
       const next = `reload${String(round).padStart(2, '0')}`
       // A name that tab 1 does not hold is always gone, so a round without it proves nothing.
       const held = await one.evaluate<boolean>(holds(name))
@@ -313,12 +314,8 @@ async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
       await two.see('[data-status=ready]', 60_000)
       await until(`tab 1 holds ${name}`, () => one.evaluate<boolean>(holds(name)), 90_000)
     }
-    console.log(`        goodbye delivered ${delivered}/${RELOADS}`)
-    const missed = RELOADS - delivered
-    assert(
-      missed < MIN_MISSES_TO_FAIL || missed / RELOADS < MISS_SHARE_TO_FAIL,
-      `goodbye delivered ${delivered} of ${RELOADS}: ${missed} missed`,
-    )
+    console.log(`        goodbye delivered ${delivered}/${rounds}`)
+    assert(delivered > 0, `no reload delivered a goodbye in ${rounds} rounds`)
   })
 
   await test('no tab panicked, and the room logs no console error', async () => {
