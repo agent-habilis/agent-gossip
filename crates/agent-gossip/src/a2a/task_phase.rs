@@ -421,7 +421,8 @@ impl ReachablePhases {
         wider
     }
 
-    /// An ended phase that the task can reach: the one of the projection, if it is ended.
+    /// An ended phase that the task can reach: the projected phase if it is ended, else the first
+    /// reachable one in the order of [`TaskPhase::ALL`].
     pub(crate) fn possible_end(self) -> Option<TaskPhase> {
         let ends = |phase: &TaskPhase| phase.is_ended() && self.holds(*phase);
         std::iter::once(self.projected)
