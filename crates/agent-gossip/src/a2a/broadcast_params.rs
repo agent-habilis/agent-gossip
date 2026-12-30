@@ -2527,7 +2527,7 @@ pub(crate) async fn emit_agent_task_artifact(
 }
 
 /// Why the agent may not send `leg` on `task_id`: the task is one this node opened, or the leg has
-/// no place in the phase that the own legs still in flight will leave. A task with no record is
+/// no place in a phase that the own legs still in flight can leave. A task with no record is
 /// left to the emitter, which says whether it ended or was never known.
 fn agent_leg_refusal(
     app: &A2aApp,
@@ -2540,8 +2540,7 @@ fn agent_leg_refusal(
             "task '{task_id}' is one you opened: task_status and task_artifact are its worker's; send yours with a2a_call"
         ));
     }
-    let phase = app.projected_phase(task_id)?;
-    let why = phase.worker_refusal(leg)?;
+    let why = app.reachable_phases(task_id)?.worker_refusal(leg)?;
     Some(anyhow::anyhow!("task '{task_id}': {why}"))
 }
 
@@ -4200,6 +4199,226 @@ mod agent_leg_refusal_tests {
             super::agent_leg_refusal(&app, &task_id, PhaseLeg::Result).is_some(),
             "no result after the end"
         );
+    }
+}
+
+#[cfg(test)]
+mod unconfirmed_leg_tests {
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use habilis_network::ops::{PendingSend, SendVerdict};
+    use habilis_network::protocol::messages::Authored;
+    use habilis_network::protocol::{Identity, MeshId, Message, MessageKind, Nickname};
+    use tokio::sync::oneshot;
+
+    use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::decided::Decided;
+    use crate::a2a::extensions::META_SEQ;
+    use crate::a2a::task_phase::{TaskPhase, WorkWait};
+    use crate::a2a::task_record::{self, IngestLegParams, TaskRecord, TaskRole};
+    use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, wire};
+
+    /// A leg on its way: the test gives the verdict, and the agent hears the answer.
+    struct InFlight {
+        echo: Authored,
+        verdict: oneshot::Sender<SendVerdict>,
+        answer: oneshot::Receiver<anyhow::Result<Authored>>,
+    }
+
+    /// 1 task with the record of its worker and the record of its initiator.
+    struct BothRecords {
+        task_id: TaskId,
+        worker: Identity,
+        initiator: Identity,
+        worker_app: A2aApp,
+        initiator_tasks: HashMap<TaskId, TaskRecord>,
+        last_seq: u64,
+    }
+
+    impl BothRecords {
+        fn in_phase(phase: TaskPhase) -> Self {
+            let (worker, initiator) = (Identity::generate(), Identity::generate());
+            let task_id = TaskId::random();
+            let now = Instant::now();
+            let of_worker = TaskRecord::open(
+                (initiator.author_key(), Nickname::from("bob")),
+                TaskRole::Receiver,
+                phase,
+                now,
+            );
+            let of_initiator = TaskRecord::open(
+                (worker.author_key(), Nickname::from("alice")),
+                TaskRole::Initiator,
+                phase,
+                now,
+            );
+            let mut worker_app = A2aApp::new();
+            worker_app.tasks.insert(task_id.clone(), of_worker);
+            Self {
+                initiator_tasks: HashMap::from([(task_id.clone(), of_initiator)]),
+                task_id,
+                worker,
+                initiator,
+                worker_app,
+                last_seq: 0,
+            }
+        }
+
+        /// The agent sends a status: the refusal, or the leg on its way.
+        fn send(&mut self, state: TaskState) -> Result<InFlight, String> {
+            let leg = task_record::status_phase_leg(state, Waiting::Nobody);
+            if let Some(why) = super::agent_leg_refusal(&self.worker_app, &self.task_id, leg) {
+                return Err(why.to_string());
+            }
+            self.last_seq += 1;
+            let mesh = MeshId::from("test");
+            let params = status_update_params::StatusUpdateParams::new(&self.task_id, state)
+                .with_metadata(serde_json::json!({ META_SEQ: self.last_seq }));
+            let update = status_update_params::status_update(&mesh, params);
+            let kind = MessageKind::App {
+                tag: wire::app_tag(wire::STATUS),
+                to: Some(self.initiator.author_key()),
+                corr: None,
+            };
+            let body = status_update_params::payload_body(&update).expect("a status serializes");
+            let frame = Message::new_frame(&mesh, &Nickname::from("alice"), kind, body);
+            let echo = frame.sign(&self.worker).authored();
+            let (verdict, raw): (_, PendingSend) = oneshot::channel();
+            let own_leg = super::OwnLeg {
+                echo: echo.clone(),
+                task_id: Some(&self.task_id),
+            };
+            let decided = Decided::decide(vec![raw], |_| {});
+            let pending =
+                super::ingest_own_leg_when_sent(&mut self.worker_app, own_leg, vec![decided]);
+            let (response, answer) = oneshot::channel();
+            super::answer_when_sent(Ok((echo.clone(), pending)), response);
+            Ok(InFlight {
+                echo,
+                verdict,
+                answer,
+            })
+        }
+
+        /// The send of `leg` ends: whether the agent heard OK.
+        async fn settle(&mut self, leg: InFlight, delivered: bool) -> bool {
+            let verdict = if delivered {
+                SendVerdict::Delivered
+            } else {
+                SendVerdict::NotDelivered("dial failed".to_owned())
+            };
+            leg.verdict.send(verdict).expect("the send still waits");
+            let heard_ok = leg.answer.await.expect("each send is answered").is_ok();
+            self.worker_app.drain_delivered_legs();
+            if delivered {
+                let params = IngestLegParams {
+                    frame: &leg.echo,
+                    task_id: &self.task_id,
+                    mine: false,
+                    now: Instant::now(),
+                };
+                task_record::ingest(&mut self.initiator_tasks, params);
+            }
+            heard_ok
+        }
+
+        /// The state in the record of the worker and in the record of the initiator.
+        fn states(&self) -> (TaskState, TaskState) {
+            (
+                self.worker_app.tasks[&self.task_id].state(),
+                self.initiator_tasks[&self.task_id].state(),
+            )
+        }
+    }
+
+    /// The agent sends `legs` and then a rejection, all before the first verdict. A rejection that
+    /// goes out must end both records, and one that cannot is refused.
+    async fn a_rejection_is_refused_or_ends_both_records(
+        phase: TaskPhase,
+        legs: &[(TaskState, bool)],
+    ) {
+        let mut task = BothRecords::in_phase(phase);
+        let mut on_the_way = Vec::new();
+        for (state, delivered) in legs {
+            let leg = task.send(*state).expect("the task takes the leg");
+            on_the_way.push((leg, *delivered));
+        }
+        let rejection = match task.send(TaskState::Rejected) {
+            Ok(leg) => leg,
+            Err(why) => {
+                assert!(why.contains("is not confirmed yet"), "{why}");
+                return;
+            }
+        };
+        for (leg, delivered) in on_the_way {
+            task.settle(leg, delivered).await;
+        }
+        let heard_ok = task.settle(rejection, true).await;
+        assert_eq!(
+            (heard_ok, task.states()),
+            (true, (TaskState::Rejected, TaskState::Rejected)),
+            "(the agent heard OK, (worker, initiator))"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejection_behind_a_lost_checkin_on_an_asked_task() {
+        let legs = [(TaskState::Working, false)];
+        a_rejection_is_refused_or_ends_both_records(TaskPhase::Asked, &legs).await;
+    }
+
+    #[tokio::test]
+    async fn a_rejection_behind_3_legs_of_which_only_the_question_arrives() {
+        let legs = [
+            (TaskState::Working, false),
+            (TaskState::InputRequired, true),
+            (TaskState::Working, false),
+        ];
+        let working = TaskPhase::Working(WorkWait::Free);
+        a_rejection_is_refused_or_ends_both_records(working, &legs).await;
+    }
+
+    /// The error asks the agent to send again, so the second send must work.
+    #[tokio::test]
+    async fn a_rejection_sent_again_after_the_verdict_ends_both_records() {
+        let mut task = BothRecords::in_phase(TaskPhase::Asked);
+        let checkin = task
+            .send(TaskState::Working)
+            .expect("a check-in answers for the question");
+        let refused = task.send(TaskState::Rejected).err();
+        assert!(refused.is_some(), "the check-in has no verdict yet");
+
+        task.settle(checkin, true).await;
+        let rejection = task
+            .send(TaskState::Rejected)
+            .expect("the check-in arrived, so the task works");
+        let heard_ok = task.settle(rejection, true).await;
+
+        assert_eq!(
+            (heard_ok, task.states()),
+            (true, (TaskState::Rejected, TaskState::Rejected)),
+            "(the agent heard OK, (worker, initiator))"
+        );
+    }
+
+    /// A worker that declines right after its first check-in must not wait for the verdict.
+    #[tokio::test]
+    async fn a_rejection_behind_a_checkin_on_an_offer_goes_out_at_once() {
+        for checkin_arrives in [true, false] {
+            let mut task = BothRecords::in_phase(TaskPhase::Offered);
+            let checkin = task.send(TaskState::Working).expect("an offer is taken up");
+            let rejection = task
+                .send(TaskState::Rejected)
+                .expect("no phase that the task can reach refuses it");
+            task.settle(checkin, checkin_arrives).await;
+            let heard_ok = task.settle(rejection, true).await;
+            assert_eq!(
+                (heard_ok, task.states()),
+                (true, (TaskState::Rejected, TaskState::Rejected)),
+                "the check-in arrives: {checkin_arrives}"
+            );
+        }
     }
 }
 

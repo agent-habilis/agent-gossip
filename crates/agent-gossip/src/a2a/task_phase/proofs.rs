@@ -1,5 +1,5 @@
 use crate::a2a::Waiting;
-use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase, WorkWait};
+use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskEnd, TaskPhase, WorkWait};
 use crate::a2a::task_record::TaskRole;
 
 fn any_end() -> TaskEnd {
@@ -94,6 +94,124 @@ fn the_initiator_ends_a_task_only_with_a_cancel() {
         assert!(
             end == TaskEnd::Canceled,
             "the initiator claims a result of the worker"
+        );
+    }
+}
+
+/// Any set of phases that holds `real` and its own projection.
+fn any_reachable(real: TaskPhase) -> ReachablePhases {
+    let mut reachable = ReachablePhases {
+        projected: any_phase(),
+        possible: kani::any(),
+    };
+    reachable.add(real);
+    reachable.add(reachable.projected);
+    reachable
+}
+
+/// 1 step from any set that holds the phase of the record, so the queue can have any length.
+#[kani::proof]
+#[kani::unwind(12)]
+fn an_admitted_leg_is_taken_from_each_reachable_phase() {
+    let real = any_phase();
+    assert!(
+        TaskPhase::ALL[real.place()] == real,
+        "2 phases would share a place in the set"
+    );
+    assert!(
+        ReachablePhases::of(real).holds(real),
+        "a task with no queued leg is in the phase of its record"
+    );
+    let reachable = any_reachable(real);
+    let leg = any_leg();
+    let taken = real.after(leg, TaskRole::Receiver);
+    if reachable.worker_refusal(leg).is_none() {
+        kani::cover!(
+            taken == Some(TaskPhase::Ended(TaskEnd::Rejected)),
+            "a rejection goes out"
+        );
+        assert!(
+            taken.is_some(),
+            "the agent hears that a leg arrived, and the record refuses it"
+        );
+    }
+    let wider = reachable.with_queued(leg, TaskRole::Receiver);
+    assert!(wider.holds(real), "the queued leg can be lost");
+    assert!(
+        wider.holds(wider.projected),
+        "the next step starts from a set that holds its projection"
+    );
+    if let Some(next) = taken {
+        assert!(wider.holds(next), "the queued leg can arrive");
+    }
+}
+
+/// The phase after a leg of the worker does not depend on the one before it, except for a message
+/// or a touch, which keep the phase. So a proof of the crossing needs 1 phase and not a queue.
+#[kani::proof]
+fn a_leg_of_the_worker_leads_to_1_phase() {
+    let (phase, other) = (any_phase(), any_phase());
+    let leg = any_leg();
+    kani::assume(!matches!(leg, PhaseLeg::Message | PhaseLeg::Touch));
+    let next = phase.after(leg, TaskRole::Receiver);
+    let other_next = other.after(leg, TaskRole::Receiver);
+    if next.is_some() && other_next.is_some() {
+        kani::cover!(phase != other, "2 phases take the leg");
+        assert!(
+            next == other_next,
+            "the legs behind it would depend on a phase that the queue forgot"
+        );
+    }
+}
+
+/// A move of the initiator that crosses a queued leg does not make it illegal.
+#[kani::proof]
+fn a_leg_of_the_initiator_keeps_a_queued_leg_legal() {
+    let before = any_phase();
+    let leg = any_leg();
+    kani::assume(before.worker_refusal(leg).is_none());
+    let crossed = match kani::any::<u8>() {
+        0 => before.approve(),
+        1 => before.withdraw_approval(),
+        _ => before
+            .after(any_leg(), TaskRole::Initiator)
+            .unwrap_or(before),
+    };
+    kani::assume(!crossed.is_ended());
+    kani::cover!(crossed != before, "the message moves the phase");
+    assert!(
+        crossed.after(leg, TaskRole::Receiver).is_some(),
+        "a message of the initiator would lose the leg behind it"
+    );
+}
+
+/// A leg that the daemon of the worker sends with no question to its agent: a cancel, or the
+/// completion on an approval.
+fn any_daemon_end() -> PhaseLeg {
+    PhaseLeg::End(if kani::any() {
+        TaskEnd::Completed
+    } else {
+        TaskEnd::Canceled
+    })
+}
+
+/// The daemon's own end needs no admission.
+#[kani::proof]
+fn an_end_of_the_daemon_ends_an_open_task_and_changes_no_ended_one() {
+    let before = any_phase();
+    let leg = any_daemon_end();
+    let after = before.after(leg, TaskRole::Receiver);
+    kani::cover!(after.is_some(), "an open task");
+    kani::cover!(after.is_none(), "an ended task");
+    if before.is_ended() {
+        assert!(
+            after.is_none(),
+            "the daemon would change how the task ended"
+        );
+    } else {
+        assert!(
+            after.is_some_and(TaskPhase::is_ended),
+            "the daemon tells the peer of an end that the record refuses"
         );
     }
 }

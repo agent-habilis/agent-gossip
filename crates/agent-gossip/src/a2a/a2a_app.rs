@@ -25,7 +25,7 @@ use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
-use crate::a2a::task_phase::{PhaseLeg, TaskPhase};
+use crate::a2a::task_phase::{PhaseLeg, ReachablePhases};
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
@@ -464,15 +464,15 @@ impl A2aApp {
         }
     }
 
-    /// The phase that `task_id` reaches once the own legs still waiting on their delivery are
-    /// in: where this node has taken the task, which the record learns only as the peer gets
-    /// each leg. A leg that the machine does not take leaves the phase as it is.
-    pub(crate) fn projected_phase(&self, task_id: &TaskId) -> Option<TaskPhase> {
+    /// Every phase that `task_id` can reach once the own legs still waiting on their delivery have
+    /// a verdict: the record learns of a leg only as the peer gets it, and drops one whose send
+    /// failed.
+    pub(crate) fn reachable_phases(&self, task_id: &TaskId) -> Option<ReachablePhases> {
         let rec = self.tasks.get(task_id)?;
         let queued = self.own_legs.get(task_id).into_iter().flatten();
         let legs = queued.filter_map(|queued| task_record::own_phase_leg(&queued.leg.echo));
-        Some(legs.fold(rec.phase, |phase, leg| {
-            phase.after(leg, rec.role).unwrap_or(phase)
+        Some(legs.fold(ReachablePhases::of(rec.phase), |reachable, leg| {
+            reachable.with_queued(leg, rec.role)
         }))
     }
 
