@@ -23,6 +23,7 @@ use crate::a2a::broadcast_params::{
 use crate::a2a::decided::Decided;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
+use crate::a2a::role::Role;
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
@@ -192,6 +193,38 @@ impl Addressed for IpcCommand {
         }
     }
 }
+
+impl IpcCommand {
+    /// Whether an observer refuses this command, because it would speak, work or change something
+    /// in the gossip. Each command is named, so that a new one does not pass by default.
+    fn speaks(&self) -> bool {
+        match self {
+            IpcCommand::Broadcast { .. }
+            | IpcCommand::Msg { .. }
+            | IpcCommand::Ack { .. }
+            | IpcCommand::A2aStatus { .. }
+            | IpcCommand::A2aArtifact { .. }
+            | IpcCommand::StateMerge { .. }
+            | IpcCommand::MetaMerge { .. }
+            | IpcCommand::Invite { .. } => true,
+            IpcCommand::A2aCall { method, file, .. } => {
+                file.is_some() || !OBSERVER_CALLS.contains(&method.as_str())
+            }
+            IpcCommand::Poll { .. }
+            | IpcCommand::WithdrawPull { .. }
+            | IpcCommand::TaskList { .. }
+            | IpcCommand::Ping { .. }
+            | IpcCommand::Peers { .. }
+            | IpcCommand::StateGet { .. }
+            | IpcCommand::MetaGet { .. }
+            | IpcCommand::Topology { .. }
+            | IpcCommand::Info => false,
+        }
+    }
+}
+
+/// The A2A methods that an observer may call: each only reads.
+const OBSERVER_CALLS: [&str; 4] = ["GetTask", "ListTasks", "mesh/state.get", "mesh/meta.get"];
 
 /// What one IPC command is served against. Built once per command so each
 /// handler takes `self` plus its own payload.
@@ -655,6 +688,12 @@ pub(crate) async fn handle_ipc_command(
         && cmd_mesh != context.mesh
     {
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
+        return false;
+    }
+    if app.role() == Role::Observer && command.speaks() {
+        let _ = resp_tx.send(json_error(
+            "this daemon only observes: it sends and changes nothing",
+        ));
         return false;
     }
     let request = IpcRequest {
@@ -1268,5 +1307,51 @@ mod tests {
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(json.contains("\"long\":true"), "wire: {json}");
+    }
+
+    fn command(mut fields: serde_json::Value) -> IpcCommand {
+        fields["mesh"] = MeshId::from("observer-test").to_string().into();
+        serde_json::from_value(fields).expect("the fields are those of the command")
+    }
+
+    #[test]
+    fn an_observer_refuses_each_command_that_speaks() {
+        let task = "550e8400-e29b-41d4-a716-446655440000";
+        let call = |method: &str| serde_json::json!({"command": "a2a_call", "to": "alice", "method": method, "timeout_secs": 1});
+        for fields in [
+            serde_json::json!({"command": "broadcast", "body": "hi"}),
+            serde_json::json!({"command": "msg", "to": "alice", "body": "hi"}),
+            serde_json::json!({"command": "ack", "through": 1}),
+            serde_json::json!({"command": "a2a_status", "task_id": task, "leg": {"state": "working", "progress": 1, "note": "on it"}}),
+            serde_json::json!({"command": "a2a_artifact", "task_id": task, "text": "done"}),
+            serde_json::json!({"command": "state_merge", "merge": {}}),
+            serde_json::json!({"command": "meta_merge", "merge": {}}),
+            serde_json::json!({"command": "invite", "ttl": 1}),
+            call("SendMessage"),
+            call("CancelTask"),
+            call("mesh/state.merge"),
+        ] {
+            assert!(
+                command(fields.clone()).speaks(),
+                "{fields} would act in the gossip"
+            );
+        }
+        for fields in [
+            serde_json::json!({"command": "poll"}),
+            serde_json::json!({"command": "withdraw_pull", "id": 1}),
+            serde_json::json!({"command": "task_list"}),
+            serde_json::json!({"command": "ping"}),
+            serde_json::json!({"command": "peers"}),
+            serde_json::json!({"command": "state_get"}),
+            serde_json::json!({"command": "meta_get"}),
+            serde_json::json!({"command": "topology"}),
+            serde_json::json!({"command": "info"}),
+            call("GetTask"),
+            call("ListTasks"),
+            call("mesh/state.get"),
+            call("mesh/meta.get"),
+        ] {
+            assert!(!command(fields.clone()).speaks(), "{fields} only reads");
+        }
     }
 }

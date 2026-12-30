@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::TaskId;
 use super::rpc_error::{A2aOp, RpcError, message_param, task_id_param};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::role::Role;
 
 /// The internal method `peers` uses to ask a peer whether it has a reader.
 pub(crate) const READER_GET: &str = "mesh/reader.get";
@@ -66,6 +67,15 @@ pub(crate) fn classify(
             Served::Reject(RpcError::task_not_found(&wanted))
         }
     });
+    // Refused before the message is read, so that no record of a task is made.
+    if app.role() == Role::Observer
+        && matches!(
+            method,
+            "SendMessage" | "SendStreamingMessage" | "CancelTask"
+        )
+    {
+        return Served::Reject(RpcError::observer_refuses(method));
+    }
     match method {
         // `SubscribeToTask` returns the same snapshot as `GetTask`; the worker's
         // status/artifact frames already flood + heal to the task's parties (the
@@ -148,6 +158,7 @@ mod tests {
 
     use super::{Served, classify};
     use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::role::Role;
     use crate::a2a::rpc_error::A2aOp;
     use crate::a2a::task_record::LegKind::Offer;
     use crate::a2a::{rpc_error, task_record};
@@ -483,6 +494,30 @@ mod tests {
             peer,
             Some(twin),
             "the list of the twin is scoped to the twin key, so it holds no task of alice"
+        );
+    }
+
+    #[test]
+    fn an_observer_takes_no_task_and_keeps_no_record() {
+        let mut observer = state();
+        observer.set_role(Role::Observer);
+        let offer = json!({"message": {
+            "messageId": "550e8400-e29b-41d4-a716-446655440001",
+            "role": "ROLE_USER",
+            "parts": [{"text": "review src/net"}],
+        }});
+        for method in ["SendMessage", "SendStreamingMessage", "CancelTask"] {
+            assert!(
+                is_reject(&classify(method, &offer, &key("alice"), &observer)),
+                "{method} would make an observer a worker"
+            );
+        }
+        assert!(
+            matches!(
+                classify("mesh/meta.get", &json!({}), &key("alice"), &observer),
+                Served::Op(_)
+            ),
+            "a read asks no work of it"
         );
     }
 }

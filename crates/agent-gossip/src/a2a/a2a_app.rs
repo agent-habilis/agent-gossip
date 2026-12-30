@@ -21,6 +21,7 @@ use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
 use crate::a2a::repair_budget::RepairBudget;
+use crate::a2a::role::Role;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
@@ -171,6 +172,7 @@ pub(crate) struct A2aApp {
     member: Option<AuthorKey>,
     /// The session that owns this daemon and the MCP server that holds it, for the state file.
     ownership: DaemonOwnership,
+    role: Role,
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
     task_list: Option<TaskListFile>,
@@ -323,6 +325,7 @@ impl A2aApp {
             a2a_token: None,
             member: None,
             ownership: DaemonOwnership::default(),
+            role: Role::default(),
             task_list: None,
             output,
             surfaced: SurfacedState::new(),
@@ -522,6 +525,14 @@ impl A2aApp {
 
     pub(crate) fn set_ownership(&mut self, ownership: DaemonOwnership) {
         self.ownership = ownership;
+    }
+
+    pub(crate) fn set_role(&mut self, role: Role) {
+        self.role = role;
+    }
+
+    pub(crate) fn role(&self) -> Role {
+        self.role
     }
 
     pub(crate) fn ownership(&self) -> DaemonOwnership {

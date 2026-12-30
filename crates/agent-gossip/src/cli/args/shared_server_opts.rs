@@ -9,6 +9,7 @@ use clap::Parser;
 use habilis_network::util::tuning as defaults;
 
 use super::tuning_opts::TuningOpts;
+use crate::a2a::role::Role;
 
 /// Shared options for the daemon commands.
 #[derive(Parser, Debug)]
@@ -77,6 +78,18 @@ pub(crate) struct SharedServerOpts {
     /// Internal: read the room password from stdin so it never appears in argv.
     #[arg(long, hide = true, default_value_t = false)]
     pub password_stdin: bool,
+
+    /// Internal: the daemon of a screen that only watches the gossip. It sends nothing, takes no
+    /// task, and keeps no member key.
+    #[arg(
+        long,
+        hide = true,
+        value_enum,
+        default_value_t,
+        requires = "session_pid",
+        conflicts_with = "a2a_serve"
+    )]
+    pub role: Role,
 
     #[command(flatten)]
     pub tuning: TuningOpts,

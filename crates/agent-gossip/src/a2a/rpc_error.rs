@@ -85,6 +85,13 @@ impl RpcError {
             message: format!("not permitted over gossip: {method}"),
         }
     }
+
+    pub(crate) fn observer_refuses(method: &str) -> Self {
+        RpcError {
+            code: -32003,
+            message: format!("this peer only observes the gossip and takes no {method}"),
+        }
+    }
 }
 
 /// One A2A operation the HTTP binding hands to the event loop. The URL names

@@ -14,6 +14,7 @@ use super::session_claim::SessionClaim;
 use super::{detach, leftovers, start_failure};
 use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
+use crate::a2a::role::Role;
 use crate::a2a::task_list_file::TaskListFile;
 use crate::api;
 use crate::emission::{Output, OutputMode};
@@ -121,6 +122,7 @@ async fn serve(
         None
     };
     let out = Output::new(OutputMode::Json, shared.filter_self);
+    let role = shared.role;
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
     // through `io.sink()` (`cfg.sink`) and the app's own `Output` render the
@@ -157,7 +159,7 @@ async fn serve(
         .runtime_base(crate::runtime_base())
         // The CLI daemon writes its status file to the default state path, and keeps its member key and its
         // run counter there too: a restart after a crash is the same member. The in-process sessions do not.
-        .keys_in_default_state(true);
+        .keys_in_default_state(role == Role::Member);
     setup_params.state_file = shared.state_file.clone();
     setup_params.live_count = live_count.clone();
     tracing::info!(target: "habilis_network::lifecycle", phase = "setup_mesh", "daemon startup phase started");
@@ -169,6 +171,7 @@ async fn serve(
     };
     app.set_member(config.member_key());
     app.set_ownership(ownership);
+    app.set_role(role);
     if let Some(state_file) = state_file_of(shared.state_file.as_deref(), &config) {
         app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
     }
