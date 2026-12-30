@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use agent_gossip_test_fixtures::{
     CONNECT_TIMEOUT, KillOnDrop, MSG_TIMEOUT, Node, cli_msg_checked, cli_peers, cli_poll,
-    cli_task_create_raw, test_cmd, wait_until,
+    cli_task_create, cli_task_create_raw, ipc_raw, test_cmd, wait_until,
 };
+use serde_json::{Value, json};
 
 const GOODBYE_WAIT: Duration = Duration::from_secs(10);
 
@@ -153,6 +154,113 @@ fn an_observer_sees_everybody_and_does_nothing() {
         becomes(GOODBYE_WAIT, || !cli_peers(&mesh, "bob")
             .contains("observer-test")),
         "the neighbors hear that it left, and route around it at once"
+    );
+}
+
+/// The answer of the observer about what the peers of `mesh` are at.
+fn telemetry_of(mesh: &str) -> Value {
+    let peers: Value = serde_json::from_str(&cli_peers(mesh, "observer-test"))
+        .expect("peers prints one JSON object");
+    let rows = peers["peers"].as_array().into_iter().flatten();
+    let keys: Vec<&Value> = rows.map(|row| &row["pubkey"]).collect();
+    let command = json!({ "command": "telemetry", "mesh": mesh, "keys": keys });
+    let answer = ipc_raw(mesh, "observer-test", &command.to_string());
+    serde_json::from_str(&answer).expect("the daemon answers with JSON")
+}
+
+/// The one task that each party tells of, by its role, once both say `state`.
+fn told_by_both(mesh: &str, state: &str) -> Option<(Value, Value)> {
+    let answer = telemetry_of(mesh);
+    let peers = answer["peers"].as_array()?;
+    let of = |role: &str| {
+        let tasks = peers
+            .iter()
+            .filter_map(|peer| peer["report"]["tasks"].as_array());
+        let mut all = tasks.flatten().filter(|task| task["role"] == role);
+        let task = all.next().filter(|task| task["state"] == state)?.clone();
+        all.next().is_none().then_some(task)
+    };
+    of("sender").zip(of("worker"))
+}
+
+/// What an ask of the observer could change on an agent: its documents, its task list and the
+/// events that its agent reads.
+fn traces_of(mesh: &str, nickname: &str) -> [String; 4] {
+    let state = run(&["state", "get", "--gossip", mesh, "--nickname", nickname]);
+    let list = json!({ "command": "task_list", "mesh": mesh });
+    [
+        meta_of(mesh, nickname),
+        String::from_utf8_lossy(&state.stdout).into_owned(),
+        ipc_raw(mesh, nickname, &list.to_string()),
+        cli_poll(mesh, nickname, Some("0")),
+    ]
+}
+
+fn report_progress(mesh: &str, task: &str, state: &[&str]) {
+    let mut args = vec!["a2a", "status", "--gossip", mesh, "--nickname", "bob"];
+    args.extend(["--task-id", task, "--state"]);
+    args.extend(state);
+    let output = run(&args);
+    assert!(
+        output.status.success(),
+        "bob works on it: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn an_observer_is_told_of_a_task_and_changes_nothing() {
+    let (alice, mesh) = Node::create();
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let bob = Node::join(&mesh, "bob");
+    assert!(bob.wait_ready(&mesh), "bob serves");
+    let owner = owner();
+    observe(&mesh, "observer-test", &owner);
+    let task = cli_task_create(&mesh, &alice.nickname, "bob", "count the files");
+    report_progress(
+        &mesh,
+        &task,
+        &["working", "--progress", "40", "--text", "on it"],
+    );
+
+    assert!(
+        becomes(CONNECT_TIMEOUT, || told_by_both(
+            &mesh,
+            "TASK_STATE_WORKING"
+        )
+        .is_some_and(|(_, worker)| worker["percent"] == 40)),
+        "both parties answer the screen: {}",
+        telemetry_of(&mesh)
+    );
+    let (sent, worked) = told_by_both(&mesh, "TASK_STATE_WORKING").expect("they just did");
+    assert_eq!(
+        sent["digest"], worked["digest"],
+        "one digest, so the screen shows one task"
+    );
+    assert_ne!(sent["peer"], worked["peer"], "each names the other");
+    let answer = telemetry_of(&mesh).to_string();
+    assert!(!answer.contains(&task), "the id stays with its parties");
+    assert!(
+        !answer.contains("count the files"),
+        "anyone can join this gossip, so it hears no label: {answer}"
+    );
+
+    let before = [traces_of(&mesh, &alice.nickname), traces_of(&mesh, "bob")];
+    for _ in 0..3 {
+        let _ = telemetry_of(&mesh);
+    }
+    let after = [traces_of(&mesh, &alice.nickname), traces_of(&mesh, "bob")];
+    assert_eq!(after, before, "an ask leaves no trace on an agent");
+
+    report_progress(&mesh, &task, &["completed", "--text", "done"]);
+    assert!(
+        becomes(CONNECT_TIMEOUT, || told_by_both(
+            &mesh,
+            "TASK_STATE_COMPLETED"
+        )
+        .is_some()),
+        "both tell of the end for a while: {}",
+        telemetry_of(&mesh)
     );
 }
 
