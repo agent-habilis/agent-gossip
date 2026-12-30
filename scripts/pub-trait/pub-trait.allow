@@ -1,2 +1,4 @@
 # Evictable: a generic bound on the event feed (T: Evictable), so the feed knows which event it may evict and which marker to make.
 crates/agent-gossip/src/api/event_sink.rs|1
+# Host: a generic bound of the runtime and the reconciler (Backend: Host), and what a user implements to draw on another target.
+crates/visage-tui/src/host.rs|1
