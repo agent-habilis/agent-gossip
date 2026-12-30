@@ -8,9 +8,19 @@ pub(crate) struct SeqLedger {
     sent: u64,
     applied: u64,
     taken_in: u64,
-    /// The seq of the result that a snapshot showed in review and that never arrived. It is never
-    /// above `taken_in`, and a newer result replaces it.
-    missing_result: Option<u64>,
+    /// The newest result of the peer that this node knows of. Its seq is never above `taken_in`.
+    result: LastResult,
+}
+
+/// The newest result of the worker, as the initiator knows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LastResult {
+    #[default]
+    None,
+    /// The result with this seq arrived, so an approval can name it.
+    Held(u64),
+    /// A snapshot showed the result with this seq in review, and its content never arrived.
+    Missing(u64),
 }
 
 /// Whether a leg of the peer is new to this node.
@@ -95,7 +105,7 @@ impl SeqLedger {
     /// that the task waits on.
     pub(crate) fn take_in_result(&mut self, seq: u64) {
         self.take_in(seq);
-        self.missing_result = None;
+        self.result = LastResult::Held(seq);
     }
 
     /// Count `seq` as taken in by a snapshot that shows a result in review. A snapshot carries no
@@ -105,17 +115,20 @@ impl SeqLedger {
     /// took is its last result.
     pub(crate) fn miss_result(&mut self, seq: u64) {
         self.take_in(seq);
-        self.missing_result = Some(seq);
+        self.result = LastResult::Missing(seq);
     }
 
     /// Whether `seq` is that of the missing result. Its leg is no replay, whatever arrived since.
     pub(crate) fn is_missing_result(self, seq: Option<u64>) -> bool {
-        seq.is_some() && seq == self.missing_result
+        seq.is_some_and(|seq| self.result == LastResult::Missing(seq))
     }
 
-    /// Whether the last result that this node knows of never arrived.
-    pub(crate) fn misses_result(self) -> bool {
-        self.missing_result.is_some()
+    /// The seq of the newest result, when this node holds its content: what an approval names.
+    pub(crate) fn held_result(self) -> Option<u64> {
+        match self.result {
+            LastResult::Held(seq) => Some(seq),
+            LastResult::None | LastResult::Missing(_) => None,
+        }
     }
 }
 
@@ -128,7 +141,7 @@ impl SeqLedger {
             sent,
             applied,
             taken_in,
-            missing_result: None,
+            result: LastResult::None,
         }
     }
 }

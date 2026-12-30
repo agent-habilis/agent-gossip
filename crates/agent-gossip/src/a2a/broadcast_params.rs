@@ -26,7 +26,7 @@ use crate::a2a::a2a_app::{
     A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
 };
 use crate::a2a::decided::{Decided, first_verdict};
-use crate::a2a::extensions::{META_APPROVE, META_SEQ};
+use crate::a2a::extensions::{META_APPROVE, META_APPROVES_SEQ, META_SEQ};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::rpc_error::{
     CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reply_body, task_id_param,
@@ -1974,10 +1974,13 @@ fn stamp_send_message(
                 rec.state().friendly_name()
             )));
         }
-        if message["metadata"][META_APPROVE] == true && rec.seqs.misses_result() {
-            return Err(RpcError::invalid_params(&format!(
-                "the result of task {named} never arrived, so there is nothing to approve yet: send a follow-up without approve, and ask the worker to send its result again"
-            )));
+        if message["metadata"][META_APPROVE] == true {
+            let read = rec.seqs.held_result().ok_or_else(|| {
+                RpcError::invalid_params(&format!(
+                    "the result of task {named} never arrived, so there is nothing to approve yet: send a follow-up without approve, and ask the worker to send its result again"
+                ))
+            })?;
+            ensure_metadata(message)[META_APPROVES_SEQ] = serde_json::Value::from(read);
         }
         // The record takes the seq when the follow-up was sent, not before: a failed send
         // consumes none.
@@ -4062,6 +4065,7 @@ mod agent_leg_refusal_tests {
     use tokio::sync::oneshot;
 
     use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
+    use crate::a2a::approval_verdict::ApprovedResult;
     use crate::a2a::task_phase::{PhaseLeg, TaskPhase, WorkWait};
     use crate::a2a::task_record::{self, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, wire};
@@ -4110,18 +4114,23 @@ mod agent_leg_refusal_tests {
     /// settles that one too.
     #[test]
     fn a_failed_result_is_settled_only_by_an_approval() {
-        for (proven, after) in [
-            (false, TaskPhase::Working(WorkWait::Free)),
-            (true, TaskPhase::InReview),
+        for (approved, after) in [
+            (None, TaskPhase::Working(WorkWait::Free)),
+            (
+                Some(ApprovedResult::Seq(1)),
+                TaskPhase::Working(WorkWait::Free),
+            ),
+            (Some(ApprovedResult::Seq(2)), TaskPhase::InReview),
+            (Some(ApprovedResult::Unnamed), TaskPhase::InReview),
         ] {
             let (mut app, task_id) =
                 app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
             let verdict = queue_result(&mut app, &task_id);
             let _ = verdict.send(false);
-            app.settle_own_legs_of(&task_id, proven);
+            app.settle_own_legs_of(&task_id, approved);
             assert_eq!(
                 app.tasks[&task_id].phase, after,
-                "a failed send never reached the initiator unless an approval proves it did ({proven})"
+                "a failed send never reached the initiator unless an approval proves it did ({approved:?})"
             );
         }
     }
@@ -4476,7 +4485,7 @@ mod approval_tests {
     use crate::a2a::task_record::{
         self, ClosedTask, ReconcileParams, Snapshot, TaskRecord, TaskRole,
     };
-    use crate::a2a::{TaskId, TaskState, Waiting};
+    use crate::a2a::{TaskId, TaskState, Waiting, node};
 
     fn bob() -> CallPeer {
         CallPeer {
@@ -4489,9 +4498,53 @@ mod approval_tests {
         let mut app = A2aApp::new();
         let task_id = TaskId::random();
         let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
-        let rec = TaskRecord::open(peer, TaskRole::Initiator, phase, Instant::now());
+        let mut rec = TaskRecord::open(peer, TaskRole::Initiator, phase, Instant::now());
+        // A task gets into review only with a result.
+        rec.seqs.take_in_result(1);
         app.tasks.insert(task_id.clone(), rec);
         (app, task_id)
+    }
+
+    /// Result 2 crosses the approval of result 1 on the way. The worker must refuse the approval,
+    /// and the next approval, which means result 2, must pass.
+    #[test]
+    fn an_approval_that_crosses_result_2_is_refused_and_the_next_one_passes() {
+        let (mut initiator, task_id) = opened(TaskPhase::InReview);
+        let mut worker = A2aApp::new();
+        let alice = AuthorKey::from([0xa1; 32]);
+        let mut served = TaskRecord::open(
+            (alice, Nickname::from("alice")),
+            TaskRole::Receiver,
+            TaskPhase::InReview,
+            Instant::now(),
+        );
+        served.seqs.apply(2);
+        worker.tasks.insert(task_id.clone(), served);
+        let send = |app: &mut A2aApp| {
+            let mut params = approval(&task_id);
+            params["message"]["messageId"] = TaskId::random().as_str().into();
+            params["message"]["role"] = "ROLE_USER".into();
+            params["message"]["parts"] = serde_json::json!([{ "text": "approved" }]);
+            stamp_send_message(&mut params, &bob(), app).expect("the initiator holds a result");
+            let message: crate::a2a::Message = serde_json::from_value(params["message"].take())
+                .expect("the stamped message is an A2A message");
+            node::approval_refusal(&worker, &message, &alice)
+        };
+
+        assert!(
+            send(&mut initiator).is_some(),
+            "the approval of result 1 would close the task on result 2"
+        );
+        initiator
+            .tasks
+            .get_mut(&task_id)
+            .expect("the test opened this task")
+            .seqs
+            .take_in_result(2);
+        assert!(
+            send(&mut initiator).is_none(),
+            "the initiator read result 2 and approves it"
+        );
     }
 
     fn approval(task_id: &TaskId) -> serde_json::Value {

@@ -1,6 +1,9 @@
 use habilis_network::protocol::{MeshId, Message as Frame, MessageBody};
 
-use super::extensions::{META_APPROVE, META_CHECKIN_AGE, META_SEQ, META_WAITING};
+use super::approval_verdict::ApprovedResult;
+use super::extensions::{
+    META_APPROVE, META_APPROVES_SEQ, META_CHECKIN_AGE, META_SEQ, META_WAITING,
+};
 use super::frame_payload_error::FramePayloadError;
 use super::{
     EXT_MESH_BROADCAST, META_BEAT, META_LABEL, META_PROGRESS, Message, Part, Role,
@@ -67,13 +70,18 @@ pub(crate) fn mark_approval(message: &mut Message) {
     }
 }
 
-/// Whether a follow-up asks to approve the result in review (`mesh:approve`).
+/// The result that a follow-up approves (`mesh:approve`), if it is an approval. A name that is no
+/// seq is that of no result.
 #[must_use]
-pub(crate) fn is_approval(message: &Message) -> bool {
-    message
-        .metadata
-        .as_ref()
-        .is_some_and(|metadata| metadata.get(META_APPROVE) == Some(&serde_json::Value::Bool(true)))
+pub(crate) fn approved_result(message: &Message) -> Option<ApprovedResult> {
+    let metadata = message.metadata.as_ref()?;
+    if metadata.get(META_APPROVE) != Some(&serde_json::Value::Bool(true)) {
+        return None;
+    }
+    let named = metadata.get(META_APPROVES_SEQ);
+    Some(named.map_or(ApprovedResult::Unnamed, |seq| {
+        ApprovedResult::Seq(seq.as_u64().unwrap_or_default())
+    }))
 }
 
 /// Serialize any A2A payload (Message / status / artifact update) into a
@@ -724,12 +732,43 @@ mod tests {
     use habilis_network::protocol::{MeshId, MessageId, MessageKind};
 
     use super::{
-        BeatExtras, Frame, Progress, StatusUpdateParams, artifact_seq, artifact_update,
-        beat_metadata_with_extras, broadcast_payload, compose_broadcast, compose_msg, display_text,
-        leg_progress, msg_payload, payload_body, status_metadata, status_seq, status_update,
-        status_waiting, waiting_metadata,
+        BeatExtras, Frame, Progress, StatusUpdateParams, approved_result, artifact_seq,
+        artifact_update, beat_metadata_with_extras, broadcast_payload, compose_broadcast,
+        compose_msg, display_text, leg_progress, msg_payload, payload_body, send_message_payload,
+        status_metadata, status_seq, status_update, status_waiting, waiting_metadata,
     };
+    use crate::a2a::approval_verdict::ApprovedResult;
+    use crate::a2a::seq_ledger::SeqLedger;
     use crate::a2a::{META_PROGRESS, Waiting, wire};
+
+    /// A name that is no seq must not pass for an approval that names nothing: that one means the
+    /// result in review. It reads as 0, and the first leg of a worker has seq 1.
+    #[test]
+    fn an_approval_with_a_name_that_is_no_seq_means_no_result() {
+        for bad in [
+            serde_json::json!("2"),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!(null),
+            serde_json::json!(0),
+        ] {
+            let mut message = send_message_payload(&mesh(), None, "approved", None);
+            message.metadata = Some(serde_json::json!({
+                "mesh:approve": true,
+                "mesh:approves_seq": bad,
+            }));
+            assert_eq!(
+                approved_result(&message),
+                Some(ApprovedResult::Seq(0)),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            SeqLedger::default().next(),
+            Some(1),
+            "0 would name the first leg of a worker"
+        );
+    }
 
     fn mesh() -> MeshId {
         MeshId::from("test")

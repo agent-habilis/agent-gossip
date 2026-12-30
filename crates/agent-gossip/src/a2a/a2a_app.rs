@@ -17,6 +17,7 @@ use tokio::sync::oneshot::{Receiver, Sender};
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
+use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
@@ -25,7 +26,7 @@ use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
-use crate::a2a::task_phase::{PhaseLeg, ReachablePhases};
+use crate::a2a::task_phase::ReachablePhases;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
@@ -443,10 +444,15 @@ impl A2aApp {
     /// Ingest the own legs of `task_id` that wait on their delivery verdict, as delivered. Two
     /// callers, on the worker's side only: a new message of the initiator, which comes after those
     /// legs on this side, and the completion that the daemon sends on an approval, which counts at
-    /// once as a cancel does. A leg whose send already failed is dropped, unless `proven`: an
-    /// approval proves that the result in review reached the initiator, whatever its verdict said. The receipt of a leg can come after the
-    /// peer's answer to it, and the answer must find the record where the leg put it.
-    pub(crate) fn settle_own_legs_of(&mut self, task_id: &TaskId, proven: bool) {
+    /// once as a cancel does. A leg whose send already failed is dropped, unless it is the result
+    /// that `approved` means: the approval proves that this one reached the initiator, whatever its
+    /// verdict said. The receipt of a leg can come after the peer's answer to it, and the answer
+    /// must find the record where the leg put it.
+    pub(crate) fn settle_own_legs_of(
+        &mut self,
+        task_id: &TaskId,
+        approved: Option<ApprovedResult>,
+    ) {
         let Some(queue) = self.own_legs.remove(task_id) else {
             return;
         };
@@ -457,8 +463,9 @@ impl A2aApp {
             // A leg whose send failed never reached the peer, and its agent heard so. An approval
             // proves only the result it approves, not a later leg that failed.
             let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
-            let result = task_record::own_phase_leg(&leg.echo) == Some(PhaseLeg::Result);
-            if !failed || (proven && result) {
+            let is_proven = task_record::own_result_seq(&leg.echo)
+                .is_some_and(|seq| approved.is_some_and(|approved| approved.means(seq)));
+            if !failed || is_proven {
                 broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
             }
         }
@@ -712,6 +719,8 @@ impl A2aApp {
         if let Some(follow_up) = refused {
             let task_id = follow_up.task_id.clone();
             task_record::take_back_approval(&mut self.tasks, &task_id);
+            // The two sides disagree on what is in review, so the worker's record must settle it.
+            self.ask_for_task(&task_id, from_key);
         }
         if answered {
             self.reconcile_returned_task(from_key, body, latest_task.as_ref());
@@ -1723,6 +1732,11 @@ mod tests {
             assert_eq!(
                 app.tasks[&task_id].phase, after,
                 "only a refused approval that is this node's latest leg loses its mark ({approves}, seq {seq})"
+            );
+            assert_eq!(
+                app.take_to_ask().is_empty(),
+                after == TaskPhase::Approved,
+                "the refusal says that the two sides disagree, and the worker's record settles it"
             );
         }
     }

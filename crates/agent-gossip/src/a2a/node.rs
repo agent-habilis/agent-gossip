@@ -14,13 +14,13 @@ use tokio::sync::oneshot;
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
+use crate::a2a::approval_verdict::ApprovalVerdict;
 use crate::a2a::extensions::META_SEQ;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::seq_ledger::SeqVerdict;
 use crate::a2a::session_request::SessionRequest;
-use crate::a2a::task_phase::TaskPhase;
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, ipc_command, rpc_error, served,
@@ -1278,7 +1278,7 @@ fn ingest_remote_message(
             .get(task_id)
             .is_some_and(|rec| rec.seqs.judge(Some(seq)) != SeqVerdict::Replay)
     {
-        app.settle_own_legs_of(task_id, status_update_params::is_approval(payload));
+        app.settle_own_legs_of(task_id, status_update_params::approved_result(payload));
     }
     if let Some(refusal) = approval_refusal(app, payload, request.key) {
         return Err(refusal);
@@ -1330,46 +1330,57 @@ fn serves_for(app: &A2aApp, task_id: &TaskId, requester: &AuthorKey) -> bool {
     })
 }
 
-/// Whether `payload` approves a result that this node serves and that waits on review. The check is
-/// on this node's record, not on the flag: the flag approves nothing from a peer that is not the
-/// task's initiator, or on a task that is not in review, where it is an ordinary follow-up.
+/// What this worker does with `payload`, if it is an approval of the initiator of a task that this
+/// node serves. The check is on this node's record, not on the flag: the flag approves nothing from
+/// any other peer, where the message is an ordinary follow-up.
+fn approval_verdict(
+    app: &A2aApp,
+    payload: &crate::a2a::Message,
+    requester: &AuthorKey,
+) -> Option<ApprovalVerdict> {
+    let approved = status_update_params::approved_result(payload)?;
+    let task_id = payload.task_id.as_ref()?;
+    let rec = app
+        .tasks
+        .get(task_id)
+        .filter(|_| serves_for(app, task_id, requester))?;
+    Some(ApprovalVerdict::of(approved, rec.phase, rec.seqs.applied()))
+}
+
+/// Whether `payload` approves the result that this node has in review.
 fn approves_review(app: &A2aApp, payload: &crate::a2a::Message, requester: &AuthorKey) -> bool {
-    status_update_params::is_approval(payload)
-        && payload.task_id.as_ref().is_some_and(|task_id| {
-            serves_for(app, task_id, requester)
-                && app
-                    .tasks
-                    .get(task_id)
-                    .is_some_and(|rec| rec.phase == TaskPhase::InReview)
-        })
+    approval_verdict(app, payload, requester) == Some(ApprovalVerdict::Completes)
 }
 
 /// The refusal of an approval from the task's initiator that finds no result in review on this
-/// worker: the two sides disagree about the phase, which the worker's next leg mends. Taken as a
-/// follow-up, it would reach the worker's agent as a request for changes that nobody sent; refused
-/// before it is taken in, it moves nothing here, and the initiator's agent learns at once. A task
-/// that ended is left to the usual answer, which shows how it ended. A replayed approval is judged
-/// here too, before its seq: nobody waits on the answer to a replay, so the refusal costs nothing.
-fn approval_refusal(
+/// worker, or another one than it names: the two sides disagree, and the initiator asks for the task
+/// when it gets the refusal. Taken as a follow-up, the approval would reach the worker's agent as a
+/// request for changes that nobody sent; refused before it is taken in, it moves nothing here, and
+/// the initiator's agent learns at once. A task that ended is left to the usual answer, which shows
+/// how it ended. A replayed approval is judged here too, before its seq: nobody waits on the answer
+/// to a replay, so the refusal costs nothing.
+pub(super) fn approval_refusal(
     app: &A2aApp,
     payload: &crate::a2a::Message,
     requester: &AuthorKey,
 ) -> Option<RpcError> {
-    let task_id = payload
-        .task_id
-        .as_ref()
-        .filter(|_| status_update_params::is_approval(payload))?;
-    let rec = app
-        .tasks
-        .get(task_id)
-        .filter(|rec| rec.role == task_record::TaskRole::Receiver && rec.peer_key == *requester)?;
-    let disagrees = !rec.phase.is_ended() && rec.phase != TaskPhase::InReview;
-    disagrees.then(|| {
-        RpcError::invalid_params(&format!(
-            "task {task_id} has no result in review on its worker, which shows it {}: the approval was not taken. Send a follow-up without approve to say what you want",
-            rec.state().friendly_name()
-        ))
-    })
+    let verdict = approval_verdict(app, payload, requester)?;
+    let task_id = payload.task_id.as_ref()?;
+    match verdict {
+        ApprovalVerdict::Completes | ApprovalVerdict::Ended => None,
+        ApprovalVerdict::NoReview => {
+            let state = app.tasks.get(task_id)?.state();
+            Some(RpcError::invalid_params(&format!(
+                "task {task_id} has no result in review on its worker, which shows it {}: the approval was not taken. Send a follow-up without approve to say what you want",
+                state.friendly_name()
+            )))
+        }
+        ApprovalVerdict::OtherResult { named, in_review } => {
+            Some(RpcError::invalid_params(&format!(
+                "the approval names result {named} of task {task_id}, and the worker has result {in_review} in review: the approval was not taken. Read result {in_review}, then approve again. If a task_gap says that it was lost, ask the worker to send it again"
+            )))
+        }
+    }
 }
 
 /// Complete the task that the initiator approved, as the worker's agent would after reading the
@@ -1404,7 +1415,7 @@ async fn complete_on_approval(
     .await;
     match emitted {
         Ok((_echo, pending)) => {
-            app.settle_own_legs_of(task_id, true);
+            app.settle_own_legs_of(task_id, status_update_params::approved_result(payload));
             broadcast_params::log_pending(pending, broadcast_params::FailureLog::Warn);
             true
         }
@@ -1972,13 +1983,15 @@ mod classify_tests {
             super::approval_refusal(&app, &approval, &key("bystander")).is_none(),
             "a third peer is refused as no party, elsewhere"
         );
-        app.tasks
+        let rec = app
+            .tasks
             .get_mut(&task_id)
-            .expect("the brief opened the record")
-            .phase = TaskPhase::InReview;
+            .expect("the brief opened the record");
+        rec.phase = TaskPhase::InReview;
+        rec.seqs.apply(2);
         assert!(
             super::approves_review(&app, &approval, &initiator),
-            "the task's own initiator may close what waits on it"
+            "the approval names no result, so it means result 2, which is in review"
         );
         assert!(
             super::approval_refusal(&app, &approval, &initiator).is_none(),

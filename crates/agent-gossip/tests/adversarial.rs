@@ -668,6 +668,62 @@ async fn a_lost_result_is_approved_only_after_it_arrived() {
     worker.leave().await;
 }
 
+/// Result 1 is in review, result 2 is lost, and the approval of result 1 leaves before a beat shows
+/// result 2. The worker must not close the task on a result that the approval does not mean.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_of_result_1_does_not_close_the_task_on_result_2() {
+    let (mut initiator, worker, task_id) = working_task("adv-second-result").await;
+    worker.task_artifact(&task_id, "result 1").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "result 1 never arrived"
+    );
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "result 2").await;
+
+    let worker_nick = worker.nickname.clone();
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        initiator.session.mesh_id(),
+        Some(&task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = json!({ "mesh:approve": true });
+    let answer = initiator
+        .a2a_call(&worker_nick, "SendMessage", json!({ "message": message }))
+        .await;
+    assert_eq!(
+        answer["error"]["code"], -32602,
+        "nobody read result 2: {answer}"
+    );
+    // The check-in is leg 1 of the worker, so the 2 results are legs 2 and 3. The refusal of the
+    // sender's own node has the same code, and it names no number.
+    let refusal = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        refusal.contains("names result 2") && refusal.contains("has result 3 in review"),
+        "the worker refuses it, not the sender's own node: {answer}"
+    );
+
+    let told = initiator
+        .wait_for(MSG_TIMEOUT, |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, OutputEvent::TaskGap { notice } if notice.review))
+        })
+        .await;
+    assert!(told, "the sender hears at once that result 2 was lost");
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
 /// A failure that the overlay loses is sent again when the sender beats. The words of the worker
 /// must come with it: they are the only reason that the sender gets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

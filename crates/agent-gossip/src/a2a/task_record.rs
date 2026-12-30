@@ -481,6 +481,13 @@ pub(crate) fn own_phase_leg(frame: &Authored) -> Option<PhaseLeg> {
     Some(phase_leg(facts.kind, wait))
 }
 
+/// The seq of an own frame that carries a result; `None` for any other frame.
+pub(crate) fn own_result_seq(frame: &Authored) -> Option<u64> {
+    facts_of_frame(frame, true, Instant::now())
+        .filter(|facts| facts.kind == LegKind::Artifact)?
+        .seq
+}
+
 /// The phase leg of a worker's status leg in `state`, waiting on `wait`.
 pub(crate) fn status_phase_leg(state: TaskState, wait: Waiting) -> PhaseLeg {
     phase_leg(LegKind::Status(state), wait)
@@ -3872,6 +3879,43 @@ mod tests {
         assert_eq!(reviews, 27, "each of the 27 results leads to a review");
     }
 
+    /// An approval is judged by the seq of the last own leg that the record took. A leg that the
+    /// phase refuses must not move that seq, or no approval could close the task.
+    #[test]
+    fn a_leg_that_a_review_refuses_leaves_the_seq_of_the_result() {
+        let mut refused = Vec::new();
+        for state in [
+            TaskState::Unspecified,
+            TaskState::Submitted,
+            TaskState::Working,
+            TaskState::InputRequired,
+            TaskState::Completed,
+            TaskState::Canceled,
+            TaskState::Failed,
+            TaskState::Rejected,
+            TaskState::AuthRequired,
+        ] {
+            let mut tasks = task_we_serve(Instant::now());
+            ingest_own(&mut tasks, None, 1);
+            ingest_own(&mut tasks, Some(state), 2);
+            let rec = &tasks[&tid()];
+            if rec.phase == TaskPhase::InReview {
+                refused.push(state);
+                assert_eq!(rec.seqs.applied(), 1, "{state:?} passed for a result");
+            }
+        }
+        assert_eq!(
+            refused,
+            [
+                TaskState::Unspecified,
+                TaskState::Submitted,
+                TaskState::Rejected,
+                TaskState::AuthRequired,
+            ],
+            "each other leg takes the task out of review"
+        );
+    }
+
     /// An initiator, with what it must know of the results of its worker.
     struct Reviewer {
         tasks: HashMap<TaskId, TaskRecord>,
@@ -3957,7 +4001,7 @@ mod tests {
                 here += usize::from(in_review && is_here);
                 missing += usize::from(in_review && !is_here);
                 assert!(
-                    !in_review || is_here != rec.seqs.misses_result(),
+                    !in_review || rec.seqs.held_result() == node.newest.filter(|_| is_here),
                     "{events:?}: an approval is open for a result that is here, and only then"
                 );
             }

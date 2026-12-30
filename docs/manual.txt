@@ -840,7 +840,12 @@ COMMANDS
                   on the initiator's approval. A mesh:approve from a peer that
                   is not the task's initiator is an ordinary follow-up; one
                   from the initiator on a task that is not in review on the
-                  worker is refused with -32602 and moves nothing.
+                  worker is refused with -32602 and moves nothing. The daemon
+                  of the initiator adds mesh:approves_seq, the mesh:seq of
+                  the result that it holds. If the worker has another result in
+                  review, the approval is refused with -32602 too: read that
+                  result, then approve again. An approval with no
+                  mesh:approves_seq means the result in review.
 
               Two delegation flows differ only in how the agent uses the task
               (no wire marker): a report-back TASK returns a result the
@@ -1951,9 +1956,9 @@ JSON EVENTS
               arrives, it is shown like any result. Until then an approval is
               refused with -32602, because it would close the task on a result
               that nobody read. Send a follow-up on the task asking the worker
-              to resend its result. A known limit: when an older result is
-              there and a newer one was lost, an approval that leaves before
-              the next beat of the worker closes the task on the newer one.
+              to resend its result. When an older result is there and a newer
+              one was lost, an approval that leaves before the next beat of the
+              worker names the older one, so the worker refuses it.
               A task that ended takes no follow-up: when it ended with no
               result, open a new task to the worker that asks it to resend the
               result of the task with that id. A peer that keeps beating on a

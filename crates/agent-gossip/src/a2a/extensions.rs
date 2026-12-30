@@ -28,6 +28,9 @@ pub(super) const META_WAITING: &str = "mesh:waiting";
 /// completes the task on it, with no turn of the worker's agent. On any other task it is an
 /// ordinary follow-up.
 pub(super) const META_APPROVE: &str = "mesh:approve";
+/// The `mesh:seq` of the result that a `mesh:approve` means. The daemon of the initiator stamps it:
+/// a newer result can cross the approval, and the worker must not close the task on that one.
+pub(super) const META_APPROVES_SEQ: &str = "mesh:approves_seq";
 /// Set to `true` on the `Task` that answers an opening whose reply did not come before the
 /// deadline: the task exists on this node, and nothing says that the worker got it yet.
 pub(super) const META_UNCONFIRMED: &str = "mesh:unconfirmed";
