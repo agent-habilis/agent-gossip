@@ -28,9 +28,9 @@ pub(crate) fn run(checkout: &Path) -> TaskOutcome {
         return Err("this checkout is the source: name the checkout to warm".into());
     }
     refuse_a_stranger(&root, &checkout)?;
-    let source = util::workspace_of(&root)?;
+    let source = util::workspace_of(&root, "--locked")?;
     // Read before the copy, so that a failure leaves no folder.
-    let new = util::workspace_of(&checkout)?;
+    let new = util::workspace_of(&checkout, "--locked")?;
     // `cargo clean` of the copy would remove the builds in that folder, which is not copied.
     for asked in [&source, &new] {
         if asked.build != asked.target {
@@ -64,9 +64,9 @@ pub(crate) fn run(checkout: &Path) -> TaskOutcome {
     Ok(())
 }
 
-/// The levels of folders in which a link to a folder is refused: a profile or a triple, a profile
-/// of a triple, and `build` inside it.
-const LINK_DEPTH: u8 = 3;
+/// The levels of folders in which a link to a folder is refused: the deepest one that a removal
+/// goes through is a folder in `quick-clippy/debug/build`.
+const LINK_DEPTH: u8 = 4;
 
 /// `cp` copies a link as a link, so a removal in the copy would follow it out of the copy.
 fn refuse_a_link(folder: &Path, depth: u8) -> TaskOutcome {
@@ -147,6 +147,11 @@ fn remove_what_clean_misses(target: &Path) -> TaskOutcome {
         clippy.join("debug"),
     ] {
         remove_files(&profile)?;
+        // `cargo clean -p` leaves the builds of a build script here, and only local crates have any.
+        match fs::remove_dir_all(profile.join("incremental")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            Ok(()) | Err(_) => {}
+        }
     }
     Ok(())
 }

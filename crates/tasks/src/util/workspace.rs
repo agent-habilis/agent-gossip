@@ -19,15 +19,18 @@ pub(crate) struct Member {
 }
 
 pub(crate) fn workspace() -> Result<Workspace, Box<dyn Error>> {
-    workspace_of(&repo_root())
+    workspace_of(&repo_root(), "--no-deps")
 }
 
 /// The workspace of the checkout at `root`. Cargo reads its configs from its working folder, not
 /// from `--manifest-path`, so it runs there.
-pub(crate) fn workspace_of(root: &Path) -> Result<Workspace, Box<dyn Error>> {
+///
+/// The members are the packages with no source: with `--no-deps` those of the workspace, and with
+/// `--locked` also each crate that it reaches by path, from a lock file that fits.
+pub(crate) fn workspace_of(root: &Path, scope: &str) -> Result<Workspace, Box<dyn Error>> {
     let flags = [
         "metadata",
-        "--no-deps",
+        scope,
         "--format-version",
         "1",
         "--manifest-path",
@@ -39,6 +42,7 @@ pub(crate) fn workspace_of(root: &Path) -> Result<Workspace, Box<dyn Error>> {
     let packages = metadata["packages"].as_array().ok_or("no package list")?;
     let members: Vec<Member> = packages
         .iter()
+        .filter(|package| package["source"].is_null())
         .filter_map(|package| {
             Some(Member {
                 name: package["name"].as_str()?.to_owned(),

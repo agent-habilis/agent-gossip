@@ -16,8 +16,8 @@ use std::{env, fs, thread};
 /// its arguments beside the stand-in. A folder `new` beside it is a second checkout, with its own
 /// `target` and 1 more crate, and with `FAKE_NEW_UNREADABLE` set its `metadata` fails.
 const FAKE_CARGO: &str = "#!/bin/sh\n\
-    new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_TARGET:-$new/target}\"; exit; fi\n\
-    if [ $1 = metadata ]; then printf '{%s\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"}]}' \"$FAKE_BUILD\" \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
+    new=\"${0%/cargo}/new\"; if [ . -ef \"$new\" ] && [ $1 = metadata ]; then [ -z \"$FAKE_NEW_UNREADABLE\" ] || exit 1; case \"$*\" in *--locked*) [ -z \"$FAKE_STALE_LOCK\" ] || exit 101;; esac; printf '{\"target_directory\":\"%s\",\"packages\":[{\"name\":\"moved\",\"id\":\"path+file:///new/moved#0.1.0\"}]}' \"${FAKE_TARGET:-$new/target}\"; exit; fi\n\
+    if [ $1 = metadata ]; then printf '{%s\"target_directory\":\"%s\",\"packages\":[{\"name\":\"app\",\"id\":\"path+file:///app#0.1.0\"},{\"name\":\"tasks\",\"id\":\"path+file:///tasks#0.1.0\"},{\"name\":\"dep\",\"id\":\"registry+dep\",\"source\":\"registry+x\"}]}' \"$FAKE_BUILD\" \"${FAKE_TARGET:-${0%/cargo}/target}\"; exit; fi\n\
     if [ $1 = clean ]; then echo \"$*\" >> \"$0.clean.log\"; echo \"$CARGO_BUILD_BUILD_DIR $*\" >> \"$0.build.log\"; [ clean != \"$FAKE_RED\" ]; exit; fi\n\
     if [ -n \"$FAKE_STAY\" ]; then echo $$ > \"$0.$1.pid\"; exec /bin/sleep 60; fi\n\
     if [ -n \"$FAKE_WAIT\" ] && [ $1 = test ]; then while [ ! -e \"$0.go\" ]; do /bin/sleep 0.02; done; fi\n\
@@ -636,7 +636,11 @@ fn warm_fake(name: &str) -> (FakeCargo, PathBuf) {
 }
 
 /// Each of these could count as a build of the new checkout.
-const BUILT: [&str; 11] = [
+const BUILT: [&str; 15] = [
+    "target/debug/incremental/build_script_build-x/state",
+    "target/ci/incremental/build_script_build-x/state",
+    "target/release/incremental/build_script_build-x/state",
+    "target/quick-clippy/debug/incremental/build_script_build-x/state",
     "target/debug/agent-gossip",
     "target/ci/agent-gossip",
     "target/release/agent-gossip",
@@ -696,6 +700,11 @@ fn warm_copies_the_build_without_what_is_of_this_checkout() {
         assert!(!new.join(file).exists(), "{file} is of the source");
     }
     assert!(!new.join("target.tmp").exists(), "the copy got its name");
+    let removed = fs::read_to_string(fake.dir.join("cargo.clean.log")).expect("cargo cleaned");
+    assert!(
+        !removed.contains("registry+dep"),
+        "a dependency stays: {removed}"
+    );
     let log = fs::read_to_string(fake.dir.join("cargo.clean.log")).expect("cargo cleaned");
     let half = new.join("target.tmp");
     let half = half.display();
@@ -854,6 +863,16 @@ fn warm_cleans_the_builds_of_the_copy_and_of_no_other_folder() {
         let folder = line.split_once(' ').expect("the variable comes first").0;
         assert!(line.contains(&format!("--target-dir {folder} ")), "{line}");
     }
+}
+
+#[test]
+fn warm_copies_nothing_when_a_lock_file_does_not_fit() {
+    let _turn = turn();
+    let (fake, new) = warm_fake("warm-stale-lock");
+    let mut command = warm(&fake, &new);
+    command.env("FAKE_STALE_LOCK", "1");
+    refused(command);
+    assert!(!new.join("target.tmp").exists(), "no half copy");
 }
 
 /// The process group of a runner, ended also when an assertion fails.
