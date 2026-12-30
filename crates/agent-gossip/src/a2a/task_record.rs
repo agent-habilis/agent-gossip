@@ -234,13 +234,12 @@ impl TaskRecord {
         !self.phase.is_ended() && left_after && results.untold_gap().is_some()
     }
 
-    /// Whether a result of `peer_key` that arrives behind the end is still for the agent: the worker
-    /// ended its own task, so the content is the work that the end speaks of. A canceled task wants
-    /// none.
-    fn takes_result_after_end(&self, peer_key: &AuthorKey) -> bool {
+    /// Whether the agent still wants a result of the task that is over: the worker ended its own task,
+    /// so the content is the work that the end speaks of. A canceled task wants none, and a worker
+    /// waits for no result.
+    fn wants_result_after_end(&self) -> bool {
         self.role == TaskRole::Initiator
-            && self.peer_key == *peer_key
-            && self.phase != TaskPhase::Ended(TaskEnd::Canceled)
+            && matches!(self.phase, TaskPhase::Ended(end) if end != TaskEnd::Canceled)
     }
 
     /// Whether the task waits on the review of the result `seq` of the peer.
@@ -778,7 +777,7 @@ fn result_after_end(
     let seq = facts.seq?;
     let record = tasks
         .get_mut(task_id)
-        .filter(|rec| rec.takes_result_after_end(peer_key))?;
+        .filter(|rec| rec.wants_result_after_end() && rec.peer_key == *peer_key)?;
     let before = record.seqs.results();
     let (is_news, untold) = record.seqs.take_in_result(seq, facts.previous);
     log_result(task_id, before, facts, is_news);
@@ -1715,6 +1714,15 @@ struct EndLeg {
     end: OwedEnd,
 }
 
+impl EndLeg {
+    fn metadata(&self) -> serde_json::Value {
+        serde_json::json!({
+            META_SEQ: self.seq,
+            META_PREV_RESULT: self.end.last_result,
+        })
+    }
+}
+
 /// The ends that this node owes now: 1 for each task that a beat showed unfinished at the peer. A
 /// task that this node no longer holds, or did not end by a leg of its own, owes nothing.
 fn owed_end_legs(
@@ -1779,17 +1787,13 @@ pub(crate) async fn send_owed_ends(
     let legs = owed_end_legs(&app.tasks, &app.closed_tasks, &owed);
     for leg in &legs {
         let (task_id, peer_key) = (&leg.task_id, &leg.peer_key);
-        let metadata = serde_json::json!({
-            META_SEQ: leg.seq,
-            META_PREV_RESULT: leg.end.last_result,
-        });
         let update = status_update_params::status_update(
             context.mesh,
             status_update_params::StatusUpdateParams {
                 task_id,
                 state: leg.state,
                 note: leg.end.note.as_deref(),
-                metadata: Some(metadata),
+                metadata: Some(leg.metadata()),
             },
         );
         if leg.state == TaskState::Canceled {
@@ -1893,8 +1897,7 @@ fn results_missing_after_end(
     let due: Vec<TaskId> = in_opening_order(tasks)
         .into_iter()
         .filter(|(_, rec)| {
-            matches!(rec.phase, TaskPhase::Ended(end) if end != TaskEnd::Canceled)
-                && now.duration_since(rec.last_activity) >= wait
+            rec.wants_result_after_end() && now.duration_since(rec.last_activity) >= wait
         })
         .map(|(task_id, _)| task_id.clone())
         .collect();
@@ -3726,6 +3729,35 @@ mod tests {
         }
     }
 
+    /// After the reap, the sender can learn of a lost result in 2 ways: from the end that this node
+    /// sends again, and from the answer to a `GetTask`.
+    #[test]
+    fn a_reaped_task_still_names_its_last_result() {
+        use habilis_network::protocol::MeshId;
+
+        let start = Instant::now();
+        let timeout = Duration::from_secs(1);
+        let mut tasks = task_we_serve(start);
+        ingest_own(&mut tasks, Some(TaskState::Working), 2);
+        ingest_own(&mut tasks, None, 3);
+        ingest_own(&mut tasks, Some(TaskState::Completed), 4);
+        let mut reaped = closed();
+        super::sweep_registry(&mut tasks, &mut reaped, later(start, timeout * 90), timeout);
+
+        let owed = [(tid(), peer_key("calm-otter"))];
+        let legs = super::owed_end_legs(&tasks, &reaped, &owed);
+        let sent_again: Vec<serde_json::Value> = legs.iter().map(super::EndLeg::metadata).collect();
+        let named = serde_json::json!({ "mesh:seq": 4, "mesh:prev_result": 3 });
+        assert_eq!(sent_again, [named], "the end after the reap hides result 3");
+
+        let kept = reaped.get(&tid()).expect("the sweep reaped the task");
+        let answer = rpc_error::reaped_task_object(&tid(), kept, &MeshId::from("test"));
+        assert_eq!(
+            answer["metadata"]["mesh:prev_result"], 3,
+            "GetTask hides result 3"
+        );
+    }
+
     /// Only an end that this node sends again needs its text: the peer sent the other ones.
     #[test]
     fn a_reaped_task_keeps_no_text_of_an_end_that_the_peer_made() {
@@ -3823,6 +3855,20 @@ mod tests {
                 assert_told_after_the_wait(&mut tasks, is_told, &row);
             }
         }
+    }
+
+    /// The sender makes no result, so a name in its leg must not become a sign to the worker.
+    #[test]
+    fn a_worker_hears_of_no_missing_result() {
+        let mut tasks = task_we_serve(Instant::now());
+        let rec = tasks.get_mut(&tid()).expect("the offer opened the record");
+        rec.close(TaskEnd::Completed, Instant::now());
+        rec.seqs.take_in_end(2, Some(1));
+        let signs = signs_after(&mut tasks, Duration::from_secs(60));
+        assert!(
+            signs.is_empty(),
+            "its agent would ask for work that it does itself"
+        );
     }
 
     /// The end has seq 2 and names result 1. The leg of the end brings it, or a snapshot shows it.

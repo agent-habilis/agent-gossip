@@ -4657,6 +4657,37 @@ mod approval_tests {
         }
     }
 
+    /// The refusal names what is missing, so the agent has the sign. The next result is then the answer
+    /// to it, and the beat tells of nothing a second time.
+    #[test]
+    fn a_refused_approval_is_the_sign_of_the_missing_result() {
+        let (mut app, task_id) = opened(TaskPhase::InReview);
+        let rec = app
+            .tasks
+            .get_mut(&task_id)
+            .expect("the test opened this task");
+        rec.seqs.take_in_result(3, Some(2));
+        assert!(
+            stamp_send_message(&mut approval(&task_id), &bob(), &mut app).is_err(),
+            "result 2 is missing"
+        );
+        let kept = app
+            .tasks
+            .get_mut(&task_id)
+            .expect("a refusal keeps the record");
+        assert_eq!(
+            kept.seqs.tell_results(),
+            None,
+            "the beat would say it again"
+        );
+        kept.seqs.take_in_result(4, Some(3));
+        let mut approved = approval(&task_id);
+        assert!(
+            stamp_send_message(&mut approved, &bob(), &mut app).is_ok(),
+            "the worker answered after the refusal"
+        );
+    }
+
     /// The phase machine keeps a review for a message of the worker. No such message may go out: the
     /// last seq of a worker in review must be that of its result, or the initiator misses the wrong
     /// leg.
