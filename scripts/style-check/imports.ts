@@ -59,10 +59,12 @@ function runsOf(text: string): Import[][] {
   for (const found of masked.matchAll(USE)) {
     const start = found.index;
     const between = masked.slice(Math.max(end, 0), start);
-    const continues = end >= 0 && between.replace(ATTRIBUTE, "").trim() === "";
+    const attributes = OWN_ATTRIBUTES.exec(between)?.[0] ?? "";
+    const isSkipped = attributes.includes("#[rustfmt::skip]");
+    const isBoundary = isSkipped || runs.at(-1)?.at(-1)?.isSkipped;
+    const continues = end >= 0 && !isBoundary && between.replace(ATTRIBUTE, "").trim() === "";
     const { module, names } = split(found[2] ?? "");
     const after = start + found[0].length;
-    const attributes = OWN_ATTRIBUTES.exec(between)?.[0] ?? "";
     // A doc comment is an attribute.
     const hasAttribute =
       attributes !== "" || /^[ \t]*\/\/\/[^\n]*\n$/m.test(text.slice(0, start).split(/(?<=\n)/).at(-1) ?? "");
@@ -76,12 +78,11 @@ function runsOf(text: string): Import[][] {
       names,
       group: groupOf((found[2] ?? "").trim()),
       isPinned: hasAttribute || hasLeadComment || hasInnerComment || hasTrailComment,
-      isSkipped: attributes.includes("#[rustfmt::skip]"),
+      isSkipped,
       blankLines: text.slice(Math.max(end, 0), start).split("\n").slice(1, -1).filter((line) => line.trim() === "").length,
     };
     const run = runs.at(-1);
-    const isBoundary = next.isSkipped || run?.at(-1)?.isSkipped;
-    if (continues && run && !isBoundary) run.push(next);
+    if (continues && run) run.push(next);
     else runs.push([next]);
     end = after;
   }

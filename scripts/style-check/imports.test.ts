@@ -87,6 +87,8 @@ test("granularity: rustfmt merges no use that has an attribute or a comment", ()
 test("granularity: a skipped use ends the block on both sides", () => {
   granularity("use a::B;\n#[rustfmt::skip]\nuse a::C;\nuse a::D;\n", 0);
   granularity("use a::B;\n#[cfg(unix)]\n#[rustfmt::skip]\nuse a::C;\nuse a::D;\nuse a::E;\n", 1);
+  // A comment above the first use of the next block pins nothing.
+  granularity("#[rustfmt::skip]\nuse a::B;\n// Why.\nuse a::C;\nuse a::D;\n", 1);
   // Any other attribute pins its use and ends nothing.
   granularity("use a::B;\n#[cfg(unix)]\nuse a::C;\nuse a::D;\n", 1);
 });
