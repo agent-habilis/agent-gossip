@@ -1,10 +1,3 @@
-//! The covers of a Kani run that no execution reaches.
-//!
-//! Kani 0.69 exits 0 when a `kani::cover!` is unsatisfiable or unreachable, so a harness whose
-//! assumptions leave no execution passes. The run prints each check as a block: a `Check N: <name>`
-//! line whose name holds `.cover.` for a cover, then its `Status:` and `Description:` lines. CBMC's own
-//! line `SAT checker: instance is UNSATISFIABLE` is printed on every success and is not a check.
-
 use std::collections::BTreeMap;
 
 /// The start of the line with which Kani says that the contract of a harness checks nothing.
@@ -41,6 +34,11 @@ impl VacuousCover {
     /// change in the format of the output fails the guard instead of passing it. `command` is the
     /// task that ran the harnesses. The hint of a finding goes through it, so that a repeated harness gets the
     /// flags of the task.
+    ///
+    /// The guard is there because Kani 0.69 exits 0 when a `kani::cover!` is unsatisfiable or unreachable, so a
+    /// harness whose assumptions leave no execution passes. The full format prints each check as a block: a
+    /// `Check N: <name>` line whose name holds `.cover.` for a cover, then its `Status:` and `Description:` lines.
+    /// CBMC's own line `SAT checker: instance is UNSATISFIABLE` is printed on every success and is not a check.
     pub(crate) fn in_output(output: &str, command: &str) -> Vec<Self> {
         if output.lines().any(is_terse) {
             return Self::in_terse_output(output, command);
