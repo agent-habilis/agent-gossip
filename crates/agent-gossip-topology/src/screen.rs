@@ -1651,17 +1651,24 @@ mod tests {
             });
         }
         put(&shown, meshed);
-        assert_eq!(places(&shown, size), start, "more links");
+        let grown = places(&shown, size);
+        for (key, (left, top, width)) in &start {
+            let new = grown[key];
+            assert_eq!((new.0, new.2), (*left, *width), "more links move no column");
+            assert!(new.1 >= *top, "a card went up");
+        }
+        // The rows that they took stay.
+        let kept = grown;
         let mut lost = base.clone();
         lost.lose(40);
         put(&shown, lost);
-        assert_eq!(places(&shown, size), start, "no daemon");
+        assert_eq!(places(&shown, size), kept, "no daemon");
         put(&shown, reversed(&base));
-        assert_eq!(places(&shown, size), start, "another order of the peers");
+        assert_eq!(places(&shown, size), kept, "another order of the peers");
         put(&shown, base);
         shown.set_selected(Some(3));
         shown.show_full(Some(Kind::Tasks));
-        assert_eq!(places(&shown, size), start, "another box fills the window");
+        assert_eq!(places(&shown, size), kept, "another box fills the window");
     }
 
     #[test]
@@ -1780,8 +1787,11 @@ mod tests {
         let mut placement = None;
         let before = Layout::placed(&mut placement, &first, width).cards;
         let layout = Layout::placed(&mut placement, mesh, width);
-        assert_eq!(layout.cards, before, "a link moves no card at {width}");
+        assert_only_rows_grow(&before, &layout.cards);
         assert_names_are_clear(mesh, &layout);
+        if !is_late {
+            assert_no_empty_stretch(&layout);
+        }
         for route in &layout.routes {
             let name = label_columns(mesh.links[route.link].path, route.label.column);
             assert!(
@@ -1790,6 +1800,116 @@ mod tests {
             );
         }
         layout.undrawn
+    }
+
+    /// The cards of `after` are those of `before`, each at its row or lower.
+    fn assert_only_rows_grow(before: &[Card], after: &[Card]) {
+        assert_eq!(before.len(), after.len(), "the same cards");
+        for (old, new) in before.iter().zip(after) {
+            let top = new.top;
+            assert_eq!(
+                Card { top, ..old.clone() },
+                *new,
+                "the column and the order stay"
+            );
+            assert!(top >= old.top, "a card went up: {old:?} {new:?}");
+        }
+    }
+
+    /// Between two lines of cards, no more than 3 rows in a row are with no bend of a line, no box
+    /// and no card.
+    fn assert_no_empty_stretch(layout: &Layout) {
+        let tops = layout.cards.iter().map(|card| card.top);
+        let last_line = tops.max().unwrap_or(0);
+        let mut empty = 0;
+        for row in 0..last_line {
+            let is_card = layout
+                .cards
+                .iter()
+                .any(|card| (card.top..card.top + card.height).contains(&row));
+            let is_bend = layout
+                .routes
+                .iter()
+                .any(|route| route.points.iter().any(|point| point.1 == row));
+            let is_box = layout
+                .routes
+                .iter()
+                .any(|route| (route.label.row - 1..=route.label.row + 1).contains(&row));
+            empty = if is_card || is_bend || is_box {
+                0
+            } else {
+                empty + 1
+            };
+            assert!(empty <= 3, "an empty stretch at row {row}");
+        }
+    }
+
+    /// A task makes its card one row higher.
+    fn without_height(cards: &[Card]) -> Vec<Card> {
+        let cards = cards.iter().map(|card| Card {
+            height: 0,
+            ..card.clone()
+        });
+        cards.collect()
+    }
+
+    #[test]
+    fn the_mock_has_no_empty_stretch_and_its_cards_only_go_down() {
+        for size in [3, 9, 20] {
+            for width in [60, 80, 120, 200] {
+                assert_no_empty_stretch(&Layout::new(&mock::at(60, size), width));
+            }
+        }
+        for width in [60, 80, 120, 200] {
+            let mut placement = None;
+            let mut before: Option<(BTreeSet<String>, Vec<Card>)> = None;
+            for step in 0..60 {
+                let topology = mock::at(step, 9);
+                let keys = topology.peers.iter().map(|peer| peer.key.clone());
+                let keys: BTreeSet<String> = keys.collect();
+                let cards = Layout::placed(&mut placement, &topology, width).cards;
+                let same = before.as_ref().filter(|(of, _)| *of == keys);
+                let old = same.map_or(cards.as_slice(), |(_, old)| old.as_slice());
+                assert_only_rows_grow(&without_height(old), &without_height(&cards));
+                before = Some((keys, cards));
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_that_flaps_moves_the_cards_one_time_at_most() {
+        for width in [60, 80, 120, 200] {
+            let whole = mock::at(60, 9);
+            for gone in 0..whole.links.len() {
+                assert_flap_moves_nothing(&whole, gone, width);
+            }
+        }
+    }
+
+    /// The link `gone` of `whole` comes, then goes and comes 10 times.
+    fn assert_flap_moves_nothing(whole: &Topology, gone: usize, width: i32) {
+        let mut without = whole.clone();
+        without.links.remove(gone);
+        let mut placement = None;
+        Layout::placed(&mut placement, &without, width);
+        let first = Layout::placed(&mut placement, whole, width);
+        for _ in 0..10 {
+            let lost = Layout::placed(&mut placement, &without, width);
+            let back = Layout::placed(&mut placement, whole, width);
+            assert_same_places(&first, (&lost, &back));
+        }
+    }
+
+    /// A link that was lost and is back moves nothing.
+    fn assert_same_places(first: &Layout, (lost, back): (&Layout, &Layout)) {
+        assert_eq!(lost.cards, first.cards, "a lost link moves no card");
+        assert_eq!(back.cards, first.cards, "a link that is back moves no card");
+        let boxes = |layout: &Layout| {
+            let labels = layout.routes.iter().map(|route| (route.link, route.label));
+            let labels: Vec<_> = labels.collect();
+            labels
+        };
+        assert_eq!(boxes(back), boxes(first), "a box has its old place");
     }
 
     /// The full meshes of 2 to 8 peers that miss a line, when the links are there as the cards

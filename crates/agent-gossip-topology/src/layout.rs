@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use visage_tui::tui::width;
@@ -23,8 +23,8 @@ const GAP: i32 = 7;
 const LANE: i32 = 2;
 /// How often to route the links, each time in another order.
 const TRIES: usize = 4;
-/// The rows that a name box and the gap over it take in the reserved rows.
-const NAME_ROWS: i32 = BOX_ROWS + 1;
+/// The rows that a channel grows by for a name box: the box and a row of its line.
+const BOX_GROWTH: i32 = BOX_ROWS + 1;
 pub(crate) type Point = (i32, i32);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,14 +74,14 @@ pub(crate) struct Layout {
 
 impl Route {
     /// The places for the name on each segment, the ones near its last end first.
-    fn places(&self) -> Vec<Label> {
+    fn places(&self, path: Path) -> Vec<Label> {
         let mut places = Vec::new();
         for pair in self.points.windows(2).rev() {
             let [from, to] = [pair[0], pair[1]];
             let is_flat = from.1 == to.1;
             // The corners and the ends stay out of the box.
             let (first, last, margin) = if is_flat {
-                let margin = label_columns(Path::IpRelay, 0).end + 1;
+                let margin = label_columns(path, 0).end + 1;
                 (from.0.min(to.0), from.0.max(to.0), margin)
             } else {
                 (from.1.min(to.1), from.1.max(to.1), BOX_ROWS / 2 + 1)
@@ -141,53 +141,32 @@ impl Layout {
             Some(_) | None => placement.insert(Placement::fresh(topology, width)),
         };
         let mut layout = placement.drawn(topology);
-        // Each box keeps its place in the mesh, unless that hides whose box it is.
-        let all = (0..layout.routes.len()).collect();
-        layout.place_names(&all, width);
         layout.cut_idle_cards(topology);
         layout
     }
 
-    /// Puts the box of each route on its line, and gives the routes that found no place that
-    /// tells whose box it is. A route in `own` has rows for its box, and keeps it there unless that hides whose box it is.
-    ///
-    /// A place that touches nothing is the first choice, then one where other lines only pass
-    /// behind the box.
-    fn place_names(&mut self, own: &BTreeSet<usize>, width: i32) -> Vec<usize> {
-        let mut boxes: Vec<Label> = Vec::new();
-        let mut open = Vec::new();
-        for at in 0..self.routes.len() {
-            let home = self.routes[at].label;
-            if own.contains(&at) && self.is_apart((at, home), &boxes, width) {
-                boxes.push(home);
-            } else {
-                open.push(at);
-            }
-        }
-        let mut lost = Vec::new();
-        for at in open {
-            let places = self.routes[at].places();
-            let is_apart = |label: &&Label| self.is_apart((at, **label), &boxes, width);
-            let free = places
-                .iter()
-                .filter(is_apart)
-                .find(|label| !self.is_crossed(at, **label));
-            match free.or_else(|| places.iter().find(is_apart)).copied() {
-                Some(label) => {
-                    self.routes[at].label = label;
-                    boxes.push(label);
-                }
-                None => lost.push(at),
-            }
-        }
-        lost
+    /// The first place for the box of the route `at` that touches nothing, or else one where
+    /// other lines only pass behind it.
+    fn free_place(&self, (at, path): (usize, Path), boxes: &[Boxed], width: i32) -> Option<Label> {
+        let places = self.routes[at].places(path);
+        let is_apart = |label: &&Label| self.is_apart((at, path, **label), boxes, width);
+        let mut free = places
+            .iter()
+            .filter(is_apart)
+            .filter(|label| !self.is_crossed(at, path, **label));
+        let found = free.next().or_else(|| places.iter().find(is_apart));
+        found.copied()
     }
 
     /// Whether the box of the route `at`, put at `label`, is clear of the boxes and the cards, and
-    /// no other line has a corner or an end under it or runs along its line.
-    fn is_apart(&self, (at, label): (usize, Label), boxes: &[Label], width: i32) -> bool {
-        // The widest name, so that a change of path moves no box.
-        let columns = label_columns(Path::IpRelay, label.column);
+    /// its own line only goes straight through it.
+    fn is_open(
+        &self,
+        (at, path, label): (usize, Path, Label),
+        boxes: &[Boxed],
+        width: i32,
+    ) -> bool {
+        let columns = label_columns(path, label.column);
         let near = columns.start - 1..columns.end + 1;
         let rows = label.row - 1..=label.row + 1;
         let is_inside = columns.start >= 0 && columns.end <= width && *rows.start() >= 0;
@@ -196,24 +175,30 @@ impl Layout {
             let is_level = card.top <= label.row + 2 && label.row - 2 < card.top + card.height;
             is_level && card.left < near.end && near.start < card.left + card.width
         });
-        let is_by_box = boxes.iter().any(|other| {
-            let theirs = label_columns(Path::IpRelay, other.column);
-            let is_level = (other.row - label.row).abs() < BOX_ROWS;
+        let is_by_box = boxes.iter().any(|(row, theirs)| {
+            let is_level = (row - label.row).abs() < BOX_ROWS;
             is_level && theirs.start < near.end && near.start < theirs.end
         });
         if !is_inside || is_by_card || is_by_box {
             return false;
         }
         let own = &self.routes[at];
-        // Its own line only goes straight through.
-        let is_own_clear = if label.is_flat {
+        if label.is_flat {
             !own.covers(&near, label.row - 1) && !own.covers(&near, label.row + 1)
         } else {
             let left = near.start..label.column;
             let right = label.column + 1..near.end;
             let is_beside = |row| own.covers(&left, row) || own.covers(&right, row);
-            !rows.clone().any(is_beside)
-        };
+            !{ rows }.any(is_beside)
+        }
+    }
+
+    /// Whether it is open, and no other line has a corner or an end under it or runs along its
+    /// line.
+    fn is_apart(&self, place: (usize, Path, Label), boxes: &[Boxed], width: i32) -> bool {
+        let (at, path, label) = place;
+        let columns = label_columns(path, label.column);
+        let rows = label.row - 1..=label.row + 1;
         let joint = label.column..label.column + 1;
         let is_on = |route: &Route| {
             let mut points = route.points.iter();
@@ -227,12 +212,13 @@ impl Layout {
             has_corner || is_along
         };
         let mut others = self.routes.iter().enumerate();
-        is_own_clear && !others.any(|(other, route)| other != at && is_on(route))
+        self.is_open(place, boxes, width)
+            && !others.any(|(other, route)| other != at && is_on(route))
     }
 
     /// Whether another line goes by the box of the route `at` at `label`.
-    fn is_crossed(&self, at: usize, label: Label) -> bool {
-        let columns = label_columns(Path::IpRelay, label.column);
+    fn is_crossed(&self, at: usize, path: Path, label: Label) -> bool {
+        let columns = label_columns(path, label.column);
         let near = columns.start - 1..columns.end + 1;
         let rows = label.row - 1..=label.row + 1;
         let crosses = |route: &Route| rows.clone().any(|row| route.covers(&near, row));
@@ -257,22 +243,21 @@ impl Layout {
 
 /// Routes the links over `cards` until all of them are drawn, or gives the try that misses the
 /// fewest.
-fn best_route(topology: &Topology, cards: &[Vec<Card>], width: i32) -> Layout {
+fn best_route(topology: &Topology, cards: &[Vec<Card>], width: i32) -> Routed {
     // The order of the screen must not depend on the order of a snapshot.
     let order = links_by_key(topology);
-    let mut best: Option<Layout> = None;
+    let mut best: Option<Routed> = None;
     // The links that found no room go first in the next try.
     let mut first = Vec::new();
     for _ in 0..TRIES {
-        let router = Router::new(cards.to_vec(), width);
-        let layout = router.route(topology, (&order, &first));
-        if layout.undrawn == 0 {
-            return layout;
+        let routed = Router::new(cards.to_vec(), width).route(topology, (&order, &first));
+        if routed.undrawn == 0 {
+            return routed;
         }
         let mut failed = order.clone();
-        failed.retain(|link| layout.routes.iter().all(|route| route.link != *link));
-        if best.as_ref().is_none_or(|old| layout.undrawn < old.undrawn) {
-            best = Some(layout);
+        failed.retain(|link| routed.ways.iter().all(|way| way.link != *link));
+        if best.as_ref().is_none_or(|old| routed.undrawn < old.undrawn) {
+            best = Some(routed);
         }
         first.retain(|link| !failed.contains(link));
         first.splice(0..0, failed);
@@ -347,28 +332,104 @@ pub(crate) struct Placement {
     lanes: i32,
     /// The cards line by line. The first line is the observer's.
     lines: Vec<Vec<Slot>>,
-    /// The lines of a full mesh of the peers. The links that there are take theirs from here, so
-    /// that a link that comes or goes moves nothing.
+    /// The ways of a full mesh of the peers. The links that there are take theirs from here, so
+    /// that a link that comes back has its old way.
     mesh: Mesh,
+    /// The rows of each channel, which only grow until the cards are placed anew.
+    rows: Vec<Rows>,
+    /// Where the box of each pair of peers was, by their keys. It holds pairs of peers that are
+    /// here, and it goes with the placement.
+    anchors: BTreeMap<(String, String), Anchor>,
+    /// The last layout, and the peers and links that it is of.
+    drawn: Option<(Drawn, Layout)>,
 }
-
-/// The ends of a line, by the peer indices of now, and its way in the mesh.
-type Line<'mesh> = ((usize, usize), &'mesh Route);
 
 #[derive(Debug, Clone, Default)]
 struct Mesh {
-    /// The key of each peer index that `layout` holds.
+    /// The key of each peer index that `routed` holds.
     keys: Vec<String>,
-    layout: Layout,
+    routed: Routed,
 }
 
 impl Mesh {
     fn new(topology: &Topology, cards: &[Vec<Card>], width: i32) -> Self {
         let keys = topology.peers.iter().map(|peer| peer.key.clone()).collect();
-        let layout = best_route(&full_mesh(topology), cards, width);
-        Self { keys, layout }
+        let routed = best_route(&full_mesh(topology), cards, width);
+        Self { keys, routed }
     }
 }
+
+/// The cards line by line, and the way of each link over them.
+#[derive(Debug, Clone, Default)]
+struct Routed {
+    lines: Vec<Vec<Card>>,
+    ways: Vec<Way>,
+    undrawn: usize,
+}
+
+/// The rows of the channel below a line of cards, in the order of the screen.
+#[derive(Debug, Clone, Copy, Default)]
+struct Rows {
+    /// For boxes, over the sideways lines.
+    top: i32,
+    tracks: i32,
+    /// For boxes, under the sideways lines.
+    bottom: i32,
+}
+
+/// The place of a box, by the line of cards over it, so that it moves with that line.
+#[derive(Debug, Clone, Copy)]
+struct Anchor {
+    line: usize,
+    below: i32,
+    column: i32,
+    is_flat: bool,
+}
+
+/// What a layout is made of, besides the placement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Drawn {
+    keys: Vec<String>,
+    links: Vec<((usize, usize), Path)>,
+}
+
+impl Drawn {
+    fn new(topology: &Topology) -> Self {
+        let links = topology.links.iter().map(|link| (link.ends, link.path));
+        let links = links.collect();
+        Self {
+            keys: topology.peers.iter().map(|peer| peer.key.clone()).collect(),
+            links,
+        }
+    }
+}
+
+/// A way that gets a box.
+struct Named<'way> {
+    way: &'way Way,
+    path: Path,
+    /// The keys of its peers, the lower one first.
+    pair: (String, String),
+}
+
+/// The ways, the same with what their boxes need, and the ways that a channel grew for.
+type Input<'way> = (&'way [Way], &'way [Named<'way>], &'way [usize]);
+
+/// A channel, and whether the rows are over its sideways lines.
+type Room = (usize, bool);
+
+struct Attempt {
+    layout: Layout,
+    /// The row of each line of cards.
+    tops: Vec<i32>,
+    /// A way with no place for each channel that has to grow.
+    lost: BTreeMap<Room, usize>,
+    /// The boxes that do not tell whose they are.
+    hidden: usize,
+}
+
+/// The row and the columns of a box.
+type Boxed = (i32, Range<i32>);
 
 impl Placement {
     fn fresh(topology: &Topology, width: i32) -> Self {
@@ -388,16 +449,19 @@ impl Placement {
                 lanes,
                 lines: Vec::new(),
                 mesh: Mesh::default(),
+                rows: Vec::new(),
+                anchors: BTreeMap::new(),
+                drawn: None,
             };
             for layer in &layers {
                 placement.lines.push(layer.iter().map(slot).collect());
             }
             placement.wrap();
             placement.mesh = Mesh::new(topology, &placement.cards(topology), width);
-            let undrawn = placement.mesh.layout.undrawn;
+            let undrawn = placement.mesh.routed.undrawn;
             if best
                 .as_ref()
-                .is_none_or(|old| undrawn < old.mesh.layout.undrawn)
+                .is_none_or(|old| undrawn < old.mesh.routed.undrawn)
             {
                 best = Some(placement);
             }
@@ -409,40 +473,192 @@ impl Placement {
         best.expect("the loop runs with no lane at least")
     }
 
-    /// The cards, and the line of the mesh for each link that there is.
-    fn drawn(&self, topology: &Topology) -> Layout {
+    /// The cards, the way of each link that there is, and a box on each.
+    fn drawn(&mut self, topology: &Topology) -> Layout {
+        let now = Drawn::new(topology);
+        if let Some((_, layout)) = self.drawn.as_ref().filter(|(of, _)| *of == now) {
+            return layout.clone();
+        }
+        let layout = self.named(topology);
+        self.drawn = Some((now, layout.clone()));
+        layout
+    }
+
+    /// The ways of the mesh for the links of `topology`, with its peer indices, and the number of
+    /// links with no way.
+    fn present(&self, topology: &Topology) -> (Vec<Vec<Card>>, Vec<Way>, usize) {
         let peers = topology.peers.iter().enumerate();
         let by_key = peers.map(|(index, peer)| (peer.key.as_str(), index));
         let now: HashMap<&str, usize> = by_key.collect();
         let peer_of = |old: usize| now[self.mesh.keys[old].as_str()];
         let pair = |one: usize, two: usize| (one.min(two), one.max(two));
-        let lines = self.mesh.layout.routes.iter().map(|route| {
-            let ends = (peer_of(route.ends.0), peer_of(route.ends.1));
-            (pair(ends.0, ends.1), (ends, route))
+        let links = topology.links.iter().enumerate();
+        let by_ends = links.map(|(index, link)| (pair(link.ends.0, link.ends.1), index));
+        let link_of: HashMap<(usize, usize), usize> = by_ends.collect();
+        let ways = self.mesh.routed.ways.iter().filter_map(|way| {
+            let ends = (peer_of(way.ends.0), peer_of(way.ends.1));
+            let link = *link_of.get(&pair(ends.0, ends.1))?;
+            Some(Way {
+                ends,
+                link,
+                ..way.clone()
+            })
         });
-        let lines: HashMap<(usize, usize), Line<'_>> = lines.collect();
-        let mut routes = Vec::new();
-        let mut undrawn = 0;
-        for link in links_by_key(topology) {
-            let (one, two) = topology.links[link].ends;
-            match lines.get(&pair(one, two)) {
-                Some((ends, route)) => routes.push(Route {
-                    ends: *ends,
-                    link,
-                    ..(*route).clone()
-                }),
-                None => undrawn += 1,
-            }
-        }
-        let cards = self.mesh.layout.cards.iter().map(|card| Card {
+        let ways: Vec<Way> = ways.collect();
+        let renumbered = |card: &Card| Card {
             peer: peer_of(card.peer),
             ..card.clone()
+        };
+        let routed = self.mesh.routed.lines.iter();
+        let cards = routed.map(|line| line.iter().map(renumbered).collect());
+        let undrawn = topology.links.len() - ways.len();
+        (cards.collect(), ways, undrawn)
+    }
+
+    /// Puts a box on each way. The channels grow when a box finds no place in the rows that are
+    /// there, one box of each channel at a time, as the new rows can take more than one.
+    fn named(&mut self, topology: &Topology) -> Layout {
+        let (mut cards, ways, undrawn) = self.present(topology);
+        self.rows.resize(cards.len(), Rows::default());
+        for (rows, used) in self.rows.iter_mut().zip(tracks_used(&ways, cards.len())) {
+            rows.tracks = rows.tracks.max(used.1);
+        }
+        let key = |peer: usize| topology.peers[peer].key.clone();
+        let named = ways.iter().map(|way| {
+            let (one, two) = (key(way.ends.0), key(way.ends.1));
+            Named {
+                way,
+                path: topology.links[way.link].path,
+                pair: if one < two { (one, two) } else { (two, one) },
+            }
         });
-        Layout {
-            cards: cards.collect(),
-            routes,
-            undrawn,
-            height: self.mesh.layout.height,
+        let named: Vec<Named<'_>> = named.collect();
+        // The ways that a channel grew for, which take their places first. A channel grows at the
+        // end of such a way, and then at its start: each makes another part of the line longer.
+        let mut grown = Vec::new();
+        let mut added: BTreeMap<Room, i32> = BTreeMap::new();
+        let mut boxed = loop {
+            let boxed = self.boxed(&mut cards, (&ways, &named, &grown));
+            if boxed.lost.is_empty() {
+                break boxed;
+            }
+            for (room, at) in &boxed.lost {
+                *self.room(*room) += BOX_GROWTH;
+                *added.entry(*room).or_default() += 1;
+                grown.push(*at);
+            }
+        };
+        // A box can have found another place than in the rows that were added for it. Halving
+        // steps take those rows back in few tries.
+        for (room, mut count) in added.into_iter().rev() {
+            let mut step = count;
+            while step > 0 {
+                let input = (ways.as_slice(), named.as_slice(), grown.as_slice());
+                let smaller = self.take_back((room, step), &mut cards, (input, boxed.hidden));
+                count -= smaller.as_ref().map_or(0, |_| step);
+                boxed = smaller.unwrap_or(boxed);
+                step = (step / 2).min(count);
+            }
+        }
+        let tops = &boxed.tops;
+        for (route, way) in boxed.layout.routes.iter().zip(&named) {
+            let label = route.label;
+            let line = tops.iter().rposition(|top| *top <= label.row).unwrap_or(0);
+            let anchor = Anchor {
+                line,
+                below: label.row - tops[line],
+                column: label.column,
+                is_flat: label.is_flat,
+            };
+            self.anchors.insert(way.pair.clone(), anchor);
+        }
+        boxed.layout.undrawn = undrawn;
+        boxed.layout
+    }
+
+    /// The layout with `step` growths fewer in `room`, if each box still finds a place, and no
+    /// more than `hidden` of them hide whose they are. The rows stay as they were if not.
+    fn take_back(
+        &mut self,
+        (room, step): (Room, i32),
+        cards: &mut [Vec<Card>],
+        (input, hidden): (Input<'_>, usize),
+    ) -> Option<Attempt> {
+        *self.room(room) -= step * BOX_GROWTH;
+        let smaller = self.boxed(cards, input);
+        if smaller.lost.is_empty() && smaller.hidden <= hidden {
+            return Some(smaller);
+        }
+        *self.room(room) += step * BOX_GROWTH;
+        None
+    }
+
+    fn room(&mut self, (channel, is_over): Room) -> &mut i32 {
+        let rows = &mut self.rows[channel];
+        if is_over {
+            &mut rows.top
+        } else {
+            &mut rows.bottom
+        }
+    }
+
+    /// The layout with the rows that are there, and the ways whose box found no place in it.
+    fn boxed(&self, cards: &mut [Vec<Card>], (ways, named, grown): Input<'_>) -> Attempt {
+        let mut layout = lay_out(cards, ways, &self.rows);
+        let tops: Vec<i32> = cards.iter().map(|line| line[0].top).collect();
+        let anchored = |at: usize| {
+            let anchor = self.anchors.get(&named[at].pair)?;
+            Some(Label {
+                column: anchor.column,
+                row: tops.get(anchor.line)? + anchor.below,
+                is_flat: anchor.is_flat,
+            })
+        };
+        let mut boxes: Vec<Boxed> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        // Each box that was here keeps its place before another box can take it.
+        for (at, way) in named.iter().enumerate() {
+            let place = anchored(at).filter(|label| {
+                let is_on_line = layout.routes[at].places(way.path).contains(label);
+                is_on_line && layout.is_apart((at, way.path, *label), &boxes, self.width)
+            });
+            match place {
+                Some(label) => {
+                    layout.routes[at].label = label;
+                    boxes.push((label.row, label_columns(way.path, label.column)));
+                }
+                None => open.push(at),
+            }
+        }
+        open.sort_by_key(|at| !grown.contains(at));
+        let mut lost = BTreeMap::new();
+        let mut hidden = 0;
+        for at in open {
+            let Named { way, path, .. } = &named[at];
+            let growths = grown.iter().filter(|other| **other == at).count();
+            let mut found = layout.free_place((at, *path), &boxes, self.width);
+            if found.is_none() && growths >= 2 {
+                // Lines that end in one column hide whose box it is wherever it goes.
+                let mut places = layout.routes[at].places(*path).into_iter();
+                found =
+                    places.find(|label| layout.is_open((at, *path, *label), &boxes, self.width));
+                hidden += 1;
+            }
+            match found {
+                Some(label) => {
+                    layout.routes[at].label = label;
+                    boxes.push((label.row, label_columns(*path, label.column)));
+                }
+                None => {
+                    lost.entry(way.room(growths)).or_insert(at);
+                }
+            }
+        }
+        Attempt {
+            layout,
+            tops,
+            lost,
+            hidden,
         }
     }
 
@@ -491,6 +707,9 @@ impl Placement {
         }
         self.wrap();
         self.mesh = Mesh::new(topology, &self.cards(topology), self.width);
+        self.rows.clear();
+        self.anchors.clear();
+        self.drawn = None;
         self
     }
 
@@ -626,8 +845,6 @@ pub(crate) fn label_columns(path: Path, column: i32) -> Range<i32> {
 struct Channel {
     /// The columns with a vertical line, and the net of each one.
     columns: BTreeMap<i32, usize>,
-    /// The first and the last column of each net.
-    spans: BTreeMap<usize, (i32, i32)>,
 }
 
 impl Channel {
@@ -644,34 +861,6 @@ impl Channel {
 
     fn take(&mut self, column: i32, net: usize) {
         self.columns.insert(column, net);
-        let span = self.spans.entry(net).or_insert((column, column));
-        *span = (span.0.min(column), span.1.max(column));
-    }
-
-    /// The row of each net that goes sideways, and the number of such rows.
-    fn tracks(&self) -> (BTreeMap<usize, i32>, i32) {
-        let mut spans: Vec<(usize, (i32, i32))> = self
-            .spans
-            .iter()
-            .map(|(net, span)| (*net, *span))
-            .filter(|(_, (first, last))| first < last)
-            .collect();
-        spans.sort_by_key(|(_, (first, last))| last - first);
-        let mut rows: Vec<Vec<(i32, i32)>> = Vec::new();
-        let mut tracks = BTreeMap::new();
-        for (net, (first, last)) in spans {
-            let fits = |row: &Vec<(i32, i32)>| {
-                let mut taken = row.iter();
-                taken.all(|(from, to)| last + 1 < *from || to + 1 < first)
-            };
-            let row = rows.iter().position(fits).unwrap_or_else(|| {
-                rows.push(Vec::new());
-                rows.len() - 1
-            });
-            rows[row].push((first, last));
-            tracks.insert(net, i32::try_from(row).unwrap_or(0));
-        }
-        (tracks, i32::try_from(rows.len()).unwrap_or(0))
     }
 }
 
@@ -683,6 +872,7 @@ type Net = (usize, usize);
 /// The columns of a line, the column of its end, and if it goes up again.
 type Columns = (Vec<i32>, i32, bool);
 
+#[derive(Debug, Clone)]
 struct Way {
     first: usize,
     columns: Vec<i32>,
@@ -695,6 +885,20 @@ struct Way {
 }
 
 impl Way {
+    /// Where to grow for its box: at its end, and at its start the second time.
+    fn room(&self, growths: usize) -> Room {
+        let end = if self.back_up {
+            self.first
+        } else {
+            self.last()
+        };
+        if growths == 1 {
+            (self.first, true)
+        } else {
+            (end, self.back_up)
+        }
+    }
+
     /// The last channel that it goes through.
     fn last(&self) -> usize {
         self.first + self.columns.len() - 1
@@ -755,7 +959,7 @@ impl Router {
 
     /// The links of one upper card are a net: they share their lines.
     /// The nets with a link of `first` are the first to take their columns.
-    fn route(mut self, topology: &Topology, (order, first): (&[usize], &[usize])) -> Layout {
+    fn route(mut self, topology: &Topology, (order, first): (&[usize], &[usize])) -> Routed {
         let mut nets: BTreeMap<Net, Vec<(usize, usize)>> = BTreeMap::new();
         for &index in order {
             let link = &topology.links[index];
@@ -803,7 +1007,11 @@ impl Router {
                 }
             }
         }
-        self.finish(&ways, undrawn)
+        Routed {
+            lines: self.lines,
+            ways,
+            undrawn,
+        }
     }
 
     /// Takes the columns from the card at `place` to `target`. `trunk` holds the columns that
@@ -901,119 +1109,100 @@ impl Router {
         }
         lanes
     }
+}
 
-    /// Gives a row to all cards, lines and names. Only a box with no free place on its line gets
-    /// rows of its own, and each such box can free places for others.
-    fn finish(mut self, ways: &[Way], undrawn: usize) -> Layout {
-        let mut own = BTreeSet::new();
-        loop {
-            let mut layout = self.lay_out(ways, &own);
-            let mut lost = layout.place_names(&own, self.width);
-            lost.retain(|at| !own.contains(at));
-            if lost.is_empty() {
-                return Layout { undrawn, ..layout };
-            }
-            own.extend(lost);
+/// The row of each net that goes sideways in each channel, and the number of such rows.
+fn tracks_used(ways: &[Way], channels: usize) -> Vec<(BTreeMap<usize, i32>, i32)> {
+    let mut spans: Vec<BTreeMap<usize, (i32, i32)>> = vec![BTreeMap::new(); channels];
+    for way in ways {
+        let nexts = way.columns[1..].iter().chain([&way.end]);
+        for ((column, next), channel) in way.columns.iter().zip(nexts).zip(way.first..) {
+            let (first, last) = (*column.min(next), *column.max(next));
+            let span = spans[channel].entry(way.net).or_insert((first, last));
+            *span = (span.0.min(first), span.1.max(last));
         }
     }
+    spans.iter().map(tracks).collect()
+}
 
-    /// The layout with rows of their own for the boxes of the ways in `own`.
-    fn lay_out(&mut self, ways: &[Way], own: &BTreeSet<usize>) -> Layout {
-        let mut tracks = Vec::new();
-        let mut starts = Vec::new();
-        let mut labels = vec![0; ways.len()];
-        let mut row = 0;
-        let count = self.lines.len();
-        for (index, (cards, channel)) in self.lines.iter_mut().zip(&self.channels).enumerate() {
-            for card in cards.iter_mut() {
-                card.top = row;
-            }
-            let heights = cards.iter().map(|card| card.height);
-            row += heights.max().unwrap_or(0);
-            starts.push(row);
-            // The boxes at the cards above are over the sideways lines and those at the cards
-            // below are under them, each with a row of its line between it and its card.
-            let above = name_slots(ways, |way| {
-                own.contains(&way) && ways[way].back_up && ways[way].first == index
-            });
-            let below = name_slots(ways, |way| {
-                own.contains(&way) && !ways[way].back_up && ways[way].last() == index
-            });
-            let names_above = 1 + NAME_ROWS * above.count;
-            for (way, slot) in above.slots {
-                labels[way] = row + 2 + NAME_ROWS * slot;
-            }
-            let (mut rows, used) = channel.tracks();
-            for track in rows.values_mut() {
-                *track += names_above - 1;
-            }
-            tracks.push(rows);
-            row += names_above + used;
-            if index + 1 < count {
-                row += NAME_ROWS * below.count + 1;
-            }
-            for (way, slot) in below.slots {
-                labels[way] = row - 3 - NAME_ROWS * slot;
-            }
-        }
-        starts.push(row + 1);
-        // The cards of a line can have different heights, and each line touches its card.
-        let below = |peer: usize| {
-            let (line, index) = self.places[&peer];
-            let card = &self.lines[line][index];
-            card.top + card.height
+/// Puts the nets that go sideways in as few rows as they fit in.
+fn tracks(spans: &BTreeMap<usize, (i32, i32)>) -> (BTreeMap<usize, i32>, i32) {
+    let mut spans: Vec<(usize, (i32, i32))> = spans
+        .iter()
+        .map(|(net, span)| (*net, *span))
+        .filter(|(_, (first, last))| first < last)
+        .collect();
+    spans.sort_by_key(|(_, (first, last))| last - first);
+    let mut rows: Vec<Vec<(i32, i32)>> = Vec::new();
+    let mut tracks = BTreeMap::new();
+    for (net, (first, last)) in spans {
+        let fits = |row: &Vec<(i32, i32)>| {
+            let mut taken = row.iter();
+            taken.all(|(from, to)| last + 1 < *from || to + 1 < first)
         };
-        let routes = ways.iter().zip(labels).map(|(way, label_row)| {
-            let end = if way.back_up {
-                below(way.ends.1)
-            } else {
-                self.lines[way.last() + 1][0].top - 1
-            };
-            Route {
-                points: way.points((below(way.ends.0), end), (&tracks, &starts)),
-                ends: way.ends,
-                link: way.link,
-                label: Label {
-                    column: way.end,
-                    row: label_row,
-                    is_flat: false,
-                },
-            }
+        let row = rows.iter().position(fits).unwrap_or_else(|| {
+            rows.push(Vec::new());
+            rows.len() - 1
         });
-        let routes = routes.collect();
-        Layout {
-            cards: self.lines.iter().flatten().cloned().collect(),
-            routes,
-            undrawn: 0,
-            height: row,
-        }
+        rows[row].push((first, last));
+        tracks.insert(net, i32::try_from(row).unwrap_or(0));
     }
+    (tracks, i32::try_from(rows.len()).unwrap_or(0))
 }
 
-/// The rows of names at one side of a channel.
-struct NameSlots {
-    /// The slot of each way, the nearest to the card first.
-    slots: Vec<(usize, i32)>,
-    count: i32,
-}
-
-/// Puts the boxes of the ways that `is_here` picks in as few slots as they fit in side by side.
-fn name_slots(ways: &[Way], is_here: impl Fn(usize) -> bool) -> NameSlots {
-    let mut here: Vec<usize> = (0..ways.len()).filter(|way| is_here(*way)).collect();
-    here.sort_by_key(|way| (ways[*way].end, ways[*way].net));
-    // The column after the last box of each slot.
-    let mut taken: Vec<i32> = Vec::new();
-    let mut slots = Vec::new();
-    for way in here {
-        let name = label_columns(Path::IpRelay, ways[way].end);
-        let free = taken.iter().position(|end| *end < name.start);
-        let slot = free.unwrap_or(taken.len());
-        match taken.get_mut(slot) {
-            Some(end) => *end = name.end,
-            None => taken.push(name.end),
+/// Gives a row to all cards and lines, and each box the end of its line.
+fn lay_out(lines: &mut [Vec<Card>], ways: &[Way], kept: &[Rows]) -> Layout {
+    let used = tracks_used(ways, lines.len());
+    let mut tracks = Vec::new();
+    let mut starts = Vec::new();
+    let mut row = 0;
+    let count = lines.len();
+    for (index, (cards, (mut rows, _))) in lines.iter_mut().zip(used).enumerate() {
+        for card in cards.iter_mut() {
+            card.top = row;
         }
-        slots.push((way, i32::try_from(slot).unwrap_or(0)));
+        let heights = cards.iter().map(|card| card.height);
+        row += heights.max().unwrap_or(0);
+        starts.push(row);
+        let room = kept[index];
+        for track in rows.values_mut() {
+            *track += room.top;
+        }
+        tracks.push(rows);
+        row += 1 + room.top + room.tracks + room.bottom;
+        if index + 1 < count {
+            row += 1;
+        }
     }
-    let count = i32::try_from(taken.len()).unwrap_or(0);
-    NameSlots { slots, count }
+    starts.push(row + 1);
+    // The cards of a line can have different heights, and each line touches its card.
+    let below: BTreeMap<usize, i32> = lines
+        .iter()
+        .flatten()
+        .map(|card| (card.peer, card.top + card.height))
+        .collect();
+    let routes = ways.iter().map(|way| {
+        let end = if way.back_up {
+            below[&way.ends.1]
+        } else {
+            lines[way.last() + 1][0].top - 1
+        };
+        Route {
+            points: way.points((below[&way.ends.0], end), (&tracks, &starts)),
+            ends: way.ends,
+            link: way.link,
+            label: Label {
+                column: way.end,
+                row: end,
+                is_flat: false,
+            },
+        }
+    });
+    let routes = routes.collect();
+    Layout {
+        cards: lines.iter().flatten().cloned().collect(),
+        routes,
+        undrawn: 0,
+        height: row,
+    }
 }
