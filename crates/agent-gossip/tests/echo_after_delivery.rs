@@ -35,6 +35,42 @@ async fn msg_to_a_live_peer_echoes_after_delivery() {
     bob.leave().await;
 }
 
+/// The rule of the manual: a msg that is sent after the ok answer to the one before arrives after it. A body of many
+/// frames goes before a short one in each pair, so an answer that came before the last frame would let the short one
+/// pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn msgs_that_wait_for_the_answer_to_the_one_before_keep_their_order() {
+    const PAIRS: usize = 20;
+    let (alice, mut bob) = meshed_pair("msg-order", "msg-order-bob").await;
+    let many_frames = "x".repeat(20_000);
+    let mut sent: Vec<String> = Vec::new();
+    for pair in 0..PAIRS {
+        for (name, rest) in [("long", many_frames.as_str()), ("short", "")] {
+            let head = format!("{pair}-{name}");
+            alice
+                .message("msg-order-bob", &format!("{head} {rest}."))
+                .await;
+            sent.push(head);
+        }
+    }
+
+    assert!(
+        bob.wait_inbound(sent.len(), MSG_TIMEOUT).await,
+        "each msg arrives"
+    );
+
+    let read: Vec<String> = bob
+        .msg_events()
+        .filter_map(|event| {
+            let body = event["body"].as_str()?;
+            body.split(' ').next().map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(read, sent, "the order at the reader");
+    alice.leave().await;
+    bob.leave().await;
+}
+
 #[test]
 fn msg_whose_dial_fails_leaves_no_self_echo() {
     let _serial = common::serial_guard();

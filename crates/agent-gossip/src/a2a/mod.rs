@@ -10,12 +10,17 @@ pub use self::model::{
 
 pub(crate) mod a2a_app;
 pub(crate) mod a2a_binding;
+pub(crate) mod after;
 pub(crate) mod broadcast_params;
 pub(crate) mod card;
+pub(crate) mod cursor;
+pub(crate) mod cursor_error;
+pub(crate) mod daemon_id;
 pub(crate) mod decided;
 mod extensions;
 mod frame_payload_error;
 pub(crate) mod ipc_command;
+pub(crate) mod ipc_frame;
 pub(crate) mod leg_tally;
 mod model;
 pub(crate) mod node;

@@ -11,6 +11,9 @@ const SCRIPT = HTML.slice(HTML.indexOf("<script>") + "<script>".length, HTML.ind
   "0.0.0",
 );
 
+/** A cursor of the mock daemon: the event `seq` of it. */
+const at = (seq: number) => `000000000000000a.${seq}`;
+
 type Posted = { id?: number; method: string; params: any };
 type Timer = { id: number; at: number; fn: () => void; every?: number };
 
@@ -124,24 +127,34 @@ test("a slow room refresh is not sent again before it ends", () => {
   expect(host.calls("list_gossips").length).toBe(2);
 });
 
-test("a new daemon of the room resets the cursor", () => {
+test("a new daemon of the room gets the cursor of the old one, which names that daemon", () => {
   const host = started(7);
   host.tick(4000);
-  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [], current_seq: 50 }));
-  expect(host.inbox.room().cursor).toBe(50);
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [], current_cursor: at(50) }));
+  expect(host.inbox.room().cursor).toBe(at(50));
   host.tick(11000);
   host.reply(host.calls("list_gossips").at(-1)!, host.tool({ room: { gossip: "g1", name: "room", nickname: "me", peer_count: 1, pid: 8 } }));
-  expect(host.inbox.room().cursor).toBe(0);
+  expect(host.inbox.room().cursor).toBe(at(50));
 });
 
-test("the reply of the old daemon does not move the reset cursor", () => {
+test("the reply of the old daemon does not move the cursor", () => {
   const host = started(7);
   host.tick(4000);
   const stale = host.calls("fetch_messages")[0];
   host.deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: host.tool({ room: { gossip: "g1", pid: 8 } }) });
-  host.reply(stale, host.tool({ messages: [], current_seq: 50 }));
-  expect(host.inbox.room().cursor).toBe(0);
+  host.reply(stale, host.tool({ messages: [], current_cursor: at(50) }));
+  expect(host.inbox.room().cursor).toBe("start");
   expect(host.inbox.room().inFlight).toBe(false);
+});
+
+test("an event of the new daemon is not fetched again when its pid comes later", () => {
+  const host = started(7);
+  host.tick(4000);
+  // Daemon 8 took the place of daemon 7 and answers this poll, and the page does not know it yet.
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [{ type: "msg", display: "hi" }], current_cursor: at(900) }));
+  host.deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: host.tool({ room: { gossip: "g1", pid: 8 } }) });
+  host.tick(4000);
+  expect(host.calls("fetch_messages").at(-1)!.params.arguments.after).toBe(at(900));
 });
 
 test("the first poll of a joined room counts when list_gossips names its pid meanwhile", () => {
@@ -151,16 +164,16 @@ test("the first poll of a joined room counts when list_gossips names its pid mea
   host.deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: host.tool({ gossip: "g1", name: "room" }) });
   const first = host.calls("fetch_messages")[0];
   host.reply(refresh, host.tool({ room: { gossip: "g1", name: "room", pid: 7 } }));
-  host.reply(first, host.tool({ messages: [{ type: "msg", display: "hi" }], current_seq: 1 }));
+  host.reply(first, host.tool({ messages: [{ type: "msg", display: "hi" }], current_cursor: at(1) }));
   expect(host.inbox.room().rows.length).toBe(1);
-  expect(host.inbox.room().cursor).toBe(1);
+  expect(host.inbox.room().cursor).toBe(at(1));
 });
 
 test("handing a task leg to the chat names its task id", () => {
   const host = started();
   host.tick(4000);
   const task = { event: "task", display: "task message a -> b: hi", task_id: "t-42" };
-  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [task], current_seq: 3 }));
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [task], current_cursor: at(3) }));
   const row = host.inbox.room().rows[0];
   host.inbox.handleInChat(row.key);
   const handed = host.posted.filter((message) => message.method === "ui/message");
@@ -178,7 +191,7 @@ test("the hint hides when the room on screen goes away", () => {
   host.reply(host.posted[0], {});
   host.reply(host.calls("list_gossips")[0], host.tool({ room: { gossip: "g1", pid: 7 } }));
   host.tick(4000);
-  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [{ type: "msg", display: "hi" }], current_seq: 1 }));
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [{ type: "msg", display: "hi" }], current_cursor: at(1) }));
   expect(host.elements.hint.hidden).toBe(false);
   host.tick(11000);
   host.reply(host.calls("list_gossips").at(-1)!, host.tool({ room: null }));
@@ -188,14 +201,14 @@ test("the hint hides when the room on screen goes away", () => {
 test("a room that a leave and a join replaced starts empty, and a late reply of the old one is dropped", () => {
   const host = started(7);
   host.tick(4000);
-  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [{ type: "msg", display: "old" }], current_seq: 9 }));
+  host.reply(host.calls("fetch_messages")[0], host.tool({ messages: [{ type: "msg", display: "old" }], current_cursor: at(9) }));
   host.tick(4000);
   const late = host.calls("fetch_messages").at(-1)!;
   host.tick(7000);
   host.reply(host.calls("list_gossips").at(-1)!, host.tool({ room: { gossip: "g2", name: "next", pid: 11 } }));
-  host.reply(late, host.tool({ messages: [{ type: "msg", display: "late" }], current_seq: 12 }));
+  host.reply(late, host.tool({ messages: [{ type: "msg", display: "late" }], current_cursor: at(12) }));
   expect(host.inbox.room().gossip).toBe("g2");
   expect(host.inbox.room().rows.length).toBe(0);
-  expect(host.inbox.room().cursor).toBe(0);
+  expect(host.inbox.room().cursor).toBe("start");
   expect(host.calls("fetch_messages").every((message) => !("gossip" in message.params.arguments))).toBe(true);
 });

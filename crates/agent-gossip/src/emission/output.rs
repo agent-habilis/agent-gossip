@@ -1,6 +1,8 @@
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use habilis_network::embed::{JoinStall, NameRefusal};
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, MessageKind, Nickname};
 use tokio::sync::mpsc;
@@ -36,6 +38,7 @@ pub(crate) enum Output {
         mode: OutputMode,
         filter_self: bool,
         tap: Option<SurfacedTap>,
+        stall_turn_given: Arc<AtomicBool>,
     },
     /// Push structured events into an in-process channel (the api
     /// facade / tests). Mode-agnostic: every event is captured.
@@ -46,6 +49,7 @@ pub(crate) enum Output {
     Capture {
         tx: UnboundedSender<OutputEvent>,
         tap: Option<SurfacedTap>,
+        stall_turn_given: Arc<AtomicBool>,
     },
 }
 
@@ -100,6 +104,7 @@ impl Output {
             mode,
             filter_self,
             tap: None,
+            stall_turn_given: Arc::default(),
         }
     }
 
@@ -114,13 +119,25 @@ impl Output {
     pub(crate) fn set_tap(self, tap: SurfacedTap) -> Self {
         match self {
             Output::Stream {
-                mode, filter_self, ..
+                mode,
+                filter_self,
+                stall_turn_given,
+                ..
             } => Output::Stream {
                 mode,
                 filter_self,
                 tap: Some(tap),
+                stall_turn_given,
             },
-            Output::Capture { tx, .. } => Output::Capture { tx, tap: Some(tap) },
+            Output::Capture {
+                tx,
+                stall_turn_given,
+                ..
+            } => Output::Capture {
+                tx,
+                tap: Some(tap),
+                stall_turn_given,
+            },
         }
     }
 
@@ -130,12 +147,17 @@ impl Output {
             mode: OutputMode::Silent,
             filter_self: false,
             tap: None,
+            stall_turn_given: Arc::default(),
         }
     }
 
     /// Capture every event into `tx` (the library API / in-process tests).
     pub(crate) fn capture(tx: UnboundedSender<OutputEvent>) -> Self {
-        Self::Capture { tx, tap: None }
+        Self::Capture {
+            tx,
+            tap: None,
+            stall_turn_given: Arc::default(),
+        }
     }
 
     fn filters_self(&self) -> bool {
@@ -402,14 +424,38 @@ impl Output {
 
     /// Print an error line.
     pub(crate) fn error(&self, message: &str) {
-        if let Some(nickname) = nickname_held_key(message) {
-            self.dispatch(|| OutputEvent::NicknameHeld {
-                nickname: nickname.to_owned(),
-            });
-        }
         self.dispatch(|| OutputEvent::Error {
             message: message.to_owned(),
         });
+    }
+
+    pub(crate) fn superseded(&self, nickname: &str, run: u64, state_file: Option<&Path>) {
+        self.dispatch(|| OutputEvent::Superseded {
+            nickname: nickname.to_owned(),
+            run,
+            state_file: state_file.map(Path::to_path_buf),
+        });
+    }
+
+    /// Print that peers refuse our nickname.
+    pub(crate) fn nickname_held(&self, refusal: &NameRefusal) {
+        self.dispatch(|| OutputEvent::NicknameHeld {
+            nickname: refusal.nickname.to_string(),
+            advice: refusal.to_string(),
+        });
+    }
+
+    /// Print why this node has no link to a member yet. The first cause that asks for an act gives
+    /// the agent of a plugin its 1 turn.
+    pub(crate) fn join_stalled(&self, cause: JoinStall, topic: bool) {
+        let (Self::Stream {
+            stall_turn_given, ..
+        }
+        | Self::Capture {
+            stall_turn_given, ..
+        }) = self;
+        let turn = asks_for_an_act(cause, topic) && !stall_turn_given.swap(true, Ordering::Relaxed);
+        self.dispatch(|| OutputEvent::JoinStalled { cause, topic, turn });
     }
 
     /// Emit the result of an `agent-gossip ping` round: per-peer RTT, plus how
@@ -497,7 +543,10 @@ mod tests {
     /// `A2aApp::drain_surfaced_ring`, as the event loop does it.
     fn ring_after(count: usize, channel: Channel, kind: &MessageKind) -> Vec<SurfacedEvent> {
         let (live_tx, _live) = unbounded_channel();
-        let mut app = A2aApp::new_with_io(SurfacedIo::new(Output::capture(live_tx)));
+        let mut app = A2aApp::new_with_io(
+            SurfacedIo::new(Output::capture(live_tx)),
+            crate::runtime_base(),
+        );
         for turn in 0..count {
             app.output.emit(change(channel, kind.clone()));
             // The loop drains the tap at each turn, so a burst never passes the tap cap here.
@@ -614,6 +663,23 @@ mod tests {
     }
 }
 
+/// Whether the cause of a stall asks the agent of a plugin to do something.
+#[expect(
+    clippy::match_same_arms,
+    reason = "each cause that the engine has today is named"
+)]
+fn asks_for_an_act(cause: JoinStall, topic: bool) -> bool {
+    match cause {
+        JoinStall::NoRelay | JoinStall::NoPath => true,
+        // This node can be the first member of a topic.
+        JoinStall::NobodyAnswered => !topic,
+        // The node keeps trying by itself.
+        JoinStall::HolderFull => false,
+        // A cause of a newer engine: silence is the worse error.
+        _ => true,
+    }
+}
+
 /// The line that the poll path gives for `event`, on stdout: the stream shows the same JSON as the poll.
 fn print_json_line(event: &OutputEvent) {
     if let Some(line) = simple_event::event_json(event) {
@@ -621,44 +687,20 @@ fn print_json_line(event: &OutputEvent) {
     }
 }
 
-/// The nickname that the gate's error names as held by another member, if `line` is that error.
-/// A caller matches the event on the stable key `nickname_held`, not on these words.
-pub(crate) fn nickname_held_key(line: &str) -> Option<&str> {
-    line.strip_prefix("The nickname ")?
-        .split_once(" is held by another member")
-        .map(|(nickname, _)| nickname)
-}
-
 #[cfg(test)]
 mod nickname_held_tests {
-    /// The gate's error names the held nickname with a stable key, so an agent can match the
-    /// event on the key and not on the words.
-    #[test]
-    fn the_gate_error_maps_to_the_nickname_held_key() {
-        let line = "The nickname calm-otter is held by another member with another key. The two nodes do not accept the frames of each other";
-        assert_eq!(
-            super::nickname_held_key(line),
-            Some("calm-otter"),
-            "the held nickname is read from the engine's gate error"
-        );
-        assert_eq!(
-            super::nickname_held_key("some other error"),
-            None,
-            "other errors are not this event"
-        );
-    }
-
     /// The line keeps the key order that the manual shows.
     #[test]
     fn the_nickname_held_line_has_the_documented_key_order() {
         let line = super::super::simple_event::event_json(&super::OutputEvent::NicknameHeld {
             nickname: "calm-otter".to_owned(),
+            advice: "A peer does not accept your nickname calm-otter.".to_owned(),
         })
         .expect("the event has a JSON line");
         assert_eq!(
             line,
-            r#"{"event":"nickname_held","nickname":"calm-otter","display":"`calm-otter` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one","is_visible":true}"#,
-            "the keys come as event, nickname, display"
+            r#"{"event":"nickname_held","nickname":"calm-otter","display":"A peer does not accept your nickname calm-otter.","is_visible":true}"#,
+            "the keys come as event, nickname, display, is_visible"
         );
     }
 
@@ -667,6 +709,7 @@ mod nickname_held_tests {
     fn the_nickname_held_line_has_a_display_line() {
         let line = super::super::simple_event::event_json(&super::OutputEvent::NicknameHeld {
             nickname: "calm-otter".to_owned(),
+            advice: "Another node uses your nickname calm-otter.".to_owned(),
         })
         .expect("the event has a JSON line");
         let value: serde_json::Value =

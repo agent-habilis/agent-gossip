@@ -5,6 +5,7 @@ use clap::Parser;
 use habilis_network::protocol::{MeshId, Nickname};
 
 use super::poll_identity::PollIdentity;
+use crate::a2a::after::After;
 
 #[derive(Parser, Debug)]
 pub(crate) struct PollOpts {
@@ -23,12 +24,12 @@ pub(crate) struct PollOpts {
     #[arg(long, value_name = "PATH", conflicts_with_all = ["gossip", "nickname"])]
     pub state_file: Option<std::path::PathBuf>,
 
-    /// Debug/recovery read: only return events surfaced after this sequence
-    /// number, without touching the daemon's read cursor. Hidden — a plain
-    /// `poll` tracks the cursor for you (it serves everything not yet read
+    /// Debug/recovery read: only return events surfaced after this cursor, or
+    /// from the first event that the daemon holds with `start`, without touching the daemon's read cursor.
+    /// Hidden — a plain `poll` tracks the cursor for you (it serves everything not yet read
     /// and remembers where you are).
     #[arg(long, hide = true)]
-    pub after: Option<u64>,
+    pub after: Option<After>,
 
     /// Block until an unserved event arrives (long-poll) — the receive bell.
     /// Parks until the daemon holds a waking event it has not yet served to a
@@ -41,12 +42,19 @@ pub(crate) struct PollOpts {
     pub long: bool,
 
     /// A plugin's push watch: wait up to one daemon park (~60s) for the events this session has
-    /// not confirmed, print them once as `{"events":[...],"tasks":[...]}`, and exit. `tasks` is the
+    /// not confirmed, print them once as `{"events":[...],"confirm":...,"tasks":[...]}`, and exit.
+    /// `confirm` is the cursor for `ack --through`, or `null` with nothing to confirm. `tasks` is the
     /// daemon's task list, which a plugin draws as it is. An event shown before comes back only
     /// while it is a turn still to deliver, with `"repeat":true`. Confirm a delivered turn with
     /// `agent-gossip ack`. `events` is empty when the park ends quietly or another watch replaced
     /// this one. Prints `{"shutdown":true}` when the daemon stops.
     #[arg(long, hide = true, conflicts_with_all = ["after", "long"])]
+    pub push: bool,
+
+    /// Wait one daemon park (~60s), then print a notice that tells the agent to restart its session,
+    /// and exit. It asks the daemon for nothing: a plugin that passes this flag does not read the
+    /// answers of this program.
+    #[arg(long, hide = true, conflicts_with_all = ["after", "long", "push"])]
     pub watch: bool,
 
     /// Wait this many seconds before the bell starts listening. The bell
@@ -245,13 +253,35 @@ mod tests {
             "--nickname",
             "calm-fox",
             "--after",
-            "41",
+            "000000000000001f.41",
         ])
         .expect("hidden flag parses");
         let Commands::Poll { options } = cli.command else {
             panic!("expected poll");
         };
-        assert_eq!(options.after, Some(41), "the hidden --after flag is kept");
+        assert_eq!(
+            options.after,
+            "000000000000001f.41".parse().ok(),
+            "the hidden --after flag is kept"
+        );
+    }
+
+    #[test]
+    fn after_takes_start_or_a_cursor_and_no_bare_number() {
+        let after = |value| {
+            parse(&[
+                "agent-gossip",
+                "poll",
+                "--gossip",
+                "abc",
+                "--nickname",
+                "calm-fox",
+                "--after",
+                value,
+            ])
+        };
+        assert!(after("start").is_ok(), "start is the first event held");
+        assert!(after("41").is_err(), "a number names no daemon");
     }
 
     #[test]

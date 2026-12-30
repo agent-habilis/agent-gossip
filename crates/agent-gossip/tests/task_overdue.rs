@@ -75,8 +75,7 @@ fn a_worker_that_checks_in_is_not_reported_and_does_not_wake_the_sender() {
     let (rang_tx, rang) = mpsc::channel();
     let (poll_mesh, poll_nickname) = (mesh.clone(), alice.nickname.clone());
     std::thread::spawn(move || {
-        let (events, _took) = common::cli_poll_long(&poll_mesh, &poll_nickname, None);
-        let _ = rang_tx.send(events);
+        let _ = rang_tx.send(common::cli_poll_long(&poll_mesh, &poll_nickname, None));
     });
 
     // Four intervals of 2 s: the silent worker above is reported within two.
@@ -93,9 +92,10 @@ fn a_worker_that_checks_in_is_not_reported_and_does_not_wake_the_sender() {
         step += 1;
         std::thread::sleep(Duration::from_millis(700));
     }
+    let woke = rang.try_recv();
     assert!(
-        matches!(rang.try_recv(), Err(mpsc::TryRecvError::Empty)),
-        "a routine check-in must not wake the sender's bell"
+        matches!(woke, Err(mpsc::TryRecvError::Empty)),
+        "a routine check-in must not wake the sender's bell; the poll ended with {woke:?}"
     );
     seen.push_str(&common::cli_poll(&mesh, &alice.nickname, None));
     assert!(
@@ -109,7 +109,7 @@ fn a_worker_that_checks_in_is_not_reported_and_does_not_wake_the_sender() {
 
     // A check-in that moves the progress into another quarter wakes the sender.
     common::CliWorker::new(&mesh, &bob.nickname).checkin(&task_id, "half way there", "55");
-    let events = rang
+    let (events, _took) = rang
         .recv_timeout(Duration::from_secs(15))
         .expect("a quarter move must ring the sender's bell");
     assert!(
@@ -304,8 +304,7 @@ fn an_alarm_about_a_worker_waiting_on_its_user_does_not_ring_the_bell() {
     let (rang_tx, rang) = mpsc::channel();
     let (poll_mesh, poll_nickname) = (mesh.clone(), alice.nickname.clone());
     std::thread::spawn(move || {
-        let (events, _took) = common::cli_poll_long(&poll_mesh, &poll_nickname, None);
-        let _ = rang_tx.send(events);
+        let _ = rang_tx.send(common::cli_poll_long(&poll_mesh, &poll_nickname, None));
     });
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -317,9 +316,10 @@ fn an_alarm_about_a_worker_waiting_on_its_user_does_not_ring_the_bell() {
         seen.contains("\"waiting\":\"user\"") && seen.contains("waiting on user"),
         "the alarm must say that the worker waits on its user, got:\n{seen}"
     );
+    let woke = rang.try_recv();
     assert!(
-        matches!(rang.try_recv(), Err(mpsc::TryRecvError::Empty)),
-        "an alarm about a worker that waits on its user must not ring the bell"
+        matches!(woke, Err(mpsc::TryRecvError::Empty)),
+        "an alarm about a worker that waits on its user must not ring the bell; the poll ended with {woke:?}"
     );
     // The poll was parked all along, and a waking event rings it: the silence above is not a
     // poll that had already ended.

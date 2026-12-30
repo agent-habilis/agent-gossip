@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -10,6 +10,7 @@ use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
+use habilis_network::runtime::SendError;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -30,11 +31,12 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, ipc_command, node,
+    task_record, tuning,
 };
+use crate::api::advertiser::Advertiser;
 use crate::cli::daemon_ownership::DaemonOwnership;
-use crate::emission::{Output, OutputEvent, SurfacedTap};
+use crate::emission::{self, Output, OutputEvent, SurfacedTap};
 
 /// The tapped `Output` plus its surfaced-event receiver — the app's slice of the
 /// daemon's surfacing plumbing, assembled by the caller (CLI / api / MCP) from
@@ -55,6 +57,10 @@ pub(crate) struct Startup {
     /// Set when the engine emits `Ready`, so that the daemon can tell an error of its start from an
     /// error of its run. The sink is owned by the engine, and the starter reads the flag.
     pub(crate) ready_seen: Arc<AtomicBool>,
+    /// The sink is that of a CLI daemon, which says on its stderr that its start waits.
+    pub(crate) cli_daemon: bool,
+    /// The state file that the daemon was started with, which a replaced session names to take its member back.
+    pub(crate) state_file: Option<PathBuf>,
 }
 
 /// Renders `Ready` with this product's startup diagnostics attached, and passes
@@ -77,12 +83,30 @@ impl habilis_network::embed::NodeSink for StartupSink {
         } = &event
         {
             self.startup.ready_seen.store(true, Ordering::Release);
-            self.output.ready(crate::emission::ReadyParams {
+            self.output.ready(emission::ReadyParams {
                 mesh,
                 name,
                 nickname,
                 a2a_port: self.startup.a2a_port,
             });
+            return;
+        }
+        if let NodeEvent::Superseded { nickname, run } = &event {
+            let state_file = self.startup.state_file.as_deref();
+            self.output.superseded(nickname.as_str(), *run, state_file);
+            return;
+        }
+        if self.startup.cli_daemon
+            && let NodeEvent::WaitsForEarlierRun { held } = &event
+        {
+            use std::io::Write as _;
+
+            // A failed write of this line has no other place to go.
+            drop(writeln!(
+                std::io::stderr(),
+                "{}",
+                emission::wait_line(*held)
+            ));
             return;
         }
         self.output.emit(event);
@@ -146,6 +170,9 @@ pub(crate) struct A2aApp {
     /// and kept for the process lifetime so its address stays stable while we're
     /// alive to serve. `None` until the first offload; closed on shutdown.
     pub blob_server: Option<BlobServer>,
+    /// The runtime base of the node of this app. A file that the node makes goes here: the base of
+    /// the process can be another one.
+    pub runtime_base: PathBuf,
     /// Blob groups of openings that never reached a worker, for the next task sweep to evict. A
     /// group is named by its task, whose record the call took back. Bounded by
     /// `ORPHAN_BLOBS_CAP`: past it the oldest is forgotten, and the caps of the blob store evict
@@ -174,6 +201,11 @@ pub(crate) struct A2aApp {
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
     task_list: Option<TaskListFile>,
+    /// See [`Startup::state_file`].
+    named_state_file: Option<PathBuf>,
+    /// The task that lists the mesh of `create --advertise` in a directory. It ends at the shutdown of the app: a
+    /// run that left its mesh, by a quit or because a newer run replaced it, lists it no more.
+    pub(crate) advertiser: Option<Advertiser>,
     /// The a2a layer's concrete render sink (the tapped `Output`). Used for
     /// a2a-specific surfacings (`print_task` / `task_message` / `print_message`
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
@@ -286,26 +318,33 @@ impl A2aApp {
     /// — for unit tests that drive handlers without a live event loop.
     #[cfg(test)]
     pub(crate) fn new() -> Self {
-        Self::with_surfacing(Output::silent(), None)
+        Self::with_surfacing(Output::silent(), crate::runtime_base(), None)
     }
 
     /// Build the a2a-application state wired to a live surfacing tap: the tapped
     /// `Output` for a2a renders and the receiver drained into the ring.
-    pub(crate) fn new_with_io(io: SurfacedIo) -> Self {
+    pub(crate) fn new_with_io(io: SurfacedIo, runtime_base: PathBuf) -> Self {
         let SurfacedIo {
             output,
             surfaced_rx,
             tap,
-            // Consumed by `sink()`, which the caller already built.
-            startup: _,
+            startup,
         } = io;
-        Self::with_surfacing(output, Some((surfaced_rx, tap)))
+        let mut app = Self::with_surfacing(output, runtime_base, Some((surfaced_rx, tap)));
+        app.named_state_file = startup.state_file;
+        app
+    }
+
+    /// The words of `refusal` for the agent of this node.
+    pub(crate) fn refusal(&self, refusal: &SendError, nickname: &Nickname) -> String {
+        ipc_command::refusal_text(refusal, nickname.as_str(), self.named_state_file.as_deref())
     }
 
     /// `tap` is the receiver and the sender of the surfacing tap, `None` for a detached test
     /// `A2aApp` that has no live loop to drain it.
     fn with_surfacing(
         output: Output,
+        runtime_base: PathBuf,
         tap: Option<(mpsc::Receiver<OutputEvent>, SurfacedTap)>,
     ) -> Self {
         let (surfaced_rx, surfaced_tap) = tap.unzip();
@@ -315,6 +354,7 @@ impl A2aApp {
             surfaced_chat: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             a2a_waiters: Vec::new(),
             blob_server: None,
+            runtime_base,
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
             unconfirmed_cancels: UnconfirmedCancels::default(),
@@ -324,6 +364,8 @@ impl A2aApp {
             member: None,
             ownership: DaemonOwnership::default(),
             task_list: None,
+            named_state_file: None,
+            advertiser: None,
             output,
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),
@@ -1122,9 +1164,29 @@ mod tests {
         );
     }
 
+    /// 2 daemons with 1 name in their cursors would take the cursors of each other.
+    #[test]
+    fn a_new_app_draws_its_daemon_id() {
+        let first_cursor = || {
+            let mut app = super::A2aApp::new_with_io(
+                super::SurfacedIo::new(Output::silent()),
+                crate::runtime_base(),
+            );
+            app.output.peer_return(&Nickname::from("alice"), &bob_key());
+            app.drain_surfaced_ring();
+            let events = app.surfaced.poll_since(None).events;
+            events.first().expect("the event is in the ring").cursor
+        };
+        let (first, second) = (first_cursor(), first_cursor());
+        assert_ne!(first.daemon(), second.daemon(), "{first} and {second}");
+    }
+
     #[test]
     fn the_ring_gets_one_marker_that_counts_the_events_the_tap_dropped() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         for _ in 0..10 * tuning::SURFACED_TAP_CAP {
             app.output.peer_return(&Nickname::from("alice"), &bob_key());
         }
@@ -1792,7 +1854,10 @@ mod tests {
     /// question reaches the sender as a `task_gap` that carries the text of the question.
     #[test]
     fn a_snapshot_that_moves_the_task_into_a_question_raises_a_task_gap() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         let task_id = dispatch_opening(&mut app, "corr-gap");
         let reply = serde_json::json!({
             "result": {
@@ -1819,11 +1884,13 @@ mod tests {
             .filter_map(|item| match &item.event {
                 OutputEvent::TaskGap { notice } => Some(notice.text.clone()),
                 OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Superseded { .. }
                 | OutputEvent::Ready { .. }
                 | OutputEvent::Message { .. }
                 | OutputEvent::Presence { .. }
                 | OutputEvent::PeerTimeout { .. }
                 | OutputEvent::PeerReturn { .. }
+                | OutputEvent::JoinStalled { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
                 | OutputEvent::Error { .. }
@@ -1848,7 +1915,10 @@ mod tests {
     /// and a second answer that shows the same end (a repair of the same seq) adds nothing.
     #[test]
     fn an_approved_answer_that_overtakes_the_end_raises_one_quiet_notice() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         let task_id = dispatch_opening(&mut app, "corr-approve");
         if let Some(rec) = app.tasks.get_mut(&task_id) {
             rec.phase = TaskPhase::Approved;
@@ -1874,11 +1944,13 @@ mod tests {
                     Some((notice.state, notice.approved, node::wakes(&item.event)))
                 }
                 OutputEvent::NicknameHeld { .. }
+                | OutputEvent::Superseded { .. }
                 | OutputEvent::Ready { .. }
                 | OutputEvent::Message { .. }
                 | OutputEvent::Presence { .. }
                 | OutputEvent::PeerTimeout { .. }
                 | OutputEvent::PeerReturn { .. }
+                | OutputEvent::JoinStalled { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
                 | OutputEvent::Error { .. }
@@ -2123,7 +2195,10 @@ mod tests {
     /// no `task_timeout` may name it.
     #[test]
     fn a_peer_that_left_takes_the_record_of_its_opening_without_a_task_timeout() {
-        let mut app = super::A2aApp::new_with_io(super::SurfacedIo::new(Output::silent()));
+        let mut app = super::A2aApp::new_with_io(
+            super::SurfacedIo::new(Output::silent()),
+            crate::runtime_base(),
+        );
         let task_id = dispatch_opening(&mut app, "corr-left");
         app.tasks.insert(
             TaskId::random(),

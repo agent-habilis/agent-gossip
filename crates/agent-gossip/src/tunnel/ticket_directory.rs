@@ -27,7 +27,7 @@ use super::a2a_ticket::A2aTicket;
 use crate::a2a::status_update_params;
 use crate::api::advertiser::Advertiser;
 use crate::api::directory::Collector;
-use crate::api::{MeshSession, directory as api_directory, event_sink};
+use crate::api::{DirectoryRoute, MeshSession, directory as api_directory, event_sink};
 
 /// Upper bound on live listings — the directory is an open public mesh, so a
 /// flood of hostile ads must not grow the picker without bound.
@@ -159,7 +159,7 @@ impl TicketListings {
 }
 
 /// Advertise `ad` into `directory` on a timer, reachable over `lookups`. The
-/// task runs until the caller drops the returned guard. A directory-join
+/// task runs until the caller stops or drops the returned guard. A directory-join
 /// failure logs and ends the task — the bridge keeps serving, just unlisted.
 ///
 /// # Errors
@@ -172,12 +172,14 @@ pub(crate) fn spawn_ticket_advertiser(
     // Validate/render once, eagerly — a bad label errors at spawn, not silently
     // every tick.
     let body = ad.to_body()?;
-    Ok(Advertiser::spawn(api_directory::advertise(
+    let route = DirectoryRoute {
         directory,
         lookups,
-        crate::runtime_base(),
-        move || body.clone(),
-    )))
+        base: crate::runtime_base(),
+    };
+    Ok(Advertiser::spawn(move |stopped| {
+        api_directory::advertise(route, move || body.clone(), stopped)
+    }))
 }
 
 /// A ticket-directory change observed by a [`TicketDirectory`].

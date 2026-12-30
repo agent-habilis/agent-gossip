@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, jest, mock, test } from 'bun:test';
 
 import { cellWidth, truncate } from '../agent-gossip/gossip-core';
 
+/** A cursor of the mock daemon: the event `seq` of it. */
+const at = (seq: number) => `000000000000000a.${seq}`;
+
 // The extension runs inside pi; the test stands in for pi's packages, so it needs no install.
 class Container {
   children: unknown[] = [];
@@ -119,7 +122,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-const isWatch = (args: string[]) => args[0] === 'poll' && args.includes('--watch');
+const isWatch = (args: string[]) => args[0] === 'poll' && args.includes('--push');
 const parked = (signal: AbortSignal | undefined) =>
   new Promise<ExecResult>((resolve) => signal?.addEventListener('abort', () => resolve(failed), { once: true }));
 
@@ -179,9 +182,9 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
     if (!isWatch(args)) return ok({});
     longPolls += 1;
     // The daemon shows the gap once; the next watch marks it as a repeat.
-    if (longPolls === 1) return ok({ events: [{ event: 'gap', missed_before: 9 }] });
+    if (longPolls === 1) return ok({ events: [{ event: 'gap', missed_before: at(9) }], confirm: at(8) });
     if (longPolls === 2) {
-      return ok({ events: [{ event: 'gap', missed_before: 9, repeat: true }, { seq: 9, event: 'message', author: 'p', body: 'hi', wakes: true }] });
+      return ok({ events: [{ event: 'gap', missed_before: at(9), repeat: true }, { cursor: at(9), event: 'message', author: 'p', body: 'hi', wakes: true }], confirm: at(9) });
     }
     return parked(signal);
   });
@@ -189,12 +192,12 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
     await harness.start();
     await advance(0);
     const lines = harness.entries.map((entry) => JSON.stringify(entry.data));
-    expect(lines.filter((line) => line.includes('the events before seq 9 were lost')), 'one line for the loss').toHaveLength(1);
+    expect(lines.filter((line) => line.includes('some older events were lost')), 'one line for the loss').toHaveLength(1);
     expect(
       harness.sent.map((message) => message.content),
       'the event after the gap still wakes the agent',
     ).toEqual(['💬 in #gap, <p>: hi']);
-    expect(acks, 'the gap alone is confirmed up to the seq before it, then the turn').toEqual(['8', '9']);
+    expect(acks, 'the gap alone is confirmed up to the seq before it, then the turn').toEqual([at(8), at(9)]);
   } finally {
     await harness.stop();
   }
@@ -255,7 +258,7 @@ test('a watcher whose room left and came back stops, and leaves its successor th
     await harness.toolResult('join_gossip');
     await advance(0);
     expect(answers, 'the successor is polling next to the old poll').toHaveLength(2);
-    const message = ok({ events: [{ seq: 1, event: 'message', author: 'p', body: 'hi', wakes: true }] });
+    const message = ok({ events: [{ cursor: at(1), event: 'message', author: 'p', body: 'hi', wakes: true }], confirm: at(1) });
     for (const answer of answers.splice(0)) answer(message);
     await advance(0);
     expect(harness.sent, 'one push for one message').toHaveLength(1);
@@ -277,7 +280,7 @@ test('a brief is pushed with no seed and confirmed once pi took it', async () =>
     }
     if (isWatch(args)) {
       watches += 1;
-      if (watches === 1) return ok({ events: [{ seq: 1, event: 'message', author: 'q', body: 'brief', wakes: true }] });
+      if (watches === 1) return ok({ events: [{ cursor: at(1), event: 'message', author: 'q', body: 'brief', wakes: true }], confirm: at(1) });
       return parked(signal);
     }
     return ok({});
@@ -288,7 +291,7 @@ test('a brief is pushed with no seed and confirmed once pi took it', async () =>
     expect(harness.sent.map((message) => message.content), 'the first brief reaches the agent').toEqual([
       '💬 in #newgossip001, <q>: brief',
     ]);
-    expect(acks, 'the daemon marks it read once pi queued the turn').toEqual(['1']);
+    expect(acks, 'the daemon marks it read once pi queued the turn').toEqual([at(1)]);
   } finally {
     await harness.stop();
   }

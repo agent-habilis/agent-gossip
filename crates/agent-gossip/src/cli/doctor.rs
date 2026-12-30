@@ -7,11 +7,13 @@ use anstyle::{AnsiColor, Style};
 use anyhow::Result;
 use habilis_network::net::{self, NetworkCapability};
 use habilis_network::protocol::{LockedMesh, Mesh, MeshId, RelayChoice};
+use habilis_network::runtime::Departure;
 use habilis_network::util::logs;
 use serde::Serialize;
 
 use super::agent::{self, AgentState};
 use super::args::{DoctorOpts, OutputFormat};
+use super::info_response::SilentSocket;
 use super::plug_bin::PlugBin;
 use super::{base_check, info_response};
 use crate::status as output;
@@ -330,17 +332,32 @@ fn capability_checks(capability: &NetworkCapability) -> Vec<Check> {
 }
 
 async fn active_meshes_section() -> Section {
+    let scan = info_response::scan_daemons().await;
     let mut checks = Vec::new();
-    for info in info_response::live_daemons().await {
-        let detail = format!(
-            "{} · <{}> · {} {}",
-            info.gossip,
-            info.nickname,
-            info.peer_count,
-            plural(info.peer_count, "member", "members"),
-        );
-        checks.push(Check::new(&format!("#{}", info.name), Verdict::Ok, &detail));
+    for info in scan.live {
+        let (verdict, state) = match info.superseded_by {
+            Some(_) => (
+                Verdict::Warn,
+                "replaced by a newer session, leave it".to_owned(),
+            ),
+            None => (
+                Verdict::Ok,
+                format!(
+                    "{} {}",
+                    info.peer_count,
+                    plural(info.peer_count, "member", "members")
+                ),
+            ),
+        };
+        let detail = format!("{} · <{}> · {state}", info.gossip, info.nickname);
+        checks.push(Check::new(&format!("#{}", info.name), verdict, &detail));
     }
+    checks.extend(scan.mute.iter().map(mute_daemon_check));
+    checks.extend(
+        scan.departing
+            .iter()
+            .map(|(socket, departure)| departing_daemon_check(socket, *departure)),
+    );
     if checks.is_empty() {
         checks.push(Check::bare(
             "no active gossips on this machine",
@@ -351,6 +368,34 @@ async fn active_meshes_section() -> Section {
         title: "Active gossips".to_owned(),
         checks,
     }
+}
+
+/// A daemon that does not answer runs no command of its gossip until its process ends.
+fn mute_daemon_check(mute: &SilentSocket) -> Check {
+    silent_daemon_check(mute, Verdict::Fail, "the daemon does not answer")
+}
+
+/// A daemon that says why it answers nobody, for as long as that step may take.
+fn departing_daemon_check(socket: &SilentSocket, departure: Departure) -> Check {
+    let state = match departure {
+        Departure::Ends => "the daemon ends now",
+        Departure::Retires => "the daemon leaves the gossip for a newer session",
+    };
+    silent_daemon_check(socket, Verdict::Warn, state)
+}
+
+fn silent_daemon_check(socket: &SilentSocket, verdict: Verdict, state: &str) -> Check {
+    let names = info_response::names_of(&socket.path);
+    let label = names.map_or_else(
+        || socket.path.display().to_string(),
+        |(_, nickname)| format!("<{nickname}>"),
+    );
+    let which = socket.daemon.as_ref().map_or_else(
+        || socket.path.display().to_string(),
+        |daemon| format!("pid {} · {}", daemon.pid, daemon.gossip),
+    );
+    let detail = format!("{state} · {which}");
+    Check::new(&label, verdict, &detail)
 }
 
 // ---- Mode 2: per-mesh connection analysis ---------------------------------

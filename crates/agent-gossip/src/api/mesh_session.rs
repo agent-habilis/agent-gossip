@@ -9,13 +9,13 @@ use habilis_network::util::tuning::MAX_CONNECTIONS;
 use tokio::sync::{broadcast, mpsc};
 
 use super::a2a_call_params::{A2aCallParams, TaskArtifactParams, TaskStatusParams};
-use super::advertiser::Advertiser;
 use super::create_error::{CreateError, JoinError};
 use super::in_process_session::InProcessSession;
 use super::join_config::{CreateConfig, JoinConfig, TopicConfig};
 use super::session_error::SessionError;
 use super::spawn_env::{SpawnEnv, create_setup, join_setup, topic_setup};
 use crate::a2a::a2a_app::SurfacedIo;
+use crate::a2a::after::After;
 use crate::a2a::surfaced_event::PollBatch;
 use crate::emission::{Output, OutputEvent, PingPeer, capture_events};
 
@@ -58,8 +58,12 @@ impl MeshSession {
         base: PathBuf,
     ) -> Result<Self, JoinError> {
         let (output, events_rx) = capture_events::capture_events();
-        let (elc, io) = join_setup(config, output, base).await?;
-        Ok(Self::with_events(elc, io, None, events_rx))
+        let (elc, io) = join_setup(config, output, base.clone()).await?;
+        let env = SpawnEnv {
+            advertiser: None,
+            runtime_base: base,
+        };
+        Ok(Self::with_events(elc, io, env, events_rx))
     }
 
     /// Join a topic — a public mesh derived deterministically from
@@ -82,8 +86,12 @@ impl MeshSession {
         base: PathBuf,
     ) -> Result<Self, JoinError> {
         let (output, events_rx) = capture_events::capture_events();
-        let (elc, io) = topic_setup(config, output, base).await?;
-        Ok(Self::with_events(elc, io, None, events_rx))
+        let (elc, io) = topic_setup(config, output, base.clone()).await?;
+        let env = SpawnEnv {
+            advertiser: None,
+            runtime_base: base,
+        };
+        Ok(Self::with_events(elc, io, env, events_rx))
     }
 
     /// Create a new mesh and spawn its event loop in the background.
@@ -105,8 +113,12 @@ impl MeshSession {
         base: PathBuf,
     ) -> Result<Self, CreateError> {
         let (output, events_rx) = capture_events::capture_events();
-        let (elc, io, advertiser) = create_setup(config, output, base).await?;
-        Ok(Self::with_events(elc, io, advertiser, events_rx))
+        let (elc, io, advertiser) = create_setup(config, output, base.clone()).await?;
+        let env = SpawnEnv {
+            advertiser,
+            runtime_base: base,
+        };
+        Ok(Self::with_events(elc, io, env, events_rx))
     }
 
     /// Join an already-decoded [`Mesh`] with an explicit co-host policy —
@@ -141,11 +153,15 @@ impl MeshSession {
             // (see `tunnel::expose`), so there is no accept() loop to share.
             SetupParams::new(author, sink)
                 .max_connections(MAX_CONNECTIONS)
-                .runtime_base(base)
+                .runtime_base(base.clone())
                 .cohost(cohost),
         )
         .await?;
-        Ok(Self::with_env(elc, io, SpawnEnv { advertiser: None }, None))
+        let env = SpawnEnv {
+            advertiser: None,
+            runtime_base: base,
+        };
+        Ok(Self::with_env(elc, io, env, None))
     }
 
     /// The events presentation: a broadcast for inbound traffic plus the
@@ -154,10 +170,10 @@ impl MeshSession {
     fn with_events(
         elc: EventLoopConfig,
         io: SurfacedIo,
-        advertiser: Option<Advertiser>,
+        env: SpawnEnv,
         events_rx: mpsc::UnboundedReceiver<OutputEvent>,
     ) -> Self {
-        Self::with_env(elc, io, SpawnEnv { advertiser }, Some(events_rx))
+        Self::with_env(elc, io, env, Some(events_rx))
     }
 
     /// A session over a freshly-spawned [`InProcessSession`], with the captured
@@ -273,12 +289,12 @@ impl MeshSession {
         self.core.meta_get().await.map(|view| view.document)
     }
 
-    /// Poll the surfaced-event history after the `after` seq cursor (`None`
+    /// Poll the surfaced-event history after `after` (`None`
     /// for the full buffered window). Join-horizon filtered. A pull
     /// alternative to the [`MeshSession::messages`] live subscription that
     /// surfaces *every* event kind (chat, presence, task legs, and the
     /// transient `ping_report` / `peer_timeout` / … events), each tagged with
-    /// its surfacing `seq` — pass the last returned `seq` as the next `after`.
+    /// its cursor — pass the last returned `cursor` as the next `after`.
     ///
     /// `long` long-polls: when the buffer is empty, park the read up to the
     /// server cap (~60s), returning early on the first new event — an empty
@@ -286,14 +302,14 @@ impl MeshSession {
     /// again. `false` is the immediate read.
     ///
     /// Check `PollBatch::missed_before`: when
-    /// set, the cursor aged out of the ring and every event below that seq was
+    /// set, the cursor aged out of the ring and every event before it was
     /// lost. Re-baseline on the returned window.
     ///
     /// # Errors
     /// Fails if the event loop has stopped or dropped the response.
     pub async fn fetch(
         &self,
-        after: Option<u64>,
+        after: Option<After>,
         // true long-polls up to the server cap when the buffer is empty; false reads at once.
         long: bool,
     ) -> Result<PollBatch, SessionError> {

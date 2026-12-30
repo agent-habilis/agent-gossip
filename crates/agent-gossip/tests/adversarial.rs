@@ -18,6 +18,9 @@
 //! sent from the same node after the injection — so absence means "dropped",
 //! never "not yet arrived".
 
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use agent_gossip::a2a::status_update_params::Progress;
@@ -26,7 +29,7 @@ use agent_gossip::harness::test_key::{self, CraftedMsg, SliceParams};
 use agent_gossip::{Channel, OutputEvent};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, POLL};
-use habilis_network::protocol::AuthorKey;
+use habilis_network::protocol::{AuthorKey, PresenceSubtype};
 use habilis_network::util::tuning;
 use habilis_network::x25519_dalek::PublicKey;
 use serde_json::json;
@@ -510,6 +513,66 @@ async fn a_working_leg_with_no_text_or_progress_is_dropped() {
     attacker.leave().await;
 }
 
+/// 1 line each second from a thread of its own and from a task of the test runtime. A gap in the
+/// lines of 1 of the 2 says which of them stood still.
+struct Pulse {
+    stop: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Pulse {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let started = Instant::now();
+        // The log stamps this line, so the seconds of a pulse can be set beside the log.
+        tracing::info!("the pulses start");
+        std::thread::spawn(move || {
+            while !thread_stop.load(Ordering::Relaxed) {
+                println!("pulse of the thread at {:.1?}", started.elapsed());
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        let task = tokio::spawn(async move {
+            loop {
+                println!("pulse of the runtime at {:.1?}", started.elapsed());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        Self { stop, task }
+    }
+}
+
+impl Drop for Pulse {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.task.abort();
+    }
+}
+
+/// What each node holds at the moment of a failed wait. A call with no answer says that the loop of
+/// that node stands.
+async fn report_of(nodes: [&mut InProcNode; 2]) -> String {
+    use std::fmt::Write as _;
+
+    let limit = tuning::PING_WINDOW + Duration::from_secs(5);
+    let mut report = String::new();
+    for node in nodes {
+        let roster = tokio::time::timeout(limit, node.session.peers()).await;
+        let ping = tokio::time::timeout(limit, node.session.ping())
+            .await
+            .map(|answer| answer.map(Iterator::collect::<Vec<_>>));
+        let events = format!("{:#?}", node.events());
+        writeln!(
+            report,
+            "== {}\nroster: {roster:#?}\nping: {ping:#?}\nevents: {events}",
+            node.nickname
+        )
+        .expect("a write to a String does not fail");
+    }
+    report
+}
+
 /// A question of the worker that the overlay loses is repaired by the beat that follows: the beat
 /// repeats the seq of the last leg of the worker, which is above the one that the sender took in,
 /// so the sender asks the worker for its task, and the snapshot says that the task waits on an
@@ -518,6 +581,7 @@ async fn a_working_leg_with_no_text_or_progress_is_dropped() {
 async fn a_beat_repairs_a_question_that_the_overlay_lost() {
     let mut initiator = InProcNode::create("adv-gap").await;
     let mut worker = InProcNode::join(&initiator.mesh, "adv-gap-wrk").await;
+    let _pulse = Pulse::start();
     common::warm_up(&initiator, &mut [&mut worker]).await;
     let created = initiator.create_task(&worker.nickname, "the brief").await;
     let task_id: TaskId = created["result"]["task"]["id"]
@@ -563,11 +627,10 @@ async fn a_beat_repairs_a_question_that_the_overlay_lost() {
         if let Some(OutputEvent::TaskGap { notice }) = raised {
             break notice.clone();
         }
-        assert!(
-            Instant::now() < deadline,
-            "no beat repaired the lost question: {:#?}",
-            initiator.events()
-        );
+        if Instant::now() >= deadline {
+            let report = report_of([&mut initiator, &mut worker]).await;
+            panic!("no beat repaired the lost question\n{report}");
+        }
         tokio::time::sleep(POLL).await;
     };
     assert_eq!(
@@ -1624,4 +1687,65 @@ async fn cross_author_group_reuse_cannot_corrupt_a_genuine_body() {
     );
     victim.leave().await;
     attacker.leave().await;
+}
+
+/// A superseded node says goodbye for its old session. A peer that does not get the proof of the newer run (here:
+/// the peer that sends it, which reads none of its own frames) then drops that session at once, and not at its
+/// quiet timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_superseded_node_says_goodbye_to_a_peer_without_the_newer_proof() {
+    let mut observer = InProcNode::create("adv-superseded").await;
+    let mesh = observer.mesh.clone();
+    let dir = std::env::temp_dir().join(format!("adv-superseded-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the test temp dir is writable");
+    let state = dir.join("node.json");
+    let session = Command::new("sleep").arg("600").spawn();
+    let session = common::KillOnDrop::new(session.expect("a long sleep stands in for an agent"));
+    let session_pid = session.id().to_string();
+    let mut join = common::test_cmd();
+    join.args(["join", mesh.as_str(), "--nickname", "keyed-s", "--detach"])
+        .args(["--session-pid", &session_pid, "--state-file"])
+        .arg(&state);
+    let started = join.output().expect("the test binary spawns");
+    assert!(
+        started.status.success(),
+        "the node did not start: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(
+        observer
+            .wait_presence("keyed-s", PresenceSubtype::Joined, MSG_TIMEOUT)
+            .await,
+        "the node did not arrive"
+    );
+    let key = std::fs::read(state.with_extension("key")).expect("the member key of the node");
+    let seed: [u8; 32] = key[..32]
+        .try_into()
+        .expect("the key file starts with its seed");
+    let run = std::fs::read(state.with_extension("run"))
+        .expect("a node that arrived has written it before");
+    let run = u64::from_le_bytes(run.as_slice().try_into().expect("a run of 8 bytes"));
+
+    // A new session in each round: a frame that was sent once is dropped as seen when it comes again.
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    let mut left = false;
+    while !left && Instant::now() < deadline {
+        for frame in
+            test_key::newer_run_frames(observer.session.mesh_id(), "keyed-s", &seed, run + 1)
+        {
+            observer
+                .session
+                .inject_raw(frame)
+                .await
+                .expect("the observer stays in the mesh for the whole test");
+        }
+        left = observer
+            .wait_presence("keyed-s", PresenceSubtype::Left, Duration::from_secs(2))
+            .await;
+    }
+
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(left, "the old session is still in the roster of the peer");
+    observer.leave().await;
 }

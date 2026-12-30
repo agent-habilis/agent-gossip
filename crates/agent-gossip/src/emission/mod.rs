@@ -11,6 +11,7 @@ pub(crate) use crate::output_event::{
 
 pub(crate) mod capture_events;
 mod node_sink;
+pub(crate) use node_sink::{is_wait_line, wait_line};
 mod output;
 mod output_mode;
 mod ready_params;

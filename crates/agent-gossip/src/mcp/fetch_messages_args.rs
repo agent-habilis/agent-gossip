@@ -3,12 +3,12 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct FetchMessagesArgs {
-    /// Explicit cursor override (a `seq`). Usually omit this: the daemon
-    /// tracks what this session read, events a plugin already delivered
-    /// included, so repeat calls return only new traffic. Pass an explicit
-    /// `seq` only to replay from a specific point: a replay marks nothing read.
+    /// Replay from a point: the `cursor` of an event, or `start` for the first
+    /// event that the daemon holds. Usually omit this: the daemon tracks what
+    /// this session read, events a plugin already delivered included, so repeat
+    /// calls return only new traffic. A replay marks nothing read.
     #[serde(default)]
-    pub(crate) after: Option<u64>,
+    pub(crate) after: Option<String>,
     /// Long-poll: park the read until new traffic arrives, up to ~60s. An
     /// empty `messages` at the deadline just means the window elapsed
     /// quietly — call again. Pass `true` only when actively watching a live

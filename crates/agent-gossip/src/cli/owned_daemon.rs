@@ -1,4 +1,11 @@
+use std::path::{Path, PathBuf};
+
 use crate::process_ref::ProcessRef;
+
+/// The state file of a daemon that was started with no `--state-file`, in the folder of its room.
+pub(crate) fn default_state_file(room_folder: &Path, nickname: &str) -> PathBuf {
+    room_folder.join(format!("{nickname}.state.json"))
+}
 
 /// A live daemon that a viewer owns, as the MCP server needs it. The author
 /// key comes from the one bounded read of discovery, so a tool call never
@@ -10,4 +17,5 @@ pub(crate) struct OwnedDaemon {
     pub(crate) nickname: String,
     pub(crate) pubkey: Option<String>,
     pub(crate) process: ProcessRef,
+    pub(crate) state_file: PathBuf,
 }

@@ -11,6 +11,7 @@ use super::advertiser::Advertiser;
 use super::session_error::SessionError;
 use super::spawn_env::SpawnEnv;
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
+use crate::a2a::after::After;
 use crate::a2a::broadcast_params::FileRef;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::session_request::SessionRequest;
@@ -41,12 +42,15 @@ impl InProcessSession {
         env: SpawnEnv,
         push: Option<broadcast::Sender<Authored>>,
     ) -> Self {
-        let SpawnEnv { advertiser } = env;
+        let SpawnEnv {
+            advertiser,
+            runtime_base,
+        } = env;
         // The tapped `io` (built in `*_setup`) already backs `elc.sink`: the
         // engine emits `NodeEvent`s through `io.sink()`, and the app renders the
         // same tap. Build the app from that same `io` so surfaced events reach
         // the app-side ring the in-process `Poll` drains.
-        let app = A2aApp::new_with_io(io);
+        let app = A2aApp::new_with_io(io, runtime_base);
         Self {
             node: Node::spawn(elc, app, push),
             advertiser,
@@ -115,8 +119,8 @@ impl InProcessSession {
             .await
     }
 
-    /// Poll the surfaced-event history after the `after` seq cursor
-    /// (join-horizon filtered). Returns the seq-tagged surfaced events — the
+    /// Poll the surfaced-event history after `after`
+    /// (join-horizon filtered). Returns the surfaced events with their cursors — the
     /// same events the live stream shows, ready to render via
     /// [`crate::emission::surfaced_event_json`].
     ///
@@ -124,7 +128,7 @@ impl InProcessSession {
     /// Fails if the event loop has stopped or dropped the response.
     pub(crate) async fn fetch(
         &self,
-        after: Option<u64>,
+        after: Option<After>,
         long: bool,
     ) -> Result<PollBatch, SessionError> {
         self.call(|response| SessionRequest::Poll {
@@ -340,13 +344,21 @@ impl InProcessSession {
     /// (`NODE_LEAVE`): the text says so, and the node is not closed.
     pub(crate) async fn leave(self) -> Result<(), SessionError> {
         let Self {
-            node, advertiser, ..
+            node,
+            mut advertiser,
+            ..
         } = self;
-        // Stop advertising first — we're leaving, so the listing should age out
-        // rather than keep being re-broadcast while the loop winds down.
-        drop(advertiser);
-        node.leave()
+        // Before the leave of the node, so that no listing goes out meanwhile and the 2 goodbyes go together.
+        if let Some(advertiser) = advertiser.as_mut() {
+            advertiser.signal_stop();
+        }
+        let left = node
+            .leave()
             .await
-            .map_err(|error| SessionError::LeaveFailed(anyhow::Error::from(error)))
+            .map_err(|error| SessionError::LeaveFailed(anyhow::Error::from(error)));
+        if let Some(advertiser) = advertiser {
+            advertiser.stop().await;
+        }
+        left
     }
 }

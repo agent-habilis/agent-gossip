@@ -18,6 +18,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 // so a worker-per-core pool only spends RSS on idle thread stacks and per-thread
 // malloc arenas. current_thread keeps one thread; spawn_blocking still offloads
 // the rare blocking call to the blocking pool.
+// Keep every start of a child on this thread: macOS marks a new socket close-on-exec in a second step, so a
+// child that another thread starts between the 2 steps keeps the socket open.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     #[cfg(panic = "unwind")]

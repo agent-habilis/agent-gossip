@@ -4,6 +4,7 @@ use habilis_network::runtime::tuning;
 
 use super::args::{PollIdentity, PollOpts};
 use super::ready_state_file;
+use crate::a2a;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::surfaced_event;
@@ -12,11 +13,14 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
     // First, so `--max-secs` counts from the process start like the harness
     // clock does, readiness wait included.
     let poll_started = tokio::time::Instant::now();
+    if options.watch {
+        return ask_for_a_restart().await;
+    }
     let identity = options.identity()?;
     let PollOpts {
         after,
         long,
-        watch,
+        push,
         settle_secs,
         max_secs,
         ..
@@ -46,8 +50,8 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
         }
         PollIdentity::Session { gossip, nickname } => (gossip, nickname),
     };
-    if watch {
-        return watch_once(mesh, &nickname).await;
+    if push {
+        return push_once(mesh, &nickname).await;
     }
     let bell_mesh = mesh.to_string();
     let mut bell_lock = None;
@@ -97,12 +101,15 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
             println!("[]");
             return Ok(());
         }
+        // A batch is a JSON array, and a refusal of the daemon is an object.
+        if response.starts_with('{') {
+            return super::reply::print_reply(&response);
+        }
         if !(long && response == "[]") {
             println!("{response}");
             return Ok(());
         }
-        // Both empty paths render exactly `[]`; an error response is a JSON
-        // object, so it prints and exits above. Floor the cycle so a daemon
+        // Both empty paths render exactly `[]`. Floor the cycle so a daemon
         // degrading long reads to immediate empties (waiter registry full)
         // can't spin this loop hot — the unchanged cursor re-reads anything
         // that lands during the sleep.
@@ -118,7 +125,7 @@ pub(super) async fn poll(mut options: PollOpts) -> Result<()> {
 /// batch. The shutdown marker and an error are printed as they came, so the plugin tells a stopped
 /// daemon from a quiet park. The bell lock is held meanwhile: a watching plugin is the reader
 /// `peers` reports.
-async fn watch_once(mesh: MeshId, nickname: &Nickname) -> Result<()> {
+async fn push_once(mesh: MeshId, nickname: &Nickname) -> Result<()> {
     let _bell_lock = super::bell::acquire(mesh.as_ref(), nickname.as_str()).await;
     let command = IpcCommand::Poll {
         mesh: mesh.clone(),
@@ -129,15 +136,37 @@ async fn watch_once(mesh: MeshId, nickname: &Nickname) -> Result<()> {
         !response.is_empty(),
         "gossip daemon closed the connection without a response (shutting down?)"
     );
-    if !response.starts_with('[') {
+    // A refusal and the shutdown notice are objects too, and go out as they are.
+    let Some(batch) = response
+        .strip_suffix('}')
+        .filter(|_| response.starts_with(r#"{"events":"#))
+    else {
         println!("{response}");
         return Ok(());
-    }
+    };
     // Without a list, the plugin keeps the rows it has: an empty one would read as no tasks.
     match task_rows(mesh, nickname).await {
-        Some(tasks) => println!(r#"{{"events":{response},"tasks":{tasks}}}"#),
-        None => println!(r#"{{"events":{response}}}"#),
+        Some(tasks) => println!(r#"{batch},"tasks":{tasks}}}"#),
+        None => println!("{response}"),
     }
+    Ok(())
+}
+
+/// The answer to `--watch`: a plugin that passes it does not read the answers of `--push`, so its session would get
+/// nothing and say nothing. The wait keeps its loop slow.
+async fn ask_for_a_restart() -> Result<()> {
+    tokio::time::sleep(std::time::Duration::from_millis(
+        a2a::tuning::longpoll_max_ms(),
+    ))
+    .await;
+    println!(
+        "{}",
+        serde_json::json!({ "events": [{
+            "event": "events_lost",
+            "lost": 0,
+            "display": "💬 restart this session: its agent-gossip plugin does not match the program",
+        }] })
+    );
     Ok(())
 }
 

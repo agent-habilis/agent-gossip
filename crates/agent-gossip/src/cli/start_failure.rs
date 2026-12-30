@@ -5,6 +5,7 @@ use habilis_network::protocol::UnixSecs;
 use habilis_network::runtime::state_file;
 
 use super::{private_folder, ready_state_file};
+use crate::a2a::task_list_file::TaskListFile;
 
 /// How many seconds before the start of a `ready` an error may be dated and still be the error of
 /// the start that this `ready` waits for. The launcher and `ready` run side by side, so the daemon
@@ -26,11 +27,16 @@ fn serving(state_file: &Path) -> bool {
 }
 
 /// Put the error of a start that failed into `state_file`, as a snapshot that is not ready, for
-/// `ready`: the same file and the same freshness rule as a daemon that serves. Takes a non-blocking
+/// `ready`: the same file and the same freshness rule as a daemon that serves. A file there that no run
+/// made stays as it is: this write has no start before it that checked the path. Takes a non-blocking
 /// exclusive lock on `<state>.key.lock` before checking `serving` and renaming so a racing live
 /// starter or serving daemon is never overwritten. A write that fails changes nothing for the
 /// caller: `ready` then waits its limit, as it did before.
 pub(super) fn record(state_file: &Path, error: &anyhow::Error) {
+    let is_a_list = TaskListFile::check_state_name(state_file).is_err();
+    if is_a_list || state_file::check_state_file(state_file).is_err() {
+        return;
+    }
     let euid = rustix::process::geteuid().as_raw();
     let named_parent = state_file
         .parent()

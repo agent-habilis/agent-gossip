@@ -1,19 +1,18 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use habilis_network::protocol::{MeshId, Nickname};
-use habilis_network::util::process;
-use habilis_network::util::tuning::PING_WINDOW;
+use habilis_network::util::{self, process};
 use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
 use super::shell_word::{self, shell_word};
 use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
-use crate::a2a::tuning::LONGPOLL_MAX_MS;
+use crate::a2a::ipc_frame;
 use crate::cli::info_response::{self, InfoResponse};
-use crate::cli::owned_daemon::OwnedDaemon;
+use crate::cli::owned_daemon::{self, OwnedDaemon};
 use crate::cli::plug_bin::PlugBin;
 use crate::cli::{password_flag, send, session, session_claim};
 use crate::process_ref::{ProcessLife, ProcessRef};
@@ -25,11 +24,19 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) nickname: Nickname,
     pub(crate) pubkey: Option<String>,
     pub(crate) peer_count: usize,
+    pub(crate) state_file: PathBuf,
+    /// The newer run of its member that replaced the daemon.
+    pub(crate) superseded_by: Option<u64>,
 }
 
-/// What a daemon may take beyond the wait a command asks for. It answers a command in one turn of
-/// its loop, so a reply this late means it stopped or wedged.
-const IPC_REPLY_SLACK: Duration = Duration::from_secs(30);
+impl ResolvedDaemon {
+    /// The state file that the words of a take-back must name. A default path follows from the nickname.
+    pub(crate) fn named_state_file(&self) -> Option<&Path> {
+        let folder = util::mesh_runtime_dir(&crate::runtime_base(), self.mesh.as_str());
+        let default = owned_daemon::default_state_file(&folder, self.nickname.as_str());
+        (self.state_file != default).then_some(self.state_file.as_path())
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DaemonTuning {
@@ -43,6 +50,7 @@ pub(crate) struct DaemonTuning {
 struct SessionDaemon {
     info: InfoResponse,
     pubkey: Option<String>,
+    state_file: PathBuf,
 }
 
 /// What `spawn_daemon` starts and how the caller adds it to the command line of the launcher.
@@ -109,6 +117,7 @@ impl DaemonBridge {
         Ok(Some(SessionDaemon {
             info,
             pubkey: daemon.pubkey,
+            state_file: daemon.state_file,
         }))
     }
 
@@ -124,16 +133,18 @@ impl DaemonBridge {
                 peer_count: info.peer_count,
                 pid: info.pid,
                 unread: info.unread,
+                superseded_by: info.superseded_by,
             }
         }))
     }
 
-    /// The room of this session, if it is in one.
+    /// The room of this session, if it is in one, for a tool that acts in it or a join that reuses it.
     pub(crate) async fn live(&self) -> Result<Option<ResolvedDaemon>, McpError> {
-        self.session_daemon()
-            .await?
-            .map(resolved_from_info)
-            .transpose()
+        let Some(daemon) = self.session_daemon().await? else {
+            return Ok(None);
+        };
+        refuse_other_version(&daemon.info)?;
+        resolved_from_info(daemon).map(Some)
     }
 
     /// The room of this session, for a tool that acts in it.
@@ -262,6 +273,11 @@ impl DaemonBridge {
     /// join does, so a join at once cannot pick the daemon that this leave stops.
     pub(crate) async fn leave(&self) -> Result<LeaveResult, McpError> {
         let _membership = self.lock_membership().await;
+        self.stop_owned().await
+    }
+
+    /// Stop each daemon of this session, for a caller that holds the membership lock.
+    pub(crate) async fn stop_owned(&self) -> Result<LeaveResult, McpError> {
         let targets = match session::try_owned_daemons(server_session()?) {
             Ok(daemons) => daemons,
             Err(error) => {
@@ -305,16 +321,27 @@ impl DaemonBridge {
 }
 
 /// Send `command` to `daemon` and wait for its reply, at most as long as the command may wait
-/// plus [`IPC_REPLY_SLACK`]. A daemon that stops or wedges after `resolve` found it would else
+/// plus [`IPC_REPLY_SLACK`](send::IPC_REPLY_SLACK). A daemon that stops or wedges after `resolve` found it would else
 /// hold the tool call, and the agent's turn, for ever.
 pub(crate) async fn send_ipc(
     tuning: &DaemonTuning,
     daemon: &ResolvedDaemon,
     command: &IpcCommand,
 ) -> Result<String, McpError> {
+    send_ipc_under(&crate::runtime_base(), tuning, daemon, command).await
+}
+
+/// [`send_ipc`] to a daemon whose socket is under `base`.
+async fn send_ipc_under(
+    base: &Path,
+    tuning: &DaemonTuning,
+    daemon: &ResolvedDaemon,
+    command: &IpcCommand,
+) -> Result<String, McpError> {
     let limit = reply_limit(tuning, command);
-    let reply = tokio::time::timeout(limit, send::send(command, &daemon.nickname)).await;
-    match reply {
+    // `live` judged the number of each resolved daemon.
+    let sent = send::send_to_resolved(base, command, &daemon.nickname);
+    match tokio::time::timeout(limit, sent).await {
         Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
         Err(_) => Err(McpError::internal_error(
             format!(
@@ -327,52 +354,23 @@ pub(crate) async fn send_ipc(
     }
 }
 
-/// How long the reply to `command` may take: the wait the command asks the daemon for, plus
-/// the slack. The daemon may have been started by the CLI with the default waits, so the longer
-/// of this server's tuning and the default counts.
+/// [`send::reply_limit`] with the waits of this server.
 fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
-    let waits = match command {
-        IpcCommand::Poll { read, .. } if read.is_long() => {
-            Duration::from_millis(tuning.longpoll_max_ms.max(LONGPOLL_MAX_MS))
-        }
-        IpcCommand::Ping { wait: true, .. } => {
-            Duration::from_secs(tuning.ping_window_secs).max(PING_WINDOW)
-        }
-        IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
-        IpcCommand::Poll { .. }
-        | IpcCommand::Ack { .. }
-        | IpcCommand::WithdrawPull { .. }
-        | IpcCommand::TaskList { .. }
-        | IpcCommand::Ping { .. }
-        | IpcCommand::Broadcast { .. }
-        | IpcCommand::Msg { .. }
-        | IpcCommand::A2aStatus { .. }
-        | IpcCommand::A2aArtifact { .. }
-        | IpcCommand::Peers { .. }
-        | IpcCommand::StateMerge { .. }
-        | IpcCommand::StateGet { .. }
-        | IpcCommand::MetaMerge { .. }
-        | IpcCommand::MetaGet { .. }
-        | IpcCommand::Topology { .. }
-        | IpcCommand::Info
-        | IpcCommand::Invite { .. } => Duration::ZERO,
-    };
-    waits.saturating_add(IPC_REPLY_SLACK)
+    send::reply_limit(command, tuning.longpoll_max_ms, tuning.ping_window_secs)
+}
+
+/// What the join command for a terminal of the user names.
+pub(crate) struct JoinCommand<'join> {
+    pub(crate) gossip: &'join str,
+    pub(crate) nickname: Option<&'join str>,
+    pub(crate) state_file: Option<&'join str>,
 }
 
 /// The error of a `join_gossip` with no password into a protected room. It gives the command that
 /// joins from a terminal of the user: it reads the password from stdin and starts the daemon for this
 /// session, so the room is in `list_gossips` and the password never passes through the MCP client.
-pub(crate) fn terminal_join_error(
-    gossip: &str,
-    nickname: Option<&str>,
-) -> Result<McpError, McpError> {
-    let command = terminal_join_command(
-        shell_word::this_invocation(),
-        gossip,
-        nickname,
-        server_session()?,
-    );
+pub(crate) fn terminal_join_error(join: &JoinCommand<'_>) -> Result<McpError, McpError> {
+    let command = terminal_join_command(shell_word::this_invocation(), join, server_session()?);
     Ok(McpError::invalid_params(
         format!(
             "this gossip is password-protected. The password must not pass through this chat: ask the user to run `{command}` in their own terminal, type the password (it does not show), and press Enter. The room is then in `list_gossips`."
@@ -385,15 +383,23 @@ pub(crate) fn terminal_join_error(
 /// neither on its `PATH` or in its environment.
 fn terminal_join_command(
     invocation: Vec<String>,
-    gossip: &str,
-    nickname: Option<&str>,
+    join: &JoinCommand<'_>,
     session: ProcessRef,
 ) -> String {
+    let JoinCommand {
+        gossip,
+        nickname,
+        state_file,
+    } = *join;
     let mut command = invocation;
     command.push("join".to_owned());
     if let Some(nickname) = nickname {
         command.push("--nickname".to_owned());
         command.push(nickname.to_owned());
+    }
+    if let Some(state_file) = state_file {
+        command.push("--state-file".to_owned());
+        command.push(state_file.to_owned());
     }
     command.push("--session-pid".to_owned());
     command.push(session.pid.to_string());
@@ -464,8 +470,19 @@ fn unresponsive_error(daemon: &OwnedDaemon) -> McpError {
     )
 }
 
+/// A daemon of another version refuses each request, or reads it with other rules.
+fn refuse_other_version(info: &InfoResponse) -> Result<(), McpError> {
+    ipc_frame::refusal_to_use(info.ipc).map_or(Ok(()), |refusal| {
+        Err(McpError::internal_error(refusal, None))
+    })
+}
+
 fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError> {
-    let SessionDaemon { info, pubkey } = daemon;
+    let SessionDaemon {
+        info,
+        pubkey,
+        state_file,
+    } = daemon;
     let mesh: MeshId = info.gossip.parse().map_err(|error| {
         McpError::internal_error(format!("invalid daemon gossip id: {error}"), None)
     })?;
@@ -478,6 +495,8 @@ fn resolved_from_info(daemon: SessionDaemon) -> Result<ResolvedDaemon, McpError>
         nickname,
         pubkey,
         peer_count: info.peer_count,
+        state_file,
+        superseded_by: info.superseded_by,
     })
 }
 
@@ -495,10 +514,72 @@ fn classify_spawn_error(detail: &str) -> McpError {
 
 #[cfg(test)]
 mod tests {
+    fn info_of(ipc: Option<u64>) -> InfoResponse {
+        InfoResponse {
+            gossip: "test".to_owned(),
+            name: "name".to_owned(),
+            nickname: "nickname".to_owned(),
+            peer_count: 1,
+            pid: 1,
+            unread: 0,
+            superseded_by: None,
+            ipc,
+        }
+    }
+
+    fn refusal_of(ipc: Option<u64>) -> Option<String> {
+        super::refuse_other_version(&info_of(ipc))
+            .err()
+            .map(|error| error.message.into_owned())
+    }
+
+    #[test]
+    fn a_daemon_with_no_ipc_number_is_not_used() {
+        assert_eq!(
+            refusal_of(None).as_deref(),
+            Some(
+                "the daemon of this gossip is from another version of agent-gossip: leave the gossip, then join it again, and restart the session of your agent"
+            ),
+            "a daemon that names no number is one of another version"
+        );
+    }
+
+    #[test]
+    fn a_daemon_with_another_ipc_number_is_not_used() {
+        let other = u64::from(IPC_VERSION) + 1;
+        let expected = format!(
+            "the daemon of this gossip is from another version of agent-gossip (the daemon has IPC {other}, this program has IPC {IPC_VERSION}): leave the gossip, then join it again, and restart the session of your agent"
+        );
+
+        assert_eq!(
+            refusal_of(Some(other)),
+            Some(expected),
+            "the line names both numbers"
+        );
+        assert_eq!(
+            refusal_of(Some(u64::from(IPC_VERSION))),
+            None,
+            "a daemon of our own number is used"
+        );
+    }
+
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt;
     use std::time::Duration;
 
+    use habilis_network::protocol::{MeshId, MessageBody, Nickname};
+    use habilis_network::util::mesh_runtime_dir;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    use super::{InfoResponse, JoinCommand, ResolvedDaemon};
+    use crate::a2a::after::After;
     use crate::a2a::ipc_command::IpcCommand;
+    use crate::a2a::ipc_frame::IPC_VERSION;
     use crate::a2a::poll_read::PollRead;
+    use crate::a2a::tuning::SEND_BACKSTOP;
+    use crate::a2a::{TaskId, TaskState, Waiting, WorkerLeg};
+    use crate::cli::send::IPC_REPLY_SLACK;
     use crate::process_ref::ProcessRef;
 
     /// The words that a POSIX shell makes of `command`.
@@ -530,8 +611,11 @@ mod tests {
         ];
         let command = super::terminal_join_command(
             invocation.map(str::to_owned).to_vec(),
-            "gossip-id",
-            Some("it's-me"),
+            &JoinCommand {
+                gossip: "gossip-id",
+                nickname: Some("it's-me"),
+                state_file: Some("/tmp/my state/me.state.json"),
+            },
             session,
         );
         assert_eq!(
@@ -543,6 +627,8 @@ mod tests {
                 "join",
                 "--nickname",
                 "it's-me",
+                "--state-file",
+                "/tmp/my state/me.state.json",
                 "--session-pid",
                 "4242",
                 "--detach",
@@ -563,8 +649,8 @@ mod tests {
             ping_window_secs: 1,
             longpoll_max_ms: 1000,
         };
-        let mesh = habilis_network::protocol::MeshId::from("m");
-        let slack = super::IPC_REPLY_SLACK;
+        let mesh = MeshId::from("m");
+        let slack = IPC_REPLY_SLACK;
         let call = IpcCommand::A2aCall {
             mesh: mesh.clone(),
             to: "worker".parse().expect("a valid nickname"),
@@ -582,7 +668,7 @@ mod tests {
         );
         let long = IpcCommand::Poll {
             mesh: mesh.clone(),
-            read: PollRead::new(Some(0), true, false),
+            read: PollRead::new(Some(After::Start), true, false),
         };
         assert!(
             super::reply_limit(&tuning, &long) >= Duration::from_secs(60) + slack,
@@ -592,6 +678,108 @@ mod tests {
             super::reply_limit(&tuning, &IpcCommand::Peers { mesh }),
             slack,
             "a command the daemon answers at once gets the slack"
+        );
+    }
+
+    /// The commands that the daemon answers when the engine decides their send.
+    fn directed_sends(mesh: &MeshId) -> [IpcCommand; 3] {
+        let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
+        let leg = WorkerLeg::parse(
+            TaskState::InputRequired,
+            Some("which port?".into()),
+            None,
+            Waiting::Nobody,
+        )
+        .expect("a question parses");
+        [
+            IpcCommand::Msg {
+                mesh: mesh.clone(),
+                to: "calm-reef".parse().expect("a valid nickname"),
+                body: MessageBody::from("hello"),
+            },
+            IpcCommand::A2aStatus {
+                mesh: mesh.clone(),
+                task_id: task_id.clone(),
+                leg,
+            },
+            IpcCommand::A2aArtifact {
+                mesh: mesh.clone(),
+                task_id,
+                text: "done".to_owned(),
+                file: None,
+                file_name: None,
+                file_mime: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn the_reply_limit_of_a_directed_send_outlasts_the_daemon() {
+        let tuning = super::DaemonTuning {
+            directory_private: false,
+            ping_window_secs: 1,
+            longpoll_max_ms: 1000,
+        };
+        for command in directed_sends(&MeshId::from("m")) {
+            assert!(
+                super::reply_limit(&tuning, &command) > SEND_BACKSTOP,
+                "the server gives up before the daemon does: {command:?}"
+            );
+        }
+    }
+
+    /// The daemon answers a directed send when the engine decides it, which can be long after the
+    /// slack of a command that it answers at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_verdict_that_comes_after_the_slack_reaches_the_caller() {
+        let base = std::env::temp_dir().join(format!("ag-reply-{}", std::process::id()));
+        let mesh = MeshId::from("m");
+        let nickname: Nickname = "swift-cedar".parse().expect("a valid nickname");
+        let folder = mesh_runtime_dir(&base, mesh.as_str());
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .expect("the temp folder is writable");
+        let socket = folder.join(format!("{nickname}.ipc.sock"));
+        let listener = UnixListener::bind(&socket).expect("the socket path is free and short");
+        let daemon_stand_in = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("the bridge connects");
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            stream
+                .read_line(&mut request)
+                .await
+                .expect("the bridge ends each command with a newline");
+            tokio::time::sleep(IPC_REPLY_SLACK + Duration::from_secs(1)).await;
+            let verdict = b"{\"ok\":true}\n";
+            stream.get_mut().write_all(verdict).await.ok();
+        });
+        let daemon = ResolvedDaemon {
+            mesh: mesh.clone(),
+            name: "room".to_owned(),
+            nickname,
+            pubkey: None,
+            peer_count: 1,
+            state_file: base.join("state.json"),
+            superseded_by: None,
+        };
+        let tuning = super::DaemonTuning {
+            directory_private: false,
+            ping_window_secs: 1,
+            longpoll_max_ms: 1000,
+        };
+        let [message, ..] = directed_sends(&mesh);
+
+        let reply = super::send_ipc_under(&base, &tuning, &daemon, &message).await;
+
+        daemon_stand_in.abort();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            reply
+                .as_ref()
+                .is_ok_and(|reply| reply.contains("\"ok\":true")),
+            "the caller lost the verdict of the daemon: {reply:?}"
         );
     }
 

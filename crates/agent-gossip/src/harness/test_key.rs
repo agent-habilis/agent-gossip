@@ -17,6 +17,7 @@ use habilis_network::protocol::{
 pub use habilis_network::util::consts::{
     REASSEMBLY_AUTHOR_BUDGET_BYTES, REASSEMBLY_TOTAL_BUDGET_BYTES,
 };
+use habilis_network::util::js_number::JsUint;
 use habilis_network::x25519_dalek::PublicKey;
 
 use crate::a2a::receipt::Receipt;
@@ -33,6 +34,42 @@ pub struct TestKey(Identity);
 /// Mint a fresh signing key — an attacker / peer identity.
 pub fn new_key() -> TestKey {
     TestKey(Identity::generate())
+}
+
+/// The 2 frames of a run that no node runs, of the member whose seed is `seed`.
+///
+/// They are its `joined` of 3 days ago, with the proof for `run`, and then a live `alive`. A node of that member
+/// takes them as a newer run of itself.
+///
+/// # Panics
+///
+/// Panics if a frame does not serialize.
+#[must_use]
+pub fn newer_run_frames(
+    mesh: &MeshId,
+    nickname: &str,
+    seed: &[u8; 32],
+    run: u64,
+) -> [bytes::Bytes; 2] {
+    let session = Identity::generate();
+    let nickname = Nickname::from(nickname);
+    let member = Identity::from_seed(seed).for_mesh(mesh.as_str());
+    let proof = member.prove(
+        &session.author_key(),
+        nickname.as_str(),
+        mesh.as_str(),
+        JsUint::saturating(run),
+    );
+    let mut joined = Message::new_joined_with_proof(mesh, &nickname, &proof);
+    joined.timestamp = UnixSecs::from(UnixSecs::now().as_secs() - 3 * 86_400);
+    let alive = Message::new_alive(mesh, &nickname);
+    [joined, alive].map(|frame| {
+        let signed = frame.sign(&session);
+        let bytes = signed
+            .serialize()
+            .expect("a frame that this code signed is within the size limit");
+        bytes.into_bytes()
+    })
 }
 
 /// The author key of `key`, as a member names it in a frame.

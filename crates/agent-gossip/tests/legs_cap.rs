@@ -137,7 +137,7 @@ fn a_cancel_whose_leg_cannot_leave_still_ends_the_task_on_both_sides() {
     );
 
     let ends = |node: &Node, own: bool| {
-        let polled = common::cli_poll(&mesh, &node.nickname, Some("0"));
+        let polled = common::cli_poll(&mesh, &node.nickname, Some("start"));
         let events: Vec<serde_json::Value> =
             serde_json::from_str(&polled).expect("poll returns a JSON array");
         let of_task = events

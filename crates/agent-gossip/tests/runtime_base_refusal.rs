@@ -372,3 +372,57 @@ async fn a2a_fetch_by_nickname_under_a_linked_base_names_the_base() {
         "a refused base is not \"no live session\", stderr was {stderr:?}"
     );
 }
+
+/// A read of a member that no base has: it fails at once, and it starts and writes nothing.
+const POLL: [&str; 5] = ["poll", "--gossip", MESH, "--nickname", "swift-cedar"];
+
+/// Run in the scratch folder, with it as the home, so a relative value and the home of the user of
+/// this machine stay apart.
+fn run_with_variable(scratch: &Scratch, variable: &str, args: &[&str]) -> Output {
+    let mut command = test_cmd();
+    command
+        .env("AGENT_GOSSIP_RUNTIME_DIR", variable)
+        .env("HOME", &scratch.root)
+        .current_dir(&scratch.root);
+    command.args(args).output().expect("the binary spawns")
+}
+
+#[test]
+fn a_relative_runtime_dir_is_refused_and_named() {
+    let scratch = Scratch::new("relative");
+
+    let output = run_with_variable(&scratch, "relative-base", &POLL);
+
+    let stderr = stderr_of(&output);
+    assert!(
+        !output.status.success()
+            && stderr.contains("AGENT_GOSSIP_RUNTIME_DIR")
+            && stderr.contains("relative-base"),
+        "the engine would use the default base for it, so the error names the variable and the \
+         value: exit {:?}, stderr {stderr:?}",
+        output.status.code()
+    );
+}
+
+#[test]
+fn a_runtime_dir_that_nothing_reads_is_not_refused() {
+    let scratch = Scratch::new("unread");
+    let flag = scratch.absent().display().to_string();
+    let with_flag = [&["--runtime-base", &flag][..], &POLL].concat();
+    let mut failures = Vec::new();
+    for (label, variable, args) in [
+        ("an empty value", "", &POLL[..]),
+        ("a value under the flag", "relative-base", &with_flag[..]),
+        ("a value for the manual", "relative-base", &["man"][..]),
+    ] {
+        let output = run_with_variable(&scratch, variable, args);
+        let stderr = stderr_of(&output);
+        if stderr.contains("AGENT_GOSSIP_RUNTIME_DIR") {
+            failures.push(format!("{label}: stderr {stderr:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "only a value that names the base can be refused: {failures:#?}"
+    );
+}

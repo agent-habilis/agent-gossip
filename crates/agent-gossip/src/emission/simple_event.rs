@@ -1,9 +1,13 @@
+use std::path::Path;
+
+use habilis_network::embed::JoinStall;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
 use serde::Serialize;
 
 use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
-use crate::a2a::{Waiting, node, status_update_params, wire};
+use crate::a2a::cursor::Cursor;
+use crate::a2a::{Waiting, ipc_command, node, status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
@@ -80,7 +84,17 @@ pub(super) enum SimpleEvent<'source> {
     },
     NicknameHeld {
         nickname: &'source str,
-        /// Pre-formatted line (see [`nickname_held_display`]).
+        display: &'source str,
+    },
+    JoinStalled {
+        cause: JoinStall,
+        /// Pre-formatted line (see [`join_stalled_display`]).
+        display: String,
+    },
+    Superseded {
+        nickname: &'source str,
+        run: u64,
+        /// Pre-formatted line (see [`superseded_display`]).
         display: String,
     },
     EventsLost {
@@ -380,9 +394,16 @@ fn peer_return_display(nickname: &str) -> String {
     format!("{DISPLAY_GLYPH} `<{nickname}>` came back")
 }
 
-fn nickname_held_display(nickname: &str) -> String {
+/// `display` line for a `join_stalled` event.
+fn join_stalled_display(cause: JoinStall, topic: bool) -> String {
+    format!("{DISPLAY_GLYPH} {}", cause.message(topic))
+}
+
+/// `display` line for a `superseded` event.
+fn superseded_display(nickname: &str, run: u64, state_file: Option<&Path>) -> String {
     format!(
-        "`{nickname}` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one"
+        "`{nickname}`: a newer session of the same member (run {run}) replaced this session, which sends nothing more. To take the member back, {}.",
+        ipc_command::take_back_words(Some(nickname), state_file)
     )
 }
 
@@ -438,6 +459,8 @@ pub(crate) fn is_visible(event: &OutputEvent) -> bool {
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::JoinStalled { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::TaskOverdue { .. } => true,
         OutputEvent::Presence { message, .. } => matches!(
             &message.kind,
@@ -706,25 +729,27 @@ pub(super) fn format_state_json(
     )
 }
 
-/// Render a `seq`-tagged surfaced event to the exact stream JSON line.
+/// Render a surfaced event with its cursor to the exact stream JSON line.
 ///
-/// The daemon-local `seq` is flattened in as a leading field so a `poll` client can
-/// advance its `--after` cursor, then `wakes`: whether a harness plugin that
+/// The `cursor` is flattened in as a leading field so a `poll` client can
+/// give it back as `--after`, then `wakes`: whether a harness plugin that
 /// pushes events into the agent's turn should hand it this one (see
 /// `a2a::node::pushes`), so no plugin keeps its own copy of that rule.
 /// The body after them is byte-identical to the live `--output json` line for
 /// the same event (same [`event_json`] renderer) — the parity guarantee `poll`
 /// rests on. `None` for events that produce no JSON line.
 #[must_use]
-pub fn surfaced_event_json(seq: u64, event: &OutputEvent) -> Option<String> {
+pub fn surfaced_event_json(cursor: Cursor, event: &OutputEvent) -> Option<String> {
     let line = event_json(event)?;
     // `line` is a JSON object string starting with `{`. Splice the two fields
-    // right after the opening brace so `seq` leads and the rest is unchanged.
+    // right after the opening brace so `cursor` leads and the rest is unchanged.
     // (Re-parsing to a Value would reorder keys; the wire format pins order.)
     let rest = line.strip_prefix('{')?;
     let sep = if rest.starts_with('}') { "" } else { "," };
     let wakes = node::pushes(event);
-    Some(format!("{{\"seq\":{seq},\"wakes\":{wakes}{sep}{rest}"))
+    Some(format!(
+        "{{\"cursor\":\"{cursor}\",\"wakes\":{wakes}{sep}{rest}"
+    ))
 }
 
 /// Render an [`OutputEvent`] to the exact JSON line the daemon writes in `--output json` mode.
@@ -827,6 +852,8 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::JoinStalled { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::PingReport { .. } => return None,
     };
@@ -898,10 +925,27 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
         OutputEvent::Error { message } => {
             serde_json::to_string(&SimpleEvent::Error { message }).ok()
         }
-        OutputEvent::NicknameHeld { nickname } => {
+        OutputEvent::Superseded {
+            nickname,
+            run,
+            state_file,
+        } => serde_json::to_string(&SimpleEvent::Superseded {
+            nickname,
+            run: *run,
+            display: superseded_display(nickname, *run, state_file.as_deref()),
+        })
+        .ok(),
+        OutputEvent::NicknameHeld { nickname, advice } => {
             serde_json::to_string(&SimpleEvent::NicknameHeld {
                 nickname,
-                display: nickname_held_display(nickname),
+                display: advice,
+            })
+            .ok()
+        }
+        OutputEvent::JoinStalled { cause, topic, .. } => {
+            serde_json::to_string(&SimpleEvent::JoinStalled {
+                cause: *cause,
+                display: join_stalled_display(*cause, *topic),
             })
             .ok()
         }

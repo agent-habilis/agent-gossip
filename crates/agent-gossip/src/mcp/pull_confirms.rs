@@ -4,6 +4,7 @@ use rmcp::model::RequestId;
 
 use super::daemon_bridge::{DaemonTuning, ResolvedDaemon};
 use super::{agent_gossip_server, daemon_bridge};
+use crate::a2a::cursor::Cursor;
 use crate::a2a::ipc_command::IpcCommand;
 
 /// The pull whose answer is on its way to the client, and the `ack` that follows it.
@@ -24,7 +25,7 @@ pub(crate) struct PullConfirms {
 pub(crate) struct PendingPull {
     pub(crate) request: RequestId,
     pub(crate) daemon: ResolvedDaemon,
-    pub(crate) through: u64,
+    pub(crate) through: Cursor,
 }
 
 impl PullConfirms {
@@ -73,7 +74,7 @@ impl PullConfirms {
         };
         let reply = daemon_bridge::send_ipc(&self.tuning, &pull.daemon, &ack).await;
         if let Err(error) = reply.and_then(|raw| agent_gossip_server::parse_ipc_reply(&raw)) {
-            tracing::warn!(target: "agent_gossip::a2a", through, %error, "the read was not confirmed");
+            tracing::warn!(target: "agent_gossip::a2a", %through, %error, "the read was not confirmed");
         }
         Ok(())
     }
@@ -100,8 +101,10 @@ mod tests {
                 nickname: Nickname::try_new("me").expect("a plain word is a nickname"),
                 pubkey: None,
                 peer_count: 0,
+                state_file: std::path::PathBuf::new(),
+                superseded_by: None,
             },
-            through: 1,
+            through: "0000000000000001.1".parse().expect("a cursor"),
         }
     }
 

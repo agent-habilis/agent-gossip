@@ -120,7 +120,7 @@ export class Pusher {
     }
   }
 
-  /** Stop at once: abort every watch, so no `poll --watch` child outlives the pusher. */
+  /** Stop at once: abort every watch, so no `poll --push` child outlives the pusher. */
   stop(): void {
     this.controller.abort();
     this.watcher?.controller.abort();
@@ -192,7 +192,7 @@ export class Pusher {
         await sleep(RETRY_MS);
         continue;
       }
-      await this.deps.cli(this.bin, ackArgs(target, batch.through), ACK_TIMEOUT_MS, signal);
+      if (batch.confirm) await this.deps.cli(this.bin, ackArgs(target, batch.confirm), ACK_TIMEOUT_MS, signal);
     }
   }
 }

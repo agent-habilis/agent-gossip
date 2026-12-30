@@ -35,6 +35,7 @@ jobs:
   # its own copies pushed the repo over the 10 GB limit, where GitHub evicts.
   fmt:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -50,6 +51,7 @@ jobs:
   # exceptions as counted rows in a `.allow` file next to it: a count may only go down.
   style:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -93,6 +95,7 @@ jobs:
   # change the gate without a commit.
   advisories:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       CARGO_DENY_VERSION: 0.20.2
     steps:
@@ -121,6 +124,7 @@ jobs:
 
   clippy:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -160,6 +164,7 @@ jobs:
   # `--document-private-items`: most items are private, and rustdoc skips their docs otherwise.
   doc:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -420,6 +425,7 @@ jobs:
   # so no job above compiles it. This checks it against the pinned engine.
   wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -444,6 +450,7 @@ jobs:
   # Both commands execute offline in a child of the `claude` CLI with no API key.
   claude-plugin:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -461,3 +468,5 @@ jobs:
         run: claude plugin test plugins/claude-code-ui
       - name: Run the pi extension and agy plugin tests
         run: bun test plugins/pi/tests plugins/agy/tests
+      - name: Run the MCP inbox page tests
+        run: bun test crates/agent-gossip/src/mcp/apps

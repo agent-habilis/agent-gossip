@@ -84,9 +84,9 @@ pub(crate) enum Commands {
         options: PollOpts,
     },
 
-    /// Confirm that the session read every event up to a seq.
+    /// Confirm that the session read every event up to a cursor.
     ///
-    /// A plugin that pushes a `poll --watch` batch to its agent calls it once the turn entered,
+    /// A plugin that pushes a `poll --push` batch to its agent calls it once the turn entered,
     /// so the daemon marks those events read and tells their senders.
     #[command(hide = true)]
     Ack {

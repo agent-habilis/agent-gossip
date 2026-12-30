@@ -46,6 +46,10 @@ pub use habilis_network::util::consts::{
 pub use habilis_network::util::logging::LogSink;
 pub use habilis_network::util::mesh_prefix;
 
+pub use self::a2a::after::After;
+pub use self::a2a::cursor::Cursor;
+pub use self::a2a::cursor_error::CursorError;
+pub use self::a2a::daemon_id::DaemonId;
 pub use self::a2a::surfaced_event::SurfacedEvent;
 pub use self::a2a::{TaskId, TaskState};
 pub use self::emission::{event_json, surfaced_event_json};

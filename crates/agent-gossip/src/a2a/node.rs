@@ -15,7 +15,7 @@ use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::extensions::META_SEQ;
-use crate::a2a::ipc_command::IpcCommand;
+use crate::a2a::ipc_frame::IpcFrame;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::seq_ledger::SeqVerdict;
@@ -96,7 +96,7 @@ impl NodeApp for A2aApp {
 impl NodeDriver for A2aApp {
     type Session = SessionRequest;
     type Http = A2aRequest;
-    type Ipc = IpcCommand;
+    type Ipc = IpcFrame;
 
     fn init_state_file(&self, state_file: Option<&StateFile>) {
         let Some(state_file) = state_file else {
@@ -155,6 +155,11 @@ impl NodeDriver for A2aApp {
         // store removes the `<nick>.blobs/` spool).
         self.close_a2a_waiters();
         self.remove_task_list();
+        // The listing task leaves its directory beside this shutdown. Nothing waits for it, so a quit is no
+        // slower: the goodbye of the mesh, which the engine sends next, gives the task its time.
+        if let Some(advertiser) = self.advertiser.as_mut() {
+            advertiser.signal_stop();
+        }
         if let Some(server) = self.blob_server.take() {
             server.shutdown().await;
         }
@@ -195,7 +200,13 @@ impl NodeDriver for A2aApp {
         request: SessionRequest,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
-    ) -> bool {
+    ) {
+        let may_send = state
+            .refuse_if_superseded()
+            .map_err(|refusal| self.refusal(&refusal, context.author));
+        let Some(request) = request.unless_superseded(may_send) else {
+            return;
+        };
         let out = self.output.clone();
         broadcast_params::handle_session_request(
             broadcast_params::SessionRequestParams {
@@ -208,7 +219,7 @@ impl NodeDriver for A2aApp {
             context,
             &out,
         )
-        .await
+        .await;
     }
 
     async fn handle_http(
@@ -251,11 +262,11 @@ impl NodeDriver for A2aApp {
 
     async fn handle_ipc(
         &mut self,
-        request: IpcRequest<'_, IpcCommand>,
+        request: IpcRequest<'_, IpcFrame>,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
-    ) -> bool {
-        ipc_command::handle_ipc_command(request, self, state, context).await
+    ) {
+        ipc_command::handle_ipc_command(request, self, state, context).await;
     }
 }
 
@@ -315,7 +326,9 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::Ready { .. } => emission::simple_event::is_visible(event),
@@ -347,7 +360,9 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         }
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::TaskGap { notice } => !notice.approved,
+        OutputEvent::JoinStalled { turn, .. } => *turn,
         OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Presence { .. }
@@ -421,6 +436,7 @@ pub(crate) fn is_pollable(event: &emission::OutputEvent) -> bool {
         | OutputEvent::PingReport { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
+        | OutputEvent::JoinStalled { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }
         | OutputEvent::CheckinDue { .. }
@@ -429,7 +445,8 @@ pub(crate) fn is_pollable(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
-        | OutputEvent::NicknameHeld { .. } => true,
+        | OutputEvent::NicknameHeld { .. }
+        | OutputEvent::Superseded { .. } => true,
         // A task liveness beat (a `Progress` widget update) is never retained;
         // the per-frame classification is the source of truth for it.
         OutputEvent::Task { message, .. } => !classify(message).beat(),
@@ -1621,6 +1638,7 @@ mod classify_tests {
     fn a_nickname_held_event_is_pollable_and_wakes_the_bell() {
         let held = OutputEvent::NicknameHeld {
             nickname: "dup".to_owned(),
+            advice: "join with a different nickname".to_owned(),
         };
         assert!(
             super::is_pollable(&held),
@@ -2018,7 +2036,10 @@ mod classify_tests {
     #[test]
     fn an_approval_whose_completion_failed_reaches_the_agent() {
         let (live_tx, mut live) = mpsc::unbounded_channel();
-        let mut app = A2aApp::new_with_io(SurfacedIo::new(Output::capture(live_tx)));
+        let mut app = A2aApp::new_with_io(
+            SurfacedIo::new(Output::capture(live_tx)),
+            crate::runtime_base(),
+        );
         let task_id = TaskId::random();
         serve_at(&mut app, &stamped(Some(&task_id), Some(1)), Instant::now())
             .expect("a brief opens the task");

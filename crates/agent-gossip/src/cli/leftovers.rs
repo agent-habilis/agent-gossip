@@ -4,11 +4,11 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use habilis_network::runtime::{DaemonState, read_record, registry};
+use habilis_network::runtime::{DaemonState, read_record, registry, state_file};
 use habilis_network::util::mesh_runtime_dir;
 
 use super::{base_check, private_folder};
-use crate::a2a::task_list_file::TaskListFile;
+use crate::a2a::task_list_file::{StatePathKind, TaskListFile};
 
 /// The name that a sweep adds to a chunk folder that it sets aside, then the pid of the sweep.
 const ASIDE_MARK: &str = ".removing-";
@@ -175,10 +175,17 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
         return;
     };
     let pid = json.get("pid").and_then(serde_json::Value::as_u64);
-    if pid == Some(u64::from(expected_pid)) {
-        let _ = std::fs::remove_file(path);
-        // The task list beside it goes too: its labels are the user's words.
-        let _ = std::fs::remove_file(TaskListFile::beside(path));
+    if pid == Some(u64::from(expected_pid)) && state_file::check_state_file(path).is_ok() {
+        // The task list beside it goes: its labels are the user's words. The sweep does not know who chose the
+        // path, so only a list that names its writer goes.
+        let list = TaskListFile::beside(path);
+        if TaskListFile::check(&list, StatePathKind::Named).is_ok() {
+            let _ = std::fs::remove_file(list);
+        }
+        // A leave of a replaced run keeps the keys of the member only while the state file is there.
+        if json.get("superseded_by").is_none() {
+            let _ = std::fs::remove_file(path);
+        }
     }
     drop(key_lock);
 }
@@ -186,7 +193,8 @@ fn remove_stale_state_file(path: &Path, expected_pid: u32) {
 /// Remove the `.key` and `.run` files beside `state_file` after an explicit `agent-gossip leave`
 /// confirmed that the daemon exited cleanly. Acquires `<state>.key.lock` first (retrying briefly
 /// if the exiting process's kernel FD teardown closed `daemon_lock` ahead of `key.lock`), and
-/// aborts without removing anything if a new daemon has already started or recreated `state_file`.
+/// aborts without removing anything if a new daemon has already started or recreated `state_file`. A replaced
+/// run leaves its state file, which stops this too.
 pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exited: (u32, u64)) {
     let Some(lock_file) = open_key_lock_file(state_file) else {
         return;
@@ -210,6 +218,11 @@ pub(super) fn remove_clean_leave_keys(state_file: &Path, daemon_lock: &Path, exi
     if has_replacement_daemon(daemon_lock, exited) || std::fs::symlink_metadata(state_file).is_ok()
     {
         drop(lock_file);
+        return;
+    }
+    // A file that no run wrote can be at one of these names by now. The cleanup asks what a run wrote, not who can
+    // read it.
+    if state_file::check_state_path(state_file).is_err() {
         return;
     }
     let euid = rustix::process::geteuid().as_raw();
@@ -318,7 +331,6 @@ fn remove_old_log(path: &Path, now: SystemTime) -> bool {
 mod tests {
     use std::fs::DirBuilder;
     use std::os::unix::fs::{DirBuilderExt as _, symlink};
-    use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
@@ -327,6 +339,7 @@ mod tests {
 
     use super::{DEAD_LOG_KEEP, sweep_dead_members, sweep_logs, sweep_orphan_logs};
     use crate::cli::base_check::fixtures::Bases;
+    use crate::cli::daemon_probe;
 
     fn scratch(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("leftovers-{name}-{}", std::process::id()));
@@ -342,7 +355,7 @@ mod tests {
 
     /// A socket file that no process listens at: what a `SIGKILL`ed daemon leaves.
     fn stale_socket(path: &Path) {
-        drop(UnixListener::bind(path).expect("the folder is writable"));
+        daemon_probe::unserved_socket(path);
     }
 
     #[test]
@@ -488,6 +501,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// The state file of a daemon of the process `pid`.
+    fn dead_snapshot(pid: u32) -> String {
+        format!(r#"{{"ready":true,"last_updated":1,"pid":{pid}}}"#)
+    }
+
+    /// The member key file of a run with no recorded run: a seed and 8 bytes of zeros.
+    fn key_of_a_run() -> Vec<u8> {
+        [[7_u8; 32].as_slice(), [0; 8].as_slice()].concat()
+    }
+
+    fn place_private(path: &Path, contents: &[u8]) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::write(path, contents).expect("writable");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .expect("an own file");
+    }
+
+    #[test]
+    fn a_sweep_keeps_a_file_at_the_state_path_that_no_run_wrote() {
+        let base = scratch("foreign-state");
+        let mesh = MeshId::from("AbCdEf1234");
+        std::fs::create_dir_all(mesh_runtime_dir(&base, mesh.as_str())).expect("writable");
+        let notes = base.join("notes.json");
+        let dead_pid = 2_000_000_000_u32;
+        let words = format!(r#"{{"pid":{dead_pid},"note":"mine"}}"#);
+        std::fs::write(&notes, &words).expect("writable");
+        let locks = base.join("locks");
+        std::fs::create_dir_all(&locks).expect("writable");
+        let record = serde_json::json!({
+            "pid": dead_pid,
+            "start": 1,
+            "mesh": mesh.as_str(),
+            "nickname": "swift-cedar",
+            "state_file": notes,
+        });
+        std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
+
+        sweep_dead_members(&base);
+
+        let kept = std::fs::read_to_string(&notes).expect("the file stays");
+        assert_eq!(kept, words, "the words of the user are not lost");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_clean_leave_keeps_a_file_at_a_key_path_that_no_run_wrote() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let base = scratch("clean-leave-foreign");
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp base is owned by this user");
+        let state_file = base.join("member.json");
+        let notes = state_file.with_extension("key");
+        place_private(&notes, b"keep me\n");
+        let daemon_lock = base.join("daemon.lock");
+        let record = serde_json::json!({
+            "pid": 2_000_000_011_u32,
+            "start": 1,
+            "mesh": "AbCdEf1234",
+            "nickname": "warm-larch",
+            "state_file": state_file,
+        });
+        std::fs::write(&daemon_lock, format!("{record}\n")).expect("writable");
+
+        super::remove_clean_leave_keys(&state_file, &daemon_lock, (2_000_000_011_u32, 1));
+
+        let kept = std::fs::read_to_string(&notes).expect("the file stays");
+        assert_eq!(kept, "keep me\n", "the words of the user are not lost");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_clean_leave_removes_the_key_of_a_run_whatever_its_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let base = scratch("clean-leave-open-key");
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))
+            .expect("the temp base is owned by this user");
+        let state_file = base.join("member.json");
+        let key_file = state_file.with_extension("key");
+        std::fs::write(&key_file, key_of_a_run()).expect("writable");
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o644))
+            .expect("an own file");
+        let daemon_lock = base.join("daemon.lock");
+        let record = serde_json::json!({
+            "pid": 2_000_000_012_u32,
+            "start": 1,
+            "mesh": "AbCdEf1234",
+            "nickname": "warm-larch",
+            "state_file": state_file,
+        });
+        std::fs::write(&daemon_lock, format!("{record}\n")).expect("writable");
+
+        super::remove_clean_leave_keys(&state_file, &daemon_lock, (2_000_000_012_u32, 1));
+
+        assert!(!key_file.exists(), "the key of the run stays");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// A daemon killed with `SIGKILL` leaves its task list beside its state
     /// file; the sweep that removes the state file removes the list too.
     #[test]
@@ -497,9 +610,9 @@ mod tests {
         std::fs::create_dir_all(mesh_runtime_dir(&base, mesh.as_str())).expect("writable");
         let state_file = base.join("session.json");
         let dead_pid = 2_000_000_000_u32;
-        std::fs::write(&state_file, format!(r#"{{"pid":{dead_pid}}}"#)).expect("writable");
-        let tasks_file = base.join("session.tasks.json");
-        std::fs::write(&tasks_file, r#"{"tasks":[]}"#).expect("writable");
+        std::fs::write(&state_file, dead_snapshot(dead_pid)).expect("writable");
+        let tasks_file = base.join("session.json.tasks");
+        std::fs::write(&tasks_file, r#"{"tasks":[],"writer":"agent-gossip"}"#).expect("writable");
         let locks = base.join("locks");
         std::fs::create_dir_all(&locks).expect("writable");
         let record = serde_json::json!({
@@ -519,6 +632,41 @@ mod tests {
         );
         assert!(!tasks_file.exists(), "its task list goes with it");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_sweep_keeps_a_file_at_the_list_path_that_no_run_wrote() {
+        let unmarked = r#"{"tasks":[]}"#;
+        for (name, words) in [("foreign-list", "keep me\n"), ("unmarked-list", unmarked)] {
+            let base = scratch(name);
+            let mesh = MeshId::from("AbCdEf1234");
+            std::fs::create_dir_all(mesh_runtime_dir(&base, mesh.as_str())).expect("writable");
+            let state_file = base.join("session.json");
+            let dead_pid = 2_000_000_000_u32;
+            std::fs::write(&state_file, dead_snapshot(dead_pid)).expect("writable");
+            let notes = base.join("session.json.tasks");
+            std::fs::write(&notes, words).expect("writable");
+            let locks = base.join("locks");
+            std::fs::create_dir_all(&locks).expect("writable");
+            let record = serde_json::json!({
+                "pid": dead_pid,
+                "start": 1,
+                "mesh": mesh.as_str(),
+                "nickname": "swift-cedar",
+                "state_file": state_file,
+            });
+            std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
+
+            sweep_dead_members(&base);
+
+            assert!(
+                !state_file.exists(),
+                "the state file of the dead member goes"
+            );
+            let kept = std::fs::read_to_string(&notes).expect("the file stays");
+            assert_eq!(kept, words, "the words of the user are not lost");
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     #[test]
@@ -575,6 +723,67 @@ mod tests {
     }
 
     #[test]
+    fn a_sweep_keeps_the_state_file_of_a_replaced_run() {
+        let base = scratch("replaced-state-file");
+        let state_file = base.join("replaced.json");
+        std::fs::write(
+            &state_file,
+            r#"{"ready":false,"last_updated":1,"pid":2000000000,"superseded_by":5}"#,
+        )
+        .expect("writable");
+
+        super::remove_stale_state_file(&state_file, 2_000_000_000);
+
+        assert!(
+            state_file.exists(),
+            "a leave of the replaced run keeps the keys of the member only while this file is there"
+        );
+    }
+
+    #[test]
+    fn a_sweep_of_a_dead_run_keeps_the_task_list_of_a_run_with_a_near_state_file_name() {
+        let base = scratch("near-name-task-list");
+        let dead = base.join("alice.json");
+        std::fs::write(&dead, dead_snapshot(2_000_000_000)).expect("writable");
+        // The list of a run with `--state-file alice.state.json`, which lives.
+        let live_list = super::TaskListFile::beside(&base.join("alice.state.json"));
+        std::fs::write(&live_list, br#"{"tasks":[]}"#).expect("writable");
+
+        super::remove_stale_state_file(&dead, 2_000_000_000);
+
+        assert!(
+            !dead.exists(),
+            "the sweep left the state file of the dead run"
+        );
+        assert!(
+            live_list.exists(),
+            "the sweep removed the list of the live run"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_sweep_removes_the_task_list_of_a_replaced_run() {
+        let base = scratch("replaced-task-list");
+        let state_file = base.join("replaced.json");
+        std::fs::write(
+            &state_file,
+            r#"{"ready":false,"last_updated":1,"pid":2000000000,"superseded_by":5}"#,
+        )
+        .expect("writable");
+        let task_list = super::TaskListFile::beside(&state_file);
+        std::fs::write(&task_list, br#"{"tasks":[],"writer":"agent-gossip"}"#).expect("writable");
+
+        super::remove_stale_state_file(&state_file, 2_000_000_000);
+
+        assert!(
+            !task_list.exists(),
+            "the task list of a run that ended stays, with the words of the user"
+        );
+        assert!(state_file.exists(), "the state file of a replaced run went");
+    }
+
+    #[test]
     fn a_sweep_removes_the_state_file_of_a_dead_member_while_keeping_its_key_and_respecting_locks()
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -592,11 +801,11 @@ mod tests {
         std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700))
             .expect("the sessions folder is owned by this user");
         let state_file = sessions.join("dead-session.json");
-        std::fs::write(&state_file, r#"{"ready":true,"pid":2000000000}"#).expect("writable");
+        std::fs::write(&state_file, dead_snapshot(2_000_000_000)).expect("writable");
         let key_file = state_file.with_extension("key");
         let run_file = state_file.with_extension("run");
-        std::fs::write(&key_file, b"key-bytes").expect("writable");
-        std::fs::write(&run_file, b"1").expect("writable");
+        std::fs::write(&key_file, key_of_a_run()).expect("writable");
+        std::fs::write(&run_file, 1_u64.to_le_bytes()).expect("writable");
         let dead_record = serde_json::json!({
             "pid": 2_000_000_000_u32,
             "start": 1,
@@ -609,7 +818,11 @@ mod tests {
 
         // 2. Dead member whose state_file holds a start_failure snapshot (no pid) — must stay.
         let failure_state = sessions.join("start-failure.json");
-        std::fs::write(&failure_state, r#"{"ready":false,"error":"failed"}"#).expect("writable");
+        std::fs::write(
+            &failure_state,
+            r#"{"ready":false,"last_updated":1,"error":"failed"}"#,
+        )
+        .expect("writable");
         let failure_record = serde_json::json!({
             "pid": 2_000_000_003_u32,
             "start": 1,
@@ -625,7 +838,7 @@ mod tests {
 
         // 3. Dead member whose state_file path is a symlink — must never be removed.
         let real_target = base.join("target.json");
-        std::fs::write(&real_target, r#"{"ready":true,"pid":2000000001}"#).expect("writable");
+        std::fs::write(&real_target, dead_snapshot(2_000_000_001)).expect("writable");
         let linked_state = base.join("linked-state.json");
         symlink(&real_target, &linked_state).expect("the test creates the link");
         let linked_record = serde_json::json!({
@@ -640,7 +853,7 @@ mod tests {
 
         // 4. Dead member whose state_file is now held by another live daemon via key.lock.
         let reused_state = base.join("reused.json");
-        std::fs::write(&reused_state, r#"{"ready":true,"pid":2000000002}"#).expect("writable");
+        std::fs::write(&reused_state, dead_snapshot(2_000_000_002)).expect("writable");
         let mut lock_opts = std::fs::OpenOptions::new();
         lock_opts
             .read(true)
@@ -700,8 +913,8 @@ mod tests {
         let key_file = state_file.with_extension("key");
         let run_file = state_file.with_extension("run");
         let run_tmp = state_file.with_extension("run.tmp");
-        std::fs::write(&key_file, "secret-key").expect("writable");
-        std::fs::write(&run_file, "1").expect("writable");
+        place_private(&key_file, &key_of_a_run());
+        std::fs::write(&run_file, 1_u64.to_le_bytes()).expect("writable");
         std::fs::write(&run_tmp, "1").expect("writable");
         let daemon_lock = base.join("daemon.lock");
         let mesh = MeshId::from("AbCdEf1234");
@@ -752,8 +965,8 @@ mod tests {
         let base = scratch("clean-leave-restarted");
         let state_file = base.join("member.json");
         let key_file = state_file.with_extension("key");
-        std::fs::write(&state_file, r#"{"ready":true,"pid":42}"#).expect("writable");
-        std::fs::write(&key_file, "new-secret-key").expect("writable");
+        std::fs::write(&state_file, dead_snapshot(42)).expect("writable");
+        place_private(&key_file, &key_of_a_run());
         let daemon_lock = base.join("daemon.lock");
 
         super::remove_clean_leave_keys(&state_file, &daemon_lock, (2_000_000_011_u32, 1));

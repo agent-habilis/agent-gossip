@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use habilis_network::runtime::ForeignFile;
+use habilis_network::runtime::state_file::check_own_file;
 use serde::Serialize;
 
 use crate::a2a::status_update_params::{Progress, clean_label};
@@ -14,12 +17,50 @@ use crate::a2a::{TaskId, Waiting};
 /// left out.
 pub(crate) const TASK_LIST_CAP: usize = 64;
 
+/// A longer file is no list: a list of [`TASK_LIST_CAP`] rows is far below it.
+const TASK_LIST_READ_BOUND: u64 = 1024 * 1024;
+
+/// The endings of the names of task lists: after a nickname, and after each other name of a state file.
+const LIST_ENDINGS: [&str; 2] = [".tasks.json", ".tasks"];
+
+/// The `writer` field of a list. A run knows a list from a file of its user by it.
+const WRITER: &str = "agent-gossip";
+
+/// Who chose the state path of a list, which says what a run replaces and removes beside it.
+#[derive(Clone, Copy)]
+pub(crate) enum StatePathKind {
+    /// The run derived it in the runtime folder of the mesh, where only runs put files: a task list there is one
+    /// of a run.
+    Derived,
+    /// The caller gave it, in a folder that can hold files of its user: a list of a run names its writer.
+    Named,
+}
+
+impl StatePathKind {
+    /// `named` is the state path that the caller gave, `None` where the run derives it.
+    pub(crate) fn of(named: Option<&Path>) -> Self {
+        match named {
+            Some(_) => Self::Named,
+            None => Self::Derived,
+        }
+    }
+
+    fn holds(self, document: &serde_json::Value) -> bool {
+        let of_a_run = match self {
+            Self::Derived => true,
+            Self::Named => document["writer"] == WRITER,
+        };
+        of_a_run && document["tasks"].is_array()
+    }
+}
+
 /// The task list of a daemon, kept for a status line beside the state file and named in it as
 /// `tasks_file`. The engine writes the state file on its own schedule and takes the app's fields
 /// only once, at start, so a list that changes with every leg lives in a file of its own, which
 /// the app rewrites the moment the list changes.
 pub(crate) struct TaskListFile {
     path: PathBuf,
+    state_path: StatePathKind,
     /// The document last written, so an unchanged list costs no write. At most [`TASK_LIST_CAP`]
     /// rows of capped labels.
     written: Option<String>,
@@ -101,9 +142,10 @@ enum Direction {
 }
 
 impl TaskListFile {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf, state_path: StatePathKind) -> Self {
         Self {
             path,
+            state_path,
             written: None,
             seen: None,
             role: None,
@@ -119,15 +161,59 @@ impl TaskListFile {
         }
     }
 
-    /// Where the list lives next to a state file: `<nick>.state.json` gives
-    /// `<nick>.tasks.json`, and any other `<name>.json` gives `<name>.tasks.json`.
+    /// Where the list lives next to a state file: `<nick>.state.json` gives `<nick>.tasks.json`, and
+    /// each other name `N` gives `N.tasks`. So 2 names never give 1 list, and a run cannot write
+    /// over or remove the list of another run.
     pub(crate) fn beside(state_file: &Path) -> PathBuf {
-        let name = state_file.file_name().unwrap_or_default().to_string_lossy();
-        let stem = name
-            .strip_suffix(".state.json")
-            .or_else(|| name.strip_suffix(".json"))
-            .unwrap_or(&name);
-        state_file.with_file_name(format!("{stem}.tasks.json"))
+        let [after_a_nick, after_a_name] = LIST_ENDINGS;
+        let name = state_file.file_name().unwrap_or_default();
+        let nick = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".state.json"));
+        let list = if let Some(nick) = nick {
+            OsString::from(format!("{nick}{after_a_nick}"))
+        } else {
+            let mut list = name.to_owned();
+            list.push(after_a_name);
+            list
+        };
+        state_file.with_file_name(list)
+    }
+
+    /// Refuses a state path with the name of a task list, so that no run takes the list of another run as its
+    /// state file.
+    pub(crate) fn check_state_name(state_file: &Path) -> anyhow::Result<()> {
+        let name = state_file.file_name().unwrap_or_default();
+        let name = name.as_encoded_bytes().to_ascii_lowercase();
+        let is_a_list_name = LIST_ENDINGS
+            .iter()
+            .any(|ending| name.ends_with(ending.as_bytes()));
+        anyhow::ensure!(
+            !is_a_list_name,
+            "{} has the name of a file that a run keeps beside a state file, and a start replaces only a file that \
+             a run wrote: use another state file, or move this one away",
+            state_file.display()
+        );
+        Ok(())
+    }
+
+    /// Refuses a file at `path` that no run made: a run writes over its task list and removes it.
+    pub(crate) fn check(path: &Path, state_path: StatePathKind) -> Result<(), ForeignFile> {
+        use std::io::Read as _;
+
+        check_own_file(path, |file| {
+            if file.metadata()?.len() > TASK_LIST_READ_BOUND {
+                return Ok(false);
+            }
+            let mut bytes = Vec::new();
+            file.take(TASK_LIST_READ_BOUND).read_to_end(&mut bytes)?;
+            // A write of the list is not synced, so a power loss can leave zeros at its length.
+            if bytes.iter().all(|byte| *byte == 0) {
+                return Ok(true);
+            }
+            let document = serde_json::from_slice::<serde_json::Value>(&bytes);
+            Ok(document.is_ok_and(|document| state_path.holds(&document)))
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -146,6 +232,12 @@ impl TaskListFile {
         self.rows = Self::rows(tasks, &self.rows);
         let document = self.document();
         if self.written.as_deref() != Some(document.as_str()) {
+            // A file of the user that came to the path after the start stays. The digest is kept, so that no turn
+            // reads that file again until the list changes.
+            if Self::check(&self.path, self.state_path).is_err() {
+                self.seen = Some(digest);
+                return;
+            }
             // Task labels are the user's words, so the file is private, as the state file is.
             if crate::private_file::write(&self.path, &document).is_err() {
                 return;
@@ -155,16 +247,19 @@ impl TaskListFile {
         self.seen = Some(digest);
     }
 
-    /// Deletes the file on a clean stop, as the engine does the state file.
+    /// Deletes the list on a clean stop, as the engine does the state file. A file of the user at the path stays.
     pub(crate) fn remove(&self) {
-        let _ = std::fs::remove_file(&self.path);
+        if Self::check(&self.path, self.state_path).is_ok() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 
     /// The list as the file holds it, from the last refresh.
     pub(crate) fn document(&self) -> String {
         match self.role.as_ref() {
-            Some(role) => serde_json::json!({ "tasks": self.rows, "role": role }).to_string(),
-            None => serde_json::json!({ "tasks": self.rows }).to_string(),
+            Some(role) => serde_json::json!({ "tasks": self.rows, "role": role, "writer": WRITER })
+                .to_string(),
+            None => serde_json::json!({ "tasks": self.rows, "writer": WRITER }).to_string(),
         }
     }
 
@@ -199,16 +294,71 @@ impl TaskListFile {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use habilis_network::protocol::{Identity, Nickname};
 
-    use super::{TASK_LIST_CAP, TaskListFile, role_of_entry};
+    use super::{StatePathKind, TASK_LIST_CAP, TASK_LIST_READ_BOUND, TaskListFile, role_of_entry};
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting};
+
+    #[test]
+    fn a_list_of_zeros_is_a_list_that_a_run_wrote() {
+        let path = std::env::temp_dir().join(format!("ag-list-zeros-{}", std::process::id()));
+        std::fs::write(&path, [0_u8; 64]).expect("writable");
+        let checked = TaskListFile::check(&path, StatePathKind::Named);
+        let too_long = usize::try_from(TASK_LIST_READ_BOUND + 1).expect("a small bound");
+        std::fs::write(&path, vec![0_u8; too_long]).expect("writable");
+        let longer_than_a_list = TaskListFile::check(&path, StatePathKind::Named);
+        let _ = std::fs::remove_file(&path);
+        assert!(longer_than_a_list.is_err(), "a longer file is no list");
+        assert!(
+            checked.is_ok(),
+            "a write of the list is not synced: {checked:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_holds_no_task_array_is_no_list() {
+        let path = std::env::temp_dir().join(format!("ag-list-none-{}", std::process::id()));
+        std::fs::write(&path, r#"{"name":"mine","writer":"agent-gossip"}"#).expect("writable");
+        let at_derived = TaskListFile::check(&path, StatePathKind::Derived);
+        let at_named = TaskListFile::check(&path, StatePathKind::Named);
+        let _ = std::fs::remove_file(&path);
+        assert!(at_derived.is_err(), "a run takes only a list of tasks");
+        assert!(at_named.is_err(), "the writer alone makes no list");
+    }
+
+    #[test]
+    fn a_refused_write_waits_for_the_next_change_of_the_list() {
+        let path = std::env::temp_dir().join(format!("ag-list-refused-{}", std::process::id()));
+        std::fs::write(&path, r#"{"name":"mine"}"#).expect("writable");
+        let mut file = TaskListFile::new(path.clone(), StatePathKind::Named);
+        let tasks = HashMap::new();
+        file.refresh(&tasks);
+        std::fs::remove_file(&path).expect("the file of the user goes");
+
+        file.refresh(&tasks);
+        let written_with_no_change = path.exists();
+        file.set_role(Some("reviewer".to_owned()));
+        file.refresh(&tasks);
+        let written_after_a_change = path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(
+            !written_with_no_change,
+            "else each turn of the loop reads a file of up to 1 MiB"
+        );
+        assert!(
+            written_after_a_change,
+            "the path is free now, and the role is news for the reader"
+        );
+    }
 
     fn record(role: TaskRole, state: TaskState, label: &str, at: Instant) -> TaskRecord {
         let peer = (
@@ -221,7 +371,7 @@ mod tests {
     }
 
     fn list_of(tasks: &HashMap<TaskId, TaskRecord>) -> serde_json::Value {
-        let mut file = TaskListFile::new(PathBuf::new());
+        let mut file = TaskListFile::new(PathBuf::new(), StatePathKind::Derived);
         file.rows = TaskListFile::rows(tasks, &file.rows);
         serde_json::from_str(&file.document()).expect("the list renders as JSON")
     }
@@ -235,9 +385,37 @@ mod tests {
         );
         assert_eq!(
             TaskListFile::beside(Path::new("/tmp/daemon.json")),
-            Path::new("/tmp/daemon.tasks.json"),
-            "a named state file keeps its stem"
+            Path::new("/tmp/daemon.json.tasks"),
+            "each other name keeps the whole of itself"
         );
+    }
+
+    #[test]
+    fn no_two_state_file_names_share_a_list() {
+        let utf8 = [
+            "alice.state.json",
+            "alice.json",
+            "alice",
+            "alice.tasks",
+            "alice.tasks.json",
+            "alice.state",
+            "alice.state.json.tasks",
+            "alice.state.json.state.json",
+            ".state.json",
+            ".json",
+        ];
+        // 2 names that differ only in bytes that are no UTF-8.
+        let names = utf8.iter().map(OsStr::new).chain([
+            OsStr::from_bytes(b"\xfe.json"),
+            OsStr::from_bytes(b"\xff.json"),
+        ]);
+        let mut lists = BTreeMap::new();
+        for name in names {
+            let list = TaskListFile::beside(&Path::new("/run/mesh").join(name));
+            if let Some(other) = lists.insert(list.clone(), name) {
+                panic!("{other:?} and {name:?} share the list {list:?}");
+            }
+        }
     }
 
     #[test]
@@ -330,7 +508,7 @@ mod tests {
     /// the task table reaps the record, and a task dropped while open must leave it.
     #[test]
     fn an_ended_row_outlives_its_record_and_an_open_one_does_not() {
-        let mut file = TaskListFile::new(PathBuf::new());
+        let mut file = TaskListFile::new(PathBuf::new(), StatePathKind::Derived);
         let now = Instant::now();
         let done = TaskId::random();
         let mut tasks = HashMap::new();
@@ -396,7 +574,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agent-gossip-tasks-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
         let path = dir.join("alice.tasks.json");
-        let mut file = TaskListFile::new(path.clone());
+        let mut file = TaskListFile::new(path.clone(), StatePathKind::Derived);
         let mut tasks = HashMap::new();
         tasks.insert(
             TaskId::random(),
@@ -437,7 +615,7 @@ mod tests {
             std::env::temp_dir().join(format!("agent-gossip-tasks-role-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
         let path = dir.join("alice.tasks.json");
-        let mut file = TaskListFile::new(path.clone());
+        let mut file = TaskListFile::new(path.clone(), StatePathKind::Derived);
         let tasks = HashMap::new();
         file.set_role(Some("reviewer".to_owned()));
         file.refresh(&tasks);
@@ -448,7 +626,7 @@ mod tests {
         let written = std::fs::read_to_string(&path)
             .expect("the daemon reads nothing back, so the list must be on disk");
         assert_eq!(
-            written, r#"{"role":"release captain","tasks":[]}"#,
+            written, r#"{"role":"release captain","tasks":[],"writer":"agent-gossip"}"#,
             "a new role changes no task, so the role alone must reach the file"
         );
         std::fs::remove_dir_all(&dir).expect("the test temp directory is removable");
@@ -482,7 +660,7 @@ mod tests {
             std::env::temp_dir().join(format!("agent-gossip-tasks-retry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
         let path = dir.join("alice.tasks.json");
-        let mut file = TaskListFile::new(path.clone());
+        let mut file = TaskListFile::new(path.clone(), StatePathKind::Derived);
         let mut tasks = HashMap::new();
         tasks.insert(
             TaskId::random(),
@@ -502,7 +680,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the test temp directory is writable");
         file.refresh(&tasks);
         let written = std::fs::read_to_string(&path).expect("the retry writes the empty list");
-        assert_eq!(written, r#"{"tasks":[]}"#, "the reaped task left the file");
+        assert_eq!(
+            written, r#"{"tasks":[],"writer":"agent-gossip"}"#,
+            "the reaped task left the file"
+        );
         std::fs::remove_dir_all(&dir).expect("the test temp directory is removable");
     }
 }

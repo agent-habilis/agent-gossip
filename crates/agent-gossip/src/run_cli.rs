@@ -32,6 +32,13 @@ pub async fn run_cli() -> Result<(), CliError> {
     {
         crate::runtime_base::set_override(base.clone());
     }
+    // The flag takes the place of the variable, and the manual is where the rule is written.
+    if let Ok(parsed) = &parsed
+        && parsed.runtime_base.is_none()
+        && !matches!(parsed.command, Commands::Man)
+    {
+        crate::runtime_base::refuse_relative_variable().map_err(CliError::Command)?;
+    }
     migrate_skills_before(&parsed);
     let cli = parsed.unwrap_or_else(|error| error.exit());
     // Box the single large await so it lives on the heap, not this frame —
