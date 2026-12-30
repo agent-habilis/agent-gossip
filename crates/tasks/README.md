@@ -43,8 +43,8 @@ justification travels with the command.
 
 - `test`: the suite. Two runs at different `--test-threads`,
   `--no-fail-fast`.
-- `ci`: the full gate: `fmt --check` → clippy → rustdoc →
-  tests.
+- `ci`: the full gate: `fmt --check` → clippy → the release graph check →
+  rustdoc → tests. It needs `bun` on `PATH`.
 - `lint`: `cargo clippy --workspace --all-targets --features
   agent-gossip/adversarial,agent-gossip/bench,tasks/app,tasks/cross
   -- -D warnings`, then the same with `--test adversarial`.

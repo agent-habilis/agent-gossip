@@ -8,6 +8,11 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
         return Ok(());
     }
 
+    let probe = Invocation::new("bun").args(["--version"]).silent();
+    if probe.run().is_err() {
+        return Err("`cargo task ci` needs bun: https://bun.sh".into());
+    }
+
     output::status("Checking", "formatting");
     crate::fmt::check()?;
 

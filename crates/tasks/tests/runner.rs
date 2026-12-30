@@ -109,6 +109,21 @@ fn calls_and_variables(output: &Output) -> String {
 }
 
 #[test]
+fn a_ci_run_with_no_bun_fails_before_it_builds() {
+    let output = runner(&["ci"], "none");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("needs bun"),
+        "the error names what is missing: {errors}"
+    );
+    let calls = calls_and_variables(&output);
+    assert!(
+        !calls.contains("called clippy"),
+        "a run that cannot end well builds nothing: {calls}"
+    );
+}
+
+#[test]
 fn a_child_of_the_runner_sees_no_variable_of_cargo_run() {
     let seen = calls_and_variables(&runner(&["fmt"], ""));
     assert_eq!(
