@@ -1,6 +1,6 @@
 use crate::TaskOutcome;
 use crate::selection::Selection;
-use crate::util::{Invocation, output};
+use crate::util::{Invocation, output, repo_root};
 
 pub(crate) fn run(selection: &Selection) -> TaskOutcome {
     if *selection == Selection::Nothing {
@@ -16,7 +16,7 @@ pub(crate) fn run(selection: &Selection) -> TaskOutcome {
 
     output::status("Checking", "that no release build gets arbitrary");
     Invocation::new("bun")
-        .args(["scripts/release-graph/release-graph.ts"])
+        .args([repo_root().join("scripts/release-graph/release-graph.ts")])
         .run()?;
 
     // A change of test files only reaches no bench, no doc and no plugin.
