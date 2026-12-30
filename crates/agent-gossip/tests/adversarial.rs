@@ -668,6 +668,46 @@ async fn a_lost_result_is_approved_only_after_it_arrived() {
     worker.leave().await;
 }
 
+/// Result 1 is lost and result 2 arrives. The sender must learn of the first one before the task can
+/// close: nobody can ask a closed task for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_waits_for_a_lost_result_before_the_last_one() {
+    let (mut initiator, worker, task_id) = working_task("adv-first-result").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "result 1").await;
+    worker.task_artifact(&task_id, "result 2").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "result 2 never arrived"
+    );
+
+    let worker_nick = worker.nickname.clone();
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        initiator.session.mesh_id(),
+        Some(&task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = json!({ "mesh:approve": true });
+    let answer = initiator
+        .a2a_call(&worker_nick, "SendMessage", json!({ "message": message }))
+        .await;
+    assert_eq!(
+        answer["error"]["code"], -32602,
+        "nobody knows that result 1 was lost: {answer}"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
 /// Result 1 is in review, result 2 is lost, and the approval of result 1 leaves before a beat shows
 /// result 2. The worker must not close the task on a result that the approval does not mean.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -707,7 +747,8 @@ async fn an_approval_of_result_1_does_not_close_the_task_on_result_2() {
     // sender's own node has the same code, and it names no number.
     let refusal = answer["error"]["message"].as_str().unwrap_or_default();
     assert!(
-        refusal.contains("names result 2") && refusal.contains("has result 3 in review"),
+        refusal.contains("names the result with seq 2")
+            && refusal.contains("has the result with seq 3 in review"),
         "the worker refuses it, not the sender's own node: {answer}"
     );
 

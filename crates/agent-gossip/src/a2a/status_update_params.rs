@@ -2,7 +2,7 @@ use habilis_network::protocol::{MeshId, Message as Frame, MessageBody};
 
 use super::approval_verdict::ApprovedResult;
 use super::extensions::{
-    META_APPROVE, META_APPROVES_SEQ, META_CHECKIN_AGE, META_SEQ, META_WAITING,
+    META_APPROVE, META_APPROVES_SEQ, META_CHECKIN_AGE, META_PREV_RESULT, META_SEQ, META_WAITING,
 };
 use super::frame_payload_error::FramePayloadError;
 use super::{
@@ -384,6 +384,34 @@ pub fn artifact_seq(update: &TaskArtifactUpdate) -> Option<u64> {
     update.metadata.as_ref()?.get(META_SEQ)?.as_u64()
 }
 
+/// `update` with the seq of the result before it, 0 for the first one.
+pub(crate) fn name_previous_result(
+    mut update: TaskArtifactUpdate,
+    previous: u64,
+) -> TaskArtifactUpdate {
+    let mut metadata = update.metadata.unwrap_or_default();
+    metadata[META_PREV_RESULT] = previous.into();
+    update.metadata = Some(metadata);
+    update
+}
+
+/// The seq of the result before this one, when the worker names one: 0 says that there is none. A
+/// name that is no seq before this one says nothing, as no name does.
+pub(crate) fn previous_result(update: &TaskArtifactUpdate) -> Option<u64> {
+    let seq = artifact_seq(update)?;
+    let raw = update.metadata.as_ref()?.get(META_PREV_RESULT)?;
+    let named = raw.as_u64().filter(|named| *named < seq);
+    if named.is_none() {
+        tracing::warn!(
+            target: "agent_gossip::a2a",
+            task_id = %update.task_id,
+            seq,
+            "a result names no earlier one as the result before it: a lost one stays unseen"
+        );
+    }
+    named
+}
+
 /// Parse + validate the status payload of a logical `A2aStatus` frame:
 /// the payload's `taskId`/`contextId` must agree with the frame.
 ///
@@ -734,12 +762,14 @@ mod tests {
     use super::{
         BeatExtras, Frame, Progress, StatusUpdateParams, approved_result, artifact_seq,
         artifact_update, beat_metadata_with_extras, broadcast_payload, compose_broadcast,
-        compose_msg, display_text, leg_progress, msg_payload, payload_body, send_message_payload,
-        status_metadata, status_seq, status_update, status_waiting, waiting_metadata,
+        compose_msg, display_text, leg_progress, msg_payload, name_previous_result, payload_body,
+        previous_result, send_message_payload, status_metadata, status_seq, status_update,
+        status_waiting, waiting_metadata,
     };
     use crate::a2a::approval_verdict::ApprovedResult;
+    use crate::a2a::extensions::META_PREV_RESULT;
     use crate::a2a::seq_ledger::SeqLedger;
-    use crate::a2a::{META_PROGRESS, Waiting, wire};
+    use crate::a2a::{META_PROGRESS, TaskId, Waiting, wire};
 
     /// A name that is no seq must not pass for an approval that names nothing: that one means the
     /// result in review. It reads as 0, and the first leg of a worker has seq 1.
@@ -881,7 +911,7 @@ mod tests {
     #[test]
     fn dm_carrying_a_task_id_is_rejected() {
         let mut payload = compose_msg(&mesh(), "hi");
-        payload.task_id = Some(crate::a2a::TaskId::random());
+        payload.task_id = Some(TaskId::random());
         let frame = msg_frame_for(&payload);
         assert!(
             msg_payload(&frame).is_err(),
@@ -902,7 +932,7 @@ mod tests {
     /// the reader (`status_waiting`) agree, and a leg that waits on nobody carries no key.
     #[test]
     fn waiting_flag_round_trips_through_a_status_update() {
-        let task_id = crate::a2a::TaskId::random();
+        let task_id = TaskId::random();
         let update = |metadata| {
             status_update(
                 &mesh(),
@@ -938,7 +968,7 @@ mod tests {
     /// from a peer without the seq reads as none.
     #[test]
     fn a_status_leg_carries_its_order_value_and_its_reason() {
-        let task_id = crate::a2a::TaskId::random();
+        let task_id = TaskId::random();
         let update = |metadata| {
             status_update(
                 &mesh(),
@@ -1018,11 +1048,8 @@ mod tests {
         let update = |metadata: serde_json::Value| {
             status_update(
                 &mesh(),
-                StatusUpdateParams::new(
-                    &crate::a2a::TaskId::random(),
-                    crate::a2a::TaskState::Working,
-                )
-                .with_metadata(metadata),
+                StatusUpdateParams::new(&TaskId::random(), crate::a2a::TaskState::Working)
+                    .with_metadata(metadata),
             )
         };
         assert_eq!(
@@ -1044,6 +1071,28 @@ mod tests {
             );
         }
     }
+
+    /// Only a seq before the result can name the result before it. A worker that says nothing, or
+    /// nothing that can be true, claims no loss.
+    #[test]
+    fn a_result_names_only_an_earlier_one() {
+        let result = || artifact_update(&mesh(), &TaskId::random(), "the result", 6);
+        assert_eq!(previous_result(&result()), None, "the worker does not say");
+        for (name, expected) in [
+            (serde_json::json!(0), Some(0)),
+            (serde_json::json!(5), Some(5)),
+            (serde_json::json!(6), None),
+            (serde_json::json!(-1), None),
+            (serde_json::json!("5"), None),
+            (serde_json::Value::Null, None),
+        ] {
+            let mut update = name_previous_result(result(), 0);
+            let metadata = update.metadata.get_or_insert_default();
+            metadata[META_PREV_RESULT] = name.clone();
+            assert_eq!(previous_result(&update), expected, "{name}");
+        }
+    }
+
     /// A beat of the worker repeats the seq of its last leg and takes none of its own; a beat of
     /// the sender has none.
     #[test]
@@ -1066,7 +1115,7 @@ mod tests {
     /// An artifact leg carries the seq it was built with.
     #[test]
     fn an_artifact_leg_carries_its_seq() {
-        let task_id = crate::a2a::TaskId::random();
+        let task_id = TaskId::random();
         let leg = artifact_update(&mesh(), &task_id, "the result", 6);
         assert_eq!(
             artifact_seq(&leg),

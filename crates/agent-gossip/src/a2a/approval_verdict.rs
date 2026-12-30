@@ -9,11 +9,11 @@ pub(crate) enum ApprovedResult {
 }
 
 impl ApprovedResult {
-    /// Whether the approval means the result `seq`.
-    pub(crate) fn means(self, seq: u64) -> bool {
+    /// The result that the approval names in place of `seq`, and `None` when it means `seq`.
+    pub(crate) fn other_than(self, seq: u64) -> Option<u64> {
         match self {
-            Self::Unnamed => true,
-            Self::Seq(named) => named == seq,
+            Self::Unnamed => None,
+            Self::Seq(named) => (named != seq).then_some(named),
         }
     }
 }
@@ -42,12 +42,12 @@ impl ApprovalVerdict {
         if phase != TaskPhase::InReview {
             return Self::NoReview;
         }
-        match approved {
-            ApprovedResult::Seq(named) if !approved.means(applied) => Self::OtherResult {
+        match approved.other_than(applied) {
+            Some(named) => Self::OtherResult {
                 named,
                 in_review: applied,
             },
-            ApprovedResult::Seq(_) | ApprovedResult::Unnamed => Self::Completes,
+            None => Self::Completes,
         }
     }
 }

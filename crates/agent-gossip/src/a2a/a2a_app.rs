@@ -436,6 +436,20 @@ impl A2aApp {
         ready.into_iter().map(|(_, leg)| leg).collect()
     }
 
+    /// The seq of the last own result of `task_id` that the peer got or can still get, and 0 for
+    /// none: what the next result names. A result whose send failed is not named, because its agent
+    /// heard so and sends the content again.
+    pub(crate) fn last_own_result(&mut self, task_id: &TaskId) -> u64 {
+        self.drain_delivered_legs();
+        let taken = self
+            .tasks
+            .get(task_id)
+            .map_or(0, |rec| rec.seqs.own_result());
+        let queued = self.own_legs.get(task_id).into_iter().flatten();
+        let waiting = queued.filter_map(|queued| task_record::own_result_seq(&queued.leg.echo));
+        waiting.fold(taken, u64::max)
+    }
+
     /// Remember that `ref_id` went to `to`, so its receipts can be checked.
     pub(crate) fn note_sent_ref(&mut self, ref_id: &str, to: &AuthorKey) {
         self.sent_refs.insert((ref_id.to_owned(), *to));
@@ -463,8 +477,9 @@ impl A2aApp {
             // A leg whose send failed never reached the peer, and its agent heard so. An approval
             // proves only the result it approves, not a later leg that failed.
             let failed = matches!(delivered.try_recv(), Ok(false) | Err(TryRecvError::Closed));
-            let is_proven = task_record::own_result_seq(&leg.echo)
-                .is_some_and(|seq| approved.is_some_and(|approved| approved.means(seq)));
+            let is_proven = task_record::own_result_seq(&leg.echo).is_some_and(|seq| {
+                approved.is_some_and(|approved| approved.other_than(seq).is_none())
+            });
             if !failed || is_proven {
                 broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
             }

@@ -219,6 +219,31 @@ impl TaskRecord {
         })
     }
 
+    /// Count the seq of a leg that is news, on the side that sent it. A beat takes none.
+    fn count_leg(&mut self, facts: &Facts, mine: bool) {
+        let Some(seq) = facts.seq else {
+            return;
+        };
+        match facts.kind {
+            LegKind::Artifact if mine => self.seqs.apply_result(seq),
+            LegKind::Artifact => self.seqs.take_in_result(seq, facts.previous),
+            LegKind::Beat => {}
+            LegKind::Offer | LegKind::Text | LegKind::Status(_) if mine => self.seqs.apply(seq),
+            LegKind::Offer | LegKind::Text | LegKind::Status(_) => self.seqs.take_in(seq),
+        }
+    }
+
+    /// Whether the content of the result `seq` of the worker is not here. Only the initiator gets
+    /// results.
+    fn misses_result(&self, seq: Option<u64>) -> bool {
+        self.role == TaskRole::Initiator && self.seqs.misses_result(seq)
+    }
+
+    /// Whether the task waits on the review of the result `seq` of the peer.
+    fn has_in_review(&self, seq: u64) -> bool {
+        self.phase == TaskPhase::InReview && self.seqs.results().newest() == seq
+    }
+
     /// The text that a reaped record keeps: only an end that this node owes is sent again.
     fn owed_note(&self) -> Option<String> {
         self.end_note().filter(|_| owes_end(self))
@@ -416,6 +441,8 @@ struct Facts {
     /// sequence. A beat repeats the seq of the last leg of its worker, and takes no place in the
     /// sequence.
     seq: Option<u64>,
+    /// The result before this one, on a result whose worker names it.
+    previous: Option<u64>,
     /// The note of a status leg, which is what the worker said last: a check-in's text, or the
     /// question it asked.
     text: Option<status_update_params::CappedText>,
@@ -432,6 +459,7 @@ fn facts_of_frame(frame: &Authored, mine: bool, now: Instant) -> Option<Facts> {
     let mut facts = Facts {
         kind: LegKind::Artifact,
         seq: None,
+        previous: None,
         text: None,
         checkin: None,
         beat: None,
@@ -467,9 +495,10 @@ fn facts_of_frame(frame: &Authored, mine: bool, now: Instant) -> Option<Facts> {
             }
         }
         wire::ARTIFACT => {
-            facts.seq = status_update_params::artifact_payload(frame)
-                .ok()
-                .and_then(|payload| status_update_params::artifact_seq(&payload));
+            if let Ok(payload) = status_update_params::artifact_payload(frame) {
+                facts.seq = status_update_params::artifact_seq(&payload);
+                facts.previous = status_update_params::previous_result(&payload);
+            }
         }
         _ => return None,
     }
@@ -506,6 +535,7 @@ fn facts_of_message(seq: u64, opens_task: bool) -> Facts {
             LegKind::Text
         },
         seq: Some(seq),
+        previous: None,
         text: None,
         checkin: None,
         beat: None,
@@ -515,7 +545,8 @@ fn facts_of_message(seq: u64, opens_task: bool) -> Facts {
 /// Apply one leg to the registry: the one place that decides whether a leg is news, for a frame
 /// and for a message of the RPC path alike, whoever sent it. A leg of the peer is news only when
 /// its `mesh:seq` is above the highest that the record took in: a replay, and a leg that arrives
-/// behind a newer one, are dropped whole, and so is a leg with no seq. A beat takes no part in the
+/// behind a newer one, are dropped whole, and so is a leg with no seq. A result that arrives behind a
+/// newer leg is news for its content alone, because no other leg has it: it moves nothing. A beat takes no part in the
 /// sequence. A task that closed (or that the sweep reaped) has no news, and neither has a task
 /// that we hold no record of: the initiator opened its record at dispatch. A leg that is not news
 /// moves no state and no clock.
@@ -570,9 +601,14 @@ pub(crate) fn apply_leg(
             .get(task_id)
             .is_some_and(|rec| rec.phase == TaskPhase::Approved && rec.peer_key == *peer_key);
     let fresh = mine || facts.kind == LegKind::Beat || verdict != SeqVerdict::Replay;
-    // A snapshot moved the task into review ahead of this result. The leg moves no phase then, and
-    // it is news, because it is the only copy of the content.
-    let late_result = !mine && facts.kind == LegKind::Artifact && seqs.is_missing_result(facts.seq);
+    // A newer leg, or a snapshot, came before this result. It moves no phase then, and it is news,
+    // because it is the only copy of the content.
+    let late_result = !mine
+        && !fresh
+        && facts.kind == LegKind::Artifact
+        && tasks
+            .get(task_id)
+            .is_some_and(|rec| rec.misses_result(facts.seq));
     let is_news = fresh || late_result;
     let reach = apply(
         tasks,
@@ -604,26 +640,18 @@ pub(crate) fn apply_leg(
         return Applied::NONE;
     }
     if reach == Reach::Live
-        && !mine
-        && facts.kind != LegKind::Beat
         && is_news
-        && let (Some(seq), Some(record)) = (facts.seq, tasks.get_mut(task_id))
+        && let Some(record) = tasks.get_mut(task_id)
     {
-        if facts.kind == LegKind::Artifact {
-            record.seqs.take_in_result(seq);
-        } else {
-            record.seqs.take_in(seq);
-        }
-    }
-    if reach == Reach::Live
-        && mine
-        && let (Some(seq), Some(record)) = (facts.seq, tasks.get_mut(task_id))
-    {
-        record.seqs.apply(seq);
+        record.count_leg(&facts, mine);
     }
     let from_peer_beat = facts.kind == LegKind::Beat && !mine;
     let checkin = record_frame_facts(tasks, task_id, &facts, (mine, fresh, parked_before));
     let finished = closed.get(task_id).is_some();
+    let older_result = facts.seq.filter(|seq| {
+        let rec = tasks.get(task_id);
+        late_result && !rec.is_some_and(|rec| rec.has_in_review(*seq))
+    });
     let repair = from_peer_beat
         && tasks
             .get_mut(task_id)
@@ -634,6 +662,8 @@ pub(crate) fn apply_leg(
             LegNews::Quiet
         } else if approved_end {
             LegNews::Expected
+        } else if let Some(seq) = older_result {
+            LegNews::OlderResult(seq)
         } else {
             checkin
         },
@@ -1853,7 +1883,7 @@ mod proofs;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
@@ -3229,22 +3259,31 @@ mod tests {
         );
     }
 
-    /// The cost that the strict rule accepts: an artifact that a later leg overtook is dropped
-    /// whole, and the review it would have asked for never starts. The worker sends the result
-    /// again as a new leg, which applies like any other.
+    /// An artifact that a later leg overtook has the only copy of its content, so the agent gets it 1
+    /// time, marked as an older one. The later leg wins: the review it would have asked for never
+    /// starts. A result that the worker sends after it applies like any other.
     #[test]
-    fn an_artifact_delayed_behind_a_later_leg_is_dropped() {
+    fn an_artifact_delayed_behind_a_later_leg_reaches_the_agent_and_moves_nothing() {
         let start = Instant::now();
         let mut tasks = working_task_we_opened(start);
         ingest_at(&mut tasks, &seq_leg(Waiting::Nobody, 5), start);
 
         let late = receive(&mut tasks, &artifact_leg(4));
 
-        assert!(!late.news, "an artifact behind a newer leg is not news");
+        assert!(late.news, "no other leg has the content");
+        assert_eq!(
+            late.leg_news,
+            LegNews::OlderResult(4),
+            "the agent must not take it for the last word of the worker"
+        );
+        assert!(
+            !receive(&mut tasks, &artifact_leg(4)).news,
+            "the agent gets it 1 time"
+        );
         assert_eq!(
             tasks[&tid()].state(),
             TaskState::Working,
-            "the dropped artifact does not park the task for review"
+            "the late artifact does not park the task for review"
         );
         assert!(
             tasks[&tid()].phase.review() != Review::Awaiting,
@@ -3356,6 +3395,18 @@ mod tests {
         );
     }
 
+    /// The initiator sends no result, so one from it is nothing that this node waits for.
+    #[test]
+    fn a_result_behind_a_newer_leg_is_no_news_to_the_worker() {
+        let now = Instant::now();
+        let mut tasks = task_we_serve(now);
+        receive_follow_up(&mut tasks, 9, now);
+        assert!(
+            !receive(&mut tasks, &artifact_leg(4)).news,
+            "the agent of the worker would read it as work"
+        );
+    }
+
     /// Only the result itself fills the gap: another leg with its seq brings no content.
     #[test]
     fn a_check_in_with_the_seq_of_the_missing_result_is_no_news() {
@@ -3366,7 +3417,7 @@ mod tests {
 
         assert!(!applied.news, "the agent would see a replay");
         assert!(
-            tasks[&tid()].seqs.is_missing_result(Some(7)),
+            tasks[&tid()].seqs.misses_result(Some(7)),
             "the result is still missing"
         );
     }
@@ -3374,7 +3425,7 @@ mod tests {
     /// The answer of the worker can overtake a large result. The snapshot moves the task into
     /// review with no result, so the leg that carries it is still the only copy that the agent gets.
     #[test]
-    fn a_result_that_a_snapshot_overtook_is_news_once() {
+    fn each_result_that_a_snapshot_overtook_is_news_once() {
         let mut tasks = working_task_we_opened(Instant::now());
         snapshot_in_review(&mut tasks, 7);
 
@@ -3382,8 +3433,9 @@ mod tests {
             !receive(&mut tasks, &seq_leg(Waiting::Nobody, 7)).news,
             "only a result can be the missing result"
         );
-        assert!(
-            !receive(&mut tasks, &artifact_leg(6)).news,
+        assert_eq!(
+            receive(&mut tasks, &artifact_leg(6)).leg_news,
+            LegNews::OlderResult(6),
             "an older result is not the one in review"
         );
         assert!(
@@ -4015,26 +4067,22 @@ mod tests {
     struct Reviewer {
         tasks: HashMap<TaskId, TaskRecord>,
         newest: Option<u64>,
-        held: Option<u64>,
+        arrived: HashSet<u64>,
         lost: Option<u64>,
     }
 
     impl Reviewer {
         fn receive_result(&mut self, seq: u64) {
-            if receive(&mut self.tasks, &artifact_leg(seq)).news {
-                self.held = Some(seq);
-            }
+            let is_news = receive(&mut self.tasks, &artifact_leg(seq)).news;
+            assert!(
+                is_news && self.arrived.insert(seq),
+                "result {seq} has the only copy"
+            );
         }
 
         fn receive_late(&mut self) {
             if let Some(late) = self.lost.take() {
-                let is_only_copy = self.newest == Some(late);
                 self.receive_result(late);
-                assert_eq!(
-                    self.held == Some(late),
-                    is_only_copy,
-                    "result {late} reaches the agent, unless a newer one took its place"
-                );
             }
         }
 
@@ -4085,18 +4133,21 @@ mod tests {
             let mut node = Reviewer {
                 tasks: working_task_we_opened(Instant::now()),
                 newest: None,
-                held: None,
+                arrived: HashSet::new(),
                 lost: None,
             };
             for (seq, event) in (1..).zip(events) {
                 node.step(event, seq);
                 let rec = &node.tasks[&tid()];
                 let in_review = rec.phase == TaskPhase::InReview;
-                let is_here = node.held == node.newest;
+                let is_here = node
+                    .newest
+                    .is_some_and(|newest| node.arrived.contains(&newest));
                 here += usize::from(in_review && is_here);
                 missing += usize::from(in_review && !is_here);
                 assert!(
-                    !in_review || rec.seqs.held_result() == node.newest.filter(|_| is_here),
+                    !in_review
+                        || rec.seqs.results().approvable() == node.newest.filter(|_| is_here),
                     "{events:?}: an approval is open for a result that is here, and only then"
                 );
             }

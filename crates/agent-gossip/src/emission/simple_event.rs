@@ -2,7 +2,9 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
 use serde::Serialize;
 
-use super::{CheckinNotice, GapNotice, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason};
+use super::{
+    CheckinNotice, GapNotice, LegNews, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
+};
 use crate::a2a::{Waiting, node, status_update_params, wire};
 
 /// The sigil that opens every human-readable `display` line. An
@@ -186,6 +188,10 @@ struct TaskLine<'source> {
     /// How far the work is, 0 to 100, from a check-in. Absent on a leg with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<u8>,
+    /// The `mesh:seq` of a result that arrived behind a newer leg. It has no `state` then: the task
+    /// is where the newer leg put it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older_result: Option<u64>,
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payload: Option<serde_json::Value>,
@@ -556,7 +562,10 @@ pub(super) fn format_task_json(
     message: &Authored,
     is_self: bool,
     addressee_name: Option<&Nickname>,
+    news: LegNews,
 ) -> String {
+    use std::fmt::Write as _;
+
     let MessageKind::App { tag, to, .. } = &message.kind else {
         unreachable!("format_task_json only handles status/artifact frames")
     };
@@ -599,7 +608,11 @@ pub(super) fn format_task_json(
         );
     }
     let kind = status_update_params::task_event_kind(message).unwrap_or("status-update");
-    let state = status_update_params::frame_task_state(message);
+    let older_result = match news {
+        LegNews::OlderResult(seq) => Some(seq),
+        LegNews::Quiet | LegNews::QuarterMoved | LegNews::Parked | LegNews::Expected => None,
+    };
+    let state = status_update_params::frame_task_state(message).filter(|_| older_result.is_none());
     let body = status_update_params::task_text(message);
     let author = message.author.as_str();
     let to_text = to_label(to, addressee_name);
@@ -626,6 +639,12 @@ pub(super) fn format_task_json(
     if waiting == Waiting::Initiator {
         display.push_str(" · parked until the initiator's next leg");
     }
+    if let Some(seq) = older_result {
+        let _ = write!(
+            display,
+            " · an older result (seq {seq}): a newer leg of the worker came first"
+        );
+    }
     let payload: Option<serde_json::Value> = serde_json::from_str(message.body.as_str()).ok();
     stamp_visibility(
         serde_json::to_string(&TaskLine {
@@ -645,6 +664,7 @@ pub(super) fn format_task_json(
             label: None,
             waiting,
             progress,
+            older_result,
             display,
             body,
             payload,
@@ -751,8 +771,8 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
             message,
             is_self,
             to_name,
-            ..
-        } => format_task_json(message, *is_self, to_name.as_ref()),
+            news,
+        } => format_task_json(message, *is_self, to_name.as_ref(), *news),
         OutputEvent::TaskMessage {
             id,
             ts,
@@ -794,6 +814,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
                 label: label.as_deref(),
                 waiting: Waiting::Nobody,
                 progress: None,
+                older_result: None,
                 display,
                 body: text.clone(),
                 payload,

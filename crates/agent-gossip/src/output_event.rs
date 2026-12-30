@@ -243,6 +243,9 @@ pub enum LegNews {
     /// The end that this node asked for: the worker completed the task on its approval. The row
     /// shows it; the agent already knows, so it neither wakes nor is pushed.
     Expected,
+    /// A result with this `mesh:seq` that arrived behind a newer leg of the worker: the agent reads
+    /// its content, and the task stays where the newer leg put it.
+    OlderResult(u64),
 }
 
 impl OverdueNotice {

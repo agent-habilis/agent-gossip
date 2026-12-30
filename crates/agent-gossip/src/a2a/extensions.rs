@@ -40,6 +40,9 @@ pub(super) const META_UNCONFIRMED: &str = "mesh:unconfirmed";
 /// beat of the initiator has none. A leg whose seq is not above the highest that the receiver took
 /// in is dropped whole.
 pub(super) const META_SEQ: &str = "mesh:seq";
+/// The `mesh:seq` of the result before this one, on each result of a worker; 0 on its first one. The
+/// daemon stamps it, so that the initiator sees a result that was lost before a later one.
+pub(super) const META_PREV_RESULT: &str = "mesh:prev_result";
 /// Seconds since the worker agent last checked in on a task, on a worker beat.
 /// The sender takes the smaller of it and the silence it measured itself.
 pub(super) const META_CHECKIN_AGE: &str = "mesh:checkin_age";

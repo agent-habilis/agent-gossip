@@ -1377,7 +1377,7 @@ pub(super) fn approval_refusal(
         }
         ApprovalVerdict::OtherResult { named, in_review } => {
             Some(RpcError::invalid_params(&format!(
-                "the approval names result {named} of task {task_id}, and the worker has result {in_review} in review: the approval was not taken. Read result {in_review}, then approve again. If a task_gap says that it was lost, ask the worker to send it again"
+                "the approval names the result with seq {named} of task {task_id}, and the worker has the result with seq {in_review} in review: the approval was not taken. Read the result with seq {in_review}, then approve again. If a task_gap says that it has not arrived, ask the worker to send it again"
             )))
         }
     }

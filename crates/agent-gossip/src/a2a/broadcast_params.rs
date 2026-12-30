@@ -28,6 +28,7 @@ use crate::a2a::a2a_app::{
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::{META_APPROVE, META_APPROVES_SEQ, META_SEQ};
 use crate::a2a::poll_read::PollRead;
+use crate::a2a::result_chain::ResultGap;
 use crate::a2a::rpc_error::{
     CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reply_body, task_id_param,
     task_object,
@@ -1290,6 +1291,7 @@ pub(crate) async fn emit_task_artifact(
     let seq = task_record::next_seq(&app.tasks, task_id)
         .ok_or_else(|| anyhow::anyhow!("task '{task_id}' is unknown or has used every seq"))?;
     let update = status_update_params::artifact_update_parts(mesh, task_id, parts, seq);
+    let update = status_update_params::name_previous_result(update, app.last_own_result(task_id));
     let plain = status_update_params::payload_body(&update)?;
     let sealed = seal_directed(state, &to, &plain)?;
     let kind = MessageKind::App {
@@ -1954,7 +1956,7 @@ fn stamp_send_message(
             .ok_or_else(unheld)?;
         let rec = app
             .tasks
-            .get(&named)
+            .get_mut(&named)
             .filter(|rec| rec.role == task_record::TaskRole::Initiator && rec.peer_key == peer.key)
             .ok_or_else(unheld)?;
         // An ended task takes no more legs: a completed one answered an approval above.
@@ -1975,11 +1977,13 @@ fn stamp_send_message(
             )));
         }
         if message["metadata"][META_APPROVE] == true {
-            let read = rec.seqs.held_result().ok_or_else(|| {
-                RpcError::invalid_params(&format!(
-                    "the result of task {named} never arrived, so there is nothing to approve yet: send a follow-up without approve, and ask the worker to send its result again"
-                ))
-            })?;
+            let results = rec.seqs.results();
+            let Some(read) = results.approvable() else {
+                // The refusal tells the agent of each missing result, so the next one that comes
+                // answers it.
+                rec.seqs.tell_results();
+                return Err(missing_result_refusal(&named, results.gap()));
+            };
             ensure_metadata(message)[META_APPROVES_SEQ] = serde_json::Value::from(read);
         }
         // The record takes the seq when the follow-up was sent, not before: a failed send
@@ -1993,6 +1997,20 @@ fn stamp_send_message(
     message["taskId"] = serde_json::Value::from(task_id.as_str());
     ensure_metadata(message)[META_SEQ] = serde_json::Value::from(seq);
     Ok(opened)
+}
+
+/// The refusal of an approval while a result is missing. It names what to ask for: everything after
+/// the last result that is complete, because the worker can answer with its last result alone.
+fn missing_result_refusal(task_id: &crate::a2a::TaskId, gap: Option<ResultGap>) -> RpcError {
+    let ResultGap { missing, after } = gap.unwrap_or_default();
+    let again = if after == 0 {
+        String::from("everything that it handed in")
+    } else {
+        format!("everything that it handed in after the result with seq {after}")
+    };
+    RpcError::invalid_params(&format!(
+        "the result with seq {missing} of task {task_id} has not arrived: the approval was not taken. Send a follow-up without approve. Ask the worker to send again {again}, not only its last result"
+    ))
 }
 
 /// The `metadata` object of a `SendMessage` message, made an object when it is not one.
@@ -4137,6 +4155,22 @@ mod agent_leg_refusal_tests {
         }
     }
 
+    /// The next result names the one before it: also one whose send has no verdict yet, because it can
+    /// still arrive, and not one whose send failed, because its agent sends the content again.
+    #[test]
+    fn a_result_names_the_last_one_that_the_peer_can_have() {
+        for (verdict, expected) in [(None, 2), (Some(true), 2), (Some(false), 0)] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            assert_eq!(app.last_own_result(&task_id), 0, "no result left yet");
+            let mut sender = Some(queue_result(&mut app, &task_id));
+            if let Some((sender, verdict)) = sender.take_if(|_| verdict.is_some()).zip(verdict) {
+                let _ = sender.send(verdict);
+            }
+            assert_eq!(app.last_own_result(&task_id), expected, "{verdict:?}");
+        }
+    }
+
     fn checkin() -> PhaseLeg {
         task_record::status_phase_leg(TaskState::Working, Waiting::Nobody)
     }
@@ -4502,7 +4536,7 @@ mod approval_tests {
         let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
         let mut rec = TaskRecord::open(peer, TaskRole::Initiator, phase, Instant::now());
         // A task gets into review only with a result.
-        rec.seqs.take_in_result(1);
+        rec.seqs.take_in_result(1, None);
         app.tasks.insert(task_id.clone(), rec);
         (app, task_id)
     }
@@ -4542,7 +4576,7 @@ mod approval_tests {
             .get_mut(&task_id)
             .expect("the test opened this task")
             .seqs
-            .take_in_result(2);
+            .take_in_result(2, None);
         assert!(
             send(&mut initiator).is_none(),
             "the initiator read result 2 and approves it"
@@ -4602,7 +4636,8 @@ mod approval_tests {
             let refused = stamp_send_message(&mut approval(&task_id), &bob(), &mut app)
                 .expect_err("the agent has no result to approve");
             assert!(
-                refused.message.contains("send its result again"),
+                refused.message.contains("result with seq 3")
+                    && refused.message.contains("after the result with seq 1"),
                 "the refusal says how to go on: {}",
                 refused.message
             );
