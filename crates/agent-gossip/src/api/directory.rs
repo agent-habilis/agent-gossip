@@ -375,9 +375,9 @@ mod eviction_tests {
         }
 
         assert_eq!(lost, 1, "the 257th mesh takes the place of 1 mesh");
+        let listed: HashSet<MeshId> = listings.snapshot().map(|listing| listing.mesh).collect();
         assert_eq!(
-            held.len(),
-            listings.snapshot().count(),
+            held, listed,
             "a reader of the events holds a mesh that the cap removed"
         );
     }
