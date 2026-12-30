@@ -109,10 +109,6 @@ fn any_reachable(real: TaskPhase) -> ReachablePhases {
     reachable
 }
 
-fn holds(reachable: ReachablePhases, phase: TaskPhase) -> bool {
-    reachable.phases().any(|candidate| candidate == phase)
-}
-
 /// 1 step from any set that holds the phase of the record, so the queue can have any length.
 #[kani::proof]
 #[kani::unwind(12)]
@@ -123,7 +119,7 @@ fn an_admitted_leg_is_taken_from_each_reachable_phase() {
         "2 phases would share a place in the set"
     );
     assert!(
-        holds(ReachablePhases::of(real), real),
+        ReachablePhases::of(real).holds(real),
         "a task with no queued leg is in the phase of its record"
     );
     let reachable = any_reachable(real);
@@ -140,13 +136,13 @@ fn an_admitted_leg_is_taken_from_each_reachable_phase() {
         );
     }
     let wider = reachable.with_queued(leg, TaskRole::Receiver);
-    assert!(holds(wider, real), "the queued leg can be lost");
+    assert!(wider.holds(real), "the queued leg can be lost");
     assert!(
-        holds(wider, wider.projected),
+        wider.holds(wider.projected),
         "the next step starts from a set that holds its projection"
     );
     if let Some(next) = taken {
-        assert!(holds(wider, next), "the queued leg can arrive");
+        assert!(wider.holds(next), "the queued leg can arrive");
     }
 }
 

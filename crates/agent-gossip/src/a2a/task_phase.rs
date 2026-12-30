@@ -411,15 +411,18 @@ impl ReachablePhases {
     pub(crate) fn with_queued(self, leg: PhaseLeg, sender: TaskRole) -> Self {
         let mut wider = self;
         wider.projected = self.projected.after(leg, sender).unwrap_or(self.projected);
-        for next in self.phases().filter_map(|phase| phase.after(leg, sender)) {
-            wider.add(next);
+        for phase in TaskPhase::ALL {
+            if self.holds(phase)
+                && let Some(next) = phase.after(leg, sender)
+            {
+                wider.add(next);
+            }
         }
         wider
     }
 
-    fn phases(self) -> impl Iterator<Item = TaskPhase> {
-        let all = TaskPhase::ALL.into_iter();
-        all.filter(move |phase| self.possible[phase.place()])
+    fn holds(self, phase: TaskPhase) -> bool {
+        self.possible[phase.place()]
     }
 
     fn add(&mut self, phase: TaskPhase) {
@@ -433,9 +436,8 @@ impl ReachablePhases {
     /// the queue, and the peer can hold it: the set does not know the phase that the peer is in then.
     pub(crate) fn worker_refusal(self, leg: PhaseLeg) -> Option<LegRefusal> {
         let by_projection = self.projected.worker_refusal(leg);
-        let by_a_lost_leg = self
-            .phases()
-            .any(|phase| phase.worker_refusal(leg).is_some());
+        let can_refuse = |phase| self.holds(phase) && phase.worker_refusal(leg).is_some();
+        let by_a_lost_leg = TaskPhase::ALL.into_iter().any(can_refuse);
         by_projection.or_else(|| by_a_lost_leg.then_some(LegRefusal::EarlierLegOpen(leg)))
     }
 }
