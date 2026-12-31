@@ -46,7 +46,7 @@ pub(crate) struct SurfacedEvents {
     lost_bytes: u64,
     /// One mark per event that left the ring, newest last, so a reader that missed events can be
     /// told how many of them the byte cap dropped. Bounded to `capacity` marks: a cursor older
-    /// than the oldest mark gets no counts (see [`Self::byte_losses_above`]).
+    /// than the oldest mark gets no counts, but for 0 (see [`Self::byte_losses_above`]).
     evictions: VecDeque<Eviction>,
     next_seq: u64,
     events: VecDeque<SurfacedEvent>,
@@ -74,8 +74,7 @@ impl SurfacedEvents {
             lost_bytes: 0,
             evictions: VecDeque::new(),
             // seq 0 is reserved as the "before anything" cursor: the first
-            // pushed event is seq 1, so `since(Some(0))` returns the whole
-            // buffer without a spurious eviction signal.
+            // pushed event is seq 1.
             next_seq: 1,
             events: VecDeque::with_capacity(capacity.min(64)),
             sizes: VecDeque::with_capacity(capacity.min(64)),
@@ -128,11 +127,14 @@ impl SurfacedEvents {
 
     /// The events and bytes that the byte cap dropped with a seq above `after`. `None` when
     /// `after` is older than the oldest mark, because the counts are then unknown. Zero for a
-    /// cursor that the ring still holds. A cursor of 0 is "before anything": the ring never
-    /// evicts seq 0, so that reader has no gap and never asks.
+    /// cursor that the ring still holds. A cursor of 0 is "before anything", so no mark has its
+    /// seq: the totals are its counts.
     pub(crate) fn byte_losses_above(&self, after: u64) -> Option<(u64, u64)> {
         if self.events.front().is_none_or(|oldest| after >= oldest.seq) {
             return Some((0, 0));
+        }
+        if after == 0 {
+            return Some((self.lost_to_bytes, self.lost_bytes));
         }
         let index = self
             .evictions
@@ -1537,6 +1539,26 @@ mod tests {
         assert!(
             !render_poll_array(&state.poll_since(Some(16))).contains("lost_to_bytes"),
             "a reader with no gap gets no counts"
+        );
+    }
+
+    /// A reader that read nothing yet misses all that the byte cap dropped, also when the marks of the
+    /// first events are gone.
+    #[test]
+    fn the_first_read_hears_all_that_the_byte_cap_dropped() {
+        let mut state = SurfacedState::new();
+        state.surfaced_events = SurfacedEvents::with_byte_cap(8, 1024);
+        for _ in 0..80 {
+            state.surfaced_events.push(sized_event(1024));
+        }
+
+        let batch = state.poll_since(Some(0));
+
+        assert_eq!(batch.missed_before, Some(80), "only the newest event stays");
+        assert_eq!(
+            batch.byte_losses(),
+            Some((79, 79 * 1024)),
+            "the ring dropped 79 events of 1 KiB before anybody read"
         );
     }
 
