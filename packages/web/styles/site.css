@@ -13,6 +13,8 @@
   --on-accent: rgb(23 23 26);
   --focus: var(--yellow);
   --label2: rgb(235 235 245 / 0.68);
+  /* glass casts no shadow; not `none`, which voids the edge listed with it */
+  --glass-shadow: 0 0 transparent;
 }
 ::selection { background: var(--yellow); color: var(--on-accent); }
 
