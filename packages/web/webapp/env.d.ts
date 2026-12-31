@@ -1,8 +1,4 @@
 declare module '*.css'
-declare module '*.txt' {
-  const text: string
-  export default text
-}
 
 /**
  * WebMCP — the W3C Web Machine Learning CG draft that lets a page publish tools
@@ -83,3 +79,6 @@ declare var __APP_VERSION__: string
 
 /** Content-addressed URL of the gossip client's `.wasm`, set at build time. */
 declare var __WASM_PATH__: string
+
+/** Content-addressed URL of the manual, set at build time. */
+declare var __MANUAL_PATH__: string

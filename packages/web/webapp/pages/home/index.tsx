@@ -4,7 +4,7 @@ import { component, signal } from 'visage-dom'
 import { Chrome } from '../../components/Chrome/index.tsx'
 import { createMesh } from '../../lib/mesh.ts'
 import { parseMeshInput } from '../../lib/meshId.ts'
-import { openRoom } from '../../lib/route.ts'
+import { openMesh, openRoom } from '../../lib/route.ts'
 
 type Mode =
   | { phase: 'choosing' }
@@ -35,6 +35,11 @@ export const HomePage = component(function* () {
     mode.value = { phase: 'creating' }
     try {
       const joined = await createMesh()
+      // An agent entered a room meanwhile: the page is 1 member of 1 gossip, so this one goes.
+      if (openMesh.value !== undefined) {
+        await joined.leave()
+        return
+      }
       // `replace`, not push, so back returns to this page rather than re-running
       // creation and making a second mesh.
       openRoom(joined.mesh, { replace: true })

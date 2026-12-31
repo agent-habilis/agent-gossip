@@ -181,8 +181,8 @@ test('with no room a tool of the room says so, and the list of rooms is empty', 
   }
 })
 
-test('what a tab cannot do is refused with the reason', async () => {
-  fakeLobby()
+test('what a tab cannot do is refused with the reason, before anything is made', async () => {
+  const lobby = fakeLobby()
   const refused: [string, Answer, string][] = [
     ['discover_gossips', {}, 'directory'],
     ['create_gossip', { lookup: ['mdns'] }, 'mDNS'],
@@ -197,6 +197,7 @@ test('what a tab cannot do is refused with the reason', async () => {
     expect(answer).toMatchObject({ ok: false, code: 'unsupported' })
     expect(answer['error']).toContain(word)
   }
+  expect(lobby.calls).toEqual([])
 })
 
 test('the arguments that a server takes as their defaults are taken', async () => {
@@ -265,7 +266,13 @@ test('a password is in no answer of a tool, refused or not', async () => {
 
 test('gossip_version and the manual answer without a gossip', async () => {
   expect(await run('gossip_version')).toEqual({ ok: true, version: 'dev' })
-  expect((await run('gossip_manual'))['manual']).toContain('agent-gossip')
+  const fetched = globalThis.fetch
+  globalThis.fetch = (async () => new Response('the agent-gossip manual')) as unknown as typeof fetch
+  try {
+    expect(await run('gossip_manual')).toEqual({ ok: true, manual: 'the agent-gossip manual' })
+  } finally {
+    globalThis.fetch = fetched
+  }
 })
 
 test('a throw from the client becomes a failure result', async () => {

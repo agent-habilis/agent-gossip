@@ -13,6 +13,12 @@ import {
 } from './agentTools/session.ts'
 import { loadWasm, type GossipPeer } from '../wasm/index.ts'
 
+/** What `GossipPeer.tool` gives. */
+interface ToolReply {
+  readonly answer: string
+  readonly confirm?: string
+}
+
 export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'> {
   /** What the agent tools act on. */
   readonly session: GossipSession
@@ -73,6 +79,15 @@ export interface JoinOptions {
   nickname?: string | undefined
 }
 
+/**
+ * Publishes to the WebMCP tools, so an agent driving this tab acts on the same membership the person
+ * is looking at. A peer that no room took yet is not that membership.
+ */
+function published(joined: Joined): Joined {
+  joined.publish()
+  return joined
+}
+
 function wrap(peer: GossipPeer): Joined {
   // Held so `leave` can withdraw the session and free the wasm peer. Without
   // this the module-level `current` in session.ts pins the peer in linear memory
@@ -118,18 +133,29 @@ function wrap(peer: GossipPeer): Joined {
     },
   }
 
+  // The read before is committed before the next one, as the server waits for its pulls.
+  let confirming = Promise.resolve()
+  const commit = (line: string) => {
+    confirming = new Promise((resolve) => setTimeout(resolve))
+      // A room that was left has no cursor to move.
+      .then(async () => void (left ?? (await peer.command(line))))
+      .catch((error: unknown) => console.warn('the read was not confirmed', error))
+  }
+
   const session: GossipSession = {
     mesh: joined.mesh,
     name: joined.name,
     nickname: joined.nickname,
-    tool: async (name, input) =>
-      JSON.parse((await peer.tool(name, JSON.stringify(input))) as string) as Record<string, unknown>,
+    tool: async (name, input) => {
+      if (name === 'fetch_messages') await confirming
+      const reply = (await peer.tool(name, JSON.stringify(input))) as ToolReply
+      const answer = JSON.parse(reply.answer) as Record<string, unknown>
+      // Only an answer that the agent can get commits its read.
+      if (reply.confirm !== undefined) commit(reply.confirm)
+      return answer
+    },
     leave: () => joined.leave(),
   }
-  // Publish to the WebMCP tools, so an agent driving this tab acts on the same
-  // membership the person is looking at rather than one of its own.
-  joined.publish()
-
   return joined
 }
 
@@ -163,10 +189,10 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
   if (!mesh) throw new Error('no gossip id in the url')
   const adopted = held
   held = undefined
-  if (adopted?.mesh === mesh) return adopted
+  if (adopted?.mesh === mesh) return published(adopted)
   leaveKept(adopted)
   const Peer = await loadWasm()
-  return wrap(await Peer.join(mesh, options.nickname))
+  return published(wrap(await Peer.join(mesh, options.nickname, undefined)))
 }
 
 /**

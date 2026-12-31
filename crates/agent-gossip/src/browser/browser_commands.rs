@@ -2,6 +2,7 @@ use habilis_network::protocol::{MeshId, MeshName, MessageBody, Nickname};
 use tokio::sync::{mpsc, oneshot};
 
 use super::page_tool::PageTool;
+use super::tool_reply::ToolReply;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::page_reply;
 use crate::a2a::session_request::SessionRequest;
@@ -21,7 +22,7 @@ impl BrowserCommands {
 
     /// Run 1 tool of the MCP server, with its arguments as JSON, and answer with its JSON. Each
     /// failure is an answer with `"ok": false`.
-    pub async fn tool(&self, name: &str, args: &str) -> String {
+    pub async fn tool(&self, name: &str, args: &str) -> ToolReply {
         let tool = PageTool {
             commands: self,
             mesh: &self.mesh,

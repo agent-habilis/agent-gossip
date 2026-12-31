@@ -21,9 +21,10 @@ class FakePeer {
     return JSON.stringify(FakePeer.events)
   }
   static tools: string[][] = []
+  static reply: { answer: string; confirm?: string } = { answer: '{"ok":true,"id":"sent-id"}' }
   tool = async (name: string, args: string) => {
     FakePeer.tools.push([name, args])
-    return JSON.stringify({ ok: true, id: 'sent-id' })
+    return FakePeer.reply
   }
   static passwords: (string | undefined)[] = []
   static refuseLeave = false
@@ -238,4 +239,36 @@ test('the room adopts a peer that joined with a password, which its url does not
   expect(FakePeer.passwords.at(-1)).toBe(' hunter2 ')
   expect(started).toEqual(['join'])
   expect(meshUrl(room.mesh)).not.toContain('hunter2')
+})
+
+test('a read is committed after its answer, and before the next read', async () => {
+  const room = await joinMesh('mesh-q')
+  FakePeer.commands.length = 0
+  FakePeer.reply = { answer: '{"ok":true}', confirm: 'ack-line' }
+  try {
+    await room.session.tool('fetch_messages', { long: true })
+    expect(FakePeer.commands).toEqual([])
+
+    await room.session.tool('fetch_messages', { long: true })
+
+    expect(FakePeer.commands).toEqual(['ack-line'])
+    // The second read commits too: let it, so that it reaches no later test.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  } finally {
+    FakePeer.reply = { answer: '{"ok":true,"id":"sent-id"}' }
+  }
+})
+
+test('an answer that no agent can get commits nothing', async () => {
+  const room = await joinMesh('mesh-r')
+  FakePeer.commands.length = 0
+  FakePeer.reply = { answer: 'not JSON', confirm: 'ack-line' }
+  try {
+    await expect(room.session.tool('fetch_messages', {})).rejects.toThrow()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+
+    expect(FakePeer.commands).toEqual([])
+  } finally {
+    FakePeer.reply = { answer: '{"ok":true,"id":"sent-id"}' }
+  }
 })

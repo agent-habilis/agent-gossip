@@ -1,6 +1,25 @@
-import type { Lobby } from './agentTools/session.ts'
-import { createMesh, enterMesh, enterTopic, topicId } from './mesh.ts'
+import { ToolInputError } from './agentTools/result.ts'
+import type { GossipSession, Lobby } from './agentTools/session.ts'
+import { createMesh, enterMesh, enterTopic, topicId, type Joined } from './mesh.ts'
 import { closeRoom, openMesh, openRoom } from './route.ts'
+
+/**
+ * The page takes the peer that a tool made. A person can have entered a room while it was made: then
+ * the peer is left and the tool is refused, so that the page stays 1 member of 1 gossip.
+ */
+async function show(joined: Joined): Promise<GossipSession> {
+  const taken = openMesh.value
+  if (taken !== undefined) {
+    await joined.leave()
+    throw new ToolInputError(
+      'bad_argument',
+      `already in gossip ${taken} — a page is in one gossip at a time: leave first`,
+    )
+  }
+  joined.publish()
+  openRoom(joined.mesh)
+  return joined.session
+}
 
 /**
  * The rooms of the page, for an agent. A peer is made first and the room is
@@ -9,20 +28,8 @@ import { closeRoom, openMesh, openRoom } from './route.ts'
 export const pageLobby: Lobby = {
   mesh: () => openMesh.value,
   topicId,
-  create: async (options) => {
-    const joined = await createMesh(options)
-    openRoom(joined.mesh)
-    return joined.session
-  },
-  join: async (gossip, options) => {
-    const joined = await enterMesh(gossip, options)
-    openRoom(joined.mesh)
-    return joined.session
-  },
-  topic: async (string, options) => {
-    const joined = await enterTopic(string, options)
-    openRoom(joined.mesh)
-    return joined.session
-  },
+  create: async (options) => show(await createMesh(options)),
+  join: async (gossip, options) => show(await enterMesh(gossip, options)),
+  topic: async (string, options) => show(await enterTopic(string, options)),
   close: closeRoom,
 }

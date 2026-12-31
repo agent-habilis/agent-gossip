@@ -290,9 +290,13 @@ async fn the_events_kept_for_the_page_have_a_cap() {
 }
 
 impl Tab {
+    /// A tool call as the page makes it: the answer first, then its read is confirmed.
     async fn tool(&self, name: &str, args: Value) -> Value {
-        let answer = self.commands.tool(name, &args.to_string()).await;
-        serde_json::from_str(&answer).expect("the page reads it with JSON.parse")
+        let reply = self.commands.tool(name, &args.to_string()).await;
+        if let Some(confirm) = reply.confirm {
+            self.commands.run(&confirm).await;
+        }
+        serde_json::from_str(&reply.answer).expect("the page reads it with JSON.parse")
     }
 
     /// Waits until the document that the tool `read` gives holds `wanted`.
@@ -358,6 +362,29 @@ async fn the_tools_that_talk_answer_as_the_server_does() {
             .is_some_and(|all| !all.is_empty()),
         "a replay gives them again: {replay}"
     );
+}
+
+#[tokio::test]
+async fn a_long_read_consumes_nothing_until_it_is_confirmed() {
+    let (first, second) = Tab::pair().await;
+    let sent = first
+        .tool("send_broadcast", json!({ "text": "once" }))
+        .await;
+    second
+        .body_of(sent["id"].as_str().unwrap_or_default())
+        .await;
+    let args = json!({ "long": true }).to_string();
+    let holds = |answer: &str| answer.contains(r#""body":"once""#);
+
+    let dropped = second.commands.tool("fetch_messages", &args).await;
+    let taken = second.commands.tool("fetch_messages", &args).await;
+
+    assert!(holds(&dropped.answer), "{}", dropped.answer);
+    assert!(holds(&taken.answer), "a dropped call consumed nothing");
+    let confirm = taken.confirm.expect("a long read with events is confirmed");
+    second.commands.run(&confirm).await;
+    let after = second.tool("fetch_messages", json!({})).await;
+    assert!(!holds(&after.to_string()), "it is read now: {after}");
 }
 
 #[tokio::test]

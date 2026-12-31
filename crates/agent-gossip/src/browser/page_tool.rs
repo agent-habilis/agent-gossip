@@ -3,6 +3,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::browser_commands::BrowserCommands;
+use super::tool_reply::ToolReply;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
 use crate::tool_call::a2a_call_args::A2aCallArgs;
@@ -20,6 +21,11 @@ use crate::tool_call::{tool_answers, tool_commands};
 fn parse<T: DeserializeOwned>(args: &str) -> Result<T, ToolError> {
     serde_json::from_str(args)
         .map_err(|error| ToolError::bad_argument(format!("invalid arguments: {error}")))
+}
+
+fn line(command: &IpcCommand) -> Result<String, ToolError> {
+    serde_json::to_string(command)
+        .map_err(|error| ToolError::failed(format!("write the command: {error}")))
 }
 
 fn marked_ok(mut answer: Value) -> String {
@@ -50,9 +56,7 @@ pub(super) struct PageTool<'call> {
 
 impl PageTool<'_> {
     async fn send(&self, command: &IpcCommand) -> Result<String, ToolError> {
-        let line = serde_json::to_string(command)
-            .map_err(|error| ToolError::failed(format!("write the command: {error}")))?;
-        Ok(self.commands.run(&line).await)
+        Ok(self.commands.run(&line(command)?).await)
     }
 
     async fn info(&self) -> Result<Value, ToolError> {
@@ -99,24 +103,30 @@ impl PageTool<'_> {
         tool_answers::topology(me, &self.peers().await?, &topology)
     }
 
-    /// The read of the agent, which moves the cursor of the node as a read over MCP does. The
-    /// page's own reader peeks.
-    async fn fetch(&self, args: &str) -> Result<String, ToolError> {
+    /// The read of the agent, which moves the cursor of the node as a read over MCP does: a long
+    /// one only once its answer is confirmed. The page's own reader peeks.
+    async fn fetch(&self, args: &str) -> Result<ToolReply, ToolError> {
         let read = tool_commands::poll_read(&parse::<FetchMessagesArgs>(args)?);
         let mesh = self.mesh.clone();
         let raw = self.send(&IpcCommand::Poll { mesh, read }).await?;
         let fetched = tool_answers::fetched(&raw)?;
-        if let (PollRead::Pull { .. }, Some(through)) = (read, fetched.current_seq) {
-            let confirmed = self.mesh.clone();
-            let command = IpcCommand::Ack {
-                mesh: confirmed,
-                through,
-            };
-            let ack = self.send(&command).await?;
-            tool_answers::reply(&ack)?;
-        }
-        serde_json::to_string(&fetched)
-            .map_err(|error| ToolError::failed(format!("write the answer: {error}")))
+        let written = serde_json::to_string(&fetched)
+            .map_err(|error| ToolError::failed(format!("write the answer: {error}")))?;
+        let fields = written.strip_prefix('{').unwrap_or(&written);
+        let confirm = match (read, fetched.current_seq) {
+            (PollRead::Pull { .. }, Some(through)) => {
+                let read_in = self.mesh.clone();
+                Some(line(&IpcCommand::Ack {
+                    mesh: read_in,
+                    through,
+                })?)
+            }
+            _ => None,
+        };
+        Ok(ToolReply {
+            answer: format!("{{\"ok\":true,{fields}"),
+            confirm,
+        })
     }
 
     async fn answer(&self, name: &str, args: &str) -> Result<Value, ToolError> {
@@ -188,16 +198,20 @@ impl PageTool<'_> {
 
     /// The answer as the JSON the agent gets: `ok` beside the fields of the server's answer, or
     /// `ok: false` with a code.
-    pub(super) async fn run(&self, name: &str, args: &str) -> String {
-        let answered = if name == "fetch_messages" {
-            // The events are written as the node wrote them, so they are not read into a value.
-            self.fetch(args).await.map(|fetched| {
-                let fields = fetched.strip_prefix('{').unwrap_or(&fetched);
-                format!("{{\"ok\":true,{fields}")
-            })
+    pub(super) async fn run(&self, name: &str, args: &str) -> ToolReply {
+        // The events of a read are written as the node wrote them, so they are not read into a
+        // value.
+        let replied = if name == "fetch_messages" {
+            self.fetch(args).await
         } else {
-            self.answer(name, args).await.map(marked_ok)
+            self.answer(name, args).await.map(|answer| ToolReply {
+                answer: marked_ok(answer),
+                confirm: None,
+            })
         };
-        answered.unwrap_or_else(|error| refusal(error).to_string())
+        replied.unwrap_or_else(|error| ToolReply {
+            answer: refusal(error).to_string(),
+            confirm: None,
+        })
     }
 }

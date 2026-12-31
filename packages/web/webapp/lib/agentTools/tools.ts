@@ -9,7 +9,6 @@
  * tab cannot do what the server does, the tool says why.
  */
 
-import manual from '../../../../../docs/manual.txt' with { type: 'text' }
 import {
   NO_DIRECTORY,
   createGossip,
@@ -30,6 +29,15 @@ type Execute = (input: Record<string, unknown>) => Promise<ToolResult<object>>
  * bare `??` would not.
  */
 const VERSION = typeof __APP_VERSION__ === 'undefined' ? 'dev' : __APP_VERSION__
+
+const MANUAL_PATH = typeof __MANUAL_PATH__ === 'undefined' ? '/app/manual.txt' : __MANUAL_PATH__
+
+/** The manual is its own file, so that a page that nobody asks about it never loads it. */
+async function readManual(): Promise<object> {
+  const response = await fetch(MANUAL_PATH)
+  if (!response.ok) throw new Error(`could not load the manual: ${response.status}`)
+  return { manual: await response.text() }
+}
 
 const NO_ROOM = 'not in a gossip — open a room first'
 
@@ -62,7 +70,7 @@ const EXECUTE: Readonly<Record<string, Execute>> = {
   leave_gossip: local(leaveGossip),
   discover_gossips: () => Promise.resolve(fail('unsupported', NO_DIRECTORY)),
   gossip_version: () => Promise.resolve(ok({ version: VERSION })),
-  gossip_manual: () => Promise.resolve(ok({ manual })),
+  gossip_manual: local(readManual),
 }
 
 /** What differs in a tab, after the server's words. */

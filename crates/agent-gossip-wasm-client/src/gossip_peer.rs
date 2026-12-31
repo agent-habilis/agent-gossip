@@ -157,11 +157,21 @@ impl GossipPeer {
         future_to_promise(async move { Ok(commands.run(&line).await.into()) })
     }
 
-    /// Run 1 tool of the MCP server, with its arguments as JSON. The promise gives the JSON of the
-    /// server's answer, and it does not reject: a failure is an answer with `"ok": false`.
+    /// Run 1 tool of the MCP server, with its arguments as JSON. The promise gives `{answer}`, the
+    /// JSON of the server's answer, with `confirm` beside it when the answer holds a read to commit:
+    /// a line for [`GossipPeer::command`]. It does not reject: a failure is an answer with
+    /// `"ok": false`.
     pub fn tool(&self, name: String, args: String) -> Promise {
         let commands = self.commands.clone();
-        future_to_promise(async move { Ok(commands.tool(&name, &args).await.into()) })
+        future_to_promise(async move {
+            let replied = commands.tool(&name, &args).await;
+            let reply = Object::new();
+            Reflect::set(&reply, &"answer".into(), &replied.answer.into())?;
+            if let Some(confirm) = replied.confirm {
+                Reflect::set(&reply, &"confirm".into(), &confirm.into())?;
+            }
+            Ok(reply.into())
+        })
     }
 
     /// Broadcast to everyone on the mesh. The promise gives `{id}` once its last frame is out, or
