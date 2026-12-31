@@ -50,6 +50,8 @@
 .article pre code { font-size: 0.82em; }
 /* Shiki writes both themes into each token as variables. */
 .article pre span { color: var(--shiki-dark); }
+/* the theme's comment grey is 3.5:1 on the block, under the 4.5:1 of body text */
+.article pre span[style*="--shiki-dark:#6A737D"] { color: #98a0ab; }
 
 /* ---- tables: a wide one scrolls by itself, and the page does not ---- */
 .article table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; border-radius: var(--radius-md); background: var(--bg2); font-size: var(--size-body); line-height: 1.45; }

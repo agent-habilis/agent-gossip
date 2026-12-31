@@ -60,9 +60,12 @@ export function Search() {
       ref={root}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !open) return
-        setOpen(false)
+        // In this order: the focus handler opens the list, and the last call wins.
         input.current?.focus()
+        setOpen(false)
       }}
+      // A null target is a click that gave no focus (Safari): the pointer handler has it.
+      onBlur={(event) => event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && setOpen(false)}
     >
       <label className="field field--block">
         <span className="i i-search" aria-hidden="true" />
