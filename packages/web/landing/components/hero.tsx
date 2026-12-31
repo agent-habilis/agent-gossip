@@ -15,7 +15,7 @@ export const Hero = () => (
       <div class="row row--wrap fill-row">
         <a class="btn btn--dark btn--lg" href={START}>
           <Icon name="book-open" />
-          Get started
+          Docs
         </a>
         <a class="btn btn--lg" href={GITHUB} attrs={EXTERNAL}>
           <Icon name="git-branch" />

@@ -73,9 +73,8 @@
 .feature .i-badge { margin-bottom: var(--space-2); background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
 @media (max-width: 639px) {
   .feature { min-height: 0; }
-  /* The buttons share the width of their row, and none is narrower than its label:
-     with the padding of a wide screen, the 2 do not fit side by side on a phone. */
-  .fill-row > .btn { flex: 1 1 0; min-width: max-content; padding-inline: 20px; }
+  /* The buttons share the width of their row. */
+  .fill-row > .btn { flex: 1 1 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
