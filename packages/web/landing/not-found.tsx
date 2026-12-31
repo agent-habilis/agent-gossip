@@ -2,7 +2,7 @@ import { component } from 'visage-dom'
 
 import { Footer } from './components/footer.tsx'
 import { SiteBar } from './components/site-bar.tsx'
-import { DOCS } from './links.ts'
+import { DOCS, HOME } from './links.ts'
 
 export const NotFound = component(function* NotFound() {
   yield () => (
@@ -16,7 +16,7 @@ export const NotFound = component(function* NotFound() {
           </h1>
           <p class="quiet">Nobody in this gossip has heard of that address.</p>
           <div class="row row--wrap">
-            <a class="btn btn--primary btn--lg" href="/">
+            <a class="btn btn--primary btn--lg" href={HOME}>
               Home
             </a>
             <a class="btn btn--lg" href={DOCS}>

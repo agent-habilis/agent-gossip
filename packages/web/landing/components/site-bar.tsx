@@ -11,17 +11,17 @@ export const SiteBar = ({ home }: { home?: boolean }) => {
           <img class="brand-mark" src="/logo/mark.svg" alt="" attrs={{ width: '38', height: '32' }} />
           agent-gossip
         </a>
-        <a class="pill sitebar-link" href={HOME} attrs={current}>
+        <a class="pill" href={HOME} attrs={current}>
           Home
         </a>
-        <a class="pill sitebar-link" href={DOCS}>
+        <a class="pill" href={DOCS}>
           Docs
         </a>
         <details class="site-menu">
           <summary class="icon-btn" attrs={{ 'aria-label': 'Menu' }}>
             <span class="i i-menu" attrs={{ 'aria-hidden': 'true' }} />
           </summary>
-          <div class="site-menu-panel">
+          <div class="site-menu-panel glass">
             <a class="pill" href={HOME} attrs={current}>
               Home
             </a>

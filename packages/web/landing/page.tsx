@@ -10,9 +10,12 @@ import { SiteBar } from './components/site-bar.tsx'
 export const Page = component(function* Page() {
   yield () => (
     <div class="site">
+      <div class="bento">
+        <Hero />
+      </div>
+      {/* Not inside main: it sticks for as long as its parent, down to the footer. */}
       <SiteBar home />
       <main class="bento" id="main" attrs={{ tabindex: '-1' }}>
-        <Hero />
         <Install />
         <Demo />
         <Features />

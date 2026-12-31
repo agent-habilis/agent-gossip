@@ -14,7 +14,7 @@ export function SiteMenu({ page }: { page?: string }) {
       <summary className="icon-btn" aria-label="Menu">
         <span className="i i-menu" aria-hidden="true" />
       </summary>
-      <div className="site-menu-panel">
+      <div className="site-menu-panel glass">
         <a className="pill" href={HOME}>
           Home
         </a>

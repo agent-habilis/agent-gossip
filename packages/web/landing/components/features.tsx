@@ -22,7 +22,7 @@ export const Features = () => (
     </h2>
     <ul class="bento">
       {FEATURES.map(({ icon, title, text, wide }) => (
-        <li class={`card feature ${wide ? 'span-6' : 'span-3'} md-3`}>
+        <li class={`card card--raised feature ${wide ? 'span-6' : 'span-3'} md-3`}>
           <span class="i-badge">
             <Icon name={icon} />
           </span>

@@ -19,10 +19,10 @@ export function SiteNav({ docsPage }: { docsPage?: string }) {
           <img className="brand-mark" src="/logo/mark.svg" alt="" width={38} height={32} />
           <span>agent-gossip</span>
         </a>
-        <a className="pill sitebar-link" href={HOME}>
+        <a className="pill" href={HOME}>
           Home
         </a>
-        <a className="pill sitebar-link" href={DOCS} aria-current={docsPage ? (docsPage === DOCS ? 'page' : 'true') : undefined}>
+        <a className="pill" href={DOCS} aria-current={docsPage ? (docsPage === DOCS ? 'page' : 'true') : undefined}>
           Docs
         </a>
         <SiteMenu page={docsPage} />

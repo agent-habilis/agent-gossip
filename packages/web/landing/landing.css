@@ -68,7 +68,7 @@
 .features .bento { gap: var(--inset); }
 /* Flex, and no size container: in Safari on iOS a row could keep the minimum
    height of these cards, and the text went out at the bottom. */
-.feature { display: flex; flex-direction: column; justify-content: space-between; container-type: normal; border-radius: var(--radius-inner); background: var(--surface-raised); }
+.feature { display: flex; flex-direction: column; justify-content: space-between; container-type: normal; border-radius: var(--radius-inner); }
 .feature .i-badge { flex: none; background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
 @media (max-width: 639px) { .feature { min-height: 0; gap: var(--space-5); } }
 

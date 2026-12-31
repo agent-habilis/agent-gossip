@@ -1,11 +1,6 @@
 /* Docs and blog, over visage and styles/site.css: for reading, so near-black, a
    short line, and yellow only for what can be pressed or says where you are. */
 
-.site {
-  /* Where the bar and the gap under it end. The side lists start here and stick
-     here, so they do not move when the page starts to scroll. */
-  --under-bar: calc(var(--gap) + var(--bar-h) + var(--gap));
-}
 .docs { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 11rem; align-items: start; gap: var(--space-6); }
 /* the column is named only inside the grid: elsewhere it would add a second one */
 .docs > .article { grid-column: 2; }
@@ -36,7 +31,6 @@
 .article h2 { font-size: var(--size-h2); margin: var(--space-7) 0 var(--space-4); }
 .article h3 { font-size: var(--size-h3); margin: var(--space-6) 0 var(--space-3); }
 .article h4 { font-size: var(--size-lead); margin: var(--space-5) 0 var(--space-2); }
-.article :is(h1, h2, h3, h4) { scroll-margin-top: calc(var(--bar-h) + var(--space-6)); }
 .article :is(p, ul, ol, table, blockquote, pre, details) { margin-bottom: var(--space-4); }
 .article ul { list-style: disc; padding-left: 1.4em; }
 .article ol { list-style: decimal; padding-left: 1.6em; }
@@ -116,7 +110,7 @@
 
 .pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-7); }
 /* a post title can be any length: its button and its list entries wrap */
-:is(.pager .btn, .sidebar .pill, .site-menu-panel .pill) { max-width: 100%; height: auto; padding-block: var(--space-2); white-space: normal; text-align: left; line-height: 1.35; min-height: var(--control); border-radius: calc(var(--control) / 2); }
+:is(.pager .btn, .sidebar .pill) { max-width: 100%; height: auto; padding-block: var(--space-2); white-space: normal; text-align: left; line-height: 1.35; min-height: var(--control); border-radius: calc(var(--control) / 2); }
 .pager .btn { min-height: var(--control-lg); border-radius: calc(var(--control-lg) / 2); }
 
 /* ---- search ---- */
