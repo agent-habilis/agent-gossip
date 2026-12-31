@@ -468,6 +468,23 @@ COMMANDS
               that joins more than 30 s after the first one does not get it,
               and neither can a peer whose clock is far behind.
 
+              A large message goes out as fast as the peers that get it
+              first, the direct gossip neighbors, take it, and the command
+              answers once its last frame is out. There is no time limit on
+              this wait. A peer that takes less than 256 KiB in 10 s while
+              data waits for it is stalled: the send goes on without waiting
+              for it, the peer stays in the gossip, and the answer names it
+              in "not_reached": ["nickname"] (in message.metadata for
+              SendMessage). The command also warns on stderr. The message
+              may not have reached such a peer. A caller that had its answer
+              already, with waits_for_peer, gets a broadcast_not_reached
+              event. A slow peer that gets the message through another peer,
+              with more members than direct connections or with no direct
+              link, is not covered: the send does not wait for it and does
+              not name it. While a large message waits for a slow peer, up
+              to 4 short ones (1 frame) a second go out before its end, so
+              a later short message can arrive first.
+
               A broadcast reaches the members that are in the gossip while
               it is sent. It is not backfilled: a node that is away (frozen
               or offline) does not get the broadcasts that it missed when it
@@ -1760,6 +1777,16 @@ JSON EVENTS
                   "reason":"node_left",
                   "display":"💬️ 1 broadcast was dropped: this node left the gossip first"}
 
+       broadcast_not_reached
+              A broadcast whose caller had its answer went out while these
+              peers took too little of it, so it may not have reached them.
+              id names the message. It wakes the agent. display is the line
+              to show.
+
+                 {"event":"broadcast_not_reached","id":"<uuid>",
+                  "not_reached":["word-word"],
+                  "display":"💬️ a broadcast may not have reached `word-word`: too slow to take it"}
+
        events_lost
               The daemon dropped events before they reached the poll history,
               because a burst was larger than its feed channel. It takes the
@@ -2240,7 +2267,8 @@ MCP SERVER
 
               Use message directly instead of re-fetching. waits_for_peer is
               true when no peer is in the gossip: the message goes out when
-              one joins.
+              one joins. not_reached names peers that took too little of
+              the message while it went out.
 
        send_msg
               Send a chat message to ONE peer. Only you and the recipient see
