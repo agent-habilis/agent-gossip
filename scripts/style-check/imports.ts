@@ -27,9 +27,17 @@ const ATTRIBUTE = /#\[[^\]]*\]/g;
 const SKIPPED = /#\[rustfmt::skip\]\s*(?:#\[[^\]]*\]\s*)*/g;
 const OWN_ATTRIBUTES = /(?:#\[[^\]]*\]\s*)+$/;
 
-/** `text` with each comment and string blanked. The length and the line breaks stay. */
+/** `text` with each comment and string blanked, and each bracket inside an attribute. The length and the line breaks stay. */
 function mask(text: string): string {
-  return replaceLexemes(text, (lexeme) => lexeme.replace(/[^\n]/g, " "));
+  const code = replaceLexemes(text, (lexeme) => lexeme.replace(/[^\n]/g, " "));
+  let depth = 0;
+  // So an attribute ends at its first `]`, and the patterns above need no balance.
+  return code.replace(/#\[|[[\]]/g, (found) => {
+    if (depth === 0 && found !== "#[") return found;
+    const isInside = depth > 0;
+    depth += found === "]" ? -1 : 1;
+    return isInside && depth > 0 ? " ".repeat(found.length) : found;
+  });
 }
 
 function groupOf(path: string): number {

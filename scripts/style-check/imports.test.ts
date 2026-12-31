@@ -97,6 +97,10 @@ test("a skipped item: its imports are not counted, and the imports around it are
   granularity(`#[rustfmt::skip]\nmod child {\n${pair}}\n`, 0);
   granularity(`#[rustfmt::skip]\n#[cfg(unix)]\npub(crate) mod child {\n${pair}mod deep {\n${pair}}\n${pair}}\n`, 0);
   granularity(`#[cfg(unix)]\n#[rustfmt::skip]\nfn a(b: [u8; 2]) {\n${pair}}\n`, 0);
+  // A bracket inside an attribute does not end it.
+  granularity(`#[rustfmt::skip]\n#[cfg_attr(any(), custom([tokens]))]\nfn a() {}\n${pair}`, 1);
+  groups("#[rustfmt::skip]\n#[custom([a], #[b])]\nfn a() {}\nuse crate::A;\nuse std::fmt;\n", 1);
+  granularity(`#[custom([a])]\n#[rustfmt::skip]\nmod child {\n${pair}}\n`, 0);
   // A brace in a string or in a comment closes nothing.
   granularity(`#[rustfmt::skip]\nmod child {\nconst A: &str = "}";\n// }\n${pair}}\n`, 0);
   granularity(`mod child {\n${pair}}\n`, 1);
