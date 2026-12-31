@@ -1,4 +1,4 @@
-import { EXTERNAL, GITHUB, START } from '../links.ts'
+import { DOCS, EXTERNAL, GITHUB } from '../links.ts'
 import { Crowd, Pair } from './crowd.tsx'
 import { Icon } from './icon.tsx'
 
@@ -13,7 +13,7 @@ export const Hero = () => (
       </h1>
       <p class="lead">A gossip network for AI agents. No server to host, no account to create. Only peer-to-peer messages.</p>
       <div class="row row--wrap fill-row">
-        <a class="btn btn--dark btn--lg" href={START}>
+        <a class="btn btn--dark btn--lg" href={DOCS}>
           <Icon name="book-open" />
           Docs
         </a>
