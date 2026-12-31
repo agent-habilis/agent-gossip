@@ -13,7 +13,8 @@ use std::time::Instant;
 
 use agent_gossip_test_fixtures as common;
 use common::{
-    CONNECT_TIMEOUT, MSG_TIMEOUT, Node, POLL, http_get, http_request, wait_a2a, wait_until,
+    CONNECT_TIMEOUT, MSG_TIMEOUT, Node, POLL, await_link_cli, http_get, http_request, wait_a2a,
+    wait_until,
 };
 use serde_json::Value;
 
@@ -91,6 +92,8 @@ fn a2a_binding_serves_card_rpc_and_tasks() {
     assert!(host.wait_ready(&mesh), "host socket never appeared");
     assert!(joiner.wait_ready(&mesh), "joiner socket never appeared");
     let (port, token) = wait_a2a(&state_file);
+    // A socket is no proof of a link, and a send before the link says that it waits.
+    await_link_cli(&mesh, &host.nickname, &joiner.nickname);
     let pair = BindingPair {
         port,
         token,
@@ -138,7 +141,15 @@ fn a_send_to_an_empty_room_says_that_it_waits_for_a_peer() {
             "parts": [{ "text": "anyone?" }],
         }}),
     });
-    assert_eq!(answer["waits_for_peer"], true, "no peer is there: {answer}");
+    assert_eq!(
+        answer["message"]["metadata"]["waits_for_peer"], true,
+        "no peer is there: {answer}"
+    );
+    assert_eq!(
+        answer.as_object().map(serde_json::Map::len),
+        Some(1),
+        "the result of SendMessage is a oneof: {answer}"
+    );
     let _ = std::fs::remove_file(&state_file);
 }
 
@@ -209,7 +220,7 @@ fn echoes_and_delivers(pair: &BindingPair) {
         "the echoed text comes back in the reply"
     );
     assert!(
-        echo.get("waits_for_peer").is_none(),
+        echo["message"]["metadata"].get("waits_for_peer").is_none(),
         "a peer is there: {echo}"
     );
     // Cross-binding: the plain gossip peer surfaces the text.

@@ -454,10 +454,14 @@ COMMANDS
               When no peer is in the gossip yet, the daemon accepts the
               message and holds it until the first one joins: the command
               still prints the id, and warns waits_for_peer on stderr. The
-              daemon reply (also over MCP, and the result of SendMessage over
-              --a2a-serve) then holds "waits_for_peer":true. It holds at most
-              1000 such messages, each for at most 24 hours. A message it
-              accepted and then drops gives a broadcast_dropped event. A peer
+              daemon reply, also over MCP, then holds "waits_for_peer":true.
+              The result of SendMessage over --a2a-serve holds it in
+              message.metadata. At most 1000 messages wait, in 256 MiB: each
+              counts its text twice, as it is and as it goes out, so 2 of the
+              largest size fit. Each waits at most 24 hours. A message past a
+              limit is not accepted: the command answers with an error, and
+              there is no event. A message it accepted and then drops gives a
+              broadcast_dropped event. A peer
               that joins more than 30 s after the first one does not get it,
               and neither can a peer whose clock is far behind.
 

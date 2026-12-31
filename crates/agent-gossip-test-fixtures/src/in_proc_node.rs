@@ -175,7 +175,6 @@ impl InProcNode {
             .await
             .expect("in-process broadcast failed")
             .id
-            .clone()
     }
 
     /// Send a msg to one peer; returns the new message id.

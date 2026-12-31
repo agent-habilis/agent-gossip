@@ -12,6 +12,7 @@ use crate::a2a::TaskId;
 #[cfg(feature = "adversarial")]
 use crate::a2a::TaskState;
 use crate::a2a::broadcast_params::FileRef;
+use crate::a2a::broadcast_queue::Accepted;
 #[cfg(not(feature = "host"))]
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::ipc_command::MetaView;
@@ -55,10 +56,10 @@ pub(crate) enum SessionRequest {
         name: MeshName,
         response: oneshot::Sender<String>,
     },
-    /// Broadcast a mesh chat message; echoes back the canonical [`Message`](crate::Message).
+    /// Broadcast a mesh chat message; answers with its record.
     Broadcast {
         body: MessageBody,
-        response: oneshot::Sender<Result<Authored>>,
+        response: oneshot::Sender<Result<Accepted>>,
     },
     /// Send a chat message to one peer; echoes back the canonical [`Message`](crate::Message).
     Msg {

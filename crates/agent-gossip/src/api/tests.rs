@@ -292,3 +292,21 @@ fn the_worker_leg_and_its_progress_are_public_from_api() {
     .expect("a full check-in parses");
     assert_eq!(leg.progress(), Some(progress), "the leg keeps its progress");
 }
+
+#[tokio::test]
+async fn a_broadcast_of_a_lone_member_says_that_it_waits() {
+    let base = fresh_base("lonely");
+    let name = MeshName::try_new("lonely").expect("valid name");
+    let session = MeshSession::create_in(CreateConfig::new(name), base.clone())
+        .await
+        .expect("a lone node still creates its gossip");
+
+    let record = session
+        .broadcast(MessageBody::from("anyone?"))
+        .await
+        .expect("an empty gossip keeps the message");
+
+    assert!(record.waits_for_peer, "no peer is there: {record:?}");
+    drop(session);
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -16,6 +16,7 @@ use crate::a2a::TaskId;
 use crate::a2a::TaskState;
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::broadcast_params::FileRef;
+use crate::a2a::broadcast_queue::Accepted;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::session_request::SessionRequest;
 #[cfg(feature = "adversarial")]
@@ -101,7 +102,7 @@ impl InProcessSession {
     ///
     /// # Errors
     /// Fails if the event loop has stopped or dropped the response.
-    pub(crate) async fn broadcast(&self, body: MessageBody) -> Result<Authored, SessionError> {
+    pub(crate) async fn broadcast(&self, body: MessageBody) -> Result<Accepted, SessionError> {
         // Two Results: the outer `?` is the channel, the inner is the loop's answer.
         self.call_loop(|response| SessionRequest::Broadcast { body, response })
             .await

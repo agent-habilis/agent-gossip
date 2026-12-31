@@ -16,6 +16,7 @@ use super::join_config::{CreateConfig, JoinConfig, TopicConfig};
 use super::session_error::SessionError;
 use super::spawn_env::{SpawnEnv, create_setup, join_setup, topic_setup};
 use crate::a2a::a2a_app::SurfacedIo;
+use crate::a2a::broadcast_queue::Accepted;
 use crate::a2a::surfaced_event::PollBatch;
 use crate::emission::{Output, OutputEvent, PingPeer, capture_events};
 
@@ -214,12 +215,12 @@ impl MeshSession {
         self.msg_tx.subscribe()
     }
 
-    /// Build, sign and gossip-broadcast a mesh chat message. Returns the
-    /// canonical [`Message`](crate::Message) the loop built (read `.id` for the new id).
+    /// Build, sign and gossip-broadcast a mesh chat message. The record holds the message that the
+    /// loop built, and says whether it still waits for a first peer.
     ///
     /// # Errors
     /// Fails if the event loop has stopped or dropped the response.
-    pub async fn broadcast(&self, body: MessageBody) -> Result<Authored, SessionError> {
+    pub async fn broadcast(&self, body: MessageBody) -> Result<Accepted, SessionError> {
         self.core.broadcast(body).await
     }
 

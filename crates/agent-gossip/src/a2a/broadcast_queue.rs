@@ -70,16 +70,27 @@ fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
 /// Who waits for the record of a broadcast. A caller that went away does not stop the send.
 pub(crate) enum BroadcastReply {
     Ipc(oneshot::Sender<String>),
-    Session(oneshot::Sender<anyhow::Result<Authored>>),
+    Session(oneshot::Sender<anyhow::Result<Accepted>>),
     Rpc(oneshot::Sender<Result<serde_json::Value, RpcError>>),
 }
 
 /// The record of an accepted broadcast.
-pub(crate) struct Accepted {
-    pub(crate) id: MessageId,
-    pub(crate) message: Authored,
+#[derive(Debug)]
+#[non_exhaustive]
+#[cfg_attr(
+    not(feature = "host"),
+    expect(
+        unreachable_pub,
+        reason = "only the in-process API of a host hands it out"
+    )
+)]
+pub struct Accepted {
+    /// The id of the message.
+    pub id: MessageId,
+    /// The message as its author sees it.
+    pub message: Authored,
     /// No frame is out yet: the node has no peer, and sends when the first one joins.
-    pub(crate) waits_for_peer: bool,
+    pub waits_for_peer: bool,
 }
 
 impl Accepted {
@@ -99,7 +110,7 @@ impl BroadcastReply {
                 let _ = response.send(ipc_command::broadcast_answer(outcome));
             }
             Self::Session(response) => {
-                let _ = response.send(outcome.map(|accepted| accepted.message));
+                let _ = response.send(outcome);
             }
             Self::Rpc(response) => {
                 let _ = response.send(message_result(outcome));
@@ -109,14 +120,15 @@ impl BroadcastReply {
 }
 
 /// A2A v1.0 `SendMessage` returns a oneof keyed by member name; a broadcast has no task, so it
-/// echoes the daemon-authored Message as `{"message": …}`.
+/// echoes the daemon-authored Message as `{"message": …}`, and what the node has to add goes into
+/// the metadata of that message.
 fn message_result(outcome: anyhow::Result<Accepted>) -> Result<serde_json::Value, RpcError> {
     let accepted = outcome.map_err(|error| RpcError::internal(&error.to_string()))?;
     let echo: crate::a2a::Message = serde_json::from_str(accepted.message.body.as_str())
         .map_err(|error| RpcError::internal(&error.to_string()))?;
     let mut result = serde_json::json!({ "message": echo });
     if accepted.waits_for_peer {
-        result["waits_for_peer"] = true.into();
+        result["message"]["metadata"]["waits_for_peer"] = true.into();
     }
     Ok(result)
 }
