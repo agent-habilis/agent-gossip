@@ -24,6 +24,10 @@ use super::{A2A_ALPN, A2A_TICKET_LABEL};
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(90);
 const RETRY_DELAY: Duration = Duration::from_secs(3);
 
+/// Cap on the local connections of 1 bridge. QUIC lets 100 of them have an open stream, and the
+/// others wait in line. At the cap the new one is closed, because an old one can be in use.
+pub(super) const MAX_LOCAL_CONNECTIONS: usize = 128;
+
 /// Consumer: redeem `ticket`, bind a local A2A endpoint, and bridge it to the
 /// exposer. `local_port` is the port to bind (ephemeral when `None`).
 ///
@@ -108,7 +112,7 @@ impl<'shared> Bridge<'shared> {
     }
 }
 
-async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> {
+pub(super) async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> {
     use futures_util::StreamExt as _;
 
     let mut flows = FuturesUnordered::new();
@@ -116,6 +120,10 @@ async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> 
         tokio::select! {
             accepted = listener.accept() => {
                 let (tcp, peer) = accepted.context("accepting a local A2A connection failed")?;
+                if flows.len() == MAX_LOCAL_CONNECTIONS {
+                    tracing::warn!(%peer, "a2a bridge is full: closed a new local connection");
+                    continue;
+                }
                 flows.push(async move {
                     if let Err(error) = forward_one(bridge, tcp).await {
                         tracing::debug!(%error, %peer, "a2a bridge connection ended");

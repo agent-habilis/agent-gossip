@@ -3,16 +3,22 @@
 //! is rewritten, bytes round-trip, a bad token is rejected, and the 1:1
 //! invariant holds.
 
+use std::net::SocketAddr;
+use std::time::Duration;
+
 use habilis_network::iroh::endpoint::ConnectionError;
 use habilis_network::iroh::{EndpointAddr, SecretKey};
 use habilis_network::net::{add_peer_addr, address_book, build_peer_endpoint};
 use habilis_network::protocol::{LookupOpts, Password};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
 
 use super::A2A_ALPN;
 use super::a2a_ticket::A2aTicket;
-use super::bridge::{Bridge, LocalSide, SharedConnection, forward_one};
+use super::bridge::{
+    Bridge, LocalSide, MAX_LOCAL_CONNECTIONS, SharedConnection, accept_loop, forward_one,
+};
 use super::expose_params::{bind, serve};
 use super::local_gate::{LocalGate, TOKEN_HEADER};
 
@@ -258,6 +264,59 @@ async fn a_cross_origin_request_is_refused_even_anonymously() {
     exposer.close().await;
 }
 
+/// Whether a new connection to `address` gets any answer.
+async fn gets_an_answer(address: SocketAddr) -> bool {
+    let mut client = TcpStream::connect(address).await.expect("connect local");
+    let _ = client.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await;
+    let answer = timeout(STUCK_AFTER, read_to(&mut client, "\r\n\r\n")).await;
+    answer.is_ok_and(|head| head.is_some())
+}
+
+/// A bridge runs for months, and any local process can open connections to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_bridge_closes_a_new_connection() {
+    let origin = spawn_origin(Vec::new()).await;
+    let (exposer, ticket) = spawn_exposer(origin, None).await;
+    let (consumer_endpoint, shared) = consumer(&ticket).await;
+    let (gate, _token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+    let bridge = bridge_for(&shared, &ticket, gate);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener always has a local socket address");
+    let fill = async {
+        let mut held = Vec::new();
+        for _ in 0..MAX_LOCAL_CONNECTIONS {
+            held.push(TcpStream::connect(address).await.expect("connect local"));
+        }
+        for turn in MAX_LOCAL_CONNECTIONS..10 * MAX_LOCAL_CONNECTIONS {
+            let mut late = TcpStream::connect(address).await.expect("connect local");
+            let end = timeout(STUCK_AFTER, late.read_u8()).await;
+            assert!(
+                end.is_ok_and(|byte| byte.is_err()),
+                "the bridge holds {turn} connections and takes 1 more"
+            );
+        }
+        // One client leaves, and its place is free again.
+        drop(held.pop());
+        let mut refused = 0;
+        while !gets_an_answer(address).await {
+            refused += 1;
+            assert!(
+                refused < 50,
+                "a place is free, and the bridge still refuses"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        () = fill => {}
+        ended = accept_loop(&bridge, &listener) => panic!("the bridge ended: {ended:?}"),
+    }
+    consumer_endpoint.close().await;
+    exposer.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn raw_secret_is_rejected_on_a_passworded_bridge() {
     let origin = spawn_origin(card_response("http://origin:9999/a2a")).await;
@@ -320,4 +379,16 @@ async fn a_second_consumer_is_refused_while_the_bridge_is_paired() {
     endpoint_a.close().await;
     endpoint_b.close().await;
     exposer.close().await;
+}
+
+/// How long an answer that was already sent can take on loopback before the bridge counts as stuck.
+const STUCK_AFTER: Duration = Duration::from_secs(5);
+
+/// Everything up to the first `end`, or `None` when the stream closes before it.
+async fn read_to(stream: &mut TcpStream, end: &str) -> Option<String> {
+    let mut got = Vec::new();
+    while !got.ends_with(end.as_bytes()) {
+        got.push(stream.read_u8().await.ok()?);
+    }
+    Some(String::from_utf8_lossy(&got).into_owned())
 }
