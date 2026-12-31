@@ -25,7 +25,7 @@ workspace = true
 # because the back-edge is a dev-dependency, and this is the standard shape of
 # a fixtures crate.
 agent-gossip = { path = "../agent-gossip", features = ["test-node"] }
-habilis-network.workspace = true
+habilis-network = { workspace = true, features = ["default"] }
 parking_lot = "0.12"
 tokio.workspace = true
 serde_json.workspace = true
