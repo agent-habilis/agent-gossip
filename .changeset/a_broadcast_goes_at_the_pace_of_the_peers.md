@@ -2,10 +2,10 @@
 default: patch
 ---
 
-# A large broadcast goes out as fast as the peers take it
+# A large broadcast is answered when each peer has it or is named
 
-The sender waits while a direct gossip neighbor has data waiting, with no time limit, so a large
-message no longer fills the queue of a slow peer. A peer that takes less than 256 KiB in 10 s is not
-waited for: the answer names it in `not_reached`, or a `broadcast_not_reached` event does when the
-caller had its answer already. A slow peer behind another peer is not covered. A short broadcast may
-pass a large one that waits, so it can arrive first.
+Each receiver asks the sender for the shards that it misses and says when it has them all. The
+answer to a large broadcast comes when each peer that was in the gossip at the end of the send has
+the message, has left, or is named in `not_reached`: a peer is named when it gains nothing for 10 s.
+A caller that had its answer already gets a `broadcast_not_reached` event. A named peer may still
+get the message later. The next large broadcast waits for this one; a short one does not.

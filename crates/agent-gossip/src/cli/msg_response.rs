@@ -9,7 +9,7 @@ pub(super) struct MsgResponse {
     /// A broadcast that the node holds until a peer joins.
     #[serde(default)]
     pub(super) waits_for_peer: bool,
-    /// The peers that took too little of a broadcast while it went out.
+    /// The peers that did not say that they have the broadcast, and gained nothing of it.
     #[serde(default)]
     pub(super) not_reached: Vec<Nickname>,
 }

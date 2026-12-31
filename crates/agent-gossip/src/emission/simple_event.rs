@@ -417,7 +417,7 @@ fn broadcast_not_reached_display(not_reached: &[Nickname]) -> String {
         .map(|nickname| format!("`{nickname}`"))
         .collect();
     let peers = quoted.join(", ");
-    format!("💬️ a broadcast may not have reached {peers}: too slow to take it")
+    format!("💬️ a broadcast may not have reached {peers}: it gained nothing")
 }
 
 /// `display` line for a `broadcast_dropped` event.

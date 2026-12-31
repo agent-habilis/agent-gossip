@@ -103,7 +103,7 @@ async fn send_and_print_id(command: &IpcCommand, nickname: &Nickname, what: &str
     if !accepted.not_reached.is_empty() {
         let names: Vec<&str> = accepted.not_reached.iter().map(Nickname::as_str).collect();
         crate::status::warn(&format!(
-            "not_reached: {} took too little; the message may not have reached them",
+            "not_reached: {} gained nothing; the message may not have reached them",
             names.join(", ")
         ));
     }

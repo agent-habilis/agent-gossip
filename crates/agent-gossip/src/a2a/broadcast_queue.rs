@@ -140,7 +140,7 @@ pub struct Accepted {
     pub message: Authored,
     /// No frame is out yet: the node has no peer, and sends when one joins.
     pub waits_for_peer: bool,
-    /// The peers that were stalled during the send, which the message may not have reached.
+    /// The peers that gained nothing before they had the whole message.
     pub not_reached: Vec<Nickname>,
 }
 

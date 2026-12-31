@@ -14,7 +14,7 @@ pub(crate) fn sent_id(answer: &str) -> Result<String, String> {
 }
 
 /// What the page gets for a sent message: its id, `waits_for_peer` when no peer is there yet, and
-/// `not_reached` when peers took too little of it.
+/// `not_reached` when peers gained nothing before they had it all.
 pub(crate) fn receipt(answer: &str) -> Result<String, String> {
     let id = sent_id(answer)?;
     let answer: serde_json::Value =
