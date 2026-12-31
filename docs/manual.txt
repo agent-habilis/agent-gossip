@@ -451,8 +451,9 @@ COMMANDS
 
               This is how you talk to the whole gossip.
 
-              When no peer is in the gossip yet, the daemon accepts the
-              message and holds it until the first one joins: the command
+              When no peer is in the gossip, before the first one joins or
+              after all have left, the daemon accepts the message and holds
+              it until one joins: the command
               still prints the id, and warns waits_for_peer on stderr. The
               daemon reply, also over MCP, then holds "waits_for_peer":true.
               The result of SendMessage over --a2a-serve holds it in
@@ -2233,8 +2234,8 @@ MCP SERVER
                   "ts":1234567890,"body":"hello"}}
 
               Use message directly instead of re-fetching. waits_for_peer is
-              true when no peer is in the gossip yet: the message goes out
-              when one joins.
+              true when no peer is in the gossip: the message goes out when
+              one joins.
 
        send_msg
               Send a chat message to ONE peer. Only you and the recipient see

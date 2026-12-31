@@ -8,6 +8,7 @@ use agent_gossip_test_fixtures::{
     InProcNode, MSG_TIMEOUT, Node, cli_message_checked, ipc_raw, trace_log, wait_until,
 };
 use futures_util::future::join_all;
+use habilis_network::protocol::MessageBody;
 
 /// About 300 shards, so several batches.
 const LARGE: usize = 1024 * 1024;
@@ -151,6 +152,41 @@ async fn an_empty_room_keeps_a_large_broadcast_and_what_follows_it() {
     assert_eq!(joiner.inbound().count(), 2, "each arrives once");
     creator.leave().await;
     joiner.leave().await;
+}
+
+/// A room that everyone left is an empty room again, so what is sent then waits for the next peer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_is_empty_again_keeps_each_broadcast_for_the_next_peer() {
+    let (creator, joiner) = pair("batch-again").await;
+    joiner.leave().await;
+    // The link goes down after the goodbye, so the first broadcasts may still say that they went.
+    let waits = tokio::time::timeout(MSG_TIMEOUT, async {
+        while !said_that_it_waits(&creator).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        waits.is_ok(),
+        "no broadcast waited for a peer in {MSG_TIMEOUT:?}"
+    );
+    let body = large('g');
+    creator.broadcast(&body).await;
+    // Past the join horizon of a frame that was signed at once.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut later = InProcNode::join(&creator.mesh, "later").await;
+    assert!(
+        later.wait_body(&body, MSG_TIMEOUT * 4).await,
+        "the broadcast of the room that was empty again never reached its next peer"
+    );
+    creator.leave().await;
+    later.leave().await;
+}
+
+async fn said_that_it_waits(node: &InProcNode) -> bool {
+    let probe = MessageBody::try_new("probe").expect("a short text is a legal body");
+    let accepted = node.session.broadcast(probe).await;
+    accepted.is_ok_and(|accepted| accepted.waits_for_peer)
 }
 
 /// The field tells a script that the message is not on the wire yet.

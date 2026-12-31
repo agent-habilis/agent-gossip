@@ -130,7 +130,7 @@ pub(crate) const BROADCAST_QUEUE_BYTES_CAP: usize = 4 * MAX_LOGICAL_BODY_BYTES;
 /// little of [`BROADCAST_QUEUE_BYTES_CAP`]. A further one is refused.
 pub(crate) const BROADCAST_QUEUE_JOBS_CAP: usize = 1000;
 
-/// How long a broadcast that sent nothing waits for a first peer before the node drops it.
+/// How long a broadcast that sent nothing waits for a peer before the node drops it.
 pub(crate) const BROADCAST_WAIT_MAX_AGE: Duration = Duration::from_hours(24);
 
 /// Bytes of event bodies that the surfaced ring holds: one body of the largest legal size

@@ -216,7 +216,7 @@ impl MeshSession {
     }
 
     /// Build, sign and gossip-broadcast a mesh chat message. The record holds the message that the
-    /// loop built, and says whether it still waits for a first peer.
+    /// loop built, and says whether it still waits for a peer.
     ///
     /// # Errors
     /// Fails if the event loop has stopped or dropped the response.

@@ -60,8 +60,6 @@ impl NodeApp for A2aApp {
             surfaceable,
             ..
         } = frame;
-        // A mesh that was lost comes back with no `on_meshed`: a frame of a peer shows that it did.
-        self.broadcasts.schedule(state.is_meshed());
         // A directed, correlated RPC frame (request/response) is plumbing —
         // never retained. Everything else is content routed to its lifecycle
         // handler, which decides loggability.
@@ -89,11 +87,12 @@ impl NodeApp for A2aApp {
         routed.loggable
     }
 
-    /// The engine flushes what it holds, state and meta first, and calls this after it.
-    async fn on_meshed(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
+    /// The engine sends what it holds, state and meta first, and calls this after it: on the first
+    /// link too, so this hook alone starts the queue.
+    async fn on_link_up(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
         let out = self.output.clone();
         self.broadcasts
-            .meshed(state, SendScope::of(context, &out))
+            .link_up(state, SendScope::of(context, &out))
             .await;
     }
 

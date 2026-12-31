@@ -10,7 +10,7 @@ use crate::a2a::{TaskId, TaskState, Waiting, tuning};
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BroadcastDropReason {
-    /// It waited too long for a first peer.
+    /// It waited too long for a peer.
     NoPeerJoined,
     /// The node left.
     NodeLeft,

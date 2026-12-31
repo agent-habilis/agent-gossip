@@ -30,7 +30,7 @@ use crate::output_event::BroadcastDropReason;
 /// Broadcasts whose frames still wait to go out, in the order of their admission. A split body goes
 /// out [`tuning::BROADCAST_BATCH_FRAMES`] frames per turn of the event loop, so the node answers
 /// while a large one is sent. A node with no peer sends nothing: each broadcast waits here for the
-/// first one, and its caller gets the record at once. Holds at most
+/// next one, and its caller gets the record at once. Holds at most
 /// [`tuning::BROADCAST_QUEUE_JOBS_CAP`] broadcasts and [`tuning::BROADCAST_QUEUE_BYTES_CAP`]; a
 /// broadcast past either is refused.
 #[derive(Default)]
@@ -42,6 +42,13 @@ pub(crate) struct BroadcastQueue {
     wake: Option<mpsc::Sender<SessionRequest>>,
     /// One request for the next batch is on its way, so no second one is sent.
     wake_queued: bool,
+}
+
+/// Whether a frame may go out now. A node that was meshed stays so when everyone left, and what it
+/// sends then reaches nobody, so a real peer has to be linked too.
+fn may_send(state: &EventLoopState) -> bool {
+    // Each further condition of a send belongs here, such as that the peers have room.
+    state.is_meshed() && state.linked_peers() > 0
 }
 
 /// The send does not wait: the loop that calls this is the reader of the channel. A full channel
@@ -89,7 +96,7 @@ pub struct Accepted {
     pub id: MessageId,
     /// The message as its author sees it.
     pub message: Authored,
-    /// No frame is out yet: the node has no peer, and sends when the first one joins.
+    /// No frame is out yet: the node has no peer, and sends when one joins.
     pub waits_for_peer: bool,
 }
 
@@ -219,9 +226,10 @@ impl BroadcastQueue {
         self.wake = Some(wake);
     }
 
-    /// Ask the loop for the next batch, when one is due and not asked for.
-    pub(crate) fn schedule(&mut self, meshed: bool) {
-        if self.wake_queued || self.jobs.is_empty() || !meshed {
+    /// Ask the loop for the next batch, when one is due and not asked for. Only a turn that could
+    /// send asks, so no request circles while the queue waits.
+    fn schedule(&mut self) {
+        if self.wake_queued || self.jobs.is_empty() {
             return;
         }
         let Some(wake) = self.wake.as_ref() else {
@@ -242,10 +250,13 @@ impl BroadcastQueue {
             .await
     }
 
-    /// The first peer joined: send what waited for it.
-    pub(crate) async fn meshed(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
-        self.drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
-            .await;
+    /// A link to a peer came up: send what waited for one. A batch that is asked for already goes
+    /// out in its own turn, so a further link does not send a second one.
+    pub(crate) async fn link_up(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
+        if !self.wake_queued {
+            self.drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
+                .await;
+        }
     }
 
     /// The periodic turn: drop what can no longer be sent, and ask for the batch that a wait held
@@ -329,7 +340,7 @@ impl BroadcastQueue {
         state: &mut EventLoopState,
         scope: SendScope<'_>,
     ) -> bool {
-        if !state.is_meshed() {
+        if !may_send(state) {
             self.answer_waiting(state, scope);
             return false;
         }
@@ -361,7 +372,7 @@ impl BroadcastQueue {
             }
         }
         report_dropped(scope.out, lost, BroadcastDropReason::SendFailed);
-        self.schedule(true);
+        self.schedule();
         left < budget
     }
 }
@@ -684,10 +695,10 @@ pub(crate) async fn send_broadcast(
         }
     };
     if !queue.has_room(charge) {
-        let reason = if state.is_meshed() {
+        let reason = if may_send(state) {
             "too many messages wait to be sent; message dropped, send it again later"
         } else {
-            "the room is empty and too many messages wait for a first peer; message dropped"
+            "the room is empty and too many messages wait for a peer; message dropped"
         };
         reply.answer(Err(anyhow::anyhow!(reason)));
         return false;
@@ -701,8 +712,8 @@ pub(crate) async fn send_broadcast(
         charge,
         admitted: Instant::now(),
     });
-    if !idle && state.is_meshed() {
-        queue.schedule(true);
+    if !idle && may_send(state) {
+        queue.schedule();
         return false;
     }
     queue
@@ -906,8 +917,8 @@ mod tests {
         queue
             .jobs
             .push_back(waiting_job(BroadcastReply::Session(reply)));
-        queue.schedule(true);
-        queue.schedule(true);
+        queue.schedule();
+        queue.schedule();
         assert!(
             requests.recv().await.is_some(),
             "the request that filled it"
