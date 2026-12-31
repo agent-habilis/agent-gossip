@@ -31,16 +31,15 @@ use super::extensions::{META_PREV_RESULT, META_SEQ};
 use super::seq_ledger::{SeqLedger, SeqVerdict};
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
-#[cfg(test)]
-use crate::a2a::two_members;
 use crate::a2a::a2a_app::A2aApp;
-use crate::a2a::app_clock;
 use crate::a2a::result_chain::{ResultChain, ResultGap};
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
-use crate::a2a::{broadcast_params, tuning};
+#[cfg(test)]
+use crate::a2a::two_members;
+use crate::a2a::{app_clock, broadcast_params, tuning};
 use crate::emission;
 use crate::output_event::{CheckinNotice, GapNotice, LegNews, OverdueNotice};
 

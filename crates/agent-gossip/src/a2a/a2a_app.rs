@@ -17,7 +17,6 @@ use tokio::sync::oneshot::{Receiver, Sender};
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
-use crate::a2a::app_clock;
 use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
@@ -37,8 +36,8 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, app_clock, broadcast_params, node,
+    task_record, tuning,
 };
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
