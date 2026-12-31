@@ -9,6 +9,7 @@ pub use self::model::{
 };
 
 pub(crate) mod a2a_app;
+#[cfg(feature = "host")]
 pub(crate) mod a2a_binding;
 pub(crate) mod approval_verdict;
 pub(crate) mod broadcast_params;

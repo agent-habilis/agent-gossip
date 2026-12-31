@@ -1,4 +1,3 @@
-use habilis_network::util::clock::Instant;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -6,23 +5,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use habilis_network::embed::EventLoopState;
 use habilis_network::ops::SendVerdict;
+#[cfg(feature = "host")]
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use habilis_network::util::clock::Instant;
 use n0_future::time::Instant as TokioInstant;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::{Receiver, Sender};
 
-use crate::a2a::a2a_binding::A2aBinding;
+#[cfg(feature = "host")]
+use crate::a2a::a2a_binding::{self, A2aBinding};
 use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
 use crate::a2a::repair_budget::RepairBudget;
-use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+#[cfg(feature = "host")]
+use crate::a2a::rpc_error::A2aRequest;
+use crate::a2a::rpc_error::{self, RpcError};
 use crate::a2a::send_outcome::SendOutcome;
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
@@ -36,9 +40,9 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    META_LABEL, TaskId, TaskState, Waiting, broadcast_params, node, task_record, tuning,
 };
+#[cfg(feature = "host")]
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
 
@@ -159,11 +163,13 @@ pub(crate) struct A2aApp {
     /// call's deadline. Fulfilled directly by the matching response frame.
     /// Bounded by [`POLL_WAITERS_CAP`](crate::a2a::tuning::POLL_WAITERS_CAP).
     pub a2a_waiters: Vec<A2aWaiter>,
+    #[cfg(feature = "host")]
     /// The blob channel's serving endpoint + content-addressed store, bound
     /// lazily on the first large-file offload (an `a2a artifact`/`call --file`)
     /// and kept for the process lifetime so its address stays stable while we're
     /// alive to serve. `None` until the first offload; closed on shutdown.
     pub blob_server: Option<BlobServer>,
+    #[cfg(feature = "host")]
     /// Blob groups of openings that never reached a worker, for the next task sweep to evict. A
     /// group is named by its task, whose record the call took back. Bounded by
     /// `ORPHAN_BLOBS_CAP`: past it the oldest is forgotten, and the caps of the blob store evict
@@ -187,6 +193,7 @@ pub(crate) struct A2aApp {
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
     member: Option<AuthorKey>,
+    #[cfg(feature = "host")]
     /// The session that owns this daemon and the MCP server that holds it, for the state file.
     ownership: DaemonOwnership,
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
@@ -346,7 +353,9 @@ impl A2aApp {
             closed_tasks: ClosedTasks::new(tuning::TASKS_CAP),
             surfaced_chat: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             a2a_waiters: Vec::new(),
+            #[cfg(feature = "host")]
             blob_server: None,
+            #[cfg(feature = "host")]
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
             unconfirmed_cancels: UnconfirmedCancels::default(),
@@ -354,6 +363,7 @@ impl A2aApp {
             a2a_port: None,
             a2a_token: None,
             member: None,
+            #[cfg(feature = "host")]
             ownership: DaemonOwnership::default(),
             task_list: None,
             output,
@@ -606,6 +616,7 @@ impl A2aApp {
         self.surfaced.fulfill_ready_poll_waiters();
     }
 
+    #[cfg(feature = "host")]
     /// Take ownership of an already-bound localhost A2A binding: record its
     /// port + bearer token (for the state file) and spawn the HTTP task,
     /// returning the request channel the event loop services. Called by the
@@ -622,10 +633,12 @@ impl A2aApp {
         self.member = member;
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn set_ownership(&mut self, ownership: DaemonOwnership) {
         self.ownership = ownership;
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn ownership(&self) -> DaemonOwnership {
         self.ownership
     }
@@ -722,7 +735,7 @@ impl A2aApp {
         };
         self.tasks.remove(task_id);
         if *file {
-            self.orphan_blob(ContentId::new(task_id.as_str()));
+            self.orphan_call_file(task_id);
         }
     }
 
@@ -840,7 +853,40 @@ impl A2aApp {
         waiter.responder.send_response(body);
     }
 
+    /// Unlinks the spool files of the blobs of the `reaped` tasks and of the orphan groups.
+    #[cfg(feature = "host")]
+    pub(crate) async fn evict_blobs(&mut self, reaped: &[TaskId]) {
+        let orphans = self.take_orphan_blobs();
+        let Some(server) = self.blob_server.as_ref() else {
+            return;
+        };
+        for task_id in reaped {
+            server
+                .evict_content(&ContentId::new(task_id.as_str()))
+                .await;
+        }
+        for group in &orphans {
+            server.evict_content(group).await;
+        }
+    }
+
+    /// A browser serves no blobs.
+    #[cfg(not(feature = "host"))]
+    #[expect(clippy::unused_async, reason = "the host twin awaits the blob store")]
+    pub(crate) async fn evict_blobs(&mut self, _reaped: &[TaskId]) {}
+
+    #[cfg(feature = "host")]
+    fn orphan_call_file(&mut self, task_id: &TaskId) {
+        self.orphan_blob(ContentId::new(task_id.as_str()));
+    }
+
+    /// A browser serves no blobs, so a call leaves none behind.
+    #[cfg(not(feature = "host"))]
+    #[expect(clippy::unused_self, reason = "the host twin queues the blob group")]
+    fn orphan_call_file(&mut self, _task_id: &TaskId) {}
+
     /// Queue the blob group `group` of a call that never reached a worker for the next sweep.
+    #[cfg(feature = "host")]
     fn orphan_blob(&mut self, group: ContentId) {
         if self.orphan_blobs.len() >= tuning::ORPHAN_BLOBS_CAP {
             self.orphan_blobs.pop_front();
@@ -899,6 +945,7 @@ impl A2aApp {
         std::mem::take(&mut self.to_ask)
     }
 
+    #[cfg(feature = "host")]
     /// The blob groups the task sweep must evict: the groups of openings that never reached a
     /// worker. The groups of the tasks it reaps are named by the tasks, and the sweep evicts them
     /// by id.

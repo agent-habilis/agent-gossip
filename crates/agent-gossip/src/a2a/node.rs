@@ -1,22 +1,27 @@
-use habilis_network::util::clock::Instant;
 use std::collections::HashSet;
 use std::time::Duration;
 
+#[cfg(feature = "host")]
+use habilis_network::embed::IpcRequest;
 use habilis_network::embed::{
-    AppClass, EventLoopState, HandlerCtx, InboundApp, IpcRequest, NodeApp, NodeDriver,
+    AppClass, EventLoopState, HandlerCtx, InboundApp, NodeApp, NodeDriver,
 };
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AppTag, AuthorKey, DedupKey, MeshId, Message, MessageBody, MessageKind, Nickname, UnixSecs,
 };
+#[cfg(feature = "host")]
 use habilis_network::runtime::state_file::StateFile;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use habilis_network::util::clock::Instant;
 use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::approval_verdict::ApprovalVerdict;
 use crate::a2a::extensions::META_SEQ;
+#[cfg(feature = "host")]
+use crate::a2a::ipc_command;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
@@ -24,9 +29,10 @@ use crate::a2a::seq_ledger::SeqVerdict;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
-    TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, ipc_command, rpc_error, served,
+    TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, rpc_error, served,
     status_update_params, task_record, tuning, wire,
 };
+#[cfg(feature = "host")]
 use crate::cli::bell;
 use crate::emission;
 
@@ -106,6 +112,7 @@ impl NodeDriver for A2aApp {
     type Http = A2aRequest;
     type Ipc = IpcCommand;
 
+    #[cfg(feature = "host")]
     fn init_state_file(&self, state_file: Option<&StateFile>) {
         let Some(state_file) = state_file else {
             return;
@@ -163,6 +170,7 @@ impl NodeDriver for A2aApp {
         // store removes the `<nick>.blobs/` spool).
         self.close_a2a_waiters();
         self.remove_task_list();
+        #[cfg(feature = "host")]
         if let Some(server) = self.blob_server.take() {
             server.shutdown().await;
         }
@@ -257,14 +265,32 @@ impl NodeDriver for A2aApp {
         let _ = response.send(outcome);
     }
 
+    #[cfg(feature = "host")]
     async fn handle_ipc(
         &mut self,
         request: IpcRequest<'_, IpcCommand>,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) -> bool {
-        ipc_command::handle_ipc_command(request, self, state, context).await
+        let IpcRequest {
+            command,
+            response,
+            name,
+            ..
+        } = request;
+        ipc_command::handle_ipc_command((command, response, name), self, state, context).await
     }
+}
+
+#[cfg(feature = "host")]
+fn cli_bell_is_armed(context: &HandlerCtx<'_>) -> bool {
+    bell::is_armed(context.mesh.as_ref(), context.author.as_str())
+}
+
+/// A browser has no CLI bell.
+#[cfg(not(feature = "host"))]
+fn cli_bell_is_armed(_context: &HandlerCtx<'_>) -> bool {
+    false
 }
 
 /// Whether the local agent is reading: `(bell armed, seconds since its last
@@ -272,8 +298,7 @@ impl NodeDriver for A2aApp {
 pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, Option<u64>) {
     // A CLI bell holds the OS lock. A parked cursor-less long fetch in process
     // is a bell too. An MCP fetch always passes a cursor, so it is a read only.
-    let bell = bell::is_armed(context.mesh.as_ref(), context.author.as_str())
-        || app.surfaced.has_parked_bell();
+    let bell = cli_bell_is_armed(context) || app.surfaced.has_parked_bell();
     (bell, app.surfaced.last_poll_secs_ago(TokioInstant::now()))
 }
 

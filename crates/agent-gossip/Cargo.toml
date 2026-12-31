@@ -42,7 +42,6 @@ host = [
   "dep:rustix",
   "dep:toml_edit",
   "dep:tracing-subscriber",
-  "dep:unicode-width",
 ]
 # Off by default. Exposes `src/harness/bench_config.rs` so `benches/hot_paths.rs` can
 # build its fixtures; never enabled in a normal or release build, so the public
@@ -85,7 +84,7 @@ include_dir = { version = "0.7", optional = true }
 # (`cli/jsonc_text.rs`).
 toml_edit = { version = "0.25", optional = true }
 # Pads the boxes of `topology --draw` by displayed width: a nickname can hold wide characters.
-unicode-width = { version = "0.2", optional = true }
+unicode-width = "0.2"
 # NOTE: no `iroh` dependency. The bridge and the A2A card name iroh types, but
 # they take them from `habilis_network::iroh` — the engine owns which fork and revision
 # that is, and a second declaration here would resolve the published crate

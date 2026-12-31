@@ -1,4 +1,3 @@
-use n0_future::time::Instant as TokioInstant;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
@@ -10,7 +9,9 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
 };
+#[cfg(feature = "host")]
 use habilis_network::runtime::ipc::{Addressed, json_ack, json_error};
+use n0_future::time::Instant as TokioInstant;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -166,11 +167,11 @@ pub(crate) enum IpcCommand {
     Invite { mesh: MeshId, ttl: u64 },
 }
 
-impl Addressed for IpcCommand {
+impl IpcCommand {
     /// The mesh a command is addressed to, used to derive the socket path in
-    /// [`habilis_network::runtime::ipc::send`]. `None` for [`IpcCommand::Info`], which is
+    /// `habilis_network::runtime::ipc::send`. `None` for [`IpcCommand::Info`], which is
     /// sent by socket path directly (the daemon answers with its own id).
-    fn mesh_id(&self) -> Option<&MeshId> {
+    fn target_mesh(&self) -> Option<&MeshId> {
         match self {
             IpcCommand::Broadcast { mesh, .. }
             | IpcCommand::Msg { mesh, .. }
@@ -191,6 +192,13 @@ impl Addressed for IpcCommand {
             | IpcCommand::A2aCall { mesh, .. } => Some(mesh),
             IpcCommand::Info => None,
         }
+    }
+}
+
+#[cfg(feature = "host")]
+impl Addressed for IpcCommand {
+    fn mesh_id(&self) -> Option<&MeshId> {
+        self.target_mesh()
     }
 }
 
@@ -598,7 +606,7 @@ impl IpcRequest<'_> {
             "nickname": author.as_str(),
             "peer_count": peer_count,
             // The daemon answering, not the pid some file claims.
-            "pid": std::process::id(),
+            "pid": process_id(),
             "unread": unread,
         });
         let _ = self.resp_tx.send(response.to_string());
@@ -636,13 +644,11 @@ fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<
 /// Returns `true` if the handler broadcast anything, so the caller
 /// can refresh `last_sent_at` for heartbeat suppression.
 pub(crate) async fn handle_ipc_command(
-    request: habilis_network::embed::IpcRequest<'_, IpcCommand>,
+    (command, resp_tx, name): (IpcCommand, oneshot::Sender<String>, &MeshName),
     app: &mut A2aApp,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
 ) -> bool {
-    let command = request.command;
-    let resp_tx = request.response;
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
     let output = &app.output.clone();
     app.drain_delivered_legs();
@@ -652,7 +658,7 @@ pub(crate) async fn handle_ipc_command(
     // than binding it to `_` and trusting the path alone (a stale socket path or
     // a symlinked runtime dir would otherwise misroute a signed broadcast). The
     // `Info` probe carries no mesh and is addressed purely by socket path.
-    if let Some(cmd_mesh) = command.mesh_id()
+    if let Some(cmd_mesh) = command.target_mesh()
         && cmd_mesh != context.mesh
     {
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
@@ -660,7 +666,7 @@ pub(crate) async fn handle_ipc_command(
     }
     let request = IpcRequest {
         resp_tx,
-        name: request.name,
+        name,
         output,
         state,
         app,
@@ -972,6 +978,28 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
 /// The `msg` IPC answer: the id and the record of the message just sent.
 fn json_ok_record(id: &MessageId, message: &Authored) -> String {
     serde_json::json!({"ok": true, "id": id, "message": message_record(message)}).to_string()
+}
+
+#[cfg(feature = "host")]
+fn process_id() -> serde_json::Value {
+    std::process::id().into()
+}
+
+/// A page has no process id, and `std::process::id` panics there.
+#[cfg(not(feature = "host"))]
+fn process_id() -> serde_json::Value {
+    serde_json::Value::Null
+}
+
+/// The replies of `runtime::ipc`, which is part of the host half of the engine.
+#[cfg(not(feature = "host"))]
+fn json_ack() -> String {
+    serde_json::json!({"ok": true}).to_string()
+}
+
+#[cfg(not(feature = "host"))]
+fn json_error(error: &str) -> String {
+    serde_json::json!({"ok": false, "error": error}).to_string()
 }
 
 #[cfg(test)]

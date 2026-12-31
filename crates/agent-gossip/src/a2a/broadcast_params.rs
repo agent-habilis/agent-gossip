@@ -2,14 +2,15 @@
 //! the IPC `Msg` command and the typed in-process `SessionRequest` both funnel
 //! through it so they cannot drift.
 
-use habilis_network::util::clock::Instant;
-use n0_future::time::Instant as TokioInstant;
 use std::collections::HashMap;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
+#[cfg(feature = "host")]
+use habilis_network::ops::blob;
+#[cfg(feature = "host")]
 use habilis_network::ops::blob::{ContentId, OffloadRequest};
 use habilis_network::ops::{
-    Delivered, MergeCtx, MeshSender, PendingSend, SendVerdict, StateMergeParams, blob,
+    Delivered, MergeCtx, MeshSender, PendingSend, SendVerdict, StateMergeParams,
     broadcast_state_merge, seal_broadcast_body,
 };
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
@@ -17,8 +18,10 @@ use habilis_network::protocol::{
     AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageBody, MessageId,
     MessageKind, Nickname, Shard, ShardGroup, reassembly,
 };
+use habilis_network::util::clock::Instant;
 use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL};
 use habilis_network::util::logging;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::Sender;
 use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
@@ -1526,6 +1529,22 @@ async fn build_offload_parts(
     let Some(file) = file else {
         return Ok(vec![crate::a2a::Part::text(text)]);
     };
+    let part = offload_file((mesh, author, task_id), file, state, app).await?;
+    let mut parts = vec![part];
+    if !text.is_empty() {
+        parts.push(crate::a2a::Part::text(text));
+    }
+    Ok(parts)
+}
+
+/// Offloads `file` over the blob channel and gives the `Part` that refers to it.
+#[cfg(feature = "host")]
+async fn offload_file(
+    (mesh, author, task_id): (&MeshId, &Nickname, &crate::a2a::TaskId),
+    file: FileRef,
+    state: &EventLoopState,
+    app: &mut A2aApp,
+) -> anyhow::Result<crate::a2a::Part> {
     let parsed: habilis_network::protocol::LockedMesh = mesh.as_str().parse().map_err(|error| {
         anyhow::anyhow!("cannot resolve mesh lookups for blob offload: {error}")
     })?;
@@ -1558,11 +1577,19 @@ async fn build_offload_parts(
         media_type: file.mime,
         ..crate::a2a::Part::default()
     };
-    let mut parts = vec![part];
-    if !text.is_empty() {
-        parts.push(crate::a2a::Part::text(text));
-    }
-    Ok(parts)
+    Ok(part)
+}
+
+/// A page has no file paths, so it attaches no file.
+#[cfg(not(feature = "host"))]
+#[expect(clippy::unused_async, reason = "the host twin awaits the offload")]
+async fn offload_file(
+    _leg: (&MeshId, &Nickname, &crate::a2a::TaskId),
+    _file: FileRef,
+    _state: &EventLoopState,
+    _app: &mut A2aApp,
+) -> anyhow::Result<crate::a2a::Part> {
+    anyhow::bail!("a file attachment is not supported in a browser: a page has no file paths")
 }
 
 /// Who attaches which file to an `a2a call` — grouped so [`attach_call_file`]

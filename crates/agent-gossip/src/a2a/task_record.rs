@@ -17,16 +17,15 @@
 //! record is frozen. Local triggers (the timeout) *broadcast* a terminal
 //! `canceled` status so the other side converges.
 
-use habilis_network::util::clock::Instant;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::Delivered;
-use habilis_network::ops::blob::ContentId;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Message, MessageKind, Nickname, UnixSecs};
+use habilis_network::util::clock::Instant;
 
 use super::extensions::{META_PREV_RESULT, META_SEQ};
 use super::seq_ledger::{SeqLedger, SeqVerdict};
@@ -1874,17 +1873,7 @@ pub(crate) async fn tick_task_sweep(
 
     // A reaped task's offloaded blobs go with it — unlink their spool files
     // (the review window has long closed).
-    let orphans = app.take_orphan_blobs();
-    if let Some(server) = app.blob_server.as_ref() {
-        for task_id in &reaped {
-            server
-                .evict_content(&ContentId::new(task_id.as_str()))
-                .await;
-        }
-        for group in &orphans {
-            server.evict_content(group).await;
-        }
-    }
+    app.evict_blobs(&reaped).await;
     // Logged after the eviction, so a reader of this line knows the blobs are gone.
     for task_id in &reaped {
         tracing::info!(target: "agent_gossip::a2a", %task_id, "task reaped");

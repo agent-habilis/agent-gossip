@@ -1,6 +1,7 @@
+use std::time::Duration;
+
 use habilis_network::ops::{PendingSend, SendVerdict};
 use n0_future::time::Instant as TokioInstant;
-use std::time::Duration;
 use tokio::sync::oneshot;
 
 use crate::a2a::tuning;

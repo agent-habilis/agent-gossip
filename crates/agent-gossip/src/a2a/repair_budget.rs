@@ -1,8 +1,8 @@
-use habilis_network::util::clock::Instant;
 use std::collections::HashMap;
 use std::time::Duration;
 
 use habilis_network::protocol::AuthorKey;
+use habilis_network::util::clock::Instant;
 
 /// The window of one count.
 const WINDOW: Duration = Duration::from_secs(5);
