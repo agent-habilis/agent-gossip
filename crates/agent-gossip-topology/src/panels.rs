@@ -5,7 +5,7 @@ use std::ops::Range;
 use visage_tui::tui::width;
 use visage_tui::{Attrs, Color, Padding, View};
 
-use crate::graph::{CHAT, PEER, TASKS, span, status};
+use crate::graph::{CHAT, PEER, TASKS, span};
 use crate::topology::{Event, EventKind, Task, TaskLabel, TaskState, Topology};
 use crate::widgets::{Pill, bar, column, flexible, panel, row, styled, text};
 
@@ -38,26 +38,6 @@ const LABEL_LEAST: i32 = 8;
 const ACTION: u16 = 9;
 /// With fewer columns than this, an event has no time.
 const TIME_WIDTH: i32 = 56;
-/// The first one that fits in the window is shown.
-const HELP: [&str; 4] = [
-    " q: quit   tab, click: select   j/k, wheel, drag: scroll   p: pause",
-    " q: quit   tab, click: select   j/k: scroll",
-    " q: quit   tab: select",
-    " q: quit",
-];
-/// The same, for a source with more than one gossip: the mock.
-const SWITCH_HELP: [&str; 4] = [
-    " q: quit   tab, click: select   j/k, wheel, drag: scroll   m: mock size   p: pause",
-    " q: quit   tab, click: select   j/k: scroll   m: size",
-    " q: quit   tab: select",
-    " q: quit",
-];
-/// The same, while one box fills the window.
-const FULL_HELP: [&str; 3] = [
-    " esc, q: back   tab, click: select   j/k, wheel: scroll",
-    " esc, q: back   j/k: scroll",
-    " esc, q: back",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -229,7 +209,14 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
         rows.push(task_row(task, name, &columns, tick));
     }
     if rows.is_empty() {
-        rows.push(text(Color::BrightBlack, "no tasks"));
+        // A peer that told nothing is not a peer with no task.
+        let is_untold = focus.is_some_and(|peer| !topology.peers[peer].reports_tasks);
+        let none = if is_untold {
+            "no task report"
+        } else {
+            "no tasks"
+        };
+        rows.push(text(Color::BrightBlack, none));
     }
     let title = tasks_title(topology, focus);
     panel(&title, room.height(), BOX_PADDING, rows)
@@ -348,41 +335,6 @@ pub(crate) fn log(topology: &Topology, focus: Option<usize>, room: Room) -> View
     panel(&title, room.height(), BOX_PADDING, rows)
 }
 
-/// What the observer knows about a peer, the most useful first.
-fn facts(topology: &Topology, selected: usize) -> Vec<String> {
-    let peer = &topology.peers[selected];
-    let mut facts = vec![topology.name(selected), path_text(topology, selected)];
-    if selected != 0 {
-        facts.push(status(peer));
-    }
-    facts.extend(peer.host.clone());
-    facts.extend(
-        peer.joined
-            .map(|joined| format!("joined {} ago", span(joined))),
-    );
-    if !peer.reports_tasks {
-        facts.push("no task report".to_owned());
-    }
-    facts
-}
-
-/// How a message gets from the observer to the peer.
-fn path_text(topology: &Topology, peer: usize) -> String {
-    let route = topology.route(0, peer);
-    let direct = topology.links.iter().find(|link| link.ends == (0, peer));
-    if let Some(link) = direct {
-        return link.path.label().to_owned();
-    }
-    match route.as_slice() {
-        [] => "no way to it".to_owned(),
-        [_] => "observer".to_owned(),
-        [_, between @ .., _] => {
-            let names: Vec<String> = between.iter().map(|hop| topology.name(*hop)).collect();
-            format!("through {}", names.join(" → "))
-        }
-    }
-}
-
 /// The gossip segment of agent-statusline: the nickname of the selected peer or else of the
 /// observer, and the gossip with the number of its peers without the observer. When the daemon does not answer, that is in place of the gossip.
 pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32) -> Pill {
@@ -410,50 +362,48 @@ pub(crate) struct Footer {
     /// The links that the graph does not show.
     pub undrawn: usize,
     pub columns: i32,
-    /// The place of the scroll, in percent.
-    pub progress: Option<i32>,
+    /// Something is out of the window, so `j` and `k` move it.
+    pub can_scroll: bool,
     /// One box fills the window.
     pub is_full: bool,
 }
 
-/// The keys or the facts about the selected peer, and the place of the scroll. A graph that is not complete says
-/// so.
-pub(crate) fn footer(topology: &Topology, focus: Option<usize>, shown: &Footer) -> View {
+/// The keys that do something now, the way out first. A graph that is not complete says so.
+pub(crate) fn footer(is_selected: bool, shown: &Footer) -> View {
     let Footer {
         switches,
         undrawn,
         columns,
-        progress,
+        can_scroll,
         is_full,
     } = *shown;
     let mut right = String::new();
     if undrawn > 0 {
         right = format!("{undrawn} links not drawn ");
     }
-    if let Some(percent) = progress {
-        right = format!("{right}{percent}% ");
+    let mut keys = match (is_full, is_selected) {
+        (true, _) => vec!["esc, q: back", "tab: select"],
+        (false, true) => vec!["esc: back", "tab: next"],
+        (false, false) => vec!["q: quit", "tab: select"],
+    };
+    if can_scroll {
+        keys.push("j/k: scroll");
+    }
+    if is_selected && !is_full {
+        keys.push("q: quit");
+    }
+    if switches {
+        keys.push("m: mock size");
     }
     let columns = usize::try_from(columns).unwrap_or(0);
     let free = columns.saturating_sub(right.len() + 1);
-    let left = if let Some(peer) = focus {
-        let facts = facts(topology, peer);
-        // The facts at the end go first when the window is narrow.
-        let lines = (0..=facts.len()).rev().map(|count| {
-            let facts = facts[..count].join(" • ");
-            format!(" esc: back   {facts}")
-        });
-        let mut lines = lines.filter(|line| width::string_width(line) <= free);
-        lines.next().unwrap_or_default()
-    } else {
-        let help: &[&str] = match (is_full, switches) {
-            (true, _) => &FULL_HELP,
-            (false, true) => &SWITCH_HELP,
-            (false, false) => &HELP,
-        };
-        let help = help.iter().find(|help| help.len() <= free);
-        help.map_or_else(String::new, |help| (*help).to_owned())
-    };
-    bar(View::text(&left), View::text(&right))
+    // The keys at the end go first when the window is narrow.
+    let mut lines = (1..=keys.len()).rev();
+    let left = lines.find_map(|count| {
+        let line = format!(" {}", keys[..count].join("   "));
+        (width::string_width(&line) <= free).then_some(line)
+    });
+    bar(View::text(&left.unwrap_or_default()), View::text(&right))
 }
 
 #[cfg(test)]

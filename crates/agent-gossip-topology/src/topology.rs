@@ -38,9 +38,6 @@ pub struct Peer {
     /// The model of its agent.
     pub model: Option<String>,
     /// The machine that it runs on.
-    pub host: Option<String>,
-    /// The time since it joined, when the source knows it.
-    pub joined: Option<i32>,
     /// A peer that does not answer does not tell its tasks, so the tasks that are listed can miss
     /// some of its own.
     pub reports_tasks: bool,
@@ -420,8 +417,6 @@ mod tests {
             key: key.to_owned(),
             harness: None,
             model: None,
-            host: None,
-            joined: None,
             reports_tasks: false,
             quiet: None,
             ping: None,

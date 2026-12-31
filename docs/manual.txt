@@ -1031,9 +1031,18 @@ COMMANDS
               traffic of the gossip, as any member does, and it says goodbye
               when the screen quits.
 
+              The keys: q quits, tab and shift-tab select the next peer and
+              the one before, esc ends the selection and then quits, and
+              j and k, the arrows, page up and page down, space, b, g and G
+              scroll. With one box over the whole window, esc and q go back.
+              The footer names the ones that do something at that moment.
+              The mouse: a click selects the card under it or ends the
+              selection, a click on the title of a box gives it the whole
+              window or takes it back, and the wheel and a drag scroll.
+
               The screen asks its daemon every 2 seconds and pings every
-              15. It shows each peer with the harness, model and host of
-              its meta entry, and the direct links of each peer with
+              15. It shows each peer with the harness and model of its
+              meta entry, and the direct links of each peer with
               their open paths. The round trip to a peer is the one that
               the connection measures, and else the one of the ping. A link is drawn once one of its ends has told
               its path, and keeps the last one while the link is there.

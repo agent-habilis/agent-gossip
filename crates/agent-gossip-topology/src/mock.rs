@@ -8,30 +8,30 @@ pub(crate) const LENGTH: i32 = 160;
 /// How many peers each gossip of the mock has.
 pub(crate) const SIZES: [usize; 4] = [9, 20, 3, 1];
 
-/// The nickname, harness, model and host. An empty one is not published.
-type PeerRow = (&'static str, &'static str, &'static str, &'static str);
+/// The nickname, harness and model. An empty one is not published.
+type PeerRow = (&'static str, &'static str, &'static str);
 
 const PEERS: [PeerRow; 20] = [
-    ("amber-fox", "", "", "studio"),
-    ("quiet-river", "Claude Code", "sonnet 5.6", "studio"),
-    ("bold-cedar", "Codex", "gpt-5", "build-server"),
-    ("misty-owl", "Claude Code", "opus 5.6", "laptop"),
-    ("swift-wren", "pi", "sonnet 5.6", "gpu-box"),
-    ("calm-otter", "Claude Code", "haiku 5.5", "gpu-box"),
-    ("lucky-pine", "Codex", "gpt-5", "cloud-vm"),
-    ("dusty-lark", "Claude Code", "fable 5.2", "cloud-vm"),
-    ("green-heron", "", "", ""),
-    ("sunny-moth", "Claude Code", "sonnet 5.6", "laptop"),
-    ("brave-elk", "Codex", "gpt-5", "build-server"),
-    ("silver-carp", "pi", "haiku 5.5", "raspberry"),
-    ("rapid-finch", "Claude Code", "sonnet 5.6", "studio"),
-    ("gentle-yak", "Claude Code", "sonnet 5.6", "cloud-vm"),
-    ("proud-ibis", "Claude Code", "opus 5.6", "laptop"),
-    ("tiny-gecko", "pi", "haiku 5.5", "raspberry"),
-    ("dusty-lark", "Codex", "gpt-5", "build-server"),
-    ("noble-crab", "Claude Code", "sonnet 5.6", "cloud-vm"),
-    ("loud-robin", "Claude Code", "haiku 5.5", "studio"),
-    ("pale-birch", "pi", "sonnet 5.6", "gpu-box"),
+    ("amber-fox", "", ""),
+    ("quiet-river", "Claude Code", "sonnet 5.6"),
+    ("bold-cedar", "Codex", "gpt-5"),
+    ("misty-owl", "Claude Code", "opus 5.6"),
+    ("swift-wren", "pi", "sonnet 5.6"),
+    ("calm-otter", "Claude Code", "haiku 5.5"),
+    ("lucky-pine", "Codex", "gpt-5"),
+    ("dusty-lark", "Claude Code", "fable 5.2"),
+    ("green-heron", "", ""),
+    ("sunny-moth", "Claude Code", "sonnet 5.6"),
+    ("brave-elk", "Codex", "gpt-5"),
+    ("silver-carp", "pi", "haiku 5.5"),
+    ("rapid-finch", "Claude Code", "sonnet 5.6"),
+    ("gentle-yak", "Claude Code", "sonnet 5.6"),
+    ("proud-ibis", "Claude Code", "opus 5.6"),
+    ("tiny-gecko", "pi", "haiku 5.5"),
+    ("dusty-lark", "Codex", "gpt-5"),
+    ("noble-crab", "Claude Code", "sonnet 5.6"),
+    ("loud-robin", "Claude Code", "haiku 5.5"),
+    ("pale-birch", "pi", "sonnet 5.6"),
 ];
 /// The step at which the last peer of a gossip of more than three joins.
 const LATE: i32 = 10;
@@ -180,17 +180,11 @@ fn gossip(step: i32, size: usize) -> Topology {
     };
     let optional = |value: &str| (!value.is_empty()).then(|| value.to_owned());
     let peers = PEERS[..count].iter().zip(0..);
-    let peers = peers.map(|(&(nickname, harness, model, host), place)| Peer {
+    let peers = peers.map(|(&(nickname, harness, model), place)| Peer {
         nickname: nickname.to_owned(),
         key: format!("{:04x}", (place + 3) * 7919 % 0xffff),
         harness: optional(harness),
         model: optional(model),
-        host: optional(host),
-        joined: Some(if place + 1 == size && is_late(place) {
-            step - LATE
-        } else {
-            i32::try_from(place).unwrap_or(0) * 97 + 240 + step
-        }),
         reports_tasks: true,
         quiet: silence(place, step),
         ping: None,

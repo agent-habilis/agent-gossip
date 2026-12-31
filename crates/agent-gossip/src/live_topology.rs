@@ -71,8 +71,6 @@ struct Member {
     key: String,
     nickname: String,
     quiet: bool,
-    /// `None` for a member that was there when the screen opened: nobody knows when it joined.
-    arrived: Option<Duration>,
 }
 
 impl Member {
@@ -156,7 +154,7 @@ impl LiveTopology {
 
     pub(crate) fn snapshot(&mut self, replies: &Replies, moment: &Moment) -> Snapshot {
         self.follow(rows(&replies.peers), moment);
-        let peers = self.peers(replies, moment);
+        let peers = self.peers(replies);
         let tasks = self.tasks(replies, moment);
         let links = self.links(replies, moment);
         let log = self.events();
@@ -214,7 +212,6 @@ impl LiveTopology {
                 key: key.to_owned(),
                 nickname: clean(row["nickname"].as_str().unwrap_or_default()),
                 quiet: is_quiet(row),
-                arrived: is_settled.then_some(moment.elapsed),
             })
             .collect();
         new.sort_by(|left, right| (&left.nickname, &left.key).cmp(&(&right.nickname, &right.key)));
@@ -251,7 +248,7 @@ impl LiveTopology {
         found.map(|index| index + 1)
     }
 
-    fn peers(&self, replies: &Replies, moment: &Moment) -> Vec<Peer> {
+    fn peers(&self, replies: &Replies) -> Vec<Peer> {
         let by_key: HashMap<&str, &Value> = rows(&replies.peers)
             .iter()
             .filter_map(|row| Some((row["pubkey"].as_str()?, row)))
@@ -282,8 +279,6 @@ impl LiveTopology {
             key: short_key(&viewer.pubkey),
             harness: None,
             model: None,
-            host: None,
-            joined: Some(seconds(moment.elapsed)),
             reports_tasks: true,
             quiet: None,
             ping: None,
@@ -308,10 +303,6 @@ impl LiveTopology {
                 key: short_key(&member.key),
                 harness: meta(&member.key, "harness"),
                 model: meta(&member.key, "model"),
-                host: meta(&member.key, "host"),
-                joined: member
-                    .arrived
-                    .map(|arrived| seconds(moment.elapsed.saturating_sub(arrived))),
                 reports_tasks,
                 quiet,
                 ping,
@@ -678,10 +669,6 @@ fn clean(text: &str) -> String {
     shown.take(TEXT_CHARS).collect()
 }
 
-fn seconds(span: Duration) -> i32 {
-    capped(span.as_secs())
-}
-
 /// The screen counts in `i32`: a number past it stays at its end.
 fn capped(number: u64) -> i32 {
     i32::try_from(number).unwrap_or(i32::MAX)
@@ -781,7 +768,6 @@ mod tests {
         let bob = row("bob", BOB, "udp");
         let first = tracker.snapshot(&replies(std::slice::from_ref(&bob)), &at(0));
         assert_eq!(names(&first), ["observer-1", "bob"], "the viewer leads");
-        assert_eq!(first.peers[1].joined, None, "nobody saw bob come");
         assert_eq!(
             lines(&first),
             [],
@@ -794,7 +780,6 @@ mod tests {
             ["observer-1", "bob", "alice"],
             "a sort by name would move bob"
         );
-        assert_eq!(second.peers[2].joined, Some(0), "the screen saw alice come");
         assert_eq!(lines(&second), [(&Actor::Peer(2), "joined")], "one came");
         assert!(
             Topology::new(second).is_ok(),
@@ -954,7 +939,7 @@ mod tests {
     fn what_a_peer_says_about_itself_is_cleaned() {
         let mut replies = replies(&[row("al\u{1b}[2Jice", ALICE, "udp"), row("bob", BOB, "udp")]);
         replies.meta = json!({"document": {ALICE: {
-            "model": "m\n1", "harness": "h\u{202e}", "host": "",
+            "model": "m\n1", "harness": "h\u{202e}",
         }}});
         replies.pings = pings_of(&json!({"peers": [
             {"nickname": "bob", "rtt_ms": 12}, {"nickname": "al[2Jice", "rtt_ms": 5},
@@ -965,7 +950,6 @@ mod tests {
         assert_eq!(alice.nickname, "al[2Jice", "no escape reaches the terminal");
         assert_eq!(alice.model.as_deref(), Some("m1"), "no new line");
         assert_eq!(alice.harness.as_deref(), Some("h"), "no turn of direction");
-        assert_eq!(alice.host, None, "an empty text says nothing");
         assert_eq!(alice.ping, None, "two answers of one name name no peer");
         assert_eq!(snapshot.peers[2].ping, Some(12), "one answer is bob's");
         assert_eq!(snapshot.peers[0].key, "00000000", "the start of the key");

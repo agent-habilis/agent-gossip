@@ -57,7 +57,6 @@ struct Shown {
     source: Rc<RefCell<dyn Source>>,
     /// Moves the wave of the tasks.
     tick: Signal<i32>,
-    paused: Signal<bool>,
     /// The first row in the window.
     top: Signal<i32>,
     /// The key of the peer that the user looks at. An index would move to another peer when a
@@ -81,7 +80,6 @@ impl Shown {
             topology: Signal::new(Rc::new(first)),
             source: Rc::new(RefCell::new(source)),
             tick: Signal::new(0),
-            paused: Signal::new(false),
             top: Signal::new(0),
             selected: Signal::new(None),
             full: Signal::new(None),
@@ -93,9 +91,6 @@ impl Shown {
     }
 
     fn tick(&self) {
-        if self.paused.peek() {
-            return;
-        }
         self.tick.set(self.tick.peek() + 1);
         let next = self.source.borrow_mut().poll();
         if let Some(topology) = next {
@@ -255,8 +250,6 @@ fn on_event(shown: &Shown, event: &Event, size: Size) -> ControlFlow<()> {
         }
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             shown.select_next(size, key.code == KeyCode::BackTab);
-        } else if key.code == KeyCode::Char('p') {
-            shown.paused.set(!shown.paused.peek());
         } else if key.code == KeyCode::Char('m') {
             shown.switch();
         } else if let Some(rows) = key_scroll(key.code, window(size, shown.full.peek()).1) {
@@ -421,27 +414,19 @@ impl Scene {
             }
             Some(Kind::Log) => vec![log(topology, self.selected, self.full_room(size))],
         };
-        let (offset, hidden) = match self.hidden_entries(size) {
-            Some(hidden) if self.full == Some(Kind::Log) => {
-                (hidden - self.skipped.clamp(0, hidden), hidden)
-            }
-            Some(hidden) => (self.skipped.clamp(0, hidden), hidden),
-            None => (self.offset, self.hidden),
-        };
-        let progress = (hidden > 0).then(|| offset * 100 / hidden);
+        let hidden = self.hidden_entries(size).unwrap_or(self.hidden);
         let undrawn = self.layout.undrawn;
         let is_full = self.full.is_some();
         flexible(vec![
             // Its own box, so that in a low window it is cut and the footer is not.
             flexible(boxes),
             footer(
-                topology,
-                self.selected,
+                self.selected.is_some(),
                 &Footer {
                     switches: self.switches,
                     undrawn,
                     columns: size.0,
-                    progress,
+                    can_scroll: hidden > 0,
                     is_full,
                 },
             ),
@@ -1167,11 +1152,6 @@ mod tests {
                     graph.contains(&nickname),
                     "{nickname} is not in view: {graph}"
                 );
-                let footer = &screen[screen.len() - 1];
-                assert!(
-                    footer.contains(&nickname),
-                    "no facts of {nickname}: {footer}"
-                );
             }
             assert_eq!(seen.len(), mock::SIZES[index], "each peer once");
         }
@@ -1241,8 +1221,6 @@ mod tests {
         for part in ["relay fallback", "<bold-cedar>"] {
             assert!(!wren.contains(part), "{part}: {wren}");
         }
-        let otter = below(5);
-        assert!(otter.contains("through <quiet-river>"), "{otter}");
         let observer = below(0);
         assert!(
             observer.contains("no tasks") && observer.contains("no events"),
@@ -1450,7 +1428,6 @@ mod tests {
                     "scrolling never quits: {size:?}"
                 );
             }
-            assert!(frame(&shown, size)[11].ends_with("100%"), "{kind:?}");
             for text in &texts {
                 // A long label is cut.
                 let start: String = text.chars().take(16).collect();
@@ -1813,36 +1790,101 @@ mod tests {
         }
     }
 
+    fn footer_of(shown: &Shown, size: Size) -> String {
+        let screen = frame(shown, size);
+        screen[screen.len() - 1].trim().to_owned()
+    }
+
+    /// A screen with 1 gossip, as `agent-gossip topology` has it: the mock has more.
+    fn one_gossip(step: i32, peers: usize) -> Shown {
+        Shown::new(mock::at(step, peers), Fed::default())
+    }
+
     #[test]
-    fn a_new_snapshot_shows_at_the_next_tick_and_not_while_paused() {
+    fn with_nothing_selected_the_footer_names_the_keys_that_work() {
+        let shown = one_gossip(60, mock::SIZES[0]);
+        assert_eq!(
+            footer_of(&shown, (160, 30)),
+            "q: quit   tab: select   j/k: scroll",
+            "as a real gossip has it"
+        );
+        assert_eq!(
+            footer_of(&one_gossip(60, 2), (160, 90)),
+            "q: quit   tab: select",
+            "nothing to scroll"
+        );
+    }
+
+    #[test]
+    fn with_a_peer_selected_the_footer_puts_the_way_back_first() {
+        let shown = one_gossip(60, mock::SIZES[0]);
+        shown.set_selected(Some(4));
+        assert_eq!(
+            footer_of(&shown, (160, 30)),
+            "esc: back   tab: next   j/k: scroll   q: quit",
+            "esc drops the selection, so q is the way out of the screen"
+        );
+        assert_eq!(
+            footer_of(&shown, (26, 30)),
+            "esc: back   tab: next",
+            "whole keys go from the right"
+        );
+    }
+
+    #[test]
+    fn with_a_box_full_the_footer_says_how_to_leave_it() {
+        let shown = one_gossip(60, mock::SIZES[0]);
+        shown.show_full(Some(Kind::Log));
+        shown.set_selected(Some(4));
+        assert_eq!(
+            footer_of(&shown, (160, 12)),
+            "esc, q: back   tab: select   j/k: scroll",
+            "q does not quit from a full box"
+        );
+        assert_eq!(
+            footer_of(&shown, (160, 90)),
+            "esc, q: back   tab: select",
+            "nothing to scroll"
+        );
+    }
+
+    #[test]
+    fn a_source_with_more_gossips_adds_its_key_at_the_end() {
+        assert_eq!(
+            footer_of(&shown_at(60), (160, 30)),
+            "q: quit   tab: select   j/k: scroll   m: mock size",
+            "only the mock switches"
+        );
+    }
+
+    #[test]
+    fn p_does_nothing() {
         let size = (120, 70);
         let fed = Fed::default();
         let next = Rc::clone(&fed.0);
         let shown = Shown::new(mock::at(60, 3), fed);
-        let before = frame(&shown, size);
-        shown.tick();
-        assert!(before[0].contains("#misty-harbor 2"), "{}", before[0]);
-
         assert!(
             press(&shown, KeyCode::Char('p'), size).is_continue(),
-            "p pauses"
+            "no quit"
         );
         next.replace(Some(mock::at(60, 9)));
         shown.tick();
         assert!(
-            frame(&shown, size)[0].contains("#misty-harbor 2"),
-            "the screen does not poll"
-        );
-
-        assert!(
-            press(&shown, KeyCode::Char('p'), size).is_continue(),
-            "p goes on"
-        );
-        shown.tick();
-        assert!(
             frame(&shown, size)[0].contains("#misty-harbor 8"),
-            "resumed"
+            "the screen still polls"
         );
+    }
+
+    #[test]
+    fn a_peer_that_reports_no_task_is_not_told_as_one_with_none() {
+        let mut topology = mock::at(60, 3);
+        topology.peers[1].reports_tasks = false;
+        topology.tasks.clear();
+        let shown = Shown::new(topology, Fed::default());
+        shown.set_selected(Some(1));
+        let screen = frame(&shown, (160, 40)).join("\n");
+        assert!(screen.contains("no task report"), "{screen}");
+        assert!(!screen.contains("no tasks"), "{screen}");
     }
 
     #[test]
@@ -1866,7 +1908,6 @@ mod tests {
         let size = (160, 70);
         let mut topology = mock::at(60, 3);
         for peer in &mut topology.peers {
-            peer.joined = None;
             peer.reports_tasks = false;
         }
         for task in &mut topology.tasks {
@@ -1876,9 +1917,7 @@ mod tests {
         let shown = Shown::new(topology, Fed::default());
         shown.set_selected(Some(1));
         let screen = frame(&shown, size).join("\n");
-        assert!(screen.contains("no task report"), "{screen}");
         assert!(screen.contains("working"), "{screen}");
-        assert!(!screen.contains("joined"), "{screen}");
         assert!(!screen.contains('○'), "no bar without a percent: {screen}");
     }
 

@@ -6,7 +6,7 @@ use crate::topology::Topology;
 /// source that asks a daemon does that on a thread of its own, and hands out what it has.
 pub trait Source {
     /// The topology that took the place of the last one, if one did. The screen asks on each
-    /// tick, and not while it is paused, so a source keeps only the newest one. A source that
+    /// tick, so a source keeps only the newest one. A source that
     /// gets no answer hands out its last topology after [`Topology::lose`].
     fn poll(&mut self) -> Option<Topology>;
 
