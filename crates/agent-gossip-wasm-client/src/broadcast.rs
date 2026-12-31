@@ -12,3 +12,15 @@ pub(crate) fn sent_id(answer: &str) -> Result<String, String> {
     let reason = answer["error"].as_str();
     Err(reason.unwrap_or("the message was not sent").to_owned())
 }
+
+/// What the page gets for a sent message: its id, and `waits_for_peer` when no peer is there yet.
+pub(crate) fn receipt(answer: &str) -> Result<String, String> {
+    let id = sent_id(answer)?;
+    let answer: serde_json::Value =
+        serde_json::from_str(answer).map_err(|error| format!("unreadable answer: {error}"))?;
+    let mut receipt = serde_json::json!({ "id": id });
+    if answer["waits_for_peer"] == true {
+        receipt["waits_for_peer"] = true.into();
+    }
+    Ok(receipt.to_string())
+}

@@ -17,17 +17,20 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::broadcast_params::{
     BroadcastParams, ChatFrameParams, OutboundPart, ShardSeries, addressee_name, build_msg,
-    ensure_buffer_room, send_msg_part,
+    send_msg_part,
 };
 use crate::a2a::rpc_error::RpcError;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::{ipc_command, status_update_params, tuning};
 use crate::emission;
+use crate::output_event::BroadcastDropReason;
 
 /// Broadcasts whose frames still wait to go out, in the order of their admission. A split body goes
 /// out [`tuning::BROADCAST_BATCH_FRAMES`] frames per turn of the event loop, so the node answers
-/// while a large one is sent. Holds at most [`tuning::BROADCAST_QUEUE_BYTES_CAP`]; a broadcast past
-/// it is refused.
+/// while a large one is sent. A node with no peer sends nothing: each broadcast waits here for the
+/// first one, and its caller gets the record at once. Holds at most
+/// [`tuning::BROADCAST_QUEUE_JOBS_CAP`] broadcasts and [`tuning::BROADCAST_QUEUE_BYTES_CAP`]; a
+/// broadcast past either is refused.
 #[derive(Default)]
 pub(crate) struct BroadcastQueue {
     jobs: VecDeque<Job>,
@@ -69,14 +72,32 @@ pub(crate) enum BroadcastReply {
     Rpc(oneshot::Sender<Result<serde_json::Value, RpcError>>),
 }
 
+/// The record of an accepted broadcast.
+pub(crate) struct Accepted {
+    pub(crate) id: MessageId,
+    pub(crate) message: Authored,
+    /// No frame is out yet: the node has no peer, and sends when the first one joins.
+    pub(crate) waits_for_peer: bool,
+}
+
+impl Accepted {
+    fn new(message: Authored, waits_for_peer: bool) -> Self {
+        Self {
+            id: message.id.clone(),
+            message,
+            waits_for_peer,
+        }
+    }
+}
+
 impl BroadcastReply {
-    fn answer(self, outcome: anyhow::Result<(MessageId, Authored)>) {
+    fn answer(self, outcome: anyhow::Result<Accepted>) {
         match self {
             Self::Ipc(response) => {
                 let _ = response.send(ipc_command::broadcast_answer(outcome));
             }
             Self::Session(response) => {
-                let _ = response.send(outcome.map(|(_id, message)| message));
+                let _ = response.send(outcome.map(|accepted| accepted.message));
             }
             Self::Rpc(response) => {
                 let _ = response.send(message_result(outcome));
@@ -87,20 +108,37 @@ impl BroadcastReply {
 
 /// A2A v1.0 `SendMessage` returns a oneof keyed by member name; a broadcast has no task, so it
 /// echoes the daemon-authored Message as `{"message": …}`.
-fn message_result(
-    outcome: anyhow::Result<(MessageId, Authored)>,
-) -> Result<serde_json::Value, RpcError> {
-    let (_id, frame) = outcome.map_err(|error| RpcError::internal(&error.to_string()))?;
-    let echo: crate::a2a::Message = serde_json::from_str(frame.body.as_str())
+fn message_result(outcome: anyhow::Result<Accepted>) -> Result<serde_json::Value, RpcError> {
+    let accepted = outcome.map_err(|error| RpcError::internal(&error.to_string()))?;
+    let echo: crate::a2a::Message = serde_json::from_str(accepted.message.body.as_str())
         .map_err(|error| RpcError::internal(&error.to_string()))?;
-    Ok(serde_json::json!({ "message": echo }))
+    let mut result = serde_json::json!({ "message": echo });
+    if accepted.waits_for_peer {
+        result["waits_for_peer"] = true.into();
+    }
+    Ok(result)
 }
 
 struct Job {
     body: BroadcastBody,
     frames: Frames,
-    reply: BroadcastReply,
+    caller: Caller,
     charge: usize,
+    admitted: Instant,
+}
+
+/// Who still has to hear of a job.
+enum Caller {
+    Waiting(BroadcastReply),
+    /// Answered while the node had no peer. A job that is dropped now is news.
+    Told(MessageId),
+}
+
+/// The jobs that expired, and whose callers already heard that they were accepted.
+#[derive(Default)]
+struct Expired {
+    too_old: Vec<MessageId>,
+    connection_lost: Vec<MessageId>,
 }
 
 /// What is left to send of a job.
@@ -122,31 +160,16 @@ struct ShardRun {
     cache: Vec<WireFrame>,
 }
 
-/// What the queue does with the job at its front.
-#[derive(Debug, PartialEq, Eq)]
-enum Turn {
-    Send(usize),
-    /// A part is out already: the rest waits for the mesh.
-    Pause,
-}
-
 impl Frames {
-    /// A job that sent a part sends the rest only while meshed: the buffer of the engine could take
-    /// a part of it and refuse the rest. One that sent nothing is a new send of an unmeshed node, and
-    /// goes into that buffer whole or not at all.
-    fn turn(&self, meshed: bool, left: usize) -> Turn {
-        match self {
-            _ if meshed => Turn::Send(left),
-            Self::Shards(run) if run.next > 0 => Turn::Pause,
-            Self::Single(_) | Self::Shards(_) => Turn::Send(usize::MAX),
-        }
-    }
-
     fn count(&self) -> usize {
         match self {
             Self::Single(_) => 1,
             Self::Shards(run) => run.ends.len() - run.next,
         }
+    }
+
+    fn started(&self) -> bool {
+        matches!(self, Self::Shards(run) if run.next > 0)
     }
 }
 
@@ -172,8 +195,9 @@ impl<'caller> SendScope<'caller> {
 
 impl BroadcastQueue {
     fn has_room(&self, charge: usize) -> bool {
-        self.jobs.is_empty()
-            || self.bytes.saturating_add(charge) <= tuning::BROADCAST_QUEUE_BYTES_CAP
+        self.jobs.len() < tuning::BROADCAST_QUEUE_JOBS_CAP
+            && (self.jobs.is_empty()
+                || self.bytes.saturating_add(charge) <= tuning::BROADCAST_QUEUE_BYTES_CAP)
     }
 
     /// Give the queue the session channel of the loop, which it asks for its next batch through.
@@ -182,7 +206,7 @@ impl BroadcastQueue {
     }
 
     /// Ask the loop for the next batch, when one is due and not asked for.
-    fn schedule(&mut self, meshed: bool) {
+    pub(crate) fn schedule(&mut self, meshed: bool) {
         if self.wake_queued || self.jobs.is_empty() || !meshed {
             return;
         }
@@ -204,147 +228,228 @@ impl BroadcastQueue {
             .await
     }
 
-    /// The periodic turn: end a send that no peer can complete any more, settle what waited behind
-    /// it, and ask for the batch that a pause held back.
+    /// The first peer joined: send what waited for it.
+    pub(crate) async fn meshed(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
+        self.drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
+            .await;
+    }
+
+    /// The periodic turn: drop what can no longer be sent, and ask for the batch that a wait held
+    /// back.
     pub(crate) async fn tick(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
-        self.expire(Instant::now());
+        let expired = self.expire(Instant::now());
+        report_dropped(scope.out, expired.too_old, BroadcastDropReason::TooOld);
+        report_dropped(
+            scope.out,
+            expired.connection_lost,
+            BroadcastDropReason::ConnectionLost,
+        );
         self.drain(0, state, scope).await;
     }
 
     /// A receiver drops a group that gained no shard for [`REASSEMBLY_STALE`], so a part that
-    /// paused for that long can never become whole. The jobs behind it have sent nothing and stay.
-    fn expire(&mut self, now: Instant) {
-        let stale = matches!(
-            self.jobs.front().map(|job| &job.frames),
-            Some(Frames::Shards(run))
-                if run.next > 0 && now.saturating_duration_since(run.moved) >= REASSEMBLY_STALE
-        );
-        if stale && let Some(job) = self.jobs.pop_front() {
+    /// paused for that long can never become whole. A job that sent nothing waits longer, up to
+    /// [`tuning::BROADCAST_WAIT_MAX_AGE`].
+    fn expire(&mut self, now: Instant) -> Expired {
+        let mut expired = Expired::default();
+        for job in std::mem::take(&mut self.jobs) {
+            let (age, limit) = match &job.frames {
+                Frames::Shards(run) if run.next > 0 => (run.moved, REASSEMBLY_STALE),
+                Frames::Single(_) | Frames::Shards(_) => {
+                    (job.admitted, tuning::BROADCAST_WAIT_MAX_AGE)
+                }
+            };
+            if now.saturating_duration_since(age) < limit {
+                self.jobs.push_back(job);
+                continue;
+            }
             self.bytes -= job.charge;
-            job.reply.answer(Err(anyhow::anyhow!(
-                "the connection was lost during the send, and no peer can complete the message; send it again"
-            )));
+            if job.frames.started() {
+                expired.connection_lost.extend(job.fail(anyhow::anyhow!(
+                    "the connection was lost during the send, and no peer can complete the message; send it again"
+                )));
+            } else {
+                expired.too_old.extend(job.fail(anyhow::anyhow!(
+                    "the room is empty and no peer joined in time; message dropped"
+                )));
+            }
         }
+        expired
     }
 
     /// The node leaves: no frame of a waiting job may follow its `Left`.
-    pub(crate) fn fail_all(&mut self) {
+    pub(crate) fn fail_all(&mut self, out: &emission::Output) {
         self.bytes = 0;
-        for job in std::mem::take(&mut self.jobs) {
-            job.reply.answer(Err(anyhow::anyhow!(
-                "this node left the gossip before the whole message went out"
-            )));
+        let told = std::mem::take(&mut self.jobs)
+            .into_iter()
+            .filter_map(|job| {
+                job.fail(anyhow::anyhow!(
+                    "this node left the gossip before the whole message went out"
+                ))
+            })
+            .collect();
+        report_dropped(out, told, BroadcastDropReason::NodeLeft);
+    }
+
+    /// Answer each caller whose job cannot start: the record is theirs now, and the frames wait.
+    fn answer_waiting(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
+        for job in &mut self.jobs {
+            if job.frames.started() || matches!(job.caller, Caller::Told(_)) {
+                continue;
+            }
+            let message = job.record(&BroadcastFrames::new(scope.mesh, scope.author, state));
+            job.accept(Accepted::new(message, true), state, scope.out);
         }
     }
 
-    /// Send from the front of the queue: up to `budget` frames while meshed, and each job that the
-    /// buffer of the engine takes while not. Returns whether a frame went out.
+    /// Send up to `budget` frames from the front of the queue. A node with no peer sends nothing:
+    /// the buffer of the engine holds few frames, and what it holds is hidden from a peer that
+    /// joins in a later second. Returns whether a frame went out.
     async fn drain(
         &mut self,
         budget: usize,
         state: &mut EventLoopState,
         scope: SendScope<'_>,
     ) -> bool {
-        let meshed = state.is_meshed();
+        if !state.is_meshed() {
+            self.answer_waiting(state, scope);
+            return false;
+        }
         let budget = if self.wake.is_none() {
             usize::MAX
         } else {
             budget
         };
         let mut left = budget;
-        while let Some(mut job) = self.jobs.pop_front() {
-            let turn = job.frames.turn(meshed, left);
-            if matches!(turn, Turn::Pause | Turn::Send(0)) {
-                self.jobs.push_front(job);
-                break;
-            }
+        let mut lost = Vec::new();
+        while left > 0
+            && let Some(mut job) = self.jobs.pop_front()
+        {
             let before = job.frames.count();
-            let outcome = job.step(turn, state, scope).await;
-            match outcome {
+            match job.step(left, state, scope).await {
                 Ok(None) => {
                     left = left.saturating_sub(before - job.frames.count());
                     self.jobs.push_front(job);
                 }
-                Ok(Some(record)) => {
+                Ok(Some(message)) => {
                     left = left.saturating_sub(before);
                     self.bytes -= job.charge;
-                    job.reply.answer(Ok(record));
+                    job.accept(Accepted::new(message, false), state, scope.out);
                 }
                 Err(error) => {
                     self.bytes -= job.charge;
-                    job.reply.answer(Err(error));
+                    lost.extend(job.fail(error));
                 }
             }
         }
-        self.schedule(meshed);
-        meshed && left < budget
+        report_dropped(scope.out, lost, BroadcastDropReason::SendFailed);
+        self.schedule(true);
+        left < budget
     }
 }
 
+/// An accepted broadcast that does not go out is news for its author: 1 line and 1 event for all
+/// that one cause dropped.
+fn report_dropped(out: &emission::Output, ids: Vec<MessageId>, reason: BroadcastDropReason) {
+    if ids.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        target: "agent_gossip::a2a",
+        count = ids.len(),
+        ?reason,
+        "accepted broadcasts were dropped"
+    );
+    out.broadcast_dropped(ids, reason);
+}
+
 impl Job {
-    /// Send the frames of 1 turn. The record comes with the last one.
-    async fn step(
-        &mut self,
-        turn: Turn,
-        state: &mut EventLoopState,
-        scope: SendScope<'_>,
-    ) -> anyhow::Result<Option<(MessageId, Authored)>> {
-        let Turn::Send(budget) = turn else {
-            return Ok(None);
-        };
-        if let Frames::Shards(run) = &self.frames
-            && !state.is_meshed()
-        {
-            ensure_buffer_room(state, run.ends.len(), "message")?;
-        }
-        let frames = BroadcastFrames::new(scope.mesh, scope.author, state);
-        match &mut self.frames {
+    /// The record of the whole message, signed now. A split one takes its author and chain from
+    /// its first shard, which is signed for this only.
+    fn record(&self, frames: &BroadcastFrames<'_>) -> Authored {
+        match &self.frames {
             Frames::Single(id) => {
-                let single = SingleBroadcast {
-                    frame: frames.single(self.body.wire.clone(), id.clone()),
-                    body: &self.body,
-                };
-                send_single_broadcast(single, state, scope.sender, scope.out)
-                    .await
-                    .map(Some)
+                let frame = frames.single(self.body.wire.clone(), id.clone());
+                self.body.seen(&frame)
             }
             Frames::Shards(run) => {
-                let until = run.ends.len().min(run.next.saturating_add(budget));
-                for index in run.next..until {
-                    let start = index
-                        .checked_sub(1)
-                        .map_or(0, |previous| run.ends[previous]);
-                    let chunk =
-                        MessageBody::try_new(&self.body.wire.as_str()[start..run.ends[index]])
-                            .expect("a substring of a valid body is valid");
-                    let message = frames.shard(chunk, run.series.shard(index));
-                    let bytes = message.serialize()?;
-                    run.cache.push(bytes.clone());
-                    let part = OutboundPart {
-                        message: &message,
-                        bytes,
-                        echo: false,
-                    };
-                    send_msg_part(state, scope.sender, scope.out, part).await?;
-                    run.header.get_or_insert(message);
-                    run.next = index + 1;
-                    run.moved = Instant::now();
-                }
-                if run.next < run.ends.len() {
-                    return Ok(None);
-                }
-                state
-                    .shard_cache_mut()
-                    .insert(run.group.clone(), std::mem::take(&mut run.cache));
-                let header = run.header.as_ref().expect("a split body has a first shard");
-                let logical =
-                    reassembly::synthesize_from(header, self.body.plain.clone(), &run.group);
-                scope
-                    .out
-                    .print_message(&logical, true, addressee_name(state, &logical).as_ref());
-                Ok(Some((logical.id.clone(), logical)))
+                let header = frames.shard(self.body.chunk(&run.ends, 0), run.series.shard(0));
+                reassembly::synthesize_from(&header, self.body.plain.clone(), &run.group)
             }
         }
+    }
+
+    /// Echo the message to its author and answer the caller, once: a job that was told is
+    /// left as it is.
+    fn accept(&mut self, accepted: Accepted, state: &EventLoopState, out: &emission::Output) {
+        let told = Caller::Told(accepted.id.clone());
+        let Caller::Waiting(reply) = std::mem::replace(&mut self.caller, told) else {
+            return;
+        };
+        let message = &accepted.message;
+        out.print_message(message, true, addressee_name(state, message).as_ref());
+        reply.answer(Ok(accepted));
+    }
+
+    /// Give a waiting caller the error. A caller that was told gets the id back, for the report.
+    fn fail(self, error: anyhow::Error) -> Option<MessageId> {
+        match self.caller {
+            Caller::Told(id) => Some(id),
+            Caller::Waiting(reply) => {
+                reply.answer(Err(error));
+                None
+            }
+        }
+    }
+
+    /// Send up to `budget` frames. The record comes with the last one.
+    async fn step(
+        &mut self,
+        budget: usize,
+        state: &mut EventLoopState,
+        scope: SendScope<'_>,
+    ) -> anyhow::Result<Option<Authored>> {
+        let frames = BroadcastFrames::new(scope.mesh, scope.author, state);
+        let run = match &mut self.frames {
+            Frames::Single(id) => {
+                let frame = frames.single(self.body.wire.clone(), id.clone());
+                let part = OutboundPart {
+                    message: &frame,
+                    bytes: frame.serialize()?,
+                    echo: false,
+                };
+                send_msg_part(state, scope.sender, scope.out, part).await?;
+                return Ok(Some(self.body.seen(&frame)));
+            }
+            Frames::Shards(run) => run,
+        };
+        let until = run.ends.len().min(run.next.saturating_add(budget));
+        for index in run.next..until {
+            let message = frames.shard(self.body.chunk(&run.ends, index), run.series.shard(index));
+            let bytes = message.serialize()?;
+            run.cache.push(bytes.clone());
+            let part = OutboundPart {
+                message: &message,
+                bytes,
+                echo: false,
+            };
+            send_msg_part(state, scope.sender, scope.out, part).await?;
+            run.header.get_or_insert(message);
+            run.next = index + 1;
+            run.moved = Instant::now();
+        }
+        if run.next < run.ends.len() {
+            return Ok(None);
+        }
+        state
+            .shard_cache_mut()
+            .insert(run.group.clone(), std::mem::take(&mut run.cache));
+        let header = run.header.as_ref().expect("a split body has a first shard");
+        Ok(Some(reassembly::synthesize_from(
+            header,
+            self.body.plain.clone(),
+            &run.group,
+        )))
     }
 }
 
@@ -368,6 +473,23 @@ impl BroadcastBody {
             wire,
             encrypted: state.broadcast_key().is_some(),
         })
+    }
+
+    /// The text of 1 shard, with the shards ending at `ends`.
+    fn chunk(&self, ends: &[usize], index: usize) -> MessageBody {
+        let start = index.checked_sub(1).map_or(0, |previous| ends[previous]);
+        MessageBody::try_new(&self.wire.as_str()[start..ends[index]])
+            .expect("a substring of a valid body is valid")
+    }
+
+    /// The single frame as its author sees it: with the text that was sealed.
+    fn seen(&self, frame: &Verified) -> Authored {
+        if !self.encrypted {
+            return frame.authored();
+        }
+        frame
+            .open_with(|_| Some(self.plain.clone()))
+            .expect("a sealed frame opens to the body it was sealed from")
     }
 }
 
@@ -459,58 +581,6 @@ fn plan_shards(
     })
 }
 
-/// The one frame of a broadcast that fits the wire cap, with the body it carries.
-struct SingleBroadcast<'source> {
-    frame: Verified,
-    body: &'source BroadcastBody,
-}
-
-/// Commit and send the one frame of a broadcast.
-async fn send_single_broadcast(
-    single: SingleBroadcast<'_>,
-    state: &mut EventLoopState,
-    sender: &MeshSender,
-    out: &emission::Output,
-) -> anyhow::Result<(MessageId, Authored)> {
-    let SingleBroadcast { frame, body } = single;
-    let bytes = frame.serialize()?;
-    let id = frame.id.clone();
-    if body.encrypted {
-        // Commit + gossip the sealed frame silently, then echo/return a
-        // plaintext-bodied view so the operator/agent sees the text.
-        send_msg_part(
-            state,
-            sender,
-            out,
-            OutboundPart {
-                message: &frame,
-                bytes,
-                echo: false,
-            },
-        )
-        .await?;
-        let plain = frame
-            .open_with(|_| Some(body.plain.clone()))
-            .ok_or_else(|| {
-                anyhow::anyhow!("a sealed frame opens to the body it was sealed from")
-            })?;
-        out.print_message(&plain, true, addressee_name(state, &plain).as_ref());
-        return Ok((id, plain));
-    }
-    send_msg_part(
-        state,
-        sender,
-        out,
-        OutboundPart {
-            message: &frame,
-            bytes,
-            echo: true,
-        },
-    )
-    .await?;
-    Ok((id, frame.authored()))
-}
-
 /// Compose, seal and cut one broadcast, and give it the charge it holds in the queue.
 fn prepare(
     mesh: &MeshId,
@@ -566,12 +636,12 @@ fn prepare(
 /// role/context/extension stamping cannot drift between callers. A payload too
 /// large for one frame is transparently split into `shard`-tagged messages the
 /// receiver reassembles; the record that `reply` gets, once the last frame is
-/// out, is the whole logical frame either way, its id pinned to the payload's
+/// out or at once when the node has no peer, is the whole logical frame either way, its id pinned to the payload's
 /// A2A `messageId`. Returns whether a frame went out in this turn.
 ///
 /// `reply` gets an error for a body past the [`MAX_LOGICAL_BODY_BYTES`] input
 /// ceiling or one that needs more than [`MAX_SHARD_TOTAL`] shards, for a full
-/// queue, for a full unmeshed buffer, and for a failed send.
+/// queue, and for a failed send.
 pub(crate) async fn send_broadcast(
     params: BroadcastParams<'_>,
     state: &mut EventLoopState,
@@ -596,9 +666,12 @@ pub(crate) async fn send_broadcast(
         }
     };
     if !queue.has_room(charge) {
-        reply.answer(Err(anyhow::anyhow!(
-            "too many large messages wait to be sent; message dropped, send it again later"
-        )));
+        let reason = if state.is_meshed() {
+            "too many messages wait to be sent; message dropped, send it again later"
+        } else {
+            "the room is empty and too many messages wait for a first peer; message dropped"
+        };
+        reply.answer(Err(anyhow::anyhow!(reason)));
         return false;
     }
     let idle = queue.jobs.is_empty();
@@ -606,11 +679,12 @@ pub(crate) async fn send_broadcast(
     queue.jobs.push_back(Job {
         body,
         frames,
-        reply,
+        caller: Caller::Waiting(reply),
         charge,
+        admitted: Instant::now(),
     });
-    if !idle {
-        queue.schedule(state.is_meshed());
+    if !idle && state.is_meshed() {
+        queue.schedule(true);
         return false;
     }
     queue
@@ -626,9 +700,11 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     use super::{
-        BroadcastBody, BroadcastQueue, BroadcastReply, Frames, Job, SessionRequest, ShardRun,
-        ShardSeries, Turn, tuning,
+        BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, SessionRequest,
+        ShardRun, ShardSeries, tuning,
     };
+    use crate::emission::Output;
+    use crate::output_event::{BroadcastDropReason, OutputEvent};
 
     fn waiting_job(reply: BroadcastReply) -> Job {
         let body = MessageBody::try_new("hi").expect("a legal body");
@@ -639,9 +715,17 @@ mod tests {
                 encrypted: false,
             },
             frames: Frames::Single(MessageId::random()),
-            reply,
+            caller: Caller::Waiting(reply),
             charge: 1,
+            admitted: Instant::now(),
         }
+    }
+
+    /// A job whose caller heard that it was accepted.
+    fn told_job(id: &MessageId) -> Job {
+        let mut job = waiting_job(BroadcastReply::Session(oneshot::channel().0));
+        job.caller = Caller::Told(id.clone());
+        job
     }
 
     #[test]
@@ -656,7 +740,7 @@ mod tests {
             .jobs
             .push_back(waiting_job(BroadcastReply::Session(second)));
         queue.bytes = 2;
-        queue.fail_all();
+        queue.fail_all(&Output::silent());
         for answer in [&mut first_answer, &mut second_answer] {
             let outcome = answer.try_recv().expect("the caller is answered");
             assert!(
@@ -738,22 +822,52 @@ mod tests {
     }
 
     #[test]
-    fn an_unmeshed_node_pauses_only_a_job_that_sent_a_part() {
-        let (reply, _answer) = oneshot::channel();
-        let started = split_job(1, BroadcastReply::Session(reply));
-        assert_eq!(started.frames.turn(false, 64), Turn::Pause, "a part is out");
-        assert_eq!(
-            started.frames.turn(true, 64),
-            Turn::Send(64),
-            "meshed again"
+    fn a_job_that_sent_nothing_waits_1_day_for_a_peer() {
+        let mut queue = BroadcastQueue::default();
+        let id = MessageId::random();
+        queue.jobs.push_back(told_job(&id));
+        queue.bytes = 1;
+        let now = Instant::now();
+        let kept = queue.expire(now + tuning::BROADCAST_WAIT_MAX_AGE / 2);
+        assert!(kept.too_old.is_empty(), "half of the age is not the age");
+        let expired = queue.expire(now + tuning::BROADCAST_WAIT_MAX_AGE);
+        assert_eq!(expired.too_old, [id], "its author heard ok, so it is news");
+        assert!(queue.jobs.is_empty(), "no peer gets it later");
+        assert_eq!(queue.bytes, 0, "the charge is free");
+    }
+
+    #[test]
+    fn a_broadcast_past_the_count_cap_is_refused() {
+        let mut queue = BroadcastQueue::default();
+        for _ in 0..tuning::BROADCAST_QUEUE_JOBS_CAP - 1 {
+            queue.jobs.push_back(told_job(&MessageId::random()));
+        }
+        assert!(queue.has_room(1), "up to the cap");
+        queue.jobs.push_back(told_job(&MessageId::random()));
+        assert!(!queue.has_room(1), "bytes are free, the count is not");
+    }
+
+    #[test]
+    fn a_leave_reports_each_accepted_job_in_1_event() {
+        let (events, mut seen) = mpsc::unbounded_channel();
+        let out = Output::capture(events);
+        let mut queue = BroadcastQueue::default();
+        let ids = [MessageId::random(), MessageId::random()];
+        for id in &ids {
+            queue.jobs.push_back(told_job(id));
+        }
+        queue.bytes = 2;
+        queue.fail_all(&out);
+        let event = seen.try_recv().expect("a drop is news");
+        assert!(
+            matches!(
+                &event,
+                OutputEvent::BroadcastDropped { ids: dropped, reason: BroadcastDropReason::NodeLeft }
+                    if *dropped == ids
+            ),
+            "got {event:?}"
         );
-        let (other, _other_answer) = oneshot::channel();
-        let unstarted = split_job(0, BroadcastReply::Session(other));
-        assert_eq!(
-            unstarted.frames.turn(false, 0),
-            Turn::Send(usize::MAX),
-            "it enters the buffer whole, with no batch"
-        );
+        assert!(seen.try_recv().is_err(), "1 event for both");
     }
 
     #[tokio::test]

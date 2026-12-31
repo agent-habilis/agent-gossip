@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use agent_gossip::{MessageBody, OutputEvent};
+use agent_gossip::OutputEvent;
 use agent_gossip_test_fixtures::{
     InProcNode, MSG_TIMEOUT, Node, cli_message_checked, ipc_raw, trace_log, wait_until,
 };
@@ -15,7 +15,7 @@ const LARGE: usize = 1024 * 1024;
 /// About 20 batches, so a request that is sent right after the broadcast cannot miss all of them.
 const MANY_BATCHES: usize = 4 * LARGE;
 
-/// Over 1024 shards: more than the buffer of an empty room holds.
+/// Over 1024 shards: more than the pending buffer of the engine holds.
 const OVER_THE_BUFFER: usize = 5 * 1024 * 1024;
 
 fn large(mark: char) -> String {
@@ -94,21 +94,76 @@ async fn a_small_broadcast_stays_behind_a_large_one() {
     joiner.leave().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_empty_room_takes_a_large_broadcast_whole_or_not_at_all() {
-    let creator = InProcNode::create("batch-alone").await;
-    let refused = creator
-        .session
-        .broadcast(MessageBody::try_new(&"c".repeat(OVER_THE_BUFFER)).expect("a legal body"))
-        .await;
+/// A creator alone broadcasts, and a peer joins in a later second, past the join horizon of a frame
+/// that was signed at once.
+async fn a_later_joiner_shows(name: &str, body: &str) {
+    let mut creator = InProcNode::create(name).await;
+    let id = creator.broadcast(body).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut joiner = InProcNode::join(&creator.mesh, "joiner").await;
     assert!(
-        refused.is_err_and(|error| error.to_string().contains("buffer full")),
-        "more shards than the buffer holds"
+        joiner.wait_body(body, MSG_TIMEOUT).await,
+        "the broadcast of the empty room never reached its first peer"
     );
-    // Taken into the buffer, so no part of the refused one is in it. No peer can prove it: one that
-    // joins in a later second does not show what was sent before.
-    creator.broadcast("next").await;
+    let echoes = creator
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(event, OutputEvent::Message { message, is_self: true, .. } if message.id == id)
+        })
+        .count();
+    assert_eq!(echoes, 1, "the send that waited does not echo again");
     creator.leave().await;
+    joiner.leave().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_of_an_empty_room_reaches_the_first_peer() {
+    a_later_joiner_shows("alone-frame", "anyone?").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_body_of_an_empty_room_reaches_the_first_peer() {
+    a_later_joiner_shows("alone-shards", &"s".repeat(10 * 1024)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_body_of_an_empty_room_reaches_the_first_peer() {
+    a_later_joiner_shows("alone-large", &large('l')).await;
+}
+
+/// More than the pending buffer of the engine holds: the broadcasts wait in the queue of the app.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_room_keeps_a_large_broadcast_and_what_follows_it() {
+    let creator = InProcNode::create("batch-alone").await;
+    let body = "c".repeat(OVER_THE_BUFFER);
+    creator.broadcast(&body).await;
+    creator.broadcast("next").await;
+    let mut joiner = InProcNode::join(&creator.mesh, "joiner").await;
+    assert!(
+        joiner.wait_body("next", MSG_TIMEOUT).await,
+        "the waiting broadcast reaches the first peer"
+    );
+    assert!(
+        joiner.wait_body(&body, MSG_TIMEOUT * 4).await,
+        "the large one before it arrives whole"
+    );
+    assert_eq!(joiner.inbound().count(), 2, "each arrives once");
+    creator.leave().await;
+    joiner.leave().await;
+}
+
+/// The field tells a script that the message is not on the wire yet.
+#[test]
+fn a_daemon_alone_says_that_its_broadcast_waits_for_a_peer() {
+    let (daemon, mesh) = Node::create_args("batch-waits", &[], &[]);
+    assert!(daemon.wait_ready(&mesh), "the daemon listens");
+    let line = serde_json::json!({"command": "broadcast", "mesh": mesh, "body": "anyone?"});
+    let reply = ipc_raw(&mesh, &daemon.nickname, &line.to_string());
+    let reply: serde_json::Value =
+        serde_json::from_str(&reply).expect("the daemon answers each command in JSON");
+    assert_eq!(reply["ok"], true, "it is accepted: {reply}");
+    assert_eq!(reply["waits_for_peer"], true, "no peer is there: {reply}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

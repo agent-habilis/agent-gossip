@@ -59,6 +59,8 @@ impl NodeApp for A2aApp {
             surfaceable,
             ..
         } = frame;
+        // A mesh that was lost comes back with no `on_meshed`: a frame of a peer shows that it did.
+        self.broadcasts.schedule(state.is_meshed());
         // A directed, correlated RPC frame (request/response) is plumbing —
         // never retained. Everything else is content routed to its lifecycle
         // handler, which decides loggability.
@@ -84,6 +86,14 @@ impl NodeApp for A2aApp {
             send_receipt(state, context, &message.key(), &receipt).await;
         }
         routed.loggable
+    }
+
+    /// The engine flushes what it holds, state and meta first, and calls this after it.
+    async fn on_meshed(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
+        let out = self.output.clone();
+        self.broadcasts
+            .meshed(state, SendScope::of(context, &out))
+            .await;
     }
 
     async fn on_peer_left(
@@ -173,7 +183,7 @@ impl NodeDriver for A2aApp {
         // Empty out any parked A2A-call waiters so a held call returns a
         // clean timeout, then close the blob-serving endpoint (dropping its
         // store removes the `<nick>.blobs/` spool).
-        self.broadcasts.fail_all();
+        self.broadcasts.fail_all(&self.output);
         self.close_a2a_waiters();
         self.remove_task_list();
         #[cfg(feature = "host")]
@@ -391,6 +401,7 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
@@ -424,6 +435,7 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::TaskGap { notice } => !notice.approved,
         OutputEvent::NicknameHeld { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Presence { .. }
@@ -505,6 +517,7 @@ pub(crate) fn is_pollable(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::NicknameHeld { .. } => true,
         // A task liveness beat (a `Progress` widget update) is never retained;
         // the per-frame classification is the source of truth for it.

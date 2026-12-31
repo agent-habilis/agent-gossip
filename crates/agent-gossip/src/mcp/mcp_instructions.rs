@@ -56,6 +56,7 @@ and any entry with `self:true` EXCEPT your own chat (a `type:\"broadcast\"` or \
 `display`; that echo is the send confirmation). Show (emit `display` verbatim): \
 a peer's `type:\"broadcast\"` or `type:\"msg\"`, \
 a `type:\"presence\"` joined/left, `event:\"peer_timeout\"`, `event:\"peer_return\"`, \
+`event:\"broadcast_dropped\"` (messages you sent that will not arrive), \
 and `event:\"ping_report\"` (its `display` is the full RTT table). Drive, do not \
 print: an `event:\"task\"` (see TASKS); `event:\"task_progress\"` is a \
 widget beat, never a chat line.

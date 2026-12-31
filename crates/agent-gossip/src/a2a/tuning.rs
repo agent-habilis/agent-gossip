@@ -126,6 +126,13 @@ pub(crate) const BROADCAST_BATCH_FRAMES: usize = 64;
 /// frame. One broadcast is taken at any size when none waits; past the cap a further one is refused.
 pub(crate) const BROADCAST_QUEUE_BYTES_CAP: usize = 4 * MAX_LOGICAL_BODY_BYTES;
 
+/// Broadcasts that may wait to be sent. A room with no peer keeps each one, and a short one holds
+/// little of [`BROADCAST_QUEUE_BYTES_CAP`]. A further one is refused.
+pub(crate) const BROADCAST_QUEUE_JOBS_CAP: usize = 1000;
+
+/// How long a broadcast that sent nothing waits for a first peer before the node drops it.
+pub(crate) const BROADCAST_WAIT_MAX_AGE: Duration = Duration::from_hours(24);
+
 /// Bytes of event bodies that the surfaced ring holds: one body of the largest legal size
 /// (`MAX_LOGICAL_BODY_BYTES`, 64 MiB), so one legal body always fits. The count cap alone allows
 /// 1000 bodies of 64 MiB. Past the cap the oldest events leave the ring, and a reader whose cursor

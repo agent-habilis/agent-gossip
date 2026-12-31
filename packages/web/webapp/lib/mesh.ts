@@ -19,8 +19,8 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
   peers(): readonly RosterPeer[]
   /** Reads past `after` and consumes nothing. It also brings the roster up to date. */
   read(after: number): Promise<Read>
-  /** Resolves with the id of the message, and rejects with the reason it was not sent. */
-  broadcast(text: string): Promise<string>
+  /** Resolves when the message is accepted, and rejects with the reason it was not. */
+  broadcast(text: string): Promise<Sent>
   /** Withdraws the WebMCP session and frees the wasm peer. */
   leave(): Promise<void>
   /**
@@ -30,6 +30,12 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
   goodbye(): void
   /** Gives the WebMCP session to this peer again, after another peer took it. */
   publish(): void
+}
+
+export interface Sent {
+  readonly id: string
+  /** The gossip has no peer yet: the message goes out when one joins. */
+  readonly waits_for_peer?: boolean
 }
 
 export interface Read {
@@ -93,7 +99,7 @@ function wrap(peer: GossipPeer): Joined {
       roster = JSON.stringify(members)
       return toRead(events, after)
     },
-    broadcast: async (text) => (await peer.broadcast(text)) as string,
+    broadcast: async (text) => (await peer.broadcast(text)) as Sent,
     leave: async () => {
       withdraw?.()
       try {
@@ -129,7 +135,7 @@ function wrap(peer: GossipPeer): Joined {
     nickname: joined.nickname,
     path: joined.path,
     peers: () => joined.peers(),
-    broadcast: async (text: string) => ({ id: await joined.broadcast(text) }),
+    broadcast: async (text: string) => joined.broadcast(text),
     messages: async (after?: number) => {
       const { messages, cursor } = await joined.read(after ?? 0)
       return { messages: [...messages], currentSeq: cursor }

@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, MessageKind, Nickname};
+use habilis_network::protocol::{AuthorKey, MessageId, MessageKind, Nickname};
 use tokio::sync::mpsc;
 #[cfg(feature = "host")]
 use tokio::sync::mpsc::UnboundedSender;
@@ -12,6 +12,7 @@ use super::{
     ReadyParams, ReceiptParams, StateChangedParams, TaskGoneReason, TaskId, simple_event,
 };
 use crate::a2a::{node, wire};
+use crate::output_event::BroadcastDropReason;
 
 /// Per-event-loop output destination, not a process global: several
 /// in-process sessions (library api, tests) run with independent
@@ -419,6 +420,10 @@ impl Output {
         self.dispatch(|| OutputEvent::Info {
             message: message.to_owned(),
         });
+    }
+
+    pub(crate) fn broadcast_dropped(&self, ids: Vec<MessageId>, reason: BroadcastDropReason) {
+        self.dispatch(|| OutputEvent::BroadcastDropped { ids, reason });
     }
 
     /// Print an error line.

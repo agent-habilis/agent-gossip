@@ -48,8 +48,7 @@ async fn multishard_message_reassembles_into_one() {
 async fn multishard_message_past_the_old_cap_reassembles() {
     let mut alice = InProcNode::create("mp-big").await;
     let mut bob = InProcNode::join(&alice.mesh, "mp-big-bob").await;
-    // Mesh first: an unmeshed multipart send buffers whole in the (64-slot)
-    // pending-outbound queue, and ~55 shards would overflow it.
+    // Mesh first, so that the body goes out in batches over a live link.
     common::warm_up(&alice, &mut [&mut bob]).await;
     common::warm_up(&bob, &mut [&mut alice]).await;
 

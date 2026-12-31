@@ -15,6 +15,7 @@ fn declared_tools() -> BTreeSet<String> {
 /// not here has to be a real tool.
 const NOT_TOOLS: &[&str] = &[
     // event kinds
+    "broadcast_dropped",
     "peer_return",
     "peer_timeout",
     "ping_report",

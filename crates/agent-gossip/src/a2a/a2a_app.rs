@@ -2048,6 +2048,7 @@ mod tests {
                 | OutputEvent::PeerReturn { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
+                | OutputEvent::BroadcastDropped { .. }
                 | OutputEvent::Error { .. }
                 | OutputEvent::PingReport { .. }
                 | OutputEvent::Task { .. }
@@ -2103,6 +2104,7 @@ mod tests {
                 | OutputEvent::PeerReturn { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
+                | OutputEvent::BroadcastDropped { .. }
                 | OutputEvent::Error { .. }
                 | OutputEvent::PingReport { .. }
                 | OutputEvent::Task { .. }

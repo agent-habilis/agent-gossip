@@ -451,6 +451,16 @@ COMMANDS
 
               This is how you talk to the whole gossip.
 
+              When no peer is in the gossip yet, the daemon accepts the
+              message and holds it until the first one joins: the command
+              still prints the id, and warns waits_for_peer on stderr. The
+              daemon reply (also over MCP, and the result of SendMessage over
+              --a2a-serve) then holds "waits_for_peer":true. It holds at most
+              1000 such messages, each for at most 24 hours. A message it
+              accepted and then drops gives a broadcast_dropped event. A peer
+              that joins more than 30 s after the first one does not get it,
+              and neither can a peer whose clock is far behind.
+
               A broadcast reaches the members that are in the gossip while
               it is sent. It is not backfilled: a node that is away (frozen
               or offline) does not get the broadcasts that it missed when it
@@ -1724,6 +1734,16 @@ JSON EVENTS
 
                  {"event":"nickname_held","nickname":"word-word","display":"`word-word` is held by another member: this node is not admitted under it; join again without --nickname, or choose another one"}
 
+       broadcast_dropped
+              Broadcasts that this node accepted will not reach the gossip.
+              ids names them. reason is too_old (no peer joined in time),
+              node_left, connection_lost (no peer can complete the message)
+              or send_failed. display is the line to show.
+
+                 {"event":"broadcast_dropped","ids":["<uuid>"],
+                  "reason":"node_left",
+                  "display":"💬️ 1 broadcast was dropped: this node left the gossip first"}
+
        events_lost
               The daemon dropped events before they reached the poll history,
               because a burst was larger than its feed channel. It takes the
@@ -2202,7 +2222,9 @@ MCP SERVER
                  {"id":"uuid","message":{"id":"uuid","author":"your-nick",
                   "ts":1234567890,"body":"hello"}}
 
-              Use message directly instead of re-fetching.
+              Use message directly instead of re-fetching. waits_for_peer is
+              true when no peer is in the gossip yet: the message goes out
+              when one joins.
 
        send_msg
               Send a chat message to ONE peer. Only you and the recipient see

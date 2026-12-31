@@ -409,7 +409,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Broadcast a message to your gossip. Returns the new message's id and authoritative record."
+        description = "Broadcast a message to your gossip. Returns the new message's id and authoritative record. `waits_for_peer: true` means that no peer is there yet: the message goes out when one joins."
     )]
     async fn send_broadcast(
         &self,

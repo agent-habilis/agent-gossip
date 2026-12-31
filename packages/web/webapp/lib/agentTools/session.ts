@@ -33,7 +33,7 @@ export interface GossipSession {
   readonly nickname: string
   readonly path: 'webrtc' | 'relay'
   peers(): readonly RosterPeer[]
-  broadcast(text: string): Promise<{ id?: string }>
+  broadcast(text: string): Promise<{ id?: string; waits_for_peer?: boolean }>
   msg(to: string, text: string): Promise<{ id: string }>
   messages(after?: number): Promise<{ messages: GossipMessage[]; currentSeq: number }>
   ping(): Promise<readonly RosterPeer[]>

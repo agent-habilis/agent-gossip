@@ -2,7 +2,9 @@ use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, Channel, DedupKey, MessageKind, PresenceSubtype};
+use habilis_network::protocol::{
+    AuthorKey, Channel, DedupKey, MessageId, MessageKind, PresenceSubtype,
+};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot::Sender;
@@ -285,6 +287,10 @@ fn event_bytes(event: &OutputEvent) -> usize {
         }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
         OutputEvent::NicknameHeld { nickname } => nickname.len(),
+        OutputEvent::BroadcastDropped { ids, .. } => {
+            let texts = ids.iter().map(MessageId::as_str);
+            texts.map(str::len).sum()
+        }
         OutputEvent::Ready { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
@@ -603,6 +609,7 @@ fn frame_key(event: &OutputEvent) -> Option<DedupKey> {
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }
@@ -636,6 +643,7 @@ fn concerns_watch(event: &OutputEvent) -> bool {
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::Task { .. }
@@ -690,6 +698,7 @@ fn read_target(event: &OutputEvent, me: &AuthorKey) -> Option<ReadTarget> {
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }

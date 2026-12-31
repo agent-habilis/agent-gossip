@@ -1,11 +1,14 @@
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
+use habilis_network::protocol::{
+    AuthorKey, Channel, MessageId, MessageKind, Nickname, PresenceSubtype,
+};
 use serde::Serialize;
 
 use super::{
     CheckinNotice, GapNotice, LegNews, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
 };
 use crate::a2a::{Waiting, node, status_update_params, wire};
+use crate::output_event::BroadcastDropReason;
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
@@ -88,6 +91,12 @@ pub(super) enum SimpleEvent<'source> {
     EventsLost {
         lost: u64,
         /// Pre-formatted line (see [`events_lost_display`]).
+        display: String,
+    },
+    BroadcastDropped {
+        ids: &'source [MessageId],
+        reason: BroadcastDropReason,
+        /// Pre-formatted line (see [`broadcast_dropped_display`]).
         display: String,
     },
     PingReport {
@@ -395,6 +404,22 @@ fn nickname_held_display(nickname: &str) -> String {
     )
 }
 
+/// `display` line for a `broadcast_dropped` event.
+fn broadcast_dropped_display(count: usize, reason: BroadcastDropReason) -> String {
+    let messages = if count == 1 {
+        "broadcast was"
+    } else {
+        "broadcasts were"
+    };
+    let why = match reason {
+        BroadcastDropReason::TooOld => "no peer joined in time",
+        BroadcastDropReason::NodeLeft => "this node left the gossip first",
+        BroadcastDropReason::ConnectionLost => "the connection was lost during the send",
+        BroadcastDropReason::SendFailed => "the send failed",
+    };
+    format!("{DISPLAY_GLYPH} {count} {messages} dropped: {why}")
+}
+
 /// `display` line for an `events_lost` event.
 fn events_lost_display(lost: u64) -> String {
     let events = if lost == 1 {
@@ -447,6 +472,7 @@ pub(crate) fn is_visible(event: &OutputEvent) -> bool {
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskOverdue { .. } => true,
         OutputEvent::Presence { message, .. } => matches!(
@@ -857,6 +883,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::PingReport { .. } => return None,
     };
     Some(line)
@@ -931,6 +958,14 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             serde_json::to_string(&SimpleEvent::NicknameHeld {
                 nickname,
                 display: nickname_held_display(nickname),
+            })
+            .ok()
+        }
+        OutputEvent::BroadcastDropped { ids, reason } => {
+            serde_json::to_string(&SimpleEvent::BroadcastDropped {
+                ids,
+                reason: *reason,
+                display: broadcast_dropped_display(ids.len(), *reason),
             })
             .ok()
         }

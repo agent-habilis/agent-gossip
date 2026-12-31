@@ -113,6 +113,35 @@ fn a2a_binding_serves_card_rpc_and_tasks() {
     let _ = std::fs::remove_file(&state_file);
 }
 
+#[test]
+fn a_send_to_an_empty_room_says_that_it_waits_for_a_peer() {
+    let state_file = std::env::temp_dir().join(format!(
+        "agent-gossip-a2a-waits-{}.state.json",
+        std::process::id()
+    ));
+    let state_str = state_file.to_string_lossy().to_string();
+    let (host, mesh) = Node::create_args(
+        "a2awaits",
+        &["--a2a-serve", "--state-file", &state_str],
+        &[],
+    );
+    assert!(host.wait_ready(&mesh), "host socket never appeared");
+    let (port, token) = wait_a2a(&state_file);
+    let answer = rpc(RpcCall {
+        port,
+        path: "/mesh",
+        token: &token,
+        method: "SendMessage",
+        params: &serde_json::json!({ "message": {
+            "messageId": "650e8400-e29b-41d4-a716-446655440112",
+            "role": "ROLE_USER",
+            "parts": [{ "text": "anyone?" }],
+        }}),
+    });
+    assert_eq!(answer["waits_for_peer"], true, "no peer is there: {answer}");
+    let _ = std::fs::remove_file(&state_file);
+}
+
 /// The card is served unauthenticated and self-describes the binding.
 fn serves_card(pair: &BindingPair) -> Value {
     let (status, card) = http_get(pair.port, "/.well-known/agent-card.json");
@@ -178,6 +207,10 @@ fn echoes_and_delivers(pair: &BindingPair) {
     assert_eq!(
         echo["message"]["parts"][0]["text"], "hello from a2a",
         "the echoed text comes back in the reply"
+    );
+    assert!(
+        echo.get("waits_for_peer").is_none(),
+        "a peer is there: {echo}"
     );
     // Cross-binding: the plain gossip peer surfaces the text.
     let delivered = wait_until(

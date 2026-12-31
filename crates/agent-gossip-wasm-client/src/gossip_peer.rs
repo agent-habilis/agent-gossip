@@ -123,16 +123,17 @@ impl GossipPeer {
         future_to_promise(async move { Ok(commands.run(&line).await.into()) })
     }
 
-    /// Broadcast to everyone on the mesh. The promise gives the id of the message once its last
-    /// frame is out, and rejects with the reason when it was not sent.
+    /// Broadcast to everyone on the mesh. The promise gives `{id}` once its last frame is out, or
+    /// `{id, waits_for_peer: true}` at once when no peer is there, and rejects with the reason when
+    /// the message was not accepted.
     pub fn broadcast(&self, text: String) -> Promise {
         let commands = self.commands.clone();
         let line = broadcast::command_line(&self.mesh_id, &text);
         future_to_promise(async move {
             let answer = commands.run(&line).await;
-            broadcast::sent_id(&answer)
-                .map(JsValue::from)
-                .map_err(|reason| JsValue::from_str(&reason))
+            let receipt =
+                broadcast::receipt(&answer).map_err(|reason| JsValue::from_str(&reason))?;
+            js_sys::JSON::parse(&receipt)
         })
     }
 

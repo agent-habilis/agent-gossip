@@ -1,9 +1,24 @@
 use std::sync::Arc;
 
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, MeshId, MeshName, Nickname, UnixSecs};
+use habilis_network::protocol::{AuthorKey, MeshId, MeshName, MessageId, Nickname, UnixSecs};
 
 use crate::a2a::{TaskId, TaskState, Waiting, tuning};
+
+/// Why an accepted broadcast will not reach the gossip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BroadcastDropReason {
+    /// It waited too long for a first peer.
+    TooOld,
+    /// The node left.
+    NodeLeft,
+    /// The connection was lost during the send, so no peer can complete the message.
+    ConnectionLost,
+    /// The send failed.
+    SendFailed,
+}
 
 /// One thing a daemon surfaced to its operator or agent. Each variant maps to
 /// one `{"event": ...}` line of the `--output json` stream.
@@ -65,6 +80,14 @@ pub enum OutputEvent {
     Info {
         /// The notice text.
         message: String,
+    },
+    /// Broadcasts that this node accepted while it had no peer, or while it sent them, and that
+    /// will not reach the gossip. The stable key is `broadcast_dropped`.
+    BroadcastDropped {
+        /// The ids of the messages.
+        ids: Vec<MessageId>,
+        /// Why they were dropped.
+        reason: BroadcastDropReason,
     },
     /// Surfaced events that never reached the poll history because the channel that feeds it was
     /// full. It takes the place of the lost events in the ring, so a reader sees where they were.

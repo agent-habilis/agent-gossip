@@ -336,21 +336,6 @@ impl ShardSeries {
     }
 }
 
-/// Atomic admission while unmeshed: all shards or none, so a half-buffered body
-/// (which could never reassemble) never reaches peers.
-pub(crate) fn ensure_buffer_room(
-    state: &mut EventLoopState,
-    shard_count: usize,
-    what: &str,
-) -> anyhow::Result<()> {
-    if !state.is_meshed() && state.pending_outbound_mut().remaining() < shard_count {
-        return Err(anyhow::anyhow!(
-            "pending outbound buffer full; multipart {what} dropped"
-        ));
-    }
-    Ok(())
-}
-
 /// The shard frames of one directed leg or RPC: same addressee and kind, each
 /// signed on its own.
 struct DirectedShardFrames<'caller> {

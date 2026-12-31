@@ -93,6 +93,12 @@ async fn send_and_print_id(command: &IpcCommand, nickname: &Nickname, what: &str
     let response = super::send::send(command, nickname).await?;
     let id = finish_send(&response, what)?;
     println!("{id}");
+    // stdout stays the bare id, which a script reads.
+    if super::reply::accepted(&response)?.waits_for_peer {
+        crate::status::warn(
+            "waits_for_peer: the gossip has no peer yet; the message goes out when one joins",
+        );
+    }
     Ok(())
 }
 

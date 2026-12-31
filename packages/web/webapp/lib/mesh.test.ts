@@ -20,7 +20,8 @@ class FakePeer {
     FakePeer.commands.push(line)
     return JSON.stringify(FakePeer.events)
   }
-  broadcast = async () => 'sent-id'
+  static sent: unknown = { id: 'sent-id' }
+  broadcast = async () => FakePeer.sent
   static refuseLeave = false
   leave = async () => {
     if (FakePeer.refuseLeave) throw new Error('relay closed')
@@ -208,4 +209,12 @@ test('the agent gets the id of its broadcast', async () => {
   await joinMesh('mesh-n')
 
   expect(await activeSession()?.broadcast('hello')).toEqual({ id: 'sent-id' })
+})
+
+test('the agent hears that its broadcast waits for a peer', async () => {
+  FakePeer.sent = { id: 'kept-id', waits_for_peer: true }
+  await joinMesh('mesh-o')
+
+  expect(await activeSession()?.broadcast('hello')).toEqual({ id: 'kept-id', waits_for_peer: true })
+  FakePeer.sent = { id: 'sent-id' }
 })

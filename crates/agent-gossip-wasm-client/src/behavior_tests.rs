@@ -200,6 +200,47 @@ async fn a_message_of_an_empty_room_is_accepted_and_kept() {
     );
 }
 
+/// A tab alone broadcasts, and a peer joins in a later second, past the join horizon of a frame that
+/// was signed at once.
+async fn a_later_joiner_shows(body: &str) {
+    let first = Tab::alone().await;
+    let line = broadcast::command_line(first.peer.mesh_id().as_str(), body);
+    let receipt = broadcast::receipt(&first.commands.run(&line).await)
+        .expect("an empty room refuses nothing this small");
+    let receipt: Value = serde_json::from_str(&receipt).expect("the page reads it with JSON.parse");
+    assert_eq!(
+        receipt["waits_for_peer"], true,
+        "no peer is there: {receipt}"
+    );
+    let id = receipt["id"]
+        .as_str()
+        .expect("the page names the message by it")
+        .to_owned();
+    time::sleep(Duration::from_secs(2)).await;
+
+    let second = Tab::joining(&first).await;
+
+    assert!(
+        second.body_of(&id).await == body,
+        "the first peer of the room gets it whole"
+    );
+}
+
+#[tokio::test]
+async fn a_frame_of_an_empty_room_reaches_the_first_peer() {
+    a_later_joiner_shows("anyone?").await;
+}
+
+#[tokio::test]
+async fn a_split_body_of_an_empty_room_reaches_the_first_peer() {
+    a_later_joiner_shows(&"s".repeat(10 * 1024)).await;
+}
+
+#[tokio::test]
+async fn a_large_body_of_an_empty_room_reaches_the_first_peer() {
+    a_later_joiner_shows(&"l".repeat(1024 * 1024)).await;
+}
+
 #[tokio::test]
 async fn a_tab_that_left_answers_with_an_error() {
     let tab = Tab::alone().await;

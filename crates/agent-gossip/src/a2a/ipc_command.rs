@@ -22,7 +22,7 @@ use crate::a2a::broadcast_params::{
     TaskStatusParams, emit_agent_task_artifact, emit_agent_task_status, live_holders, send_msg,
     when_sent,
 };
-use crate::a2a::broadcast_queue::{BroadcastReply, SendScope, send_broadcast};
+use crate::a2a::broadcast_queue::{Accepted, BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::decided::Decided;
 #[cfg(not(feature = "host"))]
 use crate::a2a::page_reply::{json_ack, json_error};
@@ -971,11 +971,20 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
 }
 
 /// The answer of a `broadcast`, once its last frame is out.
-pub(crate) fn broadcast_answer(outcome: anyhow::Result<(MessageId, Authored)>) -> String {
-    match outcome {
-        Ok((id, message)) => json_ok_record(&id, &message),
-        Err(error) => json_error(&error.to_string()),
+pub(crate) fn broadcast_answer(outcome: anyhow::Result<Accepted>) -> String {
+    let accepted = match outcome {
+        Ok(accepted) => accepted,
+        Err(error) => return json_error(&error.to_string()),
+    };
+    let mut answer = serde_json::json!({
+        "ok": true,
+        "id": accepted.id,
+        "message": message_record(&accepted.message),
+    });
+    if accepted.waits_for_peer {
+        answer["waits_for_peer"] = true.into();
     }
+    answer.to_string()
 }
 
 /// The `msg` IPC answer: the id and the record of the message just sent.
