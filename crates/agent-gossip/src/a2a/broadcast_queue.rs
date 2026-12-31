@@ -148,7 +148,8 @@ impl<'caller> SendScope<'caller> {
 
 impl BroadcastQueue {
     fn has_room(&self, charge: usize) -> bool {
-        self.bytes.saturating_add(charge) <= tuning::BROADCAST_QUEUE_BYTES_CAP
+        self.jobs.is_empty()
+            || self.bytes.saturating_add(charge) <= tuning::BROADCAST_QUEUE_BYTES_CAP
     }
 
     /// Give the queue the session channel of the loop, which it asks for its next batch through.
@@ -532,8 +533,10 @@ fn prepare(
             .expect("an a2a message id is a valid shard group");
         Frames::Shards(plan_shards(&builder, &body, group)?)
     };
-    // A short body is charged a whole frame, so the cap bounds the count of jobs too.
-    let charge = text.as_str().len().max(MAX_MESSAGE_SIZE);
+    // A job holds both texts. A short body is charged a whole frame, so the cap bounds the count of
+    // jobs too.
+    let held = body.plain.as_str().len() + body.wire.as_str().len();
+    let charge = held.max(MAX_MESSAGE_SIZE);
     Ok((body, frames, charge))
 }
 
@@ -640,13 +643,19 @@ mod tests {
 
     #[test]
     fn a_body_of_the_largest_size_always_fits_an_empty_queue() {
+        // Sealed, the largest body holds more than the cap: its text, and 1.4 times that.
+        let sealed = 3 * MAX_LOGICAL_BODY_BYTES;
         let mut queue = BroadcastQueue::default();
-        assert!(queue.has_room(MAX_LOGICAL_BODY_BYTES), "with none waiting");
-        queue.bytes = MAX_LOGICAL_BODY_BYTES;
-        assert!(queue.has_room(MAX_LOGICAL_BODY_BYTES), "1 more may follow");
-        queue.bytes += 1;
+        assert!(queue.has_room(sealed * 2), "none waits, so it fits");
+
+        let (reply, _answer) = oneshot::channel();
+        queue
+            .jobs
+            .push_back(waiting_job(BroadcastReply::Session(reply)));
+        queue.bytes = tuning::BROADCAST_QUEUE_BYTES_CAP - sealed;
+        assert!(queue.has_room(sealed), "up to the cap");
         assert!(
-            !queue.has_room(MAX_LOGICAL_BODY_BYTES),
+            !queue.has_room(sealed + 1),
             "past the cap a broadcast is refused"
         );
     }
