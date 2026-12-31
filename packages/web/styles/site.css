@@ -49,6 +49,7 @@ a:not([class]) { color: var(--yellow); text-underline-offset: 0.15em; }
 .habilis-link { color: inherit; text-decoration: none; border-radius: var(--radius-sm); }
 .habilis-link:hover .strong { color: var(--accent); }
 .habilis-link .strong, .habilis-link .label { font-size: var(--size-body); }
+.habilis-link .strong { font-family: var(--font-rounded); }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
