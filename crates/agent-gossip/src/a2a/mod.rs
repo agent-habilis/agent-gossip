@@ -49,3 +49,6 @@ mod worker_leg_error;
 pub use self::waiting::Waiting;
 pub use self::worker_leg::WorkerLeg;
 pub use self::worker_leg_error::WorkerLegError;
+
+#[cfg(test)]
+pub(crate) mod two_members;

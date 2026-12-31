@@ -315,6 +315,11 @@ fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)
 }
 
 impl A2aApp {
+    #[cfg(test)]
+    pub(crate) fn queued_legs(&self) -> usize {
+        self.own_legs.values().map(VecDeque::len).sum()
+    }
+
     /// Build a detached a2a-application state (a silent sink, no surfacing tap)
     /// — for unit tests that drive handlers without a live event loop.
     #[cfg(test)]

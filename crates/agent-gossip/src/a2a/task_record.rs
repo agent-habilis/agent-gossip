@@ -31,6 +31,8 @@ use super::extensions::{META_PREV_RESULT, META_SEQ};
 use super::seq_ledger::{SeqLedger, SeqVerdict};
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
+#[cfg(test)]
+use crate::a2a::two_members;
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::app_clock;
 use crate::a2a::result_chain::{ResultChain, ResultGap};
@@ -994,7 +996,11 @@ const SKEW_FLOOR_SECS: u64 = 120;
 /// Whether something sent at `sent_at` is older than one idle timeout, so that a relay could be
 /// replaying it, or ahead of our clock, so that it would pin the order of what comes after it.
 pub(crate) fn clock_skew(sent_at: UnixSecs) -> Option<ClockSkew> {
-    skew_between(sent_at, UnixSecs::now(), task_timeout_secs())
+    #[cfg(test)]
+    let now = UnixSecs::now() + two_members::frame_age();
+    #[cfg(not(test))]
+    let now = UnixSecs::now();
+    skew_between(sent_at, now, task_timeout_secs())
 }
 
 /// [`clock_skew`] for a given `now` and idle timeout `timeout_secs`.
