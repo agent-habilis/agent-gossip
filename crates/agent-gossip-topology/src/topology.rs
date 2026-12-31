@@ -29,8 +29,8 @@ impl Path {
 }
 
 /// How far something reaches: between the two ends of a connection, or from a gossip to the ones
-/// that can find it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// that can find it. The order is the nearest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     /// On one computer.
     Local,

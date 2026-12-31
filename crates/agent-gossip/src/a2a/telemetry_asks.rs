@@ -152,7 +152,7 @@ mod tests {
             task(&"g".repeat(32)),
             task(&good.repeat(2)),
         ];
-        let links = json!([{"peer": key, "paths": vec!["udp"; 1000]}]);
+        let links = json!([{"peer": key, "paths": vec![json!({"path": "udp"}); 1000]}]);
         let report =
             super::report_of(&json!({"result": {"tasks": tasks, "cut": false, "links": links}}))
                 .expect("a reply of this shape");

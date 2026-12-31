@@ -1,6 +1,13 @@
 use agent_gossip_topology::topology::Place;
 use habilis_network::protocol::{LockedMesh, LookupOpts, MeshId, RelayChoice};
 
+/// The place of this word, as a daemon or a peer writes it.
+pub(crate) fn place_named(word: &str) -> Option<Place> {
+    let places = [Place::Local, Place::Network, Place::Internet];
+    let mut places = places.into_iter();
+    places.find(|place| place.label() == word)
+}
+
 /// The visibility that the id of a gossip carries, with a password or without.
 pub(crate) fn of_id(id: &MeshId) -> Option<Place> {
     let mesh: LockedMesh = id.as_str().parse().ok()?;

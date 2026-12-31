@@ -10,7 +10,7 @@ use chrono::{TimeZone, Timelike};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::a2a::telemetry_report::{PathKind, TelemetryReport};
+use crate::a2a::telemetry_report::{PathKind, PathReport, TelemetryReport};
 use crate::live_task::{self, LinkClaims, LiveTask, Told};
 
 /// The lines of the log that are kept: the oldest goes first. More than any screen shows.
@@ -156,7 +156,7 @@ pub(crate) struct LiveTopology {
     lines_of: HashMap<String, usize>,
     /// The path of each link of the last round, and who told it. A link is between two members,
     /// so `MEMBERS` bounds it.
-    paths_seen: HashMap<(String, String), (String, Path)>,
+    paths_seen: HashMap<(String, String), (String, Path, Option<Place>)>,
 }
 
 impl LiveTopology {
@@ -585,7 +585,7 @@ impl LiveTopology {
             .filter_map(|entry| self.endpoint_index(entry))
             .collect();
         let through_others = self.through_others(topology);
-        let claims = self.link_claims(replies);
+        let (claims, places) = self.link_claims(replies);
         let graph: HashSet<(usize, usize)> = items(&topology["topology"]["edges"])
             .iter()
             .filter_map(|edge| {
@@ -602,7 +602,7 @@ impl LiveTopology {
                 continue;
             };
             let before = self.paths_seen.get(ends);
-            if before.is_some_and(|(told_by, seen)| told_by == teller && *seen != path) {
+            if before.is_some_and(|(told_by, seen, _)| told_by == teller && *seen != path) {
                 changes.push(Line {
                     clock: moment.clock.clone(),
                     kind: EventKind::Link,
@@ -612,11 +612,12 @@ impl LiveTopology {
                     detail: path_name(path).to_owned(),
                 });
             }
-            paths.insert(ends.clone(), (teller.to_owned(), path));
+            let place = places.get(&(ends.clone(), kind_shown(path))).copied();
+            paths.insert(ends.clone(), (teller.to_owned(), path, place));
             links.push(Link {
                 ends: (one.min(two), one.max(two)),
                 path,
-                place: None,
+                place,
                 sender: None,
             });
         }
@@ -640,7 +641,7 @@ impl LiveTopology {
                 links.push(Link {
                     ends: indices,
                     path: seen.1,
-                    place: None,
+                    place: seen.2,
                     sender: None,
                 });
             }
@@ -663,19 +664,21 @@ impl LiveTopology {
     fn through_others(&self, topology: &Value) -> HashSet<usize> {
         let links = items(&topology["links"]).iter();
         let relayed =
-            links.filter(|link| path_kinds(link).is_empty() && !items(&link["paths"]).is_empty());
+            links.filter(|link| path_reports(link).is_empty() && !items(&link["paths"]).is_empty());
         let index_of = |link: &Value| self.index_of(link["key"].as_str()?);
         relayed.filter_map(index_of).collect()
     }
 
-    fn link_claims(&self, replies: &Replies) -> LinkClaims<Path> {
+    /// The path of each link, and the places that its 2 ends tell.
+    fn link_claims(&self, replies: &Replies) -> (LinkClaims<Path>, LinkPlaces) {
         let viewer = self.viewer.pubkey.as_str();
         let mut claims = LinkClaims::new();
+        let mut places = LinkPlaces::new();
         for link in items(&replies.topology["links"]) {
             let Some(key) = link["key"].as_str() else {
                 continue;
             };
-            let paths = path_kinds(link);
+            let paths = path_reports(link);
             let is_quiet = self
                 .index_of(key)
                 .is_none_or(|index| self.is_quiet_at(index));
@@ -683,6 +686,7 @@ impl LiveTopology {
                 && !is_quiet
             {
                 claims.hear(viewer, key, path);
+                hear_places(&mut places, (viewer, key), &paths);
             }
         }
         let told = replies
@@ -693,9 +697,10 @@ impl LiveTopology {
             let other = link.peer.to_string();
             if let Some(path) = path_of_kinds(&link.paths) {
                 claims.hear(teller, &other, path);
+                hear_places(&mut places, (teller, &other), &link.paths);
             }
         }
-        claims
+        (claims, places)
     }
 
     fn events(&self) -> Vec<Event> {
@@ -746,20 +751,47 @@ fn path_name(path: Path) -> &'static str {
     }
 }
 
+/// The place that the ends of a link tell for each of its kinds of path. It lives for one round,
+/// and the links of the replies bound it.
+type LinkPlaces = HashMap<((String, String), PathKind), Place>;
+
+/// Where the 2 ends tell different places, the nearer one holds: an end that knows the subnet of
+/// the other knows more than one that does not.
+fn hear_places(places: &mut LinkPlaces, (one, two): (&str, &str), paths: &[PathReport]) {
+    let ends = (one.min(two).to_owned(), one.max(two).to_owned());
+    for told in paths {
+        let Some(place) = told.place else {
+            continue;
+        };
+        let heard = places.entry((ends.clone(), told.path)).or_insert(place);
+        *heard = place.min(*heard);
+    }
+}
+
+/// The kind whose place the box of `path` shows: of the pair, its direct half.
+fn kind_shown(path: Path) -> PathKind {
+    match path {
+        Path::Udp | Path::UdpRelay => PathKind::Udp,
+        Path::Webrtc => PathKind::Webrtc,
+        Path::Relay => PathKind::Relay,
+    }
+}
+
 /// The direct paths of a link of the engine: a path through others is none.
-fn path_kinds(link: &Value) -> Vec<PathKind> {
+fn path_reports(link: &Value) -> Vec<PathReport> {
     let open = items(&link["paths"]).iter();
-    open.filter_map(|path| PathKind::deserialize(path).ok())
+    open.filter_map(|path| PathReport::deserialize(path).ok())
         .collect()
 }
 
-fn path_of_kinds(paths: &[PathKind]) -> Option<Path> {
-    let is_udp = paths.contains(&PathKind::Udp);
-    let is_relay = paths.contains(&PathKind::Relay);
+fn path_of_kinds(paths: &[PathReport]) -> Option<Path> {
+    let has = |kind| paths.iter().any(|told| told.path == kind);
+    let is_udp = has(PathKind::Udp);
+    let is_relay = has(PathKind::Relay);
     if is_udp && is_relay {
         return Some(Path::UdpRelay);
     }
-    paths.first().map(|kind| match kind {
+    paths.first().map(|told| match told.path {
         PathKind::Udp => Path::Udp,
         PathKind::Webrtc => Path::Webrtc,
         PathKind::Relay => Path::Relay,
@@ -878,7 +910,8 @@ mod tests {
 
     /// The link of the engine that stands for the `path` of a roster row.
     fn open_link(row: &Value) -> Value {
-        let split = |path: &str| -> Value { path.split('+').collect() };
+        let split =
+            |path: &str| -> Value { path.split('+').map(|kind| json!({"path": kind})).collect() };
         let paths = row["path"].as_str().map(split);
         json!({"key": row["pubkey"], "paths": paths})
     }
@@ -971,7 +1004,7 @@ mod tests {
                 {"pubkey": ME, "endpoint": "me"},
             ],
             "links": [
-                {"key": ALICE, "endpoint": "ea", "paths": ["relay"]},
+                {"key": ALICE, "endpoint": "ea", "paths": [{"path": "relay"}]},
                 {"endpoint": "eb", "pinned": true},
             ],
         });
@@ -998,7 +1031,7 @@ mod tests {
         let report = |peer: Option<&str>| -> TelemetryReport {
             let links: Vec<Value> = peer
                 .into_iter()
-                .map(|peer| json!({"peer": peer, "paths": ["relay"]}))
+                .map(|peer| json!({"peer": peer, "paths": [{"path": "relay"}]}))
                 .collect();
             serde_json::from_value(json!({"tasks": [], "cut": false, "links": links}))
                 .expect("a report")
@@ -1054,8 +1087,8 @@ mod tests {
     fn the_links_of_the_screen_are_the_open_paths_and_the_round_trip_of_the_engine() {
         let mut replies = replies(&[row("alice", ALICE, "udp"), row("bob", BOB, "udp")]);
         replies.topology = json!({"links": [
-            {"key": ALICE, "paths": ["udp", "multihop", "relay"], "rtt_ms": 7, "pinned": false},
-            {"key": BOB, "paths": ["multihop"], "pinned": false},
+            {"key": ALICE, "paths": [{"path": "udp"}, {"path": "multihop"}, {"path": "relay"}], "rtt_ms": 7, "pinned": false},
+            {"key": BOB, "paths": [{"path": "multihop"}], "pinned": false},
         ]});
         replies.pings = pings_of(&json!({"peers": [
             {"nickname": "alice", "rtt_ms": 90}, {"nickname": "bob", "rtt_ms": 40},
@@ -1092,8 +1125,8 @@ mod tests {
                 {"pubkey": BOB, "endpoint": "eb"},
             ],
             "links": [
-                {"key": ALICE, "endpoint": "ea", "paths": ["udp", "multihop"], "pinned": true},
-                {"key": BOB, "endpoint": "eb", "paths": ["multihop"], "pinned": true},
+                {"key": ALICE, "endpoint": "ea", "paths": [{"path": "udp"}, {"path": "multihop"}], "pinned": true},
+                {"key": BOB, "endpoint": "eb", "paths": [{"path": "multihop"}], "pinned": true},
             ],
         });
         let snapshot = tracker().snapshot(&replies, &at(0));
@@ -1111,7 +1144,7 @@ mod tests {
         let direct = replies(&[row("alice", ALICE, "udp")]);
         assert_eq!(tracker.snapshot(&direct, &at(0)).links.len(), 1, "drawn");
         let mut through = direct;
-        through.topology = json!({"links": [{"key": ALICE, "paths": ["multihop"]}]});
+        through.topology = json!({"links": [{"key": ALICE, "paths": [{"path": "multihop"}]}]});
         assert!(
             tracker.snapshot(&through, &at(2)).links.is_empty(),
             "alice did not answer, but this node reads its own link"
@@ -1234,6 +1267,8 @@ mod tests {
     fn asked(carl: (&Value, &[&str]), dora: (&Value, &[&str])) -> Replies {
         let mut replies = replies(&[row("carl", CARL, "udp"), row("dora", DORA, "udp")]);
         let report = |(tasks, paths): (&Value, &[&str]), other: &str| {
+            let paths = paths.iter().map(|path| json!({"path": path}));
+            let paths: Vec<Value> = paths.collect();
             let links = json!([{"peer": other, "paths": paths}]);
             serde_json::from_value(json!({"tasks": tasks, "cut": false, "links": links}))
                 .expect("a report of this shape is what a daemon sends")
