@@ -14,7 +14,7 @@ use crate::a2a::status_update_params::Progress;
 use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
 use crate::a2a::{TaskId, TaskState, Waiting};
 use crate::computer_kind::computer_kind;
-use crate::visibility::place_named;
+use crate::visibility;
 
 /// The most tasks in one reply, and the most that an asker keeps of one.
 pub(crate) const TASKS_MAX: usize = 64;
@@ -131,7 +131,7 @@ fn word_place<'de, Source: Deserializer<'de>>(
     deserializer: Source,
 ) -> Result<Option<Place>, Source::Error> {
     let told = Value::deserialize(deserializer)?;
-    Ok(told.as_str().and_then(place_named))
+    Ok(told.as_str().and_then(visibility::place_named))
 }
 
 /// What one node tells about itself.
@@ -207,7 +207,9 @@ fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
 type Open = (PathLabel, Option<u64>, Option<Place>);
 
 fn open_path(open: &PeerLinkPath) -> Open {
-    let place = open.place.and_then(|place| place_named(place.as_str()));
+    let place = open
+        .place
+        .and_then(|place| visibility::place_named(place.as_str()));
     (open.path, open.rtt_ms.map(u64::from), place)
 }
 
@@ -343,7 +345,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use agent_gossip_topology::topology::Computer;
+    use agent_gossip_topology::topology::{Computer, Place};
     use habilis_network::embed::PathLabel;
     use habilis_network::protocol::{
         AuthorKey, Identity, Mesh, MeshConfig, MeshId, MeshName, Nickname, Password, Seed,
@@ -396,6 +398,40 @@ mod tests {
             rtt_ms: None,
             place: None,
         }
+    }
+
+    #[test]
+    fn an_odd_round_trip_or_place_of_a_path_costs_that_field_only() {
+        let read = |path: serde_json::Value| -> PathReport {
+            serde_json::from_value(path).expect("the path is good")
+        };
+        let good = read(serde_json::json!({"path": "udp", "rtt_ms": 3, "place": "local"}));
+        assert_eq!(
+            (good.rtt_ms, good.place),
+            (Some(3), Some(Place::Local)),
+            "both are read"
+        );
+        for odd in [serde_json::json!("far"), serde_json::json!(-1)] {
+            let report = read(serde_json::json!({"path": "udp", "rtt_ms": odd, "place": odd}));
+            assert_eq!(report, told(PathKind::Udp), "{odd}");
+        }
+        let written = serde_json::to_string(&told(PathKind::Udp)).expect("it serializes");
+        assert_eq!(written, r#"{"path":"udp"}"#, "absent when not known");
+    }
+
+    #[test]
+    fn a_direct_path_keeps_its_round_trip_and_its_place() {
+        let open = [(PathLabel::Udp, Some(2), Some(Place::Network))];
+        let wanted = PathReport {
+            path: PathKind::Udp,
+            rtt_ms: Some(2),
+            place: Some(Place::Network),
+        };
+        assert_eq!(
+            direct_paths(&open),
+            Some(vec![wanted]),
+            "as the engine told"
+        );
     }
 
     #[test]

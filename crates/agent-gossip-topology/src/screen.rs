@@ -622,7 +622,7 @@ mod tests {
     use crate::pane::Pane;
     use crate::panels::{state_text, tasks_of};
     use crate::source::Source;
-    use crate::topology::{Event as LogEvent, Link, Path, Topology};
+    use crate::topology::{Event as LogEvent, Link, Path, Place, Topology};
 
     /// The screen of the mock at `step` of its story, with its first gossip.
     fn shown_at(step: i32) -> Shown {
@@ -2356,6 +2356,43 @@ mod tests {
         shown.set_selected(Some(3));
         shown.show_full(Some(Kind::Tasks));
         assert_eq!(places(&shown, size), kept, "another box fills the window");
+    }
+
+    #[test]
+    fn a_change_of_place_redraws_the_box_and_moves_no_card() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let base = mock::at(60, 9);
+        shown.set_selected(Some(1));
+        let mut seen = Vec::new();
+        for place in [None, Some(Place::Local), Some(Place::Internet)] {
+            let mut topology = base.clone();
+            for link in &mut topology.links {
+                link.place = place;
+            }
+            put(&shown, topology);
+            seen.push((places(&shown, size), frame(&shown, size)));
+        }
+        let drawn = |word: &str| -> Vec<bool> {
+            let has_word = |rows: &[String]| rows.iter().any(|row| row.contains(word));
+            seen.iter().map(|(_, rows)| has_word(rows)).collect()
+        };
+        assert_eq!(
+            drawn("local│"),
+            [false, true, false],
+            "the box is drawn again, with what holds now"
+        );
+        assert_eq!(
+            drawn("internet│"),
+            [false, false, true],
+            "and nothing of the place before stays"
+        );
+        for (cards, _) in &seen {
+            assert_eq!(
+                cards, &seen[0].0,
+                "the room of a box is there from the start"
+            );
+        }
     }
 
     #[test]

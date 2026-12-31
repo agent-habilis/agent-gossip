@@ -590,8 +590,10 @@ COMMANDS
                     read the peer's derived shared-state / meta document
                 mesh/telemetry.get
                     what the screen of `topology` asks: the peer's own
-                    tasks, named by a one-way digest, direct links, and
-                    the kind of its computer, when it knows
+                    tasks, named by a one-way digest, direct links with
+                    the round trip and the place (local, network or
+                    internet) of each path, and the kind of its computer.
+                    What the peer does not know is absent. No address
               Mutating global ops (mesh/state.merge, mesh/meta.merge) and
               broadcast SendMessage are refused. --params overrides --text /
               --task-id / --label with a raw JSON-RPC params object.

@@ -871,7 +871,7 @@ fn items(value: &Value) -> &[Value] {
 mod tests {
     use std::time::Duration;
 
-    use agent_gossip_topology::topology::{Actor, Path, Snapshot, TaskState, Topology};
+    use agent_gossip_topology::topology::{Actor, Path, Place, Snapshot, TaskState, Topology};
     use chrono::FixedOffset;
     use serde_json::{Value, json};
 
@@ -1081,6 +1081,86 @@ mod tests {
             None,
             "both ends say that it is gone"
         );
+    }
+
+    /// The path and the place of the link between alice and bob, when alice tells `alices` and bob
+    /// tells `bobs`. The path is the one of alice, whose key is the lower.
+    fn link_of_two(
+        tracker: &mut LiveTopology,
+        alices: &Value,
+        bobs: &Value,
+    ) -> Option<(Path, Option<Place>)> {
+        // A link of a report names a whole key.
+        let (alice, bob) = ("1".repeat(64), "2".repeat(64));
+        let mut replies = replies(&[row("alice", &alice, "udp"), row("bob", &bob, "udp")]);
+        let report = |other: &str, paths: &Value| -> TelemetryReport {
+            let links = json!([{"peer": other, "paths": paths}]);
+            serde_json::from_value(json!({"tasks": [], "cut": false, "links": links}))
+                .expect("a report of this shape is what a daemon sends")
+        };
+        replies.telemetry = [
+            (alice.clone(), report(&bob, alices)),
+            (bob.clone(), report(&alice, bobs)),
+        ]
+        .into();
+        let snapshot = tracker.snapshot(&replies, &at(0));
+        let between = snapshot.links.iter().find(|link| link.ends == (1, 2));
+        between.map(|link| (link.path, link.place))
+    }
+
+    #[test]
+    fn a_link_has_the_place_of_the_path_that_its_label_shows() {
+        let udp = json!({"path": "udp", "place": "local"});
+        let relay = json!({"path": "relay", "place": "internet"});
+        let cases = [
+            (json!([udp]), Path::Udp, Some(Place::Local)),
+            (json!([relay]), Path::Relay, Some(Place::Internet)),
+            // The direct half speaks for the pair, in either order.
+            (json!([relay, udp]), Path::UdpRelay, Some(Place::Local)),
+            (json!([{"path": "udp"}, relay]), Path::UdpRelay, None),
+            (json!([{"path": "udp"}]), Path::Udp, None),
+        ];
+        for (told, path, place) in cases {
+            let link = link_of_two(&mut tracker(), &told, &json!([]));
+            assert_eq!(link, Some((path, place)), "with the paths {told}");
+        }
+    }
+
+    #[test]
+    fn of_the_places_that_the_two_ends_tell_the_nearer_one_holds() {
+        let at_place = |place: Option<&str>| json!([{"path": "udp", "place": place}]);
+        let cases = [
+            (Some("internet"), Some("network"), Some(Place::Network)),
+            (Some("network"), Some("internet"), Some(Place::Network)),
+            (Some("network"), Some("local"), Some(Place::Local)),
+            (Some("local"), Some("internet"), Some(Place::Local)),
+            (None, Some("internet"), Some(Place::Internet)),
+            (Some("internet"), None, Some(Place::Internet)),
+            (Some("the moon"), Some("network"), Some(Place::Network)),
+            (None, None, None),
+        ];
+        for (alices, bobs, wanted) in cases {
+            let link = link_of_two(&mut tracker(), &at_place(alices), &at_place(bobs));
+            assert_eq!(
+                link,
+                Some((Path::Udp, wanted)),
+                "alice sees {alices:?}, bob {bobs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_place_follows_what_the_ends_tell_now() {
+        let mut tracker = tracker();
+        let at_place = |place: &str| json!([{"path": "udp", "place": place}]);
+        for (told, wanted) in [("internet", Place::Internet), ("network", Place::Network)] {
+            let link = link_of_two(&mut tracker, &at_place(told), &at_place(told));
+            assert_eq!(
+                link,
+                Some((Path::Udp, Some(wanted))),
+                "{told} takes over from what an earlier round read"
+            );
+        }
     }
 
     #[test]
