@@ -171,7 +171,8 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
         SELECTED
     } else if is_dim {
         Color::BrightBlack
-    } else if is_observer {
+    } else if is_observer && focus.is_none() {
+        // Beside a selected card, a card in a color of its own looks selected too.
         Color::BrightBlue
     } else if peer.quiet.is_some() {
         Color::BrightYellow

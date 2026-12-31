@@ -1756,6 +1756,65 @@ mod tests {
     }
 
     #[test]
+    fn the_observer_has_its_color_only_while_no_peer_is_selected() {
+        const DIM: u8 = 2;
+        let size = (120, 200);
+        let shown = shown_at(60);
+        let scene = shown.scene(size);
+        let is_linked = |one, two| {
+            let mut ends = scene.topology.links.iter().map(|link| link.ends);
+            ends.any(|ends| ends == (one, two) || ends == (two, one))
+        };
+        let peers = scene.topology.peers.len();
+        let linked = (1..peers).find(|peer| is_linked(0, *peer));
+        let linked = linked.expect("the mock links this node to a peer");
+        let apart = (1..peers).find(|peer| !is_linked(0, *peer));
+        let apart = apart.expect("the mock has a peer with no link to this node");
+        let far = (1..peers).find(|peer| *peer != apart && !is_linked(apart, *peer));
+        let far = far.expect("the mock has 2 peers with no link between them");
+        // The color and the dimness of the left border of a card.
+        let border = |selected, peer| {
+            shown.set_selected(selected);
+            let buffer = paint(&shown, size);
+            let drawn = shown.scene(size);
+            let mut cards = drawn.layout.cards.iter();
+            let card = cards
+                .find(|card| card.peer == peer)
+                .expect("each peer has a card");
+            let at = (card.top + 1 - drawn.offset + 2) * size.0 + card.left + 2;
+            let at = usize::try_from(at).expect("the card is in the window");
+            (buffer.fg[at], buffer.attrs[at] & DIM != 0)
+        };
+        let alone = border(None, 0);
+        let selected = border(Some(0), 0);
+        let dimmed = border(Some(apart), far);
+        let beside = border(Some(linked), 0);
+        assert_eq!(
+            beside,
+            border(Some(0), linked),
+            "a linked observer is as any linked peer"
+        );
+        assert_ne!(beside.0, alone.0, "one card looks selected");
+        assert!(!beside.1, "a linked card is not dim");
+        assert!(dimmed.1, "the peer with no link to the selected one is dim");
+        assert_eq!(
+            border(Some(apart), 0),
+            dimmed,
+            "an unlinked observer is as any unlinked peer"
+        );
+        assert_ne!(
+            selected, alone,
+            "a selected observer has the color of the selection"
+        );
+        assert_eq!(
+            selected,
+            border(Some(linked), linked),
+            "as any selected peer"
+        );
+        assert_eq!(border(None, 0), alone, "the color comes back");
+    }
+
+    #[test]
     fn the_border_tells_the_observer_and_a_quiet_peer_from_the_others() {
         let size = (120, 90);
         let shown = shown_at(60);
