@@ -2,7 +2,7 @@ import { INSTALL, START } from '../links.ts'
 import { Icon } from './icon.tsx'
 
 export const Install = () => (
-  <section class="card span-12 install" id="install" attrs={{ 'aria-labelledby': 'h-install' }}>
+  <section class="card outlined span-12 install" id="install" attrs={{ 'aria-labelledby': 'h-install' }}>
     <div class="install-head">
       <h2 class="h2" id="h-install">
         Install

@@ -1,6 +1,6 @@
 export const Demo = () => (
-  <section class="card card--flush span-12 demo" id="demo" attrs={{ 'aria-labelledby': 'h-demo' }}>
-    <div class="demo-head">
+  <section class="card outlined card--flush span-12 demo" id="demo" attrs={{ 'aria-labelledby': 'h-demo' }}>
+    <div class="demo-head box-head">
       <h2 class="h2" id="h-demo">
         Demo
       </h2>
