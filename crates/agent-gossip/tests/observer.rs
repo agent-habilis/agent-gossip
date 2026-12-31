@@ -453,6 +453,10 @@ fn a_screen_refused_for_its_password_says_why_and_no_more() {
     let mut command = Command::new(bin());
     command.args(["topology", &mesh, "--password-stdin"]);
     command.stdin(Stdio::piped());
+    // With a backtrace on, as in CI, the error has its stack after the message.
+    command
+        .env("RUST_BACKTRACE", "0")
+        .env_remove("RUST_LIB_BACKTRACE");
     let mut screen = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
