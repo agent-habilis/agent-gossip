@@ -2520,8 +2520,8 @@ mod tests {
         shown.select(size, 1);
         let footer = footer_of(&shown, size);
         assert!(footer.contains("o: open pane"), "{footer}");
-        let pressed = press(&shown, KeyCode::Char('o'), size);
-        assert!(pressed.is_continue(), "the key never quits");
+        let on_selected = press(&shown, KeyCode::Char('o'), size);
+        assert!(on_selected.is_continue(), "the key never quits");
         assert_eq!(asked.borrow().len(), 1, "1 key press, 1 request");
         assert_eq!(shown.scene(size).selected, Some(1), "it stays selected");
     }
@@ -2554,6 +2554,18 @@ mod tests {
         topology
     }
 
+    /// A line that ends at the card of `peer` ends right above or below it.
+    fn assert_on_border(layout: &Layout, peer: usize, row: i32) {
+        let mut cards = layout.cards.iter();
+        let card = cards
+            .find(|card| card.peer == peer)
+            .expect("a line starts at a placed peer");
+        assert!(
+            row == card.top - 1 || row == card.top + card.height,
+            "a line stops short of the border at row {row}: {card:?}"
+        );
+    }
+
     #[test]
     fn a_card_has_a_row_for_what_its_peer_tells_and_no_dash() {
         let size = (150, 200);
@@ -2583,16 +2595,8 @@ mod tests {
                 let last = route.points[route.points.len() - 1];
                 assert_touches(&layout, route, (route.ends.0, route.points[0]), width);
                 assert_touches(&layout, route, (route.ends.1, last), width);
-                for (peer, (_, row)) in [(route.ends.0, route.points[0]), (route.ends.1, last)] {
-                    let mut cards = layout.cards.iter();
-                    let card = cards
-                        .find(|card| card.peer == peer)
-                        .expect("a line starts at a placed peer");
-                    assert!(
-                        row == card.top - 1 || row == card.top + card.height,
-                        "a line stops short of the border at {width}: {route:?} {card:?}"
-                    );
-                }
+                assert_on_border(&layout, route.ends.0, route.points[0].1);
+                assert_on_border(&layout, route.ends.1, last.1);
             }
         }
     }
