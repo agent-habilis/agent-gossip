@@ -13,7 +13,7 @@ use visage_tui::tui::layout;
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph;
-use crate::layout::{Card, Layout, Placement, Point, label_columns};
+use crate::layout::{Card, Layout, Placement, Point, label_columns, label_rows};
 use crate::pane::Pane;
 use crate::panels::{
     BOX_PADDING, Footer, Kind, PANEL, Room, Selected, events_of, footer, gossip_pill, log,
@@ -408,8 +408,9 @@ impl Scene {
             .boxes(&self.topology, &links)
             .iter()
             .any(|(at, label)| {
-                let path = self.topology.links[self.layout.routes[*at].link].path;
-                label_columns(path, label).contains(&column) && (row - label.row).abs() <= 1
+                let link = &self.topology.links[self.layout.routes[*at].link];
+                label_columns(link, label).contains(&column)
+                    && label_rows(link, label).contains(&row)
             });
         let mut cards = self.layout.cards.iter();
         cards
@@ -616,7 +617,7 @@ mod tests {
 
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
     use crate::graph::PEER;
-    use crate::layout::{Card, Label, Layout, Route, label_columns};
+    use crate::layout::{Card, Label, Layout, Route, label_columns, label_rows};
     use crate::mock::{self, Mock};
     use crate::pane::Pane;
     use crate::panels::{state_text, tasks_of};
@@ -773,15 +774,16 @@ mod tests {
         let with_one = boxes.iter().map(|(at, _)| layout.routes[*at].link);
         let with_one: BTreeSet<usize> = with_one.collect();
         assert_eq!(with_one, links, "a box for each link of {peer} at {width}");
-        let columns =
-            |at: usize, label| label_columns(topology.links[layout.routes[at].link].path, label);
+        let link = |at: usize| &topology.links[layout.routes[at].link];
+        let columns = |at, label| label_columns(link(at), label);
         for (at, label) in &boxes {
             let own = columns(*at, label);
             assert!(
                 own.start >= 0 && own.end <= width,
                 "a box that the window cuts: {label:?}"
             );
-            let rows = label.row - 1..label.row + 2;
+            let rows = label_rows(link(*at), label);
+            let rows = *rows.start()..rows.end() + 1;
             let card = layout.cards.iter().find(|card| {
                 let is_level = card.top < rows.end && rows.start < card.top + card.height;
                 is_level && card.left < own.end && own.start < card.left + card.width
@@ -789,7 +791,8 @@ mod tests {
             assert!(card.is_none(), "{label:?} is on {card:?}");
             let other = boxes.iter().find(|(other, theirs)| {
                 let theirs_columns = columns(*other, theirs);
-                let is_level = (theirs.row - label.row).abs() < 3;
+                let their_rows = label_rows(link(*other), theirs);
+                let is_level = *their_rows.start() < rows.end && rows.start <= *their_rows.end();
                 other != at
                     && is_level
                     && theirs_columns.start < own.end
@@ -834,7 +837,7 @@ mod tests {
             let layout = Layout::new(&mesh, width);
             let boxes = layout.boxes(&mesh, &BTreeSet::from([0]));
             let label = boxes[0].1;
-            let columns = label_columns(Path::Relay, &label);
+            let columns = label_columns(&mesh.links[layout.routes[boxes[0].0].link], &label);
             assert_eq!(
                 label.column,
                 i32::midpoint(columns.start, columns.end),
@@ -905,8 +908,9 @@ mod tests {
             });
             on_card
                 || boxes.iter().any(|(at, label)| {
-                    let path = scene.topology.links[scene.layout.routes[*at].link].path;
-                    label_columns(path, label).contains(&column) && (row - label.row).abs() <= 1
+                    let link = &scene.topology.links[scene.layout.routes[*at].link];
+                    label_columns(link, label).contains(&column)
+                        && label_rows(link, label).contains(&row)
                 })
         };
         let routes = &scene.layout.routes;
@@ -957,10 +961,9 @@ mod tests {
         let boxes = layout.boxes(topology, &links).into_iter();
         let on_one = boxes.filter(|(at, label)| {
             let own = &layout.routes[*at];
-            let columns = label_columns(topology.links[own.link].path, label);
-            let is_on = |route: &&Route| {
-                (label.row - 1..=label.row + 1).any(|row| route.covers(&columns, row))
-            };
+            let columns = label_columns(&topology.links[own.link], label);
+            let rows = label_rows(&topology.links[own.link], label);
+            let is_on = |route: &&Route| rows.clone().any(|row| route.covers(&columns, row));
             lit.iter()
                 .any(|route| route.link != own.link && is_on(route))
         });
@@ -976,7 +979,7 @@ mod tests {
 
     /// The links with no place off the other lines of their peer, on any part of their line: in
     /// most, two sideways lines are a row apart, and a box is 3 rows.
-    const NO_PLACE: [&str; 34] = [
+    const NO_PLACE: [&str; 35] = [
         "mesh 4@120 peer 3 link 5",
         "mesh 4@80 peer 3 link 5",
         "mesh 5@120 peer 4 link 9",
@@ -1005,6 +1008,7 @@ mod tests {
         "mesh 9@60 peer 8 link 34",
         "mesh 9@80 peer 6 link 18",
         "mesh 9@80 peer 7 link 31",
+        "mock 20@120 peer 1 link 4",
         "mock 20@120 peer 4 link 7",
         "mock 20@80 peer 1 link 4",
         "mock 9@120 peer 4 link 7",
@@ -1100,7 +1104,7 @@ mod tests {
             usize::try_from(at).expect("a cell")
         };
         let link = &scene.topology.links[route.link];
-        let columns = label_columns(link.path, &label);
+        let columns = label_columns(link, &label);
         let cells =
             |down: i32| buffer.chars[cell(columns.start, down)..cell(columns.end, down)].concat();
         let inner = usize::try_from(columns.end - columns.start - 2).expect("a name");
@@ -1118,14 +1122,16 @@ mod tests {
         };
         assert_eq!(cells(row - 1), border('╭', top, '╮'), "{route:?}");
         let name = link.path.label();
+        let texts = inner - 2;
         assert_eq!(
             cells(row),
-            format!("{left}\u{f0318} {name}{right}"),
+            format!("{left}\u{f0318} {name:<texts$}{right}"),
             "{route:?}"
         );
         let icon = cell(columns.start + 1, row);
         assert!(buffer.attrs[icon] & 2 != 0, "an icon is dim: {route:?}");
-        assert_eq!(cells(row + 1), border('╰', bottom, '╯'), "{route:?}");
+        let last_row = *label_rows(link, &label).end();
+        assert_eq!(cells(last_row), border('╰', bottom, '╯'), "{route:?}");
         // The end of a line has its color; a line that moves has dots of another.
         let (end, last) = route.points[route.points.len() - 1];
         let wanted = buffer.fg[cell(end, last)];
@@ -2327,6 +2333,7 @@ mod tests {
             meshed.links.push(Link {
                 ends,
                 path: Path::Relay,
+                place: None,
                 sender: None,
             });
         }
@@ -2595,8 +2602,9 @@ mod tests {
                 let cell = (left + 19, top - 1);
                 let boxes = scene.layout.boxes(&scene.topology, &links);
                 let is_named = boxes.iter().any(|(at, label)| {
-                    let path = scene.topology.links[scene.layout.routes[*at].link].path;
-                    label_columns(path, label).contains(&cell.0) && (cell.1 - label.row).abs() <= 1
+                    let link = &scene.topology.links[scene.layout.routes[*at].link];
+                    label_columns(link, label).contains(&cell.0)
+                        && label_rows(link, label).contains(&cell.1)
                 });
                 is_named.then_some(card)
             })
@@ -2910,6 +2918,7 @@ mod tests {
             .map(|(ends, path)| Link {
                 ends,
                 path: *path,
+                place: None,
                 sender: None,
             })
             .collect();

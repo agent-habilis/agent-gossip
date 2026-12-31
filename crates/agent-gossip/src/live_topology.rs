@@ -315,6 +315,7 @@ impl LiveTopology {
             harness: None,
             model: None,
             pane: None,
+            computer: None,
             reports_tasks: true,
             quiet: None,
             ping: None,
@@ -341,6 +342,7 @@ impl LiveTopology {
                 harness: meta(&member.key, "harness"),
                 model: meta(&member.key, "model"),
                 pane: pane_of(&member.key),
+                computer: None,
                 reports_tasks,
                 quiet,
                 ping,
@@ -606,6 +608,7 @@ impl LiveTopology {
             links.push(Link {
                 ends: (one.min(two), one.max(two)),
                 path,
+                place: None,
                 sender: None,
             });
         }
@@ -629,6 +632,7 @@ impl LiveTopology {
                 links.push(Link {
                     ends: indices,
                     path: seen.1,
+                    place: None,
                     sender: None,
                 });
             }

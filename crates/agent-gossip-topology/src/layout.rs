@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use visage_tui::tui::width;
 
-use crate::topology::{Link, Path, Topology};
+use crate::topology::{Computer, Link, Peer, Topology};
 use crate::widgets::{BOX_ROWS, BOX_SIDES};
 
 /// The border and one empty column, at both sides of a card.
 pub(crate) const CARD_SIDES: i32 = 4;
 /// The icon before each text, and a space.
 const ICON: i32 = 2;
+/// The columns of the longest ping or time of silence of a card, such as `quiet 99h`.
+const STATUS_WIDTH: usize = 9;
 /// The columns of the text in a card. The low end is for the status and the progress, which
 /// change all the time and must not move the cards. A longer text than the high end is cut.
 const CARD_TEXT: (i32, i32) = (10, 26);
@@ -105,10 +107,10 @@ impl Try {
     }
 }
 
-/// The routes that get a name box, and the path of each route.
+/// The routes that get a name box, and the link of each route.
 #[derive(Clone, Copy)]
 struct Boxing<'selection> {
-    paths: &'selection [Path],
+    links: &'selection [Link],
     named: &'selection BTreeSet<usize>,
 }
 
@@ -127,8 +129,9 @@ impl Route {
     /// The places for the name on each segment, the ones near its last end first. The line can
     /// join a box at any column inside it, so a box on a segment that goes down also slides
     /// sideways, the middle first.
-    fn places(&self, path: Path) -> Vec<Label> {
-        let length = i32::try_from(box_length(path)).unwrap_or(0);
+    fn places(&self, link: &Link) -> Vec<Label> {
+        let length = i32::try_from(box_length(link)).unwrap_or(0);
+        let below = i32::from(link.place.is_some());
         let middle = length / 2;
         let mut places = Vec::new();
         for pair in self.points.windows(2).rev() {
@@ -148,7 +151,7 @@ impl Route {
                 // A corner stays a row out of the box, and an end at a card can be in it.
                 let (top, bottom) = (from.1.min(to.1), from.1.max(to.1));
                 let first = top + 2 - i32::from(self.is_end((from.0, top)));
-                let last = bottom - 2 + i32::from(self.is_end((from.0, bottom)));
+                let last = bottom - 2 - below + i32::from(self.is_end((from.0, bottom)));
                 let mut lefts: Vec<i32> = (from.0 - length + 2..from.0).collect();
                 lefts.sort_by_key(|left| (left - (from.0 - middle)).abs());
                 let rows = ordered((first, last), is_to_the_end).into_iter();
@@ -160,8 +163,7 @@ impl Route {
 
     /// Whether it has a corner or an end under the box of `columns` at `label`, or runs along
     /// the line of that box.
-    fn is_under(&self, columns: &Range<i32>, label: Label) -> bool {
-        let rows = label.row - 1..=label.row + 1;
+    fn is_under(&self, columns: &Range<i32>, rows: RangeInclusive<i32>, label: Label) -> bool {
         let mut points = self.points.iter();
         let has_corner = points.any(|(column, row)| columns.contains(column) && rows.contains(row));
         let joint = label.column..label.column + 1;
@@ -230,10 +232,10 @@ impl Layout {
         topology: &Topology,
         links: &BTreeSet<usize>,
     ) -> Vec<(usize, Label)> {
-        let paths: Vec<Path> = self
+        let shown: Vec<Link> = self
             .routes
             .iter()
-            .map(|route| topology.links[route.link].path)
+            .map(|route| topology.links[route.link])
             .collect();
         let routes = self.routes.iter().enumerate();
         let named: BTreeSet<usize> = routes
@@ -241,12 +243,12 @@ impl Layout {
             .map(|(at, _)| at)
             .collect();
         let boxing = Boxing {
-            paths: &paths,
+            links: &shown,
             named: &named,
         };
         let mut open: Vec<(usize, Vec<Label>)> = named
             .iter()
-            .map(|at| (*at, self.routes[*at].places(paths[*at])))
+            .map(|at| (*at, self.routes[*at].places(&shown[*at])))
             .collect();
         // The ones with the fewest places take theirs first, and the ones that found none go before
         // those in the next try.
@@ -322,15 +324,16 @@ impl Layout {
         boxes: &[(usize, Label)],
         boxing: Boxing<'_>,
     ) -> Option<u8> {
-        let columns = label_columns(boxing.paths[at], &label);
+        let columns = label_columns(&boxing.links[at], &label);
         let near = columns.start - 1..columns.end + 1;
-        let rows = label.row - 1..=label.row + 1;
+        let rows = label_rows(&boxing.links[at], &label);
         if columns.start < 0 || columns.end > self.width || *rows.start() < 0 {
             return None;
         }
         let level = boxes.iter().filter_map(|(other, theirs)| {
-            let is_level = (theirs.row - label.row).abs() < BOX_ROWS;
-            is_level.then(|| label_columns(boxing.paths[*other], theirs))
+            let their_rows = label_rows(&boxing.links[*other], theirs);
+            let is_level = their_rows.start() <= rows.end() && rows.start() <= their_rows.end();
+            is_level.then(|| label_columns(&boxing.links[*other], theirs))
         });
         let mut is_beside_a_box = false;
         for theirs in level {
@@ -342,15 +345,14 @@ impl Layout {
         let is_on_card = |margin: i32| {
             self.cards.iter().any(|card| {
                 let bottom = card.top + card.height;
-                let is_level =
-                    card.top <= label.row + 1 + margin && label.row - 1 - margin < bottom;
+                let is_level = card.top <= rows.end() + margin && rows.start() - margin < bottom;
                 is_level && card.left < near.end && near.start < card.left + card.width
             })
         };
         let own = &self.routes[at];
         // Its own line only goes straight through.
         let is_own_clear = if label.is_flat {
-            !own.covers(&near, label.row - 1) && !own.covers(&near, label.row + 1)
+            !{ rows.clone() }.any(|row| row != label.row && own.covers(&near, row))
         } else {
             let left = near.start..label.column;
             let right = label.column + 1..near.end;
@@ -370,7 +372,7 @@ impl Layout {
         let is_crossed = others.iter().any(|(_, route)| goes_through(route, &near));
         let is_under_one = others
             .iter()
-            .any(|(_, route)| route.is_under(&columns, label));
+            .any(|(_, route)| route.is_under(&columns, rows.clone(), label));
         let hidden = match (is_crossed, is_under_one) {
             (false, _) => 0,
             (true, false) => 1,
@@ -396,21 +398,19 @@ impl Layout {
         at: usize,
     ) -> bool {
         let routes = self.routes.iter();
-        let paths: Vec<Path> = routes
-            .map(|route| topology.links[route.link].path)
-            .collect();
+        let shown: Vec<Link> = routes.map(|route| topology.links[route.link]).collect();
         let numbered = self.routes.iter().enumerate();
         let named = numbered.filter(|(_, route)| links.contains(&route.link));
         let named: BTreeSet<usize> = named.map(|(other, _)| other).collect();
         let boxing = Boxing {
-            paths: &paths,
+            links: &shown,
             named: &named,
         };
         let is_off = |label: &Label| {
             let cost = self.cost((at, *label), &[], boxing);
             cost.is_some_and(|cost| cost < ON_A_NAMED_LINE)
         };
-        self.routes[at].places(paths[at]).iter().any(is_off)
+        self.routes[at].places(&shown[at]).iter().any(is_off)
     }
 
     /// Takes the row for the progress off each card with no open task, and takes its lines on to
@@ -461,7 +461,8 @@ fn full_mesh(topology: &Topology) -> Topology {
         .map(|ends| Link {
             ends,
             // The widest name.
-            path: Path::UdpRelay,
+            path: crate::topology::Path::UdpRelay,
+            place: Some(crate::topology::Place::Internet),
             sender: None,
         })
         .collect();
@@ -489,16 +490,22 @@ struct Slot {
 }
 
 /// What a card had room for, from the first time that it was known.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a part of a card that arrives on its own"
+)]
 #[derive(Debug, Clone, Copy)]
 struct Has {
     harness: bool,
     model: bool,
     pane: bool,
+    computer: bool,
 }
 
 impl Slot {
     fn new(topology: &Topology, peer: usize) -> Self {
         let told = &topology.peers[peer];
+        let computer = shown_computer(told).is_some();
         Self {
             key: told.key.clone(),
             width: card_width(topology, peer),
@@ -507,6 +514,7 @@ impl Slot {
                 harness: told.harness.is_some(),
                 model: told.model.is_some(),
                 pane: told.open_pane().is_some(),
+                computer,
             },
         }
     }
@@ -517,13 +525,15 @@ impl Slot {
         let is_first = (now.is_observer && !self.is_observer)
             || (now.has.harness && !self.has.harness)
             || (now.has.model && !self.has.model)
-            || (now.has.pane && !self.has.pane);
+            || (now.has.pane && !self.has.pane)
+            || (now.has.computer && !self.has.computer);
         if is_first {
             *self = Self {
                 has: Has {
                     harness: self.has.harness || now.has.harness,
                     model: self.has.model || now.has.model,
                     pane: self.has.pane || now.has.pane,
+                    computer: self.has.computer || now.has.computer,
                 },
                 ..now
             };
@@ -821,7 +831,11 @@ fn card_width(topology: &Topology, peer: usize) -> i32 {
     let cells = cells.map(|text| width::string_width(text));
     // The icon of the pane is in the row of the nickname, a space after it.
     let icon = if peer.open_pane().is_some() { 2 } else { 0 };
-    let named = width::string_width(&name) + icon;
+    let mut named = width::string_width(&name) + icon;
+    // The longest ping or `quiet` text, a space and the icon of the computer.
+    if shown_computer(peer).is_some() {
+        named = named.max(STATUS_WIDTH + 2);
+    }
     let cells = i32::try_from(cells.fold(named, usize::max)).unwrap_or(i32::MAX);
     cells.clamp(CARD_TEXT.0, CARD_TEXT.1) + ICON + CARD_SIDES
 }
@@ -857,14 +871,25 @@ fn slid(lefts: &[i32], (column, row): Point) -> impl Iterator<Item = Label> {
     })
 }
 
-/// The columns of a box for the name of `path`.
-fn box_length(path: Path) -> usize {
-    path.label().len() + BOX_SIDES
+/// The computer that the card of `peer` shows. An observer runs no agent, so it shows none.
+pub(crate) fn shown_computer(peer: &Peer) -> Option<Computer> {
+    peer.computer.filter(|_| !peer.is_observer)
 }
 
-/// The columns that the box of `path` takes at `label`.
-pub(crate) fn label_columns(path: Path, label: &Label) -> Range<i32> {
-    label.left..label.left + i32::try_from(box_length(path)).unwrap_or(0)
+/// The columns of the box of `link`, as wide as the longer of its texts.
+fn box_length(link: &Link) -> usize {
+    let place = link.place.map_or(0, |place| place.label().len());
+    link.path.label().len().max(place) + BOX_SIDES
+}
+
+/// The columns that the box of `link` takes at `label`.
+pub(crate) fn label_columns(link: &Link, label: &Label) -> Range<i32> {
+    label.left..label.left + i32::try_from(box_length(link)).unwrap_or(0)
+}
+
+/// The rows that the box of `link` takes at `label`: the line goes through the second one.
+pub(crate) fn label_rows(link: &Link, label: &Label) -> RangeInclusive<i32> {
+    label.row - 1..=label.row + 1 + i32::from(link.place.is_some())
 }
 
 /// The rows between two lines of cards. All that goes through them is in here.

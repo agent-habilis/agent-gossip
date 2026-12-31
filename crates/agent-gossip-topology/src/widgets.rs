@@ -142,8 +142,8 @@ impl Pill {
 /// The cells of a name box that are not its name: the sides, the icon and the space after it.
 pub(crate) const BOX_SIDES: usize = 4;
 
-/// The rows of a name box.
-pub(crate) const BOX_ROWS: i32 = 3;
+/// The rows of a name box with a second line. One without it has 1 row less.
+pub(crate) const BOX_ROWS: i32 = 4;
 
 /// Where a line joins a name box.
 #[derive(Debug, Clone, Copy)]
@@ -154,40 +154,51 @@ pub(crate) enum Joint {
     Sides,
 }
 
-/// A text in a round box with no padding.
+/// An icon and a text in a round box with no padding, all of one color, and maybe a second line.
 pub(crate) fn name_box(
-    border: (Color, Attrs),
-    (icon_color, icon): (Color, char),
-    name: (Color, Attrs, &str),
+    color: Color,
+    first: (char, &str),
+    second: Option<(char, &str)>,
     joint: Joint,
 ) -> View {
-    let (color, attrs) = border;
-    let (name_color, name_attrs, value) = name;
-    let inner = BOX_SIDES - 2 + width::string_width(value);
+    let told = [Some(first), second];
+    let widths = told
+        .iter()
+        .flatten()
+        .map(|(_, value)| width::string_width(value));
+    let texts = widths.max().unwrap_or(0);
+    let inner = BOX_SIDES - 2 + texts;
     let edge = |left: char, joined: char, right: char| {
         let is_joined = |at| matches!(joint, Joint::Ends(joint) if joint == at);
         let middle = (0..inner).map(|at| if is_joined(at) { joined } else { '─' });
         let middle: String = middle.collect();
-        styled(color, attrs, &format!("{left}{middle}{right}"))
+        text(color, &format!("{left}{middle}{right}"))
     };
+    let line = |(icon, value): (char, &str), left: &str, right: &str| {
+        let padding = " ".repeat(texts - width::string_width(value));
+        row(
+            0,
+            vec![
+                text(color, left),
+                styled(color, Attrs::DIM, &format!("{icon} ")),
+                text(color, &format!("{value}{padding}")),
+                text(color, right),
+            ],
+        )
+    };
+    // The line of the connection joins the first line only.
     let (left, right) = match joint {
         Joint::Ends(_) => ("│", "│"),
         Joint::Sides => ("┤", "├"),
     };
-    let middle = row(
-        0,
-        vec![
-            styled(color, attrs, left),
-            styled(icon_color, Attrs::DIM, &format!("{icon} ")),
-            styled(name_color, name_attrs, value),
-            styled(color, attrs, right),
-        ],
-    );
+    let mut lines = vec![edge('╭', '┴', '╮'), line(first, left, right)];
+    lines.extend(second.map(|second| line(second, "│", "│")));
+    lines.push(edge('╰', '┬', '╯'));
     let rows = DivProps {
         flex_direction: FlexDirection::Column,
         ..DivProps::default()
     };
-    View::div(rows, vec![edge('╭', '┴', '╮'), middle, edge('╰', '┬', '╯')])
+    View::div(rows, lines)
 }
 
 pub(crate) fn bar(left: View, right: View) -> View {

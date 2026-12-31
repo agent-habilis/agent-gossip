@@ -28,6 +28,40 @@ impl Path {
     }
 }
 
+/// How far apart the two ends of a connection are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// On one computer.
+    Local,
+    /// On one network.
+    Network,
+    /// On two networks.
+    Internet,
+}
+
+impl Place {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Network => "network",
+            Self::Internet => "internet",
+        }
+    }
+}
+
+/// The kind of a computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Computer {
+    /// One with its screen, to carry.
+    Laptop,
+    /// One on a desk.
+    Desktop,
+    /// One in a tall case.
+    Tower,
+    /// One with no screen of its own.
+    Server,
+}
+
 /// All spans of time are in seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -43,6 +77,8 @@ pub struct Peer {
     pub model: Option<String>,
     /// The pane of its agent, when this screen can show it.
     pub pane: Option<Pane>,
+    /// The kind of the computer that it runs on, when it tells.
+    pub computer: Option<Computer>,
     /// A peer that does not answer does not tell its tasks, so the tasks that are listed can miss
     /// some of its own.
     pub reports_tasks: bool,
@@ -67,6 +103,8 @@ pub struct Link {
     pub ends: (usize, usize),
     /// How the two reach each other.
     pub path: Path,
+    /// How far apart the two are, when it is known.
+    pub place: Option<Place>,
     /// The end that an open task comes from. The task may go on to a peer behind the other end.
     pub sender: Option<usize>,
 }
@@ -406,6 +444,7 @@ mod tests {
             key: key.to_owned(),
             is_observer: false,
             pane: None,
+            computer: None,
             harness: None,
             model: None,
             reports_tasks: false,
@@ -418,6 +457,7 @@ mod tests {
         Link {
             ends: (one, two),
             path: Path::Udp,
+            place: None,
             sender: Some(one),
         }
     }
@@ -514,6 +554,7 @@ mod tests {
         let link = |other| Link {
             ends: (0, other),
             path: Path::Udp,
+            place: None,
             sender: None,
         };
         let snapshot = Snapshot {

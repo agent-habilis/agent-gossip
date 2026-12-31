@@ -1,7 +1,7 @@
 use crate::pane::Pane;
 use crate::source::Source;
 use crate::topology::{
-    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState, Topology,
+    Actor, Computer, Event, EventKind, Link, Path, Peer, Place, Snapshot, Task, TaskState, Topology,
 };
 
 /// The steps of the story, one for each second of it. Then it starts again.
@@ -67,6 +67,20 @@ const LINKS: [(usize, usize, Path); 28] = [
     (12, 19, Path::Udp),
     (2, 13, Path::Relay),
 ];
+
+/// The kind and the network of each computer of the mock.
+const COMPUTERS: [(Option<Computer>, u8); 5] = [
+    (Some(Computer::Laptop), 0),
+    (Some(Computer::Desktop), 0),
+    (Some(Computer::Server), 1),
+    (Some(Computer::Tower), 0),
+    // One that does not tell its kind.
+    (None, 1),
+];
+/// The computer that each peer runs on, by index in [`COMPUTERS`].
+const RUNS_ON: [usize; 20] = [0, 0, 0, 1, 2, 1, 3, 2, 4, 4, 4, 1, 3, 2, 0, 3, 2, 1, 3, 4];
+/// The connection whose place is not known.
+const NO_PLACE: (usize, usize) = (1, 5);
 
 /// The sender, the receiver, the label, the first step, the last one, and how each task
 /// ends.
@@ -193,6 +207,7 @@ fn gossip(step: i32, size: usize) -> Topology {
         model: optional(model),
         // Every other agent runs in a pane, so that a screen shows both kinds of card.
         pane: (place % 2 == 1).then(|| mock_pane(place)).flatten(),
+        computer: COMPUTERS[RUNS_ON[place]].0,
         reports_tasks: true,
         quiet: silence(place, step),
         ping: None,
@@ -210,6 +225,7 @@ fn gossip(step: i32, size: usize) -> Topology {
         Some(Link {
             ends: (one, two),
             path,
+            place: place_of(one, two),
             sender: None,
         })
     });
@@ -225,6 +241,19 @@ fn gossip(step: i32, size: usize) -> Topology {
     topology.mark_flow();
     ping(&mut topology, step);
     topology
+}
+
+fn place_of(one: usize, two: usize) -> Option<Place> {
+    let (first, second) = (RUNS_ON[one], RUNS_ON[two]);
+    ((one, two) != NO_PLACE).then(|| {
+        if first == second {
+            Place::Local
+        } else if COMPUTERS[first].1 == COMPUTERS[second].1 {
+            Place::Network
+        } else {
+            Place::Internet
+        }
+    })
 }
 
 /// For how long the peer at `place` is silent.

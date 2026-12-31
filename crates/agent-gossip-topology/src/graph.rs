@@ -6,10 +6,10 @@ use visage_tui::{
     AlignItems, Animation, Attrs, Border, Color, DivProps, FlexDirection, Position, View, Wire,
 };
 
-use crate::layout::{CARD_SIDES, Card, Label, Layout, Route};
+use crate::layout::{CARD_SIDES, Card, Label, Layout, Route, shown_computer};
 use crate::panels::{SIDES, dots};
-use crate::topology::{Link, Peer, Topology};
-use crate::widgets::{BOX_ROWS, Joint, SELECTED, flexible, name_box, row, styled, text};
+use crate::topology::{Computer, Link, Peer, Place, Topology};
+use crate::widgets::{Joint, SELECTED, flexible, name_box, row, styled, text};
 
 /// The selected peer, its links, and the peers at their other ends.
 struct Focus {
@@ -69,7 +69,7 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
         let boxes = layout.boxes(topology, &focus.links).into_iter();
         views.extend(boxes.map(|(at, label)| {
             let link = &topology.links[layout.routes[at].link];
-            link_label(label, link)
+            link_label(label, link, computer_of(topology, link))
         }));
     }
     let cards = layout.cards.iter();
@@ -109,18 +109,46 @@ enum Light {
     Dim,
 }
 
-/// The name of the path, in a box on its line, with the color of the line.
-fn link_label(label: Label, link: &Link) -> View {
+/// The computer of a connection on one computer: what either end tells of it.
+fn computer_of(topology: &Topology, link: &Link) -> Option<Computer> {
+    let (one, two) = link.ends;
+    topology.peers[one]
+        .computer
+        .or(topology.peers[two].computer)
+}
+
+fn computer_icon(computer: Option<Computer>) -> char {
+    match computer {
+        Some(Computer::Laptop) => '\u{f0322}',
+        Some(Computer::Desktop) => '\u{f01c4}',
+        Some(Computer::Tower) => '\u{f01c5}',
+        Some(Computer::Server) => '\u{f048b}',
+        None => '\u{f0379}',
+    }
+}
+
+fn place_icon(place: Place, computer: Option<Computer>) -> char {
+    match place {
+        Place::Local => computer_icon(computer),
+        Place::Network => '\u{f0317}',
+        Place::Internet => '\u{f01e7}',
+    }
+}
+
+/// The name of the path, and the place when it is known, in a box on its line, with the color of
+/// the line.
+fn link_label(label: Label, link: &Link, computer: Option<Computer>) -> View {
     let first = label.left;
     let joint = if label.is_flat {
         Joint::Sides
     } else {
         Joint::Ends(usize::try_from(label.column - first - 1).unwrap_or(0))
     };
-    let style = (SELECTED, Attrs::NONE);
-    let name = (SELECTED, Attrs::NONE, link.path.label());
-    let boxed = name_box(style, (SELECTED, LINK), name, joint);
-    at((first, label.row - BOX_ROWS / 2), boxed)
+    let place = link
+        .place
+        .map(|place| (place_icon(place, computer), place.label()));
+    let boxed = name_box(SELECTED, (LINK, link.path.label()), place, joint);
+    at((first, label.row - 1), boxed)
 }
 
 /// A line that moves shows who works for whom: from the sender to the other end.
@@ -209,7 +237,8 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
         PEER,
         styled(color, Attrs::BOLD, &format!("<{}>", peer.nickname)),
     );
-    if peer.open_pane().is_some() {
+    // A row with a dim icon at its right end.
+    let ended = |start: View, icon: char| {
         let inner = DivProps {
             flex_direction: FlexDirection::Row,
             gap: 1,
@@ -218,8 +247,11 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
             ..DivProps::default()
         };
         let color = if is_dim { Color::BrightBlack } else { color };
-        let icon = styled(color, Attrs::DIM, &PANE.to_string());
-        nickname = View::div(inner, vec![flexible(vec![nickname]), icon]);
+        let icon = styled(color, Attrs::DIM, &icon.to_string());
+        View::div(inner, vec![flexible(vec![start]), icon])
+    };
+    if peer.open_pane().is_some() {
+        nickname = ended(nickname, PANE);
     }
     let mut rows = vec![nickname];
     if peer.is_observer {
@@ -230,13 +262,17 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     }
     // This screen has no round trip to itself.
     if !is_viewer {
-        rows.push(if peer.quiet.is_some() {
+        let mut told = if peer.quiet.is_some() {
             // In a dim card nothing stands out.
             let yellow = if is_dim { color } else { Color::BrightYellow };
             line(QUIET, text(yellow, &status(peer)))
         } else {
             plain(PING, &status(peer))
-        });
+        };
+        if let Some(computer) = shown_computer(peer) {
+            told = ended(told, computer_icon(Some(computer)));
+        }
+        rows.push(told);
     }
     if let Some(percent) = topology.progress(card.peer) {
         rows.push(plain(TASKS, &dots(percent)));
