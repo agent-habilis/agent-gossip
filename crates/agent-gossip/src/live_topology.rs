@@ -1110,7 +1110,7 @@ mod tests {
                 "ts": 86_401},
             {"type": "msg", "pubkey": ALICE, "author": "alice", "body": "private", "self": false},
         ]);
-        for _ in 0..LOG_LINES * 2 {
+        for _ in 0..LOG_LINES * 10 {
             tracker.hear(&spoken);
         }
         let snapshot = tracker.snapshot(&peers, &at(1));
