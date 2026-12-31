@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use agent_gossip_topology::pane::Pane;
 use serde_json::Value;
+use uuid::Uuid;
 
 /// How long all that one focus asks of rex may take.
 const FOCUS_WAIT: Duration = Duration::from_secs(5);
@@ -17,6 +18,10 @@ const ANSWER_MAX: u64 = 4 << 20;
 const NO_PANE: &str = "rex shows no such pane";
 const NO_ANSWER: &str = "rex did not answer";
 const OTHER_SESSION: &str = "the pane is in another rex session";
+const NOT_SWITCHED: &str = "rex could not switch to that session";
+const NO_REMOTE: &str = "turn on Remote Control in Rex on this device";
+/// What rex says when an app takes no action of another client.
+const REFUSED: &str = "not accepting actions";
 
 /// The rex that the screen runs in, to show the pane of an agent.
 pub(super) struct RexFocus {
@@ -73,62 +78,132 @@ fn program_in(folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 
 /// Show the pane `target` to the user of the screen in the pane `own`.
 ///
-/// `rex focus` changes the window of the session of its pane, and the app keeps showing the session
-/// that it shows. So a pane of another session is not reported as shown.
+/// `rex focus` changes the window of the session of its pane, and an app keeps showing the session
+/// that it shows. So for a pane of another session, the app that owns the pane of the screen is told
+/// to go to it first. rex does not tell which app the user clicked in: the owner is the one whose
+/// size the pane follows.
 fn focus(program: &Path, (own, target): (Pane, Pane), until: Instant) -> Result<(), &'static str> {
-    let theirs = session_of(program, target, until).ok_or(NO_PANE)?;
-    let ours = session_of(program, own, until).ok_or(NO_ANSWER)?;
-    if theirs != ours {
-        return Err(OTHER_SESSION);
+    let theirs = block_of(program, target, until).ok_or(NO_PANE)?;
+    let ours = block_of(program, own, until).ok_or(NO_ANSWER)?;
+    if theirs.session != ours.session {
+        let app = ours.owner.filter(|owner| is_app(program, *owner, until));
+        go_to(program, app.ok_or(OTHER_SESSION)?, &theirs, until)?;
     }
     let block = target.to_string();
     let focused = answer_of(program, &["focus", &block, "--autostart=false"], until);
-    focused.map(drop).ok_or(NO_PANE)
+    focused.ok().map(drop).ok_or(NO_PANE)
 }
 
-fn session_of(program: &Path, pane: Pane, until: Instant) -> Option<String> {
+/// Tell the app `client`, and no other one, to show the window of `block`.
+fn go_to(program: &Path, client: Id, block: &Block, until: Instant) -> Result<(), &'static str> {
+    let client = client.text("client");
+    let session = format!("session_id={}", block.session.text("session"));
+    let window = format!("window_id={}", block.window.text("window"));
+    let words = [
+        "-C",
+        &client,
+        "do",
+        "session.select",
+        &session,
+        &window,
+        "--autostart=false",
+    ];
+    match answer_of(program, &words, until) {
+        Ok(_) => Ok(()),
+        Err(said) if said.contains(REFUSED) => Err(NO_REMOTE),
+        Err(_) => Err(NOT_SWITCHED),
+    }
+}
+
+/// An id of rex other than that of a block, parsed, so that no text of an answer goes back to rex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Id(Uuid);
+
+impl Id {
+    fn parse(kind: &str, value: &Value) -> Option<Self> {
+        let id = value.as_str()?.strip_prefix(kind)?.strip_prefix(':')?;
+        Uuid::try_parse(id).ok().map(Self)
+    }
+
+    fn text(self, kind: &str) -> String {
+        format!("{kind}:{}", self.0)
+    }
+}
+
+/// Where a block is.
+struct Block {
+    session: Id,
+    window: Id,
+    /// The client whose size it follows.
+    owner: Option<Id>,
+}
+
+fn block_of(program: &Path, pane: Pane, until: Instant) -> Option<Block> {
     let block = pane.to_string();
     let words = ["block", "inspect", &block, "--json", "--autostart=false"];
-    let answer = answer_of(program, &words, until)?;
-    let answer: Value = serde_json::from_slice(&answer).ok()?;
-    answer["session_id"].as_str().map(str::to_owned)
+    let answer = answer_of(program, &words, until).ok()?;
+    let answer: Value = serde_json::from_str(&answer).ok()?;
+    Some(Block {
+        session: Id::parse("session", &answer["session_id"])?,
+        window: Id::parse("window", &answer["block"]["window_id"])?,
+        owner: Id::parse("client", &answer["block"]["owner"]),
+    })
 }
 
-/// What rex printed, when it ended well before `until`. It gets no shell, no terminal and no input,
-/// and it is reaped.
-fn answer_of(program: &Path, words: &[&str], until: Instant) -> Option<Vec<u8>> {
-    use std::io::Read as _;
+/// Whether `client` is an app of rex that is connected: the other clients show nothing.
+fn is_app(program: &Path, client: Id, until: Instant) -> bool {
+    let client = client.text("client");
+    let words = ["client", "inspect", &client, "--json", "--autostart=false"];
+    let answer = answer_of(program, &words, until).ok();
+    let answer: Option<Value> = answer.and_then(|answer| serde_json::from_str(&answer).ok());
+    answer.is_some_and(|answer| {
+        let told = &answer["client"];
+        told["info"]["kind"] == "app" && told["connection_state"] == "connected"
+    })
+}
 
+/// What rex printed, when it ended well before `until`, and else what it said of its failure. It
+/// gets no shell, no terminal and no input, and it is reaped.
+fn answer_of(program: &Path, words: &[&str], until: Instant) -> Result<String, String> {
     let mut command = Command::new(program);
     // With the pane of the caller, rex finds only the blocks of its session.
     command.args(words).env_remove("REX_BLOCK");
-    command.stdin(Stdio::null()).stderr(Stdio::null());
-    let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
-    let printed = child.stdout.take()?.take(ANSWER_MAX);
-    // Read while it runs: more than a pipe holds would stop it.
-    let (told, answer) = mpsc::channel();
-    thread::spawn(move || {
-        let mut printed = printed;
-        let mut bytes = Vec::new();
-        if printed.read_to_end(&mut bytes).is_ok() {
-            let _ = told.send(bytes);
-        }
-    });
+    command.stdin(Stdio::null()).stderr(Stdio::piped());
+    let Ok(mut child) = command.stdout(Stdio::piped()).spawn() else {
+        return Err(String::new());
+    };
+    let printed = child.stdout.take().map(read_aside);
+    let complaint = child.stderr.take().map(read_aside);
+    let told = |answer: Option<mpsc::Receiver<String>>| {
+        let left = until.saturating_duration_since(Instant::now());
+        answer.and_then(|answer| answer.recv_timeout(left).ok())
+    };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                let left = until.saturating_duration_since(Instant::now());
-                return answer.recv_timeout(left).ok();
-            }
-            Ok(Some(_)) => return None,
+            Ok(Some(status)) if status.success() => return told(printed).ok_or_else(String::new),
+            Ok(Some(_)) => return Err(told(complaint).unwrap_or_default()),
             Ok(None) if Instant::now() < until => thread::sleep(LOOK_EVERY),
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(String::new());
             }
         }
     }
+}
+
+/// Read `pipe` while the program runs: more than a pipe holds would stop it.
+fn read_aside(pipe: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String> {
+    use std::io::Read as _;
+
+    let (told, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if pipe.take(ANSWER_MAX).read_to_end(&mut bytes).is_ok() {
+            let _ = told.send(String::from_utf8_lossy(&bytes).into_owned());
+        }
+    });
+    answer
 }
 
 #[cfg(test)]
@@ -145,6 +220,9 @@ mod tests {
     const HERE: &str = "block:00000000-0000-7000-8000-000000000002";
     const AWAY: &str = "block:00000000-0000-7000-8000-000000000003";
     const GONE: &str = "block:00000000-0000-7000-8000-000000000004";
+    const ONE: &str = "session:00000000-0000-7000-8000-00000000000a";
+    const TWO: &str = "session:00000000-0000-7000-8000-00000000000b";
+    const WINDOW: &str = "window:00000000-0000-7000-8000-00000000000c";
 
     fn pane(block: &str) -> Pane {
         Pane::parse(block).expect("the constant has the form of rex")
@@ -161,8 +239,8 @@ mod tests {
              echo \"$* REX_BLOCK=$REX_BLOCK\" >> \"$(dirname \"$0\")/calls\"\n\
              pad() {{ head -c 200000 /dev/zero | tr '\\0' x; }}\n\
              case \"$1 $3\" in\n\
-             'block {OWN}'|'block {HERE}') echo \"{{\\\"session_id\\\":\\\"a\\\",\\\"api\\\":\\\"$(pad)\\\"}}\" ;;\n\
-             'block {AWAY}') echo '{{\"session_id\":\"b\"}}' ;;\n\
+             'block {OWN}'|'block {HERE}') printf '{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\"}},\"api\":\"%s\"}}' \"$(pad)\" ;;\n\
+             'block {AWAY}') echo '{{\"session_id\":\"{TWO}\",\"block\":{{\"window_id\":\"{WINDOW}\"}}}}' ;;\n\
              'block '*) exit 3 ;;\n\
              focus*) {focus} ;;\n\
              esac\n"

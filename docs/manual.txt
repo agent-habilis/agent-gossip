@@ -1067,9 +1067,12 @@ COMMANDS
               server says its pane in the rex_block field of its meta
               entry, from REX_BLOCK, on each join; a peer that joined by
               the command line says none. The screen starts `rex` for it
-              and writes nothing to the gossip. A pane in another rex
-              session, or one that is gone, is not shown, and the last row
-              says why until the next key.
+              and writes nothing to the gossip. For a pane in another rex
+              session, the Rex app that the pane of the screen follows in
+              size goes to that session first; rex does not tell which app
+              was clicked. An iOS app needs Remote Control on for it. When
+              a pane is not shown, the last row says why until the next
+              key.
 
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its
