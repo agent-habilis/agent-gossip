@@ -19,9 +19,9 @@ export interface GossipMessage {
    * A broadcast reaches the whole mesh. `system` is the client reporting about
    * itself — a send that failed — and is never mesh traffic.
    *
-   * No `msg`: directed frames must be sealed, and the client does not send them
-   * (see the wasm crate's `wire.rs`). Declaring a variant no producer can emit
-   * only invites handling for a case that cannot arrive.
+   * No `msg`: the page neither sends nor shows directed messages yet. Declaring
+   * a variant no producer can emit only invites handling for a case that cannot
+   * arrive.
    */
   kind: 'broadcast' | 'system'
 }

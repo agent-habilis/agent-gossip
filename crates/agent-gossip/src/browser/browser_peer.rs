@@ -31,10 +31,23 @@ impl BrowserPeer {
         name: Option<MeshName>,
         identity: PageIdentity,
     ) -> Result<Self, BrowserError> {
-        let PageIdentity { nickname, password } = identity;
         let lookups = LookupOpts::public_preset();
         let transport = policy::app_policy(true);
         let config = MeshConfig::new(lookups, None, None, transport);
+        Self::create_with(config, name, identity).await
+    }
+
+    /// [`Self::create`] with the lookups and the transports of the mesh given. A test gives a
+    /// loopback config, which needs no relay.
+    ///
+    /// # Errors
+    /// The setup of the endpoint fails.
+    pub async fn create_with(
+        config: MeshConfig,
+        name: Option<MeshName>,
+        identity: PageIdentity,
+    ) -> Result<Self, BrowserError> {
+        let PageIdentity { nickname, password } = identity;
         let params = CreateParams::new(
             name.unwrap_or_else(MeshName::random),
             nickname,

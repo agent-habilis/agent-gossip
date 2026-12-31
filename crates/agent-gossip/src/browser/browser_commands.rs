@@ -1,4 +1,4 @@
-use habilis_network::protocol::MeshName;
+use habilis_network::protocol::{MeshName, Nickname};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::ipc_command::IpcCommand;
@@ -15,6 +15,20 @@ pub struct BrowserCommands {
 impl BrowserCommands {
     pub(super) fn new(sender: mpsc::Sender<SessionRequest>, name: MeshName) -> Self {
         Self { sender, name }
+    }
+
+    /// The nicknames of the other members, as the roster of this node lists them. It asks no peer,
+    /// so a page can call it on each tick.
+    pub async fn roster(&self) -> impl Iterator<Item = Nickname> {
+        let (response, answer) = oneshot::channel();
+        let request = SessionRequest::Peers { response };
+        let sent = self.sender.send(request).await;
+        let snapshot = match sent {
+            Ok(()) => answer.await.ok(),
+            Err(_) => None,
+        };
+        let peers = snapshot.into_iter().flat_map(|snapshot| snapshot.peers);
+        peers.map(|entry| entry.nickname)
     }
 
     /// Run 1 command, given as the JSON line that the CLI sends its daemon, and answer with the

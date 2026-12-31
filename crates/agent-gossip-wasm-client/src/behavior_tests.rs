@@ -1,0 +1,183 @@
+use std::time::Duration;
+
+use agent_gossip::browser::{BrowserCommands, BrowserPeer, PageIdentity};
+use habilis_network::protocol::{JoinTarget, Nickname};
+use n0_future::time::{self, Instant};
+use serde_json::{Value, json};
+
+use crate::broadcast;
+
+/// A bound on each wait, so that a lost message fails a test and does not hang it.
+const WAIT: Duration = Duration::from_secs(30);
+
+struct Tab {
+    peer: BrowserPeer,
+    commands: BrowserCommands,
+}
+
+impl Tab {
+    fn of(peer: BrowserPeer) -> Self {
+        let commands = peer.commands();
+        Self { peer, commands }
+    }
+
+    async fn alone() -> Self {
+        Self::of(
+            BrowserPeer::create(None, PageIdentity::default())
+                .await
+                .expect("a relay answers"),
+        )
+    }
+
+    async fn joining(other: &Tab) -> Self {
+        let target: JoinTarget = other
+            .peer
+            .mesh_id()
+            .as_str()
+            .parse()
+            .expect("a client hands out an id that parses");
+        Self::of(
+            BrowserPeer::join(target, PageIdentity::default())
+                .await
+                .expect("a relay answers"),
+        )
+    }
+
+    /// 2 tabs that each list the other.
+    async fn pair() -> (Self, Self) {
+        let first = Self::alone().await;
+        let second = Self::joining(&first).await;
+        first.lists(second.peer.nickname()).await;
+        second.lists(first.peer.nickname()).await;
+        (first, second)
+    }
+
+    async fn lists(&self, nickname: &Nickname) {
+        let deadline = Instant::now() + WAIT;
+        while !self.commands.roster().await.any(|name| name == *nickname) {
+            assert!(Instant::now() < deadline, "the peers never met");
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn broadcast(&self, text: &str) -> Result<String, String> {
+        let line = broadcast::command_line(self.peer.mesh_id().as_str(), text);
+        broadcast::sent_id(&self.commands.run(&line).await)
+    }
+
+    /// The events past `after`, as the room page reads them.
+    async fn peek(&self, after: u64) -> Vec<Value> {
+        let line = json!({
+            "command": "poll",
+            "mesh": self.peer.mesh_id().as_str(),
+            "after": after,
+            "peek": true,
+        });
+        let answer = self.commands.run(&line.to_string()).await;
+        serde_json::from_str(&answer).expect("a read answers with an array of events")
+    }
+
+    /// The body of the broadcast `id`, once it arrives.
+    async fn body_of(&self, id: &str) -> String {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let events = self.peek(0).await;
+            let found = events.iter().find(|event| event["id"] == id);
+            if let Some(event) = found {
+                return event["body"].as_str().unwrap_or_default().to_owned();
+            }
+            assert!(Instant::now() < deadline, "the message never arrived");
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_10_kb_message_arrives_whole_in_each_direction() {
+    let (first, second) = Tab::pair().await;
+    let text = "0123456789".repeat(1024);
+
+    for (from, to) in [(&first, &second), (&second, &first)] {
+        let id = from.broadcast(&text).await.expect("the send is accepted");
+        assert!(
+            to.body_of(&id).await == text,
+            "split and put together again"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_text_gives_an_error() {
+    let tab = Tab::alone().await;
+
+    let reason = tab
+        .broadcast("bell \u{7}")
+        .await
+        .expect_err("a control byte");
+
+    assert!(reason.contains("control"), "the page shows why: {reason}");
+}
+
+#[tokio::test]
+async fn a_message_of_an_empty_room_is_accepted_and_kept() {
+    let tab = Tab::alone().await;
+
+    let id = tab
+        .broadcast("anyone?")
+        .await
+        .expect("an empty room takes it");
+
+    assert_eq!(
+        tab.body_of(&id).await,
+        "anyone?",
+        "its author still sees it"
+    );
+}
+
+#[tokio::test]
+async fn a_tab_that_left_answers_with_an_error() {
+    let tab = Tab::alone().await;
+    let line = broadcast::command_line(tab.peer.mesh_id().as_str(), "late");
+    let commands = tab.commands.clone();
+
+    tab.peer.leave().await.expect("the node closes");
+
+    let reason = broadcast::sent_id(&commands.run(&line).await).expect_err("never silence");
+    assert!(reason.contains("left"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_peer_that_leaves_goes_out_of_the_roster() {
+    let (first, second) = Tab::pair().await;
+    let gone = second.peer.nickname().clone();
+
+    second.peer.leave().await.expect("the node closes");
+
+    let deadline = Instant::now() + WAIT;
+    while first.commands.roster().await.any(|name| name == gone) {
+        assert!(
+            Instant::now() < deadline,
+            "the roster keeps a peer that left"
+        );
+        time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A tab lives for days, so what it keeps for the page has a cap.
+#[tokio::test]
+async fn the_events_kept_for_the_page_have_a_cap() {
+    /// The cap on the events of the ring, `tuning::SURFACED_EVENTS_CAP`.
+    const KEPT: usize = 1000;
+    let (first, _second) = Tab::pair().await;
+
+    for index in 0..KEPT + 100 {
+        first
+            .broadcast(&index.to_string())
+            .await
+            .expect("the send is accepted");
+    }
+
+    let events = first.peek(1).await;
+    assert_eq!(events[0]["event"], "gap", "the reader hears of the loss");
+    assert!(events.len() <= KEPT + 1, "kept {}", events.len());
+}

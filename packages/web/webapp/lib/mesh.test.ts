@@ -9,13 +9,18 @@ class FakePeer {
   readonly meshId: string
   readonly name = 'name'
   readonly nickname: string
-  readonly peers = '[]'
   constructor(meshId: string, nickname: string) {
     this.meshId = meshId
     this.nickname = nickname
   }
-  messages = () => '[]'
-  broadcast = async () => {}
+  static events: unknown = []
+  static commands: string[] = []
+  peers = async () => [{ nickname: 'other' }]
+  command = async (line: string) => {
+    FakePeer.commands.push(line)
+    return JSON.stringify(FakePeer.events)
+  }
+  broadcast = async () => 'sent-id'
   static refuseLeave = false
   leave = async () => {
     if (FakePeer.refuseLeave) throw new Error('relay closed')
@@ -164,4 +169,43 @@ test('a peer can take the session of the agent tools back', async () => {
   first.publish()
 
   expect(activeSession()?.mesh).toBe('mesh-j')
+})
+
+test('a read peeks, and counts the events that are no message of the room', async () => {
+  FakePeer.events = [
+    { event: 'gap', missed_before: 3 },
+    { seq: 4, event: 'message', type: 'broadcast', author: 'ann', body: 'hi' },
+    { seq: 5, event: 'message', type: 'msg', author: 'ann', body: 'psst' },
+    { seq: 6, event: 'message', type: 'presence', author: 'bob' },
+  ]
+  const room = await joinMesh('mesh-l')
+  FakePeer.commands.length = 0
+
+  const read = await room.read(2)
+
+  expect(JSON.parse(FakePeer.commands[0]!)).toEqual({
+    command: 'poll',
+    mesh: 'mesh-l',
+    after: 2,
+    peek: true,
+  })
+  expect(read).toEqual({
+    messages: [{ seq: 4, from: 'ann', kind: 'broadcast', text: 'hi' }],
+    cursor: 6,
+  })
+  expect(room.peers()).toEqual([{ nickname: 'other' }])
+})
+
+test('a read that the client refuses is an error with its reason', async () => {
+  FakePeer.events = { ok: false, error: 'this client has left the gossip' }
+  const room = await joinMesh('mesh-m')
+
+  await expect(room.read(0)).rejects.toThrow('left the gossip')
+  FakePeer.events = []
+})
+
+test('the agent gets the id of its broadcast', async () => {
+  await joinMesh('mesh-n')
+
+  expect(await activeSession()?.broadcast('hello')).toEqual({ id: 'sent-id' })
 })

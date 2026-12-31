@@ -23,11 +23,10 @@
 pub use self::gossip_peer::GossipPeer;
 pub use self::start::start;
 
+#[cfg(test)]
+mod behavior_tests;
+mod broadcast;
 mod err;
-mod gossip_driver;
 mod gossip_peer;
-mod max_connections;
 mod parse_nickname;
-mod spawn_peer;
 mod start;
-mod wire;

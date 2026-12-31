@@ -1,31 +1,54 @@
 use std::cell::RefCell;
 
-use habilis_network::protocol::{
-    DirectorySelection, JoinTarget, LookupOpts, MeshConfig, MeshName, TransportPolicy,
-};
-use habilis_network::runtime::{CreateParams, GoodbyeHandle, JoinParams, Node};
+use agent_gossip::browser::{BrowserCommands, BrowserPeer, PageIdentity};
+use habilis_network::protocol::JoinTarget;
+use habilis_network::runtime::GoodbyeHandle;
+use js_sys::{Array, Object, Promise, Reflect};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen_futures::future_to_promise;
 
+use crate::broadcast;
 use crate::err::err;
-use crate::gossip_driver::{GossipDriver, Inbox};
 use crate::parse_nickname::parse_nickname;
-use crate::spawn_peer::spawn_peer;
 
 /// One membership of one mesh.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct GossipPeer {
-    pub(crate) mesh_id: String,
-    pub(crate) name: String,
-    pub(crate) nickname: String,
-    pub(crate) inbox: Inbox,
+    mesh_id: String,
+    name: String,
+    nickname: String,
+    /// Apart from the peer, so that a call in flight borrows nothing from it.
+    commands: BrowserCommands,
     /// `RefCell` because wasm-bindgen cannot hand out `self` by value — see the
     /// note on [`GossipPeer::leave`].
-    pub(crate) node: RefCell<Option<Node<GossipDriver>>>,
-    /// Kept beside the node because `leave` takes the node out and then waits, and a page
+    peer: RefCell<Option<BrowserPeer>>,
+    /// Kept beside the peer because `leave` takes it out and then waits, and a page
     /// that unloads inside that wait must still say goodbye.
-    pub(crate) goodbye: GoodbyeHandle,
+    goodbye: GoodbyeHandle,
+}
+
+impl GossipPeer {
+    fn of(peer: BrowserPeer) -> Self {
+        let mesh_id = peer.mesh_id().as_str().to_owned();
+        let name = peer.name().to_string();
+        let nickname = peer.nickname().to_string();
+        Self {
+            mesh_id,
+            name,
+            nickname,
+            commands: peer.commands(),
+            goodbye: peer.goodbye_handle(),
+            peer: RefCell::new(Some(peer)),
+        }
+    }
+}
+
+fn identity(nickname: Option<String>) -> Result<PageIdentity, JsValue> {
+    let mut identity = PageIdentity::default();
+    identity.nickname = parse_nickname(nickname)?;
+    Ok(identity)
 }
 
 #[wasm_bindgen]
@@ -36,23 +59,9 @@ impl GossipPeer {
     /// # Errors
     /// Endpoint bind failure, or no reachable relay.
     pub async fn create(nickname: Option<String>) -> Result<GossipPeer, JsValue> {
-        // The relay list is the load-bearing leg: it is the only one a tab
-        // has, and the rendezvous homes on it.
-        let config = MeshConfig::new(
-            LookupOpts::public_preset(),
-            None,
-            None,
-            TransportPolicy::default().relay_transport(true),
-        );
-        let resolved = CreateParams::new(
-            MeshName::random(),
-            parse_nickname(nickname)?,
-            config,
-            DirectorySelection::Unset,
-        )
-        .resolve()
-        .map_err(|error| err("resolve create params", &error))?;
-        spawn_peer(resolved).await
+        let peer = BrowserPeer::create(None, identity(nickname)?).await;
+        peer.map(Self::of)
+            .map_err(|error| err("create gossip", &error))
     }
 
     /// Join an existing mesh by its id.
@@ -64,10 +73,9 @@ impl GossipPeer {
             .trim()
             .parse()
             .map_err(|error| err("parse gossip id", &error))?;
-        let resolved = JoinParams::new(target, parse_nickname(nickname)?, None)
-            .resolve()
-            .map_err(|error| err("resolve join params", &error))?;
-        spawn_peer(resolved).await
+        let peer = BrowserPeer::join(target, identity(nickname)?).await;
+        peer.map(Self::of)
+            .map_err(|error| err("join gossip", &error))
     }
 
     #[wasm_bindgen(getter, js_name = meshId)]
@@ -88,43 +96,44 @@ impl GossipPeer {
         self.nickname.clone()
     }
 
-    /// The roster as a JSON array of `{ nickname }`, self excluded — a tab is
-    /// never on its own roster, and listing itself would double-count.
-    #[wasm_bindgen(getter)]
-    #[must_use]
-    pub fn peers(&self) -> String {
-        self.inbox.peers_json()
+    /// The other members, as a promise of an array of `{ nickname }`.
+    pub fn peers(&self) -> Promise {
+        let commands = self.commands.clone();
+        let own = self.nickname.clone();
+        future_to_promise(async move {
+            let roster = commands.roster().await;
+            let mut names: Vec<String> = roster.map(|name| name.to_string()).collect();
+            names.sort_unstable();
+            names.dedup();
+            names.retain(|name| *name != own);
+            let rows = Array::new();
+            for name in names {
+                let row = Object::new();
+                Reflect::set(&row, &"nickname".into(), &name.into())?;
+                rows.push(&row);
+            }
+            Ok(rows.into())
+        })
     }
 
-    /// Messages with `seq` greater than `after`, as a JSON array.
-    ///
-    /// Polled rather than pushed: a callback into JS from the event loop would
-    /// have to cross the wasm boundary on the receive path, and the page already
-    /// samples on a timer for the roster.
-    #[must_use]
-    pub fn messages(&self, after: u32) -> String {
-        self.inbox.messages_json(after)
+    /// Run 1 command, given as the JSON line that the CLI sends its daemon. The promise gives the
+    /// JSON of the daemon, and it does not reject: a failure is an answer with `"ok": false`.
+    pub fn command(&self, line: String) -> Promise {
+        let commands = self.commands.clone();
+        future_to_promise(async move { Ok(commands.run(&line).await.into()) })
     }
 
-    /// Broadcast to everyone on the mesh.
-    ///
-    /// # Errors
-    /// The event loop has stopped.
-    pub async fn broadcast(&self, text: String) -> Result<(), JsValue> {
-        // The sender is taken and the borrow dropped *before* the await. Holding
-        // a `RefCell` borrow across one would panic on any re-entrant call from
-        // JS, which is ordinary here: two clicks, or a send while polling.
-        let sender = {
-            let node = self.node.borrow();
-            let node = node
-                .as_ref()
-                .ok_or_else(|| JsValue::from_str("peer has left"))?;
-            node.sender()
-        };
-        sender
-            .send(text)
-            .await
-            .map_err(|_| JsValue::from_str("the gossip event loop has stopped"))
+    /// Broadcast to everyone on the mesh. The promise gives the id of the message once its last
+    /// frame is out, and rejects with the reason when it was not sent.
+    pub fn broadcast(&self, text: String) -> Promise {
+        let commands = self.commands.clone();
+        let line = broadcast::command_line(&self.mesh_id, &text);
+        future_to_promise(async move {
+            let answer = commands.run(&line).await;
+            broadcast::sent_id(&answer)
+                .map(JsValue::from)
+                .map_err(|reason| JsValue::from_str(&reason))
+        })
     }
 
     /// Leave the mesh.
@@ -133,9 +142,9 @@ impl GossipPeer {
     /// wasm-bindgen to `__destroy_into_raw()`, so a double click would pass a
     /// null pointer and — under `panic = "abort"` — trap the whole instance.
     pub async fn leave(&self) -> Result<(), JsValue> {
-        let node = self.node.borrow_mut().take();
-        if let Some(node) = node {
-            node.leave()
+        let peer = self.peer.borrow_mut().take();
+        if let Some(peer) = peer {
+            peer.leave()
                 .await
                 .map_err(|error| err("leave gossip", &error))?;
         }

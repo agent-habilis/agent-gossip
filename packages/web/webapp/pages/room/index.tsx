@@ -69,16 +69,21 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   // One sampler for the whole room. Two would each see part of the picture, and
   // `messages(after)` is a cursor — a second reader would advance it past the
   // first.
-  using _poll = interval(POLL_MS, () => {
+  async function sample() {
     const joined = room.current()
     if (!joined) return
-    const fresh = room.fresh()
+    const fresh = await room.fresh()
     if (fresh.length > 0) messages.value = appendMessages(messages.value, fresh)
+    if (room.current() !== joined) return
     const fresh_roster = joined.rosterJson()
     if (fresh_roster !== rosterJson) {
       rosterJson = fresh_roster
       peers.value = joined.peers()
     }
+  }
+  using _poll = interval(POLL_MS, () => {
+    // The next tick reads again, so a failed read is only worth a line.
+    void sample().catch((error: unknown) => console.warn('could not read the room', error))
   })
 
   using _leave = disposable(() => room.close())

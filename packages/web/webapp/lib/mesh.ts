@@ -17,8 +17,10 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
   /** The raw JSON the client hands back, so a caller can skip an unchanged parse. */
   rosterJson(): string
   peers(): readonly RosterPeer[]
-  messages(after: number): readonly GossipMessage[]
-  broadcast(text: string): Promise<void>
+  /** Reads past `after` and consumes nothing. It also brings the roster up to date. */
+  read(after: number): Promise<Read>
+  /** Resolves with the id of the message, and rejects with the reason it was not sent. */
+  broadcast(text: string): Promise<string>
   /** Withdraws the WebMCP session and frees the wasm peer. */
   leave(): Promise<void>
   /**
@@ -30,16 +32,46 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
   publish(): void
 }
 
+export interface Read {
+  readonly messages: readonly GossipMessage[]
+  /** The `after` of the next read. It counts the events that are no message of the room too. */
+  readonly cursor: number
+}
+
+/** A line of the daemon's event stream, as far as the room reads it. */
+interface GossipEvent {
+  /** Absent on the marker of lost events. */
+  seq?: number
+  event: string
+  type?: string
+  author?: string
+  body?: string
+}
+
+/** The room shows broadcasts only. */
+function toRead(events: readonly GossipEvent[], after: number): Read {
+  const messages: GossipMessage[] = []
+  let cursor = after
+  for (const { seq, event, type, author, body } of events) {
+    if (seq === undefined) continue
+    cursor = Math.max(cursor, seq)
+    if (event !== 'message' || type !== 'broadcast') continue
+    messages.push({ seq, from: author ?? '', kind: 'broadcast', text: body ?? '' })
+  }
+  return { messages, cursor }
+}
+
 export interface JoinOptions {
   nickname?: string | undefined
 }
 
 function wrap(peer: GossipPeer): Joined {
   // Held so `leave` can withdraw the session and free the wasm peer. Without
-  // this the module-level `current` in session.ts pins the peer — and its
-  // never-trimmed message buffer — in linear memory for the tab's whole life,
-  // with the agent tools still aimed at a mesh the tab already left.
+  // this the module-level `current` in session.ts pins the peer in linear memory
+  // for the tab's whole life, with the agent tools still aimed at a mesh the tab
+  // already left.
   let withdraw: (() => void) | undefined
+  let roster = '[]'
 
   const joined: Joined = {
     mesh: peer.meshId,
@@ -48,12 +80,20 @@ function wrap(peer: GossipPeer): Joined {
     // What this tab asked for. The engine settles per connection and can fall
     // back to the relay; reporting the live path needs the client to expose it.
     path: 'webrtc',
-    rosterJson: () => peer.peers,
-    peers: () => JSON.parse(peer.peers) as RosterPeer[],
-    messages: (after) => JSON.parse(peer.messages(after)) as GossipMessage[],
-    broadcast: async (text) => {
-      await peer.broadcast(text)
+    rosterJson: () => roster,
+    peers: () => JSON.parse(roster) as RosterPeer[],
+    read: async (after) => {
+      const poll = { command: 'poll', mesh: peer.meshId, after, peek: true }
+      const [answer, members] = await Promise.all([
+        peer.command(JSON.stringify(poll)),
+        peer.peers(),
+      ])
+      const events = JSON.parse(answer as string) as GossipEvent[] | { error?: string }
+      if (!Array.isArray(events)) throw new Error(events.error ?? 'could not read messages')
+      roster = JSON.stringify(members)
+      return toRead(events, after)
     },
+    broadcast: async (text) => (await peer.broadcast(text)) as string,
     leave: async () => {
       withdraw?.()
       try {
@@ -89,20 +129,12 @@ function wrap(peer: GossipPeer): Joined {
     nickname: joined.nickname,
     path: joined.path,
     peers: () => joined.peers(),
-    broadcast: async (text: string) => {
-      await joined.broadcast(text)
-      // No id: the client does not surface the frame id it minted, and a
-      // fabricated one is worse than an absent one — an agent correlating it
-      // against `fetch_messages` would match on the empty string.
-      return {}
-    },
+    broadcast: async (text: string) => ({ id: await joined.broadcast(text) }),
     messages: async (after?: number) => {
-      const messages = joined.messages(after ?? 0)
-      return { messages: [...messages], currentSeq: messages.at(-1)?.seq ?? (after ?? 0) }
+      const { messages, cursor } = await joined.read(after ?? 0)
+      return { messages: [...messages], currentSeq: cursor }
     },
     leave: () => joined.leave(),
-    // A directed msg must arrive sealed to its addressee; see the wasm crate's
-    // `wire.rs` for why the tag is deliberately absent rather than plaintext.
     msg: unsupported('sending a direct msg'),
     ping: unsupported('ping'),
     getState: unsupported('the state document'),

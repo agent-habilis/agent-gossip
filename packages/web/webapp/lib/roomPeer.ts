@@ -9,8 +9,8 @@ export interface RoomPeerEvents {
 
 export interface RoomPeer {
   current(): Joined | undefined
-  /** The messages that came since the last call. */
-  fresh(): readonly GossipMessage[]
+  /** The messages that came since the last call. Empty while a call still reads. */
+  fresh(): Promise<readonly GossipMessage[]>
   /** A line of the page itself, such as a send that failed. */
   notice(text: string): GossipMessage
   /** For `pagehide`. */
@@ -50,6 +50,7 @@ export function roomPeer(
   // page, which uses them as list keys.
   let cursor = 0
   let shown = 0
+  let reading: Joined | undefined
 
   function arrive(peer: Joined, hidden: boolean) {
     nickname = peer.nickname
@@ -94,10 +95,20 @@ export function roomPeer(
 
   return {
     current,
-    fresh() {
-      const messages = current()?.messages(cursor) ?? []
-      cursor = messages.at(-1)?.seq ?? cursor
-      return messages.map((message) => ({ ...message, seq: ++shown }))
+    async fresh() {
+      const peer = current()
+      // 2 reads of 1 cursor would show each message twice.
+      if (!peer || reading === peer) return []
+      reading = peer
+      try {
+        const read = await peer.read(cursor)
+        // A new peer counts from 1 again, so this cursor is not its cursor.
+        if (current() !== peer) return []
+        cursor = read.cursor
+        return read.messages.map((message) => ({ ...message, seq: ++shown }))
+      } finally {
+        if (reading === peer) reading = undefined
+      }
     },
     notice: (text) => ({ seq: ++shown, from: 'system', kind: 'system', text }),
     hide() {
