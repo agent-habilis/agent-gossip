@@ -21,6 +21,13 @@ export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'
   broadcast(text: string): Promise<void>
   /** Withdraws the WebMCP session and frees the wasm peer. */
   leave(): Promise<void>
+  /**
+   * Says goodbye in the stack of a `pagehide` handler, which cannot await.
+   * It ends this peer: open a new one when the page comes back from the cache.
+   */
+  goodbye(): void
+  /** Gives the WebMCP session to this peer again, after another peer took it. */
+  publish(): void
 }
 
 export interface JoinOptions {
@@ -49,8 +56,18 @@ function wrap(peer: GossipPeer): Joined {
     },
     leave: async () => {
       withdraw?.()
-      await peer.leave()
-      peer.free()
+      try {
+        await peer.leave()
+      } finally {
+        peer.free()
+      }
+    },
+    goodbye: () => {
+      withdraw?.()
+      peer.goodbye()
+    },
+    publish: () => {
+      withdraw = publishSession(session)
     },
   }
 
@@ -98,9 +115,24 @@ function wrap(peer: GossipPeer): Joined {
   }
   // Publish to the WebMCP tools, so an agent driving this tab acts on the same
   // membership the person is looking at rather than one of its own.
-  withdraw = publishSession(session)
+  joined.publish()
 
   return joined
+}
+
+/**
+ * The peer that `createMesh` made, held for the room of its mesh. The room
+ * adopts it, so a tab runs one engine for its mesh; a second engine of the same
+ * mesh in one tab is a second member that nobody asked for. At most one peer is
+ * held: a later create or join leaves it.
+ */
+let created: Joined | undefined
+
+/** A kept peer that nobody adopted. A refused leave is worth a line, not a crash. */
+function leaveKept(peer: Joined | undefined): void {
+  void peer?.leave().catch((error: unknown) => {
+    console.warn('could not leave the kept peer', error)
+  })
 }
 
 /**
@@ -110,6 +142,10 @@ function wrap(peer: GossipPeer): Joined {
  */
 export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise<Joined> {
   if (!mesh) throw new Error('no gossip id in the url')
+  const adopted = created
+  created = undefined
+  if (adopted?.mesh === mesh) return adopted
+  leaveKept(adopted)
   const Peer = await loadWasm()
   return wrap(await Peer.join(mesh, options.nickname))
 }
@@ -120,5 +156,8 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
  */
 export async function createMesh(options: JoinOptions = {}): Promise<Joined> {
   const Peer = await loadWasm()
-  return wrap(await Peer.create(options.nickname))
+  const joined = wrap(await Peer.create(options.nickname))
+  leaveKept(created)
+  created = joined
+  return joined
 }

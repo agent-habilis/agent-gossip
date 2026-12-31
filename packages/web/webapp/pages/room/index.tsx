@@ -4,7 +4,9 @@ import { component, disposable, interval, keyed, signal, timeout } from 'visage-
 import { Chrome } from '../../components/Chrome/index.tsx'
 import { Centered } from '../../components/Centered/index.tsx'
 import { Connecting } from '../../components/Connecting/index.tsx'
-import { joinMesh, type Joined } from '../../lib/mesh.ts'
+import { joinMesh } from '../../lib/mesh.ts'
+import { appendMessages } from '../../lib/messageLog.ts'
+import { roomPeer } from '../../lib/roomPeer.ts'
 import { meshUrl } from '../../lib/route.ts'
 import type { GossipMessage, RosterPeer } from '../../lib/agentTools/session.ts'
 
@@ -32,48 +34,46 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   const mesh = props.mesh
   const nickname = props.nickname
 
-  let joined: Joined | undefined
   // Not reactive: only the send handler reads it, and re-rendering on every
   // keystroke would fight the input's own cursor.
   let typed = ''
-  let seen = 0
   // The last roster JSON, compared raw. Parsing it every tick to then compare
   // lengths threw away the parse and missed a same-size swap besides.
   let rosterJson = ''
 
-  // The join is in flight for seconds. Leaving inside that window disposes the
-  // component before there is anything to leave, so the flag is what stops the
-  // resolved client from outliving its room — going back and forward again
-  // would otherwise join the same mesh a second time, with the first still up.
-  let left = false
-
-  void joinMesh(mesh, { nickname }).then(
-    (peer) => {
-      if (left) {
-        void peer.leave()
-        return
-      }
-      joined = peer
-      state.value = { phase: 'ready' }
-    },
-    (error: unknown) => {
+  const room = roomPeer((kept) => joinMesh(mesh, { nickname: kept ?? nickname }), {
+    connecting: () => (state.value = { phase: 'connecting' }),
+    ready: () => (state.value = { phase: 'ready' }),
+    failed: (error) => {
       state.value = {
         phase: 'failed',
         reason: error instanceof Error ? error.message : String(error),
       }
     },
-  )
+  })
+
+  // `leave` waits on timers, and a page that unloads fires none of them: the
+  // other peers would keep this one until its alive timeout. The goodbye must
+  // run in the stack of the handler, with no await before it.
+  const hide = () => room.hide()
+  const show = (event: PageTransitionEvent) => {
+    if (event.persisted) room.show()
+  }
+  addEventListener('pagehide', hide)
+  addEventListener('pageshow', show)
+  using _unload = disposable(() => {
+    removeEventListener('pagehide', hide)
+    removeEventListener('pageshow', show)
+  })
 
   // One sampler for the whole room. Two would each see part of the picture, and
   // `messages(after)` is a cursor — a second reader would advance it past the
   // first.
   using _poll = interval(POLL_MS, () => {
+    const joined = room.current()
     if (!joined) return
-    const fresh = joined.messages(seen)
-    if (fresh.length > 0) {
-      seen = fresh[fresh.length - 1]?.seq ?? seen
-      messages.value = [...messages.value, ...fresh]
-    }
+    const fresh = room.fresh()
+    if (fresh.length > 0) messages.value = appendMessages(messages.value, fresh)
     const fresh_roster = joined.rosterJson()
     if (fresh_roster !== rosterJson) {
       rosterJson = fresh_roster
@@ -81,12 +81,10 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
     }
   })
 
-  using _leave = disposable(() => {
-    left = true
-    void joined?.leave()
-  })
+  using _leave = disposable(() => room.close())
 
   function send() {
+    const joined = room.current()
     const text = typed.trim()
     if (!text || !joined) return
     typed = ''
@@ -95,15 +93,8 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
     void joined.broadcast(text).catch((error: unknown) => {
       // The text is already out of the composer, so silence here loses it. The
       // Rust driver reports its own send failures the same way.
-      messages.value = [
-        ...messages.value,
-        {
-          seq: (messages.value.at(-1)?.seq ?? 0) + 1,
-          from: 'system',
-          kind: 'system',
-          text: `could not send: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      ]
+      const reason = error instanceof Error ? error.message : String(error)
+      messages.value = appendMessages(messages.value, [room.notice(`could not send: ${reason}`)])
     })
   }
 
@@ -158,7 +149,13 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
         }
         actions={
           <>
-            <Text color="fgSubtle" data-status="ready" data-peers={String(roster.length)}>
+            <Text
+              color="fgSubtle"
+              data-status="ready"
+              data-peers={String(roster.length)}
+              data-nickname={room.current()?.nickname ?? ''}
+              data-roster={JSON.stringify(roster.map((peer) => peer.nickname))}
+            >
               {roster.length === 0 ? 'alone' : `${roster.length} peer${roster.length === 1 ? '' : 's'}`}
             </Text>
             <Button variant="primary" data-action="copy" onclick={() => void copyLink()}>
