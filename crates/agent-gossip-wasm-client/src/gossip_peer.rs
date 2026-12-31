@@ -183,9 +183,9 @@ impl GossipPeer {
         })
     }
 
-    /// Broadcast to everyone on the mesh. The promise gives `{id}` once its last frame is out, or
-    /// `{id, waits_for_peer: true}` at once when no peer is there, and rejects with the reason when
-    /// the message was not accepted.
+    /// Broadcast to everyone on the mesh. The promise gives `{id}` once its last frame is out, with
+    /// `not_reached` when peers took too little of it, or `{id, waits_for_peer: true}` at once when
+    /// no peer is there, and rejects with the reason when the message was not accepted.
     pub fn broadcast(&self, text: String) -> Promise {
         let commands = self.commands.clone();
         let line = broadcast::command_line(&self.mesh_id, &text);

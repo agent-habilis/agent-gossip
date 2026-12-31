@@ -94,10 +94,18 @@ async fn send_and_print_id(command: &IpcCommand, nickname: &Nickname, what: &str
     let id = finish_send(&response, what)?;
     println!("{id}");
     // stdout stays the bare id, which a script reads.
-    if super::reply::accepted(&response)?.waits_for_peer {
+    let accepted = super::reply::accepted(&response)?;
+    if accepted.waits_for_peer {
         crate::status::warn(
             "waits_for_peer: the gossip has no peer yet; the message goes out when one joins",
         );
+    }
+    if !accepted.not_reached.is_empty() {
+        let names: Vec<&str> = accepted.not_reached.iter().map(Nickname::as_str).collect();
+        crate::status::warn(&format!(
+            "not_reached: {} took too little; the message may not have reached them",
+            names.join(", ")
+        ));
     }
     Ok(())
 }

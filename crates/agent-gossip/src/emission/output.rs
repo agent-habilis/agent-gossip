@@ -426,6 +426,10 @@ impl Output {
         self.dispatch(|| OutputEvent::BroadcastDropped { ids, reason });
     }
 
+    pub(crate) fn broadcast_not_reached(&self, id: MessageId, not_reached: Vec<Nickname>) {
+        self.dispatch(|| OutputEvent::BroadcastNotReached { id, not_reached });
+    }
+
     /// Print an error line.
     pub(crate) fn error(&self, message: &str) {
         if let Some(nickname) = nickname_held_key(message) {

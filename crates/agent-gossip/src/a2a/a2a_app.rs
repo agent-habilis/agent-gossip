@@ -2049,6 +2049,7 @@ mod tests {
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
                 | OutputEvent::BroadcastDropped { .. }
+                | OutputEvent::BroadcastNotReached { .. }
                 | OutputEvent::Error { .. }
                 | OutputEvent::PingReport { .. }
                 | OutputEvent::Task { .. }
@@ -2105,6 +2106,7 @@ mod tests {
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
                 | OutputEvent::BroadcastDropped { .. }
+                | OutputEvent::BroadcastNotReached { .. }
                 | OutputEvent::Error { .. }
                 | OutputEvent::PingReport { .. }
                 | OutputEvent::Task { .. }

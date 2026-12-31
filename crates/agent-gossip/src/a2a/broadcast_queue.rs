@@ -109,6 +109,8 @@ pub struct Accepted {
     pub message: Authored,
     /// No frame is out yet: the node has no peer, and sends when one joins.
     pub waits_for_peer: bool,
+    /// The peers that were stalled during the send, which the message may not have reached.
+    pub not_reached: Vec<Nickname>,
 }
 
 impl Accepted {
@@ -117,6 +119,7 @@ impl Accepted {
             id: message.id.clone(),
             message,
             waits_for_peer,
+            not_reached: Vec::new(),
         }
     }
 }
@@ -148,6 +151,9 @@ fn message_result(outcome: anyhow::Result<Accepted>) -> Result<serde_json::Value
     if accepted.waits_for_peer {
         result["message"]["metadata"]["waits_for_peer"] = true.into();
     }
+    if !accepted.not_reached.is_empty() {
+        result["message"]["metadata"]["not_reached"] = serde_json::json!(accepted.not_reached);
+    }
     Ok(result)
 }
 
@@ -157,6 +163,8 @@ struct Job {
     caller: Caller,
     charge: usize,
     admitted: Instant,
+    /// The peers that were stalled while a frame of it went out: no more than the members.
+    stalled: Vec<Nickname>,
 }
 
 /// Who still has to hear of a job.
@@ -270,6 +278,12 @@ impl BroadcastQueue {
             self.room_wait = Some(watch.clone().report(wake.clone()));
         }
         false
+    }
+
+    /// The peers that are stalled now.
+    fn stalled_now(&mut self) -> Vec<Nickname> {
+        let watch = self.room.as_mut();
+        watch.map_or_else(Vec::new, |watch| watch.current().stalled)
     }
 
     /// The turn that [`Self::schedule`] asked for. Returns whether a frame went out.
@@ -404,6 +418,7 @@ impl BroadcastQueue {
         let mut sent = false;
         while let Some(mut job) = self.take_passing(Instant::now()) {
             self.bytes -= job.charge;
+            job.note_stalled(self.stalled_now());
             match job.step(1, state, scope).await {
                 Ok(Some(message)) => {
                     sent = true;
@@ -444,6 +459,7 @@ impl BroadcastQueue {
             && let Some(mut job) = self.jobs.pop_front()
         {
             let before = job.frames.count();
+            job.note_stalled(self.stalled_now());
             match job.step(left, state, scope).await {
                 Ok(None) => {
                     left = left.saturating_sub(before - job.frames.count());
@@ -452,6 +468,7 @@ impl BroadcastQueue {
                 Ok(Some(message)) => {
                     left = left.saturating_sub(before);
                     self.bytes -= job.charge;
+                    job.note_stalled(self.stalled_now());
                     job.accept(Accepted::new(message, false), state, scope.out);
                 }
                 Err(error) => {
@@ -463,6 +480,13 @@ impl BroadcastQueue {
         report_dropped(scope.out, lost, BroadcastDropReason::SendFailed);
         self.schedule();
         left < budget
+    }
+}
+
+/// The caller of this broadcast has its answer, so who it may have missed is news.
+fn report_not_reached(out: &emission::Output, id: MessageId, peers: Vec<Nickname>) {
+    if !peers.is_empty() {
+        out.broadcast_not_reached(id, peers);
     }
 }
 
@@ -497,11 +521,21 @@ impl Job {
         }
     }
 
+    fn note_stalled(&mut self, peers: Vec<Nickname>) {
+        for peer in peers {
+            if !self.stalled.contains(&peer) {
+                self.stalled.push(peer);
+            }
+        }
+    }
+
     /// Echo the message to its author and answer the caller, once: a job that was told is
     /// left as it is.
-    fn accept(&mut self, accepted: Accepted, state: &EventLoopState, out: &emission::Output) {
+    fn accept(&mut self, mut accepted: Accepted, state: &EventLoopState, out: &emission::Output) {
+        accepted.not_reached.clone_from(&self.stalled);
         let told = Caller::Told(accepted.id.clone());
         let Caller::Waiting(reply) = std::mem::replace(&mut self.caller, told) else {
+            report_not_reached(out, accepted.id, accepted.not_reached);
             return;
         };
         let message = &accepted.message;
@@ -800,6 +834,7 @@ pub(crate) async fn send_broadcast(
         caller: Caller::Waiting(reply),
         charge,
         admitted: Instant::now(),
+        stalled: Vec::new(),
     });
     if !idle && reaches_peers(state) {
         queue.schedule();
@@ -812,7 +847,7 @@ pub(crate) async fn send_broadcast(
 
 #[cfg(test)]
 mod tests {
-    use habilis_network::protocol::{MessageBody, MessageId, ShardGroup};
+    use habilis_network::protocol::{MessageBody, MessageId, Nickname, ShardGroup};
     use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, REASSEMBLY_STALE};
     use n0_future::time::Instant;
     use tokio::sync::{mpsc, oneshot, watch};
@@ -837,6 +872,7 @@ mod tests {
             caller: Caller::Waiting(reply),
             charge: 1,
             admitted: Instant::now(),
+            stalled: Vec::new(),
         }
     }
 
@@ -1037,7 +1073,10 @@ mod tests {
         mpsc::Receiver<SessionRequest>,
     ) {
         let (wake, requests) = mpsc::channel(1);
-        let (room, watched) = watch::channel(Room { has_room });
+        let (room, watched) = watch::channel(Room {
+            has_room,
+            stalled: Vec::new(),
+        });
         let mut queue = BroadcastQueue::default();
         queue.set_wake(wake);
         queue.room = Some(RoomWatch::Injected(watched));
@@ -1054,8 +1093,11 @@ mod tests {
         let (mut queue, room, mut requests) = queue_with_room(false);
         assert!(!open(&mut queue), "there is no room");
         assert!(!open(&mut queue), "there is still no room");
-        room.send(Room { has_room: true })
-            .expect("the queue watches");
+        room.send(Room {
+            has_room: true,
+            stalled: vec![Nickname::from("slow-otter")],
+        })
+        .expect("the queue watches");
         assert!(
             matches!(
                 requests.recv().await,
@@ -1064,6 +1106,11 @@ mod tests {
             "the loop hears of the room"
         );
         assert!(open(&mut queue), "there is room");
+        assert_eq!(
+            queue.stalled_now(),
+            [Nickname::from("slow-otter")],
+            "the send goes on and knows whom it may miss"
+        );
         assert!(queue.room_wait.is_none(), "nothing is left to wait for");
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), requests.recv())
@@ -1143,6 +1190,26 @@ mod tests {
         assert!(
             short.take_passing(Instant::now()).is_none(),
             "short ones keep their order"
+        );
+    }
+
+    #[test]
+    fn a_missed_peer_of_an_answered_broadcast_is_an_event() {
+        let (events, mut seen) = mpsc::unbounded_channel();
+        let out = Output::capture(events);
+        let id = MessageId::random();
+        super::report_not_reached(&out, id.clone(), Vec::new());
+        assert!(seen.try_recv().is_err(), "nobody missed, no news");
+        let peers = vec![Nickname::from("slow-otter")];
+        super::report_not_reached(&out, id.clone(), peers.clone());
+        let event = seen.try_recv().expect("a missed peer is news");
+        assert!(
+            matches!(
+                &event,
+                OutputEvent::BroadcastNotReached { id: missed, not_reached }
+                    if *missed == id && *not_reached == peers
+            ),
+            "got {event:?}"
         );
     }
 }

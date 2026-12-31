@@ -287,6 +287,10 @@ fn event_bytes(event: &OutputEvent) -> usize {
         }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
         OutputEvent::NicknameHeld { nickname } => nickname.len(),
+        OutputEvent::BroadcastNotReached { id, not_reached } => {
+            let names = not_reached.iter().map(|nickname| nickname.as_str().len());
+            id.as_str().len() + names.sum::<usize>()
+        }
         OutputEvent::BroadcastDropped { ids, .. } => {
             let texts = ids.iter().map(MessageId::as_str);
             texts.map(str::len).sum()
@@ -610,6 +614,7 @@ fn frame_key(event: &OutputEvent) -> Option<DedupKey> {
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }
@@ -644,6 +649,7 @@ fn concerns_watch(event: &OutputEvent) -> bool {
         | OutputEvent::Info { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::Task { .. }
@@ -699,6 +705,7 @@ fn read_target(event: &OutputEvent, me: &AuthorKey) -> Option<ReadTarget> {
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }

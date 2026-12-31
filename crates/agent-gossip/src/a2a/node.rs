@@ -412,6 +412,7 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
@@ -445,7 +446,8 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::TaskGap { notice } => !notice.approved,
         OutputEvent::BroadcastDropped { reason, .. } => *reason != BroadcastDropReason::NodeLeft,
-        OutputEvent::NicknameHeld { .. }
+        OutputEvent::BroadcastNotReached { .. }
+        | OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Presence { .. }
@@ -528,6 +530,7 @@ pub(crate) fn is_pollable(event: &emission::OutputEvent) -> bool {
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::NicknameHeld { .. } => true,
         // A task liveness beat (a `Progress` widget update) is never retained;
         // the per-frame classification is the source of truth for it.
@@ -1835,6 +1838,17 @@ mod classify_tests {
             let event = dropped(reason);
             assert!(wakes(&event) && pushes(&event), "{reason:?} is news");
         }
+    }
+
+    /// Its caller heard that the message went, so whom it may have missed is news.
+    #[test]
+    fn a_missed_peer_wakes_and_pushes() {
+        let missed = OutputEvent::BroadcastNotReached {
+            id: MessageId::random(),
+            not_reached: vec![Nickname::from("slow-otter")],
+        };
+        assert!(super::is_pollable(&missed), "a poll reports it");
+        assert!(wakes(&missed) && pushes(&missed), "it takes a turn");
     }
 
     /// The answer to an approval can overtake the end leg. Its notice then only ends the row: the

@@ -99,6 +99,12 @@ pub(super) enum SimpleEvent<'source> {
         /// Pre-formatted line (see [`broadcast_dropped_display`]).
         display: String,
     },
+    BroadcastNotReached {
+        id: &'source MessageId,
+        not_reached: &'source [Nickname],
+        /// Pre-formatted line (see [`broadcast_not_reached_display`]).
+        display: String,
+    },
     PingReport {
         peers: &'source [PingPeer],
         responded: usize,
@@ -404,6 +410,16 @@ fn nickname_held_display(nickname: &str) -> String {
     )
 }
 
+/// `display` line for a `broadcast_not_reached` event.
+fn broadcast_not_reached_display(not_reached: &[Nickname]) -> String {
+    let quoted: Vec<String> = not_reached
+        .iter()
+        .map(|nickname| format!("`{nickname}`"))
+        .collect();
+    let peers = quoted.join(", ");
+    format!("💬️ a broadcast may not have reached {peers}: too slow to take it")
+}
+
 /// `display` line for a `broadcast_dropped` event.
 fn broadcast_dropped_display(count: usize, reason: BroadcastDropReason) -> String {
     let messages = if count == 1 {
@@ -473,6 +489,7 @@ pub(crate) fn is_visible(event: &OutputEvent) -> bool {
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskOverdue { .. } => true,
         OutputEvent::Presence { message, .. } => matches!(
@@ -884,6 +901,7 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
         | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::PingReport { .. } => return None,
     };
     Some(line)
@@ -966,6 +984,14 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
                 ids,
                 reason: *reason,
                 display: broadcast_dropped_display(ids.len(), *reason),
+            })
+            .ok()
+        }
+        OutputEvent::BroadcastNotReached { id, not_reached } => {
+            serde_json::to_string(&SimpleEvent::BroadcastNotReached {
+                id,
+                not_reached,
+                display: broadcast_not_reached_display(not_reached),
             })
             .ok()
         }

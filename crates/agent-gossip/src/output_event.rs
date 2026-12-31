@@ -89,6 +89,14 @@ pub enum OutputEvent {
         /// Why they were dropped.
         reason: BroadcastDropReason,
     },
+    /// A broadcast that went out after its caller had the answer, while these peers took too
+    /// little of it. The stable key is `broadcast_not_reached`.
+    BroadcastNotReached {
+        /// The id of the message.
+        id: MessageId,
+        /// The peers that it may not have reached.
+        not_reached: Vec<Nickname>,
+    },
     /// Surfaced events that never reached the poll history because the channel that feeds it was
     /// full. It takes the place of the lost events in the ring, so a reader sees where they were.
     EventsLost {

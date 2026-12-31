@@ -990,6 +990,9 @@ pub(crate) fn broadcast_answer(outcome: anyhow::Result<Accepted>) -> String {
     if accepted.waits_for_peer {
         answer["waits_for_peer"] = true.into();
     }
+    if !accepted.not_reached.is_empty() {
+        answer["not_reached"] = serde_json::json!(accepted.not_reached);
+    }
     answer.to_string()
 }
 

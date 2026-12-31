@@ -1,4 +1,5 @@
 use habilis_network::ops::{MeshSender, SendRoomWatch};
+use habilis_network::protocol::Nickname;
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::mpsc;
 #[cfg(test)]
@@ -7,10 +8,12 @@ use tokio::sync::watch;
 use crate::a2a::session_request::{QueueTurn, SessionRequest};
 
 /// What the queue reads of the engine's room, which only the engine can make.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Room {
     /// The peers that get a frame first can take more. A peer that is stalled does not count.
     pub(crate) has_room: bool,
+    /// The peers that are stalled: they take data too slowly.
+    pub(crate) stalled: Vec<Nickname>,
 }
 
 /// Follows the [`Room`] of the mesh.
@@ -29,11 +32,15 @@ impl RoomWatch {
     /// The room now, which [`Self::changed`] waits to differ from.
     pub(crate) fn current(&mut self) -> Room {
         match self {
-            Self::Engine(watch) => Room {
-                has_room: watch.current().has_room,
-            },
+            Self::Engine(watch) => {
+                let room = watch.current();
+                Room {
+                    has_room: room.has_room,
+                    stalled: room.stalled.into_iter().map(|peer| peer.nickname).collect(),
+                }
+            }
             #[cfg(test)]
-            Self::Injected(watch) => *watch.borrow_and_update(),
+            Self::Injected(watch) => watch.borrow_and_update().clone(),
         }
     }
 

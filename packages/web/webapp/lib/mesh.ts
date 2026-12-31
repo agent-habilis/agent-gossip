@@ -44,6 +44,8 @@ export interface Sent {
   readonly id: string
   /** The gossip has no peer yet: the message goes out when one joins. */
   readonly waits_for_peer?: boolean
+  /** The peers that took too little of the message while it went out: it may have missed them. */
+  readonly not_reached?: readonly string[]
 }
 
 export interface Read {

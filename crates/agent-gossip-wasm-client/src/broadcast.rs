@@ -13,7 +13,8 @@ pub(crate) fn sent_id(answer: &str) -> Result<String, String> {
     Err(reason.unwrap_or("the message was not sent").to_owned())
 }
 
-/// What the page gets for a sent message: its id, and `waits_for_peer` when no peer is there yet.
+/// What the page gets for a sent message: its id, `waits_for_peer` when no peer is there yet, and
+/// `not_reached` when peers took too little of it.
 pub(crate) fn receipt(answer: &str) -> Result<String, String> {
     let id = sent_id(answer)?;
     let answer: serde_json::Value =
@@ -21,6 +22,9 @@ pub(crate) fn receipt(answer: &str) -> Result<String, String> {
     let mut receipt = serde_json::json!({ "id": id });
     if answer["waits_for_peer"] == true {
         receipt["waits_for_peer"] = true.into();
+    }
+    if answer["not_reached"].is_array() {
+        receipt["not_reached"] = answer["not_reached"].clone();
     }
     Ok(receipt.to_string())
 }
