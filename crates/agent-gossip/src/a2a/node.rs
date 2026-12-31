@@ -1573,8 +1573,7 @@ mod classify_tests {
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, task_record, tuning, wire};
     use crate::emission::{Output, OutputEvent};
-    use crate::output_event::BroadcastDropReason;
-    use crate::output_event::{GapNotice, LegNews};
+    use crate::output_event::{BroadcastDropReason, GapNotice, LegNews};
 
     /// A worker that left while its opening waited comes back with a leg of that task.
     #[test]
