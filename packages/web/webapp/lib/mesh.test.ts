@@ -250,19 +250,35 @@ test('the room adopts a peer that joined with a password, which its url does not
   expect(meshUrl(room.mesh)).not.toContain('hunter2')
 })
 
-test('a read is committed after its answer, and before the next read', async () => {
+test('a read is committed before its answer goes out, with no timer', async () => {
   const room = await joinMesh('mesh-q')
   FakePeer.commands.length = 0
   FakePeer.reply = { answer: '{"ok":true}', confirm: 'ack-line' }
+  const timer = globalThis.setTimeout
+  globalThis.setTimeout = (() => 0) as unknown as typeof setTimeout
   try {
-    await room.session.tool('fetch_messages', { long: true })
-    expect(FakePeer.commands).toEqual([])
-
     await room.session.tool('fetch_messages', { long: true })
 
     expect(FakePeer.commands).toEqual(['ack-line'])
-    // The second read commits too: let it, so that it reaches no later test.
-    await new Promise((resolve) => setTimeout(resolve, 5))
+  } finally {
+    globalThis.setTimeout = timer
+    FakePeer.reply = { answer: '{"ok":true,"id":"sent-id"}' }
+  }
+})
+
+test('2 fetches at once do not read the same events', async () => {
+  const room = await joinMesh('mesh-u')
+  FakePeer.commands.length = 0
+  FakePeer.tools.length = 0
+  FakePeer.reply = { answer: '{"ok":true}', confirm: 'ack-line' }
+  try {
+    const first = room.session.tool('fetch_messages', {})
+    const second = room.session.tool('fetch_messages', {})
+    await Promise.resolve()
+
+    expect(FakePeer.tools).toHaveLength(1)
+    await Promise.all([first, second])
+    expect(FakePeer.commands).toEqual(['ack-line', 'ack-line'])
   } finally {
     FakePeer.reply = { answer: '{"ok":true,"id":"sent-id"}' }
   }
@@ -317,4 +333,18 @@ test('a later entry does not leave the peer that a tool just answered for', asyn
   expect(left).toEqual([])
   expect(started).toEqual([])
   expect(room.nickname).toBe('agent')
+})
+
+test('a room with a password joins again with it, and no other room gets it', async () => {
+  await pageLobby.join('mesh-s', { password: 'hunter2' })
+  const first = await joinMesh('mesh-s')
+  closeRoom()
+  // As the page does when it comes back from the back/forward cache.
+  await first.leave()
+  FakePeer.passwords.length = 0
+
+  await joinMesh('mesh-s')
+  await joinMesh('mesh-t')
+
+  expect(FakePeer.passwords).toEqual(['hunter2', undefined])
 })

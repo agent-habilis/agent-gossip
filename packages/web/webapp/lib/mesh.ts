@@ -134,27 +134,31 @@ function wrap(peer: GossipPeer): Joined {
     },
   }
 
-  // The read before is committed before the next one, as the server waits for its pulls.
-  let confirming = Promise.resolve()
-  const commit = (line: string) => {
-    confirming = new Promise((resolve) => setTimeout(resolve))
-      // A room that was left has no cursor to move.
-      .then(async () => void (left ?? (await peer.command(line))))
-      .catch((error: unknown) => console.warn('the read was not confirmed', error))
+  // 1 fetch at a time: the next one reads once the node knows what the last one took, so 2 calls at
+  // once do not give the same events. No timer, which a hidden tab would delay.
+  let fetching: Promise<unknown> = Promise.resolve()
+  const run = async (name: string, input: Record<string, unknown>) => {
+    const reply = (await peer.tool(name, JSON.stringify(input))) as ToolReply
+    const answer = JSON.parse(reply.answer) as Record<string, unknown>
+    // Only an answer that the page could read commits its read. A room that was left has no cursor.
+    if (reply.confirm !== undefined && !left) {
+      await peer
+        .command(reply.confirm)
+        .catch((error: unknown) => console.warn('the read was not confirmed', error))
+    }
+    return answer
+  }
+  const fetch = (input: Record<string, unknown>) => {
+    const next = fetching.then(() => run('fetch_messages', input))
+    fetching = next.catch(() => {})
+    return next
   }
 
   const session: GossipSession = {
     mesh: joined.mesh,
     name: joined.name,
     nickname: joined.nickname,
-    tool: async (name, input) => {
-      if (name === 'fetch_messages') await confirming
-      const reply = (await peer.tool(name, JSON.stringify(input))) as ToolReply
-      const answer = JSON.parse(reply.answer) as Record<string, unknown>
-      // Only an answer that the agent can get commits its read.
-      if (reply.confirm !== undefined) commit(reply.confirm)
-      return answer
-    },
+    tool: (name, input) => (name === 'fetch_messages' ? fetch(input) : run(name, input)),
     leave: () => joined.leave(),
   }
   return joined
@@ -166,6 +170,16 @@ function wrap(peer: GossipPeer): Joined {
  * the peer whose room is opened is kept, and one that was left is not kept any more.
  */
 let held: Joined | undefined
+
+/** The password of each peer that was made with one, until the peer goes. */
+const passwords = new WeakMap<Joined, string>()
+
+/**
+ * The password of the last protected room that the page opened. It stays in memory, for the life of
+ * the page, so that a room that comes back from the back/forward cache joins again: a password goes
+ * into no URL and no storage.
+ */
+let remembered: { readonly mesh: string; readonly password: string } | undefined
 
 /** A kept peer that nobody adopted. A refused leave is worth a line, not a crash. */
 function leaveKept(peer: Joined | undefined): void {
@@ -181,6 +195,13 @@ function leaveKept(peer: Joined | undefined): void {
 export function keep(joined: Joined): void {
   if (held !== joined) leaveKept(held)
   held = joined
+  const password = passwords.get(joined)
+  if (password !== undefined) remembered = { mesh: joined.mesh, password }
+}
+
+function protectedBy(joined: Joined, password: string | undefined): Joined {
+  if (password !== undefined) passwords.set(joined, password)
+  return joined
 }
 
 /**
@@ -195,7 +216,8 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
   if (adopted?.mesh === mesh) return published(adopted)
   leaveKept(adopted)
   const Peer = await loadWasm()
-  return published(wrap(await Peer.join(mesh, options.nickname, undefined)))
+  const password = remembered?.mesh === mesh ? remembered.password : undefined
+  return published(wrap(await Peer.join(mesh, options.nickname, password)))
 }
 
 /**
@@ -206,13 +228,15 @@ export async function createMesh(
   options: Member & { name?: string | undefined } = {},
 ): Promise<Joined> {
   const Peer = await loadWasm()
-  return wrap(await Peer.create(options.name, options.nickname, options.password))
+  const peer = await Peer.create(options.name, options.nickname, options.password)
+  return protectedBy(wrap(peer), options.password)
 }
 
 /** Join by id or invite, ahead of the room, so that a password needs no URL. */
 export async function enterMesh(gossip: string, options: Member): Promise<Joined> {
   const Peer = await loadWasm()
-  return wrap(await Peer.join(gossip, options.nickname, options.password))
+  const peer = await Peer.join(gossip, options.nickname, options.password)
+  return protectedBy(wrap(peer), options.password)
 }
 
 export async function enterTopic(string: string, options: Member): Promise<Joined> {
