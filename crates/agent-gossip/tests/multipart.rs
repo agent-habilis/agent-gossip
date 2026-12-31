@@ -122,6 +122,19 @@ mod shard_repair {
         }
     }
 
+    /// The count of re-sent shards once it stops to grow.
+    async fn settled_resent(node: &InProcNode) -> usize {
+        let mut count = shards_resent_by(node, 0).await;
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let next = shards_resent_by(node, 0).await;
+            if next == count {
+                return count;
+            }
+            count = next;
+        }
+    }
+
     /// A big group's heal path is the `shard/repair` ask: the author caches its outbound shard
     /// frames and sends the ones that a receiver names as missing to that receiver only. The ask
     /// gets no reply. The proof is the count of frames that the author re-sent, which no other
@@ -155,11 +168,13 @@ mod shard_repair {
             "group": id.as_str(), "held": 0, "total": 64, "missing": [[0, 63]],
         });
         ask_without_reply(&carol, &alice.nickname, params).await;
-        let resent = shards_resent_by(&alice, 50).await;
+        // Carol holds the body, so it says "complete" again at the first shard that arrives, which
+        // ends the sender: how many went by then is not fixed.
         assert!(
-            resent >= 50,
-            "the author re-sent {resent} cached shards to the requester, a group has more than 50"
+            shards_resent_by(&alice, 1).await >= 1,
+            "the author re-sent no cached shard to the requester"
         );
+        let resent = settled_resent(&alice).await;
 
         // A group that the author never cached is dropped without a reply and re-sends nothing.
         let unknown = serde_json::json!({
