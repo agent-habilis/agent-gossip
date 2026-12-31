@@ -517,8 +517,12 @@ fn prepare(
         .expect("an a2a message id is a valid frame id");
     let body = BroadcastBody::seal(state, status_update_params::payload_body(&payload)?)?;
     let builder = BroadcastFrames::new(mesh, author, state);
-    let single = builder.single(body.wire.clone(), payload_id.clone());
-    let frames = if single.wire_len() <= MAX_MESSAGE_SIZE {
+    // A frame is longer than its body, and signing a large body only to see that costs a second.
+    let fits = body.wire.as_str().len() < MAX_MESSAGE_SIZE && {
+        let single = builder.single(body.wire.clone(), payload_id.clone());
+        single.wire_len() <= MAX_MESSAGE_SIZE
+    };
+    let frames = if fits {
         Frames::Single(payload_id)
     } else {
         // Each shard is an ordinary frame with its own minted id, cached for shard
