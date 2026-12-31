@@ -47,6 +47,7 @@
     "node_modules",
     ".next",
     "out",
-    "webapp"
+    "webapp",
+    "landing"
   ]
 }
