@@ -1217,13 +1217,15 @@ async fn offload_file(
     // Every offloaded blob inherits the mesh password (if any), so a scraped
     // ticket can't be redeemed without it.
     let password = state.mesh_password();
-    let ticket = blob::offload(
+    // Boxed: the engine's future builds an endpoint, and unboxed it is most of the size of every
+    // future that reaches here, the IPC command handler among them.
+    let ticket = Box::pin(blob::offload(
         &mut app.blob_server,
         &lookups,
         relay_transport.into(),
         OffloadRequest::new(file.path, ContentId::new(task_id.as_str()), spool)
             .password(password.cloned()),
-    )
+    ))
     .await?;
     // The engine hands back a ticket; turning it into a `Part.url` is A2A's shape.
     let part = crate::a2a::Part {
