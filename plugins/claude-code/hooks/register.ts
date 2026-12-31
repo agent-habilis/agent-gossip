@@ -227,7 +227,7 @@ async function watchRoom($: EngineInterface, key: string, gossip: string, nickna
       }
       const text = formatPushPrompt(room, batch.waking);
       if (!text) {
-        if (batch.ackWithoutTurn) await runCli($, ackArgs(target, batch.through));
+        if (batch.ackWithoutTurn) await runCli($, ackArgs(target, batch));
         continue;
       }
       await $.ui.invalidate('ui.render');
@@ -243,7 +243,7 @@ async function watchRoom($: EngineInterface, key: string, gossip: string, nickna
       }
       if (!owns()) break;
       if (entered) {
-        await runCli($, ackArgs(target, batch.through));
+        await runCli($, ackArgs(target, batch));
       } else {
         await $.clock.sleep(LONG_POLL_RETRY_DELAY_MS);
       }

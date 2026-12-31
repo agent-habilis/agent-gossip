@@ -26,7 +26,7 @@ use super::daemon_bridge::{
 use super::joined_gossip::JoinedGossip;
 use super::joined_room::JoinedRoom;
 use super::mcp_task_registry::McpTaskRegistry;
-use super::pull_confirms::{PendingPull, PullConfirms};
+use super::pull_confirms::{BatchEnd, PendingPull, PullConfirms};
 use super::unread_note::UnreadNote;
 use super::{
     A2aCallArgs, ApplyMetaMergeArgs, ApplyStateMergeArgs, CreateMeshArgs, Delivery,
@@ -517,13 +517,10 @@ impl AgentGossipServer {
             lost_bytes = val.get("lost_bytes").and_then(serde_json::Value::as_u64);
             entries.remove(0);
         }
-        let last_item = entries.last();
-        let last_parsed =
-            last_item.and_then(|item| serde_json::from_str::<serde_json::Value>(item.get()).ok());
-        let current_seq: Option<u64> = last_parsed
-            .as_ref()
-            .and_then(|value| value.get("seq"))
-            .and_then(serde_json::Value::as_u64);
+        let end = entries
+            .last_mut()
+            .map_or_else(BatchEnd::default, BatchEnd::take);
+        let current_seq = end.seq;
         if matches!(read, PollRead::Pull { .. })
             && let Some(through) = current_seq
         {
@@ -531,6 +528,7 @@ impl AgentGossipServer {
                 request: context.id,
                 daemon,
                 through,
+                run: end.run,
             });
         }
         ok_json(FetchMessagesResult {

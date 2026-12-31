@@ -200,6 +200,37 @@ test('a gap marker is logged once in the transcript, and is no event', async () 
   }
 });
 
+test('an ack that a restarted daemon refuses is not sent again, and the next watch goes on', async () => {
+  const room = { gossip: 'restarted001', name: 'back', nickname: 'me', pid: 2 };
+  const turn = (run: number, seq: number, body: string) => ({ run, seq, event: 'message', author: 'p', body, wakes: true });
+  let watches = 0;
+  const acks: string[][] = [];
+  const harness = fakePi((args, signal) => {
+    if (args[0] === 'session') return ok({ sessions: [room] });
+    if (args[0] === 'ack') {
+      acks.push(args.slice(args.indexOf('--through')));
+      const refused = { ok: false, error: 'the ack is for another run of the daemon' };
+      return acks.length === 1 ? { ...ok(refused), code: 1 } : ok({ ok: true });
+    }
+    if (!isWatch(args)) return ok({});
+    watches += 1;
+    if (watches === 1) return ok({ events: [turn(7, 50, 'before')] });
+    if (watches === 2) return ok({ events: [turn(8, 1, 'after')] });
+    return parked(signal);
+  });
+  try {
+    await harness.start();
+    await advance(0);
+    expect(acks, '1 ack for each batch, with the run of that batch').toEqual([
+      ['--through', '50', '--run', '7'],
+      ['--through', '1', '--run', '8'],
+    ]);
+    expect(harness.sent, 'the message of the new daemon still wakes the agent').toHaveLength(2);
+  } finally {
+    await harness.stop();
+  }
+});
+
 test('a watcher that retries for long leaves no abort listener behind per retry', async () => {
   const room = { gossip: 'downgossip01', nickname: 'me', pid: 3 };
   const retries = 10 * 64;

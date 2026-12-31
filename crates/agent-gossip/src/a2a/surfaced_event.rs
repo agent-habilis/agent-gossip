@@ -7,6 +7,7 @@ use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::oneshot::Sender;
 use tokio::time::Instant as TokioInstant;
 
+use crate::a2a::ack_run::AckRun;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::{NonTextParts, tuning, wire};
 use crate::emission::OutputEvent;
@@ -323,6 +324,9 @@ pub struct PollBatch {
     pub shown_through: Option<u64>,
     /// A watch already reported this gap: the marker renders with `"repeat":true`.
     pub gap_shown: bool,
+    /// The run of the daemon that handed the batch out, for its `ack`. Only on a batch of a pull or a
+    /// watch: no `ack` follows another read.
+    pub run: Option<u32>,
 }
 
 impl PollBatch {
@@ -486,6 +490,12 @@ pub(crate) struct PollWaiter {
     responder: PollResponder,
 }
 
+/// `line`, a JSON object, with one more field at its start.
+fn with_field(line: &str, field: &str) -> String {
+    line.strip_prefix('{')
+        .map_or_else(|| line.to_owned(), |rest| format!("{{{field},{rest}"))
+}
+
 /// Render a poll batch to the `poll` JSON-array string — the single source of
 /// truth shared by the immediate `Poll` arm and a fulfilled long-poll, so the
 /// two can never drift. Mirrors the per-event `filter_map` the IPC `Poll` arm
@@ -502,6 +512,9 @@ pub(crate) struct PollWaiter {
 /// `events()` item). It carries no `seq` — it is a statement about the
 /// events that are missing, not one of them — so a reader advancing `--after`
 /// off the highest returned `seq` ignores it naturally.
+///
+/// The last line of a batch that an `ack` can follow carries the `run` of the daemon: the reader takes
+/// the seq of the `ack` from that line too.
 pub(crate) fn render_poll_array(batch: &PollBatch) -> String {
     let mut lines: Vec<String> = Vec::with_capacity(batch.events.len() + 1);
     if let Some(missed_before) = batch.missed_before {
@@ -522,12 +535,15 @@ pub(crate) fn render_poll_array(batch: &PollBatch) -> String {
     let shown = batch.shown_through.unwrap_or(0);
     lines.extend(batch.events.iter().filter_map(|item| {
         let line = crate::emission::surfaced_event_json(item.seq, &item.event)?;
-        // Each line is a JSON object, so the flag goes in after its opening brace.
-        Some(match line.strip_prefix('{') {
-            Some(rest) if item.seq <= shown => format!(r#"{{"repeat":true,{rest}"#),
-            Some(_) | None => line,
+        Some(if item.seq <= shown {
+            with_field(&line, r#""repeat":true"#)
+        } else {
+            line
         })
     }));
+    if let Some((run, last)) = batch.run.zip(lines.last_mut()) {
+        *last = with_field(last, &format!(r#""run":{run}"#));
+    }
     format!("[{}]", lines.join(","))
 }
 
@@ -560,6 +576,13 @@ pub(crate) struct SurfacedState {
     /// batch reached the agent; past the events that wake no turn, a watch
     /// moves it by itself. In-memory only: a fresh daemon starts at 0.
     last_served: u64,
+    /// The id of this run of the daemon. A batch carries it and its `ack` brings it back, because the
+    /// seqs of the run before started at 1 too. It is random and goes only to a reader on this machine,
+    /// so it links no 2 runs. If 2 runs draw the same id, `handed` alone bounds the `ack`.
+    run: u32,
+    /// The highest seq that a read which an `ack` can follow gave out, or that needs no reader. No
+    /// `ack` counts above it. A replay, a peek and the bell leave it.
+    handed: u64,
     /// The pull whose `ack` is due. The other parked readers wait for it, so
     /// one event does not reach the agent twice; past its deadline the reader
     /// counts as gone, and the next one gets the event.
@@ -710,6 +733,8 @@ impl SurfacedState {
             poll_waiters: Vec::new(),
             unconfirmed_pull: None,
             last_served: 0,
+            run: rand::random(),
+            handed: 0,
             noticed_through: 0,
             reported_gap_before: 0,
             watched: false,
@@ -748,6 +773,7 @@ impl SurfacedState {
         let seq = self.surfaced_events.push(event);
         if background && self.last_served + 1 == seq {
             self.last_served = seq;
+            self.handed = self.handed.max(seq);
             self.noticed_through = self.noticed_through.max(seq);
         }
     }
@@ -791,6 +817,7 @@ impl SurfacedState {
             lost_bytes,
             shown_through: None,
             gap_shown: false,
+            run: None,
         }
     }
 
@@ -825,14 +852,27 @@ impl SurfacedState {
     }
 
     /// Confirm that the session read everything up to `through`: a plugin delivered the turn, or
-    /// read a gap. Moves the read cursor forward only, never past the newest event, and owes the
-    /// read receipts of what it passes. Answers where the cursor stands.
-    pub(crate) fn ack(&mut self, through: u64, now: TokioInstant) -> u64 {
+    /// read a gap. Moves the read cursor forward only, never past what a reader got, and owes the
+    /// read receipts of what it passes. Answers where the cursor stands, or `None` for an `ack` that
+    /// names another `run`: that one changes nothing.
+    pub(crate) fn ack_run(
+        &mut self,
+        run: Option<u32>,
+        through: u64,
+        now: TokioInstant,
+    ) -> Option<u64> {
+        let cursors = (self.last_served, self.handed);
+        let target = AckRun::of(run, self.run).cursor(cursors, through)?;
         self.last_foreground_poll = Some(now);
-        let target = through.min(self.surfaced_events.latest_seq());
         self.advance_served_to(target);
         self.advance_past_quiet_events();
-        self.last_served
+        Some(self.last_served)
+    }
+
+    #[cfg(test)]
+    fn ack(&mut self, through: u64, now: TokioInstant) -> u64 {
+        self.ack_run(Some(self.run), through, now)
+            .expect("the ack names this run")
     }
 
     /// The client cancelled the call of the pull `id`, so nobody reads its batch: the next reader
@@ -950,9 +990,12 @@ impl SurfacedState {
     fn serve(
         &mut self,
         baseline: PollBaseline,
-        batch: PollBatch,
+        mut batch: PollBatch,
         (responder, now): (PollResponder, TokioInstant),
     ) {
+        if matches!(baseline, PollBaseline::Pull { .. } | PollBaseline::Watch) {
+            batch.run = Some(self.run);
+        }
         let through = batch.events.last().map(|item| item.seq);
         let served: Vec<u64> = if baseline.advances() {
             batch.events.iter().map(|item| item.seq).collect()
@@ -964,6 +1007,7 @@ impl SurfacedState {
             return;
         }
         if let PollBaseline::Pull { id } = baseline {
+            self.handed = self.handed.max(through.unwrap_or(0));
             self.unconfirmed_pull = through.map(|through| UnconfirmedPull {
                 id,
                 through,
@@ -976,12 +1020,14 @@ impl SurfacedState {
         if matches!(baseline, PollBaseline::Watch) {
             // The watch examined the whole ring, the events it leaves out included: they count as shown.
             self.noticed_through = self.noticed_through.max(self.surfaced_events.latest_seq());
+            self.handed = self.handed.max(self.noticed_through);
             self.reported_gap_before = self.reported_gap_before.max(gap.unwrap_or(0));
             self.advance_past_quiet_events();
             return;
         }
         if let Some(newest) = served.last() {
             self.last_served = self.last_served.max(*newest);
+            self.handed = self.handed.max(*newest);
             self.noticed_through = self.noticed_through.max(self.last_served);
         }
         let unreceipted = served
@@ -1881,6 +1927,13 @@ mod tests {
         assert_eq!(state.last_served, 0, "a replay moves no cursor");
         assert_eq!(
             state.ack(1, TokioInstant::now()),
+            0,
+            "no reader that confirms got the batch"
+        );
+        let (_watch, batch) = watch(&mut state);
+        batch.expect("both messages wait for the plugin");
+        assert_eq!(
+            state.ack(1, TokioInstant::now()),
             1,
             "the ack moves the cursor to its seq"
         );
@@ -2697,7 +2750,22 @@ mod tests {
             responder: PollResponder::Json(tx),
         });
         let raw: Option<String> = rx.try_recv().ok();
-        let answered = raw.map(|raw| serde_json::from_str(&raw).expect("the daemon renders JSON"));
+        let answered = raw.map(|raw| {
+            let batch: serde_json::Value =
+                serde_json::from_str(&raw).expect("the daemon renders JSON");
+            let lines = batch.as_array().expect("a poll renders an array of lines");
+            let runs: Vec<_> = lines.iter().map(|line| line.get("run")).collect();
+            let mut expected = vec![None; lines.len()];
+            let run = serde_json::Value::from(surfaced.run);
+            if let Some(last) = expected.last_mut() {
+                *last = Some(&run);
+            }
+            assert_eq!(
+                runs, expected,
+                "the ack takes its seq and its run from 1 line"
+            );
+            batch
+        });
         (rx, answered)
     }
 
@@ -2775,17 +2843,24 @@ mod tests {
         );
     }
 
-    /// An ack only moves forward, and never past the newest event: a late ack cannot replay turns,
+    /// An ack only moves forward, and never past what a reader got: a late ack cannot replay turns,
     /// and a wrong one cannot silence events that have not arrived yet.
     #[test]
-    fn an_ack_moves_forward_only_and_stops_at_the_newest_event() {
+    fn an_ack_moves_forward_only_and_stops_at_what_a_reader_got() {
         let mut surfaced = SurfacedState::new();
         surfaced.push(directed_msg_event("alice", "me", false));
         surfaced.push(directed_msg_event("bob", "me", false));
         assert_eq!(
             surfaced.ack(999, TokioInstant::now()),
+            0,
+            "no reader got an event yet"
+        );
+        let (_watch, first) = watch(&mut surfaced);
+        first.expect("the watch gets both events");
+        assert_eq!(
+            surfaced.ack(999, TokioInstant::now()),
             2,
-            "capped at the newest seq"
+            "capped at the newest seq of the batch"
         );
         assert_eq!(
             surfaced.ack(1, TokioInstant::now()),
@@ -2911,6 +2986,159 @@ mod tests {
             batch[0]["event"], "gap",
             "event 1 is lost and the reader does not hear of it: {batch}"
         );
+    }
+
+    /// Only a wrong client of the CLI or of the socket gets here: the plugins and the MCP server
+    /// confirm the newest seq of the batch that they got.
+    #[test]
+    fn an_ack_owes_no_receipt_for_an_event_that_no_reader_got() {
+        let mut surfaced = SurfacedState::new();
+        surfaced.push(directed_msg_event("alice", "me", false));
+        let (_watch, first) = watch(&mut surfaced);
+        first.expect("the watch gets event 1");
+        surfaced.push(directed_msg_event("alice", "me", false));
+        surfaced.ack(2, TokioInstant::now());
+        assert_eq!(
+            surfaced.take_read_targets(&key_of("me")).len(),
+            1,
+            "the sender hears that event 2 was read, and no reader got it"
+        );
+    }
+
+    /// A correct plugin gets here when the daemon starts again between a batch and its `ack`: the
+    /// plugin finds the daemon by its nickname, and the new daemon counts from 1.
+    #[test]
+    fn an_ack_for_the_daemon_before_this_one_confirms_nothing() {
+        let mut surfaced = SurfacedState::new();
+        surfaced.push(directed_msg_event("alice", "me", false));
+        // A person can look at the new daemon before the `ack` comes, and that confirms nothing.
+        for read in [
+            None,
+            Some(PollRead::new(None, false, true)),
+            Some(PollRead::new(Some(0), false, false)),
+            Some(PollRead::Bell),
+        ] {
+            let row = format!("{read:?}");
+            if let Some(read) = read {
+                let (tx, _rx) = oneshot::channel();
+                surfaced.poll_or_register(PollOrRegisterParams {
+                    read,
+                    now: TokioInstant::now(),
+                    responder: PollResponder::Typed(tx),
+                });
+            }
+            surfaced.ack_run(None, 50, TokioInstant::now());
+            assert!(
+                surfaced.take_read_targets(&key_of("me")).is_empty(),
+                "the sender hears that its message was read, and no reader got it: {row}"
+            );
+        }
+        // The plugin goes on as before: its next watch gets the event, and that `ack` counts.
+        let (_watch, first) = watch(&mut surfaced);
+        first.expect("the event still waits for a reader");
+        let before = Some(surfaced.run.wrapping_add(1));
+        assert_eq!(
+            surfaced.ack_run(before, 50, TokioInstant::now()),
+            None,
+            "the old ack comes after the new batch, and nobody read that yet"
+        );
+        assert!(
+            surfaced.take_read_targets(&key_of("me")).is_empty(),
+            "the turn of the new batch did not enter"
+        );
+        assert_eq!(
+            surfaced.ack(1, TokioInstant::now()),
+            1,
+            "the plugin confirms what this daemon gave it"
+        );
+        assert_eq!(
+            surfaced.take_read_targets(&key_of("me")).len(),
+            1,
+            "now the message is read"
+        );
+    }
+
+    /// A reader of another install takes the array and the last seq as before: only the last line has 1
+    /// more field, and only on a read that an `ack` follows.
+    #[test]
+    fn a_reader_that_knows_no_run_gets_the_array_and_the_last_seq() {
+        for (read, names_run) in [
+            (PollRead::Pull { id: 1 }, true),
+            (PollRead::Watch, true),
+            (PollRead::Drain, false),
+            (PollRead::new(Some(0), false, false), false),
+            (PollRead::new(None, false, true), false),
+        ] {
+            let mut surfaced = SurfacedState::new();
+            surfaced.push(directed_msg_event("alice", "me", false));
+            surfaced.push(directed_msg_event("bob", "me", false));
+            let (tx, mut rx) = oneshot::channel::<String>();
+            surfaced.poll_or_register(PollOrRegisterParams {
+                read,
+                now: TokioInstant::now(),
+                responder: PollResponder::Json(tx),
+            });
+            let raw = rx.try_recv().expect("2 messages wait");
+            let lines: Vec<serde_json::Value> =
+                serde_json::from_str(&raw).expect("each read answers an array");
+            let end_of = |line: &serde_json::Value| (line["seq"].as_u64(), line["run"].as_u64());
+            let ends: Vec<_> = lines.iter().map(end_of).collect();
+            let run = names_run.then_some(u64::from(surfaced.run));
+            assert_eq!(ends, [(Some(1), None), (Some(2), run)], "{read:?}");
+        }
+    }
+
+    /// 1 of the 10 steps that move the ring or its cursors.
+    fn take_step(surfaced: &mut SurfacedState, step: u32) {
+        let now = TokioInstant::now();
+        let read = match step {
+            0 => return surfaced.push(directed_msg_event("alice", "me", false)),
+            1 => return surfaced.push(meta_changed()),
+            2 => return surfaced.push(peer_return("a")),
+            3 => PollRead::Drain,
+            4 => PollRead::Pull { id: 1 },
+            5 => PollRead::Watch,
+            6 => PollRead::new(Some(0), false, true),
+            7 | 8 => {
+                surfaced.ack(if step == 7 { 1 } else { 50 }, now);
+                return;
+            }
+            _ => {
+                surfaced.ack_run(None, 50, now);
+                return;
+            }
+        };
+        let (tx, _rx) = oneshot::channel();
+        surfaced.poll_or_register(PollOrRegisterParams {
+            read,
+            now,
+            responder: PollResponder::Typed(tx),
+        });
+    }
+
+    /// Every short sequence of events and reads keeps the cursors in order. An `ack` could else pass
+    /// events that no reader got.
+    #[test]
+    fn the_cursors_stay_in_order_through_every_short_sequence() {
+        const STEPS: u32 = 10;
+        const LENGTH: u32 = 5;
+        for sequence in 0..STEPS.pow(LENGTH) {
+            let mut surfaced = SurfacedState::new();
+            surfaced.surfaced_events = SurfacedEvents::new(2);
+            for place in 0..LENGTH {
+                take_step(&mut surfaced, sequence / STEPS.pow(place) % STEPS);
+                let cursors = [
+                    surfaced.last_served,
+                    surfaced.noticed_through,
+                    surfaced.handed,
+                    surfaced.surfaced_events.latest_seq(),
+                ];
+                assert!(
+                    cursors.is_sorted(),
+                    "read, shown, handed out, newest: {cursors:?} in sequence {sequence} at {place}"
+                );
+            }
+        }
     }
 
     /// A receipt changes nothing a plugin shows: it neither wakes a parked watch nor holds the read

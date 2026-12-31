@@ -29,6 +29,9 @@ use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
 use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
 use crate::emission;
 
+/// The answer to an `ack` for another run of the daemon.
+const ANOTHER_RUN: &str = r#"{"ok":false,"error":"the ack is for another run of the daemon, so it confirmed nothing: read again"}"#;
+
 /// Command sent from CLI to the running server over IPC. App-side because its
 /// arms carry a2a-typed payloads (task id/state, gossip A2A calls); the engine's
 /// `runtime::ipc` socket server is generic over this type and names none of it.
@@ -60,8 +63,14 @@ pub(crate) enum IpcCommand {
     /// Confirm that the session read every event up to `through`: a plugin delivered the turn of a
     /// watch batch, or read its gap. The daemon moves its read cursor forward only, never past its
     /// newest event, owes the read receipts of what it passes, and answers where the cursor stands.
+    /// `run` is the one that the batch carried: an `ack` for another run of the daemon is refused.
     #[serde(rename = "ack")]
-    Ack { mesh: MeshId, through: u64 },
+    Ack {
+        mesh: MeshId,
+        through: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<u32>,
+    },
     /// The client cancelled the call of the pull `id`. The daemon does not see that the reader of a
     /// parked poll went away, so the MCP server says it.
     #[serde(rename = "withdraw_pull")]
@@ -407,7 +416,7 @@ impl IpcRequest<'_> {
         false
     }
 
-    async fn ack(self, through: u64) -> bool {
+    async fn ack(self, run: Option<u32>, through: u64) -> bool {
         let Self {
             resp_tx,
             state,
@@ -415,7 +424,11 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
-        let read_through = app.surfaced.ack(through, tokio::time::Instant::now());
+        let now = tokio::time::Instant::now();
+        let Some(read_through) = app.surfaced.ack_run(run, through, now) else {
+            let _ = resp_tx.send(ANOTHER_RUN.to_owned());
+            return false;
+        };
         receipt::send_read_receipts(app, state, context).await;
         let _ = resp_tx
             .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());
@@ -675,7 +688,11 @@ pub(crate) async fn handle_ipc_command(
             request.direct_message(to, body).await
         }
         IpcCommand::Poll { mesh: _, read } => request.poll(read).await,
-        IpcCommand::Ack { mesh: _, through } => request.ack(through).await,
+        IpcCommand::Ack {
+            mesh: _,
+            through,
+            run,
+        } => request.ack(run, through).await,
         IpcCommand::WithdrawPull { mesh: _, id } => request.withdraw_pull(id),
         IpcCommand::TaskList { mesh: _ } => request.task_list(),
         IpcCommand::Ping { mesh: _, wait } => request.ping(wait).await,
@@ -1117,6 +1134,27 @@ mod tests {
             serde_json::json!({"turn": "b"}),
             "the state merge keeps the patch"
         );
+    }
+
+    /// A reader and a daemon of 2 installs: each reads an `ack` with a run and one with none.
+    #[test]
+    fn an_ack_names_its_run_only_when_it_has_one() {
+        let mesh = MeshId::from("test");
+        let form = |end: &str| format!(r#"{{"command":"ack","mesh":"{mesh}","through":3{end}}}"#);
+        for (run, fields) in [(None, form("")), (Some(7), form(r#","run":7"#))] {
+            let command = IpcCommand::Ack {
+                mesh: mesh.clone(),
+                through: 3,
+                run,
+            };
+            let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
+            assert_eq!(json, fields, "an ack with no run holds no field for it");
+            let parsed: IpcCommand = serde_json::from_str(&fields).expect("both forms parse");
+            let IpcCommand::Ack { run: read, .. } = parsed else {
+                panic!("expected Ack");
+            };
+            assert_eq!(read, run, "{fields}");
+        }
     }
 
     #[test]

@@ -12,6 +12,11 @@ pub(crate) struct AckOpts {
     /// cursor back, nor past its newest event.
     #[arg(long)]
     pub through: u64,
+
+    /// The `run` of the `poll --watch` batch. A daemon that started again after the batch refuses the
+    /// `ack`, because its seqs are of other events.
+    #[arg(long)]
+    pub run: Option<u32>,
 }
 
 #[cfg(test)]
@@ -31,6 +36,8 @@ mod tests {
             "my-nick",
             "--through",
             "41",
+            "--run",
+            "7",
         ]);
         let Commands::Ack { options } = cli.command else {
             panic!("expected ack");
@@ -39,6 +46,7 @@ mod tests {
             options.through, 41,
             "the seq a plugin delivered through is kept"
         );
+        assert_eq!(options.run, Some(7), "the run of the batch is kept");
     }
 
     #[test]
