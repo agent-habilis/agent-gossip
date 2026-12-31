@@ -81,6 +81,9 @@ struct Watch {
     /// The newest event that the screen read.
     cursor: u64,
     replies: Replies,
+    asked: Option<Asked>,
+    /// Where the next full round of task questions starts in the live members.
+    from: usize,
 }
 
 async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) {
@@ -96,29 +99,28 @@ async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) 
         started: Instant::now(),
         cursor: 0,
         replies: Replies::default(),
+        asked: None,
+        from: 0,
     };
     let mut ping: Option<JoinHandle<Option<Value>>> = None;
     let mut pinged: Option<Instant> = None;
     let mut shown: Option<(Topology, Instant)> = None;
-    let mut told: Option<JoinHandle<HashMap<String, TelemetryReport>>> = None;
-    let mut asked: Option<Asked> = None;
+    let mut told: Option<JoinHandle<Told>> = None;
     loop {
         if told.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(done) = told.take()
-            && let Ok(reports) = done.await
+            && let Ok(done) = done.await
         {
-            watch.replies.telemetry = reports;
+            watch.take_in(done);
         }
         let keys = watch.live_keys();
-        if told.is_none() && is_due(asked.as_ref(), &keys) {
-            asked = Some(Asked {
-                at: Instant::now(),
-                keys: keys.iter().copied().collect(),
-            });
+        if told.is_none()
+            && let Some(round) = next_round(&mut watch.asked, &keys, watch.from)
+        {
             told = Some(tokio::spawn(asked_telemetry(
                 watch.daemon.mesh.clone(),
                 watch.daemon.nickname.clone(),
-                keys,
+                round,
             )));
         }
         if ping.as_ref().is_some_and(JoinHandle::is_finished)
@@ -160,12 +162,44 @@ struct Asked {
     keys: HashSet<AuthorKey>,
 }
 
-/// A peer that the last round did not ask is asked at once, so that its links show.
-fn is_due(last: Option<&Asked>, keys: &[AuthorKey]) -> bool {
-    !keys.is_empty()
-        && last.is_none_or(|last| {
-            last.at.elapsed() >= TELEMETRY_EVERY || keys.iter().any(|key| !last.keys.contains(key))
-        })
+/// The task questions of one round.
+struct Round {
+    keys: Vec<AuthorKey>,
+    /// Whether it asks every live member, and not only the new ones.
+    full: bool,
+}
+
+/// What came back from a round.
+struct Told {
+    /// The members whose answer or silence the daemon gave.
+    asked: Vec<AuthorKey>,
+    reports: HashMap<String, TelemetryReport>,
+    full: bool,
+}
+
+/// A peer that the last round did not ask is asked at once, so that its links show. It is asked
+/// alone: a member refuses the third ask of one window.
+///
+/// A full round starts `from` there in the live members, so that the ones that a cut round did not
+/// reach go first in the next one.
+fn next_round(last: &mut Option<Asked>, live: &[AuthorKey], from: usize) -> Option<Round> {
+    if live.is_empty() {
+        return None;
+    }
+    if let Some(last) = last
+        && last.at.elapsed() < TELEMETRY_EVERY
+    {
+        let new = live.iter().copied().filter(|key| last.keys.insert(*key));
+        let keys: Vec<AuthorKey> = new.collect();
+        return (!keys.is_empty()).then_some(Round { keys, full: false });
+    }
+    *last = Some(Asked {
+        at: Instant::now(),
+        keys: live.iter().copied().collect(),
+    });
+    let mut keys = live.to_vec();
+    keys.rotate_left(from % live.len());
+    Some(Round { keys, full: true })
 }
 
 fn publish(latest: &Latest, topology: Topology) {
@@ -181,26 +215,54 @@ async fn asked_ping(mesh: MeshId, nickname: Nickname) -> Option<Value> {
     serde_json::from_str(&answer).ok()
 }
 
-/// Ask all of `keys`, batch by batch, so that the daemon keeps room for other calls.
-async fn asked_telemetry(
-    mesh: MeshId,
-    nickname: Nickname,
-    keys: Vec<AuthorKey>,
-) -> HashMap<String, TelemetryReport> {
-    let deadline = tokio::time::Instant::now() + TELEMETRY_WAIT;
-    let mut reports = HashMap::new();
-    for batch in keys.chunks(BATCH_MAX) {
+async fn asked_telemetry(mesh: MeshId, nickname: Nickname, round: Round) -> Told {
+    let ask = |keys: Vec<AuthorKey>| {
         let command = IpcCommand::Telemetry {
             mesh: mesh.clone(),
-            keys: batch.to_vec(),
+            keys,
         };
-        let sent = send::send(&command, &nickname);
-        let Ok(Ok(answer)) = tokio::time::timeout_at(deadline, sent).await else {
+        let nickname = nickname.clone();
+        async move {
+            let answer = send::send(&command, &nickname).await.ok()?;
+            Some(reports_of(&answer))
+        }
+    };
+    asked_batches(round, TELEMETRY_WAIT, ask).await
+}
+
+/// Take in a round. What a live member told stays until it is asked again, so the roster bounds
+/// `telemetry`.
+fn keep(telemetry: &mut HashMap<String, TelemetryReport>, told: Told, live: &[AuthorKey]) {
+    let live: HashSet<String> = live.iter().map(ToString::to_string).collect();
+    let asked: HashSet<String> = told.asked.iter().map(ToString::to_string).collect();
+    telemetry.retain(|key, _| live.contains(key) && !asked.contains(key));
+    telemetry.extend(told.reports);
+}
+
+/// Ask the keys of `round`, batch by batch, so that the daemon keeps room for other calls.
+async fn asked_batches<Answer>(
+    round: Round,
+    wait: Duration,
+    ask: impl Fn(Vec<AuthorKey>) -> Answer,
+) -> Told
+where
+    Answer: Future<Output = Option<Vec<(String, TelemetryReport)>>>,
+{
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut told = Told {
+        asked: Vec::new(),
+        reports: HashMap::new(),
+        full: round.full,
+    };
+    for batch in round.keys.chunks(BATCH_MAX) {
+        let sent = ask(batch.to_vec());
+        let Ok(Some(reports)) = tokio::time::timeout_at(deadline, sent).await else {
             break;
         };
-        reports.extend(reports_of(&answer));
+        told.asked.extend_from_slice(batch);
+        told.reports.extend(reports);
     }
-    reports
+    told
 }
 
 fn reports_of(answer: &str) -> Vec<(String, TelemetryReport)> {
@@ -225,6 +287,22 @@ impl Watch {
         let live = rows.filter(|row| row["quiet"] != true);
         let keys = live.filter_map(|row| row["pubkey"].as_str());
         keys.filter_map(AuthorKey::decode_hex).collect()
+    }
+
+    /// Where the full round after `told` starts. A first batch that was cut is stepped over,
+    /// so that it cannot be first in every round.
+    fn start_after(from: usize, told: &Told) -> usize {
+        if told.full {
+            from.wrapping_add(told.asked.len().max(BATCH_MAX))
+        } else {
+            from
+        }
+    }
+
+    fn take_in(&mut self, told: Told) {
+        self.from = Self::start_after(self.from, &told);
+        let live = self.live_keys();
+        keep(&mut self.replies.telemetry, told, &live);
     }
 
     async fn ask(&self, command: IpcCommand) -> Result<Value> {
@@ -273,23 +351,107 @@ impl Watch {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::collections::{HashMap, HashSet};
+    use std::time::Duration;
 
     use habilis_network::protocol::AuthorKey;
 
-    use super::{Asked, is_due};
+    use super::{Asked, Told, Watch, asked_batches, next_round};
+    use crate::a2a::telemetry_asks::BATCH_MAX;
+    use crate::a2a::telemetry_report::TelemetryReport;
+
+    fn key(index: usize) -> AuthorKey {
+        let mut bytes = [0; 32];
+        bytes[..8].copy_from_slice(&index.to_le_bytes());
+        AuthorKey::from(bytes)
+    }
 
     #[test]
-    fn a_new_peer_is_asked_at_once() {
-        let key = |byte: &str| AuthorKey::decode_hex(&byte.repeat(32)).expect("64 hex digits");
-        let (alice, bob) = (key("aa"), key("bb"));
-        assert!(!is_due(None, &[]), "nobody to ask");
-        assert!(is_due(None, &[alice]), "the first round");
-        let asked = Asked {
-            at: Instant::now(),
-            keys: [alice].into(),
+    fn a_new_peer_is_asked_at_once_and_alone() {
+        let (alice, bob) = (key(1), key(2));
+        let mut last = None;
+        assert!(next_round(&mut last, &[], 0).is_none(), "nobody to ask");
+        let first = next_round(&mut last, &[alice], 0).expect("the first round");
+        assert!(first.full && first.keys == [alice]);
+        assert!(next_round(&mut last, &[alice], 0).is_none(), "not yet");
+        let new = next_round(&mut last, &[alice, bob], 0).expect("bob came");
+        assert!(
+            !new.full && new.keys == [bob],
+            "a peer refuses the third ask of a window"
+        );
+        assert!(
+            next_round(&mut last, &[alice, bob], 0).is_none(),
+            "asked already"
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_members_do_not_hide_the_ones_behind_them() {
+        let keys: Vec<AuthorKey> = (0..BATCH_MAX * 3).map(key).collect();
+        // 1 silent member in each of the first 2 batches: the daemon waits for them.
+        let silent = [key(0), key(BATCH_MAX)];
+        let ask = |batch: Vec<AuthorKey>| async move {
+            if batch.iter().any(|key| silent.contains(key)) {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            Some(Vec::new())
         };
-        assert!(!is_due(Some(&asked), &[alice]), "not before the next round");
-        assert!(is_due(Some(&asked), &[alice, bob]), "bob came");
+        let mut from = 0;
+        let mut reached = HashSet::new();
+        for _ in 0..3 {
+            let mut last: Option<Asked> = None;
+            let round = next_round(&mut last, &keys, from).expect("a full round");
+            let told = asked_batches(round, Duration::from_millis(200), ask).await;
+            from = Watch::start_after(from, &told);
+            reached.extend(told.asked);
+        }
+        assert_eq!(
+            reached.len(),
+            keys.len(),
+            "each member is asked in 3 rounds"
+        );
+    }
+
+    #[test]
+    fn what_a_member_told_stays_until_it_is_asked_again() {
+        let report = TelemetryReport::default;
+        let mut telemetry: HashMap<String, TelemetryReport> = [1, 2, 3]
+            .map(|index| (key(index).to_string(), report()))
+            .into();
+        let told = Told {
+            asked: vec![key(2)],
+            reports: HashMap::new(),
+            full: true,
+        };
+        super::keep(&mut telemetry, told, &[key(1), key(2)]);
+        let kept: Vec<&String> = telemetry.keys().collect();
+        assert_eq!(
+            kept,
+            [&key(1).to_string()],
+            "2 gave no answer this time, and 3 left the gossip"
+        );
+    }
+
+    #[test]
+    fn a_round_starts_at_the_first_member_not_asked() {
+        let told = |count: usize, full| Told {
+            asked: (0..count).map(key).collect(),
+            reports: HashMap::new(),
+            full,
+        };
+        assert_eq!(
+            Watch::start_after(5, &told(2 * BATCH_MAX, true)),
+            5 + 2 * BATCH_MAX
+        );
+        assert_eq!(
+            Watch::start_after(5, &told(0, true)),
+            5 + BATCH_MAX,
+            "past a cut batch"
+        );
+        assert_eq!(
+            Watch::start_after(5, &told(1, false)),
+            5,
+            "a round of new members"
+        );
     }
 }
