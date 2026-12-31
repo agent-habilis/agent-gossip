@@ -100,6 +100,10 @@ enum Direction {
     Received,
 }
 
+#[cfg_attr(
+    not(feature = "host"),
+    expect(dead_code, reason = "a page keeps no task list file")
+)]
 impl TaskListFile {
     pub(crate) fn new(path: PathBuf) -> Self {
         Self {

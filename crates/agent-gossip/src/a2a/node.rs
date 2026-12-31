@@ -288,7 +288,12 @@ impl NodeDriver for A2aApp {
             name,
             ..
         } = request;
-        ipc_command::handle_ipc_command((command, response, name), self, state, context).await
+        let call = ipc_command::IpcCall {
+            command,
+            response,
+            name,
+        };
+        ipc_command::handle_ipc_command(call, self, state, context).await
     }
 }
 

@@ -61,6 +61,7 @@ pub fn send_message_payload(
 }
 
 /// Mark a follow-up as the approval of the result in review (`mesh:approve`).
+#[cfg(feature = "host")]
 pub(crate) fn mark_approval(message: &mut Message) {
     let metadata = message
         .metadata

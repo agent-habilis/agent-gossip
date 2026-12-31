@@ -93,6 +93,7 @@ pub(crate) const LONGPOLL_MAX_MS: u64 = 60_000;
 /// How long `bell-check` waits for a missing bell before it reports one
 /// (milliseconds). Covers a bell re-armed as the turn ends, which needs a
 /// moment to take its lock.
+#[cfg(feature = "host")]
 pub(crate) const BELL_CHECK_GRACE_MS: u64 = 1_500;
 
 /// Max messages a single `poll` / `fetch_messages` returns — a **fixed** IPC
@@ -144,6 +145,7 @@ pub(crate) const SURFACED_TAP_CAP: usize = 1024;
 /// Past the cap the oldest entry is forgotten, and its blob waits for the caps of the blob store.
 /// The store of the pinned engine has all three caps: bytes (4 GiB), entries
 /// (`MAX_BLOB_STORE_ENTRIES`, 4096) and owners of one blob (`MAX_BLOB_OWNERS`, 64).
+#[cfg(feature = "host")]
 pub(crate) const ORPHAN_BLOBS_CAP: usize = 64;
 
 /// How many served frames the ring remembers, by the engine's dedup key, so a copy that reaches
@@ -229,6 +231,7 @@ static TUNING: OnceLock<Tuning> = OnceLock::new();
 
 /// Install the process tuning, once. A second call is ignored — same
 /// first-wins contract as the engine's.
+#[cfg(feature = "host")]
 pub(crate) fn init(tuning: Tuning) {
     let _ = TUNING.set(tuning);
 }

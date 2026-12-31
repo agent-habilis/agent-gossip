@@ -11,6 +11,7 @@ use habilis_network::util::consts::{
     MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL, REASSEMBLY_STALE,
 };
 use n0_future::time::Instant;
+#[cfg(feature = "host")]
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
@@ -36,6 +37,29 @@ pub(crate) struct BroadcastQueue {
     wake: Option<mpsc::Sender<SessionRequest>>,
     /// One request for the next batch is on its way, so no second one is sent.
     wake_queued: bool,
+}
+
+/// The send does not wait: the loop that calls this is the reader of the channel. A full channel
+/// gets the request from a task.
+#[cfg(feature = "host")]
+fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
+    if let Err(TrySendError::Full(request)) = wake.try_send(SessionRequest::NextBatch) {
+        let wake = wake.clone();
+        n0_future::task::spawn(async move {
+            let _ = wake.send(request).await;
+        });
+    }
+}
+
+/// All the tasks of a tab are microtasks of 1 thread, so the page paints between 2 batches only
+/// when the request for the next one goes through a timer.
+#[cfg(not(feature = "host"))]
+fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
+    let wake = wake.clone();
+    n0_future::task::spawn(async move {
+        n0_future::time::sleep(std::time::Duration::ZERO).await;
+        let _ = wake.send(SessionRequest::NextBatch).await;
+    });
 }
 
 /// Who waits for the record of a broadcast. A caller that went away does not stop the send.
@@ -157,8 +181,7 @@ impl BroadcastQueue {
         self.wake = Some(wake);
     }
 
-    /// Ask the loop for the next batch, when one is due and not asked for. The send does not wait:
-    /// this loop is the reader of the channel. A full channel gets the request from a task.
+    /// Ask the loop for the next batch, when one is due and not asked for.
     fn schedule(&mut self, meshed: bool) {
         if self.wake_queued || self.jobs.is_empty() || !meshed {
             return;
@@ -167,12 +190,7 @@ impl BroadcastQueue {
             return;
         };
         self.wake_queued = true;
-        if let Err(TrySendError::Full(request)) = wake.try_send(SessionRequest::NextBatch) {
-            let wake = wake.clone();
-            n0_future::task::spawn(async move {
-                let _ = wake.send(request).await;
-            });
-        }
+        ask_for_batch(wake);
     }
 
     /// The turn that [`Self::schedule`] asked for. Returns whether a frame went out.
@@ -561,6 +579,15 @@ pub(crate) async fn send_broadcast(
     reply: BroadcastReply,
 ) -> bool {
     let BroadcastParams { queue, text } = params;
+    // With no channel a whole body would go out in 1 turn and freeze the page, and nothing would
+    // say so.
+    #[cfg(not(feature = "host"))]
+    if queue.wake.is_none() {
+        reply.answer(Err(anyhow::anyhow!(
+            "this client has no channel to send in batches; message dropped"
+        )));
+        return false;
+    }
     let (body, frames, charge) = match prepare(scope.mesh, scope.author, &text, state) {
         Ok(prepared) => prepared,
         Err(error) => {

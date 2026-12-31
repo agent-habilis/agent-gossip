@@ -424,6 +424,7 @@ fn ping_report_display(peers: &[PingPeer], known: usize) -> String {
 /// Write a line to stdout and flush immediately.
 /// Piped stdout is fully buffered, so without an explicit flush the events
 /// stall in an 8KB buffer and their reader sees nothing.
+#[cfg(feature = "host")]
 pub(super) fn emit(line: &str) {
     use std::io::Write;
 

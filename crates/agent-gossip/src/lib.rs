@@ -31,17 +31,6 @@
 
 // A browser has no clock in `std`: see `disallowed-types` in clippy.toml.
 #![cfg_attr(target_family = "wasm", deny(clippy::disallowed_types))]
-// Without `host` this is the A2A layer alone. Its user, the API of the browser client, is not
-// here yet, so nothing public reaches most of it.
-#![cfg_attr(
-    not(feature = "host"),
-    expect(
-        dead_code,
-        unreachable_pub,
-        reason = "the browser client that runs this layer does not use it yet"
-    )
-)]
-
 // A browser has no Tokio runtime: on wasm32, `tokio` is only the part of it that works there.
 #[cfg(target_arch = "wasm32")]
 extern crate habilis_network_browser_tokio as tokio;
@@ -90,12 +79,19 @@ pub(crate) mod mcp;
 pub mod output_event;
 pub(crate) mod policy;
 pub(crate) mod topic;
+#[cfg_attr(
+    not(feature = "host"),
+    expect(dead_code, reason = "no tool of the page draws the topology yet")
+)]
 pub(crate) mod topology_doc;
 #[cfg(feature = "host")]
 pub(crate) mod tunnel;
 
 #[cfg(feature = "host")]
 pub mod api;
+/// The client that a browser page runs: the A2A layer, asked in the JSON of the CLI.
+#[cfg(not(feature = "host"))]
+pub mod browser;
 #[cfg(feature = "host")]
 /// Roster and health values that `status` and `doctor` report.
 pub mod status;

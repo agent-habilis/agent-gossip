@@ -22,6 +22,8 @@ pub(crate) mod ipc_command;
 pub(crate) mod leg_tally;
 mod model;
 pub(crate) mod node;
+#[cfg(any(test, not(feature = "host")))]
+pub(crate) mod page_reply;
 pub(crate) mod poll_read;
 pub(crate) mod reader_asks;
 pub(crate) mod receipt;

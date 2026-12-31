@@ -306,6 +306,13 @@ fn event_bytes(event: &OutputEvent) -> usize {
 /// silently skips everything below it — the loss is indistinguishable from
 /// "nothing happened".
 #[derive(Debug, Default)]
+#[cfg_attr(
+    not(feature = "host"),
+    expect(
+        unreachable_pub,
+        reason = "the library api names it, and a page has none"
+    )
+)]
 pub struct PollBatch {
     pub events: Vec<SurfacedEvent>,
     /// `Some(oldest_retained_seq)`: every event before this seq was evicted

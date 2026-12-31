@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(feature = "host")]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,6 +129,7 @@ impl SurfacedIo {
 
     /// Attach this product's startup diagnostics to the `ready` announcement.
     /// The in-process paths skip it — they bind no port.
+    #[cfg(feature = "host")]
     pub(crate) fn set_startup(mut self, startup: Startup) -> Self {
         self.startup = startup;
         self
@@ -192,9 +194,17 @@ pub(crate) struct A2aApp {
     /// default) means no local binding; the fields are written to the session
     /// state file (the local client's mode-600 discovery channel) at startup.
     a2a_port: Option<u16>,
+    #[cfg_attr(
+        not(feature = "host"),
+        expect(dead_code, reason = "a page serves no localhost binding")
+    )]
     a2a_token: Option<String>,
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
+    #[cfg_attr(
+        not(feature = "host"),
+        expect(dead_code, reason = "a page keeps no member key")
+    )]
     member: Option<AuthorKey>,
     #[cfg(feature = "host")]
     /// The session that owns this daemon and the MCP server that holds it, for the state file.
@@ -640,6 +650,7 @@ impl A2aApp {
         rx
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn set_member(&mut self, member: Option<AuthorKey>) {
         self.member = member;
     }
@@ -654,10 +665,12 @@ impl A2aApp {
         self.ownership
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn set_task_list(&mut self, task_list: TaskListFile) {
         self.task_list = Some(task_list);
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn task_list_path(&self) -> Option<&Path> {
         self.task_list.as_ref().map(TaskListFile::path)
     }
@@ -710,11 +723,13 @@ impl A2aApp {
         }
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn member(&self) -> Option<AuthorKey> {
         self.member
     }
 
     /// The a2a bind port + bearer token, if the local binding is on.
+    #[cfg(feature = "host")]
     pub(crate) fn a2a_discovery(&self) -> Option<(u16, &str)> {
         self.a2a_port.zip(self.a2a_token.as_deref())
     }

@@ -100,6 +100,10 @@ impl RpcError {
 /// the target agent (`to: None` = the mesh-collective broadcast endpoint,
 /// `Some(nick)` = that peer), per the A2A rule that the endpoint
 /// identifies the agent.
+#[cfg_attr(
+    not(feature = "host"),
+    expect(dead_code, reason = "only the localhost binding builds these")
+)]
 pub(crate) enum A2aOp {
     SendMessage {
         to: Option<PeerRef>,
@@ -141,6 +145,7 @@ pub(crate) enum PeerRef {
 impl PeerRef {
     /// The member that the last segment of a peer route names: the hex of an author key first,
     /// else a nickname. `None` if it is neither.
+    #[cfg(feature = "host")]
     pub(crate) fn parse(text: &str) -> Option<Self> {
         match AuthorKey::decode_hex(text) {
             Some(key) => Some(Self::Key(key)),
@@ -178,6 +183,7 @@ pub(crate) fn message_param(params: &Value) -> Result<super::Message, RpcError> 
 ///
 /// # Errors
 /// Unknown method (`-32601`) or malformed params (`-32602`).
+#[cfg(feature = "host")]
 pub(crate) fn parse_op(
     method: &str,
     params: &Value,

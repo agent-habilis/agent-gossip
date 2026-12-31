@@ -9,6 +9,7 @@ pub(crate) use crate::output_event::{
     CheckinNotice, GapNotice, LegNews, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
 };
 
+#[cfg(feature = "host")]
 pub(crate) mod capture_events;
 mod node_sink;
 mod output;

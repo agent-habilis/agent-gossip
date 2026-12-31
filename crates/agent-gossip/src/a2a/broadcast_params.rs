@@ -1201,6 +1201,10 @@ impl serde::Serialize for FilePath {
 /// `--file-mime` surface). The engine's blob channel takes only the path — the
 /// A2A part shape is this layer's business.
 #[derive(Debug)]
+#[cfg_attr(
+    not(feature = "host"),
+    expect(dead_code, reason = "a page has no file paths, so it offloads no file")
+)]
 pub(crate) struct FileRef {
     pub(crate) path: FilePath,
     pub(crate) name: Option<String>,
@@ -2500,6 +2504,29 @@ async fn inject_raw_frame(bytes: bytes::Bytes, sender: &MeshSender) -> anyhow::R
         .map_err(|err| anyhow::anyhow!("injected frame did not broadcast: {err}"))
 }
 
+#[cfg(not(feature = "host"))]
+async fn page_call(
+    request: SessionRequest,
+    app: &mut A2aApp,
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) -> bool {
+    let SessionRequest::Command {
+        command,
+        name,
+        response,
+    } = request
+    else {
+        return false;
+    };
+    let call = ipc_command::IpcCall {
+        command,
+        response,
+        name: &name,
+    };
+    ipc_command::handle_ipc_command(call, app, state, context).await
+}
+
 /// Handle one typed in-process [`SessionRequest`] (in-process). `Send`
 /// broadcasts via the shared helper and echoes the canonical [`Message`]
 /// back on the oneshot; `Poll` returns the join-horizon-filtered buffer.
@@ -2526,6 +2553,8 @@ pub(crate) async fn handle_session_request(
     app.drain_delivered_legs();
     retain_sent_legs(app, state);
     match request {
+        #[cfg(not(feature = "host"))]
+        request @ SessionRequest::Command { .. } => page_call(request, app, state, context).await,
         request @ (SessionRequest::Broadcast { .. }
         | SessionRequest::NextBatch
         | SessionRequest::Wake(_)) => {

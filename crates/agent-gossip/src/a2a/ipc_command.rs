@@ -24,6 +24,8 @@ use crate::a2a::broadcast_params::{
 };
 use crate::a2a::broadcast_queue::{BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::decided::Decided;
+#[cfg(not(feature = "host"))]
+use crate::a2a::page_reply::{json_ack, json_error};
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
 use crate::a2a::rpc_error::PeerRef;
@@ -622,14 +624,26 @@ fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<
     });
 }
 
+/// One command, who waits for its answer, and the name of the mesh it is served on.
+pub(crate) struct IpcCall<'caller> {
+    pub(crate) command: IpcCommand,
+    pub(crate) response: oneshot::Sender<String>,
+    pub(crate) name: &'caller MeshName,
+}
+
 /// Returns `true` if the handler broadcast anything, so the caller
 /// can refresh `last_sent_at` for heartbeat suppression.
 pub(crate) async fn handle_ipc_command(
-    (command, resp_tx, name): (IpcCommand, oneshot::Sender<String>, &MeshName),
+    call: IpcCall<'_>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
 ) -> bool {
+    let IpcCall {
+        command,
+        response: resp_tx,
+        name,
+    } = call;
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
     let output = &app.output.clone();
     app.drain_delivered_legs();
@@ -978,17 +992,6 @@ fn process_id() -> serde_json::Value {
 #[cfg(not(feature = "host"))]
 fn process_id() -> serde_json::Value {
     serde_json::Value::Null
-}
-
-/// The replies of `runtime::ipc`, which is part of the host half of the engine.
-#[cfg(not(feature = "host"))]
-fn json_ack() -> String {
-    serde_json::json!({"ok": true}).to_string()
-}
-
-#[cfg(not(feature = "host"))]
-fn json_error(error: &str) -> String {
-    serde_json::json!({"ok": false, "error": error}).to_string()
 }
 
 #[cfg(test)]
