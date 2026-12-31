@@ -1,3 +1,4 @@
+use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::result_chain::{ResultChain, ResultGap};
 
 /// The `mesh:seq` counters of one task on one node.
@@ -13,6 +14,9 @@ pub(crate) struct SeqLedger {
     /// The seq of the last own result that a leg in the record is or names. An end can name a result
     /// whose send fails after it: the peer can hold that end, so each later copy says the same.
     own_result: u64,
+    /// The seq of the last own result that the record did not take, because its send failed or was not
+    /// confirmed, and 0 for none. One is enough: an approval means the newest result.
+    dropped_result: u64,
     /// The results of the peer. None has a seq above `taken_in`.
     results: ResultChain,
 }
@@ -59,10 +63,10 @@ impl SeqLedger {
     /// engine. The verdict of a shard that was handed over comes through its handle, and never as this
     /// error. The peer can hold some shards of that leg, but it never gets the rest: the shards enter the
     /// shard cache only when every one was sent, so no repair has them. So only 1 leg with this seq can
-    /// arrive. It stays when a later leg took a higher one, and when the record already holds the state of
-    /// this one.
+    /// arrive. It stays when a later leg took a higher one, and when the send of this one had an outcome:
+    /// the record then holds its state, or knows it as dropped.
     pub(crate) fn give_back(&mut self, seq: u64) {
-        if self.sent == seq && self.applied < seq {
+        if self.sent == seq && self.applied < seq && self.dropped_result < seq {
             self.sent = seq - 1;
         }
     }
@@ -105,6 +109,27 @@ impl SeqLedger {
     /// The seq of the last own result that the record knows of, and 0 for none.
     pub(crate) fn own_result(self) -> u64 {
         self.own_result
+    }
+
+    /// The record does not take the own result `seq`: its agent heard that the send went wrong.
+    pub(crate) fn drop_result(&mut self, seq: u64) {
+        self.dropped_result = seq;
+    }
+
+    /// The initiator wants more work, so no later approval means a result from before.
+    pub(crate) fn forget_dropped_result(&mut self) {
+        self.dropped_result = 0;
+    }
+
+    /// The dropped own result that `approved` names. A node of this version names only a result that it
+    /// holds, so the result arrived, whatever its send said; a guess ends only the own task of that
+    /// initiator. An approval with no name cannot say which result it means. A later leg in the record
+    /// ended the review of the dropped result, and then its name means nothing.
+    pub(crate) fn proven_result(self, approved: ApprovedResult) -> Option<u64> {
+        let ApprovedResult::Seq(named) = approved else {
+            return None;
+        };
+        (named == self.dropped_result && named > self.applied).then_some(named)
     }
 
     /// Take in the content of the result `seq` of the peer, which names the result `previous` before
@@ -162,6 +187,7 @@ impl SeqLedger {
             applied,
             taken_in,
             own_result: 0,
+            dropped_result: 0,
             results: ResultChain::default(),
         }
     }
@@ -199,6 +225,21 @@ mod tests {
             (ledger.sent(), ledger.applied()),
             (4, 4),
             "a record cannot state a seq that a later leg takes again"
+        );
+    }
+
+    /// The next leg has a send error behind a result that was dropped: it gives back only its own seq.
+    #[test]
+    fn a_dropped_result_keeps_its_seq() {
+        let mut ledger = SeqLedger::at((4, 3), 0);
+        ledger.drop_result(4);
+        ledger.send(5);
+        ledger.give_back(5);
+        ledger.give_back(4);
+        assert_eq!(
+            ledger.sent(),
+            4,
+            "a later leg would take the seq of a result that the peer can hold"
         );
     }
 

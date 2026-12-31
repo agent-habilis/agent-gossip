@@ -32,6 +32,7 @@ use super::seq_ledger::{SeqLedger, SeqVerdict};
 use super::status_update_params::{BeatExtras, Progress};
 use super::{META_REASON, TaskId, TaskState, Waiting, status_update_params, wire};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::result_chain::{ResultChain, ResultGap};
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
@@ -385,6 +386,30 @@ pub(crate) fn ingest(
     apply_leg(tasks, &ClosedTasks::new(0), leg)
 }
 
+/// Take the own result that `approved` names, when the record did not take it before.
+pub(crate) fn take_proven_result(
+    tasks: &mut HashMap<TaskId, TaskRecord>,
+    task_id: &TaskId,
+    approved: ApprovedResult,
+) {
+    let Some(rec) = tasks.get(task_id) else {
+        return;
+    };
+    let Some(seq) = rec.seqs.proven_result(approved) else {
+        return;
+    };
+    let peer_key = rec.peer_key;
+    let leg = Leg {
+        task_id,
+        peer_key: &peer_key,
+        peer: None,
+        source: LegSource::ProvenResult { seq },
+        mine: true,
+        now: Instant::now(),
+    };
+    apply_leg(tasks, &ClosedTasks::new(0), leg);
+}
+
 /// A leg of one task, as the state machine takes it in.
 pub(crate) struct Leg<'caller> {
     pub task_id: &'caller TaskId,
@@ -405,6 +430,8 @@ pub(crate) enum LegSource<'caller> {
     /// A message of the RPC path, by its `mesh:seq`: a brief when it opens the task, else a
     /// follow-up.
     Message { seq: u64, opens_task: bool },
+    /// An own result that an approval names, whose frame is gone.
+    ProvenResult { seq: u64 },
 }
 
 /// What a beat of the peer asks of this node, for the layer that sends.
@@ -545,12 +572,17 @@ pub(crate) fn status_phase_leg(state: TaskState, wait: Waiting) -> PhaseLeg {
 }
 
 fn facts_of_message(seq: u64, opens_task: bool) -> Facts {
+    let kind = if opens_task {
+        LegKind::Offer
+    } else {
+        LegKind::Text
+    };
+    facts_with_seq(kind, seq)
+}
+
+fn facts_with_seq(kind: LegKind, seq: u64) -> Facts {
     Facts {
-        kind: if opens_task {
-            LegKind::Offer
-        } else {
-            LegKind::Text
-        },
+        kind,
         seq: Some(seq),
         previous: None,
         text: None,
@@ -586,6 +618,7 @@ pub(crate) fn apply_leg(
             None => return Applied::NONE,
         },
         LegSource::Message { seq, opens_task } => facts_of_message(seq, opens_task),
+        LegSource::ProvenResult { seq } => facts_with_seq(LegKind::Artifact, seq),
     };
     // A reaped task is over: a leg of it, an opening included, must not mint a record again.
     // Any non-terminal leg of the peer on it (a beat or an active check-in) still shows that the
