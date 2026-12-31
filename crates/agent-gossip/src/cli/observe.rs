@@ -124,10 +124,10 @@ async fn start_daemon(target: &str, password: Option<&str>) -> Result<(Daemon, u
     let output = child.wait_with_output().await?;
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "could not join the gossip (an invite-only gossip needs an invite):\n{}",
-            reason.trim()
-        );
+        // The daemon prints its own `Error: `, and this error gets one too.
+        let reason = reason.trim();
+        let reason = reason.strip_prefix("Error: ").unwrap_or(reason);
+        bail!("could not join the gossip: {reason}");
     }
     identity_of(&output.stdout)
 }

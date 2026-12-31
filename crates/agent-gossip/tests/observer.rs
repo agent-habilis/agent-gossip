@@ -4,7 +4,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures::{
-    CONNECT_TIMEOUT, KillOnDrop, MSG_TIMEOUT, Node, await_peer_card_cli, cli_msg_checked,
+    CONNECT_TIMEOUT, KillOnDrop, MSG_TIMEOUT, Node, await_peer_card_cli, bin, cli_msg_checked,
     cli_peers, cli_poll, cli_task_create, cli_task_create_raw, ipc_raw, test_cmd, wait_until,
 };
 use serde_json::{Value, json};
@@ -442,6 +442,34 @@ fn a_gossip_with_a_password_lets_no_screen_in_without_it() {
     }
     let roster = cli_peers(&mesh, &alice.nickname);
     assert!(!roster.contains("observer"), "nobody got in: {roster}");
+}
+
+#[test]
+fn a_screen_refused_for_its_password_says_why_and_no_more() {
+    use std::io::Write as _;
+
+    let (alice, mesh) = Node::create_args("observed-refusal", &["--password=pw"], &[]);
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let mut command = Command::new(bin());
+    command.args(["topology", &mesh, "--password-stdin"]);
+    command.stdin(Stdio::piped());
+    let mut screen = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary under test is built");
+    let mut stdin = screen.stdin.take().expect("the input is piped");
+    stdin
+        .write_all(b"wrong\n")
+        .expect("the screen reads its input");
+    drop(stdin);
+    let output = screen.wait_with_output().expect("a refused screen ends");
+
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "Error: could not join the gossip: wrong password",
+        "the reason of join, once"
+    );
 }
 
 #[test]
