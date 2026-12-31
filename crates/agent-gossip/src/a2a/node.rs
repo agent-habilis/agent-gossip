@@ -1093,7 +1093,7 @@ async fn serve_shards(
 ) {
     app.broadcasts.heard(&requester, ask);
     if ask.is_complete() {
-        app.serves.stop(requester, &ask.group);
+        app.serves.complete(requester, &ask.group);
         return;
     }
     let cache = state.shard_cache_mut();

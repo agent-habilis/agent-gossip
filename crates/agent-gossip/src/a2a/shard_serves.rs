@@ -34,6 +34,9 @@ struct Serve<F> {
     /// The sends that are in flight or that the peer took.
     copies: u32,
     refused: u32,
+    /// The peer said that it has the group, and did not ask since. Its counts stay until another
+    /// pair needs the place.
+    done: bool,
     /// The shards on their way, at most [`WINDOW`]. The end of each asks for the next.
     flying: HashSet<u32>,
 }
@@ -70,7 +73,7 @@ impl<F> ShardServes<F> {
     ) -> bool {
         let Asked { peer, group, total } = asked;
         let key = (peer, group.clone());
-        if !self.serves.contains_key(&key) && self.serves.len() >= CAP {
+        if !self.serves.contains_key(&key) && self.serves.len() >= CAP && !self.drop_done() {
             return false;
         }
         let serve = self.serves.entry(key).or_insert_with(|| Serve {
@@ -78,8 +81,10 @@ impl<F> ShardServes<F> {
             sent: HashMap::new(),
             copies: 0,
             refused: 0,
+            done: false,
             flying: HashSet::new(),
         });
+        serve.done = false;
         serve
             .sent
             .retain(|_, at| now.saturating_duration_since(*at) < RECENT);
@@ -140,6 +145,24 @@ impl<F> ShardServes<F> {
         if let Some(serve) = self.serves.get_mut(&(peer, group.clone())) {
             serve.waiting.clear();
         }
+    }
+
+    /// `peer` has the group.
+    pub(crate) fn complete(&mut self, peer: AuthorKey, group: &ShardGroup) {
+        if let Some(serve) = self.serves.get_mut(&(peer, group.clone())) {
+            serve.waiting.clear();
+            serve.done = true;
+        }
+    }
+
+    /// Make room for 1 pair. Returns whether it did.
+    fn drop_done(&mut self) -> bool {
+        let done = self
+            .serves
+            .iter()
+            .find(|(_, serve)| serve.done && serve.flying.is_empty())
+            .map(|(key, _)| key.clone());
+        done.is_some_and(|key| self.serves.remove(&key).is_some())
     }
 
     /// Drop the senders of the groups that are no longer cached, and with them their counts.
@@ -310,6 +333,40 @@ mod tests {
         }
 
         assert_eq!(tried, TOTAL * REFUSALS_PER_SHARD, "work has an end");
+    }
+
+    #[test]
+    fn pairs_that_have_the_group_make_room_for_new_ones() {
+        let mut serves = ShardServes::default();
+        let now = Instant::now();
+        for byte in 0..u8::try_from(CAP).expect("the cap fits a byte") {
+            ask(&mut serves, byte, 0..1, now);
+            serves.complete(peer(byte), &group());
+        }
+
+        assert!(
+            ask(&mut serves, u8::MAX, 0..1, now),
+            "a finished pair holds no place"
+        );
+    }
+
+    #[test]
+    fn a_complete_keeps_the_count_of_copies() {
+        let mut serves = ShardServes::default();
+        let mut now = Instant::now();
+        let mut sent = 0;
+        for _ in 0..COPIES_PER_PEER * 10 {
+            ask(&mut serves, 1, 0..TOTAL, now);
+            sent += drain(&mut serves, now).len();
+            serves.complete(peer(1), &group());
+            now += RECENT;
+        }
+
+        assert_eq!(
+            sent,
+            (TOTAL * COPIES_PER_PEER) as usize,
+            "saying complete buys nothing"
+        );
     }
 
     #[test]
