@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -416,6 +416,78 @@ async fn end_an_answer_with_no_length(breaks: bool) {
         assert_eq!(end.is_none(), breaks, "the origin breaks off: {breaks}");
     })
     .await;
+}
+
+/// An origin that refuses an upload answers whole and closes with bytes unread, which breaks its
+/// connection. The client reads late, so most of the answer still waits in the bridge at the break.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_answer_before_a_break_of_the_origin_arrives() {
+    const LENGTH: usize = 12 << 20;
+    let (origin, _requests) = acting_origin(|mut sock| async move {
+        let head = format!("HTTP/1.1 413 Content Too Large\r\nContent-Length: {LENGTH}\r\n\r\n");
+        let _ = sock.write_all(head.as_bytes()).await;
+        let _ = sock.write_all(&vec![7; LENGTH]).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        close(sock, true);
+    })
+    .await;
+    with_client(origin, async |mut client, token| {
+        let head = request(token, "POST /", "Content-Length: 67108864\r\n");
+        let answer = ask(&mut client, &format!("{head}the start of the upload")).await;
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+        // Longer than an answer with no length waits after a break.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let body = read_exactly(&mut client, LENGTH).await;
+        assert!(body.iter().all(|byte| *byte == 7), "the bytes changed");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_origin_that_breaks_before_it_answers_is_an_error_at_once() {
+    let (origin, _requests) = acting_origin(|sock| async move { close(sock, true) }).await;
+    with_client(origin, async |mut client, token| {
+        let asked = Instant::now();
+        let answer = ask(&mut client, &request(token, "GET /", "")).await;
+        assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+        let took = asked.elapsed();
+        assert!(took < Duration::from_secs(1), "nothing can come: {took:?}");
+    })
+    .await;
+}
+
+/// Such an answer is whole with its head, but the exposer does not know the request. So the bridge must
+/// end the stream by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_has_no_body_ends_its_stream_at_once() {
+    for (method, status) in [
+        ("GET /", "304 Not Modified"),
+        ("GET /", "204 No Content"),
+        ("HEAD /", "200 OK"),
+    ] {
+        let (ended, mut ends) = unbounded_channel();
+        let (origin, _requests) = acting_origin(move |sock| {
+            let ended = ended.clone();
+            hears_the_end_after(status, sock, ended)
+        })
+        .await;
+        with_client(origin, async |mut client, token| {
+            let answer = ask(&mut client, &request(token, method, "")).await;
+            assert!(answer.contains(status), "{answer}");
+            let is_over = ends.recv().await;
+            assert_eq!(is_over, Some(true), "{status}: the stream is still open");
+        })
+        .await;
+    }
+}
+
+async fn hears_the_end_after(status: &str, mut sock: TcpStream, ended: UnboundedSender<bool>) {
+    let head = format!("HTTP/1.1 {status}\r\n\r\n");
+    let _ = sock.write_all(head.as_bytes()).await;
+    let mut rest = Vec::new();
+    let end = timeout(Duration::from_secs(1), sock.read_to_end(&mut rest)).await;
+    close(sock, true);
+    let _ = ended.send(end.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

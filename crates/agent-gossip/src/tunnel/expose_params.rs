@@ -15,10 +15,12 @@ use habilis_network::protocol::{
     DirectorySelection, LookupOpts, LookupSet, Password, TicketAuth, TicketSecret, ct_eq,
     validate_advertise,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::net::tcp::OwnedReadHalf;
 
 use super::a2a_ticket::A2aTicket;
+use super::answer_head::AnswerHead;
 use super::ticket_directory::{TicketAd, spawn_ticket_advertiser};
 use super::{A2A_ALPN, A2A_TICKET_LABEL, SECRET_LEN};
 use crate::api::directory;
@@ -243,22 +245,46 @@ async fn raw_proxy(origin: TcpStream, mut quic_send: SendStream, mut quic_recv: 
         let _ = origin_write.shutdown().await;
     };
     let response = async {
-        if tokio::io::copy(&mut origin_read, &mut quic_send)
-            .await
-            .is_err()
-        {
-            let _ = quic_send.reset(ORIGIN_BROKE_OFF.into());
-            return;
+        let hides_a_break = copy_answer(&mut origin_read, &mut quic_send).await;
+        if !hides_a_break {
+            let _ = quic_send.finish();
         }
-        let _ = quic_send.finish();
-        // Give the peer time to read the tail before the connection drops — a
-        // fast/loopback link can race CONNECTION_CLOSE ahead of the last bytes.
+        // The end of the connection, and a reset, drop the bytes that the consumer did not read yet.
         let _ = tokio::time::timeout(LAST_BYTES, quic_send.stopped()).await;
+        if hides_a_break {
+            let _ = quic_send.reset(ORIGIN_BROKE_OFF.into());
+        }
     };
     tokio::select! {
         ((), ()) = async { tokio::join!(request, response) } => {}
         () = overdue => {}
     }
+}
+
+/// Copy the answer as it is, and tell whether the origin broke off where the consumer cannot see it. A
+/// consumer that knows the length, or reads chunks, sees by itself that a part is missing. So it gets a
+/// clean end after each byte, at its own speed: an origin that refuses an upload breaks off after a whole
+/// answer.
+async fn copy_answer(origin: &mut OwnedReadHalf, consumer: &mut SendStream) -> bool {
+    let mut head = AnswerHead::default();
+    let mut buffer = vec![0; 8 * 1024];
+    let shows_its_end = loop {
+        let count = match origin.read(&mut buffer).await {
+            Ok(0) => return false,
+            Ok(count) => count,
+            Err(_) => return !head.is_cut(),
+        };
+        let read = &buffer[..count];
+        if consumer.write_all(read).await.is_err() {
+            return true;
+        }
+        if let Some(shows) = head.take(read) {
+            break shows;
+        }
+    };
+    drop((head, buffer));
+    let copied = tokio::io::copy(origin, consumer).await;
+    copied.is_err() && !shows_its_end
 }
 
 /// Validate and normalize `--to` into a `host:port` the exposer dials. Requires
@@ -441,7 +467,14 @@ mod tests {
     /// complete answer from a part of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_answer_that_breaks_off_does_not_look_complete() {
-        for breaks in [false, true] {
+        const NO_LENGTH: &[u8] = b"HTTP/1.1 200 OK\r\n\r\nhalf";
+        const LENGTH: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\nhalf";
+        for (part, breaks, is_reset, within) in [
+            (NO_LENGTH, false, false, STUCK_AFTER),
+            (NO_LENGTH, true, true, STUCK_AFTER),
+            // The consumer counts, so it needs no reset, and it hears of the end at once.
+            (LENGTH, true, false, super::LAST_BYTES / 2),
+        ] {
             let Spliced {
                 send,
                 mut recv,
@@ -450,24 +483,80 @@ mod tests {
                 _open,
             } = spliced().await;
             origin
-                .write_all(b"half")
+                .write_all(part)
                 .await
                 .expect("the exposer reads the answer");
-            let mut half = [0; 4];
+            let mut half = vec![0; part.len()];
             recv.read_exact(&mut half)
                 .await
                 .expect("the first half passes");
+            assert_eq!(half, part, "the exposer changes no byte");
             fixtures::close(origin, breaks);
-            let end = timeout(STUCK_AFTER, recv.read_to_end(8)).await;
+            let end = timeout(within, recv.read_to_end(8)).await;
             let end = end.expect("the end of the origin reaches the consumer");
             assert_eq!(
                 end.is_err(),
-                breaks,
-                "the consumer must see if the origin broke off: {end:?}"
+                is_reset,
+                "the origin breaks: {breaks}, {end:?}"
             );
             drop(send);
             splice.abort();
         }
+    }
+
+    /// The exposer looks at the head, and it must hold back no byte for that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_byte_of_a_head_goes_out_as_it_arrives() {
+        let Spliced {
+            send: _send,
+            mut recv,
+            mut origin,
+            splice,
+            _open,
+        } = spliced().await;
+        for sent in b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" {
+            origin
+                .write_all(&[*sent])
+                .await
+                .expect("the exposer reads the answer");
+            let mut got = [0];
+            timeout(STUCK_AFTER, recv.read_exact(&mut got))
+                .await
+                .expect("the byte goes out before the next one comes")
+                .expect("the stream is open");
+            assert_eq!(got, [*sent], "the exposer changes no byte");
+        }
+        splice.abort();
+    }
+
+    /// An origin that refuses an upload answers and closes with bytes unread, which breaks the
+    /// connection. The exposer does not know that the answer was whole, but its bytes must arrive.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_bytes_before_a_break_arrive() {
+        let Spliced {
+            send,
+            mut recv,
+            mut origin,
+            splice,
+            _open,
+        } = spliced().await;
+        origin
+            .write_all(b"whole")
+            .await
+            .expect("the exposer reads the answer");
+        // The break must come after the exposer read the answer, and the consumer reads after both.
+        tokio::time::sleep(super::LAST_BYTES / 4).await;
+        fixtures::close(origin, true);
+        tokio::time::sleep(super::LAST_BYTES / 4).await;
+        let mut answer = [0; 5];
+        let read = recv.read_exact(&mut answer).await;
+        assert!(read.is_ok(), "the reset dropped the answer: {read:?}");
+        assert_eq!(&answer, b"whole", "the exposer changes no byte");
+        drop((send, recv));
+        assert!(
+            timeout(super::LAST_BYTES / 2, splice).await.is_ok(),
+            "the consumer has all it wants, so the exposer waits for nothing"
+        );
     }
 
     const HTTP: &str = "http://";
