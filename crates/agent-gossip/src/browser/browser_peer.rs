@@ -4,6 +4,7 @@ use habilis_network::protocol::{
 use habilis_network::runtime::{
     CreateParams, GoodbyeHandle, JoinParams, Node, Resolved, SetupParams, setup_mesh,
 };
+use habilis_network::util::tuning::MAX_CONNECTIONS;
 
 use super::browser_commands::BrowserCommands;
 use super::browser_error::BrowserError;
@@ -12,9 +13,6 @@ use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::session_request::SessionRequest;
 use crate::emission::Output;
 use crate::{policy, topic};
-
-/// The cap on the direct connections of a tab. Multihop pins and extras fit up to twice this.
-const MAX_CONNECTIONS: usize = 8;
 
 /// One membership of one mesh, in a page.
 #[derive(Debug)]
