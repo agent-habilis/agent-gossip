@@ -17,9 +17,10 @@
 //! record is frozen. Local triggers (the timeout) *broadcast* a terminal
 //! `canceled` status so the other side converges.
 
+use habilis_network::util::clock::Instant;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::Delivered;

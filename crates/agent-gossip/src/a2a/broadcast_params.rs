@@ -2,8 +2,9 @@
 //! the IPC `Msg` command and the typed in-process `SessionRequest` both funnel
 //! through it so they cannot drift.
 
+use habilis_network::util::clock::Instant;
+use n0_future::time::Instant as TokioInstant;
 use std::collections::HashMap;
-use std::time::Instant;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::blob::{ContentId, OffloadRequest};
@@ -202,7 +203,7 @@ pub(crate) fn when_sent(
         then(Ok(()));
         return;
     }
-    tokio::spawn(async move { then(delivered_or_error(first_verdict(pending).await)) });
+    n0_future::task::spawn(async move { then(delivered_or_error(first_verdict(pending).await)) });
 }
 
 /// How loudly a send that did not end as delivered is logged. A query that the next call repeats
@@ -229,7 +230,7 @@ pub(crate) fn log_pending(pending: Vec<Decided>, failure_log: FailureLog) {
     if pending.is_empty() {
         return;
     }
-    tokio::spawn(log_failure(pending, failure_log));
+    n0_future::task::spawn(log_failure(pending, failure_log));
 }
 
 /// Wait for the verdict of a send and log it when the send did not end as delivered. A test awaits
@@ -2328,7 +2329,7 @@ pub(crate) async fn broadcast_a2a_call(
 
 /// The deadline of a call: `timeout` from now, clamped before it is added to the `Instant`, since
 /// an unclamped client `timeout_secs` would overflow the platform `Instant` and panic the loop.
-fn call_deadline(timeout: std::time::Duration) -> tokio::time::Instant {
+fn call_deadline(timeout: std::time::Duration) -> TokioInstant {
     let max_timeout = std::time::Duration::from_secs(A2A_CALL_MAX_TIMEOUT_SECS);
     if timeout > max_timeout {
         tracing::warn!(
@@ -2337,7 +2338,7 @@ fn call_deadline(timeout: std::time::Duration) -> tokio::time::Instant {
             "a2a call timeout clamped to the maximum"
         );
     }
-    tokio::time::Instant::now() + timeout.min(max_timeout)
+    TokioInstant::now() + timeout.min(max_timeout)
 }
 
 /// The call whose request was just sent, as [`settle_dispatch`] needs it.
@@ -2687,7 +2688,7 @@ async fn session_poll(
     let SessionPoll(after, long, response) = request;
     app.surfaced.poll_or_register(PollOrRegisterParams {
         read: PollRead::new(after, long, false),
-        now: tokio::time::Instant::now(),
+        now: TokioInstant::now(),
         responder: Typed(response),
     });
     receipt::send_read_receipts(app, state, context).await;

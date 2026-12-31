@@ -1,6 +1,7 @@
 use habilis_network::embed::{EventLoopState, HandlerCtx, KeyOfError};
 use habilis_network::ops::{MergeCtx, MeshSender, StateMergeParams, broadcast_state_merge};
 use habilis_network::protocol::{AuthorKey, Channel, MeshId, MessageBody, Nickname};
+use habilis_network::util::clock::Instant;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -370,7 +371,7 @@ pub(crate) async fn cancel_task(
     // If the leg is not delivered, a repeated cancel is refused: the task is over.
     // The owed end mends the loss instead: when the worker syncs, or beats on the
     // task that this node canceled, the cancel is sent again with its seq.
-    task_record::record_own_cancel(&mut app.tasks, task_id, std::time::Instant::now());
+    task_record::record_own_cancel(&mut app.tasks, task_id, Instant::now());
     if let Some(peer_key) = app.tasks.get(task_id).map(|rec| rec.peer_key) {
         app.unconfirmed_cancels
             .add(task_id.clone(), peer_key, first_leg);

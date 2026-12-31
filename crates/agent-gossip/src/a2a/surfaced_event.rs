@@ -4,8 +4,8 @@ use std::time::Duration;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{AuthorKey, Channel, DedupKey, MessageKind, PresenceSubtype};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot::Sender;
-use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::{NonTextParts, tuning, wire};

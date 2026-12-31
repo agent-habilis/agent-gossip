@@ -29,6 +29,9 @@
 //! # }
 //! ```
 
+// A browser has no clock in `std`: see `disallowed-types` in clippy.toml.
+#![cfg_attr(target_family = "wasm", deny(clippy::disallowed_types))]
+
 // Curated public protocol surface. These types live in the engine crate
 // (`habilis-network`); re-exporting them from this crate root keeps the
 // externally-visible `agent_gossip::` API stable across the engine split.

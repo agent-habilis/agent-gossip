@@ -1,3 +1,4 @@
+use n0_future::time::Instant as TokioInstant;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
@@ -391,7 +392,7 @@ impl IpcRequest<'_> {
         // waiter broadcasts nothing → `false`.
         app.surfaced.poll_or_register(PollOrRegisterParams {
             read,
-            now: tokio::time::Instant::now(),
+            now: TokioInstant::now(),
             responder: PollResponder::Json(resp_tx),
         });
         receipt::send_read_receipts(app, state, context).await;
@@ -415,7 +416,7 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
-        let read_through = app.surfaced.ack(through, tokio::time::Instant::now());
+        let read_through = app.surfaced.ack(through, TokioInstant::now());
         receipt::send_read_receipts(app, state, context).await;
         let _ = resp_tx
             .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());

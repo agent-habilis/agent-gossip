@@ -1,5 +1,6 @@
+use habilis_network::util::clock::Instant;
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use habilis_network::embed::{
     AppClass, EventLoopState, HandlerCtx, InboundApp, IpcRequest, NodeApp, NodeDriver,
@@ -10,8 +11,8 @@ use habilis_network::protocol::{
 };
 use habilis_network::runtime::state_file::StateFile;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot;
-use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::approval_verdict::ApprovalVerdict;
@@ -273,10 +274,7 @@ pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, 
     // is a bell too. An MCP fetch always passes a cursor, so it is a read only.
     let bell = bell::is_armed(context.mesh.as_ref(), context.author.as_str())
         || app.surfaced.has_parked_bell();
-    (
-        bell,
-        app.surfaced.last_poll_secs_ago(tokio::time::Instant::now()),
-    )
+    (bell, app.surfaced.last_poll_secs_ago(TokioInstant::now()))
 }
 
 /// Whether a surfaced event should wake a parked `poll --long` bell: anything

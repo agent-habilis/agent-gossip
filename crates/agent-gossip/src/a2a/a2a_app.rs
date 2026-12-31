@@ -1,8 +1,8 @@
+use habilis_network::util::clock::Instant;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use habilis_network::embed::EventLoopState;
 use habilis_network::ops::SendVerdict;
@@ -12,9 +12,9 @@ use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::{Receiver, Sender};
-use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
 use crate::a2a::approval_verdict::ApprovedResult;

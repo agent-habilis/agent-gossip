@@ -80,6 +80,7 @@ dependencies = [
  "include_dir",
  "insta",
  "mimalloc",
+ "n0-future",
  "netwatch",
  "rand 0.9.4",
  "rmcp",

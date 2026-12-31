@@ -194,6 +194,9 @@ too_long_first_doc_paragraph = "warn"
 doc_include_without_cfg = "warn"
 string_add = "warn"
 unwrap_used = "warn"
+# The list in clippy.toml holds the types that panic in a browser. Only a crate that builds for wasm32
+# denies them there.
+disallowed_types = "allow"
 
 # `line-tables-only` keeps the file and line of each frame of a backtrace, and leaves out what only a
 # debugger reads (types and variables). With `debug = false` on the dependencies, further down, it

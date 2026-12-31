@@ -73,6 +73,8 @@ vergen-gitcl = { version = "9", features = ["build"] }
 [dependencies]
 habilis-network.workspace = true
 futures-util.workspace = true
+# The spawn, timer and `Instant` that also work in a browser; off wasm32 they are those of Tokio.
+n0-future = "0.3"
 clap = { version = "4", features = ["derive"], optional = true }
 # Embeds the harness plugins into the binary at compile time so
 # `agent-gossip plug` is self-contained.

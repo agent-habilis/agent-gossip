@@ -6,8 +6,8 @@ use habilis_network::iroh::{Endpoint, TransportAddr};
 use habilis_network::net::{MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, active_transport_addrs};
 use habilis_network::ops::MeshSender;
 use habilis_network::protocol::{MeshId, Nickname};
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot;
-use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::broadcast_params::{BroadcastA2aCallParams, broadcast_a2a_call};
@@ -107,7 +107,7 @@ pub(crate) fn respond_with_paths(
         .collect();
     let mut rows = roster_rows(&snapshot.peers);
     let endpoint = endpoint.clone();
-    tokio::spawn(async move {
+    n0_future::task::spawn(async move {
         for (row, (peer, selected)) in rows.iter_mut().zip(endpoints) {
             let label = match (peer, selected) {
                 (Some(id), Some(path)) => active_path(&endpoint, id, path).await,
@@ -226,7 +226,12 @@ pub(crate) async fn ask_readers(
 async fn add_readers(rows: &mut [serde_json::Value], asks: ReaderAsks) {
     let ReaderAsks { pending, deadline } = asks;
     for (peer, reply_rx) in pending {
-        let Ok(Ok(reply)) = tokio::time::timeout_at(deadline, reply_rx).await else {
+        let Ok(Ok(reply)) = n0_future::time::timeout(
+            deadline.saturating_duration_since(TokioInstant::now()),
+            reply_rx,
+        )
+        .await
+        else {
             continue;
         };
         let Some(reader) = reader_from_reply(&reply) else {

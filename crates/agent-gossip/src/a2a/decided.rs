@@ -1,4 +1,6 @@
 use habilis_network::ops::{PendingSend, SendVerdict};
+use n0_future::time::Instant as TokioInstant;
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 use crate::a2a::tuning;
@@ -25,9 +27,9 @@ impl Decided {
         raw: Vec<PendingSend>,
         effect: impl FnOnce(&SendVerdict) + Send + 'static,
     ) -> Self {
-        let deadline = tokio::time::Instant::now() + tuning::SEND_BACKSTOP;
+        let deadline = TokioInstant::now() + tuning::SEND_BACKSTOP;
         let (verdict_tx, verdict_rx) = oneshot::channel();
-        tokio::spawn(async move {
+        n0_future::task::spawn(async move {
             let verdict = settle(raw, deadline).await;
             effect(&verdict);
             let _ = verdict_tx.send(verdict);
@@ -42,7 +44,7 @@ impl Decided {
         reword: impl FnOnce(SendVerdict) -> SendVerdict + Send + 'static,
     ) -> Self {
         let (verdict_tx, verdict_rx) = oneshot::channel();
-        tokio::spawn(async move {
+        n0_future::task::spawn(async move {
             let verdict = reword(first_verdict(vec![decided]).await);
             let _ = verdict_tx.send(verdict);
         });
@@ -56,7 +58,7 @@ impl Decided {
         effect: impl FnOnce(&SendVerdict) + Send + 'static,
     ) -> Self {
         let (verdict_tx, verdict_rx) = oneshot::channel();
-        tokio::spawn(async move {
+        n0_future::task::spawn(async move {
             let verdict = first_verdict(decided).await;
             effect(&verdict);
             let _ = verdict_tx.send(verdict);
@@ -79,11 +81,16 @@ pub(crate) async fn first_verdict(decided: Vec<Decided>) -> SendVerdict {
     SendVerdict::Delivered
 }
 
-/// The raw handles of 1 send, read against 1 deadline. `timeout_at` polls a handle before it reads the
+/// The time until `deadline`, or zero after it. A browser has no `timeout_at`.
+fn remaining(deadline: TokioInstant) -> Duration {
+    deadline.saturating_duration_since(TokioInstant::now())
+}
+
+/// The raw handles of 1 send, read against 1 deadline. `timeout` polls a handle before it reads the
 /// clock, so a verdict that is ready at the deadline is the verdict.
-async fn settle(raw: Vec<PendingSend>, deadline: tokio::time::Instant) -> SendVerdict {
+async fn settle(raw: Vec<PendingSend>, deadline: TokioInstant) -> SendVerdict {
     for handle in raw {
-        let verdict = match tokio::time::timeout_at(deadline, handle).await {
+        let verdict = match n0_future::time::timeout(remaining(deadline), handle).await {
             Ok(Ok(verdict)) => verdict,
             Ok(Err(_)) => {
                 SendVerdict::Unconfirmed("a send task ended before it gave its outcome".to_owned())

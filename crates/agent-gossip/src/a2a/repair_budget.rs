@@ -1,5 +1,6 @@
+use habilis_network::util::clock::Instant;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use habilis_network::protocol::AuthorKey;
 
