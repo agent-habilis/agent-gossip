@@ -519,7 +519,7 @@ fn prepare(
     let body = BroadcastBody::seal(state, status_update_params::payload_body(&payload)?)?;
     let builder = BroadcastFrames::new(mesh, author, state);
     // A frame is longer than its body, and signing a large body only to see that costs a second.
-    let fits = body.wire.as_str().len() < MAX_MESSAGE_SIZE && {
+    let fits: bool = body.wire.as_str().len() < MAX_MESSAGE_SIZE && {
         let single = builder.single(body.wire.clone(), payload_id.clone());
         single.wire_len() <= MAX_MESSAGE_SIZE
     };
@@ -535,7 +535,7 @@ fn prepare(
     };
     // A job holds both texts. A short body is charged a whole frame, so the cap bounds the count of
     // jobs too.
-    let held = body.plain.as_str().len() + body.wire.as_str().len();
+    let held: usize = body.plain.as_str().len() + body.wire.as_str().len();
     let charge = held.max(MAX_MESSAGE_SIZE);
     Ok((body, frames, charge))
 }
@@ -600,7 +600,7 @@ mod tests {
 
     use super::{
         BroadcastBody, BroadcastQueue, BroadcastReply, Frames, Job, SessionRequest, ShardRun,
-        ShardSeries, Turn,
+        ShardSeries, Turn, tuning,
     };
 
     fn waiting_job(reply: BroadcastReply) -> Job {
