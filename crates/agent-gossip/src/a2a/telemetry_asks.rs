@@ -10,7 +10,8 @@ use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::broadcast_params::{BroadcastA2aCallParams, broadcast_a2a_call};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::served::TELEMETRY_GET;
-use crate::a2a::telemetry_report::{LINKS_MAX, TASKS_MAX, TelemetryReport};
+use crate::a2a::status_update_params::clean_label;
+use crate::a2a::telemetry_report::{LINKS_MAX, PATH_KINDS, TASKS_MAX, TelemetryReport, is_digest};
 use crate::a2a::tuning::POLL_WAITERS_CAP;
 
 /// The most peers that one command asks. The asker sends the rest in its next command, so that
@@ -100,5 +101,54 @@ fn report_of(reply: &Value) -> Option<TelemetryReport> {
     let mut report: TelemetryReport = serde_json::from_value(result.clone()).ok()?;
     report.tasks.truncate(TASKS_MAX);
     report.links.truncate(LINKS_MAX);
+    // A member writes its own reply, so each field is held to what a daemon of this kind sends.
+    report.tasks.retain(|task| is_digest(&task.digest));
+    for task in &mut report.tasks {
+        task.label = clean_label(&task.label).unwrap_or_default();
+    }
+    for link in &mut report.links {
+        link.paths.truncate(PATH_KINDS);
+    }
     Some(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use habilis_network::protocol::AuthorKey;
+    use serde_json::json;
+
+    use super::report_of;
+    use crate::a2a::tuning::TASK_LABEL_MAX_CHARS;
+
+    #[test]
+    fn a_report_is_cut_to_what_one_node_would_tell() {
+        let key = AuthorKey::from([7; 32]);
+        let task = |digest: &str| {
+            json!({"digest": digest, "peer": key, "role": "worker", "state": "TASK_STATE_WORKING",
+                "review": false, "overdue": false, "waiting": "nobody", "percent": null,
+                "age_secs": 1, "label": "x".repeat(TASK_LABEL_MAX_CHARS * 10)})
+        };
+        let good = "0123456789abcdef0123456789abcdef";
+        let tasks = [
+            task(good),
+            task("short"),
+            task(&"g".repeat(32)),
+            task(&good.repeat(2)),
+        ];
+        let links = json!([{"peer": key, "paths": vec!["udp"; 1000]}]);
+        let report = report_of(&json!({"result": {"tasks": tasks, "links": links}}))
+            .expect("a reply of this shape");
+        let digests: Vec<&str> = report
+            .tasks
+            .iter()
+            .map(|task| task.digest.as_str())
+            .collect();
+        assert_eq!(digests, [good], "a digest is 32 hex digits");
+        assert_eq!(
+            report.tasks[0].label.len(),
+            TASK_LABEL_MAX_CHARS,
+            "a member is not trusted"
+        );
+        assert_eq!(report.links[0].paths.len(), 3, "there are 3 kinds of path");
+    }
 }

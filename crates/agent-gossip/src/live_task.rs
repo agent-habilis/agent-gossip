@@ -6,9 +6,6 @@ use crate::a2a::telemetry_report::{PartyRole, TaskReport, TelemetryReport};
 use crate::a2a::{TaskState, Waiting};
 use crate::merged_claim::MergedClaim;
 
-/// The length of a digest in hex. A report with another one is left out.
-const DIGEST_CHARS: usize = 32;
-
 /// One task, whoever told it. Two answers are about one task only when they name the same digest
 /// and each other: a member that tells of the work of others is heard about itself only.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,9 +29,7 @@ pub(crate) fn merged(reports: &HashMap<String, TelemetryReport>) -> BTreeMap<Liv
         .flat_map(|(reporter, report)| report.tasks.iter().map(move |task| (reporter, task)));
     for (reporter, task) in all {
         let peer = task.peer.to_string();
-        let is_digest = task.digest.len() == DIGEST_CHARS
-            && task.digest.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !is_digest || peer == *reporter {
+        if peer == *reporter {
             continue;
         }
         let by_worker = task.role == PartyRole::Worker;

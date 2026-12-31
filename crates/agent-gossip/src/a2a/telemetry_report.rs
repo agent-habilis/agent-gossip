@@ -63,6 +63,8 @@ pub(crate) enum PathKind {
     Relay,
 }
 
+pub(crate) const PATH_KINDS: usize = 3;
+
 impl PathKind {
     /// A path that goes through other members is no direct link.
     fn of(label: PathLabel) -> Option<Self> {
@@ -146,6 +148,10 @@ fn digest_of(mesh: &MeshId, task: &TaskId) -> String {
         let _ = write!(text, "{byte:02x}");
     }
     text
+}
+
+pub(crate) fn is_digest(text: &str) -> bool {
+    text.len() == DIGEST_BYTES * 2 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// What all rows of one reply have in common.
