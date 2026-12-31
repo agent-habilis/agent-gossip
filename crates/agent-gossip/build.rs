@@ -59,6 +59,25 @@ const PLUGINS: &[(&str, &str)] = &[
 const PI_PROMPTS: &[&str] = &["orchestrate.md", "receive.md", "review.md", "task.md"];
 
 fn main() {
+    // Only the CLI installs the plugins, so a build without `host` embeds none.
+    if std::env::var_os("CARGO_FEATURE_HOST").is_some() {
+        stage_plugins();
+    } else {
+        println!("cargo:rerun-if-changed=build.rs");
+    }
+    // Cargo compiles the crate again for each new stamp, so a dev and a ci build name no commit:
+    // else each commit costs the next dev and test build that compile. Each other opt-level is
+    // a build that somebody can ship.
+    println!("cargo:rustc-check-cfg=cfg(commit_stamp)");
+    let opt_level = std::env::var("OPT_LEVEL").expect("cargo sets OPT_LEVEL");
+    if !matches!(opt_level.as_str(), "0" | "1") {
+        println!("cargo:rustc-cfg=commit_stamp");
+        emit_git_stamp();
+    }
+}
+
+/// Stages each plugin and the pi playbooks into `$OUT_DIR`, and emits their fingerprint.
+fn stage_plugins() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     let mut hasher = DefaultHasher::new();
     for (source, staged) in PLUGINS {
@@ -83,15 +102,6 @@ fn main() {
         "cargo:rustc-env=AGENT_GOSSIP_EMBED_FINGERPRINT={:016x}",
         hasher.finish()
     );
-    // Cargo compiles the crate again for each new stamp, so a dev and a ci build name no commit:
-    // else each commit costs the next dev and test build that compile. Each other opt-level is
-    // a build that somebody can ship.
-    println!("cargo:rustc-check-cfg=cfg(commit_stamp)");
-    let opt_level = std::env::var("OPT_LEVEL").expect("cargo sets OPT_LEVEL");
-    if !matches!(opt_level.as_str(), "0" | "1") {
-        println!("cargo:rustc-cfg=commit_stamp");
-        emit_git_stamp();
-    }
 }
 
 /// Emit `VERGEN_GIT_SHA` / `VERGEN_GIT_DIRTY` for [`agent_gossip::version`].
