@@ -146,7 +146,9 @@ async fn drive(
     drive_gated(&bridge_for(shared, ticket, gate), request.as_bytes()).await
 }
 
-async fn consumer(ticket: &A2aTicket) -> (habilis_network::iroh::Endpoint, SharedConnection) {
+pub(super) async fn consumer(
+    ticket: &A2aTicket,
+) -> (habilis_network::iroh::Endpoint, SharedConnection) {
     let endpoint = build_peer_endpoint(&ticket.lookups)
         .await
         .expect("the ticket lookups are loopback, so the endpoint needs no network");
@@ -379,6 +381,14 @@ async fn a_second_consumer_is_refused_while_the_bridge_is_paired() {
     endpoint_a.close().await;
     endpoint_b.close().await;
     exposer.close().await;
+}
+
+/// Close `socket`. With no time to linger, the close is a reset.
+pub(super) fn close(socket: TcpStream, breaks: bool) {
+    if breaks {
+        socket.set_zero_linger().expect("the socket is open");
+    }
+    drop(socket);
 }
 
 /// How long an answer that was already sent can take on loopback before the bridge counts as stuck.

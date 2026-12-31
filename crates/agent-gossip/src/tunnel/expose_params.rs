@@ -30,6 +30,10 @@ const BRIDGE_BUSY: u32 = 4;
 const WRONG_PASSWORD: u32 = 3;
 /// Close code for a stream whose auth token matches no secret at all.
 const BAD_SECRET: u32 = 1;
+/// Reset code of a stream whose origin failed before the end of its answer. A
+/// body with no length ends with its stream, so a clean end would hide it. It
+/// is the code of 1 stream, and [`BAD_SECRET`] is one of the whole connection.
+const ORIGIN_BROKE_OFF: u32 = 1;
 
 /// The a2a bridge's target + lookup/advertise/output configuration — grouped
 /// (matching the api's `*Config` structs) since `expose` is a single
@@ -217,24 +221,44 @@ async fn serve_stream(
     Ok(())
 }
 
+/// How long the last bytes of one side can take to reach the other side after the answer is over. A
+/// side that reads nothing must not hold the stream for longer. An upload that goes on after the whole
+/// answer arrived gets this time too, because the origin has nothing more to say.
+const LAST_BYTES: Duration = Duration::from_secs(2);
+
 /// Bidirectionally splice the origin TCP stream and the QUIC bi-stream: the
 /// consumer's request arrives over QUIC and is written to the origin; the
 /// origin's response is read back and written to QUIC. Bytes are untouched —
 /// the exposer is fully transparent (SSE and every response stream through).
 async fn raw_proxy(origin: TcpStream, mut quic_send: SendStream, mut quic_recv: RecvStream) {
     let (mut origin_read, mut origin_write) = origin.into_split();
+    // An origin with nothing to say never writes, so no write can tell that the consumer is gone.
+    let nobody_reads = quic_send.stopped();
+    let overdue = async {
+        let _ = nobody_reads.await;
+        tokio::time::sleep(LAST_BYTES).await;
+    };
     let request = async {
         let _ = tokio::io::copy(&mut quic_recv, &mut origin_write).await;
         let _ = origin_write.shutdown().await;
     };
     let response = async {
-        let _ = tokio::io::copy(&mut origin_read, &mut quic_send).await;
+        if tokio::io::copy(&mut origin_read, &mut quic_send)
+            .await
+            .is_err()
+        {
+            let _ = quic_send.reset(ORIGIN_BROKE_OFF.into());
+            return;
+        }
         let _ = quic_send.finish();
         // Give the peer time to read the tail before the connection drops — a
         // fast/loopback link can race CONNECTION_CLOSE ahead of the last bytes.
-        let _ = tokio::time::timeout(Duration::from_secs(2), quic_send.stopped()).await;
+        let _ = tokio::time::timeout(LAST_BYTES, quic_send.stopped()).await;
     };
-    tokio::join!(request, response);
+    tokio::select! {
+        ((), ()) = async { tokio::join!(request, response) } => {}
+        () = overdue => {}
+    }
 }
 
 /// Validate and normalize `--to` into a `host:port` the exposer dials. Requires
@@ -265,6 +289,187 @@ fn parse_origin(to: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use habilis_network::iroh::Endpoint;
+    use habilis_network::iroh::endpoint::{Connection, RecvStream, SendStream};
+    use habilis_network::protocol::LookupOpts;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+
+    use crate::tunnel::tests as fixtures;
+
+    /// How long the end of 1 side can take on loopback to reach the other side.
+    const STUCK_AFTER: Duration = Duration::from_secs(5);
+
+    /// 1 stream through the exposer: the ends of the consumer and of the origin, and the splice between.
+    struct Spliced {
+        send: SendStream,
+        recv: RecvStream,
+        origin: TcpStream,
+        splice: JoinHandle<()>,
+        /// The bridge holds its connection for as long as it runs. With no handle left, a dropped stream
+        /// would close the whole connection.
+        _open: (Connection, [Endpoint; 2]),
+    }
+
+    async fn spliced() -> Spliced {
+        let lookups = LookupOpts::loopback();
+        let bound = super::bind(lookups, None).await;
+        let (exposer, ticket, _) =
+            bound.expect("a loopback endpoint needs no network, so the bind cannot fail");
+        let (consumer_endpoint, shared) = fixtures::consumer(&ticket).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local");
+        let address = listener
+            .local_addr()
+            .expect("a bound listener always has a local socket address");
+        let accepting = exposer.clone();
+        let accepted = tokio::spawn(async move {
+            let incoming = accepting.accept().await.expect("the consumer dials");
+            incoming.await.expect("the handshake is on loopback")
+        });
+        let dialed = shared.get().await.expect("the exposer listens on loopback");
+        let served = accepted.await.expect("the accept task does not panic");
+        let (mut send, recv) = dialed.open_bi().await.expect("the connection is new");
+        send.write_all(b"ask")
+            .await
+            .expect("the first bytes open the stream for the exposer");
+        let (serve_send, serve_recv) = served.accept_bi().await.expect("the stream has bytes");
+        let tcp = TcpStream::connect(address).await.expect("connect local");
+        let (mut origin, _) = listener.accept().await.expect("accept the exposer");
+        let splice = tokio::spawn(async move {
+            super::raw_proxy(tcp, serve_send, serve_recv).await;
+            drop(served);
+        });
+        let mut asked = [0; 3];
+        origin
+            .read_exact(&mut asked)
+            .await
+            .expect("the request reaches the origin");
+        Spliced {
+            send,
+            recv,
+            origin,
+            splice,
+            _open: (dialed, [exposer, consumer_endpoint]),
+        }
+    }
+
+    /// An origin that has nothing to say, such as a quiet event stream, never writes. So the exposer
+    /// must hear from the consumer that nobody reads the answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_consumer_that_leaves_ends_the_stream() {
+        for origin_ends_too in [true, false] {
+            let Spliced {
+                send,
+                recv,
+                mut origin,
+                splice,
+                _open,
+            } = spliced().await;
+            drop((send, recv));
+            let mut rest = Vec::new();
+            timeout(STUCK_AFTER, origin.read_to_end(&mut rest))
+                .await
+                .expect("the origin hears the end of the request")
+                .expect("the exposer closes its write side");
+            let quiet_origin = (!origin_ends_too).then_some(origin);
+            assert!(
+                timeout(STUCK_AFTER, splice).await.is_ok(),
+                "nobody reads the answer, and the exposer holds its connection to the origin \
+                 (the origin closes: {origin_ends_too})"
+            );
+            drop(quiet_origin);
+        }
+    }
+
+    /// The origin did not read yet when the consumer leaves, as with a client that sends its last
+    /// frame and closes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_last_bytes_of_a_consumer_that_leaves_arrive() {
+        let Spliced {
+            mut send,
+            recv,
+            mut origin,
+            splice: _splice,
+            _open,
+        } = spliced().await;
+        send.write_all(&more_than_a_socket_holds())
+            .await
+            .expect("the window of the stream is larger");
+        drop((send, recv));
+        tokio::time::sleep(super::LAST_BYTES / 4).await;
+        let mut rest = Vec::new();
+        timeout(STUCK_AFTER, origin.read_to_end(&mut rest))
+            .await
+            .expect("the origin hears the end of the request")
+            .expect("the exposer closes its write side");
+        assert_eq!(
+            rest.len(),
+            more_than_a_socket_holds().len(),
+            "the exposer dropped bytes that the consumer had sent"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_origin_that_reads_nothing_holds_no_stream_after_the_consumer() {
+        let Spliced {
+            mut send,
+            recv,
+            origin,
+            splice,
+            _open,
+        } = spliced().await;
+        send.write_all(&more_than_a_socket_holds())
+            .await
+            .expect("the window of the stream is larger");
+        drop((send, recv));
+        assert!(
+            timeout(STUCK_AFTER, splice).await.is_ok(),
+            "each such stream takes 1 of the 100 places of the connection"
+        );
+        drop(origin);
+    }
+
+    fn more_than_a_socket_holds() -> Vec<u8> {
+        vec![7; 12 << 20]
+    }
+
+    /// A body with no length ends with its connection, so only the end of the stream can tell a
+    /// complete answer from a part of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_that_breaks_off_does_not_look_complete() {
+        for breaks in [false, true] {
+            let Spliced {
+                send,
+                mut recv,
+                mut origin,
+                splice,
+                _open,
+            } = spliced().await;
+            origin
+                .write_all(b"half")
+                .await
+                .expect("the exposer reads the answer");
+            let mut half = [0; 4];
+            recv.read_exact(&mut half)
+                .await
+                .expect("the first half passes");
+            fixtures::close(origin, breaks);
+            let end = timeout(STUCK_AFTER, recv.read_to_end(8)).await;
+            let end = end.expect("the end of the origin reaches the consumer");
+            assert_eq!(
+                end.is_err(),
+                breaks,
+                "the consumer must see if the origin broke off: {end:?}"
+            );
+            drop(send);
+            splice.abort();
+        }
+    }
+
     const HTTP: &str = "http://";
     const TCP: &str = "tcp://";
 
