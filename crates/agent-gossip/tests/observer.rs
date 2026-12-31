@@ -1,15 +1,17 @@
 //! Integration tests for the daemon of the topology screen.
 
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures::{
-    CONNECT_TIMEOUT, KillOnDrop, MSG_TIMEOUT, Node, cli_msg_checked, cli_peers, cli_poll,
-    cli_task_create, cli_task_create_raw, ipc_raw, test_cmd, wait_until,
+    CONNECT_TIMEOUT, KillOnDrop, MSG_TIMEOUT, Node, await_peer_card_cli, cli_msg_checked,
+    cli_peers, cli_poll, cli_task_create, cli_task_create_raw, ipc_raw, test_cmd, wait_until,
 };
 use serde_json::{Value, json};
 
 const GOODBYE_WAIT: Duration = Duration::from_secs(10);
+/// The window of one count of the asks that a member serves.
+const ASK_WINDOW: Duration = Duration::from_millis(5100);
 
 /// The process that owns an observer, as the screen does.
 fn owner() -> KillOnDrop {
@@ -23,12 +25,15 @@ fn owner() -> KillOnDrop {
 
 /// Start an observer the way the screen does, and give its pid.
 fn observe(mesh: &str, nickname: &str, owner: &KillOnDrop) -> u32 {
+    observe_with(mesh, nickname, owner, &[])
+}
+
+fn observe_with(mesh: &str, nickname: &str, owner: &KillOnDrop, extra: &[&str]) -> u32 {
     let owner = owner.id().to_string();
-    let output = test_cmd()
-        .args(["join", mesh, "--nickname", nickname, "--detach"])
-        .args(["--role", "observer", "--session-pid", &owner])
-        .output()
-        .expect("join command failed to spawn");
+    let mut args = vec!["join", mesh, "--nickname", nickname, "--detach"];
+    args.extend(["--role", "observer", "--session-pid", &owner]);
+    args.extend(extra);
+    let output = run(&args);
     assert!(
         output.status.success(),
         "the observer did not join: {}",
@@ -195,8 +200,7 @@ fn telemetry_of(mesh: &str) -> Value {
 }
 
 /// The one task that each party tells of, by its role, once both say `state`.
-fn told_by_both(mesh: &str, state: &str) -> Option<(Value, Value)> {
-    let answer = telemetry_of(mesh);
+fn told_by_both(answer: &Value, state: &str) -> Option<(Value, Value)> {
     let peers = answer["peers"].as_array()?;
     let of = |role: &str| {
         let tasks = peers
@@ -207,6 +211,19 @@ fn told_by_both(mesh: &str, state: &str) -> Option<(Value, Value)> {
         all.next().is_none().then_some(task)
     };
     of("sender").zip(of("worker"))
+}
+
+/// Ask until `is_so`, once in each window, so that no member refuses an ask. Gives the last
+/// answer.
+fn asked_until(mesh: &str, is_so: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        std::thread::sleep(ASK_WINDOW);
+        let answer = telemetry_of(mesh);
+        if is_so(&answer) || Instant::now() >= deadline {
+            return answer;
+        }
+    }
 }
 
 /// What an ask of the observer could change on an agent: its documents, its task list and the
@@ -249,26 +266,22 @@ fn an_observer_is_told_of_a_task_and_changes_nothing() {
         &["working", "--progress", "40", "--text", "on it"],
     );
 
-    assert!(
-        becomes(CONNECT_TIMEOUT, || told_by_both(
-            &mesh,
-            "TASK_STATE_WORKING"
-        )
-        .is_some_and(|(_, worker)| worker["percent"] == 40)),
-        "both parties answer the screen: {}",
-        telemetry_of(&mesh)
-    );
-    let (sent, worked) = told_by_both(&mesh, "TASK_STATE_WORKING").expect("they just did");
+    let working = asked_until(&mesh, |answer| {
+        let told = told_by_both(answer, "TASK_STATE_WORKING");
+        told.is_some_and(|(_, worker)| worker["percent"] == 40)
+    });
+    let (sent, worked) = told_by_both(&working, "TASK_STATE_WORKING")
+        .unwrap_or_else(|| panic!("both parties answer the screen: {working}"));
     assert_eq!(
         sent["digest"], worked["digest"],
         "one digest, so the screen shows one task"
     );
     assert_ne!(sent["peer"], worked["peer"], "each names the other");
-    let answer = telemetry_of(&mesh).to_string();
-    assert!(!answer.contains(&task), "the id stays with its parties");
+    let told = working.to_string();
+    assert!(!told.contains(&task), "the id stays with its parties");
     assert!(
-        !answer.contains("count the files"),
-        "anyone can join this gossip, so it hears no label: {answer}"
+        !told.contains("count the files"),
+        "anyone can join this gossip, so it hears no label: {told}"
     );
 
     let before = [traces_of(&mesh, &alice.nickname), traces_of(&mesh, "bob")];
@@ -279,14 +292,12 @@ fn an_observer_is_told_of_a_task_and_changes_nothing() {
     assert_eq!(after, before, "an ask leaves no trace on an agent");
 
     report_progress(&mesh, &task, &["completed", "--text", "done"]);
+    let ended = asked_until(&mesh, |answer| {
+        told_by_both(answer, "TASK_STATE_COMPLETED").is_some()
+    });
     assert!(
-        becomes(CONNECT_TIMEOUT, || told_by_both(
-            &mesh,
-            "TASK_STATE_COMPLETED"
-        )
-        .is_some()),
-        "both tell of the end for a while: {}",
-        telemetry_of(&mesh)
+        told_by_both(&ended, "TASK_STATE_COMPLETED").is_some(),
+        "both tell of the end for a while: {ended}"
     );
 }
 
@@ -320,5 +331,195 @@ fn the_screen_of_a_machine_with_no_gossip_says_how_to_give_one() {
     assert!(
         said.contains("agent-gossip topology <gossip id"),
         "got: {said}"
+    );
+}
+
+/// The key of each member, by nickname, as `observer` reads them.
+fn keys_of(mesh: &str, observer: &str, members: &[&str]) -> Vec<Value> {
+    let is_listed = || {
+        let peers = cli_peers(mesh, observer);
+        members.iter().all(|member| peers.contains(member))
+    };
+    assert!(
+        becomes(CONNECT_TIMEOUT, is_listed),
+        "{observer} sees {members:?}"
+    );
+    let roster: Value =
+        serde_json::from_str(&cli_peers(mesh, observer)).expect("peers prints one JSON object");
+    let rows = roster["peers"].as_array().expect("a roster has its rows");
+    let named = rows.iter().filter(|row| {
+        let nickname = row["nickname"].as_str().unwrap_or_default();
+        members.contains(&nickname)
+    });
+    named.map(|row| row["pubkey"].clone()).collect()
+}
+
+/// What the members of `keys` tell an observer, as the screen asks for it.
+fn telemetry(mesh: &str, observer: &str, keys: &[Value]) -> Vec<Value> {
+    let ask = json!({"command": "telemetry", "mesh": mesh, "keys": keys});
+    let answer: Value = serde_json::from_str(&ipc_raw(mesh, observer, &ask.to_string()))
+        .expect("the daemon answers with JSON");
+    answer["peers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("no peers in {answer}"))
+}
+
+fn labels_in(reports: &[Value]) -> Vec<Value> {
+    let lists = reports
+        .iter()
+        .filter_map(|peer| peer["report"]["tasks"].as_array());
+    lists.flatten().map(|task| task["label"].clone()).collect()
+}
+
+/// Make a task from `alice` to `bob` and give the labels that an observer is told of it.
+fn told_labels(mesh: &str, alice: &Node, bob: &Node, observer: &str) -> Vec<Value> {
+    let keys = keys_of(mesh, observer, &[&alice.nickname, &bob.nickname]);
+    let _ = cli_task_create(mesh, &alice.nickname, &bob.nickname, "render the graph");
+    let has_task = || !labels_in(&telemetry(mesh, observer, &keys)).is_empty();
+    // Each member serves 2 asks of one observer in 5 seconds.
+    let deadline = Instant::now() + MSG_TIMEOUT;
+    while !has_task() && Instant::now() < deadline {
+        std::thread::sleep(ASK_WINDOW);
+    }
+    std::thread::sleep(ASK_WINDOW);
+    labels_in(&telemetry(mesh, observer, &keys))
+}
+
+#[test]
+fn a_gossip_with_a_password_tells_the_screen_what_a_task_is_about() {
+    let (alice, mesh) = Node::create_args("observed-pw", &["--password=pw"], &[]);
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let bob = Node::join_args(&mesh, "bob", &["--password=pw"], &[]);
+    assert!(bob.wait_ready(&mesh), "bob serves");
+    let owner = owner();
+    observe_with(&mesh, "observer-test", &owner, &["--password=pw"]);
+
+    let labels = told_labels(&mesh, &alice, &bob, "observer-test");
+    assert!(
+        !labels.is_empty() && labels.iter().all(Value::is_string),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn a_gossip_that_needs_an_invite_tells_the_screen_what_a_task_is_about() {
+    let (alice, mesh) = Node::create_args("observed-invite", &["--invite-only"], &[]);
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let invite = || {
+        let output = run(&["invite", "--gossip", &mesh, "--nickname", &alice.nickname]);
+        let minted: Value =
+            serde_json::from_slice(&output.stdout).expect("the invite command prints JSON");
+        minted["invite"]
+            .as_str()
+            .expect("a ticket comes with the answer")
+            .to_owned()
+    };
+    let bob = Node::join(&invite(), "bob");
+    assert!(bob.wait_ready(&mesh), "bob serves");
+    let owner = owner();
+    observe(&invite(), "observer-test", &owner);
+
+    let labels = told_labels(&mesh, &alice, &bob, "observer-test");
+    assert!(
+        !labels.is_empty() && labels.iter().all(Value::is_string),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn an_open_gossip_tells_the_screen_of_a_task_with_no_word_of_it() {
+    let (alice, mesh) = Node::create();
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let bob = Node::join(&mesh, "bob");
+    assert!(bob.wait_ready(&mesh), "bob serves");
+    let owner = owner();
+    observe(&mesh, "observer-test", &owner);
+
+    let labels = told_labels(&mesh, &alice, &bob, "observer-test");
+    assert!(
+        !labels.is_empty() && labels.iter().all(Value::is_null),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn three_screens_watch_one_gossip_of_three_agents() {
+    let (alice, mesh) = Node::create();
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let bob = Node::join(&mesh, "bob");
+    let carol = Node::join(&mesh, "carol");
+    assert!(
+        bob.wait_ready(&mesh) && carol.wait_ready(&mesh),
+        "both serve"
+    );
+    let owner = owner();
+    let screens = ["observer-a", "observer-b", "observer-c"];
+    for screen in screens {
+        observe(&mesh, screen, &owner);
+    }
+    let agents = [alice.nickname.as_str(), "bob", "carol"];
+    for screen in screens {
+        let told = telemetry(&mesh, screen, &keys_of(&mesh, screen, &agents));
+        assert_eq!(told.len(), 3, "each agent answers {screen}: {told:?}");
+    }
+    let all_listed = || {
+        let peers = cli_peers(&mesh, "bob");
+        screens.iter().all(|screen| peers.contains(screen))
+    };
+    assert!(becomes(CONNECT_TIMEOUT, all_listed), "bob sees each screen");
+    let roster: Value =
+        serde_json::from_str(&cli_peers(&mesh, "bob")).expect("peers prints one JSON object");
+    let rows = roster["peers"].as_array().expect("a roster has its rows");
+    let observers = rows.iter().filter(|row| row["role"] == "observer");
+    assert_eq!(observers.count(), 3, "{roster}");
+    assert_eq!(
+        roster["peer_count"], 6,
+        "the 5 others and bob itself: {roster}"
+    );
+}
+
+#[test]
+fn a_member_that_asks_too_often_is_told_so() {
+    let (alice, mesh) = Node::create();
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let bob = Node::join(&mesh, "bob");
+    assert!(bob.wait_ready(&mesh), "bob serves");
+    let owner = owner();
+    observe(&mesh, "observer-test", &owner);
+    let keys = keys_of(&mesh, "observer-test", &[&alice.nickname]);
+
+    // A window serves 2 asks, and one may start between the asks.
+    let asks = 0..6;
+    let served = |_| telemetry(&mesh, "observer-test", &keys).len();
+    let answered: Vec<usize> = asks.map(served).collect();
+    assert!(
+        answered.contains(&0),
+        "no ask of the screen was refused: {answered:?}"
+    );
+    assert!(
+        answered.contains(&1),
+        "no ask of the screen was served: {answered:?}"
+    );
+
+    await_peer_card_cli(&mesh, "bob", &alice.nickname);
+    let ask = |_| {
+        let mut args = vec!["a2a", "call", "--method", "mesh/telemetry.get"];
+        args.extend([
+            "--gossip",
+            &mesh,
+            "--nickname",
+            "bob",
+            "--to",
+            &alice.nickname,
+        ]);
+        String::from_utf8_lossy(&run(&args).stdout).into_owned()
+    };
+    let calls = 0..6;
+    let said: Vec<String> = calls.map(ask).collect();
+    assert!(
+        said.iter()
+            .any(|answer| answer.contains("too many mesh/telemetry.get asks")),
+        "{said:?}"
     );
 }
