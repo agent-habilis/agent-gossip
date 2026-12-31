@@ -47,11 +47,11 @@ rust-version = "1.100"
 # agent-share, which pins the same tag. Bump the wasm client's pins with it.
 # Default features off: the app builds its library for a browser, which has no `host`, `mdns` or
 # `dht`. A member that needs them names `default`.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "90eaba50634995d302b6a76933d4675703a22f19", default-features = false }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "fd798ab398b2d6dd0a602fc1fa01d63033665fd7", default-features = false }
 # The name `tokio` on wasm32: only the part of Tokio that works in a browser.
-habilis-network-browser-tokio = { git = "https://github.com/agent-habilis/habilis-network", rev = "90eaba50634995d302b6a76933d4675703a22f19" }
-habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", rev = "90eaba50634995d302b6a76933d4675703a22f19" }
-habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", rev = "90eaba50634995d302b6a76933d4675703a22f19" }
+habilis-network-browser-tokio = { git = "https://github.com/agent-habilis/habilis-network", rev = "fd798ab398b2d6dd0a602fc1fa01d63033665fd7" }
+habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", rev = "fd798ab398b2d6dd0a602fc1fa01d63033665fd7" }
+habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", rev = "fd798ab398b2d6dd0a602fc1fa01d63033665fd7" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
