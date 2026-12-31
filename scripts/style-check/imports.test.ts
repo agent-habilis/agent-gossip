@@ -92,6 +92,21 @@ test("granularity: a skipped use ends the block on both sides", () => {
   // Any other attribute pins its use and ends nothing.
   granularity("use a::B;\n#[cfg(unix)]\nuse a::C;\nuse a::D;\n", 1);
 });
+test("a skipped item: its imports are not counted, and the imports around it are", () => {
+  const pair = "use a::B;\nuse a::C;\n";
+  granularity(`#[rustfmt::skip]\nmod child {\n${pair}}\n`, 0);
+  granularity(`#[rustfmt::skip]\n#[cfg(unix)]\npub(crate) mod child {\n${pair}mod deep {\n${pair}}\n${pair}}\n`, 0);
+  granularity(`#[cfg(unix)]\n#[rustfmt::skip]\nfn a(b: [u8; 2]) {\n${pair}}\n`, 0);
+  // A brace in a string or in a comment closes nothing.
+  granularity(`#[rustfmt::skip]\nmod child {\nconst A: &str = "}";\n// }\n${pair}}\n`, 0);
+  granularity(`mod child {\n${pair}}\n`, 1);
+  granularity(`#[rustfmt::skip]\nmod child {\n${pair}}\nmod next {\n${pair}}\n`, 1);
+  granularity(`#[rustfmt::skip]\nmod child;\nmod next {\n${pair}}\n`, 1);
+  granularity(`#[rustfmt::skip]\nconst A: [u8; 1] = [1];\n${pair}`, 1);
+  groups("#[rustfmt::skip]\nmod child {\nuse crate::B;\nuse std::fmt;\n}\n", 0);
+  groups("use crate::A;\n#[rustfmt::skip]\nmod child {\nuse crate::B;\n}\nuse std::fmt;\n", 0);
+});
+
 type Line = "plain" | "skip" | "cfg" | "comment";
 const LINES: Line[] = ["plain", "skip", "cfg", "comment"];
 
