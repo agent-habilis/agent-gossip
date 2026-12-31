@@ -31,6 +31,7 @@ pub(crate) mod reader_asks;
 pub(crate) mod receipt;
 pub(crate) mod repair_budget;
 pub(crate) mod result_chain;
+mod room;
 pub(crate) mod rpc_error;
 pub(crate) mod send_outcome;
 pub(crate) mod seq_ledger;

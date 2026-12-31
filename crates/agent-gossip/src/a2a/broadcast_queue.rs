@@ -10,6 +10,7 @@ use habilis_network::protocol::{
 use habilis_network::util::consts::{
     MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL, REASSEMBLY_STALE,
 };
+use n0_future::task::AbortOnDropHandle;
 use n0_future::time::Instant;
 #[cfg(feature = "host")]
 use tokio::sync::mpsc::error::TrySendError;
@@ -21,8 +22,9 @@ use crate::a2a::broadcast_params::{
 };
 #[cfg(not(feature = "host"))]
 use crate::a2a::next_macrotask::next_macrotask;
+use crate::a2a::room::RoomWatch;
 use crate::a2a::rpc_error::RpcError;
-use crate::a2a::session_request::SessionRequest;
+use crate::a2a::session_request::{QueueTurn, SessionRequest};
 use crate::a2a::{ipc_command, status_update_params, tuning};
 use crate::emission;
 use crate::output_event::BroadcastDropReason;
@@ -42,12 +44,15 @@ pub(crate) struct BroadcastQueue {
     wake: Option<mpsc::Sender<SessionRequest>>,
     /// One request for the next batch is on its way, so no second one is sent.
     wake_queued: bool,
+    /// The room of the mesh, followed from the first send on.
+    room: Option<RoomWatch>,
+    /// Tells the loop each change of the room. Only while a job waits for room.
+    room_wait: Option<AbortOnDropHandle<()>>,
 }
 
-/// Whether a frame may go out now. A node that was meshed stays so when everyone left, and what it
-/// sends then reaches nobody, so it has to reach a peer now.
-fn may_send(state: &EventLoopState) -> bool {
-    // Each further condition of a send belongs here, such as that the peers have room.
+/// Whether a frame would reach a peer. A node that was meshed stays so when everyone left, and what
+/// it sends then reaches nobody, so it has to reach a peer now.
+fn reaches_peers(state: &EventLoopState) -> bool {
     state.is_meshed() && state.reaches_a_peer()
 }
 
@@ -55,7 +60,9 @@ fn may_send(state: &EventLoopState) -> bool {
 /// gets the request from a task.
 #[cfg(feature = "host")]
 fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
-    if let Err(TrySendError::Full(request)) = wake.try_send(SessionRequest::NextBatch) {
+    if let Err(TrySendError::Full(request)) =
+        wake.try_send(SessionRequest::Queue(QueueTurn::NextBatch))
+    {
         let wake = wake.clone();
         n0_future::task::spawn(async move {
             let _ = wake.send(request).await;
@@ -70,7 +77,7 @@ fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
     let wake = wake.clone();
     n0_future::task::spawn(async move {
         next_macrotask().await;
-        let _ = wake.send(SessionRequest::NextBatch).await;
+        let _ = wake.send(SessionRequest::Queue(QueueTurn::NextBatch)).await;
     });
 }
 
@@ -215,7 +222,7 @@ impl<'caller> SendScope<'caller> {
 }
 
 impl BroadcastQueue {
-    fn has_room(&self, charge: usize) -> bool {
+    fn fits(&self, charge: usize) -> bool {
         self.jobs.len() < tuning::BROADCAST_QUEUE_JOBS_CAP
             && (self.jobs.is_empty()
                 || self.bytes.saturating_add(charge) <= tuning::BROADCAST_QUEUE_BYTES_CAP)
@@ -237,6 +244,28 @@ impl BroadcastQueue {
         };
         self.wake_queued = true;
         ask_for_batch(wake);
+    }
+
+    /// Whether a frame may go out now. While only the room is short, a task reports each change of
+    /// it to the loop.
+    fn open(&mut self, reaches_peers: bool, watch: impl FnOnce() -> RoomWatch) -> bool {
+        // With no channel nothing could say that there is room again, so the queue does not wait.
+        let Some(wake) = self.wake.as_ref() else {
+            return reaches_peers;
+        };
+        if !reaches_peers || self.jobs.is_empty() {
+            self.room_wait = None;
+            return reaches_peers;
+        }
+        let watch = self.room.get_or_insert_with(watch);
+        if watch.current().has_room {
+            self.room_wait = None;
+            return true;
+        }
+        if self.room_wait.is_none() {
+            self.room_wait = Some(watch.clone().report(wake.clone()));
+        }
+        false
     }
 
     /// The turn that [`Self::schedule`] asked for. Returns whether a frame went out.
@@ -262,6 +291,9 @@ impl BroadcastQueue {
     /// The periodic turn: drop what can no longer be sent, and ask for the batch that a wait held
     /// back.
     pub(crate) async fn tick(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
+        if self.room_wait.is_some() {
+            self.hold_started(Instant::now());
+        }
         let expired = self.expire(Instant::now());
         report_dropped(
             scope.out,
@@ -274,6 +306,16 @@ impl BroadcastQueue {
             BroadcastDropReason::ConnectionLost,
         );
         self.drain(0, state, scope).await;
+    }
+
+    /// A wait for room is no lack of progress: the peers take data, more slowly than the node has
+    /// it.
+    fn hold_started(&mut self, now: Instant) {
+        if let Some(Frames::Shards(run)) = self.jobs.front_mut().map(|job| &mut job.frames)
+            && run.next > 0
+        {
+            run.moved = now;
+        }
     }
 
     /// A receiver drops a group that gained no shard for [`REASSEMBLY_STALE`], so a part that
@@ -309,6 +351,7 @@ impl BroadcastQueue {
     /// The node leaves: no frame of a waiting job may follow its `Left`.
     pub(crate) fn fail_all(&mut self, out: &emission::Output) {
         self.bytes = 0;
+        self.room_wait = None;
         let told = std::mem::take(&mut self.jobs)
             .into_iter()
             .filter_map(|job| {
@@ -340,8 +383,11 @@ impl BroadcastQueue {
         state: &mut EventLoopState,
         scope: SendScope<'_>,
     ) -> bool {
-        if !may_send(state) {
+        let reaches_peers = reaches_peers(state);
+        if !reaches_peers {
             self.answer_waiting(state, scope);
+        }
+        if !self.open(reaches_peers, || RoomWatch::of(scope.sender)) {
             return false;
         }
         let budget = if self.wake.is_none() {
@@ -694,8 +740,8 @@ pub(crate) async fn send_broadcast(
             return false;
         }
     };
-    if !queue.has_room(charge) {
-        let reason = if may_send(state) {
+    if !queue.fits(charge) {
+        let reason = if reaches_peers(state) {
             "too many messages wait to be sent; message dropped, send it again later"
         } else {
             "the room is empty and too many messages wait for a peer; message dropped"
@@ -712,7 +758,7 @@ pub(crate) async fn send_broadcast(
         charge,
         admitted: Instant::now(),
     });
-    if !idle && may_send(state) {
+    if !idle && reaches_peers(state) {
         queue.schedule();
         return false;
     }
@@ -726,12 +772,13 @@ mod tests {
     use habilis_network::protocol::{MessageBody, MessageId, ShardGroup};
     use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, REASSEMBLY_STALE};
     use n0_future::time::Instant;
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::{mpsc, oneshot, watch};
 
     use super::{
-        BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, SessionRequest,
-        ShardRun, ShardSeries, tuning,
+        BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, QueueTurn,
+        SessionRequest, ShardRun, ShardSeries, tuning,
     };
+    use crate::a2a::room::{Room, RoomWatch};
     use crate::emission::Output;
     use crate::output_event::{BroadcastDropReason, OutputEvent};
 
@@ -786,16 +833,16 @@ mod tests {
         // Sealed, the largest body holds more than the cap: its text, and 1.4 times that.
         let sealed = 3 * MAX_LOGICAL_BODY_BYTES;
         let mut queue = BroadcastQueue::default();
-        assert!(queue.has_room(sealed * 2), "none waits, so it fits");
+        assert!(queue.fits(sealed * 2), "none waits, so it fits");
 
         let (reply, _answer) = oneshot::channel();
         queue
             .jobs
             .push_back(waiting_job(BroadcastReply::Session(reply)));
         queue.bytes = tuning::BROADCAST_QUEUE_BYTES_CAP - sealed;
-        assert!(queue.has_room(sealed), "up to the cap");
+        assert!(queue.fits(sealed), "up to the cap");
         assert!(
-            !queue.has_room(sealed + 1),
+            !queue.fits(sealed + 1),
             "past the cap a broadcast is refused"
         );
     }
@@ -878,9 +925,9 @@ mod tests {
         for _ in 0..tuning::BROADCAST_QUEUE_JOBS_CAP - 1 {
             queue.jobs.push_back(told_job(&MessageId::random()));
         }
-        assert!(queue.has_room(1), "up to the cap");
+        assert!(queue.fits(1), "up to the cap");
         queue.jobs.push_back(told_job(&MessageId::random()));
-        assert!(!queue.has_room(1), "bytes are free, the count is not");
+        assert!(!queue.fits(1), "bytes are free, the count is not");
     }
 
     #[test]
@@ -924,7 +971,10 @@ mod tests {
             "the request that filled it"
         );
         assert!(
-            matches!(requests.recv().await, Some(SessionRequest::NextBatch)),
+            matches!(
+                requests.recv().await,
+                Some(SessionRequest::Queue(QueueTurn::NextBatch))
+            ),
             "the wake is not lost"
         );
         assert!(
@@ -933,5 +983,74 @@ mod tests {
                 .is_err(),
             "2 calls ask for 1 batch"
         );
+    }
+
+    /// A queue with 1 waiting job and a room that the test sets.
+    fn queue_with_room(
+        has_room: bool,
+    ) -> (
+        BroadcastQueue,
+        watch::Sender<Room>,
+        mpsc::Receiver<SessionRequest>,
+    ) {
+        let (wake, requests) = mpsc::channel(1);
+        let (room, watched) = watch::channel(Room { has_room });
+        let mut queue = BroadcastQueue::default();
+        queue.set_wake(wake);
+        queue.room = Some(RoomWatch::Injected(watched));
+        queue.jobs.push_back(told_job(&MessageId::random()));
+        (queue, room, requests)
+    }
+
+    fn open(queue: &mut BroadcastQueue) -> bool {
+        queue.open(true, || unreachable!("the test sets the room"))
+    }
+
+    #[tokio::test]
+    async fn no_room_sends_no_batch_and_room_again_goes_on() {
+        let (mut queue, room, mut requests) = queue_with_room(false);
+        assert!(!open(&mut queue), "there is no room");
+        assert!(!open(&mut queue), "there is still no room");
+        room.send(Room { has_room: true })
+            .expect("the queue watches");
+        assert!(
+            matches!(
+                requests.recv().await,
+                Some(SessionRequest::Queue(QueueTurn::RoomChanged))
+            ),
+            "the loop hears of the room"
+        );
+        assert!(open(&mut queue), "there is room");
+        assert!(queue.room_wait.is_none(), "nothing is left to wait for");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), requests.recv())
+                .await
+                .is_err(),
+            "2 refusals left 1 task, which is gone"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_queue_waits_for_no_room() {
+        let (mut queue, _room, _requests) = queue_with_room(false);
+        open(&mut queue);
+        assert!(queue.room_wait.is_some(), "a job waits");
+        queue.fail_all(&Output::silent());
+        assert!(queue.room_wait.is_none(), "the leave ends the wait");
+        open(&mut queue);
+        assert!(queue.room_wait.is_none(), "no job, so no task");
+    }
+
+    #[test]
+    fn a_wait_for_room_does_not_end_a_started_job() {
+        let mut queue = BroadcastQueue::default();
+        queue
+            .jobs
+            .push_back(split_job(1, BroadcastReply::Session(oneshot::channel().0)));
+        queue.bytes = 1;
+        let later = Instant::now() + REASSEMBLY_STALE;
+        queue.hold_started(later);
+        queue.expire(later);
+        assert_eq!(queue.jobs.len(), 1, "it waited for room, not for a peer");
     }
 }

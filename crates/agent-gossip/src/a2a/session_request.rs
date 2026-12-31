@@ -32,6 +32,15 @@ pub(crate) enum TaskProbe {
     },
 }
 
+/// Why the broadcast queue asks for a turn.
+#[derive(Debug)]
+pub(crate) enum QueueTurn {
+    /// The next batch of a split broadcast is due.
+    NextBatch,
+    /// The room for the next broadcast changed while the queue waited for it.
+    RoomChanged,
+}
+
 /// A typed in-process request from an in-process session to the event
 /// loop — the shared alternative to the CLI's `IpcCommand`-over-socket
 /// (which must serialize). `Send` broadcasts a message and echoes back the
@@ -44,8 +53,8 @@ pub(crate) enum TaskProbe {
     )
 )]
 pub(crate) enum SessionRequest {
-    /// The app asks itself for the next batch of a split broadcast.
-    NextBatch,
+    /// The broadcast queue asks the loop for a turn.
+    Queue(QueueTurn),
     /// The session channel of the loop, for the app to ask for that batch through.
     Wake(mpsc::Sender<SessionRequest>),
     /// A command of the page, answered with the JSON that the IPC handler gives a CLI. It names the

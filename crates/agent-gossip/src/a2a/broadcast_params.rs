@@ -39,7 +39,7 @@ use crate::a2a::rpc_error::{
     CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reaped_task_object, reply_body,
     task_id_param, task_object,
 };
-use crate::a2a::session_request::SessionRequest;
+use crate::a2a::session_request::{QueueTurn, SessionRequest};
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
@@ -2211,6 +2211,10 @@ async fn session_send(
         app.broadcasts.set_wake(wake);
         return false;
     }
+    if let SessionRequest::Queue(QueueTurn::RoomChanged) = request {
+        app.broadcasts.peer_in_reach(state, send).await;
+        return false;
+    }
     app.broadcasts.next_batch(state, send).await
 }
 
@@ -2506,7 +2510,7 @@ pub(crate) async fn handle_session_request(
         #[cfg(not(feature = "host"))]
         request @ SessionRequest::Command { .. } => page_call(request, app, state, context).await,
         request @ (SessionRequest::Broadcast { .. }
-        | SessionRequest::NextBatch
+        | SessionRequest::Queue(_)
         | SessionRequest::Wake(_)) => {
             session_send(request, SendScope::of(context, output), app, state).await
         }
