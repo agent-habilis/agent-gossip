@@ -365,6 +365,22 @@ async fn the_tools_that_talk_answer_as_the_server_does() {
 }
 
 #[tokio::test]
+async fn the_room_of_a_page_has_the_keys_of_the_server_but_the_process_id() {
+    let (first, _second) = Tab::pair().await;
+
+    let listed = first.tool("list_gossips", json!({})).await;
+
+    let room = listed["room"].as_object().expect("a member is in a room");
+    let mut keys: Vec<&str> = room.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["gossip", "name", "nickname", "peer_count", "unread"],
+        "{listed}"
+    );
+}
+
+#[tokio::test]
 async fn a_long_read_consumes_nothing_until_it_is_confirmed() {
     let (first, second) = Tab::pair().await;
     let sent = first
