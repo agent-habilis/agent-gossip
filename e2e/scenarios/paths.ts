@@ -1,7 +1,7 @@
 import { formGossip, layout, type Scenario } from "./common.ts";
 
-// reach is "direct" or "gossip"; path is ip, webrtc, multihop, relay, or a
-// mix such as ip+relay (agent-gossip man, peers). The raw peers and topology
+// reach is "direct" or "gossip"; path is udp, webrtc, multihop or relay, and
+// absent with no open connection (agent-gossip man, peers). The raw peers and topology
 // JSON go to raw.jsonl, so a later reader can classify again.
 export const paths: Scenario = {
   name: "paths",

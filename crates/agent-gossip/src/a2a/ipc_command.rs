@@ -27,7 +27,9 @@ use crate::a2a::decided::Decided;
 #[cfg(not(feature = "host"))]
 use crate::a2a::page_reply::{json_ack, json_error};
 use crate::a2a::poll_read::PollRead;
-use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
+use crate::a2a::reader_asks::{
+    ReaderAskParams, ask_readers, rename_key_to_pubkey, respond_with_paths, row_endpoint,
+};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
@@ -472,7 +474,6 @@ impl IpcRequest<'_> {
             mesh,
             author,
             sender,
-            endpoint,
             ..
         } = *context;
         let readers = ask_readers(
@@ -485,7 +486,7 @@ impl IpcRequest<'_> {
             app,
         )
         .await;
-        respond_with_paths(state, endpoint, readers, resp_tx);
+        respond_with_paths(state, readers, resp_tx);
         false
     }
 
@@ -794,7 +795,10 @@ fn topology_response(state: &EventLoopState) -> String {
         "connected_peers": snapshot.connected_peers,
         "connected_cap": snapshot.connected_cap,
     });
-    let links = serde_json::to_value(&snapshot.peers).unwrap_or(serde_json::Value::Null);
+    let mut links = serde_json::to_value(&snapshot.peers).unwrap_or(serde_json::Value::Null);
+    for link in links.as_array_mut().into_iter().flatten() {
+        rename_key_to_pubkey(link);
+    }
     let roster = state.roster_snapshot();
     let live: Vec<&Nickname> = state.live_nicknames().collect();
     let candidates: Vec<EndpointCandidate<'_>> = roster

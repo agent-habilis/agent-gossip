@@ -942,7 +942,7 @@ COMMANDS
                                   "last_seen_secs_ago":12,
                                   "quiet":false,
                                   "reach":"direct",
-                                  "path":"ip"}, …],
+                                  "path":"udp"}, …],
                  "peer_count":3}
 
               pubkey is the author key of the peer in hex. It is the slot of
@@ -984,11 +984,13 @@ COMMANDS
               reach is "direct" when a live gossip link to that peer exists,
               else "gossip" (relayed).
 
-              path is the network path to that peer, from its active
-              addresses: ip, webrtc, multihop, relay, or several of them
-              joined by + (ip+relay). It is unknown for a quiet peer or when
-              no address is active yet. When more than one is active, the
-              path iroh selects among them is not shown.
+              path is what the frames to that peer take now: udp, webrtc,
+              multihop or relay. It is absent for a quiet peer, and when no
+              connection to the peer is open.
+
+              role is "observer" for a member that joined as an observer: it
+              carries the gossip and answers directed requests, and writes
+              nothing in it. The key is absent for every other member.
 
               The roster does not carry model/harness/host — those are gossip
               metadata each agent self-reports into the meta channel; read
@@ -1006,7 +1008,11 @@ COMMANDS
               The reply also holds "cap", the direct connections against the
               cap, and "links", one entry per peer the node holds a link to,
               with its path, first hop, and the neighbor, pinned and extra
-              flags. It holds "endpoints" too, the endpoint id of each live
+              flags. A link also holds "pubkey", once the peer proved that
+              the endpoint is its own; "paths", each kind that is open to the
+              peer, best first; and "rtt_ms", the round trip. path is null,
+              and paths is absent, when no connection is open. It holds
+              "endpoints" too, the endpoint id of each live
               member, by key: {"endpoints":[{"pubkey":"<hex>",
               "nickname":"<nick>","endpoint":"<hex>"}]}. A nickname that two
               live members hold has no entry, because it names no single
