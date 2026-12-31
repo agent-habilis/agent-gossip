@@ -651,7 +651,7 @@ async fn an_approval_that_the_overlay_lost_is_sent_again() {
         "the result never reached the review"
     );
     let mut message = serde_json::to_value(status_update_params::send_message_payload(
-        &agent_gossip::MeshId::from(initiator.mesh.as_str()),
+        &MeshId::from(initiator.mesh.as_str()),
         Some(&task_id),
         "approved",
         None,
@@ -673,7 +673,7 @@ async fn an_approval_that_the_overlay_lost_is_sent_again() {
         Duration::from_secs(3),
     );
     let answered = initiator.session.a2a_call(call).await;
-    let lost: serde_json::Value =
+    let lost: Value =
         answered.expect("the initiator session stays connected to the mesh for the whole test");
     assert!(
         lost["error"]["message"]
