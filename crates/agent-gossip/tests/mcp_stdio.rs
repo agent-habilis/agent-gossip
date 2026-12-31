@@ -2715,10 +2715,31 @@ fn gossip_topology_draws_the_mesh() {
         "the warnings come apart from the drawing, as the CLI prints them on stderr: {drawn}"
     );
     let gossip = created["gossip"].as_str().expect("the id of the gossip");
+    let command = drawn["live_command"]
+        .as_str()
+        .expect("an agent with no drawing to show still has it");
+    assert_opens_the_view(command, gossip);
+}
+
+/// `command` runs a binary by its path, and ends at the view on `gossip`: no other word follows.
+fn assert_opens_the_view(command: &str, gossip: &str) {
+    let script = format!("set -- {command}; printf '%s\\n' \"$@\"");
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .expect("sh is on every unix host");
+    let words = String::from_utf8_lossy(&output.stdout);
+    let words: Vec<&str> = words.lines().collect();
+    let program = std::path::Path::new(words[0]);
+    assert!(
+        program.is_absolute() && program.is_file(),
+        "another binary of the PATH may have no such view: {command}"
+    );
     assert_eq!(
-        drawn["live_command"],
-        format!("agent-gossip topology {gossip}"),
-        "the reply holds the command of the live view: {drawn}"
+        words[words.len() - 2..],
+        ["topology", gossip],
+        "it has nothing beside the id: {command}"
     );
 }
 
@@ -2737,11 +2758,7 @@ fn the_live_command_of_a_password_gossip_holds_no_password() {
         .as_str()
         .expect("a client with no shell of its own reads it here");
     let gossip = created["gossip"].as_str().expect("the id of the gossip");
-    assert_eq!(
-        command,
-        format!("agent-gossip topology {gossip}"),
-        "it has nothing beside the id"
-    );
+    assert_opens_the_view(command, gossip);
     assert!(
         !command.contains("hunter2"),
         "the view asks for the password itself: {command}"

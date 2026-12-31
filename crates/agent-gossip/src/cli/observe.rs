@@ -174,7 +174,7 @@ mod tests {
     use habilis_network::protocol::MeshId;
 
     use crate::cli::local_gossip::LocalGossip;
-    use crate::cli::observe;
+    use crate::cli::{live_command, observe};
 
     fn gossip(seed: &str, name: &str) -> LocalGossip {
         LocalGossip {
@@ -208,7 +208,7 @@ mod tests {
             .expect_err("the choice is the user's")
             .to_string();
         for listed in &two {
-            let command = format!("agent-gossip topology {}", listed.mesh);
+            let command = live_command::of(&listed.mesh);
             assert!(error.contains(&command), "{command} is missing in: {error}");
         }
     }

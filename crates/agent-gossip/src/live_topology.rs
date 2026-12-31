@@ -283,12 +283,23 @@ impl LiveTopology {
             let text = replies.meta["document"][key][field].as_str();
             text.map(clean).filter(|text| !text.is_empty())
         };
+        // Any member can write any `rex_block`, so a pane that 2 of them name is offered for none.
+        // Members only: the entry of an agent that left may still name the pane of its successor.
+        let named = |key: &str| {
+            let block = replies.meta["document"][key]["rex_block"].as_str()?;
+            Pane::parse(block)
+        };
+        let mut claims: HashMap<Pane, usize> = HashMap::new();
+        for pane in self.members.iter().filter_map(|member| named(&member.key)) {
+            *claims.entry(pane).or_insert(0) += 1;
+        }
         let pane_of = |key: &str| {
             let host = self.viewer.rex_host.as_deref()?;
             let entry = &replies.meta["document"][key];
             // The text as it came: a cleaned one could name a pane that the peer did not.
             let block = entry["rex_block"].as_str()?;
-            (entry["host"].as_str()? == host).then(|| Pane::parse(block))?
+            let pane = Pane::parse(block).filter(|pane| claims.get(pane) == Some(&1));
+            (entry["host"].as_str()? == host).then_some(pane)?
         };
         let links = items(&replies.topology["links"]).iter();
         let round_trip = |link| {
@@ -1121,6 +1132,32 @@ mod tests {
         outside.viewer.rex_host = None;
         let snapshot = outside.snapshot(&here, &at(0));
         assert_eq!(snapshot.peers[1].pane, None, "the screen runs in no rex");
+    }
+
+    #[test]
+    fn a_pane_that_2_members_name_has_no_icon() {
+        let block = "block:01a2c9f8-f045-7d56-b5e6-2755cb699f10";
+        let mine = json!({"host": "studio", "rex_block": block});
+        let panes = |other: &str, entry: Value| {
+            let mut replies = replies(&[row("alice", ALICE, "udp"), row("bob", BOB, "udp")]);
+            let mut document = json!({ ALICE: mine });
+            document[other] = entry;
+            replies.meta = json!({ "document": document });
+            let snapshot = tracker().snapshot(&replies, &at(0));
+            let paned = snapshot.peers.iter().filter(|peer| peer.pane.is_some());
+            paned.count()
+        };
+        assert_eq!(panes(BOB, mine.clone()), 0, "which of them runs there?");
+        let id = block["block:".len()..].to_uppercase();
+        let upper = json!({"host": "studio", "rex_block": format!("block:{id}")});
+        assert_eq!(panes(BOB, upper), 0, "the same block in other letters");
+        let elsewhere = json!({"host": "laptop", "rex_block": block});
+        assert_eq!(panes(BOB, elsewhere), 0, "a claim is one from any host");
+        assert_eq!(
+            panes(CARL, mine.clone()),
+            1,
+            "the entry of one that left takes no icon"
+        );
     }
 
     #[test]

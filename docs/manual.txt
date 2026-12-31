@@ -1024,7 +1024,8 @@ COMMANDS
               path of each peer on its edge, and the links between the other
               peers. Warnings go to stderr, one `warning:` line each. The
               gossip_topology MCP tool draws the same. Its reply also holds
-              live_command, the command of the full-screen view below. An
+              live_command, the command of the full-screen view below, run by
+              the path of the binary that answers. An
               agent that the user asks for the topology opens a new terminal
               tab with that command, and prints the drawing only when it can
               open no tab or the user asks for it in the chat.
@@ -1070,14 +1071,15 @@ COMMANDS
               the same host. The agent-gossip MCP server says its pane
               in the rex_block field of its meta entry, from REX_BLOCK,
               on each join; a peer that joined by the command line says
-              none. The screen starts `rex` for it and writes nothing to
-              the gossip. The Rex app goes to the window of the pane, in
-              this session or another one. rex does not tell which app
-              was clicked: the app that the pane of the screen follows
-              in size is taken, or else the only app that asked for a
-              size of it. An iOS app needs Remote Control on for it.
-              When a pane is not shown, the last row says why until the
-              next key or tap.
+              none. The pane is what the peer says, and nothing proves
+              it; a pane that 2 members name has no icon. The screen
+              starts `rex` for it and writes nothing to the gossip. The
+              Rex app goes to the window of the pane, in this session or
+              another one. rex does not tell which app was clicked: the
+              app that the pane of the screen follows in size is taken,
+              or else the only app that asked for a size of it. An iOS
+              app needs Remote Control on for it. When a pane is not
+              shown, the last row says why until the next key or tap.
 
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its

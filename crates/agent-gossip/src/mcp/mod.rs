@@ -69,7 +69,7 @@ mod pull_confirms;
 mod run;
 mod send_broadcast_args;
 mod send_msg_args;
-mod shell_word;
+pub(crate) mod shell_word;
 mod task_artifact_args;
 mod task_status_args;
 #[cfg(test)]

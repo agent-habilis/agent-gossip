@@ -82,13 +82,31 @@ fn program_in(folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 /// that shows the screen is told to go to the window of the pane, and the focus picks the block of
 /// a window that has several.
 fn focus(program: &Path, (own, target): (Pane, Pane), until: Instant) -> Result<(), &'static str> {
-    let theirs = block_of(program, target, until).ok_or(NO_PANE)?;
-    let ours = block_of(program, own, until).ok_or(NO_ANSWER)?;
+    // Its own pane first: a rex that hangs or does not run is told as such, and not as a pane
+    // that is gone.
+    let ours = block_of(program, own, until).map_err(|_| NO_ANSWER)?;
+    let theirs = block_of(program, target, until).map_err(|said| missing(&said))?;
     let app = app_in_use(program, own, &ours, until).ok_or(NO_CLIENT)?;
     go_to(program, app, &theirs, until)?;
     let block = target.to_string();
-    let focused = answer_of(program, &["focus", &block, "--autostart=false"], until);
-    focused.ok().map(drop).ok_or(NO_PANE)
+    let session = theirs.session.text("session");
+    let window = theirs.window.text("window");
+    let words = [
+        "focus",
+        &block,
+        "-s",
+        &session,
+        "-w",
+        &window,
+        "--autostart=false",
+    ];
+    let focused = answer_of(program, &words, until);
+    focused.map(drop).map_err(|said| missing(&said))
+}
+
+/// Why rex told nothing of a pane: a failure that it gave no word of is no pane that is gone.
+fn missing(said: &str) -> &'static str {
+    if said.is_empty() { NO_ANSWER } else { NO_PANE }
 }
 
 /// The 1 app that the user of the screen looks at, as far as rex tells it: the app that owns the
@@ -164,11 +182,16 @@ struct Block {
     owner: Option<Id>,
 }
 
-fn block_of(program: &Path, pane: Pane, until: Instant) -> Option<Block> {
+/// The error is what rex said, empty when it said nothing that reads.
+fn block_of(program: &Path, pane: Pane, until: Instant) -> Result<Block, String> {
     let block = pane.to_string();
     let words = ["block", "inspect", &block, "--json", "--autostart=false"];
-    let answer = answer_of(program, &words, until).ok()?;
-    let answer: Value = serde_json::from_str(&answer).ok()?;
+    let answer = answer_of(program, &words, until)?;
+    read_block(&answer).ok_or_else(String::new)
+}
+
+fn read_block(answer: &str) -> Option<Block> {
+    let answer: Value = serde_json::from_str(answer).ok()?;
     Some(Block {
         session: Id::parse("session", &answer["session_id"])?,
         window: Id::parse("window", &answer["block"]["window_id"])?,
@@ -277,7 +300,7 @@ mod tests {
              'client {APP}') echo '{{\"client\":{{\"info\":{{\"kind\":\"app\"}},\"connection_state\":\"connected\"}}}}' ;;\n\
              'block {HERE}') printf '{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\"}},\"api\":\"%s\"}}' \"$(pad)\" ;;\n\
              'block {AWAY}') echo '{{\"session_id\":\"{TWO}\",\"block\":{{\"window_id\":\"{WINDOW}\"}}}}' ;;\n\
-             'block '*) exit 3 ;;\n\
+             'block '*) echo 'Error: not found' >&2; exit 3 ;;\n\
              focus*) {focus} ;;\n\
              esac\n"
         );
@@ -328,7 +351,7 @@ mod tests {
             );
             assert_eq!(
                 last,
-                &format!("focus {block} --autostart=false REX_BLOCK="),
+                &format!("focus {block} -s {session} -w {WINDOW} --autostart=false REX_BLOCK="),
                 "the id as its own word, and no pane of a caller"
             );
         }
@@ -356,7 +379,7 @@ mod tests {
         let started = Instant::now();
         let until = started + Duration::from_secs(1);
         let shown = rex_focus::focus(&program, (pane(OWN), pane(HERE)), until);
-        assert_eq!(shown, Err(rex_focus::NO_PANE), "it showed nothing");
+        assert_eq!(shown, Err(rex_focus::NO_ANSWER), "no word of a gone pane");
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "{:?}",
