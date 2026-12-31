@@ -70,6 +70,8 @@ impl PathKind {
             PathLabel::Udp => Some(Self::Udp),
             PathLabel::Webrtc => Some(Self::Webrtc),
             PathLabel::Relay => Some(Self::Relay),
+            // `PathLabel` is non_exhaustive, so a kind that the engine adds is not drawn until
+            // it is named here.
             PathLabel::Multihop | _ => None,
         }
     }
