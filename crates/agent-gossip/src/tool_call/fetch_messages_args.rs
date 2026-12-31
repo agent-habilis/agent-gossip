@@ -5,7 +5,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "host", derive(schemars::JsonSchema))]
 pub(crate) struct FetchMessagesArgs {
-    /// Explicit cursor override (a `seq`). Usually omit this: the room
+    /// Explicit cursor override (a `seq`). Usually omit this: the daemon
     /// tracks what this session read, events a plugin already delivered
     /// included, so repeat calls return only new traffic. Pass an explicit
     /// `seq` only to replay from a specific point: a replay marks nothing read.

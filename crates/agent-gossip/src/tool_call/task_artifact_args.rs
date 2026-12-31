@@ -14,7 +14,7 @@ pub(crate) struct TaskArtifactArgs {
     /// peer-to-peer over the blob channel (referenced as a Part.url). For
     /// binaries too large to inline; the initiator fetches it separately.
     /// A relative path resolves against the working directory of the MCP
-    /// server, not of the room's node.
+    /// server, not of the daemon.
     #[serde(
         default,
         deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"

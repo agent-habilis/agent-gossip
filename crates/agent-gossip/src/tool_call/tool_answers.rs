@@ -14,7 +14,7 @@ fn parse(raw: &str) -> Result<Value, ToolError> {
 fn refusal_text(reply: &Value) -> Option<&str> {
     let refused = reply.get("ok").and_then(Value::as_bool) == Some(false);
     let error = reply.get("error").and_then(Value::as_str);
-    refused.then(|| error.unwrap_or("the request failed"))
+    refused.then(|| error.unwrap_or("the node refused the request"))
 }
 
 pub(crate) fn reply(raw: &str) -> Result<Value, ToolError> {

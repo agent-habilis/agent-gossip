@@ -392,7 +392,7 @@ impl IpcRequest<'_> {
 
     fn task_list(self) -> bool {
         let response = self.app.task_list_document().unwrap_or_else(|| {
-            serde_json::json!({ "ok": false, "error": "this node keeps no task list" }).to_string()
+            serde_json::json!({ "ok": false, "error": "this daemon keeps no task list" }).to_string()
         });
         let _ = self.resp_tx.send(response);
         false
@@ -657,7 +657,7 @@ pub(crate) async fn handle_ipc_command(
     if let Some(cmd_mesh) = command.target_mesh()
         && cmd_mesh != context.mesh
     {
-        let _ = resp_tx.send(json_error("command gossip id does not match this node"));
+        let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
         return false;
     }
     let request = IpcRequest {

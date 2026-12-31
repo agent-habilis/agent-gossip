@@ -11,7 +11,7 @@ pub(crate) struct A2aCallArgs {
     /// The peer to call: its bare nickname (a current peer).
     pub(crate) to: String,
     /// The A2A JSON-RPC method (default "`SendMessage`"). "`CancelTask`" (a task you're a party
-    /// to) runs on your own node, which sends the peer the canceled leg. The peer serves a safe
+    /// to) runs on your own daemon, which sends the peer the canceled leg. The peer serves a safe
     /// subset: "`GetTask`" (only for a task you're a party to),
     /// "`ListTasks`" (only the tasks you share with that peer),
     /// "mesh/state.get", "mesh/meta.get", and "`SendMessage`"
@@ -49,7 +49,7 @@ pub(crate) struct A2aCallArgs {
     )]
     pub(crate) label: Option<String>,
     /// Set to true on a follow-up (`task_id`) that approves the worker's result in review: the
-    /// worker's node completes the task, with no turn of the worker's agent. The `text` is then
+    /// worker's daemon completes the task, with no turn of the worker's agent. The `text` is then
     /// only a note for the record (default "approved"): an approval cannot ask for anything, so to
     /// ask for changes send a follow-up without it. Refused beside `params`.
     #[serde(default)]
