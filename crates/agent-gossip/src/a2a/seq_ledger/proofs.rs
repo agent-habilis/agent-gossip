@@ -64,9 +64,26 @@ fn an_approval_proves_only_a_result_that_was_sent() {
         proven.is_none_or(|seq| approved == ApprovedResult::Seq(seq)),
         "the task would close on a result that the approval does not name"
     );
+    // From the step and the start state, because the ledger cannot testify that it forgot nothing.
+    let reached = match step {
+        2 => seq,
+        4 => before.sent(),
+        _ => before.applied(),
+    };
     assert!(
-        proven.is_none_or(|seq| seq > ledger.applied()),
+        proven.is_none_or(|named| named > reached),
         "the review would name a leg after its result"
+    );
+    assert!(
+        step != 3
+            || seq <= before.applied()
+            || approved != ApprovedResult::Seq(seq)
+            || proven == Some(seq),
+        "a result that arrived would leave its task open"
+    );
+    assert!(
+        step < 5 || proven.is_none(),
+        "an approval would mean a result from before the new work"
     );
     assert!(
         ledger.dropped_result <= ledger.sent(),
