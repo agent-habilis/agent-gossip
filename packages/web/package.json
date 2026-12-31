@@ -8,7 +8,7 @@
     "dev:next": "next dev",
     "prebuild": "bun scripts/build-webapp.ts",
     "build": "next build",
-    "postbuild": "(cd landing && bun build.tsx) && pagefind --site out --output-subdir _pagefind",
+    "postbuild": "(cd landing && bun build.tsx) && bun scripts/leave-out.ts && pagefind --site out --output-subdir _pagefind",
     "build:webapp": "bun scripts/build-webapp.ts",
     "watch:webapp": "NODE_ENV=development bun scripts/build-webapp.ts --watch",
     "serve": "bun server.ts",

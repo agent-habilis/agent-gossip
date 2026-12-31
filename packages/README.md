@@ -11,7 +11,12 @@ React) built as a static export, with **Nextra driving every route**:
 |---|---|
 | `/` | the landing page (`web/landing/`, static HTML written by the `postbuild` step) |
 | `/docs/…` | the docs, hand-written MDX under `web/content/docs/` |
-| `/app/` | the gossip web app |
+| `/app/` | the gossip web app, not public yet |
+| `/blog/` | the blog, not public yet |
+
+A build leaves out the pages that are not public yet (`web/scripts/leave-out.ts`).
+`WITH_UNPUBLISHED=1 bun run build` keeps them, and `bun run e2e` builds that way,
+so `web/out/` holds them until the next plain build.
 
 `/` and the 404 page are visage components rendered at build time, outside Next;
 see `web/landing/README.md`.
@@ -243,6 +248,7 @@ in `web/`.
   door, `room/` a joined mesh), `components/`, `lib/`, `wasm/`. Its own
   `tsconfig.json`, which is what makes Bun compile it as visage JSX
 - `web/scripts/build-webapp.ts` — bundles `webapp/` and stages the wasm into `public/app/`
+- `web/scripts/leave-out.ts` — takes the pages that are not public yet out of `web/out/`
 - `visage-*` / `moonspace-*` — vendored as source. See `README-vendored.md`
 - `scripts/build.ts` — runs `build:wasm` if `pkg/` is missing, then `bun run build` in `web/`
 - `scripts/build-wasm.ts` — builds `crates/agent-gossip-wasm-client` and runs `wasm-bindgen`

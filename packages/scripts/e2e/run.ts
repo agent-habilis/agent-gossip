@@ -2,7 +2,8 @@
  * End-to-end tests: the built site on its own server, in a real headless Chrome.
  *
  * Separate from `bun test` on purpose: these need a build, a browser and the internet, since two
- * browsers find each other through a public relay. `--no-build` reuses `web/out/`.
+ * browsers find each other through a public relay. `--no-build` reuses `web/out/`,
+ * which must come from a build with `WITH_UNPUBLISHED=1`.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,6 +18,8 @@ const PACKAGES = fileURLToPath(new URL('../../', import.meta.url))
 if (!Bun.argv.includes('--no-build')) {
   const build = Bun.spawn(['bun', 'scripts/build.ts'], {
     cwd: PACKAGES,
+    // The web app is not public yet, so a plain build leaves it out.
+    env: { ...process.env, WITH_UNPUBLISHED: '1' },
     stdout: 'inherit',
     stderr: 'inherit',
   })
