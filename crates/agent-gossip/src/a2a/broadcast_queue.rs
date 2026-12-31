@@ -309,7 +309,8 @@ impl BroadcastQueue {
     /// The periodic turn: drop what can no longer be sent, and ask for the batch that a wait held
     /// back.
     pub(crate) async fn tick(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
-        if self.room_wait.is_some() {
+        // A room task can outlive the peer by a turn: with no peer the 5-minute rule runs.
+        if self.room_wait.is_some() && reaches_peers(state) {
             self.hold_started(Instant::now());
         }
         let expired = self.expire(Instant::now());
