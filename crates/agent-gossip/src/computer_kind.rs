@@ -45,8 +45,9 @@ async fn read_mac() -> Option<Computer> {
     of_mac(&registry.unwrap_or_default(), &model.unwrap_or_default())
 }
 
-/// What `program` prints. A program that is not done after `limit` is killed and reaped, and gives
-/// none.
+/// What `program` prints. A program that is not done after `limit`, or whose output cannot be read,
+/// is killed and reaped, and gives none. Only the first [`PRINTED_MAX_BYTES`] bytes are kept: a
+/// program that prints so much more that the pipe fills is not done in time.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 async fn printed(program: &str, args: &[&str], limit: Duration) -> Option<String> {
     let mut command = Command::new(program);
@@ -63,7 +64,7 @@ async fn printed(program: &str, args: &[&str], limit: Duration) -> Option<String
         child.wait().await
     })
     .await;
-    if done.is_err() {
+    if !matches!(done, Ok(Ok(_))) {
         // It waits for the end too, so that no zombie stays.
         drop(child.kill().await);
         return None;
@@ -180,6 +181,16 @@ mod tests {
     async fn a_program_gives_what_it_prints() {
         let text = printed("/bin/echo", &["kind"], Duration::from_secs(10)).await;
         assert_eq!(text.as_deref(), Some("kind\n"), "as it was printed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_prints_without_end_gives_none() {
+        let text = printed("/usr/bin/yes", &[], Duration::from_secs(1)).await;
+        assert_eq!(
+            text, None,
+            "the daemon keeps no more than the cap, and waits no longer"
+        );
     }
 
     #[cfg(unix)]

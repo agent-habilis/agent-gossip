@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use agent_gossip_topology::topology::{Computer, Place};
 use habilis_network::embed::{EventLoopState, PathLabel, PeerLinkPath};
 use habilis_network::protocol::{AuthorKey, MeshId};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -85,7 +86,7 @@ impl PathKind {
 pub(crate) struct LinkReport {
     pub(crate) peer: AuthorKey,
     /// The paths that are open to it.
-    #[serde(deserialize_with = "known_paths")]
+    #[serde(deserialize_with = "known_items")]
     pub(crate) paths: Vec<PathReport>,
 }
 
@@ -103,15 +104,15 @@ pub(crate) struct PathReport {
     pub(crate) place: Option<Place>,
 }
 
-/// A path that this node does not know, such as one of an odd word, is left out: it does not cost
-/// the report, with its tasks.
-fn known_paths<'de, Source: Deserializer<'de>>(
+/// An item of a list that does not read, such as a path of an odd word or a link with no key, is
+/// left out: it does not cost the report, with its tasks.
+fn known_items<'de, Item: DeserializeOwned, Source: Deserializer<'de>>(
     deserializer: Source,
-) -> Result<Vec<PathReport>, Source::Error> {
+) -> Result<Vec<Item>, Source::Error> {
     let told = Vec::<Value>::deserialize(deserializer)?;
-    let paths = told.iter();
-    Ok(paths
-        .filter_map(|path| PathReport::deserialize(path).ok())
+    let items = told.into_iter();
+    Ok(items
+        .filter_map(|item| serde_json::from_value(item).ok())
         .collect())
 }
 
@@ -138,6 +139,7 @@ pub(crate) struct TelemetryReport {
     pub(crate) tasks: Vec<TaskReport>,
     /// Whether a task was left out of `tasks`, so that one that is not there can still be one.
     pub(crate) cut: bool,
+    #[serde(deserialize_with = "known_items")]
     pub(crate) links: Vec<LinkReport>,
     /// The kind of the computer of the node, when it knows.
     #[serde(
@@ -423,6 +425,26 @@ mod tests {
         let mixed = serde_json::json!([{"path": "pigeon"}, {"path": "udp"}, "relay", 7]);
         assert_eq!(read(mixed), [told(PathKind::Udp)], "the good one stays");
         assert_eq!(read(serde_json::json!(["udp", "relay"])), [], "plain words");
+    }
+
+    #[test]
+    fn a_link_that_does_not_read_costs_that_link_only() {
+        let good = serde_json::json!({"peer": "a".repeat(64), "paths": [{"path": "udp"}]});
+        let odd = [
+            serde_json::json!({"peer": "b".repeat(64), "paths": "udp"}),
+            serde_json::json!({"peer": "c".repeat(64)}),
+            serde_json::json!({"peer": "no key", "paths": []}),
+            serde_json::json!({"paths": []}),
+            serde_json::json!("udp"),
+        ];
+        for link in odd {
+            let report = serde_json::json!({"tasks": [], "cut": true, "links": [link, good]});
+            let report: TelemetryReport =
+                serde_json::from_value(report).expect("the rest of the report holds");
+            assert!(report.cut, "what it says beside the links is kept");
+            let paths: Vec<usize> = report.links.iter().map(|told| told.paths.len()).collect();
+            assert_eq!(paths, [1], "only the good one stays beside {link}");
+        }
     }
 
     #[test]
