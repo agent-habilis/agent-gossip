@@ -48,15 +48,15 @@ export default async function DocsPage(props: Props) {
 
   return (
     <div className="site">
-      <SiteNav search items={items} />
+      <SiteNav items={items} />
 
-      {/* Its own place on a narrow screen, where the bar has no room for it. */}
+      {/* The search field of a narrow screen, which has no side menu. */}
       <div className="page-search">
         <Search />
       </div>
 
       <div className="docs">
-        <SideNav title="Docs" items={items} />
+        <SideNav title="Docs" items={items} search />
 
         <main id="main" className="article" tabIndex={-1}>
           <article data-pagefind-body>

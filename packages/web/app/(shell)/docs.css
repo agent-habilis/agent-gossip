@@ -8,13 +8,15 @@
 .article { min-width: 0; width: 100%; max-width: 72ch; justify-self: center; outline: none; }
 
 /* ---- the 2 side lists stay in view while the article scrolls ---- */
-.sidebar, .toc {
+.docs-side, .toc {
   position: sticky;
   top: calc(var(--bar-h) + var(--space-6));
   max-height: calc(100dvh - var(--bar-h) - var(--space-8));
-  overflow-y: auto;
 }
-.sidebar { display: grid; gap: var(--space-2); padding: var(--space-3) var(--inset); border-radius: var(--radius-lg); background: var(--bg2); }
+/* above the article, over which the search results open */
+.docs-side { z-index: 20; display: flex; flex-direction: column; gap: var(--space-3); }
+.sidebar { display: grid; gap: var(--space-2); min-height: 0; overflow-y: auto; padding: var(--space-3) var(--inset); border-radius: var(--radius-lg); background: var(--bg2); }
+.toc { overflow-y: auto; }
 .sidebar h2 { padding-inline: var(--space-3); }
 .sidebar ul, .toc ul { grid-template-columns: minmax(0, 1fr); display: grid; gap: 2px; }
 .sidebar .pill { display: flex; justify-content: flex-start; width: 100%; padding-inline: var(--space-3); color: var(--text-quiet); font-weight: var(--weight-body); }
@@ -113,7 +115,6 @@
 .pager .btn { min-height: var(--control-lg); border-radius: calc(var(--control-lg) / 2); }
 
 /* ---- search ---- */
-.bar-search { width: 14rem; }
 .page-search { display: none; }
 .docs-search { position: relative; }
 .docs-search .field { justify-content: flex-start; padding-inline: var(--space-4) var(--nest); cursor: text; }
@@ -122,7 +123,7 @@
 .docs-search input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; outline: none; }
 .docs-search input::-webkit-search-cancel-button { display: none; }
 .docs-search .field:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
-.search-results { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; width: 28rem; max-width: calc(100vw - 2 * var(--margin)); max-height: 70dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--bg3); box-shadow: var(--glass-shadow); text-align: left; font-size: var(--size-body); line-height: 1.45; }
+.search-results { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); left: 0; width: 28rem; max-width: calc(100vw - 2 * var(--margin)); max-height: 70dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--bg3); box-shadow: var(--glass-shadow); text-align: left; font-size: var(--size-body); line-height: 1.45; }
 .search-results li { padding: var(--space-2) var(--space-3); }
 .search-results li + li { border-top: 0.5px solid var(--separator); }
 .search-results a { display: block; color: var(--yellow); font-weight: 600; text-decoration: none; }
@@ -137,14 +138,6 @@
 .site-menu-panel .pill { justify-content: flex-start; flex: none; }
 .site-menu-panel .pill[aria-current="page"] { color: var(--yellow); }
 
-@container (max-width: 1080px) {
-  .sitebar-links { display: none; }
-  .site-menu { display: block; }
-}
-@container (max-width: 640px) {
-  .bar-search, .bar-github { display: none; }
-}
-
 /* A narrow column wraps its code: the end of a command is the part that matters. */
 @media (max-width: 900px) {
   .article pre code, .article pre code > span { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -153,10 +146,13 @@
   .docs { grid-template-columns: 13rem minmax(0, 1fr); }
   .toc { display: none; }
 }
+/* The one breakpoint of the side menu: under it the hamburger takes its place,
+   with the links of the bar. */
 @media (max-width: 720px) {
   .docs { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { display: none; }
+  .docs-side, .sitebar-links, .bar-github { display: none; }
+  .site-menu { display: block; }
   .docs > .article { grid-column: 1; }
   .page-search { display: block; }
-  .search-results { left: 0; width: 100%; }
+  .search-results { width: 100%; }
 }

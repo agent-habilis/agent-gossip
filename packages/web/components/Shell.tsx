@@ -19,7 +19,7 @@ export interface SideNavItem {
   external?: boolean
 }
 
-export function SiteNav({ search, items = [] }: { search?: boolean; items?: SideNavItem[] }) {
+export function SiteNav({ items = [] }: { items?: SideNavItem[] }) {
   return (
     <header className="sitebar">
       <nav className="sitebar-box" aria-label="Main">
@@ -37,11 +37,6 @@ export function SiteNav({ search, items = [] }: { search?: boolean; items?: Side
             Discord
           </a>
         </span>
-        {search && (
-          <div className="bar-search">
-            <Search />
-          </div>
-        )}
         <a className="btn btn--ghost bar-github" href={GITHUB} {...EXTERNAL}>
           GitHub
         </a>
@@ -63,18 +58,21 @@ function SideLink({ item }: { item: SideNavItem }) {
   )
 }
 
-export function SideNav({ title, items }: { title: string; items: SideNavItem[] }) {
+export function SideNav({ title, items, search }: { title: string; items: SideNavItem[]; search?: boolean }) {
   return (
-    <nav className="sidebar" aria-label={title}>
-      <h2 className="eyebrow">{title}</h2>
-      <ul>
-        {items.map((item) => (
-          <li key={item.href}>
-            <SideLink item={item} />
-          </li>
-        ))}
-      </ul>
-    </nav>
+    <div className="docs-side">
+      {search && <Search />}
+      <nav className="sidebar" aria-label={title}>
+        <h2 className="eyebrow">{title}</h2>
+        <ul>
+          {items.map((item) => (
+            <li key={item.href}>
+              <SideLink item={item} />
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </div>
   )
 }
 
