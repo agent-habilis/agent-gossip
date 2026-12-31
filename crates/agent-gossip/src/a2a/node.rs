@@ -37,6 +37,7 @@ use crate::a2a::{
 #[cfg(feature = "host")]
 use crate::cli::bell;
 use crate::emission;
+use crate::output_event::BroadcastDropReason;
 
 #[async_trait::async_trait]
 impl NodeApp for A2aApp {
@@ -389,6 +390,11 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
             *news != emission::LegNews::Quiet
         }
         OutputEvent::TaskGap { notice } => !notice.approved,
+        // The agent that left knows what it dropped.
+        OutputEvent::BroadcastDropped {
+            reason: BroadcastDropReason::NodeLeft,
+            ..
+        } => false,
         OutputEvent::Task { .. }
         | OutputEvent::TaskMessage { .. }
         | OutputEvent::TaskTimeout { .. }
@@ -434,8 +440,8 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         }
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::TaskGap { notice } => !notice.approved,
+        OutputEvent::BroadcastDropped { reason, .. } => *reason != BroadcastDropReason::NodeLeft,
         OutputEvent::NicknameHeld { .. }
-        | OutputEvent::BroadcastDropped { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Presence { .. }
@@ -1567,6 +1573,7 @@ mod classify_tests {
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, task_record, tuning, wire};
     use crate::emission::{Output, OutputEvent};
+    use crate::output_event::BroadcastDropReason;
     use crate::output_event::{GapNotice, LegNews};
 
     /// A worker that left while its opening waited comes back with a leg of that task.
@@ -1805,6 +1812,26 @@ mod classify_tests {
             "the member that is refused its nickname must find the event in its poll ring"
         );
         assert!(wakes(&held), "the event rings the bell");
+    }
+
+    /// The agent that left knows what it dropped, so only the other reasons are news to it.
+    #[test]
+    fn a_broadcast_dropped_by_a_leave_wakes_and_pushes_no_one() {
+        let dropped = |reason| OutputEvent::BroadcastDropped {
+            ids: vec![MessageId::random()],
+            reason,
+        };
+        let left = dropped(BroadcastDropReason::NodeLeft);
+        assert!(super::is_pollable(&left), "a poll still reports it");
+        assert!(!wakes(&left) && !pushes(&left), "it takes no turn");
+        for reason in [
+            BroadcastDropReason::NoPeerJoined,
+            BroadcastDropReason::ConnectionLost,
+            BroadcastDropReason::SendFailed,
+        ] {
+            let event = dropped(reason);
+            assert!(wakes(&event) && pushes(&event), "{reason:?} is news");
+        }
     }
 
     /// The answer to an approval can overtake the end leg. Its notice then only ends the row: the

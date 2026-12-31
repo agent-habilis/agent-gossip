@@ -1736,7 +1736,7 @@ JSON EVENTS
 
        broadcast_dropped
               Broadcasts that this node accepted will not reach the gossip.
-              ids names them. reason is too_old (no peer joined in time),
+              ids names them. reason is no_peer_joined (none joined in time),
               node_left, connection_lost (no peer can complete the message)
               or send_failed. display is the line to show.
 

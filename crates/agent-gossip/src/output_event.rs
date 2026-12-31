@@ -11,7 +11,7 @@ use crate::a2a::{TaskId, TaskState, Waiting, tuning};
 #[non_exhaustive]
 pub enum BroadcastDropReason {
     /// It waited too long for a first peer.
-    TooOld,
+    NoPeerJoined,
     /// The node left.
     NodeLeft,
     /// The connection was lost during the send, so no peer can complete the message.

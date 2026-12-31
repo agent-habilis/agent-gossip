@@ -139,7 +139,7 @@ enum Caller {
 /// The jobs that expired, and whose callers already heard that they were accepted.
 #[derive(Default)]
 struct Expired {
-    too_old: Vec<MessageId>,
+    no_peer_joined: Vec<MessageId>,
     connection_lost: Vec<MessageId>,
 }
 
@@ -240,7 +240,11 @@ impl BroadcastQueue {
     /// back.
     pub(crate) async fn tick(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
         let expired = self.expire(Instant::now());
-        report_dropped(scope.out, expired.too_old, BroadcastDropReason::TooOld);
+        report_dropped(
+            scope.out,
+            expired.no_peer_joined,
+            BroadcastDropReason::NoPeerJoined,
+        );
         report_dropped(
             scope.out,
             expired.connection_lost,
@@ -271,7 +275,7 @@ impl BroadcastQueue {
                     "the connection was lost during the send, and no peer can complete the message; send it again"
                 )));
             } else {
-                expired.too_old.extend(job.fail(anyhow::anyhow!(
+                expired.no_peer_joined.extend(job.fail(anyhow::anyhow!(
                     "the room is empty and no peer joined in time; message dropped"
                 )));
             }
@@ -831,9 +835,16 @@ mod tests {
         queue.bytes = 1;
         let now = Instant::now();
         let kept = queue.expire(now + tuning::BROADCAST_WAIT_MAX_AGE / 2);
-        assert!(kept.too_old.is_empty(), "half of the age is not the age");
+        assert!(
+            kept.no_peer_joined.is_empty(),
+            "half of the age is not the age"
+        );
         let expired = queue.expire(now + tuning::BROADCAST_WAIT_MAX_AGE);
-        assert_eq!(expired.too_old, [id], "its author heard ok, so it is news");
+        assert_eq!(
+            expired.no_peer_joined,
+            [id],
+            "its author heard ok, so it is news"
+        );
         assert!(queue.jobs.is_empty(), "no peer gets it later");
         assert_eq!(queue.bytes, 0, "the charge is free");
     }

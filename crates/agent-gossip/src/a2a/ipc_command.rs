@@ -392,7 +392,8 @@ impl IpcRequest<'_> {
 
     fn task_list(self) -> bool {
         let response = self.app.task_list_document().unwrap_or_else(|| {
-            serde_json::json!({ "ok": false, "error": "this daemon keeps no task list" }).to_string()
+            serde_json::json!({ "ok": false, "error": "this daemon keeps no task list" })
+                .to_string()
         });
         let _ = self.resp_tx.send(response);
         false

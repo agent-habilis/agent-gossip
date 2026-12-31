@@ -412,7 +412,7 @@ fn broadcast_dropped_display(count: usize, reason: BroadcastDropReason) -> Strin
         "broadcasts were"
     };
     let why = match reason {
-        BroadcastDropReason::TooOld => "no peer joined in time",
+        BroadcastDropReason::NoPeerJoined => "no peer joined in time",
         BroadcastDropReason::NodeLeft => "this node left the gossip first",
         BroadcastDropReason::ConnectionLost => "the connection was lost during the send",
         BroadcastDropReason::SendFailed => "the send failed",
