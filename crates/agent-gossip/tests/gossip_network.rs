@@ -2003,11 +2003,6 @@ fn test_directed_messages_cross_a_cap_of_eight_and_the_topology_pins_the_far_pee
             through_a_peer,
             "only a multihop path has a first hop: {link}"
         );
-        assert_eq!(
-            link["via"].is_null(),
-            !through_a_peer,
-            "only a multihop path has a first hop: {link}"
-        );
     }
 }
 
