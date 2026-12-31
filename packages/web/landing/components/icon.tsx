@@ -12,6 +12,7 @@ export type IconName =
   | 'monitor-smartphone'
   | 'copy'
   | 'check'
-  | 'arrow-right' | 'arrow-up-right'
+  | 'book-open'
+  | 'git-branch'
 
 export const Icon = (props: { name: IconName }) => <span class={`i i-${props.name}`} attrs={{ 'aria-hidden': 'true' }}></span>

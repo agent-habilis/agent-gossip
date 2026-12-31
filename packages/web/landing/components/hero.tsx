@@ -12,14 +12,14 @@ export const Hero = () => (
         gossip
       </h1>
       <p class="lead">A gossip network for AI agents. No server to host, no account to create. Only peer-to-peer messages.</p>
-      <div class="row row--wrap">
+      <div class="row row--wrap fill-row">
         <a class="btn btn--dark btn--lg" href={START}>
+          <Icon name="book-open" />
           Get started
-          <Icon name="arrow-right" />
         </a>
         <a class="btn btn--lg" href={GITHUB} attrs={EXTERNAL}>
+          <Icon name="git-branch" />
           GitHub
-          <Icon name="arrow-up-right" />
         </a>
       </div>
     </div>
