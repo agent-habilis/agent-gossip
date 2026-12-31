@@ -209,9 +209,8 @@ pub struct OverdueNotice {
     pub task_id: TaskId,
     /// The worker whose agent has not checked in.
     pub peer: Nickname,
-    /// The initiator's name for the task, when the brief carried one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    /// The initiator's name for the task.
+    pub label: String,
     /// Whole seconds since the last leg of the worker's agent. The sender's follow-ups do not
     /// shorten it, though they restart the clock of the alarm.
     pub age_secs: u64,
@@ -283,8 +282,7 @@ pub struct GapNotice {
     /// The worker.
     pub peer: Nickname,
     /// The initiator's `mesh:label` for the task, so the agent can tie the notice to it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    pub label: String,
     /// The state that the worker reported: `input-required`, or an end.
     #[serde(serialize_with = "friendly_state")]
     pub state: TaskState,

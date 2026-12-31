@@ -196,7 +196,7 @@ mod tests {
             &task_record::LegInfo {
                 task_id: &crate::a2a::TaskId::from(task_id),
                 peer_key: &key(peer),
-                peer: Some(&Nickname::from(peer)),
+                opening: Some((&Nickname::from(peer), "a task")),
                 kind: Offer,
                 mine: false,
                 news: true,

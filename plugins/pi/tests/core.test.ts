@@ -42,7 +42,7 @@ const room = { gossip: 'g1', name: 'dagger', nickname: 'me', pubkey: 'pk-me', pe
 const emptyBoard = (): TaskBoard => emptyTaskBoard();
 const shown = { header: false, taskList: false };
 /** A row of the daemon's list: by default a task this agent sent to <p>, at work. */
-const row = (id: string, fields: Partial<TaskRow> = {}): TaskRow => ({ id, peer: 'p', direction: 'sent', state: 'working', ...fields });
+const row = (id: string, fields: Partial<TaskRow> = {}): TaskRow => ({ id, peer: 'p', direction: 'sent', state: 'working', label: id, ...fields });
 const boardOf = (...rows: TaskRow[]): TaskBoard => {
   const board = emptyBoard();
   syncTaskBoard(board, rows, 'g1', 0);

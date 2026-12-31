@@ -325,7 +325,7 @@ fn peer_timeout_display(nickname: &str) -> String {
 /// bracketed part appears only when it is set.
 pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
     let OverdueNotice {
-        task_id,
+        task_id: _,
         peer,
         label,
         age_secs,
@@ -333,15 +333,13 @@ pub(super) fn task_overdue_event(notice: &OverdueNotice) -> SimpleEvent<'_> {
         not_picked_up,
         alarm,
     } = notice;
-    let short_id: String = task_id.as_str().chars().take(8).collect();
-    let name = label.clone().unwrap_or(short_id);
     let silence = if *age_secs < 60 {
         format!("{age_secs} s")
     } else {
         format!("{} min", age_secs / 60)
     };
     let mut parts = vec![format!(
-        "{DISPLAY_GLYPH} task overdue · `<{peer}>` · {name} · no check-in for {silence} · alarm {alarm}"
+        "{DISPLAY_GLYPH} task overdue · `<{peer}>` · {label} · no check-in for {silence} · alarm {alarm}"
     )];
     if *waiting == Waiting::User {
         parts.push(" · waiting on user".to_owned());

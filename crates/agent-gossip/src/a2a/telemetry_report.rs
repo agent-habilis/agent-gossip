@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::rpc_error::RpcError;
-use crate::a2a::status_update_params::{Progress, clean_label};
+use crate::a2a::status_update_params::Progress;
 use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
 use crate::a2a::{TaskId, TaskState, Waiting};
 
@@ -155,9 +155,7 @@ impl Asked<'_> {
         };
         let percent = record.shown_progress.map(Progress::percent);
         let age = end.saturating_duration_since(record.opened);
-        // Each brief is named when it is sent, so a record with no name is from no brief.
-        let named = record.label.as_deref().and_then(clean_label);
-        let label = named.unwrap_or_else(|| "data".to_owned());
+        let label = record.label.clone();
         let age_secs = age.as_secs();
         TaskReport {
             digest: digest_of(self.mesh, id),
@@ -278,8 +276,13 @@ mod tests {
             Nickname::from("calm-otter"),
         );
         let phase = TaskPhase::of_state(state);
-        let mut record = TaskRecord::open(peer, TaskRole::Receiver, phase, opened);
-        record.label = Some("count the files".to_owned());
+        let mut record = TaskRecord::open(
+            peer,
+            (TaskRole::Receiver, phase),
+            opened,
+            "a task".to_owned(),
+        );
+        record.label = "count the files".to_owned();
         record
     }
 
@@ -348,7 +351,7 @@ mod tests {
         let mut tasks = HashMap::new();
         for _ in 0..TASKS_MAX * 10 {
             let mut long = record(TaskState::Working, now);
-            long.label = Some("\u{1f600}".repeat(200));
+            long.label = "\u{1f600}".repeat(super::super::tuning::TASK_LABEL_MAX_CHARS);
             tasks.insert(TaskId::random(), long);
         }
         let link = LinkReport {

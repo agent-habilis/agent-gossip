@@ -1169,7 +1169,12 @@ fn apply_remote_leg(
             LegKind::Offer
         }
     };
-    let label = status_update_params::task_label(payload);
+    let told = status_update_params::task_label(payload);
+    // A peer can send a brief with no label: it is named here as its sender would name it.
+    let opens = (kind == LegKind::Offer).then(|| {
+        told.clone()
+            .unwrap_or_else(|| status_update_params::brief_label(&payload.parts))
+    });
     let applied = task_record::apply_leg(
         &mut app.tasks,
         &app.closed_tasks,
@@ -1179,22 +1184,17 @@ fn apply_remote_leg(
             peer: Some(requester),
             source: task_record::LegSource::Message {
                 seq,
-                opens_task: kind == LegKind::Offer,
+                opens: opens.as_deref(),
             },
             mine: false,
             now,
         },
     );
-    if kind == LegKind::Offer
-        && let Some(rec) = app.tasks.get_mut(&task_id)
-    {
-        rec.label.clone_from(&label);
-    }
     let news = applied.news;
     Ok(RemoteLeg {
         task_id,
         news,
-        label,
+        label: opens.or(told),
         brief: kind == LegKind::Offer,
     })
 }
@@ -1489,9 +1489,9 @@ mod classify_tests {
         let mut app = A2aApp::new();
         let record = TaskRecord::open(
             (worker.author_key(), Nickname::from("worker-bot")),
-            TaskRole::Initiator,
-            TaskPhase::Offered,
+            (TaskRole::Initiator, TaskPhase::Offered),
             Instant::now(),
+            "a task".to_owned(),
         );
         app.tasks.insert(task_id.clone(), record);
         let (reply, _answer) = oneshot::channel();
@@ -1727,7 +1727,7 @@ mod classify_tests {
             notice: GapNotice {
                 task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
                 peer: Nickname::from("calm-otter"),
-                label: None,
+                label: "a task".to_owned(),
                 state: TaskState::Completed,
                 text: None,
                 truncated: false,
@@ -1988,7 +1988,7 @@ mod classify_tests {
             notice: crate::output_event::OverdueNotice {
                 task_id: TaskId::random(),
                 peer: Nickname::from("worker"),
-                label: None,
+                label: "a task".to_owned(),
                 age_secs: 600,
                 waiting,
                 not_picked_up: false,
@@ -2090,9 +2090,12 @@ mod classify_tests {
             opened.clone(),
             TaskRecord::open(
                 (key("worker"), Nickname::from("worker")),
-                TaskRole::Initiator,
-                TaskPhase::of_state(TaskState::InputRequired),
+                (
+                    TaskRole::Initiator,
+                    TaskPhase::of_state(TaskState::InputRequired),
+                ),
                 Instant::now(),
+                "a task".to_owned(),
             ),
         );
         assert!(
@@ -2176,6 +2179,33 @@ mod classify_tests {
         serve_sent(app, message, sent)
     }
 
+    #[test]
+    fn a_brief_of_a_peer_with_no_label_is_described_by_the_worker() {
+        for told in [None, Some("\n\t")] {
+            let mut app = A2aApp::new();
+            let task_id = TaskId::random();
+            let mut brief = stamped(Some(&task_id), Some(1));
+            if let Some(told) = told {
+                brief.metadata = Some(serde_json::json!({
+                    super::META_SEQ: 1,
+                    crate::a2a::META_LABEL: told,
+                }));
+            }
+
+            let leg = serve(&mut app, &brief, "initiator").expect("an opening is served");
+
+            assert_eq!(
+                app.tasks[&task_id].label, "build it",
+                "the record names {told:?}"
+            );
+            assert_eq!(
+                leg.label.as_deref(),
+                Some("build it"),
+                "so does the event of {told:?}"
+            );
+        }
+    }
+
     /// The worker completed, the send stayed unconfirmed and the initiator did not get it. The
     /// follow-up of the initiator then reads the end in the answer.
     #[test]
@@ -2183,7 +2213,7 @@ mod classify_tests {
         let task_id = TaskId::random();
         let record = |name: &str, role, phase| {
             let peer = (key(name), Nickname::from(name));
-            let record = TaskRecord::open(peer, role, phase, Instant::now());
+            let record = TaskRecord::open(peer, (role, phase), Instant::now(), "a task".to_owned());
             let mut app = A2aApp::new();
             app.tasks.insert(task_id.clone(), record);
             app
@@ -2359,9 +2389,12 @@ mod classify_tests {
             opened.clone(),
             TaskRecord::open(
                 (key("worker"), Nickname::from("worker")),
-                TaskRole::Initiator,
-                TaskPhase::of_state(TaskState::Submitted),
+                (
+                    TaskRole::Initiator,
+                    TaskPhase::of_state(TaskState::Submitted),
+                ),
                 Instant::now(),
+                "a task".to_owned(),
             ),
         );
         let unknown = serve(

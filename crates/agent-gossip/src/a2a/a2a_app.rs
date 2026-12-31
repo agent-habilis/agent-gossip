@@ -26,7 +26,7 @@ use crate::a2a::extensions::{
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
-use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
+use crate::a2a::status_update_params::{Progress, capped_text};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
 use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskPhase};
@@ -36,8 +36,7 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record, tuning,
 };
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
@@ -745,7 +744,7 @@ impl A2aApp {
         let mesh = mesh.as_str().to_owned();
         let author = author.as_str().to_owned();
         let peer = rec.peer.as_str().to_owned();
-        let label = rec.label.clone();
+        let label = Some(rec.label.clone());
         self.output.task_message(OutputEvent::TaskMessage {
             id: String::new(),
             ts: UnixSecs::now(),
@@ -910,9 +909,6 @@ impl A2aApp {
         };
         // Only the task that this node's latest leg went into is answered by it.
         let answers_latest = latest_task == Some(&returned.id);
-        // The worker echoes the label of the brief, so the alarm can name the task, and so can a
-        // notice of a gap.
-        task_record::set_label(&mut self.tasks, &returned.id, peer_key, returned.label);
         let gap = task_record::reconcile_initiator(
             &mut self.tasks,
             task_record::ReconcileParams {
@@ -1073,12 +1069,10 @@ impl A2aResponder {
     }
 }
 
-/// The `Task` that a reply returned: its id, what it says about the task, and the label that the
-/// worker echoes.
+/// The `Task` that a reply returned: its id, what it says about the task.
 struct ReturnedTask {
     id: TaskId,
     snapshot: task_record::Snapshot,
-    label: Option<String>,
 }
 
 /// The `Task` of a JSON-RPC response `body`. A `SendMessage` result is `{"task":…}`, and a
@@ -1113,12 +1107,7 @@ fn returned_task(body: &str) -> Option<ReturnedTask> {
         waiting,
         review,
     };
-    let label = meta[META_LABEL].as_str().and_then(clean_label);
-    Some(ReturnedTask {
-        id,
-        snapshot,
-        label,
-    })
+    Some(ReturnedTask { id, snapshot })
 }
 
 /// The progress that a task's metadata states: a whole percentage from 0 to 100.
@@ -1787,9 +1776,12 @@ mod tests {
             task_id.clone(),
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
-                TaskRole::Initiator,
-                TaskPhase::of_state(TaskState::Submitted),
+                (
+                    TaskRole::Initiator,
+                    TaskPhase::of_state(TaskState::Submitted),
+                ),
                 Instant::now(),
+                "a task".to_owned(),
             ),
         );
         let mut parked = waiter(corr);
@@ -1838,9 +1830,9 @@ mod tests {
             let task_id = TaskId::random();
             let mut rec = TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
-                TaskRole::Initiator,
-                TaskPhase::Approved,
+                (TaskRole::Initiator, TaskPhase::Approved),
                 Instant::now(),
+                "a task".to_owned(),
             );
             rec.seqs = SeqLedger::at((3, 0), 0);
             app.tasks.insert(task_id.clone(), rec);
@@ -2261,9 +2253,9 @@ mod tests {
             TaskId::random(),
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
-                TaskRole::Initiator,
-                TaskPhase::of_state(TaskState::Working),
+                (TaskRole::Initiator, TaskPhase::of_state(TaskState::Working)),
                 Instant::now(),
+                "a task".to_owned(),
             ),
         );
 
@@ -2331,9 +2323,9 @@ mod approval_in_call_tests {
         let mut app = A2aApp::new();
         let record = TaskRecord::open(
             (worker.author_key(), Nickname::from("worker-bot")),
-            TaskRole::Initiator,
-            TaskPhase::InReview,
+            (TaskRole::Initiator, TaskPhase::InReview),
             Instant::now(),
+            "a task".to_owned(),
         );
         app.tasks.insert(task_id.clone(), record);
         task_record::note_follow_up_sent(

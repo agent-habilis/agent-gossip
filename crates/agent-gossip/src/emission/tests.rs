@@ -577,7 +577,7 @@ fn task_overdue_event_json_shape() {
         notice: crate::output_event::OverdueNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: Some("review the diff".to_owned()),
+            label: "review the diff".to_owned(),
             age_secs: 660,
             waiting: Waiting::User,
             not_picked_up: true,
@@ -620,7 +620,7 @@ fn task_overdue_display_leaves_out_unset_parts() {
         notice: crate::output_event::OverdueNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: None,
+            label: "a task".to_owned(),
             age_secs: 600,
             waiting: Waiting::Nobody,
             not_picked_up: false,
@@ -630,7 +630,7 @@ fn task_overdue_display_leaves_out_unset_parts() {
     let json = simple_event::event_json(&event).expect("task_overdue event produces a JSON line");
     assert_eq!(
         parse(&json)["display"],
-        "💬️ task overdue · `<calm-otter>` · 550e8400 · no check-in for 10 min · alarm 1",
+        "💬️ task overdue · `<calm-otter>` · a task · no check-in for 10 min · alarm 1",
         "unset parts are absent"
     );
 }
@@ -645,7 +645,7 @@ fn task_overdue_leaves_out_an_unset_flag_and_shows_short_silence_in_seconds() {
         notice: crate::output_event::OverdueNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: None,
+            label: "a task".to_owned(),
             age_secs,
             waiting: Waiting::Nobody,
             not_picked_up,
@@ -659,7 +659,7 @@ fn task_overdue_leaves_out_an_unset_flag_and_shows_short_silence_in_seconds() {
     );
     assert_eq!(
         parse(&quiet)["display"],
-        "💬️ task overdue · `<calm-otter>` · 550e8400 · no check-in for 30 s · alarm 1",
+        "💬️ task overdue · `<calm-otter>` · a task · no check-in for 30 s · alarm 1",
         "under a minute the silence is in seconds"
     );
     let set = simple_event::event_json(&overdue(120, true)).expect("an event line");
@@ -688,7 +688,7 @@ fn task_overdue_marks_the_last_nudge() {
             notice: crate::output_event::OverdueNotice {
                 task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
                 peer: habilis_network::protocol::Nickname::from("calm-otter"),
-                label: None,
+                label: "a task".to_owned(),
                 age_secs: 600,
                 waiting: Waiting::Nobody,
                 not_picked_up: false,
@@ -723,7 +723,7 @@ fn task_overdue_waiting_on_the_user_does_not_wake() {
         notice: crate::output_event::OverdueNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: None,
+            label: "a task".to_owned(),
             age_secs: 600,
             waiting: Waiting::User,
             not_picked_up: false,
@@ -744,7 +744,7 @@ fn task_gap_event_json_shape() {
         notice: crate::output_event::GapNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: None,
+            label: "a task".to_owned(),
             state: TaskState::InputRequired,
             text: Some("which port?".to_owned()),
             truncated: false,
@@ -780,7 +780,7 @@ fn task_gap_event_json_shape() {
         notice: crate::output_event::GapNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: None,
+            label: "a task".to_owned(),
             state: TaskState::InputRequired,
             text: None,
             truncated: false,
@@ -806,7 +806,7 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
         notice: crate::output_event::GapNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: Some("port it".to_owned()),
+            label: "port it".to_owned(),
             state: TaskState::Completed,
             text: Some("all done".to_owned()),
             truncated: false,
@@ -826,7 +826,7 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
         notice: crate::output_event::GapNotice {
             task_id: TaskId::from("550e8400-e29b-41d4-a716-446655440000"),
             peer: habilis_network::protocol::Nickname::from("calm-otter"),
-            label: Some("port it".to_owned()),
+            label: "port it".to_owned(),
             state: TaskState::Completed,
             text: None,
             truncated: false,

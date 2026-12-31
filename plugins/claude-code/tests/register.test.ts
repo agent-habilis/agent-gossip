@@ -181,7 +181,7 @@ test('the header shows the role of the session as it is', () => {
 
 test('a watch answer is read once for every harness: repeats, gaps, notices and the seq to ack', () => {
   const watched = (events: unknown[], tasks?: unknown[]) => JSON.stringify({ events, ...(tasks ? { tasks } : {}) });
-  const row = { id: 't-1', peer: 'bob', direction: 'sent', state: 'working' };
+  const row = { id: 't-1', peer: 'bob', direction: 'sent', state: 'working', label: 'build it' };
   const answer = watched(
     [
       { event: 'gap', missed_before: 10 },
@@ -544,7 +544,7 @@ test('a task that opens and completes between two lists restarts the hide timer'
   const longAgo = 0;
   const now = longAgo + 10 * COMPLETED_TASKS_HIDE_MS;
   const board = emptyTaskBoard();
-  const old: TaskRow = { id: 'old', peer: 'bob', direction: 'sent', state: 'completed' };
+  const old: TaskRow = { id: 'old', peer: 'bob', direction: 'sent', state: 'completed', label: 'old one' };
   syncTaskBoard(board, [old], 'room-1', longAgo);
   expect(board.phase).toEqual({ kind: 'closed', at: longAgo });
 
@@ -1696,7 +1696,7 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   expect(formatPushPrompt(room, waking).split('\n')).toEqual([
     '💬 task parked from <bob-ray> in #cairn-trace (task_id=t-1) [parked: nothing is owed — do not answer; send a leg only when you have work for it]: standing by',
   ]);
-  const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', waiting: 'initiator' }, 'room-1', 1);
+  const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', label: 'build it', waiting: 'initiator' }, 'room-1', 1);
   expect(row.badge).toBe('parked');
   expect(waveBand(row), 'a parked row waits, so it waves dim').toBe('dim');
 });

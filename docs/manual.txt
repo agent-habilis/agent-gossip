@@ -301,7 +301,7 @@ COMMANDS
                      waiting
                      is "user" or "initiator" (parked) when a working task
                      waits on one, and absent otherwise; progress
-                     (0-100) and label may be null; updated is the unix
+                     (0-100) may be null; updated is the unix
                      time of the last leg an agent sent. It lists the
                      tasks of the session, open and ended, newest first,
                      at most 64: past that the oldest are left out. role
@@ -585,8 +585,9 @@ COMMANDS
               on the opening brief so the worker labels it identically —
               without it each side invents its own wording for the same task
               and the two panes cannot be lined up by eye. It surfaces on the
-              worker's task event as the "label" field, and is absent when
-              the initiator gave none. The daemon removes control characters
+              worker's task event as the "label" field. When the initiator
+              gives none, the task is named by the first line of text of
+              the brief, else by its first file, else "data". The daemon removes control characters
               from a label and keeps at most 120 characters of it.
 
        a2a status --gossip GOSSIP --nickname NAME --task-id UUID
@@ -1063,7 +1064,8 @@ COMMANDS
               joins at once. A peer tells of the tasks it is a party to
               and of its own direct links, never a task id or a message.
               It tells the description of each, which is its label, or
-              else the first line of its text, also after the task ended.
+              else the first line of its text or its file, also after the
+              task ended.
               So every member of a gossip can read what all its tasks
               are about: in a gossip with no password and no invite,
               anyone who has the id can. The screen marks a peer that
@@ -1877,7 +1879,8 @@ JSON EVENTS
               An opening brief additionally carries "label" — the initiator's
               one-line name for the task (a2a call --label), which the worker
               is meant to reuse verbatim so both parties name it the same way.
-              A brief sent with no label is named by its first line of text.
+              A brief with no label is named by its first line of text, else
+              by the name of its first file, else "data".
 
               A "status-update" leg that the worker sent with --progress
               additionally carries "progress" — a top-level integer from 0
@@ -1994,7 +1997,7 @@ JSON EVENTS
               state: a poll serves it, is_visible is false, and it rings
               the bell unless approved is true. task_id and peer name the
               task and the worker. label is the name that the initiator
-              gave the task, absent when it gave none. state is what the worker reported:
+              gave the task. state is what the worker reported:
               input-required, completed, failed, canceled or rejected, and
               it tells the reader what to do. text is what the worker said
               last, with its newlines kept and cut at 2000 characters, and
