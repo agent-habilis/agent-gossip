@@ -1592,16 +1592,14 @@ async fn test_peers_roster_shape() {
             reach == "direct" || reach == "gossip",
             "unexpected reach: {reach}"
         );
-        assert!(entry["path"].is_string(), "path is a string: {entry}");
+        assert!(
+            entry.get("path").is_none_or(serde_json::Value::is_string),
+            "path is a string, or absent with no open connection: {entry}"
+        );
     }
-    let ip_path = |entry: &serde_json::Value| {
-        entry["path"]
-            .as_str()
-            .is_some_and(|path| path.starts_with("ip"))
-    };
     assert!(
-        peers.iter().any(ip_path),
-        "at least one peer should have an active ip path in a localhost mesh: {roster}"
+        peers.iter().any(|entry| entry["path"] == "udp"),
+        "at least one peer should have an open udp path in a localhost mesh: {roster}"
     );
     assert!(
         reach_values(&roster).iter().any(|reach| reach == "direct"),
