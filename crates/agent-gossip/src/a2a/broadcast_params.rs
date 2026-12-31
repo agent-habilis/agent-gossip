@@ -3037,6 +3037,73 @@ mod split_body_tests {
     }
 }
 
+/// Where a body is cut into shards. A peer joins the chunks again, so the cut may change only
+/// with a reason.
+#[cfg(test)]
+mod shard_cut_tests {
+    use habilis_network::protocol::{
+        AuthorKey, Identity, MeshId, Message, MessageBody, MessageKind, Nickname,
+    };
+    use habilis_network::util::consts::{MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL};
+
+    use super::{shard_body_budget, split_body};
+    use crate::a2a::wire;
+
+    fn cuts(body: &str, budget: usize) -> Option<Vec<&str>> {
+        split_body(body, budget)
+    }
+
+    fn budget_beside(envelope: &Message) -> usize {
+        shard_body_budget(envelope)
+    }
+
+    #[test]
+    fn cuts_at_the_budget_in_escaped_bytes() {
+        let cases: [(&str, &str, usize, &[&str]); 9] = [
+            ("plain", "abcdefghij", 4, &["abcd", "efgh", "ij"]),
+            ("emoji", "ab🌍cd🌍", 5, &["ab", "🌍c", "d🌍"]),
+            ("quotes", "a\"b\"c", 3, &["a\"", "b\"", "c"]),
+            ("backslashes", "\\\\\\", 5, &["\\\\", "\\"]),
+            ("newlines", "x\n\ny", 3, &["x\n", "\ny"]),
+            ("exact fit", "abcd", 4, &["abcd"]),
+            ("exact fit of escapes", "\"\"", 4, &["\"\""]),
+            ("1 over", "abcde", 4, &["abcd", "e"]),
+            ("empty", "", 4, &[]),
+        ];
+        for (name, body, budget, expected) in cases {
+            assert_eq!(cuts(body, budget), Some(expected.to_vec()), "{name}");
+        }
+    }
+
+    #[test]
+    fn refuses_what_no_shard_series_can_carry() {
+        assert_eq!(cuts("a", 0), None, "no budget");
+        assert_eq!(cuts("🌍", 3), None, "a char over the budget");
+        let at_the_cap = "x".repeat(MAX_SHARD_TOTAL as usize);
+        assert_eq!(
+            cuts(&at_the_cap, 1).map(|chunks| chunks.len()),
+            Some(MAX_SHARD_TOTAL as usize),
+            "as many shards as the protocol allows"
+        );
+        assert_eq!(cuts(&format!("{at_the_cap}x"), 1), None, "1 shard more");
+    }
+
+    #[test]
+    fn a_shard_keeps_16_bytes_of_headroom_beside_its_envelope() {
+        let envelope = Message::new_frame(
+            &MeshId::from("mesh"),
+            &Nickname::from("alice"),
+            MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None),
+            MessageBody::try_new("").expect("an empty body is valid"),
+        )
+        .sign(&Identity::generate());
+        assert_eq!(
+            budget_beside(&envelope),
+            MAX_MESSAGE_SIZE - envelope.wire_len() - 16
+        );
+    }
+}
+
 #[cfg(test)]
 mod echo_when_sent_tests {
     use habilis_network::protocol::messages::Authored;
