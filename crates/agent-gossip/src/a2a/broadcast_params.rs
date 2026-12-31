@@ -238,26 +238,6 @@ pub(crate) struct OutboundPart<'source> {
     pub(crate) echo: bool,
 }
 
-/// What a node does with a frame that it sends: it goes through the send decision, or it waits in the
-/// buffer of the engine until the node is meshed.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum OutboundRoute {
-    Deliver,
-    Buffer,
-}
-
-/// The route of a frame that this node sends now. A directed frame is always delivered: the send
-/// decision needs no mesh for it (it goes to the endpoint of its addressee, or it fails at once), and
-/// its verdict is real. The buffer of the engine holds broadcast frames only, because its flush gives
-/// the node no verdict.
-fn outbound_route(kind: &MessageKind, meshed: bool) -> OutboundRoute {
-    if meshed || sole_addressee(kind).is_some() {
-        OutboundRoute::Deliver
-    } else {
-        OutboundRoute::Buffer
-    }
-}
-
 /// Fail fast on a directed send when the engine reports the peer is proven relay-only on a
 /// lookup-only mesh with no warm connection, multihop route, or pending `WebRTC` rescue.
 async fn check_relay_only(state: &EventLoopState, kind: &MessageKind) -> anyhow::Result<()> {
@@ -271,9 +251,10 @@ async fn check_relay_only(state: &EventLoopState, kind: &MessageKind) -> anyhow:
     Ok(())
 }
 
-/// Broadcast (or buffer, while unmeshed) one fully-built `Msg` and commit it to
-/// the per-author chain + log. `echo` gates the operator print so the raw shards
-/// of a split body commit silently. Errors if the unmeshed buffer is full.
+/// Send one fully-built broadcast frame and commit it to the per-author chain and log. `echo` gates
+/// the operator print, so that the raw shards of a split body commit silently. Only the queue calls
+/// this, and it sends on a meshed node only: a broadcast never waits in the buffer of the engine,
+/// whose flush gives the node no verdict.
 pub(crate) async fn send_msg_part(
     state: &mut EventLoopState,
     sender: &MeshSender,
@@ -285,28 +266,15 @@ pub(crate) async fn send_msg_part(
         bytes,
         echo,
     } = part;
-    if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
-        check_relay_only(state, &message.kind).await?;
-        commit_outbound_part(state, message, out, echo);
-        // Single send decision: a directed message goes point-to-point over
-        // unicast, a broadcast over gossip (see `transport::deliver`). Inline,
-        // not `deliver_in_background`: the CLI needs the delivery verdict to
-        // report an unreachable peer, and each IPC send is one-shot.
-        log_unless_done(
-            habilis_network::ops::deliver(message, bytes, state, sender).await?,
-            FailureLog::Warn,
-        );
-    } else if state.pending_outbound_mut().push((message.clone(), bytes)) {
-        // Buffered until the meshed edge flushes it through the send decision.
-        commit_outbound_part(state, message, out, echo);
-    } else {
-        // Full buffer: the frame reaches no plane, so the reported drop matches
-        // reality.
-        tracing::warn!("pending outbound buffer full; outbound message dropped");
-        return Err(anyhow::anyhow!(
-            "pending outbound buffer full; message dropped"
-        ));
-    }
+    debug_assert!(
+        state.is_meshed(),
+        "the queue holds a broadcast until the node has a link"
+    );
+    commit_outbound_part(state, message, out, echo);
+    log_unless_done(
+        habilis_network::ops::deliver(message, bytes, state, sender).await?,
+        FailureLog::Warn,
+    );
     Ok(())
 }
 
@@ -1347,7 +1315,7 @@ struct DirectedLegPart<'source> {
 
 /// Send one fully-built task leg to its peer. `echo` carries the plaintext twin whose operator
 /// line surfaces (`None` for the raw shards of a split leg, which commit silently). A task leg is
-/// directed, so it always goes through the send decision, meshed or not (see [`outbound_route`]):
+/// directed, so it always goes through the send decision, meshed or not:
 /// it is never buffered, and its verdict is the real one.
 async fn send_directed_leg(
     state: &mut EventLoopState,
@@ -1362,11 +1330,6 @@ async fn send_directed_leg(
         content,
         echo_as,
     } = part;
-    debug_assert_eq!(
-        outbound_route(&message.kind, state.is_meshed()),
-        OutboundRoute::Deliver,
-        "a task leg is a directed frame, and a directed frame is never buffered"
-    );
     // A leg is logged, and its shards are cached for repair, only once it was sent (see
     // `A2aApp::unsent_legs`). A directed leg goes unicast (see `transport::deliver`).
     check_relay_only(state, &message.kind).await?;
@@ -3263,61 +3226,6 @@ mod open_task_gate_tests {
             other_name, None,
             "a call that names another peer is not redirected"
         );
-    }
-}
-
-#[cfg(test)]
-mod outbound_route_tests {
-    use habilis_network::protocol::{AuthorKey, MessageKind};
-
-    use super::{OutboundRoute, outbound_route};
-    use crate::a2a::wire;
-
-    fn directed_task_leg() -> MessageKind {
-        MessageKind::app_to(wire::STATUS, AuthorKey::from([0xb0; 32]), None)
-    }
-
-    fn directed_msg() -> MessageKind {
-        MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None)
-    }
-
-    fn broadcast() -> MessageKind {
-        MessageKind::App {
-            tag: wire::app_tag(wire::BROADCAST),
-            to: None,
-            corr: None,
-        }
-    }
-
-    #[test]
-    fn a_directed_frame_is_never_buffered_because_its_verdict_is_lost() {
-        for (name, kind) in [("task leg", directed_task_leg()), ("msg", directed_msg())] {
-            assert_eq!(
-                outbound_route(&kind, false),
-                OutboundRoute::Deliver,
-                "a directed {name} that waits in the buffer is flushed with no verdict for the node"
-            );
-        }
-    }
-
-    #[test]
-    fn a_broadcast_waits_in_the_buffer_until_the_node_is_meshed() {
-        assert_eq!(
-            outbound_route(&broadcast(), false),
-            OutboundRoute::Buffer,
-            "the buffer of the engine holds broadcast frames"
-        );
-    }
-
-    #[test]
-    fn a_meshed_node_delivers_every_kind_of_frame() {
-        for kind in [directed_task_leg(), directed_msg(), broadcast()] {
-            assert_eq!(
-                outbound_route(&kind, true),
-                OutboundRoute::Deliver,
-                "a meshed node sends a frame through the send decision: {kind:?}"
-            );
-        }
     }
 }
 
