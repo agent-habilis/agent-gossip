@@ -29,7 +29,6 @@ pub(crate) mod page_reply;
 pub(crate) mod poll_read;
 pub(crate) mod reader_asks;
 pub(crate) mod receipt;
-pub(crate) mod repair_budget;
 pub(crate) mod result_chain;
 mod room;
 pub(crate) mod rpc_error;
@@ -38,6 +37,7 @@ pub(crate) mod seq_ledger;
 pub(crate) mod served;
 pub(crate) mod session_request;
 mod shard_ask;
+mod shard_serves;
 pub(crate) mod state_refusal_reply;
 /// The parameters of a task status update.
 pub mod status_update_params;

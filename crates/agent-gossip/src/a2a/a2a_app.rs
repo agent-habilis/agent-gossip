@@ -26,15 +26,14 @@ use crate::a2a::broadcast_queue::BroadcastQueue;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
-use crate::a2a::repair_budget::RepairBudget;
 #[cfg(feature = "host")]
 use crate::a2a::rpc_error::A2aRequest;
 use crate::a2a::rpc_error::{self, RpcError};
 use crate::a2a::send_outcome::SendOutcome;
-#[cfg(feature = "host")]
 use crate::a2a::session_request::SessionRequest;
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
+use crate::a2a::shard_serves::ShardServes;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label, last_result};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
@@ -248,9 +247,10 @@ pub(crate) struct A2aApp {
     /// Frame ids ride in cleartext headers, so any member can name one: a
     /// receipt counts only from the peer the frame went to.
     pub(crate) sent_refs: BoundedFifoSet<(String, AuthorKey)>,
-    /// How many `shard/repair` asks we serve in a window, by member and in all. The table holds
-    /// at most 32 keys and is cleared every 5 s, so it needs no other bound.
-    pub(crate) repair_budget: RepairBudget,
+    /// The senders of the shards that peers asked for.
+    pub(crate) serves: ShardServes<Verified>,
+    /// The session channel of the loop, which the next shard of a sender is asked for through.
+    pub(crate) serve_wake: Option<mpsc::Sender<SessionRequest>>,
     /// Each complete that did not start, and when. The engine gives it once, so the app sends it
     /// again for [`tuning::COMPLETE_RESEND_FOR`]. At most [`tuning::UNSENT_COMPLETES_CAP`]; the
     /// oldest is dropped, and its author then names this node as not reached.
@@ -395,7 +395,8 @@ impl A2aApp {
             next_own_leg: 0,
             unsent_legs: Vec::new(),
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
-            repair_budget: RepairBudget::new(Instant::now()),
+            serves: ShardServes::default(),
+            serve_wake: None,
             unsent_completes: VecDeque::new(),
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
@@ -637,9 +638,9 @@ impl A2aApp {
         self.surfaced.fulfill_ready_poll_waiters();
     }
 
-    #[cfg(feature = "host")]
     /// Give the app the session channel of its loop, see [`BroadcastQueue::set_wake`].
-    pub(crate) fn set_broadcast_wake(&mut self, wake: mpsc::Sender<SessionRequest>) {
+    pub(crate) fn set_wake(&mut self, wake: mpsc::Sender<SessionRequest>) {
+        self.serve_wake = Some(wake.clone());
         self.broadcasts.set_wake(wake);
     }
 

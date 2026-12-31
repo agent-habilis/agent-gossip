@@ -2239,11 +2239,15 @@ async fn session_send(
         return send_broadcast(broadcast, state, send, BroadcastReply::Session(response)).await;
     }
     if let SessionRequest::Wake(wake) = request {
-        app.broadcasts.set_wake(wake);
+        app.set_wake(wake);
         return false;
     }
     if let SessionRequest::Queue(QueueTurn::RoomChanged) = request {
         app.broadcasts.peer_in_reach(state, send).await;
+        return false;
+    }
+    if let SessionRequest::Queue(QueueTurn::ServeShard { peer, group }) = request {
+        node::send_next_shard(peer, &group, app, state).await;
         return false;
     }
     app.broadcasts.next_batch(state, send).await

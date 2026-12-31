@@ -1,11 +1,9 @@
 use anyhow::Result;
 use habilis_network::embed::RosterSnapshot;
-#[cfg(any(feature = "adversarial", feature = "test-node"))]
-use habilis_network::protocol::AuthorKey;
 #[cfg(not(feature = "host"))]
 use habilis_network::protocol::MeshName;
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{MessageBody, Nickname};
+use habilis_network::protocol::{AuthorKey, MessageBody, Nickname, ShardGroup};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::TaskId;
@@ -39,6 +37,8 @@ pub(crate) enum QueueTurn {
     NextBatch,
     /// The room for the next broadcast changed while the queue waited for it.
     RoomChanged,
+    /// The last shard that `peer` asked for is off: the next one is due.
+    ServeShard { peer: AuthorKey, group: ShardGroup },
 }
 
 /// A typed in-process request from an in-process session to the event

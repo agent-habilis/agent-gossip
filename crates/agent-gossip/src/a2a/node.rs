@@ -5,10 +5,12 @@ use habilis_network::embed::IpcRequest;
 use habilis_network::embed::{
     AppClass, EventLoopState, HandlerCtx, InboundApp, NodeApp, NodeDriver,
 };
-use habilis_network::protocol::messages::Authored;
+use habilis_network::ops::Delivered;
+use habilis_network::protocol::messages::{Authored, Verified};
 use habilis_network::protocol::reassembly::RepairTicket;
 use habilis_network::protocol::{
-    AppTag, AuthorKey, DedupKey, MeshId, Message, MessageBody, MessageKind, Nickname, UnixSecs,
+    AppTag, AuthorKey, DedupKey, MeshId, Message, MessageBody, MessageKind, Nickname, Shard,
+    ShardGroup, UnixSecs,
 };
 #[cfg(feature = "host")]
 use habilis_network::runtime::state_file::StateFile;
@@ -28,8 +30,9 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::seq_ledger::SeqVerdict;
-use crate::a2a::session_request::SessionRequest;
+use crate::a2a::session_request::{QueueTurn, SessionRequest};
 use crate::a2a::shard_ask::ShardAsk;
+use crate::a2a::shard_serves::Asked;
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, rpc_error, served,
@@ -1018,28 +1021,11 @@ async fn handle_a2a_req(
             };
             serve_message((&payload, &remote), app, state, context).await
         }
+        // The ask has no reply: the requester parks no waiter and asks again, and a reply is a
+        // sealed, signed, directed frame that costs this node as much as the ask costs the
+        // requester.
         Served::ShardRepair(ask) => {
-            // Nothing to send for it.
-            if ask.is_complete() {
-                return;
-            }
-            // The ask has no reply: the requester parks no waiter and asks again on
-            // its next tick, and a reply is a sealed, signed, directed frame that
-            // costs this node as much as the ask costs the requester.
-            if app.repair_budget.admit(requester_key, Instant::now()) {
-                let resent = resend_cached_shards(&ask, &requester_key, state).await;
-                #[cfg(feature = "adversarial")]
-                app.note_shards_resent(resent);
-                #[cfg(not(feature = "adversarial"))]
-                let _ = resent;
-            } else {
-                tracing::debug!(
-                    target: "agent_gossip::a2a",
-                    group = %ask.group,
-                    %requester_key,
-                    "shard repair budget spent: the ask is dropped"
-                );
-            }
+            serve_shards(&ask, requester_key, app, state).await;
             return;
         }
         Served::ReaderGet => {
@@ -1094,44 +1080,88 @@ async fn handle_a2a_req(
     }
 }
 
-/// Serve a `shard/repair` ask: re-deliver the named cached frames of one of our
-/// big (unlogged) outbound groups to the requester. The frames are the raw,
-/// already-signed shards we cached at send time (`state.shard_cache_mut()`), so they
-/// reassemble on the requester exactly as the original send would have.
-async fn resend_cached_shards(
+/// Serve a `shard/repair` ask from the cache of our split outbound groups: the raw signed shards,
+/// to the requester only, so they reassemble there as the first send would have.
+async fn serve_shards(
     ask: &ShardAsk,
-    requester: &AuthorKey,
+    requester: AuthorKey,
+    app: &mut A2aApp,
     state: &mut EventLoopState,
-) -> usize {
-    let cache = state.shard_cache_mut();
-    let frames: Vec<_> = cache.frames(&ask.group, &ask.missing).collect();
-    let mut resent = 0usize;
-    for bytes in frames {
-        let parsed = Message::parse(bytes.as_bytes()).ok();
-        let Some(message) = parsed.and_then(|message| message.verify().ok()) else {
-            continue; // never: the cache holds frames we serialized ourselves
-        };
-        if let Some(to) = habilis_network::protocol::sole_addressee(&message.kind)
-            && to != requester
-        {
-            continue;
-        }
-        // In the background: this serves a gossip RPC inline on the event
-        // loop, and the requester's connection may be cold. A shard that does
-        // not start is asked for again on the requester's next tick. Only the
-        // requester gets the shard: a broadcast shard would reach every member.
-        if habilis_network::ops::deliver_to_in_background(requester, &message, state).await {
-            resent += 1;
-        }
+) {
+    if ask.is_complete() {
+        app.serves.stop(requester, &ask.group);
+        return;
     }
-    tracing::debug!(
-        target: "agent_gossip::a2a",
-        group = %ask.group,
-        ranges = ask.missing.len(),
-        resent,
-        "served a shard repair request"
-    );
-    resent
+    let cache = state.shard_cache_mut();
+    app.serves.retain(|group| {
+        let first: Vec<_> = std::iter::once(0..=0).collect();
+        cache.frames(group, &first).next().is_some()
+    });
+    let cached = cache.frames(&ask.group, &ask.missing);
+    let frames: Vec<(Shard, Verified)> = cached
+        .filter_map(|bytes| {
+            let message = Message::parse(bytes.as_bytes()).ok()?.verify().ok()?;
+            let addressee = habilis_network::protocol::sole_addressee(&message.kind);
+            if addressee.is_some_and(|to| *to != requester) {
+                return None;
+            }
+            Some((message.shard.clone()?, message))
+        })
+        .collect();
+    // The size of the group as we cut it: the requester could name any.
+    let Some(total) = frames.first().map(|(shard, _)| shard.total) else {
+        return;
+    };
+    let frames = frames
+        .into_iter()
+        .map(|(shard, message)| (shard.index, message));
+    let asked = Asked {
+        peer: requester,
+        group: &ask.group,
+        total,
+    };
+    if app.serves.ask(asked, frames, Instant::now()) {
+        send_next_shard(requester, &ask.group, app, state).await;
+    }
+}
+
+/// Send 1 shard that `peer` waits for. The turn for the next one is asked for when this one is off
+/// this node, so 1 send at a time runs for each peer and group.
+pub(crate) async fn send_next_shard(
+    peer: AuthorKey,
+    group: &ShardGroup,
+    app: &mut A2aApp,
+    state: &mut EventLoopState,
+) {
+    let Some(message) = app.serves.next(peer, group, Instant::now()) else {
+        return;
+    };
+    let Some(wake) = app.serve_wake.clone() else {
+        app.serves.stop(peer, group);
+        return;
+    };
+    let pending = match habilis_network::ops::deliver_to(&peer, &message, state).await {
+        Ok(Delivered::Pending(pending)) => Some(pending),
+        Ok(_) => None,
+        Err(error) => {
+            // The requester asks again.
+            tracing::debug!(target: "agent_gossip::a2a", %group, %peer, %error, "shard not sent");
+            app.serves.stop(peer, group);
+            return;
+        }
+    };
+    #[cfg(feature = "adversarial")]
+    app.note_shards_resent(1);
+    let turn = SessionRequest::Queue(QueueTurn::ServeShard {
+        peer,
+        group: group.clone(),
+    });
+    n0_future::task::spawn(async move {
+        if let Some(pending) = pending {
+            let _ = pending.await;
+        }
+        let _ = wake.send(turn).await;
+    });
 }
 
 /// Refusal for an offer the registry has no room for, or `None` to admit.

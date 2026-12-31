@@ -148,7 +148,7 @@ async fn serve(
     // The requests of the CLI come over the socket. The app alone uses the session channel, to ask
     // for the next batch of a large broadcast, and 1 request at a time waits in it.
     let (wake, session_rx) = mpsc::channel(1);
-    app.set_broadcast_wake(wake);
+    app.set_wake(wake);
     // Advertising needs a live-peer counter shared with the re-broadcast task.
     // Built before setup so the config is complete when it is returned, rather
     // than patched afterwards.
