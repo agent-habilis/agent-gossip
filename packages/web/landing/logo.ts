@@ -18,28 +18,34 @@ function layer(path: string, id: string): string {
 const file = (viewBox: string, body: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" role="img" aria-label="agent-gossip">${body}</svg>\n`
 
-/** The third version of the logo, without its tile: the large art of the hero. */
+/** The pair in front of its crowd, without the tile: the large art of the hero. */
 export function crowd(): string {
-  const layers = ['1-far', '2-mid', '3-partner', '4-hero']
-  const body = layers.map((name) => `<g class="${name.slice(2)}">${layer(`crowd/${name}`, name.slice(2))}</g>`).join('')
-  return `<svg class="crowd" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">${body}</svg>`
+  const layers = ['crowd/1-far', 'crowd/2-mid', 'light/3-partner', 'light/4-hero']
+  const body = layers.map((path) => {
+    const name = path.slice(path.indexOf('-') + 1)
+    return `<g class="${name}">${layer(path, name)}</g>`
+  })
+  return `<svg class="crowd" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">${body.join('')}</svg>`
 }
 
-const path = (name: string) => / d="([^"]*)"/.exec(round(read(`mark/${name}`)))?.[1] ?? ''
+const path = (name: string) => / d="([^"]*)"/.exec(round(read(`dark/${name}`)))?.[1] ?? ''
 
-// At 16 px the pair is drawn edge to edge with heavier dots, so they survive.
+// At 16 px the pair is drawn edge to edge with larger eyes, so they survive.
 // The dark tile holds its contrast on a light and on a dark tab bar.
 function favicon(): string {
-  const dots = [297, 412, 527].map((x) => `<circle cx="${x}" cy="570" r="48"/>`).join('')
-  const pair = `<path fill="#b27b02" d="${path('3-partner')}"/><path fill="#ffd000" d="${path('4-hero')}"/><g fill="#1c1c1e">${dots}</g>`
-  return file('0 0 1024 1024', `<rect width="1024" height="1024" rx="230" fill="#1c1c1e"/><g transform="translate(512 517) scale(1.24) translate(-525 -517)">${pair}</g>`)
+  const eyes = (x: number, y: number, width: number, height: number) =>
+    `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${width / 2}"/>`
+  const front = eyes(362, 488, 80, 132) + eyes(516, 488, 80, 132)
+  const back = eyes(660, 286, 58, 98) + eyes(756, 286, 58, 98)
+  const pair = `<path fill="#b27b02" d="${path('3-partner')}"/><path fill="#ffd000" d="${path('4-hero')}"/><g fill="#1c1c1e">${front}${back}</g>`
+  return file('0 0 1024 1024', `<rect width="1024" height="1024" rx="230" fill="#1c1c1e"/><g transform="translate(512 517) scale(1.22) translate(-543.5 -527.5)">${pair}</g>`)
 }
 
 export const files = (): Record<string, string> => ({
-  'logo/app-icon.svg': round(read('app-icon/b-talk-listen-light')),
-  'logo/app-icon-dark.svg': round(read('app-icon/b-talk-listen-dark')),
+  'logo/app-icon.svg': round(read('app-icon/ghosts-light')),
+  'logo/app-icon-dark.svg': round(read('app-icon/ghosts-dark')),
   // No tile. The yellow and amber of the dark version hold on a dark ground.
-  'logo/mark.svg': file('120 182 800 670', `${layer('mark/3-partner', 'p')}${layer('mark/4-hero', 'h')}`),
+  'logo/mark.svg': file('130 179 827 697', `${layer('dark/3-partner', 'p')}${layer('dark/4-hero', 'h')}`),
   'favicon.svg': favicon(),
 })
 

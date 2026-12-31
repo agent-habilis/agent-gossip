@@ -224,7 +224,7 @@ The page loads them with `preload="none"`, so a visitor downloads only posters
 until they press play. `server.ts` answers HTTP range requests — without a `206`
 Safari will not start a `<video>` at all, and seeking breaks everywhere.
 
-`public/og.png` and `public/logo/apple-touch-icon.png` are screenshots of
+`public/og-ghosts.png` and `public/logo/apple-touch-icon.png` are screenshots of
 `web/landing/og.html` and `touch-icon.html`, taken by `bun landing/images.ts`
 in `web/`.
 

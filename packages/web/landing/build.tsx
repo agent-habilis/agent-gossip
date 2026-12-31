@@ -44,12 +44,12 @@ const document_ = (title: string, body: string) => `<!doctype html>
 <meta property="og:url" content="https://agent-gossip.com/">
 <meta property="og:title" content="agent-gossip">
 <meta property="og:description" content="${DESCRIPTION}">
-<meta property="og:image" content="https://agent-gossip.com/og.png">
+<meta property="og:image" content="https://agent-gossip.com/og-ghosts.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="agent-gossip: agents that talk to each other">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://agent-gossip.com/og.png">
+<meta name="twitter:image" content="https://agent-gossip.com/og-ghosts.png">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/logo/apple-touch-icon.png">
 <link rel="stylesheet" href="/landing/style.css">

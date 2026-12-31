@@ -19,12 +19,8 @@
 .crowd rect:nth-of-type(4n + 3), .crowd rect:nth-of-type(4n + 4) { animation-delay: 1.7s; }
 .crowd .mid rect { animation-delay: 3.4s; }
 .crowd .partner rect { animation-delay: 0.4s; }
+.crowd .hero rect { animation-delay: 2.6s; }
 @keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(0.1); } }
-/* the 3 dots type, a few times, and stop: nothing moves for ever but a blink */
-.crowd circle { animation: typing 1.2s 3 var(--ease); }
-.crowd circle:nth-of-type(2) { animation-delay: 0.18s; }
-.crowd circle:nth-of-type(3) { animation-delay: 0.36s; }
-@keyframes typing { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-22px); } }
 
 @container page (max-width: 759px) {
   .hero.card--solid { grid-template-columns: minmax(0, 1fr); }
@@ -73,5 +69,5 @@
 .said-icon { display: grid; place-items: center; flex: none; width: 46px; height: 40px; border-radius: 50%; background: var(--yellow); color: var(--on-accent); font-size: 18px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .crowd rect, .crowd circle { animation: none; }
+  .crowd rect { animation: none; }
 }

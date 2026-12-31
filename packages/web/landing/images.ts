@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const chrome = Bun.env['CHROME'] ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const images = [
-  { page: 'og.html', out: '../public/og.png', width: 1200, height: 630 },
+  { page: 'og.html', out: '../public/og-ghosts.png', width: 1200, height: 630 },
   { page: 'touch-icon.html', out: '../public/logo/apple-touch-icon.png', width: 180, height: 180 },
 ]
 

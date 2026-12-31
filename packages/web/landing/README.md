@@ -10,8 +10,10 @@ and `out/404.html` into the static export; `bun run build` does it after
 - `not-found.tsx`: the 404 page.
 - `landing.css`: what only these two pages use. The shared identity is
   `../styles/site.css`, over `../vendor/visage/system.css`.
-- `logo-source/`: the original vectors. `bun landing/logo.ts` writes the SVG files
-  in `../public/` from them, and `logo.ts` gives the hero its crowd art.
-- `og.html`, `touch-icon.html`: sources of `public/og.png` (1200 x 630) and
+- `logo-source/`: `light/` and `dark/` hold the original vectors of the 2 front
+  balloons, `crowd/` the ones behind them, and `app-icon/` the 2 tiles with their
+  glass effects. `bun landing/logo.ts` writes the SVG files in `../public/` from
+  them, and `logo.ts` gives the hero its crowd art.
+- `og.html`, `touch-icon.html`: sources of `public/og-ghosts.png` (1200 x 630) and
   `public/logo/apple-touch-icon.png` (180 x 180). `bun landing/images.ts`
   shoots both with Chrome (`CHROME` names another binary).
