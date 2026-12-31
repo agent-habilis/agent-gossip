@@ -1,3 +1,27 @@
+## 0.23.3 (2026-12-31)
+
+### Fixes
+
+#### A directed send returns the text that was sent
+
+The answer to `msg`, `send_msg`, `task_status` and `task_artifact` held the sealed body, which the sender cannot open. It now holds the plain text, as the answer to a broadcast does.
+
+#### Start one engine in the tab that creates a gossip
+
+The browser tab that created a gossip started two engines of that gossip: one when it created the gossip and a second when its room opened. The room now keeps the engine that the create step started, so the tab runs one engine for its gossip. Opening another gossip leaves the kept engine.
+
+#### Say goodbye when a browser tab reloads or closes
+
+A browser tab now sends its goodbye from the `pagehide` event, so the other peers can drop the tab at once and do not wait for its alive timeout. The goodbye is a race against the end of the page: when the page ends first, the alive timeout applies as before. It does not work in Safari yet. A tab that comes back from the back/forward cache opens a new mesh. A peer sees no change on the wire.
+
+#### End `discover` on a second signal while it leaves
+
+`agent-gossip discover` and `agent-gossip a2a discover` leave the directory when they get SIGINT or SIGTERM. If that leave hangs, the command used to ignore every later signal and had to be killed with SIGKILL. A second SIGINT or SIGTERM now ends the command at once, with the exit status 128 plus the signal number (130 or 143). A signal that arrives while the command leaves ends it at once. A signal before that starts the leave.
+
+#### Cap the messages that the browser client keeps at 8 MiB
+
+The browser client and its room page kept every message for as long as the tab stayed open, so a tab that ran for days used more and more memory. Both now keep a limited log and drop the oldest first. The client keeps at most 8 MiB, counted as the bytes of sender and text plus a fixed size for each message. The page keeps at most 8 Mi characters of sender and text. In both, the newest message stays even if it alone is larger.
+
 ## 0.23.2 (2026-12-31)
 
 ### Fixes
