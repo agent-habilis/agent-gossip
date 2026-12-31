@@ -16,8 +16,8 @@ export const Page = component(function* Page() {
         <Install />
         <Demo />
         <Features />
-        <Footer />
       </main>
+      <Footer />
     </div>
   )
 })

@@ -24,8 +24,8 @@ export const NotFound = component(function* NotFound() {
             </a>
           </div>
         </section>
-        <Footer />
       </main>
+      <Footer />
     </div>
   )
 })

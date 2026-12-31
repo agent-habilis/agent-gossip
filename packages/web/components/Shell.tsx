@@ -1,6 +1,6 @@
 // The bar and the footer of the docs and the blog: the same markup and classes
 // as landing/components/{site-bar,footer}.tsx, which are visage-dom.
-import { DISCORD, DOCS, EXTERNAL, GITHUB, LICENSE, SIBLINGS } from '@/landing/links'
+import { DISCORD, DOCS, EXTERNAL, GITHUB, SIBLINGS } from '@/landing/links'
 import { Search } from './Search'
 import { SiteMenu } from './SiteMenu'
 
@@ -12,21 +12,12 @@ const SECTIONS = [
   ['Features', '/#features'],
 ] as const
 
-const LINKS = [
-  ['GitHub', GITHUB],
-  ['Discord', DISCORD],
-  ['Docs', DOCS],
-  ['License', LICENSE],
-] as const
-
 export interface SideNavItem {
   href: string
   label: string
   current?: boolean
   external?: boolean
 }
-
-const external = (href: string) => (href.startsWith('/') ? {} : EXTERNAL)
 
 export function SiteNav({ search, items = [] }: { search?: boolean; items?: SideNavItem[] }) {
   return (
@@ -87,27 +78,23 @@ export function SideNav({ title, items }: { title: string; items: SideNavItem[] 
   )
 }
 
-function FooterColumn({ title, links }: { title: string; links: readonly (readonly [string, string])[] }) {
-  return (
-    <nav className="stack stack--sm" aria-label={title}>
-      <h2 className="eyebrow">{title}</h2>
-      <div className="foot-links">
-        {links.map(([label, href]) => (
-          <a className="btn btn--sm" key={href} href={href} {...external(href)}>
-            {label}
-          </a>
-        ))}
-      </div>
-    </nav>
-  )
-}
-
 export function SiteFooter() {
   return (
-    <footer className="card site-footer">
-      <img className="footer-icon" src="/logo/app-icon.svg" alt="" width={72} height={72} loading="lazy" />
-      <FooterColumn title="Links" links={LINKS} />
-      <FooterColumn title="agent-habilis" links={SIBLINGS} />
+    <footer className="card row row--wrap row--between site-footer">
+      <a className="row habilis-link" href="https://agent-habilis.com" {...EXTERNAL}>
+        <img className="habilis-logo" src="/logo/agent-habilis.svg" alt="" />
+        <span className="stack stack--tight">
+          <span className="strong">agent-habilis</span>
+          <span className="label quiet">primitives for agents</span>
+        </span>
+      </a>
+      <nav className="foot-links" aria-label="agent-habilis">
+        {SIBLINGS.map(([name, href]) => (
+          <a className="btn btn--sm" key={href} href={href} {...EXTERNAL}>
+            {name}
+          </a>
+        ))}
+      </nav>
     </footer>
   )
 }

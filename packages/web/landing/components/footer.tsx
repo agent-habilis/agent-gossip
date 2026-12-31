@@ -1,29 +1,21 @@
-import { DISCORD, DOCS, EXTERNAL, GITHUB, LICENSE, SIBLINGS } from '../links.ts'
+import { EXTERNAL, SIBLINGS } from '../links.ts'
 
-const LINKS = [
-  ['GitHub', GITHUB],
-  ['Discord', DISCORD],
-  ['Docs', DOCS],
-  ['License', LICENSE],
-] as const
-
-const list = (label: string, links: readonly (readonly [string, string])[]) => (
-  <nav class="stack stack--sm" attrs={{ 'aria-label': label }}>
-    <h2 class="eyebrow">{label}</h2>
-    <div class="foot-links">
-      {links.map(([name, href]) => (
-        <a class="btn btn--sm" href={href} attrs={href.startsWith('/') ? {} : EXTERNAL}>
+// The footer of every agent-habilis site, as agent-tunnel.net draws it.
+export const Footer = () => (
+  <footer class="card row row--wrap row--between site-footer">
+    <a class="row habilis-link" href="https://agent-habilis.com" attrs={EXTERNAL}>
+      <img class="habilis-logo" src="/logo/agent-habilis.svg" alt="" />
+      <span class="stack stack--tight">
+        <span class="strong">agent-habilis</span>
+        <span class="label quiet">primitives for agents</span>
+      </span>
+    </a>
+    <nav class="foot-links" attrs={{ 'aria-label': 'agent-habilis' }}>
+      {SIBLINGS.map(([name, href]) => (
+        <a class="btn btn--sm" href={href} attrs={EXTERNAL}>
           {name}
         </a>
       ))}
-    </div>
-  </nav>
-)
-
-export const Footer = () => (
-  <footer class="card span-12 site-footer">
-    <img src="/logo/app-icon.svg" alt="" class="footer-icon" attrs={{ width: '72', height: '72', loading: 'lazy' }} />
-    {list('Links', LINKS)}
-    {list('agent-habilis', SIBLINGS)}
+    </nav>
   </footer>
 )
