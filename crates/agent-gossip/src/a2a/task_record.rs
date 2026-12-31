@@ -3693,6 +3693,25 @@ mod tests {
         }
     }
 
+    /// The telemetry of this node takes the end of a task from `last_activity`, and the screen
+    /// drops an ended row by that age.
+    #[test]
+    fn a_late_result_after_the_end_does_not_move_the_end() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        receive(&mut tasks, &end_after(TaskState::Completed, 2, 3));
+        let ended = tasks[&tid()].last_activity;
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            receive(&mut tasks, &result_after(0, 2)).news,
+            "the result that the end names comes late"
+        );
+        assert_eq!(
+            tasks[&tid()].last_activity,
+            ended,
+            "the end stays where it was"
+        );
+    }
+
     /// Results that only arrive in another order give no sign before the next beat.
     #[test]
     fn results_that_change_places_give_no_sign() {
