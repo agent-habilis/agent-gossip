@@ -156,8 +156,8 @@ const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
 pub(crate) const CHAT: char = '\u{f0ede}';
 
-/// The rows of a card are the same for each peer. One with an open task has one more, with the
-/// progress.
+/// A card has a row for each thing that it can say: no row for a harness or a model that the peer
+/// does not tell.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
     let is_viewer = card.peer == 0;
@@ -201,8 +201,6 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
         row(1, vec![icon, flexible(vec![value])])
     };
     let plain = |icon: char, value: &str| line(icon, text(color, value));
-    let optional =
-        |icon: char, value: &Option<String>| plain(icon, value.as_deref().unwrap_or("–"));
     let nickname = line(
         PEER,
         styled(color, Attrs::BOLD, &format!("<{}>", peer.nickname)),
@@ -211,8 +209,8 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     if peer.is_observer {
         rows.push(plain(OBSERVER, "observer"));
     } else {
-        rows.push(optional(HARNESS, &peer.harness));
-        rows.push(optional(MODEL, &peer.model));
+        rows.extend(peer.harness.as_deref().map(|told| plain(HARNESS, told)));
+        rows.extend(peer.model.as_deref().map(|told| plain(MODEL, told)));
     }
     // This screen has no round trip to itself.
     if !is_viewer {

@@ -13,8 +13,9 @@ const ICON: i32 = 2;
 /// The columns of the text in a card. The low end is for the status and the progress, which
 /// change all the time and must not move the cards. A longer text than the high end is cut.
 const CARD_TEXT: (i32, i32) = (10, 26);
-/// Two borders, and the nickname, the harness, the model and the status.
-const CARD_HEIGHT: i32 = 6;
+/// Two borders, the nickname, the status and the progress of the open tasks: the card of an agent
+/// that tells no harness and no model.
+const BARE_HEIGHT: i32 = 5;
 /// Two borders, the nickname and `observer`. The observer is alone on its line.
 const OBSERVER_HEIGHT: i32 = 4;
 /// The columns between two cards. Three lines with a free column at each side go through it.
@@ -477,13 +478,17 @@ impl Slot {
     }
 
     /// Takes `now` when it knows a role, a harness or a model that had not arrived, and tells
-    /// whether it did.
+    /// whether it did. What had arrived keeps its room, so that it lays out the graph one time.
     fn read_first(&mut self, now: Self) -> bool {
         let is_first = (now.is_observer && !self.is_observer)
             || (now.has_harness && !self.has_harness)
             || (now.has_model && !self.has_model);
         if is_first {
-            *self = now;
+            *self = Self {
+                has_harness: self.has_harness || now.has_harness,
+                has_model: self.has_model || now.has_model,
+                ..now
+            };
         }
         is_first
     }
@@ -708,7 +713,7 @@ impl Placement {
                     left,
                     top: 0,
                     width,
-                    height: card_height(peer, slot.is_observer),
+                    height: card_height(peer, slot),
                 };
                 left += width + GAP;
                 Some(card)
@@ -783,14 +788,14 @@ fn card_width(topology: &Topology, peer: usize) -> i32 {
 }
 
 /// The height with the row for the progress of the open tasks, the room that a card is given.
-fn card_height(peer: usize, is_observer: bool) -> i32 {
+fn card_height(peer: usize, slot: &Slot) -> i32 {
     if peer == 0 {
         OBSERVER_HEIGHT
-    } else if is_observer {
+    } else if slot.is_observer {
         // It has no tasks, and so no row for their progress. Its ping has one.
         OBSERVER_HEIGHT + 1
     } else {
-        CARD_HEIGHT + 1
+        BARE_HEIGHT + i32::from(slot.has_harness) + i32::from(slot.has_model)
     }
 }
 

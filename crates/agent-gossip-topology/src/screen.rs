@@ -879,7 +879,7 @@ mod tests {
 
     /// The links with no place off the other lines of their peer, on any part of their line: in
     /// most, two sideways lines are a row apart, and a box is 3 rows.
-    const NO_PLACE: [&str; 34] = [
+    const NO_PLACE: [&str; 33] = [
         "mesh 4@120 peer 3 link 5",
         "mesh 4@80 peer 3 link 5",
         "mesh 5@120 peer 4 link 9",
@@ -909,7 +909,6 @@ mod tests {
         "mesh 9@80 peer 6 link 18",
         "mesh 9@80 peer 7 link 31",
         "mock 20@120 peer 3 link 7",
-        "mock 20@60 peer 15 link 20",
         "mock 9@120 peer 4 link 7",
         "mock 9@120 peer 7 link 10",
         "mock 9@60 peer 4 link 7",
@@ -1351,13 +1350,14 @@ mod tests {
             let topology = mock::at(step, 9);
             let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size, &mut None);
             for card in &scene.layout.cards {
-                let row = usize::try_from(card.top + 4 - scene.offset + 2)
+                let peer = &scene.topology.peers[card.peer];
+                let told = i32::from(peer.harness.is_some()) + i32::from(peer.model.is_some());
+                let row = usize::try_from(card.top + 2 + told - scene.offset + 2)
                     .expect("the card is below the top of the window");
                 let text =
                     usize::try_from(card.width - 4).expect("a card is wider than its padding");
                 let left = usize::try_from(card.left + 3).expect("a column");
                 let shown: String = screen[row].chars().skip(left).take(text).collect();
-                let peer = &scene.topology.peers[card.peer];
                 let expected = match (card.peer, peer.quiet, peer.ping) {
                     (0, ..) => continue,
                     (_, Some(quiet), _) => format!("\u{f04b2} quiet {quiet}s"),
@@ -2364,6 +2364,77 @@ mod tests {
         told.peers[1].model = Some("x".to_owned());
         put(&shown, told);
         assert_eq!(places(&shown, size), after, "a later change moves nothing");
+    }
+
+    /// The mock with a card of each shape: both lines, one of them, and none.
+    fn mixed() -> Topology {
+        let mut topology = mock::at(60, 9);
+        topology.tasks.clear();
+        for (index, peer) in topology.peers.iter_mut().enumerate().skip(1) {
+            peer.harness = (index % 2 == 0).then(|| "a harness".to_owned());
+            peer.model = (index % 4 < 2).then(|| "a model".to_owned());
+        }
+        topology
+    }
+
+    #[test]
+    fn a_card_has_a_row_for_what_its_peer_tells_and_no_dash() {
+        let size = (150, 200);
+        let mut topology = mixed();
+        // A ping of its own, so that a dash can only stand for a harness or a model.
+        for peer in &mut topology.peers {
+            peer.ping = Some(3);
+        }
+        let shown = shown_at(60);
+        put(&shown, topology.clone());
+        let drawn = frame(&shown, size).join("\n");
+        for icon in ["\u{f018d} –", "\u{f01a7} –"] {
+            assert!(
+                !drawn.contains(icon),
+                "nothing to say takes no row: {drawn}"
+            );
+        }
+        for width in [60, 80, 120, 200] {
+            let layout = Layout::new(&topology, width);
+            for card in layout.cards.iter().filter(|card| card.peer != 0) {
+                let peer = &topology.peers[card.peer];
+                let told = i32::from(peer.harness.is_some()) + i32::from(peer.model.is_some());
+                // The borders, the nickname and the ping.
+                assert_eq!(card.height, 4 + told, "{card:?}");
+            }
+            for route in &layout.routes {
+                let last = route.points[route.points.len() - 1];
+                assert_touches(&layout, route, (route.ends.0, route.points[0]), width);
+                assert_touches(&layout, route, (route.ends.1, last), width);
+                for (peer, (_, row)) in [(route.ends.0, route.points[0]), (route.ends.1, last)] {
+                    let mut cards = layout.cards.iter();
+                    let card = cards.find(|card| card.peer == peer).expect("its card");
+                    assert!(
+                        row == card.top - 1 || row == card.top + card.height,
+                        "a line stops short of the border at {width}: {route:?} {card:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_harness_or_a_model_that_goes_and_comes_back_moves_nothing() {
+        let size = (150, 200);
+        let shown = shown_at(60);
+        let told = mock::at(60, 3);
+        put(&shown, told.clone());
+        let before = places(&shown, size);
+        let mut bare = told.clone();
+        for peer in &mut bare.peers {
+            peer.harness = None;
+        }
+        // Another first arrival lays out again, and the room of the harness stays.
+        bare.peers[1].model = None;
+        put(&shown, bare);
+        assert_eq!(places(&shown, size), before, "what was told keeps its room");
+        put(&shown, told);
+        assert_eq!(places(&shown, size), before, "it is no news");
     }
 
     /// A gossip of `size` peers, each with a link to each other one.
