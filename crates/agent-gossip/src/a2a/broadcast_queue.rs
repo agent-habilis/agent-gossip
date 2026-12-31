@@ -45,10 +45,10 @@ pub(crate) struct BroadcastQueue {
 }
 
 /// Whether a frame may go out now. A node that was meshed stays so when everyone left, and what it
-/// sends then reaches nobody, so a real peer has to be linked too.
+/// sends then reaches nobody, so it has to reach a peer now.
 fn may_send(state: &EventLoopState) -> bool {
     // Each further condition of a send belongs here, such as that the peers have room.
-    state.is_meshed() && state.linked_peers() > 0
+    state.is_meshed() && state.reaches_a_peer()
 }
 
 /// The send does not wait: the loop that calls this is the reader of the channel. A full channel
@@ -250,10 +250,10 @@ impl BroadcastQueue {
             .await
     }
 
-    /// A link to a peer came up: send what waited for one. A batch that is asked for already goes
-    /// out in its own turn, so a further link does not send a second one.
-    pub(crate) async fn link_up(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
-        if !self.wake_queued {
+    /// A peer may be in reach again: send what waited for one. A batch that is asked for already
+    /// goes out in its own turn, so this does not send a second one.
+    pub(crate) async fn peer_in_reach(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
+        if !self.jobs.is_empty() && !self.wake_queued {
             self.drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
                 .await;
         }

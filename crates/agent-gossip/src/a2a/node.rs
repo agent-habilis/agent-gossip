@@ -92,7 +92,7 @@ impl NodeApp for A2aApp {
     async fn on_link_up(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
         let out = self.output.clone();
         self.broadcasts
-            .link_up(state, SendScope::of(context, &out))
+            .peer_in_reach(state, SendScope::of(context, &out))
             .await;
     }
 
@@ -112,6 +112,11 @@ impl NodeApp for A2aApp {
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) {
+        // A member can turn live behind a rendezvous link that is up already, with no link event.
+        let out = self.output.clone();
+        self.broadcasts
+            .peer_in_reach(state, SendScope::of(context, &out))
+            .await;
         if self.queue_sync_cancels(peer, Instant::now()) > 0 {
             task_record::send_owed_ends(state, self, context).await;
         }
