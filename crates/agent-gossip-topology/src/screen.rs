@@ -513,6 +513,7 @@ mod tests {
     use visage_tui::{Signal, Step};
 
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
+    use crate::graph::PEER;
     use crate::layout::{Card, Label, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
     use crate::panels::{state_text, tasks_of};
@@ -1217,7 +1218,7 @@ mod tests {
         let first_row = &frame(&shown, size)[0];
         assert!(first_row.contains("\u{f167a} <swift-wren> "), "{first_row}");
         for title in ["\u{f0756} tasks", "\u{f02da} logs"] {
-            let title = format!("{title} \u{e0b4} <swift-wren> ");
+            let title = format!("{title} \u{e0b4} {PEER} <swift-wren> ");
             assert!(wren.contains(&title), "{title}: {wren}");
         }
         for part in [
@@ -1859,6 +1860,37 @@ mod tests {
             shown.show_full(Some(kind));
             let title = frame(&shown, (80, 40))[0].clone();
             assert!(title.contains("no answer for 3s"), "{kind:?}: {title}");
+        }
+    }
+
+    #[test]
+    fn the_titles_of_a_selected_peer_name_it_as_the_topology_box_does() {
+        let shown = one_gossip(60, mock::SIZES[0]);
+        let size = (120, 60);
+        assert!(
+            press(&shown, KeyCode::Tab, size).is_continue(),
+            "a selection keeps the screen open"
+        );
+        let peer = selected_peer(&shown).expect("tab selects a peer");
+        let named = format!("{PEER} {}", shown.topology.get().name(peer));
+        let first = frame(&shown, size)[0].clone();
+        assert!(
+            first.contains(&named),
+            "the pill of the topology box: {first}"
+        );
+        for (label, kind) in [(" tasks ", Kind::Tasks), (" logs ", Kind::Log)] {
+            let boxed = frame(&shown, size);
+            let row = boxed.iter().find(|row| row.contains(label));
+            let row = row.expect("the box is on the screen at this size");
+            let pill = format!("{label}\u{e0b4} {named} ");
+            assert!(
+                row.contains(&pill),
+                "nothing is full screen yet, {kind:?}: {row}"
+            );
+            shown.show_full(Some(kind));
+            let top = frame(&shown, size)[0].clone();
+            assert!(top.contains(&pill), "full screen, {kind:?}: {top}");
+            shown.show_full(None);
         }
     }
 

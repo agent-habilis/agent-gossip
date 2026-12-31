@@ -172,7 +172,7 @@ pub(crate) fn tasks_title(topology: &Topology, focus: Option<usize>, is_full: bo
     let closed = all.iter().filter(|task| !task.state.is_open()).count();
     let count = format!("{closed}/{}", all.len());
     let right = (
-        focus.map_or(count, |peer| topology.name(peer)),
+        focus.map_or(count, |peer| peer_name(topology, peer)),
         Color::Green,
     );
     Pill {
@@ -297,7 +297,7 @@ pub(crate) fn events_of(topology: &Topology, focus: Option<usize>) -> Vec<&Event
 }
 
 pub(crate) fn log_title(topology: &Topology, focus: Option<usize>, is_full: bool) -> Pill {
-    let peer = focus.map(|peer| (topology.name(peer), Color::Magenta));
+    let peer = focus.map(|peer| (peer_name(topology, peer), Color::Magenta));
     Pill {
         right: lost_over(topology, is_full).or(peer),
         ..Pill::one("\u{f02da} logs", Color::BrightMagenta)
@@ -335,10 +335,15 @@ pub(crate) fn log(topology: &Topology, focus: Option<usize>, room: Room) -> View
     panel(&title, room.height(), BOX_PADDING, rows)
 }
 
+/// A peer as the titles name it.
+fn peer_name(topology: &Topology, peer: usize) -> String {
+    format!("{PEER} {}", topology.name(peer))
+}
+
 /// The gossip segment of agent-statusline: the nickname of the selected peer or else of the
 /// observer, and the gossip with the number of its peers without the observer. When the daemon does not answer, that is in place of the gossip.
 pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32) -> Pill {
-    let name = topology.name(focus.unwrap_or(0));
+    let name = peer_name(topology, focus.unwrap_or(0));
     let count = topology.peers.len().saturating_sub(1);
     let mut right = format!("{CHAT} #{} {count}", topology.gossip);
     if let Some(lost) = topology.lost {
@@ -346,7 +351,7 @@ pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32)
     }
     let mut pill = Pill {
         right: Some((right, Color::Yellow)),
-        ..Pill::one(format!("{PEER} {name}"), Color::BrightYellow)
+        ..Pill::one(name, Color::BrightYellow)
     };
     // Two columns of the border are at each side.
     if pill.width() + 4 > usize::try_from(width).unwrap_or(0) {
