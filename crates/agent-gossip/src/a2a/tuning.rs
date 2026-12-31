@@ -121,6 +121,10 @@ pub(crate) const SURFACED_EVENTS_CAP: usize = POLL_RESPONSE_MAX_MSGS;
 /// 240 KiB: the loop answers within a few ms, and a body of the largest size takes some 300 turns.
 pub(crate) const BROADCAST_BATCH_FRAMES: usize = 64;
 
+pub(crate) const COMPLETE_RESEND_FOR: Duration = Duration::from_secs(30);
+
+pub(crate) const UNSENT_COMPLETES_CAP: usize = 32;
+
 /// Bytes that the broadcasts that wait to be sent may hold. A job holds its plain text and its wire
 /// text, so this is 2 bodies of the largest legal size with no password. A short body counts as one
 /// frame. One broadcast is taken at any size when none waits; past the cap a further one is refused.

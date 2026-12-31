@@ -9,6 +9,7 @@ use habilis_network::ops::SendVerdict;
 #[cfg(feature = "host")]
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
+use habilis_network::protocol::reassembly::RepairTicket;
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
@@ -250,6 +251,10 @@ pub(crate) struct A2aApp {
     /// How many `shard/repair` asks we serve in a window, by member and in all. The table holds
     /// at most 32 keys and is cleared every 5 s, so it needs no other bound.
     pub(crate) repair_budget: RepairBudget,
+    /// Each complete that did not start, and when. The engine gives it once, so the app sends it
+    /// again for [`tuning::COMPLETE_RESEND_FOR`]. At most [`tuning::UNSENT_COMPLETES_CAP`]; the
+    /// oldest is dropped, and its author then names this node as not reached.
+    pub(crate) unsent_completes: VecDeque<(RepairTicket, Instant)>,
     /// How many cached shard frames this node re-sent to requesters. Adversarial-suite only: it
     /// proves that a repair ask was served, whatever else delivers the body.
     #[cfg(feature = "adversarial")]
@@ -391,6 +396,7 @@ impl A2aApp {
             unsent_legs: Vec::new(),
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             repair_budget: RepairBudget::new(Instant::now()),
+            unsent_completes: VecDeque::new(),
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
             #[cfg(feature = "adversarial")]

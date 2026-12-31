@@ -4,7 +4,9 @@ use std::time::Duration;
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::{MeshSender, seal_broadcast_body};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
-use habilis_network::protocol::reassembly::{probe_shard, shard_body_budget, split_body};
+use habilis_network::protocol::reassembly::{
+    CacheReach, probe_shard, shard_body_budget, split_body,
+};
 use habilis_network::protocol::{
     Identity, MeshId, MessageBody, MessageId, Nickname, Shard, ShardGroup, reassembly,
 };
@@ -623,9 +625,11 @@ impl Job {
         if run.next < run.ends.len() {
             return Ok(None);
         }
-        state
-            .shard_cache_mut()
-            .insert(run.group.clone(), std::mem::take(&mut run.cache));
+        state.shard_cache_mut().insert(
+            run.group.clone(),
+            CacheReach::Broadcast,
+            std::mem::take(&mut run.cache),
+        );
         let header = run.header.as_ref().expect("a split body has a first shard");
         Ok(Some(reassembly::synthesize_from(
             header,

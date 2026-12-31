@@ -14,7 +14,9 @@ use habilis_network::ops::{
     broadcast_state_merge,
 };
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
-use habilis_network::protocol::reassembly::{probe_shard, shard_body_budget, split_body};
+use habilis_network::protocol::reassembly::{
+    CacheReach, RepairTicket, probe_shard, shard_body_budget, split_body,
+};
 use habilis_network::protocol::{
     AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageBody, MessageId,
     MessageKind, Nickname, Shard, ShardGroup, reassembly,
@@ -40,13 +42,14 @@ use crate::a2a::rpc_error::{
     task_id_param, task_object,
 };
 use crate::a2a::session_request::{QueueTurn, SessionRequest};
+use crate::a2a::shard_ask::ShardAsk;
 use crate::a2a::surfaced_event::PollResponder::Typed;
 use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, NonTextParts, WorkerLeg, ipc_command, node, receipt, served, status_update_params,
-    task_record, wire,
+    task_record, tuning, wire,
 };
 use crate::emission;
 
@@ -1430,7 +1433,9 @@ pub(crate) fn retain_sent_legs(app: &mut A2aApp, state: &mut EventLoopState) {
             logging::log_out(frame);
         }
         if let Some((group, frames)) = leg.cache {
-            state.shard_cache_mut().insert(group, frames);
+            state
+                .shard_cache_mut()
+                .insert(group, CacheReach::Private, frames);
         }
     }
 }
@@ -1541,62 +1546,86 @@ fn say_where_the_end_stands(verdict: SendVerdict, end: TaskEnd) -> SendVerdict {
     ))
 }
 
-/// Ask the authors of our stalled big (unlogged) partial groups to re-send the
-/// missing shards — the repair half of big-group reliability (the author half is
-/// `state.shard_cache_mut()`, served by `resend_cached_shards`). Runs on the app tick;
-/// fire-and-forget: no waiter is parked, the repair *is* the retry (the next
-/// tick asks again while the group survives its TTL). A group that can't be
-/// sealed yet (peer card still propagating) or whose send fails just waits for
-/// the next round.
-pub(crate) async fn send_shard_repair_requests(
-    mesh: &MeshId,
-    author: &Nickname,
+/// Send what the engine says is due: the asks for missing shards, and the completes. Each goes in
+/// the background, as this runs inline on the event loop. An ask that does not start is made again
+/// by the engine; a complete is not, so it waits in the app.
+pub(crate) async fn send_shard_asks(
+    asks: Vec<RepairTicket>,
+    app: &mut A2aApp,
     state: &mut EventLoopState,
-    sender: &MeshSender,
+    context: &HandlerCtx<'_>,
 ) {
-    let tickets: Vec<_> = state
-        .reassembly_mut()
-        .repair_tickets(Instant::now())
-        .collect();
-    for ticket in tickets {
-        let envelope = serde_json::json!({
-            "method": "shard/repair",
-            "params": { "group": ticket.group.as_str(), "missing": ticket.missing },
-        });
-        let Ok(body) = MessageBody::try_new(&envelope.to_string()) else {
-            continue;
-        };
-        let author_key = ticket.author;
-        let sealed = match seal_directed(state, &author_key, &body) {
-            Ok(sealed) => sealed,
-            Err(error) => {
-                tracing::debug!(%error, author = %ticket.author, "cannot seal shard repair request yet");
-                continue;
-            }
-        };
-        let corr = wire::corr_id(crate::a2a::A2aRpcId::random().as_str());
-        let frame = Message::new_app(
-            mesh,
-            author,
-            AppFrameParams::new(
-                wire::app_tag(wire::REQ),
-                Some(author_key),
-                Some(corr),
-                sealed,
-            ),
-        )
-        .sign(state.identity());
-        logging::log_out(&frame);
-        match frame.serialize() {
-            // In the background: this runs from `on_tick`, inline on the event
-            // loop, where a cold `deliver` would stop the node for the dial.
-            Ok(bytes) => {
-                if !habilis_network::ops::deliver_in_background(&frame, bytes, state, sender).await
-                {
-                    tracing::debug!("shard repair request not sent; next tick retries");
-                }
-            }
-            Err(error) => tracing::debug!(%error, "shard repair request serialize failed"),
+    for ticket in asks {
+        if !send_shard_ask(&ticket, state, context).await && ticket.is_complete() {
+            keep_complete(app, ticket, Instant::now());
+        }
+    }
+}
+
+pub(crate) async fn resend_completes(
+    app: &mut A2aApp,
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) {
+    for (ticket, since) in std::mem::take(&mut app.unsent_completes) {
+        if since.elapsed() < tuning::COMPLETE_RESEND_FOR
+            && !send_shard_ask(&ticket, state, context).await
+        {
+            keep_complete(app, ticket, since);
+        }
+    }
+}
+
+fn keep_complete(app: &mut A2aApp, ticket: RepairTicket, since: Instant) {
+    if app.unsent_completes.len() >= tuning::UNSENT_COMPLETES_CAP {
+        app.unsent_completes.pop_front();
+    }
+    app.unsent_completes.push_back((ticket, since));
+}
+
+/// Whether the send started.
+async fn send_shard_ask(
+    ticket: &RepairTicket,
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) -> bool {
+    let envelope = serde_json::json!({
+        "method": "shard/repair",
+        "params": ShardAsk::of(ticket).to_params(),
+    });
+    let Ok(body) = MessageBody::try_new(&envelope.to_string()) else {
+        return false;
+    };
+    let author_key = ticket.author;
+    // Fails while the card of the author is on its way.
+    let sealed = match seal_directed(state, &author_key, &body) {
+        Ok(sealed) => sealed,
+        Err(error) => {
+            tracing::debug!(%error, author = %ticket.author, "cannot seal shard repair request yet");
+            return false;
+        }
+    };
+    let corr = wire::corr_id(crate::a2a::A2aRpcId::random().as_str());
+    let frame = Message::new_app(
+        context.mesh,
+        context.author,
+        AppFrameParams::new(
+            wire::app_tag(wire::REQ),
+            Some(author_key),
+            Some(corr),
+            sealed,
+        ),
+    )
+    .sign(state.identity());
+    logging::log_out(&frame);
+    match frame.serialize() {
+        // A cold `deliver` would stop the node for the dial.
+        Ok(bytes) => {
+            habilis_network::ops::deliver_in_background(&frame, bytes, state, context.sender).await
+        }
+        Err(error) => {
+            tracing::debug!(%error, "shard repair request serialize failed");
+            false
         }
     }
 }
@@ -2173,7 +2202,9 @@ pub(crate) async fn send_directed_rpc(
         );
     }
     if !cache_frames.is_empty() {
-        state.shard_cache_mut().insert(series.group, cache_frames);
+        state
+            .shard_cache_mut()
+            .insert(series.group, CacheReach::Private, cache_frames);
     }
     Ok(())
 }

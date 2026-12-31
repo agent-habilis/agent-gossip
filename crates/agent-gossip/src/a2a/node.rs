@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::time::Duration;
 
 #[cfg(feature = "host")]
@@ -7,6 +6,7 @@ use habilis_network::embed::{
     AppClass, EventLoopState, HandlerCtx, InboundApp, NodeApp, NodeDriver,
 };
 use habilis_network::protocol::messages::Authored;
+use habilis_network::protocol::reassembly::RepairTicket;
 use habilis_network::protocol::{
     AppTag, AuthorKey, DedupKey, MeshId, Message, MessageBody, MessageKind, Nickname, UnixSecs,
 };
@@ -29,6 +29,7 @@ use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receip
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::seq_ledger::SeqVerdict;
 use crate::a2a::session_request::SessionRequest;
+use crate::a2a::shard_ask::ShardAsk;
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, rpc_error, served,
@@ -95,6 +96,15 @@ impl NodeApp for A2aApp {
 
     /// The engine sends what it holds, state and meta first, and calls this after it: on the first
     /// link too.
+    async fn on_shard_asks(
+        &mut self,
+        asks: Vec<RepairTicket>,
+        state: &mut EventLoopState,
+        context: &HandlerCtx<'_>,
+    ) {
+        broadcast_params::send_shard_asks(asks, self, state, context).await;
+    }
+
     async fn on_link_up(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
         let out = self.output.clone();
         self.broadcasts
@@ -179,15 +189,7 @@ impl NodeDriver for A2aApp {
         send_read_receipts(self, state, context).await;
         // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
         // engine runs after every loop turn, this one included.
-        // Chase down any stalled big (unlogged) shard groups: ask their authors
-        // to re-send the missing shards from their sender-side cache.
-        broadcast_params::send_shard_repair_requests(
-            context.mesh,
-            context.author,
-            state,
-            context.sender,
-        )
-        .await;
+        broadcast_params::resend_completes(self, state, context).await;
     }
 
     async fn on_shutdown(&mut self, _state: &mut EventLoopState, _context: &HandlerCtx<'_>) {
@@ -1016,12 +1018,16 @@ async fn handle_a2a_req(
             };
             serve_message((&payload, &remote), app, state, context).await
         }
-        Served::ShardRepair { group, missing } => {
+        Served::ShardRepair(ask) => {
+            // Nothing to send for it.
+            if ask.is_complete() {
+                return;
+            }
             // The ask has no reply: the requester parks no waiter and asks again on
             // its next tick, and a reply is a sealed, signed, directed frame that
             // costs this node as much as the ask costs the requester.
             if app.repair_budget.admit(requester_key, Instant::now()) {
-                let resent = resend_cached_shards(&group, &missing, &requester_key, state).await;
+                let resent = resend_cached_shards(&ask, &requester_key, state).await;
                 #[cfg(feature = "adversarial")]
                 app.note_shards_resent(resent);
                 #[cfg(not(feature = "adversarial"))]
@@ -1029,7 +1035,7 @@ async fn handle_a2a_req(
             } else {
                 tracing::debug!(
                     target: "agent_gossip::a2a",
-                    %group,
+                    group = %ask.group,
                     %requester_key,
                     "shard repair budget spent: the ask is dropped"
                 );
@@ -1093,16 +1099,12 @@ async fn handle_a2a_req(
 /// already-signed shards we cached at send time (`state.shard_cache_mut()`), so they
 /// reassemble on the requester exactly as the original send would have.
 async fn resend_cached_shards(
-    group: &habilis_network::protocol::ShardGroup,
-    missing: &[u32],
+    ask: &ShardAsk,
     requester: &AuthorKey,
     state: &mut EventLoopState,
 ) -> usize {
-    // A repeated index would send one frame several times for one ask.
-    let mut seen = HashSet::new();
-    let firsts = missing.iter().copied().filter(|index| seen.insert(*index));
-    let unique: Vec<u32> = firsts.collect();
-    let frames: Vec<_> = state.shard_cache_mut().frames(group, &unique).collect();
+    let cache = state.shard_cache_mut();
+    let frames: Vec<_> = cache.frames(&ask.group, &ask.missing).collect();
     let mut resent = 0usize;
     for bytes in frames {
         let parsed = Message::parse(bytes.as_bytes()).ok();
@@ -1124,8 +1126,8 @@ async fn resend_cached_shards(
     }
     tracing::debug!(
         target: "agent_gossip::a2a",
-        %group,
-        requested = missing.len(),
+        group = %ask.group,
+        ranges = ask.missing.len(),
         resent,
         "served a shard repair request"
     );

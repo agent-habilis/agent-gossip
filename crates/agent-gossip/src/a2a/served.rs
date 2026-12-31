@@ -1,10 +1,10 @@
 use habilis_network::protocol::{AuthorKey, Channel};
-use habilis_network::util::consts;
 use serde_json::Value;
 
 use super::TaskId;
 use super::rpc_error::{A2aOp, RpcError, message_param, task_id_param};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::shard_ask::ShardAsk;
 
 /// The internal method `peers` uses to ask a peer whether it has a reader.
 pub(crate) const READER_GET: &str = "mesh/reader.get";
@@ -29,10 +29,7 @@ pub(crate) enum Served {
     Ingest(super::Message),
     /// A `shard/repair` ask: re-deliver the named cached shard frames of one
     /// of our big outbound groups (see `EventLoopState::shard_cache_mut`).
-    ShardRepair {
-        group: habilis_network::protocol::ShardGroup,
-        missing: Vec<u32>,
-    },
+    ShardRepair(ShardAsk),
     /// A `mesh/reader.get` ask: answered from memory and the bell lock, with
     /// no event and no ring entry.
     ReaderGet,
@@ -117,23 +114,14 @@ pub(crate) fn classify(
         // only ever holds frames we authored and signed ourselves, so there
         // is nothing to launder. The addressee gate on directed frames is
         // enforced at the resend site.
-        "shard/repair" => {
-            let group = params["group"]
-                .as_str()
-                .and_then(habilis_network::protocol::ShardGroup::parse_uuid);
-            let missing: Vec<u32> = params["missing"].as_array().map_or_default(|idxs| {
-                let asked = idxs
-                    .iter()
-                    .filter_map(|index| u32::try_from(index.as_u64()?).ok());
-                asked.take(consts::REASSEMBLY_REPAIR_MAX_IDXS).collect()
-            });
-            match group {
-                Some(group) if !missing.is_empty() => Served::ShardRepair { group, missing },
-                _ => Served::Reject(RpcError::invalid_params(
-                    "shard/repair needs params.group (uuid) and a non-empty params.missing",
-                )),
-            }
-        }
+        "shard/repair" => ShardAsk::parse(params).map_or_else(
+            || {
+                Served::Reject(RpcError::invalid_params(
+                    "shard/repair needs params.group, held, total and missing ranges that fit them",
+                ))
+            },
+            Served::ShardRepair,
+        ),
         READER_GET => Served::ReaderGet,
         // Authoring global state on the caller's behalf, or anything else.
         "mesh/state.merge" | "mesh/meta.merge" => Served::Reject(RpcError::not_permitted(method)),
@@ -350,10 +338,7 @@ mod tests {
                         error.message.split(wanted).map(str::to_owned).collect();
                     (error.code, around_id)
                 }
-                Served::Op(_)
-                | Served::Ingest(_)
-                | Served::ShardRepair { .. }
-                | Served::ReaderGet => {
+                Served::Op(_) | Served::Ingest(_) | Served::ShardRepair(_) | Served::ReaderGet => {
                     panic!("expected a rejection")
                 }
             };
@@ -412,36 +397,19 @@ mod tests {
     fn shard_repair_is_classified_and_validated() {
         let caller = key("alice");
         let st = state();
+        let group = "550e8400-e29b-41d4-a716-446655440000";
+        let asked = json!({"group": group, "held": 1, "total": 3, "missing": [[1, 2]]});
         assert!(
             matches!(
-                classify(
-                    "shard/repair",
-                    &json!({"group": "550e8400-e29b-41d4-a716-446655440000", "missing": [0, 3, 7]}),
-                    &caller,
-                    &st
-                ),
-                Served::ShardRepair { missing, .. } if missing == vec![0, 3, 7]
+                classify("shard/repair", &asked, &caller, &st),
+                Served::ShardRepair(ask) if ask.missing.first() == Some(&(1..=2))
             ),
-            "a well-formed repair ask keeps its missing indexes"
+            "a well-formed repair ask keeps its ranges"
         );
-        // A non-uuid group or an empty missing list is malformed.
+        let outside = json!({"group": group, "held": 1, "total": 3, "missing": [[1, 3]]});
         assert!(
-            is_reject(&classify(
-                "shard/repair",
-                &json!({"group": "nope", "missing": [0]}),
-                &caller,
-                &st
-            )),
-            "a group that is not a uuid is malformed"
-        );
-        assert!(
-            is_reject(&classify(
-                "shard/repair",
-                &json!({"group": "550e8400-e29b-41d4-a716-446655440000", "missing": []}),
-                &caller,
-                &st
-            )),
-            "an empty missing list is malformed"
+            is_reject(&classify("shard/repair", &outside, &caller, &st)),
+            "a range past the end of the group"
         );
     }
 

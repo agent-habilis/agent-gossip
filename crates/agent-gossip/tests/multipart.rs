@@ -151,8 +151,9 @@ mod shard_repair {
 
         // The group id is the logical message id. The ask names every index that a group of this
         // size can hold, and the author skips the ones that it does not cache.
-        let every_index: Vec<u32> = (0..64).collect();
-        let params = serde_json::json!({ "group": id.as_str(), "missing": every_index });
+        let params = serde_json::json!({
+            "group": id.as_str(), "held": 0, "total": 64, "missing": [[0, 63]],
+        });
         ask_without_reply(&carol, &alice.nickname, params).await;
         let resent = shards_resent_by(&alice, 50).await;
         assert!(
@@ -161,8 +162,10 @@ mod shard_repair {
         );
 
         // A group that the author never cached is dropped without a reply and re-sends nothing.
-        let unknown =
-            serde_json::json!({ "group": "00000000-0000-4000-8000-00000000dead", "missing": [0] });
+        let unknown = serde_json::json!({
+            "group": "00000000-0000-4000-8000-00000000dead",
+            "held": 0, "total": 1, "missing": [[0, 0]],
+        });
         ask_without_reply(&carol, &alice.nickname, unknown).await;
         let after = alice
             .session

@@ -37,6 +37,7 @@ pub(crate) mod send_outcome;
 pub(crate) mod seq_ledger;
 pub(crate) mod served;
 pub(crate) mod session_request;
+mod shard_ask;
 pub(crate) mod state_refusal_reply;
 /// The parameters of a task status update.
 pub mod status_update_params;
