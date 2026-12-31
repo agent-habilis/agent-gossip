@@ -54,6 +54,9 @@
 .install-head, .demo-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-5); }
 .command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-radius: var(--radius-md); background: var(--bg); }
 .command code { flex: 1 1 260px; min-width: 0; font-size: var(--size-lead); line-height: 1.6; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
+/* On one line where it fits. Not `nowrap`: on a phone of 320px the longer part is
+   wider than the box, and made it wider than its section. */
+.command-part { display: inline-block; }
 
 /* ---- demo ---- */
 .demo { display: grid; gap: var(--space-4); }

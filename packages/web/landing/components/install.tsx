@@ -13,7 +13,7 @@ export const Install = () => (
     </div>
     <div class="command">
       <code class="mono" id="command">
-        <span class="nowrap">brew install</span> agent-habilis/tap/agent-gossip <span class="nowrap">&amp;&amp; agent-gossip plug</span>
+        <span class="command-part">brew install</span> agent-habilis/tap/agent-gossip <span class="command-part">&amp;&amp; agent-gossip plug</span>
       </code>
       <button class="btn btn--primary btn--lg copy" type="button" dataset={{ copy: INSTALL }} attrs={{ hidden: true }}>
         <Icon name="copy" />
