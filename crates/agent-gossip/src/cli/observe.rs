@@ -99,10 +99,24 @@ fn password_of(target: &str, from_stdin: bool) -> Result<Option<String>> {
     Ok(password.map(|password| password.as_str().to_owned()))
 }
 
-/// Start the observer daemon, bound to this process, and give it with its pid.
-async fn start_daemon(target: &str, password: Option<&str>) -> Result<(Daemon, u32)> {
+/// Run `command` with the password on its stdin, and give what it said.
+async fn output_of(mut command: Command, password: Option<&str>) -> Result<std::process::Output> {
     use tokio::io::AsyncWriteExt as _;
 
+    let mut child = command.spawn().context("start the daemon of the screen")?;
+    if let Some(password) = password
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let framed = password_flag::stdin_frame(password);
+        // A join that ended already closed the pipe, and its output says why.
+        let _ = stdin.write_all(framed.as_bytes()).await;
+    }
+    let output = child.wait_with_output().await?;
+    Ok(output)
+}
+
+/// Start the observer daemon, bound to this process, and give it with its pid.
+async fn start_daemon(target: &str, password: Option<&str>) -> Result<(Daemon, u32)> {
     let random = uuid::Uuid::new_v4().simple().to_string();
     let nickname = format!("{NICKNAME_PREFIX}{}", &random[..6]);
     let owner = std::process::id().to_string();
@@ -114,14 +128,7 @@ async fn start_daemon(target: &str, password: Option<&str>) -> Result<(Daemon, u
         command.arg("--password-stdin").stdin(Stdio::piped());
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().context("start the daemon of the screen")?;
-    if let Some(password) = password
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        let framed = password_flag::stdin_frame(password);
-        stdin.write_all(framed.as_bytes()).await?;
-    }
-    let output = child.wait_with_output().await?;
+    let output = output_of(command, password).await?;
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr);
         // The daemon prints its own `Error: `, and this error gets one too.
@@ -162,8 +169,11 @@ fn stop_daemon(pid: u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Stdio;
+
     use habilis_network::protocol::MeshId;
 
+    use super::output_of;
     use crate::cli::local_gossip::LocalGossip;
     use crate::cli::observe;
 
@@ -214,5 +224,18 @@ mod tests {
         assert_eq!(by_id, elsewhere, "as it was given");
         let error = observe::chosen(Some("nobody"), &two).expect_err("no gossip has this name");
         assert!(error.to_string().contains("nobody"), "got: {error}");
+    }
+
+    #[tokio::test]
+    async fn a_join_that_ends_before_it_reads_the_password_still_says_why() {
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", "exec 0<&-; echo why >&2; exit 1"]);
+        command.stdin(Stdio::piped()).stderr(Stdio::piped());
+        // More than a pipe holds, so the write cannot end before the read side closes.
+        let password = "x".repeat(1 << 20);
+        let output = output_of(command, Some(&password))
+            .await
+            .expect("the write error does not hide the output");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "why");
     }
 }
