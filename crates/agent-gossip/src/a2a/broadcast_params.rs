@@ -14,6 +14,7 @@ use habilis_network::ops::{
     broadcast_state_merge, seal_broadcast_body,
 };
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
+use habilis_network::protocol::reassembly::{probe_shard, shard_body_budget, split_body};
 use habilis_network::protocol::{
     AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageBody, MessageId,
     MessageKind, Nickname, Shard, ShardGroup, reassembly,
@@ -64,65 +65,12 @@ fn commit_outbound_part(
     logging::log_out(message);
 }
 
-/// Headroom subtracted from a shard's body budget so the first shard's measured
-/// envelope still covers later shards, whose `seq` may have grown a digit or two.
-const PART_BUDGET_MARGIN: usize = 16;
-
 /// Upper bound on a client-supplied A2A-call `timeout_secs`. Clamped before it is
 /// added to a `tokio::time::Instant` (an unbounded value would overflow the
 /// platform `Instant` and panic the event loop). Generous — any real RPC round
 /// trip answers well inside an hour. App policy, so it lives here rather than in
 /// the engine's `util::consts`.
 pub(crate) const A2A_CALL_MAX_TIMEOUT_SECS: u64 = 3600;
-
-/// JSON-escaped byte length of one char inside a `"…"` string. `serde_json` keeps
-/// non-ASCII as UTF-8; only the quote, backslash, and `\n`/`\t`/`\r` expand.
-/// Used to split a body so each shard's *serialized* size fits the wire cap.
-fn escaped_char_len(ch: char) -> usize {
-    match ch {
-        '"' | '\\' | '\n' | '\t' | '\r' => 2,
-        ch if (ch as u32) < 0x20 => 6, // other controls → \u00XX (rejected by MessageBody)
-        ch => ch.len_utf8(),
-    }
-}
-
-/// The escaped-body budget per shard: the wire cap minus the serialized envelope
-/// of an empty-body shard (built with worst-case header digits), minus margin.
-fn shard_body_budget(empty_part: &Message) -> usize {
-    MAX_MESSAGE_SIZE.saturating_sub(empty_part.wire_len() + PART_BUDGET_MARGIN)
-}
-
-/// Split `body` into the fewest UTF-8-safe chunks whose JSON-escaped length each
-/// fits `budget`. `None` if it would need more than [`MAX_SHARD_TOTAL`] shards
-/// (the caller refuses the send) — or `budget` is zero.
-fn split_body(body: &str, budget: usize) -> Option<Vec<&str>> {
-    if budget == 0 {
-        return None;
-    }
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    while start < body.len() {
-        let mut used = 0;
-        let mut end = start;
-        for (offset, ch) in body[start..].char_indices() {
-            let cost = escaped_char_len(ch);
-            if used + cost > budget {
-                break;
-            }
-            used += cost;
-            end = start + offset + ch.len_utf8();
-        }
-        if end == start {
-            return None; // a single char exceeds the budget — never, for a sane budget
-        }
-        chunks.push(&body[start..end]);
-        start = end;
-        if chunks.len() > MAX_SHARD_TOTAL as usize {
-            return None;
-        }
-    }
-    Some(chunks)
-}
 
 /// The identity + payload of one outbound chat frame, grouped so the
 /// shard/signer args of `build_msg` stay their own params.
@@ -436,11 +384,6 @@ impl<'caller> BroadcastFrames<'caller> {
     }
 }
 
-/// The shard whose envelope is the largest of a group.
-fn probe_shard(group: &ShardGroup) -> Shard {
-    Shard::new(group.clone(), MAX_SHARD_TOTAL).index(MAX_SHARD_TOTAL - 1)
-}
-
 /// The group of a split body and the count of its shards.
 struct ShardSeries {
     group: ShardGroup,
@@ -496,7 +439,10 @@ impl DirectedShardFrames<'_> {
     /// largest shard's envelope.
     fn body_budget(&self, group: &ShardGroup) -> usize {
         let empty = MessageBody::try_new("").expect("empty body is valid");
-        shard_body_budget(&self.shard(empty, probe_shard(group)))
+        shard_body_budget(
+            MAX_MESSAGE_SIZE,
+            self.shard(empty, probe_shard(group)).wire_len(),
+        )
     }
 }
 
@@ -517,7 +463,7 @@ impl<'run> BroadcastShards<'run> {
         body: &'run BroadcastBody,
         group: ShardGroup,
     ) -> anyhow::Result<Self> {
-        let budget = shard_body_budget(&frames.probe(&group));
+        let budget = shard_body_budget(MAX_MESSAGE_SIZE, frames.probe(&group).wire_len());
         // Split the *wire* (sealed, when encrypted) body — shards carry chunks of
         // the ciphertext envelope that reassemble into it; the receiver decrypts the
         // reassembled body. The echoed/returned logical still carries plaintext.
@@ -535,6 +481,7 @@ impl<'run> BroadcastShards<'run> {
                 body.wire.as_str().len()
             )
         })?;
+        let chunks: Vec<&str> = chunks.collect();
         ensure_buffer_room(state, chunks.len(), "message")?;
         Ok(Self {
             frames,
@@ -857,6 +804,7 @@ async fn broadcast_directed_frame(
             payload_body.as_str().len()
         )
     })?;
+    let chunks: Vec<&str> = chunks.collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     let mut frames = Vec::new();
@@ -2534,6 +2482,7 @@ pub(crate) async fn send_directed_rpc(
     let chunks = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
         anyhow::anyhow!("rpc body too large: needs more than {MAX_SHARD_TOTAL} shards")
     })?;
+    let chunks: Vec<&str> = chunks.collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -2963,80 +2912,6 @@ pub(crate) async fn handle_session_request(
     }
 }
 
-#[cfg(test)]
-mod split_body_tests {
-    use habilis_network::util::consts::MAX_SHARD_TOTAL;
-
-    use super::{escaped_char_len, split_body};
-
-    #[test]
-    fn escaped_len_counts_json_escapes() {
-        assert_eq!(
-            escaped_char_len('a'),
-            1,
-            "a plain ascii char counts one byte"
-        );
-        assert_eq!(
-            escaped_char_len('"'),
-            2,
-            "a quote counts as two escape bytes"
-        );
-        assert_eq!(
-            escaped_char_len('\\'),
-            2,
-            "a backslash counts as two escape bytes"
-        );
-        assert_eq!(
-            escaped_char_len('\n'),
-            2,
-            "a newline counts as two escape bytes"
-        );
-        assert_eq!(
-            escaped_char_len('世'),
-            3,
-            "kept as 3-byte UTF-8, not \\u-escaped"
-        );
-    }
-
-    #[test]
-    fn chunks_concatenate_back_and_respect_budget() {
-        let body = "0123456789".repeat(6); // 60 ASCII bytes
-        let chunks = split_body(&body, 16).expect("60 bytes at budget 16 fits in MAX shards");
-        assert!(chunks.len() > 1, "the body must actually split");
-        assert!(
-            chunks.len() <= MAX_SHARD_TOTAL as usize,
-            "the shard count stays within the protocol maximum"
-        );
-        assert_eq!(chunks.concat(), body, "chunks reassemble to the original");
-        for chunk in &chunks {
-            let escaped: usize = chunk.chars().map(escaped_char_len).sum();
-            assert!(escaped <= 16, "each chunk's escaped length fits the budget");
-        }
-    }
-
-    #[test]
-    fn splits_multibyte_on_char_boundaries() {
-        let body = "héllo🌍".repeat(8); // 2-byte é and 4-byte emoji
-        let chunks = split_body(&body, 8).expect("fits in MAX shards");
-        assert_eq!(chunks.concat(), body, "no char is split mid-codepoint");
-        assert!(
-            chunks.iter().all(|chunk| !chunk.is_empty()),
-            "no shard is empty"
-        );
-    }
-
-    #[test]
-    fn refuses_a_body_needing_too_many_parts() {
-        // One byte per shard would need one shard per byte; a body one byte past
-        // `MAX_SHARD_TOTAL` therefore needs more than the cap and is refused.
-        let body = "x".repeat(MAX_SHARD_TOTAL as usize + 1);
-        assert!(
-            split_body(&body, 1).is_none(),
-            "a body of one shard is not split"
-        );
-    }
-}
-
 /// Where a body is cut into shards. A peer joins the chunks again, so the cut may change only
 /// with a reason.
 #[cfg(test)]
@@ -3050,11 +2925,11 @@ mod shard_cut_tests {
     use crate::a2a::wire;
 
     fn cuts(body: &str, budget: usize) -> Option<Vec<&str>> {
-        split_body(body, budget)
+        split_body(body, budget).map(Iterator::collect)
     }
 
     fn budget_beside(envelope: &Message) -> usize {
-        shard_body_budget(envelope)
+        shard_body_budget(MAX_MESSAGE_SIZE, envelope.wire_len())
     }
 
     #[test]
@@ -3099,7 +2974,8 @@ mod shard_cut_tests {
         .sign(&Identity::generate());
         assert_eq!(
             budget_beside(&envelope),
-            MAX_MESSAGE_SIZE - envelope.wire_len() - 16
+            MAX_MESSAGE_SIZE - envelope.wire_len() - 16,
+            "a later shard has a longer number in its envelope than the measured one"
         );
     }
 }
