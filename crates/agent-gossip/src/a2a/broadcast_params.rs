@@ -2525,7 +2525,7 @@ pub(crate) async fn handle_session_request(
     };
     app.drain_delivered_legs();
     retain_sent_legs(app, state);
-    let went_out = match request {
+    match request {
         request @ (SessionRequest::Broadcast { .. }
         | SessionRequest::NextBatch
         | SessionRequest::Wake(_)) => {
@@ -2636,10 +2636,7 @@ pub(crate) async fn handle_session_request(
             let _ = response.send(state.reassembly_mut().stats());
             false
         }
-    };
-    // A wake that a full channel refused goes in after the requests that filled it.
-    app.broadcasts.schedule(state);
-    went_out
+    }
 }
 
 /// Where a body is cut into shards. A peer joins the chunks again, so the cut may change only

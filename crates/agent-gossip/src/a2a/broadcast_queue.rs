@@ -7,7 +7,11 @@ use habilis_network::protocol::reassembly::{probe_shard, shard_body_budget, spli
 use habilis_network::protocol::{
     Identity, MeshId, MessageBody, MessageId, Nickname, Shard, ShardGroup, reassembly,
 };
-use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL};
+use habilis_network::util::consts::{
+    MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL, REASSEMBLY_STALE,
+};
+use n0_future::time::Instant;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::broadcast_params::{
@@ -30,6 +34,7 @@ pub(crate) struct BroadcastQueue {
     /// The session channel of the loop that runs this app. With none, nothing could ask for the
     /// next batch, so the queue drains in the turn that admits.
     wake: Option<mpsc::Sender<SessionRequest>>,
+    /// One request for the next batch is on its way, so no second one is sent.
     wake_queued: bool,
 }
 
@@ -86,12 +91,33 @@ struct ShardRun {
     /// Where each shard ends in the wire body.
     ends: Vec<usize>,
     next: usize,
+    /// When the last batch went out.
+    moved: Instant,
     /// The first shard, which the logical frame copies its author and chain from.
     header: Option<Verified>,
     cache: Vec<WireFrame>,
 }
 
+/// What the queue does with the job at its front.
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    Send(usize),
+    /// A part is out already: the rest waits for the mesh.
+    Pause,
+}
+
 impl Frames {
+    /// A job that sent a part sends the rest only while meshed: the buffer of the engine could take
+    /// a part of it and refuse the rest. One that sent nothing is a new send of an unmeshed node, and
+    /// goes into that buffer whole or not at all.
+    fn turn(&self, meshed: bool, left: usize) -> Turn {
+        match self {
+            _ if meshed => Turn::Send(left),
+            Self::Shards(run) if run.next > 0 => Turn::Pause,
+            Self::Single(_) | Self::Shards(_) => Turn::Send(usize::MAX),
+        }
+    }
+
     fn count(&self) -> usize {
         match self {
             Self::Single(_) => 1,
@@ -130,30 +156,56 @@ impl BroadcastQueue {
         self.wake = Some(wake);
     }
 
-    /// Ask the loop for the next batch, when one is due and not asked for. A send that the full
-    /// channel refuses is tried again after the requests that fill it.
-    pub(crate) fn schedule(&mut self, state: &EventLoopState) {
-        if self.wake_queued || self.jobs.is_empty() || !state.is_meshed() {
+    /// Ask the loop for the next batch, when one is due and not asked for. The send does not wait:
+    /// this loop is the reader of the channel. A full channel gets the request from a task.
+    fn schedule(&mut self, meshed: bool) {
+        if self.wake_queued || self.jobs.is_empty() || !meshed {
             return;
         }
-        if let Some(wake) = self.wake.as_ref() {
-            self.wake_queued = wake.try_send(SessionRequest::NextBatch).is_ok();
+        let Some(wake) = self.wake.as_ref() else {
+            return;
+        };
+        self.wake_queued = true;
+        if let Err(TrySendError::Full(request)) = wake.try_send(SessionRequest::NextBatch) {
+            let wake = wake.clone();
+            n0_future::task::spawn(async move {
+                let _ = wake.send(request).await;
+            });
         }
     }
 
-    /// The turn that [`Self::schedule`] asked for. A job sends only while meshed: the buffer of the
-    /// engine could take a part of it and refuse the rest. Returns whether a frame went out.
+    /// The turn that [`Self::schedule`] asked for. Returns whether a frame went out.
     pub(crate) async fn next_batch(
         &mut self,
         state: &mut EventLoopState,
         scope: SendScope<'_>,
     ) -> bool {
         self.wake_queued = false;
-        if !state.is_meshed() {
-            return false;
-        }
         self.drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
             .await
+    }
+
+    /// The periodic turn: end a send that no peer can complete any more, settle what waited behind
+    /// it, and ask for the batch that a pause held back.
+    pub(crate) async fn tick(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) {
+        self.expire(Instant::now());
+        self.drain(0, state, scope).await;
+    }
+
+    /// A receiver drops a group that gained no shard for [`REASSEMBLY_STALE`], so a part that
+    /// paused for that long can never become whole. The jobs behind it have sent nothing and stay.
+    fn expire(&mut self, now: Instant) {
+        let stale = matches!(
+            self.jobs.front().map(|job| &job.frames),
+            Some(Frames::Shards(run))
+                if run.next > 0 && now.saturating_duration_since(run.moved) >= REASSEMBLY_STALE
+        );
+        if stale && let Some(job) = self.jobs.pop_front() {
+            self.bytes -= job.charge;
+            job.reply.answer(Err(anyhow::anyhow!(
+                "the connection was lost during the send, and no peer can complete the message; send it again"
+            )));
+        }
     }
 
     /// The node leaves: no frame of a waiting job may follow its `Left`.
@@ -166,30 +218,36 @@ impl BroadcastQueue {
         }
     }
 
-    /// Send up to `budget` frames from the front of the queue. Returns whether a frame went out.
+    /// Send from the front of the queue: up to `budget` frames while meshed, and each job that the
+    /// buffer of the engine takes while not. Returns whether a frame went out.
     async fn drain(
         &mut self,
         budget: usize,
         state: &mut EventLoopState,
         scope: SendScope<'_>,
     ) -> bool {
+        let meshed = state.is_meshed();
         let budget = if self.wake.is_none() {
             usize::MAX
         } else {
             budget
         };
         let mut left = budget;
-        while left > 0
-            && let Some(mut job) = self.jobs.pop_front()
-        {
+        while let Some(mut job) = self.jobs.pop_front() {
+            let turn = job.frames.turn(meshed, left);
+            if matches!(turn, Turn::Pause | Turn::Send(0)) {
+                self.jobs.push_front(job);
+                break;
+            }
             let before = job.frames.count();
-            match job.step(left, state, scope).await {
+            let outcome = job.step(turn, state, scope).await;
+            match outcome {
                 Ok(None) => {
-                    left -= before - job.frames.count();
+                    left = left.saturating_sub(before - job.frames.count());
                     self.jobs.push_front(job);
                 }
                 Ok(Some(record)) => {
-                    left -= before;
+                    left = left.saturating_sub(before);
                     self.bytes -= job.charge;
                     job.reply.answer(Ok(record));
                 }
@@ -199,19 +257,27 @@ impl BroadcastQueue {
                 }
             }
         }
-        self.schedule(state);
-        left < budget && state.is_meshed()
+        self.schedule(meshed);
+        meshed && left < budget
     }
 }
 
 impl Job {
-    /// Send up to `budget` frames. The record comes with the last one.
+    /// Send the frames of 1 turn. The record comes with the last one.
     async fn step(
         &mut self,
-        budget: usize,
+        turn: Turn,
         state: &mut EventLoopState,
         scope: SendScope<'_>,
     ) -> anyhow::Result<Option<(MessageId, Authored)>> {
+        let Turn::Send(budget) = turn else {
+            return Ok(None);
+        };
+        if let Frames::Shards(run) = &self.frames
+            && !state.is_meshed()
+        {
+            ensure_buffer_room(state, run.ends.len(), "message")?;
+        }
         let frames = BroadcastFrames::new(scope.mesh, scope.author, state);
         match &mut self.frames {
             Frames::Single(id) => {
@@ -243,6 +309,7 @@ impl Job {
                     send_msg_part(state, scope.sender, scope.out, part).await?;
                     run.header.get_or_insert(message);
                     run.next = index + 1;
+                    run.moved = Instant::now();
                 }
                 if run.next < run.ends.len() {
                     return Ok(None);
@@ -367,6 +434,7 @@ fn plan_shards(
         group,
         ends,
         next: 0,
+        moved: Instant::now(),
         header: None,
         cache: Vec::new(),
     })
@@ -500,21 +568,6 @@ pub(crate) async fn send_broadcast(
         return false;
     }
     let idle = queue.jobs.is_empty();
-    // With no job ahead and no mesh, the whole message enters the buffer of the engine now, or none
-    // of it does.
-    let budget = if state.is_meshed() {
-        tuning::BROADCAST_BATCH_FRAMES
-    } else {
-        usize::MAX
-    };
-    if idle
-        && !state.is_meshed()
-        && let Frames::Shards(run) = &frames
-        && let Err(error) = ensure_buffer_room(state, run.ends.len(), "message")
-    {
-        reply.answer(Err(error));
-        return false;
-    }
     queue.bytes += charge;
     queue.jobs.push_back(Job {
         body,
@@ -523,19 +576,25 @@ pub(crate) async fn send_broadcast(
         charge,
     });
     if !idle {
-        queue.schedule(state);
+        queue.schedule(state.is_meshed());
         return false;
     }
-    queue.drain(budget, state, scope).await
+    queue
+        .drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
+        .await
 }
 
 #[cfg(test)]
 mod tests {
-    use habilis_network::protocol::{MessageBody, MessageId};
-    use habilis_network::util::consts::MAX_LOGICAL_BODY_BYTES;
-    use tokio::sync::oneshot;
+    use habilis_network::protocol::{MessageBody, MessageId, ShardGroup};
+    use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, REASSEMBLY_STALE};
+    use n0_future::time::Instant;
+    use tokio::sync::{mpsc, oneshot};
 
-    use super::{BroadcastBody, BroadcastQueue, BroadcastReply, Frames, Job};
+    use super::{
+        BroadcastBody, BroadcastQueue, BroadcastReply, Frames, Job, SessionRequest, ShardRun,
+        ShardSeries, Turn,
+    };
 
     fn waiting_job(reply: BroadcastReply) -> Job {
         let body = MessageBody::try_new("hi").expect("a legal body");
@@ -585,6 +644,104 @@ mod tests {
         assert!(
             !queue.has_room(MAX_LOGICAL_BODY_BYTES),
             "past the cap a broadcast is refused"
+        );
+    }
+
+    /// A split job that sent `sent` of its 2 shards.
+    fn split_job(sent: usize, reply: BroadcastReply) -> Job {
+        let group = ShardGroup::parse_uuid(MessageId::random().as_str())
+            .expect("a message id has the form that a shard group takes");
+        let mut job = waiting_job(reply);
+        job.frames = Frames::Shards(ShardRun {
+            series: ShardSeries::new(group.clone(), 2),
+            group,
+            ends: vec![1, 2],
+            next: sent,
+            moved: Instant::now(),
+            header: None,
+            cache: Vec::new(),
+        });
+        job
+    }
+
+    #[test]
+    fn a_started_job_expires_and_the_jobs_behind_it_stay_in_order() {
+        let mut queue = BroadcastQueue::default();
+        let (started, mut started_answer) = oneshot::channel();
+        queue
+            .jobs
+            .push_back(split_job(1, BroadcastReply::Session(started)));
+        let mut behind = Vec::new();
+        for _ in 0..3 {
+            let (reply, answer) = oneshot::channel();
+            queue
+                .jobs
+                .push_back(waiting_job(BroadcastReply::Session(reply)));
+            behind.push(answer);
+        }
+        queue.bytes = 4;
+        let now = Instant::now();
+        queue.expire(now);
+        assert_eq!(queue.jobs.len(), 4, "a short pause ends nothing");
+        queue.expire(now + REASSEMBLY_STALE);
+        queue.expire(now + REASSEMBLY_STALE * 3);
+        let outcome = started_answer.try_recv().expect("the caller is answered");
+        assert!(
+            outcome.is_err_and(|error| error.to_string().contains("connection was lost")),
+            "the error says why the message cannot arrive"
+        );
+        assert_eq!(queue.jobs.len(), 3, "a job that sent nothing never expires");
+        assert_eq!(queue.bytes, 3, "the charge of the ended job is free");
+        for answer in &mut behind {
+            assert!(answer.try_recv().is_err(), "they wait for their turn");
+        }
+    }
+
+    #[test]
+    fn an_unmeshed_node_pauses_only_a_job_that_sent_a_part() {
+        let (reply, _answer) = oneshot::channel();
+        let started = split_job(1, BroadcastReply::Session(reply));
+        assert_eq!(started.frames.turn(false, 64), Turn::Pause, "a part is out");
+        assert_eq!(
+            started.frames.turn(true, 64),
+            Turn::Send(64),
+            "meshed again"
+        );
+        let (other, _other_answer) = oneshot::channel();
+        let unstarted = split_job(0, BroadcastReply::Session(other));
+        assert_eq!(
+            unstarted.frames.turn(false, 0),
+            Turn::Send(usize::MAX),
+            "it enters the buffer whole, with no batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_channel_still_gets_one_request_for_the_next_batch() {
+        let (wake, mut requests) = mpsc::channel(1);
+        wake.try_send(SessionRequest::Wake(mpsc::channel(1).0))
+            .expect("nothing was sent yet, so there is room for 1");
+        let mut queue = BroadcastQueue::default();
+        queue.set_wake(wake.clone());
+        let (reply, _answer) = oneshot::channel();
+        queue
+            .jobs
+            .push_back(waiting_job(BroadcastReply::Session(reply)));
+        queue.schedule(true);
+        queue.schedule(true);
+        assert!(
+            requests.recv().await.is_some(),
+            "the request that filled it"
+        );
+        assert!(
+            matches!(requests.recv().await, Some(SessionRequest::NextBatch)),
+            "the wake is not lost"
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), requests.recv())
+                .await
+                .is_err(),
+            "2 calls ask for 1 batch"
         );
     }
 }

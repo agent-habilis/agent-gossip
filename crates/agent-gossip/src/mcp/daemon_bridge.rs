@@ -27,9 +27,10 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) peer_count: usize,
 }
 
-/// How long a broadcast may wait for its last frame: a large one goes out in batches, behind the
-/// others that wait. A full queue drains in seconds on a fast machine, so this is far above it.
-const BROADCAST_LIMIT: Duration = Duration::from_secs(300);
+/// How often a broadcast that is still out asks the daemon for a sign of life. The broadcast itself
+/// has no limit: it waits behind others, and each of them may pause for minutes, so the only honest
+/// end is the answer of the daemon, which each job gets.
+const BROADCAST_PROBE: Duration = Duration::from_secs(30);
 
 /// What a daemon may take beyond the wait of a command. The rest of its work is turns of its loop, so
 /// a reply this late means it stopped or wedged.
@@ -316,7 +317,9 @@ pub(crate) async fn send_ipc(
     daemon: &ResolvedDaemon,
     command: &IpcCommand,
 ) -> Result<String, McpError> {
-    let limit = reply_limit(tuning, command);
+    let Some(limit) = reply_limit(tuning, command) else {
+        return send_watched(daemon, command).await;
+    };
     let reply = tokio::time::timeout(limit, send::send(command, &daemon.nickname)).await;
     match reply {
         Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
@@ -335,8 +338,9 @@ pub(crate) async fn send_ipc(
 /// longest send of a leg that the daemon answers by its verdict, plus the slack. The daemon may have
 /// been started by the CLI with the default waits, so the longer of this server's tuning and the
 /// default counts.
-fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
+fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Option<Duration> {
     let waits = match command {
+        IpcCommand::Broadcast { .. } => return None,
         IpcCommand::Poll { read, .. } if read.is_long() => {
             Duration::from_millis(tuning.longpoll_max_ms.max(LONGPOLL_MAX_MS))
         }
@@ -344,7 +348,6 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
             Duration::from_secs(tuning.ping_window_secs).max(PING_WINDOW)
         }
         IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
-        IpcCommand::Broadcast { .. } => BROADCAST_LIMIT,
         IpcCommand::Msg { .. } | IpcCommand::A2aStatus { .. } | IpcCommand::A2aArtifact { .. } => {
             SEND_BACKSTOP
         }
@@ -362,7 +365,31 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
         | IpcCommand::Info
         | IpcCommand::Invite { .. } => Duration::ZERO,
     };
-    waits.saturating_add(IPC_REPLY_SLACK)
+    Some(waits.saturating_add(IPC_REPLY_SLACK))
+}
+
+/// Wait for the reply with no limit, for as long as the event loop of the daemon answers a read.
+async fn send_watched(daemon: &ResolvedDaemon, command: &IpcCommand) -> Result<String, McpError> {
+    let probe = IpcCommand::MetaGet {
+        mesh: daemon.mesh.clone(),
+    };
+    let reply = send::send(command, &daemon.nickname);
+    tokio::pin!(reply);
+    loop {
+        if let Ok(sent) = tokio::time::timeout(BROADCAST_PROBE, &mut reply).await {
+            return sent.map_err(|error| McpError::internal_error(error.to_string(), None));
+        }
+        let alive = send::send(&probe, &daemon.nickname);
+        if !matches!(
+            tokio::time::timeout(IPC_REPLY_SLACK, alive).await,
+            Ok(Ok(_))
+        ) {
+            return Err(McpError::internal_error(
+                format!("the daemon of gossip {} stopped answering", daemon.mesh),
+                None,
+            ));
+        }
+    }
 }
 
 /// The error of a `join_gossip` with no password into a protected room. It gives the command that
@@ -586,7 +613,7 @@ mod tests {
         };
         assert_eq!(
             super::reply_limit(&tuning, &call),
-            Duration::from_secs(300) + slack,
+            Some(Duration::from_secs(300) + slack),
             "a peer call waits its own timeout"
         );
         let long = IpcCommand::Poll {
@@ -594,7 +621,7 @@ mod tests {
             read: PollRead::new(Some(0), true, false),
         };
         assert!(
-            super::reply_limit(&tuning, &long) >= Duration::from_secs(60) + slack,
+            super::reply_limit(&tuning, &long) >= Some(Duration::from_secs(60) + slack),
             "a long poll waits at least the default park of a daemon the CLI started"
         );
         let broadcast = IpcCommand::Broadcast {
@@ -603,12 +630,12 @@ mod tests {
         };
         assert_eq!(
             super::reply_limit(&tuning, &broadcast),
-            super::BROADCAST_LIMIT + slack,
-            "a large broadcast is answered after its last batch"
+            None,
+            "a large broadcast is answered after its last batch, however long that takes"
         );
         assert_eq!(
             super::reply_limit(&tuning, &IpcCommand::Peers { mesh }),
-            slack,
+            Some(slack),
             "a command the daemon answers at once gets the slack"
         );
     }
@@ -647,7 +674,7 @@ mod tests {
         for leg in legs {
             assert_eq!(
                 super::reply_limit(&tuning, &leg),
-                SEND_BACKSTOP + super::IPC_REPLY_SLACK,
+                Some(SEND_BACKSTOP + super::IPC_REPLY_SLACK),
                 "the tool gives up before the send of {leg:?} has its verdict"
             );
         }

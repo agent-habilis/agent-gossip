@@ -151,8 +151,9 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
-        // A job that paused while the mesh was suspect goes on.
-        self.broadcasts.schedule(state);
+        self.broadcasts
+            .tick(state, SendScope::of(context, &out))
+            .await;
         // A long read that the loop fulfilled was served where nothing can send: its receipts go here.
         send_read_receipts(self, state, context).await;
         // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the

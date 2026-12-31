@@ -207,9 +207,9 @@ pub(crate) struct A2aApp {
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
     /// events reach the same tap through `ctx.sink`.
     pub(crate) output: Output,
+    pub(crate) broadcasts: BroadcastQueue,
     /// The surfaced-events ring + long-poll waiters (the `poll`/`fetch`
     /// history). Held here so the daemon engine never names its element type.
-    pub(crate) broadcasts: BroadcastQueue,
     pub(crate) surfaced: SurfacedState,
     pub(crate) waited_ping: WaitedPingRound,
     /// Receiver end of the `Output` tap, drained into [`surfaced`](Self::surfaced)
