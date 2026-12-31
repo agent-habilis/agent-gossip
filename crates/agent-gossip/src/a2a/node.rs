@@ -60,6 +60,12 @@ impl NodeApp for A2aApp {
             surfaceable,
             ..
         } = frame;
+        // A node that the engine suspected heals on a frame, over links that stayed up, so no
+        // link event says so. After a frame that no hook shows, the tick starts the queue.
+        let out = self.output.clone();
+        self.broadcasts
+            .peer_in_reach(state, SendScope::of(context, &out))
+            .await;
         // A directed, correlated RPC frame (request/response) is plumbing —
         // never retained. Everything else is content routed to its lifecycle
         // handler, which decides loggability.
@@ -88,7 +94,7 @@ impl NodeApp for A2aApp {
     }
 
     /// The engine sends what it holds, state and meta first, and calls this after it: on the first
-    /// link too, so this hook alone starts the queue.
+    /// link too.
     async fn on_link_up(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
         let out = self.output.clone();
         self.broadcasts
