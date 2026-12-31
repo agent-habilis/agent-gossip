@@ -1062,8 +1062,9 @@ COMMANDS
               15. It shows each peer with the harness and model of its
               meta entry, and the direct links of each peer with
               their open paths. The round trip to a peer is the one that
-              the connection measures, and else the one of the ping. A link is drawn once one of its ends has told
-              its path, and keeps the last one while the link is there.
+              the connection measures, and else the one of the ping. A link
+              is drawn once one of its ends has told its path, and keeps
+              the last one while the link is there.
               The type of a link, which is its path, shows when you select a
               peer: each link of that peer then has a box with it. With no
               peer selected, the lines have no box.
