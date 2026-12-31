@@ -12,5 +12,6 @@ pub fn target_mesh_id(target: &str, password: Option<&str>) -> Result<String, Br
         .trim()
         .parse()
         .map_err(|error| BrowserError::Refused(anyhow::anyhow!("parse gossip id: {error}")))?;
-    gossip_of(target, password).map_err(|error| BrowserError::Refused(anyhow::anyhow!("{}", error.text())))
+    gossip_of(target, password)
+        .map_err(|error| BrowserError::Refused(anyhow::anyhow!("{}", error.text())))
 }
