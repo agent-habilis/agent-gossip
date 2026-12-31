@@ -1,31 +1,53 @@
 /* The landing page only, over ../styles/site.css. */
 
 /* ---- hero ---- */
-.hero.card--solid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 0; overflow: hidden; --focus: var(--bg); }
-.hero-text { display: grid; align-content: center; justify-items: start; gap: var(--space-5); padding: var(--space-7) var(--pad) var(--space-7) var(--space-7); }
-.hero .poster { font-size: clamp(3.5rem, 11cqi, 8rem); line-height: 0.9; }
-.hero-claim { margin-top: var(--space-3); font-family: var(--font-rounded); font-size: var(--size-h2); font-weight: 700; line-height: 1.15; text-wrap: balance; }
-.hero .lead { max-width: 36ch; font-weight: 500; }
-.hero-art { position: relative; min-height: 440px; }
-.crowd { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-/* The crowd goes past its square: it fades out before it reaches the words. */
-.hero-art { -webkit-mask: linear-gradient(to right, transparent, #000 14%); mask: linear-gradient(to right, transparent, #000 14%); }
-.crowd-box { position: absolute; inset: 0; }
-.hero.card--solid { background: linear-gradient(#ffd600, #ffcc00); }
-.crowd .partner, .crowd .hero { filter: drop-shadow(0 8px 14px rgb(120 80 0 / 0.22)); }
+.hero.card--solid {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr);
+  align-items: center;
+  gap: var(--space-5);
+  min-height: min(680px, calc(100svh - 104px));
+  padding: clamp(28px, 5cqi, 64px);
+  overflow: hidden;
+  background: linear-gradient(#ffd600, #ffcc00);
+  --focus: var(--bg);
+}
+.hero-text { display: grid; gap: var(--space-6); }
+.hero .poster { font-size: clamp(4.2rem, 10.5vw, 8.4rem); line-height: 0.86; }
+.hero .lead { max-width: 27em; font-size: var(--size-title3); font-weight: 500; }
+.pair { display: block; width: 100%; height: auto; filter: drop-shadow(0 14px 22px rgb(160 100 0 / 0.28)); }
+/* The crowd thins out before the words, which keep a plain ground. */
+.hero-crowd { position: absolute; z-index: -1; inset: 0 0 0 auto; width: 60%; -webkit-mask: linear-gradient(to right, transparent, #000 35%); mask: linear-gradient(to right, transparent, #000 35%); }
+.crowd { display: block; width: 100%; height: 100%; }
+.crowd .deep { fill: rgb(255 219 48); }
+.crowd .deep rect { fill: rgb(226 172 0); }
+.crowd .light { fill: rgb(255 224 82); }
+.crowd .light rect { fill: rgb(222 168 0); }
 
-/* both eyes of a balloon share a delay, and the balloons do not */
-.crowd rect { transform-box: fill-box; transform-origin: center; animation: blink 6s infinite; }
-.crowd rect:nth-of-type(4n + 3), .crowd rect:nth-of-type(4n + 4) { animation-delay: 1.7s; }
-.crowd .mid rect { animation-delay: 3.4s; }
-.crowd .partner rect { animation-delay: 0.4s; }
-.crowd .hero rect { animation-delay: 2.6s; }
-@keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(0.1); } }
+/* One blink of 0.3 s in 16 s for each balloon, and never 2 at the same time. */
+.hero svg rect { transform-box: fill-box; transform-origin: center; animation: blink 16s infinite; }
+.pair .front rect { animation-delay: 2s; }
+.pair .back rect { animation-delay: 9.5s; }
+.crowd g:nth-of-type(1) rect { animation-delay: 5.5s; }
+.crowd g:nth-of-type(2) rect { animation-delay: 12.5s; }
+.crowd g:nth-of-type(3) rect { animation-delay: 0.5s; }
+.crowd g:nth-of-type(4) rect { animation-delay: 14s; }
+.crowd g:nth-of-type(5) rect { animation-delay: 7.5s; }
+.crowd g:nth-of-type(6) rect { animation-delay: 11s; }
+.crowd g:nth-of-type(7) rect { animation-delay: 4s; }
+.crowd g:nth-of-type(8) rect { animation-delay: 15.2s; }
+@keyframes blink { 0%, 98.1%, 100% { transform: scaleY(1); } 99% { transform: scaleY(0.1); } }
 
-@container page (max-width: 759px) {
-  .hero.card--solid { grid-template-columns: minmax(0, 1fr); }
-  .hero-art { order: -1; min-height: 0; aspect-ratio: 4 / 3; -webkit-mask: linear-gradient(to top, transparent, #000 16%); mask: linear-gradient(to top, transparent, #000 16%); }
-  .hero-text { padding: var(--space-2) var(--pad) var(--space-6); }
+@media (max-width: 860px) {
+  .hero.card--solid { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 30px 22px 0; }
+  .hero-text { gap: var(--space-5); }
+  .hero .poster { font-size: clamp(4rem, 21vw, 8rem); }
+  .hero .btn { padding-inline: 20px; }
+  /* Off the bottom edge: the tail goes below the fold of the card. */
+  .hero-pair { width: min(100%, 440px); justify-self: center; margin-bottom: -18px; }
+  .hero-crowd { inset: auto 0 0; width: 100%; height: 58%; -webkit-mask: linear-gradient(transparent, #000 40%); mask: linear-gradient(transparent, #000 40%); }
 }
 
 /* ---- install ---- */
@@ -69,5 +91,5 @@
 .said-icon { display: grid; place-items: center; flex: none; width: 46px; height: 40px; border-radius: 50%; background: var(--yellow); color: var(--on-accent); font-size: 18px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .crowd rect { animation: none; }
+  .hero svg rect { animation: none; }
 }

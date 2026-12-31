@@ -18,14 +18,37 @@ function layer(path: string, id: string): string {
 const file = (viewBox: string, body: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" role="img" aria-label="agent-gossip">${body}</svg>\n`
 
-/** The pair in front of its crowd, without the tile: the large art of the hero. */
+const art = (name: string, viewBox: string, body: string, fit = '') =>
+  `<svg class="${name}" viewBox="${viewBox}"${fit} aria-hidden="true" focusable="false">${body}</svg>`
+
+// Around both balloons, with 24 units of air.
+const PAIR = '136 164 815 727'
+
+/** The 2 balloons of the logo, without the tile: the large art of the hero. */
+export const pair = (): string =>
+  art('pair', PAIR, `<g class="back">${layer('light/3-partner', 'back')}</g><g class="front">${layer('light/4-hero', 'front')}</g>`)
+
+/** The balloons behind the pair, on a grid of 720 by 640. At scale 1 one is 225 wide. */
+const CROWD = [
+  { x: 90, y: 70, scale: 0.8, tone: 'light' },
+  { x: 360, y: 20, scale: 0.95, tone: 'deep', flip: true },
+  { x: 640, y: 90, scale: 0.85, tone: 'light' },
+  { x: 40, y: 300, scale: 0.9, tone: 'deep', flip: true },
+  { x: 690, y: 330, scale: 1, tone: 'deep' },
+  { x: 130, y: 540, scale: 1, tone: 'light' },
+  { x: 410, y: 590, scale: 0.9, tone: 'deep', flip: true },
+  { x: 650, y: 580, scale: 0.95, tone: 'light', flip: true },
+]
+
 export function crowd(): string {
-  const layers = ['crowd/1-far', 'crowd/2-mid', 'light/3-partner', 'light/4-hero']
-  const body = layers.map((path) => {
-    const name = path.slice(path.indexOf('-') + 1)
-    return `<g class="${name}">${layer(path, name)}</g>`
-  })
-  return `<svg class="crowd" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">${body.join('')}</svg>`
+  const outline = / d="([^"]*)"/.exec(round(read('crowd/balloon')))?.[1] ?? ''
+  const eyes = [-40.3, 7.5].map((x) => `<rect x="${x}" y="-26.7" width="19.1" height="35.4" rx="9.55"/>`).join('')
+  const balloons = CROWD.map(
+    ({ x, y, scale, tone, flip }) =>
+      `<g class="${tone}" transform="translate(${x} ${y}) scale(${flip ? -scale : scale} ${scale})"><use href="#crowd-balloon"/>${eyes}</g>`,
+  )
+  const shape = `<defs><path id="crowd-balloon" transform="scale(.390625) translate(-412 -572)" d="${outline}"/></defs>`
+  return art('crowd', '0 0 720 640', shape + balloons.join(''), ' preserveAspectRatio="xMaxYMid slice"')
 }
 
 const path = (name: string) => / d="([^"]*)"/.exec(round(read(`dark/${name}`)))?.[1] ?? ''
