@@ -24,7 +24,8 @@ use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use tokio::io::Join;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio::time::timeout;
 
 use super::a2a_ticket::A2aTicket;
 use super::answer_plan::{AnswerPlan, can_be_card};
@@ -46,6 +47,11 @@ const RETRY_DELAY: Duration = Duration::from_secs(3);
 /// others wait in line. At the cap the new one is closed, because an old one can be in use. Each holds
 /// less than 24 MiB for a client that reads nothing, so all of them hold less than 3 GiB.
 pub(super) const MAX_LOCAL_CONNECTIONS: usize = 128;
+
+/// How long a new local connection can take to send its first whole request head. Without a limit,
+/// silent connections would hold each place of [`MAX_LOCAL_CONNECTIONS`]. The header timer of hyper
+/// also counts the time between 2 requests, and an idle client must keep its connection.
+pub(super) const FIRST_HEAD_WITHIN: Duration = Duration::from_secs(30);
 
 /// Consumer: redeem `ticket`, bind a local A2A endpoint, and bridge it to the
 /// exposer. `local_port` is the port to bind (ephemeral when `None`).
@@ -169,7 +175,9 @@ pub(super) async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> 
 /// know no HTTP.
 pub(super) async fn forward_one(bridge: &Bridge<'_>, tcp: TcpStream) -> Result<()> {
     let slot = OriginSlot::default();
+    let heard = Notify::new();
     let service = service_fn(|request| {
+        heard.notify_one();
         let answered = answer(bridge, &slot, request);
         async { Ok::<_, Infallible>(answered.await.unwrap_or_else(Failure::answer)) }
     });
@@ -180,7 +188,15 @@ pub(super) async fn forward_one(bridge: &Bridge<'_>, tcp: TcpStream) -> Result<(
         .max_headers(MAX_HEADERS);
     let server = http.serve_connection(TokioIo::new(tcp), service);
     let server = server.with_upgrades();
-    slot.run_beside(server).await?;
+    let silent = async {
+        if timeout(FIRST_HEAD_WITHIN, heard.notified()).await.is_ok() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        ended = slot.run_beside(server) => ended?,
+        () = silent => bail!("no whole request head came in {FIRST_HEAD_WITHIN:?}"),
+    }
     if let Some(upgrade) = slot.take_upgrade() {
         slot.run_beside(upgrade.splice()).await?;
     }

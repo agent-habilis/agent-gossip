@@ -702,10 +702,12 @@ COMMANDS
 
               Each request on a connection is checked alone and opens its own
               connection to the origin. The bridge holds at most 128 local
-              connections and closes a new one above that. A head can have 1024
-              headers and passes up to 400 KiB. A longer request can get 431,
-              and a longer answer can become a 502. An origin that breaks off
-              before the bridge sent the head of its answer also gives a 502.
+              connections and closes a new one above that. It also closes one
+              that sends no whole request head in its first 30 seconds. A head
+              can have 1024 headers and passes up to 400 KiB. A longer request
+              can get 431, and a longer answer can become a 502. An origin
+              that breaks off before the bridge sent the head of its answer
+              also gives a 502.
 
               Keep the write side open until the answer is complete: a client
               that closes it early gets no answer. An application/json answer

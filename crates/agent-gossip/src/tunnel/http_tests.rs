@@ -6,10 +6,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
-use super::bridge;
+use super::bridge::{self, FIRST_HEAD_WITHIN, MAX_LOCAL_CONNECTIONS};
 use super::local_gate::{LocalGate, TOKEN_HEADER};
 use super::tests::{
-    LOCAL_AUTHORITY, STUCK_AFTER, bridge_for, close, consumer, read_to, spawn_exposer,
+    LOCAL_AUTHORITY, STUCK_AFTER, bridge_for, close, consumer, gets_an_answer, read_to,
+    spawn_exposer,
 };
 
 const ASK_FOR_A_WEBSOCKET: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\n";
@@ -535,10 +536,70 @@ async fn an_idle_client_keeps_its_connection() {
                 body.as_bytes(),
                 "the reason, in JSON"
             );
-            tokio::time::pause();
-            tokio::time::advance(IDLE_LOCAL_CONNECTION).await;
-            tokio::time::resume();
+            pass(IDLE_LOCAL_CONNECTION).await;
         }
     })
     .await;
+}
+
+/// Let `time` pass at once for the timers of the bridge.
+async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+/// A head that comes byte by byte holds a place as a silent client does, so each byte must not start
+/// the time again.
+#[tokio::test]
+async fn a_slow_first_head_ends_with_the_time_of_a_silent_one() {
+    let (origin, _requests) = saying("").await;
+    with_client(origin, async |mut client, _token| {
+        for byte in b"GET / " {
+            let early = timeout(Duration::from_millis(50), client.read_u8()).await;
+            assert!(early.is_err(), "the bridge left before the time was over");
+            client.write_all(&[*byte]).await.expect("the place is held");
+            pass(FIRST_HEAD_WITHIN / 6).await;
+        }
+        let end = timeout(STUCK_AFTER, client.read_u8()).await;
+        assert!(
+            end.is_ok_and(|byte| byte.is_err()),
+            "the time is over, and the slow client still holds its place"
+        );
+    })
+    .await;
+}
+
+/// Any local process can open connections and say nothing. Client 129 must get its answer.
+#[tokio::test]
+async fn silent_connections_give_their_places_back() {
+    let (origin, _requests) = saying("").await;
+    let (exposer, ticket) = spawn_exposer(origin, None).await;
+    let (consumer_endpoint, shared) = consumer(&ticket).await;
+    let (gate, _token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+    let bridge = bridge_for(&shared, &ticket, gate);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener always has a local socket address");
+    let act = async {
+        let mut silent = Vec::new();
+        for _ in 0..MAX_LOCAL_CONNECTIONS {
+            silent.push(TcpStream::connect(address).await.expect("connect local"));
+        }
+        assert!(!gets_an_answer(address).await, "each place is held");
+        pass(FIRST_HEAD_WITHIN).await;
+        let mut refused = 0;
+        while !gets_an_answer(address).await {
+            refused += 1;
+            assert!(refused < 50, "silent clients still hold each place");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        () = act => {}
+        ended = bridge::accept_loop(&bridge, &listener) => panic!("the bridge ended: {ended:?}"),
+    }
+    consumer_endpoint.close().await;
+    exposer.close().await;
 }

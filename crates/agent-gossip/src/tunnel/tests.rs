@@ -269,7 +269,7 @@ async fn a_cross_origin_request_is_refused_even_anonymously() {
 }
 
 /// Whether a new connection to `address` gets any answer.
-async fn gets_an_answer(address: SocketAddr) -> bool {
+pub(super) async fn gets_an_answer(address: SocketAddr) -> bool {
     let mut client = TcpStream::connect(address).await.expect("connect local");
     let _ = client.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await;
     let answer = timeout(STUCK_AFTER, read_to(&mut client, "\r\n\r\n")).await;
@@ -282,7 +282,10 @@ async fn a_full_bridge_closes_a_new_connection() {
     let origin = spawn_origin(Vec::new()).await;
     let (exposer, ticket) = spawn_exposer(origin, None).await;
     let (consumer_endpoint, shared) = consumer(&ticket).await;
-    let (gate, _token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+    let (gate, token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+    let token = token.expect("a gated bridge mints a token");
+    // The bridge answers `CONNECT` itself, and a client that was heard has no time limit.
+    let heard = request_with(&token, "CONNECT other.example:443");
     let bridge = bridge_for(&shared, &ticket, gate);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local");
     let address = listener
@@ -291,7 +294,12 @@ async fn a_full_bridge_closes_a_new_connection() {
     let fill = async {
         let mut held = Vec::new();
         for _ in 0..MAX_LOCAL_CONNECTIONS {
-            held.push(TcpStream::connect(address).await.expect("connect local"));
+            let mut client = TcpStream::connect(address).await.expect("connect local");
+            client
+                .write_all(heard.as_bytes())
+                .await
+                .expect("a place is free");
+            held.push(client);
         }
         for turn in MAX_LOCAL_CONNECTIONS..10 * MAX_LOCAL_CONNECTIONS {
             let mut late = TcpStream::connect(address).await.expect("connect local");
