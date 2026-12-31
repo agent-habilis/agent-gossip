@@ -1,4 +1,4 @@
-use habilis_network::protocol::Nickname;
+use habilis_network::protocol::{Nickname, Password};
 
 /// What a page says about itself. Each field that it leaves out gets the default of the CLI.
 #[derive(Debug, Default)]
@@ -7,5 +7,5 @@ pub struct PageIdentity {
     /// A random `word-word` nickname when absent.
     pub nickname: Option<Nickname>,
     /// The password of the mesh, when it has one.
-    pub password: Option<String>,
+    pub password: Option<Password>,
 }

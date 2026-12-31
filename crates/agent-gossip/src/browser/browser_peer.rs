@@ -1,5 +1,5 @@
 use habilis_network::protocol::{
-    DirectorySelection, JoinTarget, LookupOpts, MeshConfig, MeshId, MeshName, Nickname, Password,
+    DirectorySelection, JoinTarget, LookupOpts, MeshConfig, MeshId, MeshName, Nickname,
 };
 use habilis_network::runtime::{
     CreateParams, GoodbyeHandle, JoinParams, Node, Resolved, SetupParams, setup_mesh,
@@ -54,7 +54,7 @@ impl BrowserPeer {
             config,
             DirectorySelection::Unset,
         )
-        .password(password.map(Password::new));
+        .password(password);
         let resolved = params
             .resolve()
             .map_err(|error| BrowserError::Refused(error.into()))?;
@@ -67,7 +67,6 @@ impl BrowserPeer {
     /// The password is absent or wrong, the setup of the endpoint fails, or no relay answers.
     pub async fn join(target: JoinTarget, identity: PageIdentity) -> Result<Self, BrowserError> {
         let PageIdentity { nickname, password } = identity;
-        let password = password.map(Password::new);
         let resolved = JoinParams::new(target, nickname, password)
             .resolve()
             .map_err(|error| BrowserError::Refused(error.into()))?;

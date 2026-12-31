@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use agent_gossip::browser::{BrowserCommands, BrowserPeer, PageIdentity};
-use habilis_network::protocol::{JoinTarget, Nickname};
+use habilis_network::protocol::{JoinTarget, Nickname, Password};
 use n0_future::time::{self, Instant};
 use serde_json::{Value, json};
 
@@ -90,6 +90,17 @@ impl Tab {
             time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+#[test]
+fn an_identity_never_prints_its_password() {
+    let mut identity = PageIdentity::default();
+    identity.password = Some(Password::new("hunter2".to_owned()));
+
+    assert!(
+        !format!("{identity:?}").contains("hunter2"),
+        "a log of the identity must not hold the secret"
+    );
 }
 
 #[tokio::test]
