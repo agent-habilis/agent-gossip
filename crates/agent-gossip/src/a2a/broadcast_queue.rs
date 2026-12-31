@@ -433,6 +433,18 @@ impl BroadcastQueue {
         sent
     }
 
+    /// Once no peer is left, a job that was on its way starts over, as the next peer has no part
+    /// of it. Its frames are signed anew, past the join of that peer, under the same group: a
+    /// peer that was only away takes the body once. A job whose last frame is out is not here.
+    fn follow_peers(&mut self, reaches_a_peer: bool, now: Instant) {
+        if reaches_a_peer {
+            return;
+        }
+        for job in &mut self.jobs {
+            job.rewind(now);
+        }
+    }
+
     /// Send up to `budget` frames from the front of the queue. A node with no peer sends nothing:
     /// the buffer of the engine holds few frames, and what it holds is hidden from a peer that
     /// joins in a later second. Returns whether a frame went out.
@@ -443,6 +455,8 @@ impl BroadcastQueue {
         scope: SendScope<'_>,
     ) -> bool {
         let reaches_peers = reaches_peers(state);
+        // Not `reaches_peers`: a node that the engine only suspects keeps its links.
+        self.follow_peers(state.reaches_a_peer(), Instant::now());
         if !reaches_peers {
             self.answer_waiting(state, scope);
         }
@@ -520,6 +534,21 @@ impl Job {
                 reassembly::synthesize_from(&header, self.body.plain.clone(), &run.group)
             }
         }
+    }
+
+    fn rewind(&mut self, now: Instant) {
+        let Frames::Shards(run) = &mut self.frames else {
+            return;
+        };
+        if run.next == 0 {
+            return;
+        }
+        run.next = 0;
+        run.header = None;
+        run.cache.clear();
+        // The wait for a peer is counted from the loss, not from the first admission.
+        self.admitted = now;
+        self.stalled.clear();
     }
 
     fn note_stalled(&mut self, peers: Vec<Nickname>) {
@@ -1143,6 +1172,46 @@ mod tests {
         queue.hold_started(later);
         queue.expire(later);
         assert_eq!(queue.jobs.len(), 1, "it waited for room, not for a peer");
+    }
+
+    fn next_shard(queue: &BroadcastQueue) -> Vec<usize> {
+        let jobs = queue.jobs.iter();
+        jobs.filter_map(|job| match &job.frames {
+            Frames::Shards(run) => Some(run.next),
+            Frames::Single(_) => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_split_job_starts_over_only_when_no_peer_is_left() {
+        let mut queue = BroadcastQueue::default();
+        let (reply, mut answer) = oneshot::channel();
+        queue
+            .jobs
+            .push_back(split_job(1, BroadcastReply::Session(reply)));
+        queue.bytes = 1;
+        let now = Instant::now();
+
+        queue.follow_peers(true, now);
+        assert_eq!(next_shard(&queue), [1], "a second peer still takes it");
+
+        let lost = now + REASSEMBLY_STALE * 2;
+        queue.follow_peers(false, lost);
+        assert_eq!(next_shard(&queue), [0], "the next peer needs the head");
+        queue.follow_peers(true, lost);
+        assert_eq!(next_shard(&queue), [0], "a peer came, from the start");
+        assert!(
+            !queue.jobs[0].frames.started(),
+            "so its caller hears that it waits for a peer"
+        );
+        assert!(answer.try_recv().is_err(), "no ok while nobody has it");
+        queue.expire(lost + REASSEMBLY_STALE);
+        assert_eq!(
+            queue.jobs.len(),
+            1,
+            "the wait for a peer counts from the loss"
+        );
     }
 
     fn single_ids(queue: &mut BroadcastQueue, now: Instant) -> usize {
