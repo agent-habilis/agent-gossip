@@ -130,6 +130,10 @@ pub(crate) const BROADCAST_QUEUE_BYTES_CAP: usize = 4 * MAX_LOGICAL_BODY_BYTES;
 /// little of [`BROADCAST_QUEUE_BYTES_CAP`]. A further one is refused.
 pub(crate) const BROADCAST_QUEUE_JOBS_CAP: usize = 1000;
 
+/// Broadcasts of 1 frame that may pass a split one that waits for room, in any second. A short
+/// message goes out while a large one crawls, and takes little of the room that it waits for.
+pub(crate) const BROADCAST_PASSES_PER_SECOND: usize = 4;
+
 /// How long a broadcast that sent nothing waits for a peer before the node drops it.
 pub(crate) const BROADCAST_WAIT_MAX_AGE: Duration = Duration::from_hours(24);
 

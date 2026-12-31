@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::{MeshSender, seal_broadcast_body};
@@ -29,7 +30,8 @@ use crate::a2a::{ipc_command, status_update_params, tuning};
 use crate::emission;
 use crate::output_event::BroadcastDropReason;
 
-/// Broadcasts whose frames still wait to go out, in the order of their admission. A split body goes
+/// Broadcasts whose frames still wait to go out, in the order of their admission; only one of 1
+/// frame may pass a split one that waits for room. A split body goes
 /// out [`tuning::BROADCAST_BATCH_FRAMES`] frames per turn of the event loop, so the node answers
 /// while a large one is sent. A node with no peer sends nothing: each broadcast waits here for the
 /// next one, and its caller gets the record at once. Holds at most
@@ -48,6 +50,8 @@ pub(crate) struct BroadcastQueue {
     room: Option<RoomWatch>,
     /// Tells the loop each change of the room. Only while a job waits for room.
     room_wait: Option<AbortOnDropHandle<()>>,
+    /// When each pass of the last second was taken. At most [`tuning::BROADCAST_PASSES_PER_SECOND`].
+    passed: VecDeque<Instant>,
 }
 
 /// Whether a frame would reach a peer. A node that was meshed stays so when everyone left, and what
@@ -374,6 +378,45 @@ impl BroadcastQueue {
         }
     }
 
+    /// Take out the oldest broadcast of 1 frame behind a split one that waits, while the second has
+    /// a pass left. No split one passes, and no short one passes another.
+    fn take_passing(&mut self, now: Instant) -> Option<Job> {
+        let front = self.jobs.front()?;
+        if matches!(front.frames, Frames::Single(_)) {
+            return None;
+        }
+        let index = self
+            .jobs
+            .iter()
+            .position(|job| matches!(job.frames, Frames::Single(_)))?;
+        self.passed
+            .retain(|at| now.saturating_duration_since(*at) < Duration::from_secs(1));
+        if self.passed.len() >= tuning::BROADCAST_PASSES_PER_SECOND {
+            return None;
+        }
+        self.passed.push_back(now);
+        self.jobs.remove(index)
+    }
+
+    /// Send what may pass while the front waits for room. Returns whether a frame went out.
+    async fn pass(&mut self, state: &mut EventLoopState, scope: SendScope<'_>) -> bool {
+        let mut lost = Vec::new();
+        let mut sent = false;
+        while let Some(mut job) = self.take_passing(Instant::now()) {
+            self.bytes -= job.charge;
+            match job.step(1, state, scope).await {
+                Ok(Some(message)) => {
+                    sent = true;
+                    job.accept(Accepted::new(message, false), state, scope.out);
+                }
+                Ok(None) => {}
+                Err(error) => lost.extend(job.fail(error)),
+            }
+        }
+        report_dropped(scope.out, lost, BroadcastDropReason::SendFailed);
+        sent
+    }
+
     /// Send up to `budget` frames from the front of the queue. A node with no peer sends nothing:
     /// the buffer of the engine holds few frames, and what it holds is hidden from a peer that
     /// joins in a later second. Returns whether a frame went out.
@@ -388,7 +431,7 @@ impl BroadcastQueue {
             self.answer_waiting(state, scope);
         }
         if !self.open(reaches_peers, || RoomWatch::of(scope.sender)) {
-            return false;
+            return reaches_peers && self.pass(state, scope).await;
         }
         let budget = if self.wake.is_none() {
             usize::MAX
@@ -1052,5 +1095,54 @@ mod tests {
         queue.hold_started(later);
         queue.expire(later);
         assert_eq!(queue.jobs.len(), 1, "it waited for room, not for a peer");
+    }
+
+    fn single_ids(queue: &mut BroadcastQueue, now: Instant) -> usize {
+        std::iter::from_fn(|| queue.take_passing(now)).count()
+    }
+
+    #[test]
+    fn a_short_broadcast_passes_a_split_one_a_few_times_a_second() {
+        let mut queue = BroadcastQueue::default();
+        queue
+            .jobs
+            .push_back(split_job(1, BroadcastReply::Session(oneshot::channel().0)));
+        for _ in 0..tuning::BROADCAST_PASSES_PER_SECOND + 2 {
+            queue.jobs.push_back(told_job(&MessageId::random()));
+        }
+        let now = Instant::now();
+        assert_eq!(
+            single_ids(&mut queue, now),
+            tuning::BROADCAST_PASSES_PER_SECOND,
+            "the rest wait for the next second"
+        );
+        assert_eq!(
+            single_ids(&mut queue, now + std::time::Duration::from_secs(1)),
+            2,
+            "a second later there are passes again"
+        );
+        assert_eq!(queue.jobs.len(), 1, "the split one stays");
+    }
+
+    #[test]
+    fn no_split_broadcast_passes_and_none_passes_a_short_one() {
+        let mut queue = BroadcastQueue::default();
+        queue
+            .jobs
+            .push_back(split_job(1, BroadcastReply::Session(oneshot::channel().0)));
+        queue
+            .jobs
+            .push_back(split_job(0, BroadcastReply::Session(oneshot::channel().0)));
+        assert!(
+            queue.take_passing(Instant::now()).is_none(),
+            "a second split one waits its turn"
+        );
+        let mut short = BroadcastQueue::default();
+        short.jobs.push_back(told_job(&MessageId::random()));
+        short.jobs.push_back(told_job(&MessageId::random()));
+        assert!(
+            short.take_passing(Instant::now()).is_none(),
+            "short ones keep their order"
+        );
     }
 }

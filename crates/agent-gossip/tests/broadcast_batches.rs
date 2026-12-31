@@ -66,13 +66,13 @@ async fn a_node_answers_while_a_large_broadcast_goes_out() {
     joiner.leave().await;
 }
 
-/// The order in which the node sends, which its own echoes show. A receiver can still complete the
-/// large body after the small one: gossip keeps no order between frames.
+/// The order in which the node sends, which its own echoes show. A short broadcast may pass a split
+/// one that waits for room, so only 2 split ones have a fixed order.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_small_broadcast_stays_behind_a_large_one() {
+async fn a_second_large_broadcast_stays_behind_the_first() {
     let (mut creator, joiner) = pair("batch-order").await;
-    let body = large('b');
-    let (first, second) = tokio::join!(creator.broadcast(&body), creator.broadcast("after"));
+    let (one, other) = (large('b'), large('c'));
+    let (first, second) = tokio::join!(creator.broadcast(&one), creator.broadcast(&other));
     let echoed: Vec<_> = creator
         .events()
         .iter()
