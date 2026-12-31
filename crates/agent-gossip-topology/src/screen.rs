@@ -13,7 +13,7 @@ use visage_tui::tui::layout;
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph;
-use crate::layout::{Layout, Placement};
+use crate::layout::{Card, Layout, Placement, Point, label_columns};
 use crate::pane::Pane;
 use crate::panels::{
     BOX_PADDING, Footer, Kind, PANEL, Room, Selected, events_of, footer, gossip_pill, log,
@@ -53,6 +53,14 @@ pub fn show(first: Topology, source: impl Source + 'static) -> io::Result<()> {
     )
 }
 
+/// The press of the button that is down.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Press {
+    mouse: MouseEvent,
+    /// The row of the layout under it.
+    row: i32,
+}
+
 #[derive(Clone)]
 struct Shown {
     topology: Signal<Rc<Topology>>,
@@ -68,8 +76,8 @@ struct Shown {
     full: Signal<Option<Kind>>,
     /// The entries that the user scrolled past in a list that fills the window.
     skipped: Signal<i32>,
-    /// The row of the layout that the mouse holds, during a drag.
-    held: Signal<Option<i32>>,
+    /// Where the mouse went down, while it is down.
+    held: Signal<Option<Press>>,
     /// The mouse moved since the press, so this is no click.
     dragged: Signal<bool>,
     /// Why the last pane did not show, until the next key.
@@ -211,14 +219,13 @@ impl Shown {
         if !(0..columns).contains(&column) || !(0..rows).contains(&row) {
             return;
         }
-        let row = row + scene.offset;
-        let mut cards = scene.layout.cards.iter();
-        let card = cards.find(|card| {
-            (card.left..card.left + card.width).contains(&column)
-                && (card.top..card.top + card.height).contains(&row)
-        });
-        let on_icon = card.filter(|found| found.pane_cell() == (column, row));
-        match on_icon.and_then(|found| scene.topology.peers[found.peer].open_pane()) {
+        let cell = (column, row + scene.offset);
+        let card = scene.card_at(cell);
+        let for_pane = match card {
+            Some(found) => Some(found).filter(|found| found.is_pane_corner(cell)),
+            None => scene.card_beside(cell),
+        };
+        match for_pane.and_then(|found| scene.topology.peers[found.peer].open_pane()) {
             Some(pane) => self.open_pane(pane),
             None => self.set_selected(card.map(|card| card.peer)),
         }
@@ -238,22 +245,31 @@ impl Shown {
         self.top.set((top + rows).clamp(0, hidden));
     }
 
-    /// The row under the pointer at the press stays under it.
+    /// The row under the pointer at the press stays under it. A finger moves by a cell when it
+    /// taps, so this much is still a click, on the cell of the press.
     fn drag(&self, size: Size, mouse: MouseEvent) {
-        let row = i32::from(mouse.row);
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            self.held.set(Some(self.view(size).0 + row));
+            let row = self.view(size).0 + i32::from(mouse.row);
+            self.held.set(Some(Press { mouse, row }));
             self.dragged.set(false);
         } else if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
-            self.dragged.set(true);
+            let Some(press) = self.held.peek() else {
+                return;
+            };
+            if press.mouse.column.abs_diff(mouse.column) > 1
+                || press.mouse.row.abs_diff(mouse.row) > 1
+            {
+                self.dragged.set(true);
+            }
             let is_graph = self.full.peek().is_none_or(|kind| kind == Kind::Topology);
-            if let Some(held) = self.held.peek().filter(|_| is_graph) {
-                self.top.set(held - row);
+            if self.dragged.peek() && is_graph {
+                self.top.set(press.row - i32::from(mouse.row));
             }
         } else if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
+            let press = self.held.peek();
             self.held.set(None);
-            if !self.dragged.peek() {
-                self.click(size, mouse);
+            if let Some(press) = press.filter(|_| !self.dragged.peek()) {
+                self.click(size, press.mouse);
             }
         }
     }
@@ -363,6 +379,34 @@ struct Scene {
 }
 
 impl Scene {
+    fn card_at(&self, (column, row): Point) -> Option<&Card> {
+        self.layout.cards.iter().find(|card| {
+            (card.left..card.left + card.width).contains(&column)
+                && (card.top..card.top + card.height).contains(&row)
+        })
+    }
+
+    /// The card whose pane a tap just outside it means: none where the name of a line is.
+    fn card_beside(&self, (column, row): Point) -> Option<&Card> {
+        let links = self.topology.links.iter().enumerate().filter(|(_, link)| {
+            let (one, two) = link.ends;
+            self.selected.is_some_and(|peer| one == peer || two == peer)
+        });
+        let links = links.map(|(index, _)| index).collect();
+        let is_named = self
+            .layout
+            .boxes(&self.topology, &links)
+            .iter()
+            .any(|(at, label)| {
+                let path = self.topology.links[self.layout.routes[*at].link].path;
+                label_columns(path, label).contains(&column) && (row - label.row).abs() <= 1
+            });
+        let mut cards = self.layout.cards.iter();
+        cards
+            .find(|card| card.is_near_pane_corner((column, row)))
+            .filter(|_| !is_named)
+    }
+
     fn new(
         topology: Rc<Topology>,
         view: Viewpoint,
@@ -2447,7 +2491,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_the_icon_opens_the_pane_and_one_beside_it_selects() {
+    fn a_tap_near_the_icon_opens_the_pane_and_one_farther_selects() {
         for width in [60, 80, 120, 200] {
             let size = (width, 200);
             let source = Panes::default();
@@ -2465,7 +2509,7 @@ mod tests {
                 .expect("the mock gives every other agent one");
             assert_eq!(*asked.borrow(), [pane], "the pane of that card at {width}");
             assert_eq!(selected_peer(&shown), None, "it asks for the pane instead");
-            for beside in [(icon.0 - 1, icon.1), (icon.0, icon.1 + 1)] {
+            for beside in [(icon.0 - 8, icon.1), (icon.0, icon.1 + 2)] {
                 shown.selected.set(None);
                 click(&shown, beside, size);
                 assert_eq!(shown.scene(size).selected, Some(1), "the rest of the card");

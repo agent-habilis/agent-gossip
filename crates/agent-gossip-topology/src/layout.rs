@@ -29,6 +29,8 @@ const ON_A_NAMED_LINE: u8 = 16;
 /// The rows under the sideways lines of a channel that a line goes through: a name box, and a
 /// row of its line at each side.
 const BOX_GAP: i32 = BOX_ROWS + 2;
+/// The columns of a card that a tap for its pane may hit.
+const PANE_CORNER: i32 = 6;
 pub(crate) type Point = (i32, i32);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +49,24 @@ impl Card {
 
     /// The cell of the icon of the pane: the last one of the row of the nickname, before the
     /// padding and the border.
+    #[cfg(test)]
     pub(crate) fn pane_cell(&self) -> Point {
         (self.left + self.width - 3, self.top + 1)
+    }
+
+    /// Whether a tap on `(column, row)` means the icon of the pane. A finger covers several cells,
+    /// so it is the top right corner of the card: 6 columns, or half of a narrow card, by 3 rows.
+    pub(crate) fn is_pane_corner(&self, (column, row): Point) -> bool {
+        let right = self.left + self.width;
+        let width = PANE_CORNER.min(self.width / 2);
+        (right - width..right).contains(&column) && (self.top..self.top + 3).contains(&row)
+    }
+
+    /// [`Self::is_pane_corner`] with 1 more row above and 1 more column at the right, for the
+    /// cells there that hold no other thing.
+    pub(crate) fn is_near_pane_corner(&self, (column, row): Point) -> bool {
+        let inside = (column.min(self.left + self.width - 1), row.max(self.top));
+        column <= self.left + self.width && row >= self.top - 1 && self.is_pane_corner(inside)
     }
 }
 

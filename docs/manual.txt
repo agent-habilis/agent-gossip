@@ -1061,8 +1061,8 @@ COMMANDS
               window or takes it back, and the wheel and a drag scroll.
 
               The card of an agent that runs in a rex pane has an icon at
-              the right of its name: a click on it, or `o` with that peer
-              selected, shows the pane. It is there only when the screen
+              the right of its name: a click on the top right corner of
+              the card, or `o` with that peer selected, shows the pane. It is there only when the screen
               runs in rex too, on the same host. The agent-gossip MCP
               server says its pane in the rex_block field of its meta
               entry, from REX_BLOCK, on each join; a peer that joined by
