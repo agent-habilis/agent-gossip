@@ -8,13 +8,13 @@ export const SiteBar = () => (
         agent-gossip
       </a>
       <span class="sitebar-links row row--tight">
-        <a class="pill" href="#install">
+        <a class="pill" href="/#install">
           Install
         </a>
-        <a class="pill" href="#demo">
+        <a class="pill" href="/#demo">
           Demo
         </a>
-        <a class="pill" href="#features">
+        <a class="pill" href="/#features">
           Features
         </a>
         <a class="pill" href={DISCORD} attrs={EXTERNAL}>

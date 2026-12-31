@@ -2,7 +2,7 @@ import { notFound } from 'next/navigation'
 import { importPage } from 'nextra/pages'
 
 import { getPosts, postHref } from '@/components/blog'
-import { SideNav, SiteNav } from '@/components/Shell'
+import { SideNav, SiteFooter, SiteNav } from '@/components/Shell'
 
 type Props = { params: Promise<{ slug?: string[] }> }
 
@@ -29,47 +29,60 @@ export async function generateMetadata(props: Props) {
 
 export default async function BlogPage(props: Props) {
   const { posts, index, post } = await resolve(props)
-  if (!post) return null
+  if (!post) {
+    return (
+      <div className="site">
+        <SiteNav />
+        <main id="main" className="article" tabIndex={-1}>
+          <h1 className="h1">Blog</h1>
+          <p className="quiet">No posts yet.</p>
+        </main>
+        <SiteFooter />
+      </div>
+    )
+  }
   const { default: MDXContent } = await importPage(['blog', post.slug])
   const newer = posts[index - 1]
   const older = posts[index + 1]
 
+  const items = posts.map((item) => ({ href: postHref(item.slug), label: item.title, current: item.slug === post.slug }))
+
   return (
-    <>
-      <SiteNav current="blog" />
+    <div className="site">
+      <SiteNav items={items} />
 
-      <div className="p-grid docs">
-        <SideNav
-          title="Blog"
-          items={posts.map((item) => ({ href: postHref(item.slug), label: item.title, current: item.slug === post.slug }))}
-        />
+      <div className="docs">
+        <SideNav title="Blog" items={items} />
 
-        <article data-span="4-9" data-span-s="row">
-          <h1>{post.title}</h1>
-          <p>
-            <small>
+        <main id="main" className="article" tabIndex={-1}>
+          <article>
+            <h1>{post.title}</h1>
+            <p className="quiet">
               <time dateTime={post.date}>{post.date}</time>
-            </small>
-          </p>
-          <MDXContent {...props} />
+            </p>
+            <MDXContent {...props} />
+          </article>
 
-          <hr />
-          <p className="pager">
+          <nav className="pager" aria-label="Posts">
             {older ? (
-              <a className="p-button" data-variant="outline" href={postHref(older.slug)}>
-                ← {older.title}
+              <a className="btn btn--lg" href={postHref(older.slug)}>
+                <span className="i i-arrow-left" aria-hidden="true" />
+                {older.title}
               </a>
             ) : (
               <span />
             )}
             {newer && (
-              <a className="p-button" data-variant="accent" data-icon="→" href={postHref(newer.slug)}>
+              <a className="btn btn--primary btn--lg" href={postHref(newer.slug)}>
                 {newer.title}
+                <span className="i i-arrow-right" aria-hidden="true" />
               </a>
             )}
-          </p>
-        </article>
+          </nav>
+        </main>
       </div>
-    </>
+
+      <SiteFooter />
+    </div>
   )
 }

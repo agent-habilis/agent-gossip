@@ -3,40 +3,43 @@ import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { ICONS } from './components/icon.tsx'
-
 // visage-dom here has no server renderer: the components are rendered into a
 // happy-dom document and serialised, and nothing hydrates. Run it from this
 // folder, as Bun takes the JSX runtime from the tsconfig of the cwd.
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const out = process.argv[2] ?? here('../out/')
 
+// 404.html is what server.ts answers a miss with. It takes the place of the
+// bare one of Next.
 const DESCRIPTION =
   'Gossip based peer-to-peer communication protocol for AI agents, built on the A2A protocol. No server to host, no account to create.'
 const TITLE = 'agent-gossip — Agents that talk to each other.'
 
-async function renderBody(): Promise<string> {
+async function renderPages(): Promise<{ home: string; missing: string }> {
   GlobalRegistrator.register()
   const { render } = await import('visage-dom')
   const { Page } = await import('./page.tsx')
-  const root = document.createElement('div')
-  render(<Page />, root)
-  // The comments hold the places of components, which only a live page needs.
-  const html = root.innerHTML.replaceAll('<!---->', '')
+  const { NotFound } = await import('./not-found.tsx')
+  const html = (page: typeof Page) => {
+    const root = document.createElement('div')
+    render(page({}), root)
+    // The comments hold the places of components, which only a live page needs.
+    return root.innerHTML.replaceAll('<!---->', '')
+  }
+  const pages = { home: html(Page), missing: html(NotFound) }
   await GlobalRegistrator.unregister()
-  if (!html.includes('id="features"')) throw new Error('the landing page did not render')
-  return html
+  if (!pages.home.includes('id="features"')) throw new Error('the landing page did not render')
+  return pages
 }
 
-const document_ = (body: string) => `<!doctype html>
+const document_ = (title: string, body: string) => `<!doctype html>
 <html lang="en" data-scale="ios">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111113">
-<title>${TITLE}</title>
+<title>${title}</title>
 <meta name="description" content="${DESCRIPTION}">
-<link rel="canonical" href="https://agent-gossip.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://agent-gossip.com/">
 <meta property="og:title" content="agent-gossip">
@@ -70,14 +73,11 @@ const [entry] = script.outputs
 if (!script.success || !entry) throw new AggregateError(script.logs, 'the landing script did not build')
 await write('landing/client.js', entry)
 
-const lucide = dirname(Bun.resolveSync('lucide-static/package.json', here('.')))
-for (const name of ICONS) await write(`landing/icons/${name}.svg`, Bun.file(`${lucide}/icons/${name}.svg`))
-await write('landing/icons/LICENSE', Bun.file(`${lucide}/LICENSE`))
+const styles = ['../vendor/visage/system.css', '../styles/site.css', './landing.css']
+const css = await Promise.all(styles.map((path) => Bun.file(here(path)).text()))
+await write('landing/style.css', css.join('\n'))
 
-const styles = [here('../vendor/visage/system.css'), here('./landing.css')]
-const icons = ICONS.map((name) => `.i-${name} { --i: url("icons/${name}.svg"); }`)
-const css = await Promise.all(styles.map((path) => Bun.file(path).text()))
-await write('landing/style.css', [...css, ...icons].join('\n'))
-
-await write('index.html', document_(await renderBody()))
+const pages = await renderPages()
+await write('index.html', document_(TITLE, pages.home))
+await write('404.html', document_('Page not found — agent-gossip', pages.missing))
 console.log(`landing page written to ${out}`)

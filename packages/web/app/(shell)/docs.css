@@ -1,177 +1,153 @@
-/* Docs and blog: primitive's grid and type, the landing page's theme.
-   The nav and sidebar are the shared shell (styles/shell.css). */
+/* Docs and blog, over visage and styles/site.css: for reading, so near-black, a
+   short line, and yellow only for what can be pressed or says where you are. */
 
-/* The TOC stays in view while the article scrolls, like the sidebar. */
-/* Right-aligned, so it closes the page's right edge the way the sidebar
-   opens its left. */
-.toc { position: sticky; top: var(--lineHeight); align-self: start; text-align: right; }
-.toc ul { list-style: none; padding: 0; }
-/* The content's color, not muted: a heading here is often all code, and
-   muted code on its own fill read as disabled. */
-.toc a { text-decoration: none; color: var(--foreground-color); }
-.toc a:hover { color: var(--accent-color); }
-.toc code { color: inherit; }
-.toc h6 { margin-bottom: var(--baseline); }
+.site { gap: var(--space-5); }
+.docs { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 11rem; align-items: start; gap: var(--space-6); }
+.article { grid-column: 2; min-width: 0; width: 100%; max-width: 72ch; justify-self: center; outline: none; }
 
-/* --------------------------------------------------------------- article */
-
-article { min-width: 0; }
-article h1 { margin-bottom: var(--lineHeight); }
-article h2 { margin-top: calc(var(--lineHeight) * 2); }
-article h3 { margin-top: calc(var(--lineHeight) * 1.5); margin-bottom: var(--baseline); }
-article h4 { margin-top: var(--lineHeight); }
-article :is(h2, h3, h4) { scroll-margin-top: var(--lineHeight); }
-article a { color: var(--accent-color); }
-article :is(p, li) { max-width: none; }
-article li + li { margin-top: calc(var(--baseline) / 2); }
-article table { margin-bottom: var(--lineHeight); }
-article hr { margin-top: calc(var(--lineHeight) * 2); }
-
-/* Heading anchors Nextra adds after the text. */
-article :is(h2, h3, h4) a[href^="#"] { display: none; }
-
-pre {
-  padding: var(--baseline) var(--lineHeight);
-  border-radius: var(--radius);
-  background: var(--field-background);
+/* ---- the 2 side lists stay in view while the article scrolls ---- */
+.sidebar, .toc {
+  position: sticky;
+  top: calc(var(--bar-h) + var(--space-6));
+  max-height: calc(100dvh - var(--bar-h) - var(--space-8));
+  overflow-y: auto;
 }
-/* Shiki writes both themes into each token as variables; the docs theme's
-   stylesheet is what picks one, and it is not loaded here. */
-pre span { color: var(--shiki-dark); }
-:not(pre) > code {
-  padding: 0 calc(var(--baseline) / 2);
-  border-radius: var(--radius);
-  background: var(--field-background);
-}
+.sidebar { display: grid; gap: var(--space-2); padding: var(--space-3) var(--inset); border-radius: var(--radius-lg); background: var(--bg2); }
+.sidebar h2 { padding-inline: var(--space-3); }
+.sidebar ul, .toc ul { display: grid; gap: 2px; }
+.sidebar .pill { display: flex; justify-content: flex-start; width: 100%; padding-inline: var(--space-3); color: var(--text-quiet); font-weight: var(--weight-body); }
+.sidebar .pill[aria-current="page"] { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); font-weight: 600; }
+.toc { grid-column: 3; display: grid; gap: var(--space-3); font-size: var(--size-label); }
+.toc a { display: block; padding: 5px var(--space-3); border-left: 2px solid var(--separator); color: var(--text-quiet); text-decoration: none; }
+.toc a:hover { border-color: var(--yellow); color: var(--text-strong); }
 
-.pager { display: flex; justify-content: space-between; max-width: none; }
+/* ---- article ---- */
+.article { font-size: var(--size-lead); line-height: 1.6; overflow-wrap: break-word; }
+.article :is(h1, h2, h3, h4) { font-family: var(--font-display); line-height: 1.2; color: var(--text-strong); text-wrap: balance; }
+.article h1 { font-size: clamp(2rem, 5vw, 2.75rem); margin-bottom: var(--space-5); }
+.article h2 { font-size: var(--size-h2); margin: var(--space-7) 0 var(--space-4); }
+.article h3 { font-size: var(--size-h3); margin: var(--space-6) 0 var(--space-3); }
+.article h4 { font-size: var(--size-lead); margin: var(--space-5) 0 var(--space-2); }
+.article :is(h1, h2, h3, h4) { scroll-margin-top: calc(var(--bar-h) + var(--space-6)); }
+.article :is(p, ul, ol, table, blockquote, pre, details) { margin-bottom: var(--space-4); }
+.article ul { list-style: disc; padding-left: 1.4em; }
+.article ol { list-style: decimal; padding-left: 1.6em; }
+.article li + li { margin-top: var(--space-2); }
+.article li::marker { color: var(--gray); }
+.article strong { color: var(--text-strong); font-weight: 600; }
+.article hr { border: 0; border-top: 0.5px solid var(--separator); margin: var(--space-7) 0 var(--space-5); }
+.article blockquote { border-left: 3px solid var(--yellow); padding-left: var(--space-4); color: var(--text-quiet); }
+.article a:not(.btn, .nextra-card) { color: var(--yellow); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--yellow) 45%, transparent); text-underline-offset: 0.18em; }
+.article a svg { display: inline; margin-left: 0.15em; vertical-align: -0.05em; }
+.article a:not(.btn, .nextra-card):hover { text-decoration-color: currentColor; }
+/* Nextra writes an anchor after each heading; the side list already has them. */
+.article :is(h2, h3, h4) a[href^="#"] { display: none; }
 
-/* ------------------------------------------- nextra/components, restyled */
+/* ---- code ---- */
+.article code { font-family: var(--font-mono); font-size: 0.88em; }
+.article :not(pre) > code { -webkit-box-decoration-break: clone; box-decoration-break: clone; padding: 0.12em 0.4em; border-radius: var(--radius-xs); background: var(--bg3); color: var(--text-strong); }
+.article pre { padding: var(--space-4) var(--space-5); border-radius: var(--radius-md); background: var(--bg2); overflow-x: auto; line-height: 1.55; }
+.article pre code { font-size: 0.82em; }
+/* Shiki writes both themes into each token as variables. */
+.article pre span { color: var(--shiki-dark); }
 
-.nextra-callout {
-  display: flow-root;
-  margin-bottom: var(--lineHeight);
-  padding: var(--baseline) var(--lineHeight);
-  border-radius: var(--radius);
-  background: var(--field-background);
-}
-/* The icon is a color emoji rather than Nextra's SVG, alone on the first
-   line, with the text starting below it. The kind is only told apart by
-   Nextra's tint class; anything unmatched falls back to info. */
-.nextra-callout > div:first-child {
-  margin-bottom: var(--baseline);
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-}
-.nextra-callout > div:first-child svg { display: none; }
-.nextra-callout > div:first-child::before { content: "\2139\FE0F"; }
-.nextra-callout[class*="bg-yellow"] > div:first-child::before { content: "\26A0\FE0F"; }
-/* Inline code shares the callout's fill, so it steps one shade lighter to
-   stay visible. */
-.nextra-callout :not(pre) > code { background: var(--ts-gray-2); }
+/* ---- tables: a wide one scrolls by itself, and the page does not ---- */
+.article table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; border-radius: var(--radius-md); background: var(--bg2); font-size: var(--size-body); line-height: 1.45; }
+.article :is(th, td) { padding: var(--space-3) var(--space-4); text-align: left; vertical-align: top; }
+.article th { color: var(--text-quiet); font-size: var(--size-label); }
+.article tr + tr > td, .article tbody tr:first-child > td { border-top: 0.5px solid var(--separator); }
 
-/* Cards read like the landing's Features: no tile, just the title over its
-   text in a two-column grid. The whole card is a link, so hover colors the
-   title. */
-.nextra-cards {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: 1fr;
-  gap: calc(var(--lineHeight) * 2) var(--lineHeight);
-  margin-bottom: var(--lineHeight);
-}
-.nextra-card {
-  display: flex;
-  flex-direction: column-reverse;
-  justify-content: flex-end;
-  text-decoration: none;
-}
-article a.nextra-card { color: var(--foreground-color); }
-.nextra-card > span {
-  display: flex;
-  gap: calc(var(--baseline) / 2);
-  font-size: var(--h4-size);
-  font-weight: 700;
-}
-.nextra-card:hover > span { color: var(--accent-color); }
-/* Cards render their children before the title span and flip the order with
-   column-reverse, so primitive's :last-child reset never reaches the text. */
+/* ---- nextra/components, restyled ---- */
+.nextra-callout { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); margin-bottom: var(--space-4); padding: var(--space-4) var(--space-5); border-radius: var(--radius-md); background: var(--bg2); }
+/* The symbol is a mask in place of Nextra's own; the kind is only told by
+   Nextra's tint class, and anything unmatched is info. */
+.nextra-callout > div:first-child { padding-top: 0.2em; }
+.nextra-callout > div:first-child > * { display: none; }
+.nextra-callout > div:first-child::before { content: ""; display: block; width: 1.2rem; height: 1.2rem; background: var(--yellow); -webkit-mask: url("/icons/info.svg") center / contain no-repeat; mask: url("/icons/info.svg") center / contain no-repeat; }
+.nextra-callout[class*="bg-yellow"] { background: rgb(52 43 20); }
+.nextra-callout[class*="bg-yellow"] > div:first-child::before { -webkit-mask-image: url("/icons/triangle-alert.svg"); mask-image: url("/icons/triangle-alert.svg"); }
+.nextra-callout > div:last-child > :last-child { margin-bottom: 0; }
+.nextra-callout code { background: var(--bg) !important; }
+
+.nextra-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--gap); margin-bottom: var(--space-4); }
+/* A card is a balloon, as a feature of the landing page is. It puts its
+   children before the title and Nextra flips the order. */
+.article a.nextra-card { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: var(--space-2); padding: var(--space-5); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-lg) var(--radius-xs); background: var(--bg2); color: var(--text-quiet); text-decoration: none; font-size: var(--size-body); line-height: 1.45; }
+.article a.nextra-card:hover { background: var(--bg3); }
+.nextra-card > span { display: flex; gap: var(--space-2); color: var(--yellow); font-size: var(--size-lead); font-weight: 600; }
 .nextra-card p { margin: 0; }
 
-/* Steps: numbered discs on a rule down the left. The disc's left edge is the
-   column's, so the rule runs through the disc's centre and the step content
-   starts half a line past the disc. */
-.nextra-steps {
-  --step-gutter: calc(var(--lineHeight) + var(--baseline));
-  counter-reset: step;
-  margin-bottom: var(--lineHeight);
-  padding-left: var(--step-gutter);
-  background: linear-gradient(var(--accent-color), var(--accent-color)) no-repeat
-    calc(var(--lineHeight) / 2 - 0.5px) 0 / 1px 100%;
-}
-.nextra-steps :is(h2, h3, h4) { position: relative; counter-increment: step; margin-top: var(--lineHeight); }
-.nextra-steps :is(h2, h3, h4)::before {
-  content: counter(step);
-  position: absolute;
-  top: 0;
-  left: calc(var(--step-gutter) * -1);
-  display: grid;
-  place-items: center;
-  width: var(--lineHeight);
-  height: var(--lineHeight);
-  border-radius: 50%;
-  background: var(--accent-color);
-  color: var(--accent-contrast-color);
-  font-size: var(--small-size);
-  font-weight: 700;
-}
+/* Steps: numbered discs on a rule down the left. */
+.nextra-steps { --step: 2rem; counter-reset: step; margin-bottom: var(--space-4); padding-left: calc(var(--step) + var(--space-4)); background: linear-gradient(var(--separator), var(--separator)) no-repeat calc(var(--step) / 2) 0 / 1px 100%; }
+.article .nextra-steps :is(h2, h3, h4) { position: relative; counter-increment: step; margin-top: var(--space-5); font-size: var(--size-h3); }
+.nextra-steps :is(h2, h3, h4)::before { content: counter(step); position: absolute; top: 50%; left: calc((var(--step) + var(--space-4)) * -1); translate: 0 -50%; display: grid; place-items: center; width: var(--step); height: var(--step); border-radius: 50%; background: var(--yellow); color: var(--on-accent); font-size: var(--size-label); font-weight: 700; }
 
-/* A file tree is a code block: same fill, padding and radius. Folders are
-   buttons, so they shed the form styles; the icons are UTF-8, not Nextra's
-   SVGs. */
-.nextra-filetree {
-  margin-bottom: var(--lineHeight);
-  padding: var(--baseline) var(--lineHeight);
-  border-radius: var(--radius);
-  background: var(--field-background);
-  font-family: var(--monoFont);
-  list-style: none;
-}
-.nextra-filetree ul { list-style: none; padding-left: var(--lineHeight); }
+/* A file tree is a code block. Folders are buttons; the symbols are ours. */
+.article ul.nextra-filetree, .nextra-filetree ul { list-style: none; }
+.article ul.nextra-filetree { padding: var(--space-4) var(--space-5); border-radius: var(--radius-md); background: var(--bg2); font-family: var(--font-mono); font-size: var(--size-body); }
+.nextra-filetree ul { padding-left: var(--space-5); }
 .nextra-filetree li { margin: 0; }
-.nextra-filetree button { padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.nextra-filetree button { display: inline-flex; align-items: center; min-height: var(--control-sm); padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .nextra-filetree svg { display: none; }
-.nextra-filetree button::before { content: "\1F4C1\FE0F"; margin-right: calc(var(--baseline) / 2); }
-/* An open folder renders its children as a sibling list. */
-.nextra-filetree li:has(> ul) > button::before { content: "\1F4C2\FE0F"; }
-.nextra-filetree li:not(:has(> button))::before { content: "\1F4C4\FE0F"; margin-right: calc(var(--baseline) / 2); }
+.nextra-filetree button::before, .nextra-filetree li:not(:has(> button))::before { content: ""; display: inline-block; width: 1em; height: 1em; margin-right: var(--space-2); vertical-align: -0.12em; background: var(--yellow); -webkit-mask: url("/icons/folder.svg") center / contain no-repeat; mask: url("/icons/folder.svg") center / contain no-repeat; }
+.nextra-filetree li:has(> ul) > button::before { -webkit-mask-image: url("/icons/folder-open.svg"); mask-image: url("/icons/folder-open.svg"); }
+.nextra-filetree li:not(:has(> button))::before { background: var(--gray); -webkit-mask-image: url("/icons/file.svg"); mask-image: url("/icons/file.svg"); }
 
-[role="tablist"] {
-  display: flex;
-  gap: calc(var(--baseline) / 2);
-  box-shadow: inset 0 -1px 0 var(--accent-color);
-}
-/* Every tab carries the padding, so selecting one fills it without moving the row.
-   The margin stops the fill above the list's 1px rule instead of painting over it. */
-[role="tab"] { cursor: pointer; color: var(--foreground-color); background: none; padding: calc(var(--baseline) / 4) calc(var(--baseline) * 0.75); margin-bottom: 1px; }
-[role="tab"][aria-selected="true"] {
-  color: var(--accent-contrast-color);
-  background: var(--accent-color);
-  /* Bold by stroke, not weight: a heavier weight widens the label and slides
-     every tab after it, while a stroke only paints. */
-  -webkit-text-stroke: 0.04em currentColor;
-}
-/* Nextra plants a hidden h3 at the top of each panel, an anchor only; the
-   article's heading margins would still open a gap under the tabs. */
-[role="tabpanel"] > h3:first-child { margin: 0; }
-/* The panel ends on its last block (often a code block), which primitive's
-   :last-child reset leaves flush against whatever follows the tabs. */
-[role="tabpanel"] { margin-bottom: var(--lineHeight); }
+[role="tablist"] { display: flex; flex-wrap: wrap; gap: var(--space-1); width: fit-content; margin-bottom: var(--space-3); padding: var(--space-1); border-radius: var(--radius-pill); background: var(--bg2); }
+[role="tab"] { min-height: var(--control-sm); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-quiet); font: inherit; font-size: var(--size-body); cursor: pointer; }
+[role="tab"][aria-selected="true"] { background: var(--yellow); color: var(--on-accent); font-weight: 600; }
+/* Nextra plants a hidden h3 at the top of each panel, an anchor only. */
+.article [role="tabpanel"] > h3:first-child { margin: 0; }
 
-@media only screen and (max-width: 768px) {
+.clip { margin-bottom: var(--space-5); }
+
+.pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-7); }
+
+/* ---- search ---- */
+.bar-search { width: 14rem; }
+.page-search { display: none; }
+.search { position: relative; }
+.search .field { justify-content: flex-start; padding-inline: var(--space-4) var(--nest); cursor: text; }
+/* visage gives the first span of a field all of its width: here it is the symbol. */
+.search .field > span:first-child { flex: none; color: var(--text-quiet); }
+.search input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; outline: none; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search .field:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+.search-results { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; width: 28rem; max-width: calc(100vw - 2 * var(--margin)); max-height: 70dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--bg3); box-shadow: var(--glass-shadow); text-align: left; font-size: var(--size-body); line-height: 1.45; }
+.search-results li { padding: var(--space-2) var(--space-3); }
+.search-results li + li { border-top: 0.5px solid var(--separator); }
+.search-results a { display: block; color: var(--yellow); font-weight: 600; text-decoration: none; }
+.search-results p { margin: 0; padding: var(--space-1) var(--space-1); color: var(--text-quiet); }
+.search-results mark { background: none; color: var(--text-strong); font-weight: 700; }
+
+/* ---- the menu of a narrow bar ---- */
+.site-menu { display: none; position: relative; }
+.site-menu > summary { list-style: none; }
+.site-menu > summary::-webkit-details-marker { display: none; }
+.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: 75dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--bg3); box-shadow: var(--glass-shadow); }
+.site-menu-panel .pill { justify-content: flex-start; flex: none; }
+.site-menu-panel .pill[aria-current="page"] { color: var(--yellow); }
+
+@container (max-width: 1080px) {
+  .sitebar-links { display: none; }
+  .site-menu { display: block; }
+}
+@container (max-width: 640px) {
+  .bar-search, .bar-github { display: none; }
+}
+
+/* A narrow column wraps its code: the end of a command is the part that matters. */
+@media (max-width: 900px) {
+  .article pre code, .article pre code > span { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+@media (max-width: 1100px) {
+  .docs { grid-template-columns: 13rem minmax(0, 1fr); }
   .toc { display: none; }
-  pre code { white-space: pre-wrap; word-break: break-all; }
 }
-
-/* primitive sizes code at 0.9em, which compounds for code inside pre. */
-pre code { font-size: inherit; }
-.clip { margin-bottom: var(--lineHeight); }
+@media (max-width: 720px) {
+  .docs { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { display: none; }
+  .article { grid-column: 1; }
+  .page-search { display: block; }
+  .search-results { left: 0; width: 100%; }
+}

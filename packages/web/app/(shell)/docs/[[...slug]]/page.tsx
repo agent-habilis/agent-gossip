@@ -1,7 +1,8 @@
 import { notFound } from 'next/navigation'
 import { importPage } from 'nextra/pages'
 
-import { RELEASES, SideNav, SiteNav } from '@/components/Shell'
+import { Search } from '@/components/Search'
+import { RELEASES, SideNav, SiteFooter, SiteNav } from '@/components/Shell'
 import meta from '@/content/docs/_meta'
 
 const BASE = '/docs'
@@ -40,42 +41,51 @@ export default async function DocsPage(props: Props) {
   const next = PAGES[index + 1]
   const headings = (toc as TocItem[]).filter((item) => item.depth === 2)
 
+  const items = [
+    ...PAGES.map((page) => ({ href: href(page.slug), label: page.title, current: page.slug === current })),
+    { href: RELEASES, label: 'Changelog', external: true },
+  ]
+
   return (
-    <>
-      <SiteNav current="docs" />
+    <div className="site">
+      <SiteNav search items={items} />
 
-      <div className="p-grid docs">
-        <SideNav
-          title="Docs"
-          items={[
-            ...PAGES.map((page) => ({ href: href(page.slug), label: page.title, current: page.slug === current })),
-            { href: RELEASES, label: 'Changelog', external: true },
-          ]}
-        />
+      {/* Its own place on a narrow screen, where the bar has no room for it. */}
+      <div className="page-search">
+        <Search />
+      </div>
 
-        <article data-span="4-9" data-span-s="row" data-pagefind-body>
-          <MDXContent {...props} />
+      <div className="docs">
+        <SideNav title="Docs" items={items} />
 
-          <hr />
-          <p className="pager">
+        <main id="main" className="article" tabIndex={-1}>
+          <article data-pagefind-body>
+            <MDXContent {...props} />
+          </article>
+
+          <nav className="pager" aria-label="Pages">
             {prev ? (
-              <a className="p-button" data-variant="outline" href={href(prev.slug)}>
-                ← {prev.title}
+              <a className="btn btn--lg" href={href(prev.slug)}>
+                <span className="i i-arrow-left" aria-hidden="true" />
+                {prev.title}
               </a>
             ) : (
               <span />
             )}
             {next && (
-              <a className="p-button" data-variant="accent" data-icon="→" href={href(next.slug)}>
+              <a className="btn btn--primary btn--lg" href={href(next.slug)}>
                 {next.title}
+                <span className="i i-arrow-right" aria-hidden="true" />
               </a>
             )}
-          </p>
-        </article>
+          </nav>
+        </main>
 
         {headings.length > 0 && (
-          <aside className="toc" data-span="10.." data-span-s="row">
-            <h6>On this page</h6>
+          <nav className="toc" aria-labelledby="h-toc">
+            <h2 className="eyebrow" id="h-toc">
+              On this page
+            </h2>
             <ul>
               {headings.map((item) => (
                 <li key={item.id}>
@@ -83,9 +93,11 @@ export default async function DocsPage(props: Props) {
                 </li>
               ))}
             </ul>
-          </aside>
+          </nav>
         )}
       </div>
-    </>
+
+      <SiteFooter />
+    </div>
   )
 }

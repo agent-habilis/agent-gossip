@@ -32,7 +32,6 @@
     "@types/node": "^26.5.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "lucide-static": "^1.97.0",
     "pagefind": "^1.5.2",
     "typescript": "^5.9.3"
   }

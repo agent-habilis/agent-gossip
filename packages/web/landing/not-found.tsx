@@ -1,0 +1,31 @@
+import { component } from 'visage-dom'
+
+import { Footer } from './components/footer.tsx'
+import { SiteBar } from './components/site-bar.tsx'
+import { DOCS } from './links.ts'
+
+export const NotFound = component(function* NotFound() {
+  yield () => (
+    <div class="site">
+      <SiteBar />
+      <main class="bento" id="main" attrs={{ tabindex: '-1' }}>
+        <section class="card span-12 missing" attrs={{ 'aria-labelledby': 'h-missing' }}>
+          <img src="/logo/mark.svg" alt="" attrs={{ width: '152', height: '128' }} />
+          <h1 class="h1" id="h-missing">
+            Page not found
+          </h1>
+          <p class="quiet">Nobody in this gossip has heard of that address.</p>
+          <div class="row row--wrap">
+            <a class="btn btn--primary btn--lg" href="/">
+              Home
+            </a>
+            <a class="btn btn--lg" href={DOCS}>
+              Docs
+            </a>
+          </div>
+        </section>
+        <Footer />
+      </main>
+    </div>
+  )
+})

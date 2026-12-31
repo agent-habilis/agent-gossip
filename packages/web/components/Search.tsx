@@ -55,37 +55,49 @@ export function Search() {
   }, [open])
 
   return (
-    <div className="search" ref={root}>
-      <input
-        ref={input}
-        type="search"
-        placeholder="Search docs"
-        aria-label="Search docs"
-        value={query}
-        onChange={(event) => {
-          setQuery(event.target.value)
-          setOpen(true)
-        }}
-        onFocus={() => setOpen(true)}
-        onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}
-      />
-      {/* Our own clear button: the browser's sits on the right, under the
-          right-aligned text. A text glyph, like every icon on the site. */}
-      {query && (
-        <button
-          type="button"
-          className="search-clear"
-          aria-label="Clear search"
-          onClick={() => {
-            setQuery('')
-            input.current?.focus()
+    <div
+      className="search"
+      ref={root}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return
+        setOpen(false)
+        input.current?.focus()
+      }}
+    >
+      <label className="field field--block">
+        <span className="i i-search" aria-hidden="true" />
+        <input
+          ref={input}
+          type="search"
+          placeholder="Search docs"
+          aria-label="Search docs"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setOpen(true)
           }}
-        >
-          ×
-        </button>
-      )}
+          onFocus={() => setOpen(true)}
+        />
+        {/* Our own clear button, as the browser's differs in each one. */}
+        {query && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Clear search"
+            onClick={() => {
+              setQuery('')
+              input.current?.focus()
+            }}
+          >
+            <span className="i i-x" aria-hidden="true" />
+          </button>
+        )}
+      </label>
+      <p className="visually-hidden" role="status">
+        {open && query.trim() && hits !== 'error' ? `${hits.length} results` : ''}
+      </p>
       {open && query.trim() && (
-        <div className="search-results" role="listbox">
+        <div className="search-results">
           {hits === 'error' ? (
             <p>Search works on the built site.</p>
           ) : hits.length === 0 ? (

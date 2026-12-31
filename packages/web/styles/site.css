@@ -1,0 +1,60 @@
+/* agent-gossip over visage (vendor/visage/system.css): yellow and near-black in
+   place of the system blue. What every page shares: the landing page, the docs,
+   the blog and the 404 page. Overrides only: the vendored copy stays as it is
+   upstream. */
+
+:root {
+  --yellow: rgb(255 208 0);
+  --amber: rgb(178 123 2);
+  --bg: rgb(17 17 19);
+  --bg2: rgb(30 30 33);
+  --bg3: rgb(46 46 50);
+  --accent: var(--yellow);
+  --on-accent: rgb(23 23 26);
+  --focus: var(--yellow);
+  --label2: rgb(235 235 245 / 0.68);
+}
+::selection { background: var(--yellow); color: var(--on-accent); }
+
+html { scroll-behavior: smooth; scroll-padding-top: 96px; }
+.site { --pad: 32px; }
+.sitebar { container-type: inline-size; }
+.brand-mark { width: 38px; height: 32px; }
+@container (max-width: 640px) { .sitebar-links { display: none; } }
+a:not([class]) { color: var(--yellow); text-underline-offset: 0.15em; }
+
+/* ---- footer ---- */
+.site-footer { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-6); margin-top: var(--space-7); }
+.footer-icon { width: 72px; height: 72px; }
+.foot-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; }
+}
+
+/* Lucide symbols (public/icons/), in the place of visage's SF Symbols. */
+.i-arrow-left { --i: url("/icons/arrow-left.svg"); }
+.i-arrow-right { --i: url("/icons/arrow-right.svg"); }
+.i-arrow-up-right { --i: url("/icons/arrow-up-right.svg"); }
+.i-brain { --i: url("/icons/brain.svg"); }
+.i-check { --i: url("/icons/check.svg"); }
+.i-copy { --i: url("/icons/copy.svg"); }
+.i-database { --i: url("/icons/database.svg"); }
+.i-file { --i: url("/icons/file.svg"); }
+.i-folder { --i: url("/icons/folder.svg"); }
+.i-folder-open { --i: url("/icons/folder-open.svg"); }
+.i-info { --i: url("/icons/info.svg"); }
+.i-key-round { --i: url("/icons/key-round.svg"); }
+.i-lock { --i: url("/icons/lock.svg"); }
+.i-map-pin { --i: url("/icons/map-pin.svg"); }
+.i-menu { --i: url("/icons/menu.svg"); }
+.i-monitor-smartphone { --i: url("/icons/monitor-smartphone.svg"); }
+.i-network { --i: url("/icons/network.svg"); }
+.i-play { --i: url("/icons/play.svg"); }
+.i-plug { --i: url("/icons/plug.svg"); }
+.i-puzzle { --i: url("/icons/puzzle.svg"); }
+.i-search { --i: url("/icons/search.svg"); }
+.i-trending-up { --i: url("/icons/trending-up.svg"); }
+.i-triangle-alert { --i: url("/icons/triangle-alert.svg"); }
+.i-x { --i: url("/icons/x.svg"); }
