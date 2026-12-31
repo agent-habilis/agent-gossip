@@ -129,6 +129,8 @@ struct Seen {
     /// When it started, in seconds since the screen opened.
     started: i64,
     heard: Duration,
+    /// The nicknames of the sender and the worker, for the log of a task whose party left.
+    names: (String, String),
 }
 
 /// What one round cannot tell: the order of the members, when they came, and the log.
@@ -324,10 +326,6 @@ impl LiveTopology {
         let mut rows = Vec::new();
         self.lines_of.clear();
         for (key, told) in live_task::merged(&replies.telemetry) {
-            let member = |of: &str| self.index_of(of).filter(|index| *index != 0);
-            let (Some(sender), Some(worker)) = (member(&key.sender), member(&key.worker)) else {
-                continue;
-            };
             let claim = told.claim;
             if !claim.is_ended() && self.has_seen_end(&key, moment) {
                 continue;
@@ -339,6 +337,11 @@ impl LiveTopology {
                 claim,
                 label: label.as_str(),
                 teller: told.teller,
+            };
+            let member = |of: &str| self.index_of(of).filter(|index| *index != 0);
+            let (Some(sender), Some(worker)) = (member(&key.sender), member(&key.worker)) else {
+                self.log_departed(&key, &news, moment);
+                continue;
             };
             let started = if self.is_denied(&key, told.teller, replies) {
                 let age = claim.row().age_secs;
@@ -362,6 +365,13 @@ impl LiveTopology {
         rows.sort_by(|left, right| left.0.cmp(&right.0));
         rows.truncate(TASKS_SHOWN);
         rows.into_iter().map(|(_, task)| task).collect()
+    }
+
+    /// A task with a party that left has no card for a row, and the log still tells how it ended.
+    fn log_departed(&mut self, key: &LiveTask, task: &Told<'_>, moment: &Moment) {
+        if task.claim.is_ended() && self.tasks_seen.contains_key(key) {
+            self.log_task(key, task, moment);
+        }
     }
 
     /// Follow one task, log what is new about it, and give when it started.
@@ -417,13 +427,20 @@ impl LiveTopology {
         let elapsed = moment.elapsed.as_secs();
         let age = claim.row().age_secs;
         let detail = task.label;
-        let line = |actor: &str, other: &str, kind, action| Line {
-            clock: moment.clock.clone(),
-            kind,
-            subject: self.subject_of(actor),
-            other: Some(self.subject_of(other)),
-            action,
-            detail: detail.to_owned(),
+        let (sender, worker) = self.parties(key);
+        let line = |actor: &str, other: &str, kind, action| {
+            let subject = |of: &str| Subject {
+                key: of.to_owned(),
+                nickname: if of == key.sender { &sender } else { &worker }.clone(),
+            };
+            Line {
+                clock: moment.clock.clone(),
+                kind,
+                subject: subject(actor),
+                other: Some(subject(other)),
+                action,
+                detail: detail.to_owned(),
+            }
         };
         let (started, news) = match self.tasks_seen.get(key) {
             None => {
@@ -450,6 +467,7 @@ impl LiveTopology {
             weight,
             started,
             heard: moment.elapsed,
+            names: (sender, worker),
         };
         self.tasks_seen.insert(key.clone(), seen);
         (started, news)
@@ -468,6 +486,18 @@ impl LiveTopology {
         for (_, key) in oldest.into_iter().take(over) {
             self.tasks_seen.remove(&key);
         }
+    }
+
+    /// The nicknames of the sender and the worker of a task. One that left keeps the one that it
+    /// had.
+    fn parties(&self, key: &LiveTask) -> (String, String) {
+        let seen = self.tasks_seen.get(key).map(|seen| seen.names.clone());
+        let (sender, worker) = seen.unwrap_or_default();
+        let name = |of: &str, kept: String| {
+            let member = self.members.iter().find(|member| member.key == of);
+            member.map_or(kept, |member| member.nickname.clone())
+        };
+        (name(&key.sender, sender), name(&key.worker, worker))
     }
 
     fn subject_of(&self, key: &str) -> Subject {
@@ -1209,6 +1239,32 @@ mod tests {
         let snapshot = tracker().snapshot(&replies, &at(20));
         let watching: Vec<bool> = snapshot.peers.iter().map(|peer| peer.is_observer).collect();
         assert_eq!(watching, [true, true, false], "the viewer, carl and dora");
+    }
+
+    #[test]
+    fn the_log_tells_how_the_task_of_a_member_that_left_ended() {
+        let mut tracker = tracker();
+        let mut sent = told(CARL, "sender", "TASK_STATE_WORKING", 1);
+        let mut work = told(DORA, "worker", "TASK_STATE_WORKING", 1);
+        sent["label"] = "count the files".into();
+        work["label"] = "count the files".into();
+        let mut both = asked((&json!([work]), &[]), (&json!([sent]), &[]));
+        tracker.snapshot(&both, &at(20));
+        // Dora, who gave the task, leaves, and carl ends it.
+        work["state"] = "TASK_STATE_CANCELED".into();
+        both.peers = json!({"peers": [row("carl", CARL, "udp")]});
+        both.telemetry.remove(DORA);
+        let carl = json!({"tasks": [work], "links": []});
+        let carl = serde_json::from_value(carl).expect("a report");
+        both.telemetry.insert(CARL.to_owned(), carl);
+        let snapshot = tracker.snapshot(&both, &at(25));
+        assert!(snapshot.tasks.is_empty(), "no card stands for dora");
+        let ended = snapshot.log.iter().find(|event| event.action == "canceled");
+        assert_eq!(
+            ended.map(|event| (&event.actor, event.detail.as_str())),
+            Some((&Actor::Gone("dora".to_owned()), "count the files")),
+            "the sender cancels, and it is named though it is gone"
+        );
     }
 
     #[test]
