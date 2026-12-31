@@ -5,12 +5,12 @@ use habilis_network::protocol::{JoinTarget, Nickname, Password};
 use n0_future::time::{self, Instant};
 use serde_json::{Value, json};
 
-
 fn id_of(receipt: &str) -> String {
-    let receipt: Value = serde_json::from_str(receipt).expect("a receipt is JSON");
+    let receipt: Value =
+        serde_json::from_str(receipt).expect("the node writes each receipt as JSON");
     receipt["id"]
         .as_str()
-        .expect("a receipt names its message")
+        .expect("each accepted message has an id")
         .to_owned()
 }
 
@@ -99,6 +99,50 @@ impl Tab {
     }
 }
 
+#[tokio::test]
+async fn the_read_of_the_page_gives_a_chat_body_beside_its_line() {
+    let tab = Tab::alone().await;
+    let id = tab
+        .broadcast("beside me")
+        .await
+        .expect("a room with no peer keeps a message for the next one");
+
+    let read = tab
+        .commands
+        .peek(Some(0))
+        .await
+        .expect("the node runs until the tab leaves");
+    let events: Vec<Value> =
+        serde_json::from_str(&read.events).expect("the page reads them with JSON.parse");
+    let line = events
+        .iter()
+        .find(|event| event["id"] == id.as_str())
+        .expect("the author sees its own message");
+
+    let at = line["body_at"]
+        .as_u64()
+        .expect("a chat line has body_at in place of its body");
+    let at = usize::try_from(at).expect("a list of this test is short");
+    assert_eq!(
+        read.bodies[at], "beside me",
+        "the body is at the place that the line names"
+    );
+    for field in ["body", "display", "message"] {
+        assert!(
+            line.get(field).is_none(),
+            "{field} holds the body again: {line}"
+        );
+    }
+    assert_eq!(line["self"], true, "the line says whose it is: {line}");
+    assert_eq!(line["type"], "broadcast", "the line says its kind: {line}");
+    let again = tab
+        .commands
+        .peek(Some(0))
+        .await
+        .expect("the node runs until the tab leaves");
+    assert_eq!(again.bodies, read.bodies, "a peek marks nothing read");
+}
+
 #[test]
 fn an_identity_never_prints_its_password() {
     let mut identity = PageIdentity::default();
@@ -132,8 +176,10 @@ async fn a_line_that_is_no_command_says_so() {
 
     let answer = tab.commands.run("{\"command\":\"dance\"}").await;
 
-    let answer: Value = serde_json::from_str(&answer).expect("an answer is JSON");
-    let reason = answer["error"].as_str().expect("there is no such command");
+    let answer: Value = serde_json::from_str(&answer).expect("the node writes each answer as JSON");
+    let reason = answer["error"]
+        .as_str()
+        .expect("the node refuses a command that it does not know");
     assert!(reason.starts_with("not a command: "), "got {reason}");
 }
 
@@ -167,7 +213,7 @@ async fn a_private_message_is_received_and_kept() {
     let deadline = Instant::now() + WAIT;
     let id = loop {
         let answer: Value = serde_json::from_str(&first.commands.run(&line).await)
-            .expect("an answer is JSON");
+            .expect("the node writes each answer as JSON");
         if let Some(id) = answer["id"].as_str() {
             break id.to_owned();
         }

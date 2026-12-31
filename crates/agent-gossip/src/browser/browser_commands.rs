@@ -1,11 +1,12 @@
 use habilis_network::protocol::{MeshId, MeshName, MessageBody, Nickname};
 use tokio::sync::{mpsc, oneshot};
 
+use super::page_peek::PagePeek;
 use super::page_tool::PageTool;
 use super::tool_reply::ToolReply;
 use crate::a2a::ipc_command::IpcCommand;
-use crate::a2a::page_reply;
 use crate::a2a::session_request::SessionRequest;
+use crate::a2a::{page_reply, surfaced_event};
 
 /// Sends the commands of a page to its node.
 #[derive(Clone, Debug)]
@@ -51,6 +52,25 @@ impl BrowserCommands {
             Ok(command) => self.dispatch(command).await,
             Err(error) => page_reply::json_error(&why_refused(line, &error)),
         }
+    }
+
+    /// What is past `after`, or past the cursor of the node, for the page's own reader, which
+    /// marks nothing read: the JSON array of the events, with each chat body out of its line and
+    /// in the list beside it, at the line's `body_at`.
+    ///
+    /// # Errors
+    /// The node is gone.
+    pub async fn peek(&self, after: Option<u64>) -> Result<PagePeek, String> {
+        let (response, answer) = oneshot::channel();
+        let request = SessionRequest::PagePeek { after, response };
+        if self.sender.send(request).await.is_err() {
+            return Err("this client has left the gossip".to_owned());
+        }
+        let batch = answer
+            .await
+            .map_err(|_| "this client left the gossip before it answered".to_owned())?;
+        let (events, bodies) = surfaced_event::render_beside_bodies(&batch);
+        Ok(PagePeek { events, bodies })
     }
 
     /// Broadcast `text` for the person at the page. The answer is the JSON `{id}`, with

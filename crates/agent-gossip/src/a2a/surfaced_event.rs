@@ -510,6 +510,38 @@ pub(crate) struct PollWaiter {
 /// events that are missing, not one of them — so a reader advancing `--after`
 /// off the highest returned `seq` ignores it naturally.
 pub(crate) fn render_poll_array(batch: &PollBatch) -> String {
+    render_lines(batch, |item| {
+        crate::emission::surfaced_event_json(item.seq, &item.event)
+    })
+}
+
+/// [`render_poll_array`] with each chat body out of its line, in a list beside the array (see
+/// `chat_line_beside_body`).
+#[cfg(not(feature = "host"))]
+pub(crate) fn render_beside_bodies(batch: &PollBatch) -> (String, Vec<String>) {
+    let mut bodies = Vec::new();
+    let events =
+        render_lines(
+            batch,
+            |item| match crate::emission::simple_event::chat_line_beside_body(
+                item.seq,
+                &item.event,
+                bodies.len(),
+            ) {
+                Some((line, body)) => {
+                    bodies.push(body);
+                    Some(line)
+                }
+                None => crate::emission::surfaced_event_json(item.seq, &item.event),
+            },
+        );
+    (events, bodies)
+}
+
+fn render_lines(
+    batch: &PollBatch,
+    mut line_of: impl FnMut(&SurfacedEvent) -> Option<String>,
+) -> String {
     let mut lines: Vec<String> = Vec::with_capacity(batch.events.len() + 1);
     if let Some(missed_before) = batch.missed_before {
         let lost = batch
@@ -528,7 +560,7 @@ pub(crate) fn render_poll_array(batch: &PollBatch) -> String {
     }
     let shown = batch.shown_through.unwrap_or(0);
     lines.extend(batch.events.iter().filter_map(|item| {
-        let line = crate::emission::surfaced_event_json(item.seq, &item.event)?;
+        let line = line_of(item)?;
         // Each line is a JSON object, so the flag goes in after its opening brace.
         Some(match line.strip_prefix('{') {
             Some(rest) if item.seq <= shown => format!(r#"{{"repeat":true,{rest}"#),

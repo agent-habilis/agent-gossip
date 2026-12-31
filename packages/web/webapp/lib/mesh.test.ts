@@ -20,6 +20,15 @@ class FakePeer {
     FakePeer.commands.push(line)
     return JSON.stringify(FakePeer.events)
   }
+  static bodies: string[] = []
+  static peeked: (number | undefined)[] = []
+  /** The read of the page: the events as JSON, the chat bodies beside them. */
+  peek = async (after?: number) => {
+    FakePeer.peeked.push(after)
+    const events = FakePeer.events
+    if (!Array.isArray(events)) throw (events as { error: string }).error
+    return { events: JSON.stringify(events), bodies: FakePeer.bodies }
+  }
   static tools: string[][] = []
   static reply: { answer: string; confirm?: string } = { answer: '{"ok":true,"id":"sent-id"}' }
   /** What a long read waits for. */
@@ -194,21 +203,17 @@ test('a peer can take the session of the agent tools back', async () => {
 test('a read peeks, and counts the events that are no message of the room', async () => {
   FakePeer.events = [
     { event: 'gap', missed_before: 3 },
-    { seq: 4, event: 'message', type: 'broadcast', author: 'ann', body: 'hi' },
+    { seq: 4, event: 'message', type: 'broadcast', author: 'ann', body_at: 0 },
     { seq: 5, event: 'message', type: 'msg', author: 'ann', body: 'psst' },
     { seq: 6, event: 'message', type: 'presence', author: 'bob' },
   ]
+  FakePeer.bodies = ['hi']
   const room = await joinMesh('mesh-l')
-  FakePeer.commands.length = 0
+  FakePeer.peeked.length = 0
 
   const read = await room.read(2)
 
-  expect(JSON.parse(FakePeer.commands[0]!)).toEqual({
-    command: 'poll',
-    mesh: 'mesh-l',
-    after: 2,
-    peek: true,
-  })
+  expect(FakePeer.peeked).toEqual([2])
   expect(read).toEqual({
     messages: [{ seq: 4, from: 'ann', kind: 'broadcast', text: 'hi' }],
     cursor: 6,

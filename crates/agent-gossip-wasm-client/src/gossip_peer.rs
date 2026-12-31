@@ -165,6 +165,25 @@ impl GossipPeer {
         future_to_promise(async move { Ok(commands.run(&line).await.into()) })
     }
 
+    /// What is past `after` for the page's own reader, which marks nothing read. The promise
+    /// gives `{events, bodies}`: the JSON array of the events, and the chat bodies out of their
+    /// lines, so that a large one is not written and read as JSON. It rejects when the node is
+    /// gone.
+    pub fn peek(&self, after: Option<u32>) -> Promise {
+        let commands = self.commands.clone();
+        future_to_promise(async move {
+            let read = commands
+                .peek(after.map(u64::from))
+                .await
+                .map_err(|reason| JsValue::from_str(&reason))?;
+            let bodies: Array = read.bodies.into_iter().map(JsValue::from).collect();
+            let reply = Object::new();
+            Reflect::set(&reply, &"events".into(), &read.events.into())?;
+            Reflect::set(&reply, &"bodies".into(), &bodies)?;
+            Ok(reply.into())
+        })
+    }
+
     /// Run 1 tool of the MCP server, with its arguments as JSON. The promise gives `{answer}`, the
     /// JSON of the server's answer, with `confirm` beside it when the answer holds a read to commit:
     /// a line for [`GossipPeer::command`]. It does not reject: a failure is an answer with
