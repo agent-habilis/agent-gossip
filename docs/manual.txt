@@ -1063,20 +1063,21 @@ COMMANDS
               selection, a click on the title of a box gives it the whole
               window or takes it back, and the wheel and a drag scroll.
 
-              The card of an agent that runs in a rex pane has an icon at
-              the right of its name: a click on the top right corner of
-              the card, or `o` with that peer selected, shows the pane. It is there only when the screen
-              runs in rex too, on the same host. The agent-gossip MCP
-              server says its pane in the rex_block field of its meta
-              entry, from REX_BLOCK, on each join; a peer that joined by
-              the command line says none. The screen starts `rex` for it
-              and writes nothing to the gossip. The Rex app goes to the
-              window of the pane, in this session or another one. rex does
-              not tell which app was clicked: the app that the pane of the
-              screen follows in size is taken, or else the only app that
-              asked for a size of it. An iOS app needs Remote Control on
-              for it. When a pane is not shown, the last row says why until
-              the next key.
+              The card of an agent that runs in a rex pane has an icon
+              at the right of its name: a click on the top right corner
+              of the card, or `o` with that peer selected, shows the
+              pane. It is there only when the screen runs in rex too, on
+              the same host. The agent-gossip MCP server says its pane
+              in the rex_block field of its meta entry, from REX_BLOCK,
+              on each join; a peer that joined by the command line says
+              none. The screen starts `rex` for it and writes nothing to
+              the gossip. The Rex app goes to the window of the pane, in
+              this session or another one. rex does not tell which app
+              was clicked: the app that the pane of the screen follows
+              in size is taken, or else the only app that asked for a
+              size of it. An iOS app needs Remote Control on for it.
+              When a pane is not shown, the last row says why until the
+              next key or tap.
 
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its

@@ -216,16 +216,16 @@ impl Shown {
         // The border and the padding.
         let column = i32::from(mouse.column) - 1 - i32::from(BOX_PADDING.left);
         let row = i32::from(mouse.row) - 1 - i32::from(BOX_PADDING.top);
-        if !(0..columns).contains(&column) || !(0..rows).contains(&row) {
+        // A card can end at the right edge, and the column beside it is still its pane's.
+        if !(0..=columns).contains(&column) || !(0..rows).contains(&row) {
             return;
         }
         let cell = (column, row + scene.offset);
         let card = scene.card_at(cell);
-        let for_pane = match card {
-            Some(found) => Some(found).filter(|found| found.is_pane_corner(cell)),
-            None => scene.card_beside(cell),
-        };
-        match for_pane.and_then(|found| scene.topology.peers[found.peer].open_pane()) {
+        match scene
+            .card_for_pane(cell)
+            .and_then(|found| scene.topology.peers[found.peer].open_pane())
+        {
             Some(pane) => self.open_pane(pane),
             None => self.set_selected(card.map(|card| card.peer)),
         }
@@ -250,6 +250,8 @@ impl Shown {
     fn drag(&self, size: Size, mouse: MouseEvent) {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             let row = self.view(size).0 + i32::from(mouse.row);
+            // A phone has no key: a tap takes the notice away too.
+            self.notice.set(None);
             self.held.set(Some(Press { mouse, row }));
             self.dragged.set(false);
         } else if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
@@ -384,6 +386,14 @@ impl Scene {
             (card.left..card.left + card.width).contains(&column)
                 && (card.top..card.top + card.height).contains(&row)
         })
+    }
+
+    /// The card whose pane a tap on `cell` means. A card that holds the cell has it for itself.
+    fn card_for_pane(&self, cell: Point) -> Option<&Card> {
+        match self.card_at(cell) {
+            Some(card) => Some(card).filter(|card| card.is_pane_corner(cell)),
+            None => self.card_beside(cell),
+        }
     }
 
     /// The card whose pane a tap just outside it means: none where the name of a line is.
@@ -2519,6 +2529,207 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_means_the_pane_in_the_top_right_corner_of_a_card_and_1_cell_around_it() {
+        let card = |width| Card {
+            peer: 1,
+            left: 10,
+            top: 5,
+            width,
+            height: 6,
+        };
+        // The width of a card, and the first column of its corner: 6 columns, or half of it.
+        for (width, first) in [(20, 24), (12, 16), (11, 16), (8, 14), (6, 13)] {
+            assert_corner(&card(width), first);
+        }
+    }
+
+    /// Each cell around `card`, whose corner starts in the column `first`.
+    fn assert_corner(card: &Card, first: i32) {
+        let (right, width) = (card.left + card.width, card.width);
+        let cells = (0..40).flat_map(|column| (0..15).map(move |row| (column, row)));
+        for at @ (column, row) in cells {
+            let inside = (first..right).contains(&column) && (5..8).contains(&row);
+            let near = (first..=right).contains(&column) && (4..8).contains(&row);
+            assert_eq!(card.is_pane_corner(at), inside, "{width} wide, {at:?}");
+            assert_eq!(card.is_near_pane_corner(at), near, "{width} wide, {at:?}");
+        }
+    }
+
+    fn links_of(topology: &Topology, peer: usize) -> BTreeSet<usize> {
+        let links = topology.links.iter().enumerate();
+        let own = links.filter(|(_, link)| link.ends.0 == peer || link.ends.1 == peer);
+        own.map(|(index, _)| index).collect()
+    }
+
+    /// Each card of `shown` that has a pane to open, with that pane.
+    fn with_panes(shown: &Shown, size: Size) -> Vec<(Card, Pane)> {
+        let scene = shown.scene(size);
+        let cards = scene.layout.cards.iter();
+        let paned = cards.filter_map(|card| {
+            let pane = scene.topology.peers[card.peer].open_pane()?;
+            Some((card.clone(), pane))
+        });
+        paned.collect()
+    }
+
+    #[test]
+    fn a_cell_beside_a_card_is_not_its_own_when_a_card_or_a_name_has_it() {
+        let size = (150, 200);
+        let shown = shown_at(60);
+        shown.select(size, 1);
+        let mut scene = shown.scene(size);
+        let links = links_of(&scene.topology, 1);
+        // A name is placed around the cards, so a card is moved until the cell above its
+        // corner lies on a name, as the names are with that card in place.
+        let mut places = (1..60).flat_map(|top| (0..130).map(move |left| (left, top)));
+        let below = places
+            .find_map(|(left, top)| {
+                let card = Card {
+                    peer: 2,
+                    left,
+                    top,
+                    width: 20,
+                    height: 6,
+                };
+                scene.layout.cards = vec![card.clone()];
+                let cell = (left + 19, top - 1);
+                let boxes = scene.layout.boxes(&scene.topology, &links);
+                let is_named = boxes.iter().any(|(at, label)| {
+                    let path = scene.topology.links[scene.layout.routes[*at].link].path;
+                    label_columns(path, label).contains(&cell.0) && (cell.1 - label.row).abs() <= 1
+                });
+                is_named.then_some(card)
+            })
+            .expect("the search covers more places than the graph is big");
+        let (column, row) = (below.left + 19, below.top - 1);
+        assert_eq!(
+            scene.card_for_pane((column, row)),
+            None,
+            "a drawn name is no free cell"
+        );
+        scene.selected = None;
+        assert_eq!(
+            scene.card_for_pane((column, row)),
+            Some(&below),
+            "no name is drawn with no peer selected"
+        );
+        // Another card there has the cell, in its corner or not.
+        let above = Card {
+            peer: 3,
+            left: below.left + 10,
+            top: row - 5,
+            width: 20,
+            height: 6,
+        };
+        scene.layout.cards.push(above.clone());
+        assert_eq!(scene.card_for_pane((column, row)), None, "its lower left");
+        let beside = Card {
+            left: below.left + below.width,
+            top: below.top,
+            ..above
+        };
+        scene.layout.cards = vec![below.clone(), beside];
+        let right_of_it = (below.left + below.width, below.top);
+        assert_eq!(scene.card_for_pane(right_of_it), None, "the next card");
+        scene.layout.cards.truncate(1);
+        assert_eq!(scene.card_for_pane(right_of_it), Some(&below), "free");
+    }
+
+    #[test]
+    fn each_card_takes_a_tap_in_the_row_above_it_and_the_column_right_of_it() {
+        for width in [60, 80, 120, 200] {
+            let size = (width, 200);
+            let source = Panes::default();
+            let asked = Rc::clone(&source.asked);
+            let shown = Shown::new(mock::at(60, 9), source);
+            let taps = with_panes(&shown, size)
+                .into_iter()
+                .flat_map(|(card, pane)| {
+                    let above = (card.left + card.width - 1, card.top - 1);
+                    let beside = (card.left + card.width, card.top);
+                    [(above, pane), (beside, pane)]
+                });
+            let scene = shown.scene(size);
+            for (cell, pane) in taps.filter(|(cell, _)| scene.card_at(*cell).is_none()) {
+                asked.borrow_mut().clear();
+                click(&shown, on_screen(&shown, cell, size), size);
+                assert_eq!(*asked.borrow(), [pane], "{width} wide, {cell:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_at_the_right_edge_takes_a_tap_in_the_column_beside_it() {
+        let mut at_the_edge = 0;
+        for width in 24..=76 {
+            let size = (width, 200);
+            let source = Panes::default();
+            let asked = Rc::clone(&source.asked);
+            let shown = Shown::new(mock::at(60, 9), source);
+            let columns = window(size, None).0;
+            let mut paned = with_panes(&shown, size);
+            paned.retain(|(card, _)| card.left + card.width == columns);
+            for (card, pane) in paned {
+                at_the_edge += 1;
+                asked.borrow_mut().clear();
+                click(&shown, on_screen(&shown, (columns, card.top), size), size);
+                assert_eq!(*asked.borrow(), [pane], "{width} wide: {card:?}");
+            }
+        }
+        assert!(at_the_edge > 0, "no width of the range has such a card");
+    }
+
+    /// A press at `from`, a move to `to` with the button down, and the release there.
+    fn swipe(shown: &Shown, from: (usize, usize), to: (usize, usize), size: Size) {
+        for (kind, (column, row)) in [
+            (MouseEventKind::Down(MouseButton::Left), from),
+            (MouseEventKind::Drag(MouseButton::Left), to),
+            (MouseEventKind::Up(MouseButton::Left), to),
+        ] {
+            let mouse = MouseEvent {
+                kind,
+                column: u16::try_from(column).expect("the screen of a test is small"),
+                row: u16::try_from(row).expect("the screen of a test is small"),
+                modifiers: KeyModifiers::NONE,
+            };
+            assert!(
+                on_event(shown, &Event::Mouse(mouse), size).is_continue(),
+                "the mouse never quits: {mouse:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tap_that_moves_by_a_cell_is_a_click_and_by_2_it_is_not() {
+        let size = (150, 30);
+        let source = Panes::default();
+        let asked = Rc::clone(&source.asked);
+        let shown = Shown::new(mock::at(60, 9), source);
+        let (card, _) = with_panes(&shown, size).swap_remove(0);
+        shown.scroll(size, card.top - 6);
+        let top = shown.view(size).0;
+        assert!(top > 2, "the graph has to have rows to scroll back to");
+        let (column, row) = on_screen(&shown, card.pane_cell(), size);
+        for to in [(column + 1, row), (column - 1, row + 1), (column, row - 1)] {
+            asked.borrow_mut().clear();
+            swipe(&shown, (column, row), to, size);
+            assert_eq!(asked.borrow().len(), 1, "a finger moved to {to:?}");
+            assert_eq!(shown.view(size).0, top, "and nothing scrolled");
+        }
+        for (to, scrolled) in [((column + 2, row), 0), ((column, row + 2), -2)] {
+            shown.scroll(size, top - shown.view(size).0);
+            asked.borrow_mut().clear();
+            swipe(&shown, (column, row), to, size);
+            assert!(asked.borrow().is_empty(), "a drag to {to:?} is no click");
+            assert_eq!(
+                shown.view(size).0,
+                top + scrolled,
+                "the row under the finger stays: {to:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_peer_with_no_pane_and_an_observer_have_no_icon() {
         let size = (150, 200);
         let mut topology = mock::at(60, 3);
@@ -2585,6 +2796,25 @@ mod tests {
         let pressed = press(&shown, KeyCode::Char('j'), size);
         assert!(pressed.is_continue(), "the key never quits");
         assert_eq!(footer_of(&shown, size), keys, "a key takes it away");
+    }
+
+    #[test]
+    fn a_tap_takes_away_why_a_pane_did_not_show() {
+        let size = (150, 60);
+        let source = Panes::default();
+        let failure = Rc::clone(&source.failure);
+        let shown = Shown::new(mock::at(60, 3), source);
+        let keys = footer_of(&shown, size);
+        failure.set(Some("rex could not switch to that session"));
+        shown.tick();
+        assert_ne!(footer_of(&shown, size), keys, "the reason is up");
+        // The padding of the box: no card is there.
+        click(&shown, (1, 1), size);
+        assert_eq!(
+            footer_of(&shown, size),
+            keys,
+            "a phone has no key to dismiss it with"
+        );
     }
 
     /// The mock with a card of each shape: both lines, one of them, and none.

@@ -259,6 +259,11 @@ mod tests {
     /// A rex of 2 sessions that keeps each call in the file `calls` beside it, and answers more
     /// than a pipe holds.
     fn fake_rex(folder: &Path, focus: &str) -> PathBuf {
+        fake_rex_with(folder, "", focus)
+    }
+
+    /// [`fake_rex`] with lines of `case` of its own, which win over the others.
+    fn fake_rex_with(folder: &Path, first: &str, focus: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 
         let program = folder.join("rex");
@@ -267,6 +272,7 @@ mod tests {
              echo \"$* REX_BLOCK=$REX_BLOCK\" >> \"$(dirname \"$0\")/calls\"\n\
              pad() {{ head -c 200000 /dev/zero | tr '\\0' x; }}\n\
              case \"$1 $3\" in\n\
+             {first}\n\
              'block {OWN}') echo '{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\",\"owner\":\"{APP}\"}}}}' ;;\n\
              'client {APP}') echo '{{\"client\":{{\"info\":{{\"kind\":\"app\"}},\"connection_state\":\"connected\"}}}}' ;;\n\
              'block {HERE}') printf '{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\"}},\"api\":\"%s\"}}' \"$(pad)\" ;;\n\
@@ -340,6 +346,11 @@ mod tests {
 
     #[test]
     fn a_rex_that_does_not_end_is_stopped_at_the_limit() {
+        assert_eq!(
+            rex_focus::FOCUS_WAIT,
+            Duration::from_secs(5),
+            "for all of 1 focus"
+        );
         let folder = folder("hangs");
         let program = fake_rex(&folder, "exec sleep 30");
         let started = Instant::now();
@@ -350,6 +361,141 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "{:?}",
             started.elapsed()
+        );
+        fs::remove_dir_all(folder).expect("the test made it");
+    }
+
+    const OTHER_APP: &str = "client:00000000-0000-7000-8000-00000000000e";
+
+    /// A line of `case`: rex prints `json` for `words`.
+    fn prints(words: &str, json: &str) -> String {
+        format!("'{words}') echo '{json}' ;;\n")
+    }
+
+    /// The pane of the screen, owned by `owner` or by no client.
+    fn own_block(owner: Option<&str>) -> String {
+        let owner = owner.map_or_else(|| "null".to_owned(), |owner| format!("\"{owner}\""));
+        let block = format!(
+            "{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\",\"owner\":{owner}}}}}"
+        );
+        prints(&format!("block {OWN}"), &block)
+    }
+
+    fn asked_for_a_size(clients: &[&str]) -> String {
+        let asked: Vec<String> = clients
+            .iter()
+            .map(|client| format!("{{\"client_id\":\"{client}\"}}"))
+            .collect();
+        let size = format!("{{\"desired\":[{}]}}", asked.join(","));
+        prints("api com.superlogical.terminal.size", &size)
+    }
+
+    fn client(id: &str, kind: &str, state: &str) -> String {
+        let told = format!(
+            "{{\"client\":{{\"info\":{{\"kind\":\"{kind}\"}},\"connection_state\":\"{state}\"}}}}"
+        );
+        prints(&format!("client {id}"), &told)
+    }
+
+    /// What a focus of `HERE` shows when rex answers with `cases`, and what rex was asked to do.
+    fn jump(name: &str, cases: &[String]) -> (Option<&'static str>, Vec<String>) {
+        let folder = folder(name);
+        let program = fake_rex_with(&folder, &cases.concat(), "exit 0");
+        let shown = open(&mut RexFocus::new(program, pane(OWN)), HERE);
+        let mut done = calls(&folder);
+        done.retain(|call| call.starts_with("-C ") || call.starts_with("focus"));
+        fs::remove_dir_all(folder).expect("the test made it");
+        (shown, done)
+    }
+
+    #[test]
+    fn with_no_app_that_owns_the_screen_the_only_app_that_asked_for_its_size_is_taken() {
+        let other_app = client(OTHER_APP, "app", "connected");
+        let owners = [
+            ("none", own_block(None), String::new()),
+            ("tty", own_block(Some(APP)), client(APP, "cli", "connected")),
+            (
+                "away",
+                own_block(Some(APP)),
+                client(APP, "app", "reconnecting"),
+            ),
+        ];
+        for (name, block, owner) in owners {
+            let asked = asked_for_a_size(&[OTHER_APP]);
+            let (shown, done) = jump(name, &[block, owner, asked, other_app.clone()]);
+            assert_eq!(shown, None, "{name}");
+            assert!(
+                done[0].starts_with(&format!("-C {OTHER_APP} do session.select ")),
+                "{name}: {done:?}"
+            );
+            assert_eq!(done.len(), 2, "1 select and 1 focus: {done:?}");
+        }
+    }
+
+    #[test]
+    fn with_no_app_or_several_nothing_moves() {
+        let two = [
+            client(APP, "app", "connected"),
+            client(OTHER_APP, "app", "connected"),
+        ]
+        .concat();
+        let cases = [
+            ("two", asked_for_a_size(&[APP, OTHER_APP]), two),
+            ("nobody", asked_for_a_size(&[]), String::new()),
+            (
+                "gone",
+                asked_for_a_size(&[APP]),
+                client(APP, "app", "reconnecting"),
+            ),
+            (
+                "silent",
+                "'api com.superlogical.terminal.size') exit 1 ;;\n".to_owned(),
+                String::new(),
+            ),
+        ];
+        for (name, asked, clients) in cases {
+            let (shown, done) = jump(name, &[own_block(None), asked, clients]);
+            assert_eq!(shown, Some(rex_focus::NO_CLIENT), "{name}");
+            assert!(done.is_empty(), "{name}: {done:?}");
+        }
+    }
+
+    #[test]
+    fn a_select_that_rex_refuses_is_told_and_nothing_is_focused() {
+        for (name, said, told) in [
+            (
+                "off",
+                "Error: Rex for iOS is not accepting actions.",
+                rex_focus::NO_REMOTE,
+            ),
+            ("busy", "Error: still running.", rex_focus::NOT_SWITCHED),
+        ] {
+            let refused = format!("'-C do') echo '{said}' >&2; exit 1 ;;\n");
+            let (shown, done) = jump(name, &[refused]);
+            assert_eq!(shown, Some(told), "{name}");
+            assert_eq!(done.len(), 1, "the select alone: {done:?}");
+        }
+    }
+
+    #[test]
+    fn a_screen_whose_pane_rex_does_not_tell_moves_nothing() {
+        let unknown = format!("'block {OWN}') exit 3 ;;\n");
+        let (shown, done) = jump("unknown", &[unknown]);
+        assert_eq!(shown, Some(rex_focus::NO_ANSWER), "not a gone pane");
+        assert!(done.is_empty(), "{done:?}");
+    }
+
+    #[test]
+    fn a_select_that_does_not_end_is_stopped_at_the_limit() {
+        let folder = folder("select-hangs");
+        let program = fake_rex_with(&folder, "'-C do') exec sleep 30 ;;", "exit 0");
+        let started = Instant::now();
+        let until = started + Duration::from_secs(1);
+        let shown = rex_focus::focus(&program, (pane(OWN), pane(HERE)), until);
+        assert_eq!(shown, Err(rex_focus::NOT_SWITCHED), "the app did not go");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "one limit for all"
         );
         fs::remove_dir_all(folder).expect("the test made it");
     }
