@@ -86,7 +86,7 @@
 .nextra-card p { margin: 0; }
 
 /* Steps: numbered discs on a rule down the left. */
-.nextra-steps { --step: 2rem; counter-reset: step; margin-bottom: var(--space-4); padding-left: calc(var(--step) + var(--space-4)); background: linear-gradient(var(--separator), var(--separator)) no-repeat calc(var(--step) / 2) 0 / 1px 100%; }
+.nextra-steps { --step: 2rem; counter-reset: step; margin-bottom: var(--space-4); padding-left: calc(var(--step) + var(--space-4)); background: linear-gradient(var(--yellow), var(--yellow)) no-repeat calc(var(--step) / 2) 0 / 1px 100%; }
 .article .nextra-steps :is(h2, h3, h4) { position: relative; counter-increment: step; margin-top: var(--space-5); font-size: var(--size-h3); }
 .nextra-steps :is(h2, h3, h4)::before { content: counter(step); position: absolute; top: 50%; left: calc((var(--step) + var(--space-4)) * -1); translate: 0 -50%; display: grid; place-items: center; width: var(--step); height: var(--step); border-radius: 50%; background: var(--yellow); color: var(--on-accent); font-size: var(--size-label); font-weight: 700; }
 
@@ -101,8 +101,13 @@
 .nextra-filetree li:has(> ul) > button::before { -webkit-mask-image: url("/icons/folder-open.svg"); mask-image: url("/icons/folder-open.svg"); }
 .nextra-filetree li:not(:has(> button))::before { background: var(--gray); -webkit-mask-image: url("/icons/file.svg"); mask-image: url("/icons/file.svg"); }
 
-[role="tablist"] { display: flex; flex-wrap: wrap; gap: var(--space-1); width: fit-content; margin-bottom: var(--space-3); padding: var(--space-1); border-radius: var(--radius-pill); background: var(--bg2); }
-[role="tab"] { min-height: var(--control-sm); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-quiet); font: inherit; font-size: var(--size-body); cursor: pointer; }
+/* The selector sits inside the card of its panels, top left: Nextra renders the two
+   as siblings, so the card slides up under it. One line, so its height is known. */
+[role="tablist"] { --tabs-h: calc(var(--control-sm) + var(--space-1) * 2); position: relative; z-index: 1; display: flex; gap: var(--space-1); box-sizing: border-box; width: fit-content; max-width: calc(100% - var(--space-3) * 2); height: var(--tabs-h); margin: calc(var(--space-4) + var(--space-3)) var(--space-3) calc((var(--tabs-h) + var(--space-3)) * -1); padding: var(--space-1); overflow-x: auto; scrollbar-width: none; border-radius: var(--radius-pill); background: var(--bg3); }
+[role="tablist"] + div { margin: 0 0 var(--space-4); padding-top: calc(var(--control-sm) + var(--space-1) * 2 + var(--space-3)); border-radius: var(--radius-md); background: var(--bg2); }
+.article [role="tabpanel"], .article [role="tabpanel"] > pre { margin: 0; }
+.article [role="tabpanel"] > pre { background: none; }
+[role="tab"] { flex: none; height: var(--control-sm); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-quiet); font: inherit; font-size: var(--size-body); cursor: pointer; }
 [role="tab"][aria-selected="true"] { background: var(--yellow); color: var(--on-accent); font-weight: 600; }
 /* Nextra plants a hidden h3 at the top of each panel, an anchor only. */
 .article [role="tabpanel"] > h3:first-child { margin: 0; }
