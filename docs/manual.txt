@@ -285,10 +285,11 @@ COMMANDS
                                      (mDNS and nothing wider) or "internet"
                                      (a DHT or a relay).
                        "computer"    the kind of this computer: "laptop",
-                                     "desktop", "tower" or "server". Absent
-                                     when not known. It comes from the product
-                                     name on macOS and from the chassis type
-                                     of DMI on Linux.
+                                     "desktop", "mini", "tower" or "server".
+                                     On macOS it comes from the product name,
+                                     and it is absent when that is not known.
+                                     Linux is always "server" and Windows
+                                     always "tower".
 
                      For a status line and the plugins, the state file names the
                      daemon's task list as "tasks_file": a JSON file beside

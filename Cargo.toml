@@ -45,9 +45,9 @@ rust-version = "1.100"
 #
 # Bumping this is what carries an engine fix into the app; keep it in step with
 # agent-share, which pins the same tag. Bump the wasm client's pins with it.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.14.0" }
-habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.14.0" }
-habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.14.0" }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "f6caaf5b31444472208c2d3dd1b33184d01a893a" }
+habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", rev = "f6caaf5b31444472208c2d3dd1b33184d01a893a" }
+habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", rev = "f6caaf5b31444472208c2d3dd1b33184d01a893a" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

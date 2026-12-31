@@ -71,7 +71,7 @@ const LINKS: [(usize, usize, Path); 28] = [
 /// The kind and the network of each computer of the mock.
 const COMPUTERS: [(Option<Computer>, u8); 5] = [
     (Some(Computer::Laptop), 0),
-    (Some(Computer::Desktop), 0),
+    (Some(Computer::Mini), 0),
     (Some(Computer::Server), 1),
     (Some(Computer::Tower), 0),
     // One that does not tell its kind.

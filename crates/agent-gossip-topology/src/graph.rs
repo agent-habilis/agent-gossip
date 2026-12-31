@@ -121,6 +121,7 @@ fn computer_icon(computer: Option<Computer>) -> char {
     match computer {
         Some(Computer::Laptop) => '\u{f0322}',
         Some(Computer::Desktop) => '\u{f01c4}',
+        Some(Computer::Mini) => '\u{f099f}',
         Some(Computer::Tower) => '\u{f01c5}',
         Some(Computer::Server) => '\u{f048b}',
         None => '\u{f0379}',

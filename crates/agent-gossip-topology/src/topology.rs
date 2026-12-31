@@ -57,8 +57,10 @@ impl Place {
 pub enum Computer {
     /// One with its screen, to carry.
     Laptop,
-    /// One on a desk.
+    /// One on a desk, with its screen or for a large one.
     Desktop,
+    /// A small box with no screen of its own.
+    Mini,
     /// One in a tall case.
     Tower,
     /// One with no screen of its own.
@@ -72,6 +74,7 @@ impl Computer {
         match self {
             Self::Laptop => "laptop",
             Self::Desktop => "desktop",
+            Self::Mini => "mini",
             Self::Tower => "tower",
             Self::Server => "server",
         }

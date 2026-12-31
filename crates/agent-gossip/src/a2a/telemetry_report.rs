@@ -171,6 +171,7 @@ fn word_computer<'de, Source: Deserializer<'de>>(
     let kinds = [
         Computer::Laptop,
         Computer::Desktop,
+        Computer::Mini,
         Computer::Tower,
         Computer::Server,
     ];

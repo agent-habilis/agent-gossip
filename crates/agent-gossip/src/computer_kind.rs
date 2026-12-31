@@ -23,14 +23,19 @@ fn read() -> Option<Computer> {
     of_mac(&registry.unwrap_or_default(), &model.unwrap_or_default())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn read() -> Option<Computer> {
-    of_chassis(&std::fs::read_to_string("/sys/class/dmi/id/chassis_type").ok()?)
+    of_system(std::env::consts::OS)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn read() -> Option<Computer> {
-    None
+/// Off macOS the system alone tells the kind, for a laptop too.
+#[cfg(any(not(target_os = "macos"), test))]
+fn of_system(system: &str) -> Option<Computer> {
+    match system {
+        "linux" => Some(Computer::Server),
+        "windows" => Some(Computer::Tower),
+        _ => None,
+    }
 }
 
 /// The kind of a Mac, from the product name in what `ioreg` prints, such as
@@ -47,7 +52,9 @@ fn of_mac(registry: &str, model: &str) -> Option<Computer> {
     let starts = |start| name.starts_with(start);
     if starts("MacBook") {
         Some(Computer::Laptop)
-    } else if starts("Mac mini") || starts("Macmini") || starts("Mac Studio") || starts("iMac") {
+    } else if starts("Mac mini") || starts("Macmini") || starts("Mac Studio") {
+        Some(Computer::Mini)
+    } else if starts("iMac") {
         Some(Computer::Desktop)
     } else if starts("Mac Pro") && name.contains("Rack") {
         Some(Computer::Server)
@@ -58,32 +65,19 @@ fn of_mac(registry: &str, model: &str) -> Option<Computer> {
     }
 }
 
-/// The kind of a chassis type of SMBIOS, as DMI gives it.
-#[cfg(any(target_os = "linux", test))]
-fn of_chassis(printed: &str) -> Option<Computer> {
-    let chassis: u8 = printed.trim().parse().ok()?;
-    match chassis {
-        8..=10 | 14 | 31 | 32 => Some(Computer::Laptop),
-        3..=5 | 13 | 15 | 24 | 35 | 36 => Some(Computer::Desktop),
-        6 | 7 => Some(Computer::Tower),
-        17 | 23 | 25 | 28 | 29 => Some(Computer::Server),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use agent_gossip_topology::topology::Computer;
 
-    use super::{computer_kind, of_chassis, of_mac};
+    use super::{computer_kind, of_mac, of_system};
 
     #[test]
     fn the_product_name_of_a_mac_tells_its_kind() {
         let cases = [
             ("MacBook Pro (16-inch, 2023)", Some(Computer::Laptop)),
             ("MacBook Air (M2, 2022)", Some(Computer::Laptop)),
-            ("Mac mini (2023)", Some(Computer::Desktop)),
-            ("Mac Studio (2023)", Some(Computer::Desktop)),
+            ("Mac mini (2023)", Some(Computer::Mini)),
+            ("Mac Studio (2023)", Some(Computer::Mini)),
             ("iMac (24-inch, 2023)", Some(Computer::Desktop)),
             ("Mac Pro (2023)", Some(Computer::Tower)),
             ("Mac Pro (Rack, 2023)", Some(Computer::Server)),
@@ -103,7 +97,7 @@ mod tests {
             ("MacBook10,1", Some(Computer::Laptop)),
             ("iMac20,1", Some(Computer::Desktop)),
             ("iMacPro1,1", Some(Computer::Desktop)),
-            ("Macmini8,1", Some(Computer::Desktop)),
+            ("Macmini8,1", Some(Computer::Mini)),
             ("MacPro7,1", Some(Computer::Tower)),
             ("Mac14,3", None),
             ("VirtualMac2,1", None),
@@ -115,19 +109,14 @@ mod tests {
     }
 
     #[test]
-    fn the_chassis_type_of_dmi_tells_the_kind() {
+    fn off_macos_the_system_alone_tells_the_kind() {
         let cases = [
-            ("3\n", Some(Computer::Desktop)),
-            ("7\n", Some(Computer::Tower)),
-            ("10\n", Some(Computer::Laptop)),
-            ("23\n", Some(Computer::Server)),
-            // Other, and unknown.
-            ("1\n", None),
-            ("2\n", None),
-            ("", None),
+            ("linux", Some(Computer::Server)),
+            ("windows", Some(Computer::Tower)),
+            ("freebsd", None),
         ];
-        for (printed, wanted) in cases {
-            assert_eq!(of_chassis(printed), wanted, "{printed:?}");
+        for (system, wanted) in cases {
+            assert_eq!(of_system(system), wanted, "{system}");
         }
     }
 
