@@ -18,18 +18,47 @@
 }
 ::selection { background: var(--yellow); color: var(--on-accent); }
 
+/* All glass is that of the bars of Safari on iOS 27, measured on a screenshot: 40%
+   of the page comes through, over a dark gray, with a small blur. contrast() and
+   brightness() do the mix, so that saturate() comes after it, as there. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root { --glass-fill: transparent; --glass-blur: blur(4px) contrast(0.716) brightness(0.552) saturate(1.22); }
+}
+/* Solid again, as in the design system, whose own rules for this come before the
+   one above. 2 rules, and no "not" around that one: Safari does not know the
+   first query, and then takes neither it nor its opposite as true. */
+@media (prefers-reduced-transparency: reduce) { :root { --glass-fill: var(--gray6); --glass-blur: none; } }
+@media (prefers-contrast: more) { :root { --glass-fill: var(--gray6); --glass-blur: none; } }
 html { scroll-behavior: smooth; scroll-padding-top: 96px; }
 .site { --pad: 32px; }
 /* Above all that scrolls: the side menu is at 20, the search results at 30. */
-.sitebar { container-type: inline-size; z-index: 40; }
+.sitebar { z-index: 40; padding: var(--gap) 0 0; }
+/* No safe area in that padding: Safari puts the page under its own bar, and still
+   gives an inset when that bar is folded, so the menu would jump down. */
+/* The space under the bar is the gap of .site alone. So on the landing page it is
+   the same above the bar, under it, and below the hero. */
 .brand-mark { width: 38px; height: 32px; }
-@container (max-width: 640px) { .sitebar-links { display: none; } }
-/* A phone: the name keeps its room. GitHub stays in the hero. */
-@container (max-width: 400px) { .sitebar-box > .btn--ghost { display: none; } }
-@container (max-width: 320px) {
-  .sitebar-box { padding-left: var(--space-3); }
-  .sitebar-box > .btn { padding-inline: var(--space-3); }
-  .brand-mark { width: 32px; height: 27px; }
+.sitebar-box > .pill { color: var(--text-quiet); }
+.sitebar-box > .pill[aria-current] { background: var(--fill3); color: var(--text-strong); font-weight: 600; }
+@media (hover: hover) { .sitebar-box > .pill:hover { color: var(--text-strong); } }
+
+/* ---- the menu, which is all that a narrow bar has ---- */
+.site-menu { display: none; position: relative; }
+.site-menu > summary { list-style: none; }
+.site-menu > summary::-webkit-details-marker { display: none; }
+.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: 75dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
+.site-menu-panel .pill { justify-content: flex-start; flex: none; }
+.site-menu-panel .pill[aria-current="page"] { color: var(--yellow); }
+.site-menu-panel .eyebrow { padding: var(--space-2) var(--space-3) var(--space-1); }
+.site-menu-panel .rule { height: 1px; margin: var(--space-2) var(--space-3); background: var(--label3); }
+/* The same breakpoint as the side menu of the docs (app/(shell)/docs.css). */
+@media (max-width: 720px) {
+  .sitebar-box > .sitebar-link { display: none; }
+  .site-menu { display: block; }
+  /* A blur inside a blurred box does not see the page. So the glass of the bar
+     goes on a layer of its own, and the menu that opens from the bar has its own. */
+  .sitebar-box { position: relative; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+  .sitebar-box::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
 }
 a:not([class]) { color: var(--yellow); text-underline-offset: 0.15em; }
 

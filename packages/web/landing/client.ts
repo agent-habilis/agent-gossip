@@ -1,3 +1,8 @@
+import { closeOnLeave } from './menu.ts'
+
+const menu = document.querySelector<HTMLDetailsElement>('.site-menu')
+if (menu) closeOnLeave(menu)
+
 const announce = document.querySelector('#copy-status')
 
 for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {

@@ -62,7 +62,7 @@ export default async function BlogPage(props: Props) {
 
   return (
     <div className="site">
-      <SiteNav items={items} />
+      <SiteNav />
 
       <div className="docs">
         <SideNav title="Blog" items={items} />

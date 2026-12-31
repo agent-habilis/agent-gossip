@@ -10,7 +10,7 @@ import { SiteBar } from './components/site-bar.tsx'
 export const Page = component(function* Page() {
   yield () => (
     <div class="site">
-      <SiteBar />
+      <SiteBar home />
       <main class="bento" id="main" attrs={{ tabindex: '-1' }}>
         <Hero />
         <Install />

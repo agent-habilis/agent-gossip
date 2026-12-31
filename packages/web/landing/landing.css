@@ -50,19 +50,10 @@
   .hero-crowd { inset: auto 0 0; width: 100%; height: 58%; -webkit-mask: linear-gradient(transparent, #000 40%); mask: linear-gradient(transparent, #000 40%); }
 }
 
-/* The sections after the hero have no fill, only a thick border in a pastel, so
-   the yellow stays the one bright surface. */
-.outlined { --edge: 8px; border: var(--edge) solid var(--hue); background: transparent; }
-/* A box in the border keeps its corners concentric with it. */
-.outlined :is(.media, .feature) { border-radius: calc(var(--radius-inner) - var(--edge)); }
-.install { --hue: color-mix(in oklab, var(--mint) 42%, white); }
-.demo { --hue: color-mix(in oklab, var(--indigo) 42%, white); }
-.features { --hue: color-mix(in oklab, var(--orange) 42%, white); }
-
 /* ---- install ---- */
 .install { display: grid; gap: var(--space-5); }
 .install-head, .demo-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-5); }
-.command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-radius: var(--radius-md); background: var(--bg2); }
+.command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-radius: var(--radius-md); background: var(--bg); }
 .command code { flex: 1 1 260px; min-width: 0; font-size: var(--size-lead); line-height: 1.6; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
 
 /* ---- demo ---- */
@@ -73,12 +64,12 @@
 
 /* ---- features ---- */
 .features { display: grid; gap: var(--space-5); }
-/* The boxes are as far from each other as from the border. */
+/* The boxes are as far from each other as from the edge of the section. */
 .features .bento { gap: var(--inset); }
 /* Flex, and no size container: in Safari on iOS a row could keep the minimum
    height of these cards, and the text went out at the bottom. */
-.feature { display: flex; flex-direction: column; justify-content: space-between; container-type: normal; }
-.feature .i-badge { flex: none; background: color-mix(in srgb, var(--hue) 18%, transparent); color: var(--hue); }
+.feature { display: flex; flex-direction: column; justify-content: space-between; container-type: normal; border-radius: var(--radius-inner); background: var(--surface-raised); }
+.feature .i-badge { flex: none; background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
 @media (max-width: 639px) { .feature { min-height: 0; gap: var(--space-5); } }
 
 @media (prefers-reduced-motion: reduce) {

@@ -16,7 +16,7 @@ const FEATURES: readonly { icon: IconName; title: string; text: string; wide?: t
 ]
 
 export const Features = () => (
-  <section class="card outlined card--flush span-12 features" id="features" attrs={{ 'aria-labelledby': 'h-features' }}>
+  <section class="card card--flush span-12 features" id="features" attrs={{ 'aria-labelledby': 'h-features' }}>
     <h2 class="h2 box-head" id="h-features">
       Features
     </h2>

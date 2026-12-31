@@ -1,7 +1,11 @@
 /* Docs and blog, over visage and styles/site.css: for reading, so near-black, a
    short line, and yellow only for what can be pressed or says where you are. */
 
-.site { gap: var(--space-5); }
+.site {
+  /* Where the bar and the gap under it end. The side lists start here and stick
+     here, so they do not move when the page starts to scroll. */
+  --under-bar: calc(var(--gap) + var(--bar-h) + var(--gap));
+}
 .docs { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 11rem; align-items: start; gap: var(--space-6); }
 /* the column is named only inside the grid: elsewhere it would add a second one */
 .docs > .article { grid-column: 2; }
@@ -10,11 +14,11 @@
 /* ---- the 2 side lists stay in view while the article scrolls ---- */
 .docs-side, .toc {
   position: sticky;
-  top: calc(var(--bar-h) + var(--space-6));
-  max-height: calc(100dvh - var(--bar-h) - var(--space-8));
+  top: var(--under-bar);
+  max-height: calc(100dvh - var(--under-bar) - var(--gap));
 }
 /* above the article, over which the search results open */
-.docs-side { z-index: 20; display: flex; flex-direction: column; gap: var(--space-3); }
+.docs-side { z-index: 20; display: flex; flex-direction: column; gap: var(--gap); }
 .sidebar { display: grid; gap: var(--space-2); min-height: 0; overflow-y: auto; padding: var(--space-3) var(--inset); border-radius: var(--radius-lg); background: var(--bg2); }
 .toc { overflow-y: auto; }
 .sidebar h2 { padding-inline: var(--space-3); }
@@ -131,19 +135,6 @@
 .search-results p { margin: 0; padding: var(--space-1) var(--space-1); color: var(--text-quiet); }
 .search-results mark { background: none; color: var(--text-strong); font-weight: 700; }
 
-/* ---- the bar ---- */
-.sitebar-links .pill { color: var(--text-quiet); }
-.sitebar-links .pill[aria-current] { color: var(--text-strong); font-weight: 600; }
-@media (hover: hover) { .sitebar-links .pill:hover { color: var(--text-strong); } }
-
-/* ---- the menu of a narrow bar ---- */
-.site-menu { display: none; position: relative; }
-.site-menu > summary { list-style: none; }
-.site-menu > summary::-webkit-details-marker { display: none; }
-.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: 75dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
-.site-menu-panel .pill { justify-content: flex-start; flex: none; }
-.site-menu-panel .pill[aria-current="page"] { color: var(--yellow); }
-
 /* A narrow column wraps its code: the end of a command is the part that matters. */
 @media (max-width: 900px) {
   .article pre code, .article pre code > span { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -152,17 +143,12 @@
   .docs { grid-template-columns: 13rem minmax(0, 1fr); }
   .toc { display: none; }
 }
-/* The one breakpoint of the side menu: under it the hamburger takes its place,
-   with the links of the bar. */
+/* Under the breakpoint of the hamburger (styles/site.css), which takes the place
+   of the side menu. */
 @media (max-width: 720px) {
   .docs { grid-template-columns: minmax(0, 1fr); }
-  .docs-side, .sitebar-links { display: none; }
-  .site-menu { display: block; }
-  /* A blur inside a blurred box does not see the page. So the glass of the bar
-     goes on a layer of its own, and the menu that opens from the bar has its own. */
-  .sitebar-box { position: relative; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
-  .sitebar-box::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
+  .docs-side { display: none; }
   .docs > .article { grid-column: 1; }
-  .page-search { display: block; }
+  .page-search { display: block; margin-bottom: var(--space-3); }
   .search-results { width: 100%; }
 }

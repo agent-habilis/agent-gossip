@@ -3,17 +3,7 @@ import { importPage } from 'nextra/pages'
 
 import { Search } from '@/components/Search'
 import { SideNav, SiteFooter, SiteNav } from '@/components/Shell'
-import meta from '@/content/docs/_meta'
-
-const BASE = '/docs'
-
-// The pages, with their order and titles, are the docs' own _meta.
-const PAGES = Object.entries(meta).map(([key, title]) => ({
-  slug: key === 'index' ? '' : key,
-  title,
-}))
-
-const href = (slug: string) => (slug ? `${BASE}/${slug}/` : `${BASE}/`)
+import { DOC_PAGES as PAGES, DOCS } from '@/landing/links'
 
 type Props = { params: Promise<{ slug?: string[] }> }
 
@@ -41,11 +31,11 @@ export default async function DocsPage(props: Props) {
   const next = PAGES[index + 1]
   const headings = (toc as TocItem[]).filter((item) => item.depth === 2)
 
-  const items = PAGES.map((page) => ({ href: href(page.slug), label: page.title, current: page.slug === current }))
+  const items = PAGES.map((page) => ({ href: page.href, label: page.title, current: page.slug === current }))
 
   return (
     <div className="site">
-      <SiteNav inDocs items={items} />
+      <SiteNav docsPage={PAGES[index]?.href ?? DOCS} />
 
       {/* The search field of a narrow screen, which has no side menu. */}
       <div className="page-search">
@@ -62,7 +52,7 @@ export default async function DocsPage(props: Props) {
 
           <nav className="pager" aria-label="Pages">
             {prev ? (
-              <a className="btn btn--lg" href={href(prev.slug)}>
+              <a className="btn btn--lg" href={prev.href}>
                 <span className="i i-arrow-left" aria-hidden="true" />
                 {prev.title}
               </a>
@@ -70,7 +60,7 @@ export default async function DocsPage(props: Props) {
               <span />
             )}
             {next && (
-              <a className="btn btn--primary btn--lg" href={href(next.slug)}>
+              <a className="btn btn--primary btn--lg" href={next.href}>
                 {next.title}
                 <span className="i i-arrow-right" aria-hidden="true" />
               </a>

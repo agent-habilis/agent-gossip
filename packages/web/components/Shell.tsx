@@ -1,16 +1,8 @@
 // The bar and the footer of the docs and the blog: the same markup and classes
-// as landing/components/{site-bar,footer}.tsx, which are visage-dom. The links of
-// this bar are its own: a reader of the docs is past the sections of the landing page.
-import { DISCORD, DOCS, EXTERNAL, GITHUB, SIBLINGS } from '@/landing/links'
+// as landing/components/{site-bar,footer}.tsx, which are visage-dom.
+import { DOCS, EXTERNAL, HOME, SIBLINGS } from '@/landing/links'
 import { Search } from './Search'
 import { SiteMenu } from './SiteMenu'
-
-/** The links of the bar that leave the site. */
-const OUTSIDE = [
-  ['Changelog', `${GITHUB}/releases`],
-  ['Discord', DISCORD],
-  ['GitHub', GITHUB],
-] as const
 
 export interface SideNavItem {
   href: string
@@ -18,25 +10,22 @@ export interface SideNavItem {
   current?: boolean
 }
 
-export function SiteNav({ items = [], inDocs }: { items?: SideNavItem[]; inDocs?: boolean }) {
+/** `docsPage` is the address of the open page of the docs, if one is. */
+export function SiteNav({ docsPage }: { docsPage?: string }) {
   return (
     <header className="sitebar">
       <nav className="sitebar-box" aria-label="Main">
-        <a className="sitebar-name" href="/">
+        <a className="sitebar-name" href={HOME}>
           <img className="brand-mark" src="/logo/mark.svg" alt="" width={38} height={32} />
           <span>agent-gossip</span>
         </a>
-        <span className="sitebar-links row row--tight">
-          <a className="pill" href={DOCS} aria-current={inDocs ? 'true' : undefined}>
-            Docs
-          </a>
-          {OUTSIDE.map(([label, href]) => (
-            <a className="pill" key={href} href={href} {...EXTERNAL}>
-              {label}
-            </a>
-          ))}
-        </span>
-        <SiteMenu items={items} links={[...(inDocs ? [] : [['Docs', DOCS] as const]), ...OUTSIDE]} />
+        <a className="pill sitebar-link" href={HOME}>
+          Home
+        </a>
+        <a className="pill sitebar-link" href={DOCS} aria-current={docsPage ? (docsPage === DOCS ? 'page' : 'true') : undefined}>
+          Docs
+        </a>
+        <SiteMenu page={docsPage} />
       </nav>
     </header>
   )
