@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
+use habilis_network::ops::{LONGEST_SEND_CALL, PendingSend, SendVerdict};
 use habilis_network::protocol::{AuthorKey, ShardGroup};
 use habilis_network::util::clock::Instant;
 
@@ -11,6 +12,10 @@ const RECENT: Duration = Duration::from_secs(2);
 /// The sends in flight for 1 peer and group. A directed send takes about 2 round trips, so this
 /// is how many shards go in that time, and QUIC paces the bytes.
 const WINDOW: usize = 64;
+
+/// How long 1 flight waits for its verdict. The bound of the engine is one of its parts and no
+/// proof, so a flight ends here by itself, after that bound and a margin.
+const FLIGHT_LIMIT: Duration = LONGEST_SEND_CALL.saturating_add(Duration::from_secs(10));
 
 /// How many times 1 peer can get each shard of 1 group.
 const COPIES_PER_PEER: u32 = 4;
@@ -39,6 +44,14 @@ struct Serve<F> {
     done: bool,
     /// The shards on their way, at most [`WINDOW`]. The end of each asks for the next.
     flying: HashSet<u32>,
+}
+
+/// Whether the peer took the shard of 1 flight.
+pub(crate) async fn taken(pending: PendingSend) -> bool {
+    match n0_future::time::timeout(FLIGHT_LIMIT, pending).await {
+        Ok(Ok(SendVerdict::Delivered | SendVerdict::Unconfirmed(_))) => true,
+        Ok(Ok(SendVerdict::NotDelivered(_)) | Err(_)) | Err(_) => false,
+    }
 }
 
 /// Who asked, and for which group of how many shards.
@@ -173,10 +186,15 @@ impl<F> ShardServes<F> {
 mod tests {
     use std::time::Duration;
 
+    use habilis_network::ops::LONGEST_SEND_CALL;
     use habilis_network::protocol::{AuthorKey, ShardGroup};
     use habilis_network::util::clock::Instant;
+    use tokio::sync::oneshot;
+    use tokio::time;
 
-    use super::{Asked, CAP, COPIES_PER_PEER, RECENT, REFUSALS_PER_SHARD, ShardServes, WINDOW};
+    use super::{
+        Asked, CAP, COPIES_PER_PEER, RECENT, REFUSALS_PER_SHARD, ShardServes, WINDOW, taken,
+    };
 
     fn peer(byte: u8) -> AuthorKey {
         AuthorKey::from([byte; 32])
@@ -365,6 +383,22 @@ mod tests {
             (TOTAL * COPIES_PER_PEER) as usize,
             "saying complete buys nothing"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flight_with_no_verdict_gives_its_place_back() {
+        let mut serves = ShardServes::default();
+        let now = Instant::now();
+        ask(&mut serves, 1, 0..TOTAL, now);
+        while next(&mut serves, now).is_some() {}
+        // The peer goes silent: the engine holds its end and says nothing.
+        let (_silent, pending) = oneshot::channel();
+
+        let ended = time::timeout(LONGEST_SEND_CALL * 3, taken(pending)).await;
+
+        let was_taken = ended.expect("each flight ends by itself");
+        serves.ended(peer(1), &group(), (0, was_taken));
+        assert!(next(&mut serves, now).is_some(), "the window has room");
     }
 
     #[test]

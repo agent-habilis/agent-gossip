@@ -5,7 +5,7 @@ use habilis_network::embed::IpcRequest;
 use habilis_network::embed::{
     AppClass, EventLoopState, HandlerCtx, InboundApp, NodeApp, NodeDriver,
 };
-use habilis_network::ops::{Delivered, SendVerdict};
+use habilis_network::ops::Delivered;
 use habilis_network::protocol::messages::{Authored, Verified};
 use habilis_network::protocol::reassembly::RepairTicket;
 use habilis_network::protocol::{
@@ -32,7 +32,7 @@ use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::seq_ledger::SeqVerdict;
 use crate::a2a::session_request::{QueueTurn, SessionRequest};
 use crate::a2a::shard_ask::ShardAsk;
-use crate::a2a::shard_serves::Asked;
+use crate::a2a::shard_serves::{self, Asked};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, rpc_error, served,
@@ -1159,10 +1159,7 @@ pub(crate) async fn send_shards(
         };
         let (wake, group) = (wake.clone(), group.clone());
         n0_future::task::spawn(async move {
-            let taken = match pending.await {
-                Ok(SendVerdict::Delivered | SendVerdict::Unconfirmed(_)) => true,
-                Ok(SendVerdict::NotDelivered(_)) | Err(_) => false,
-            };
+            let taken = shard_serves::taken(pending).await;
             let turn = SessionRequest::Queue(QueueTurn::ServeShard {
                 peer,
                 group,
