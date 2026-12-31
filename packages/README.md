@@ -9,9 +9,12 @@ React) built as a static export, with **Nextra driving every route**:
 
 | route | content |
 |---|---|
-| `/` | the landing page (`web/app/(landing)/page.tsx`) |
+| `/` | the landing page (`web/landing/`, static HTML written by the `postbuild` step) |
 | `/docs/…` | the docs, hand-written MDX under `web/content/docs/` |
 | `/app/` | the gossip web app |
+
+`/` and the 404 page are visage components rendered at build time, outside Next;
+see `web/landing/README.md`.
 
 The full CLI reference stays in `agent-gossip man`. Search is
 [Pagefind](https://pagefind.app), indexed by a `postbuild` step, so it works in
@@ -38,7 +41,8 @@ bun run build     # webapp bundled into web/public/app/, then next build -> web/
 bun run serve
 ```
 
-`bun start` does both.
+`PORT=4101 bun start` does both and serves the whole site, `/` included
+(port 3000 when `PORT` is unset).
 
 ## Routing
 
@@ -220,25 +224,20 @@ The page loads them with `preload="none"`, so a visitor downloads only posters
 until they press play. `server.ts` answers HTTP range requests — without a `206`
 Safari will not start a `<video>` at all, and seeking breaks everywhere.
 
-`public/og.png` is rasterized from `public/og.svg` with headless Chrome (no SVG
-rasterizer CLI is assumed to be installed, and crawlers do not reliably accept
-SVG cards):
-
-```sh
-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  --headless --disable-gpu --hide-scrollbars \
-  --screenshot=public/og.png --window-size=1200,630 "file://$PWD/public/og.svg"
-```
+`public/og.png` and `public/logo/apple-touch-icon.png` are screenshots of
+`web/landing/og.html` and `touch-icon.html`, taken by `bun landing/images.ts`
+in `web/`.
 
 ## Layout
 
 - `web/out/` — the document root; everything served, and nothing else. Built, gitignored
 - `web/server.ts` — zero-dep static server (`Bun.serve` + `Bun.file`), with range support
-- `web/app/` — the Next routes. `(landing)/` is the landing page, `(shell)/` adds the
-  docs chrome, and `(webapp)/` is the webapp mount point, outside that group so
-  the SPA gets the whole viewport
+- `web/app/` — the Next routes. `(shell)/` adds the docs chrome, and `(webapp)/`
+  is the webapp mount point, outside that group so the SPA gets the whole viewport
+- `web/landing/` — the landing and 404 pages, and the logo and image scripts
+- `web/styles/site.css` — the identity every page shares, over `web/vendor/visage/`
 - `web/content/` — the docs as MDX
-- `web/public/` — the media, og image and favicon, served as-is. `public/app/`
+- `web/public/` — the media, logo, icons, og image and favicon, served as-is. `public/app/`
   is the built webapp bundle, gitignored
 - `web/webapp/` — the gossip app: `main.tsx`, `pages/` (`home/` is the front
   door, `room/` a joined mesh), `components/`, `lib/`, `wasm/`. Its own

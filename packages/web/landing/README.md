@@ -1,13 +1,17 @@
 # The landing page at `/`
 
 `bun run build:landing` (from `web/`) writes `out/index.html` and `out/landing/`
-into the static export; `bun run build` does it after `next build`. `next dev`
-does not serve `/`: build once, then `bun server.ts`.
+and `out/404.html` into the static export; `bun run build` does it after
+`next build`. `next dev` does not serve `/`: to see the whole site, run
+`bun start` in `packages/`.
 
 - `page.tsx` and `components/`: visage-dom components, rendered to static HTML by `build.tsx`.
 - `client.ts`: the whole script of the page (copy button, demo autoplay).
-- `landing.css`: the identity, over `../vendor/visage/system.css`.
+- `not-found.tsx`: the 404 page.
+- `landing.css`: what only these two pages use. The shared identity is
+  `../styles/site.css`, over `../vendor/visage/system.css`.
 - `logo-source/`: the original vectors. `bun landing/logo.ts` writes the SVG files
   in `../public/` from them, and `logo.ts` gives the hero its crowd art.
 - `og.html`, `touch-icon.html`: sources of `public/og.png` (1200 x 630) and
-  `public/logo/apple-touch-icon.png` (180 x 180), taken as screenshots.
+  `public/logo/apple-touch-icon.png` (180 x 180). `bun landing/images.ts`
+  shoots both with Chrome (`CHROME` names another binary).
