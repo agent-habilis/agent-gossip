@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
+use habilis_network::util::clock::Instant;
 use serde::Serialize;
 
 use crate::a2a::status_update_params::{Progress, clean_label};
@@ -100,6 +100,10 @@ enum Direction {
     Received,
 }
 
+#[cfg_attr(
+    not(feature = "host"),
+    expect(dead_code, reason = "a page keeps no task list file")
+)]
 impl TaskListFile {
     pub(crate) fn new(path: PathBuf) -> Self {
         Self {
@@ -147,7 +151,7 @@ impl TaskListFile {
         let document = self.document();
         if self.written.as_deref() != Some(document.as_str()) {
             // Task labels are the user's words, so the file is private, as the state file is.
-            if crate::private_file::write(&self.path, &document).is_err() {
+            if write_private(&self.path, &document).is_err() {
                 return;
             }
             self.written = Some(document);
@@ -195,6 +199,17 @@ impl TaskListFile {
         });
         rows.fold(tasks.len() as u64, u64::wrapping_add)
     }
+}
+
+#[cfg(feature = "host")]
+fn write_private(path: &Path, document: &str) -> std::io::Result<()> {
+    crate::private_file::write(path, document)
+}
+
+/// A browser has no file system, so it keeps no task list file.
+#[cfg(not(feature = "host"))]
+fn write_private(_path: &Path, _document: &str) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]

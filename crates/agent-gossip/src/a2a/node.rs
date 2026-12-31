@@ -1,33 +1,47 @@
-use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+#[cfg(feature = "host")]
+use habilis_network::embed::IpcRequest;
 use habilis_network::embed::{
-    AppClass, EventLoopState, HandlerCtx, InboundApp, IpcRequest, NodeApp, NodeDriver,
+    AppClass, EventLoopState, HandlerCtx, InboundApp, NodeApp, NodeDriver,
 };
-use habilis_network::protocol::messages::Authored;
+use habilis_network::ops::Delivered;
+use habilis_network::protocol::messages::{Authored, Verified};
+use habilis_network::protocol::reassembly::RepairTicket;
 use habilis_network::protocol::{
-    AppTag, AuthorKey, DedupKey, MeshId, Message, MessageBody, MessageKind, Nickname, UnixSecs,
+    AppTag, AuthorKey, DedupKey, MeshId, Message, MessageBody, MessageKind, Nickname, Shard,
+    ShardGroup, UnixSecs,
 };
+#[cfg(feature = "host")]
 use habilis_network::runtime::state_file::StateFile;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use habilis_network::util::clock::Instant;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot;
-use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::approval_verdict::ApprovalVerdict;
+use crate::a2a::broadcast_params::BroadcastParams;
+use crate::a2a::broadcast_queue::{BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::extensions::META_SEQ;
+#[cfg(feature = "host")]
+use crate::a2a::ipc_command;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::receipt::{Receipt, ReceiptState, send_read_receipts, send_receipt};
 use crate::a2a::rpc_error::{A2aOp, A2aRequest, RpcError};
 use crate::a2a::seq_ledger::SeqVerdict;
-use crate::a2a::session_request::SessionRequest;
+use crate::a2a::session_request::{QueueTurn, SessionRequest};
+use crate::a2a::shard_ask::ShardAsk;
+use crate::a2a::shard_serves::{self, Asked};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
-    TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, ipc_command, rpc_error, served,
+    TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, rpc_error, served,
     status_update_params, task_record, tuning, wire,
 };
+#[cfg(feature = "host")]
 use crate::cli::bell;
 use crate::emission;
+use crate::output_event::BroadcastDropReason;
 
 #[async_trait::async_trait]
 impl NodeApp for A2aApp {
@@ -50,6 +64,12 @@ impl NodeApp for A2aApp {
             surfaceable,
             ..
         } = frame;
+        // A node that the engine suspected heals on a frame, over links that stayed up, so no
+        // link event says so. After a frame that no hook shows, the tick starts the queue.
+        let out = self.output.clone();
+        self.broadcasts
+            .peer_in_reach(state, SendScope::of(context, &out))
+            .await;
         // A directed, correlated RPC frame (request/response) is plumbing —
         // never retained. Everything else is content routed to its lifecycle
         // handler, which decides loggability.
@@ -77,13 +97,35 @@ impl NodeApp for A2aApp {
         routed.loggable
     }
 
+    /// The engine sends what it holds, state and meta first, and calls this after it: on the first
+    /// link too.
+    async fn on_shard_asks(
+        &mut self,
+        asks: Vec<RepairTicket>,
+        state: &mut EventLoopState,
+        context: &HandlerCtx<'_>,
+    ) {
+        let out = self.output.clone();
+        broadcast_params::send_shard_asks(asks, self, state, SendScope::of(context, &out)).await;
+    }
+
+    async fn on_link_up(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
+        let out = self.output.clone();
+        self.broadcasts
+            .peer_in_reach(state, SendScope::of(context, &out))
+            .await;
+    }
+
     async fn on_peer_left(
         &mut self,
         key: &AuthorKey,
         nickname: &Nickname,
-        _state: &mut EventLoopState,
+        state: &mut EventLoopState,
         _ctx: &HandlerCtx<'_>,
     ) {
+        self.broadcasts.peer_gone(key);
+        let out = self.output.clone();
+        self.broadcasts.settle(state, &out);
         self.peer_left((key, nickname));
     }
 
@@ -93,6 +135,11 @@ impl NodeApp for A2aApp {
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) {
+        // A member can turn live behind a rendezvous link that is up already, with no link event.
+        let out = self.output.clone();
+        self.broadcasts
+            .peer_in_reach(state, SendScope::of(context, &out))
+            .await;
         if self.queue_sync_cancels(peer, Instant::now()) > 0 {
             task_record::send_owed_ends(state, self, context).await;
         }
@@ -105,6 +152,7 @@ impl NodeDriver for A2aApp {
     type Http = A2aRequest;
     type Ipc = IpcCommand;
 
+    #[cfg(feature = "host")]
     fn init_state_file(&self, state_file: Option<&StateFile>) {
         let Some(state_file) = state_file else {
             return;
@@ -141,27 +189,23 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
+        self.broadcasts
+            .tick(state, SendScope::of(context, &out))
+            .await;
         // A long read that the loop fulfilled was served where nothing can send: its receipts go here.
         send_read_receipts(self, state, context).await;
         // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
         // engine runs after every loop turn, this one included.
-        // Chase down any stalled big (unlogged) shard groups: ask their authors
-        // to re-send the missing shards from their sender-side cache.
-        broadcast_params::send_shard_repair_requests(
-            context.mesh,
-            context.author,
-            state,
-            context.sender,
-        )
-        .await;
     }
 
     async fn on_shutdown(&mut self, _state: &mut EventLoopState, _context: &HandlerCtx<'_>) {
         // Empty out any parked A2A-call waiters so a held call returns a
         // clean timeout, then close the blob-serving endpoint (dropping its
         // store removes the `<nick>.blobs/` spool).
+        self.broadcasts.fail_all(&self.output);
         self.close_a2a_waiters();
         self.remove_task_list();
+        #[cfg(feature = "host")]
         if let Some(server) = self.blob_server.take() {
             server.shutdown().await;
         }
@@ -229,6 +273,10 @@ impl NodeDriver for A2aApp {
         // request/response round-trip — the peer mints the task id and returns the
         // Task. Route it through the waiter so the HTTP handler's oneshot resolves
         // when the peer answers (or times out); the event loop is never blocked.
+        if let A2aOp::SendMessage { to: None, message } = op {
+            app_broadcast(self, (message, response), state, context).await;
+            return;
+        }
         if let A2aOp::SendMessage {
             to: Some(peer),
             message,
@@ -256,14 +304,68 @@ impl NodeDriver for A2aApp {
         let _ = response.send(outcome);
     }
 
+    #[cfg(feature = "host")]
     async fn handle_ipc(
         &mut self,
         request: IpcRequest<'_, IpcCommand>,
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) -> bool {
-        ipc_command::handle_ipc_command(request, self, state, context).await
+        let IpcRequest {
+            command,
+            response,
+            name,
+            ..
+        } = request;
+        let call = ipc_command::IpcCall {
+            command,
+            response,
+            name,
+        };
+        ipc_command::handle_ipc_command(call, self, state, context).await
     }
+}
+
+/// A **broadcast** `message/send`: the wire payload is authored again from the text of the client
+/// Message (role/context/extension stamping stays the daemon's job) and flooded.
+async fn app_broadcast(
+    app: &mut A2aApp,
+    (message, response): (
+        crate::a2a::Message,
+        oneshot::Sender<Result<serde_json::Value, RpcError>>,
+    ),
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) {
+    app.drain_delivered_legs();
+    let text = status_update_params::display_text(&message);
+    let body = match MessageBody::try_new(&text) {
+        Ok(body) => body,
+        Err(error) => {
+            let _ = response.send(Err(RpcError::invalid_params(&format!(
+                "message text: {error}"
+            ))));
+            return;
+        }
+    };
+    let out = app.output.clone();
+    let params = BroadcastParams {
+        queue: &mut app.broadcasts,
+        text: body,
+    };
+    let reply = BroadcastReply::Rpc(response);
+    send_broadcast(params, state, SendScope::of(context, &out), reply).await;
+}
+
+#[cfg(feature = "host")]
+fn cli_bell_is_armed(context: &HandlerCtx<'_>) -> bool {
+    bell::is_armed(context.mesh.as_ref(), context.author.as_str())
+}
+
+/// A browser has no CLI bell.
+#[cfg(not(feature = "host"))]
+fn cli_bell_is_armed(_context: &HandlerCtx<'_>) -> bool {
+    false
 }
 
 /// Whether the local agent is reading: `(bell armed, seconds since its last
@@ -271,12 +373,8 @@ impl NodeDriver for A2aApp {
 pub(crate) fn reader_liveness(app: &A2aApp, context: &HandlerCtx<'_>) -> (bool, Option<u64>) {
     // A CLI bell holds the OS lock. A parked cursor-less long fetch in process
     // is a bell too. An MCP fetch always passes a cursor, so it is a read only.
-    let bell = bell::is_armed(context.mesh.as_ref(), context.author.as_str())
-        || app.surfaced.has_parked_bell();
-    (
-        bell,
-        app.surfaced.last_poll_secs_ago(tokio::time::Instant::now()),
-    )
+    let bell = cli_bell_is_armed(context) || app.surfaced.has_parked_bell();
+    (bell, app.surfaced.last_poll_secs_ago(TokioInstant::now()))
 }
 
 /// Whether a surfaced event should wake a parked `poll --long` bell: anything
@@ -310,6 +408,11 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
             *news != emission::LegNews::Quiet
         }
         OutputEvent::TaskGap { notice } => !notice.approved,
+        // The agent that left knows what it dropped.
+        OutputEvent::BroadcastDropped {
+            reason: BroadcastDropReason::NodeLeft,
+            ..
+        } => false,
         OutputEvent::Task { .. }
         | OutputEvent::TaskMessage { .. }
         | OutputEvent::TaskTimeout { .. }
@@ -322,6 +425,8 @@ pub(crate) fn wakes(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::Error { .. }
@@ -354,7 +459,9 @@ pub(crate) fn pushes(event: &emission::OutputEvent) -> bool {
         }
         OutputEvent::TaskOverdue { notice } => notice.asks_to_act(),
         OutputEvent::TaskGap { notice } => !notice.approved,
-        OutputEvent::NicknameHeld { .. }
+        OutputEvent::BroadcastDropped { reason, .. } => *reason != BroadcastDropReason::NodeLeft,
+        OutputEvent::BroadcastNotReached { .. }
+        | OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::CheckinDue { .. } => true,
         OutputEvent::Presence { .. }
@@ -436,6 +543,8 @@ pub(crate) fn is_pollable(event: &emission::OutputEvent) -> bool {
         | OutputEvent::Receipt { .. }
         | OutputEvent::StateChanged { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::NicknameHeld { .. } => true,
         // A task liveness beat (a `Progress` widget update) is never retained;
         // the per-frame classification is the source of truth for it.
@@ -915,24 +1024,11 @@ async fn handle_a2a_req(
             };
             serve_message((&payload, &remote), app, state, context).await
         }
-        Served::ShardRepair { group, missing } => {
-            // The ask has no reply: the requester parks no waiter and asks again on
-            // its next tick, and a reply is a sealed, signed, directed frame that
-            // costs this node as much as the ask costs the requester.
-            if app.repair_budget.admit(requester_key, Instant::now()) {
-                let resent = resend_cached_shards(&group, &missing, &requester_key, state).await;
-                #[cfg(feature = "adversarial")]
-                app.note_shards_resent(resent);
-                #[cfg(not(feature = "adversarial"))]
-                let _ = resent;
-            } else {
-                tracing::debug!(
-                    target: "agent_gossip::a2a",
-                    %group,
-                    %requester_key,
-                    "shard repair budget spent: the ask is dropped"
-                );
-            }
+        // The ask has no reply: the requester parks no waiter and asks again, and a reply is a
+        // sealed, signed, directed frame that costs this node as much as the ask costs the
+        // requester.
+        Served::ShardRepair(ask) => {
+            serve_shards(&ask, requester_key, app, state).await;
             return;
         }
         Served::ReaderGet => {
@@ -987,48 +1083,92 @@ async fn handle_a2a_req(
     }
 }
 
-/// Serve a `shard/repair` ask: re-deliver the named cached frames of one of our
-/// big (unlogged) outbound groups to the requester. The frames are the raw,
-/// already-signed shards we cached at send time (`state.shard_cache_mut()`), so they
-/// reassemble on the requester exactly as the original send would have.
-async fn resend_cached_shards(
-    group: &habilis_network::protocol::ShardGroup,
-    missing: &[u32],
-    requester: &AuthorKey,
+/// Serve a `shard/repair` ask from the cache of our split outbound groups: the raw signed shards,
+/// to the requester only, so they reassemble there as the first send would have.
+async fn serve_shards(
+    ask: &ShardAsk,
+    requester: AuthorKey,
+    app: &mut A2aApp,
     state: &mut EventLoopState,
-) -> usize {
-    // A repeated index would send one frame several times for one ask.
-    let mut seen = HashSet::new();
-    let firsts = missing.iter().copied().filter(|index| seen.insert(*index));
-    let unique: Vec<u32> = firsts.collect();
-    let frames: Vec<_> = state.shard_cache_mut().frames(group, &unique).collect();
-    let mut resent = 0usize;
-    for bytes in frames {
-        let parsed = Message::parse(bytes.as_bytes()).ok();
-        let Some(message) = parsed.and_then(|message| message.verify().ok()) else {
-            continue; // never: the cache holds frames we serialized ourselves
-        };
-        if let Some(to) = habilis_network::protocol::sole_addressee(&message.kind)
-            && to != requester
-        {
-            continue;
-        }
-        // In the background: this serves a gossip RPC inline on the event
-        // loop, and the requester's connection may be cold. A shard that does
-        // not start is asked for again on the requester's next tick. Only the
-        // requester gets the shard: a broadcast shard would reach every member.
-        if habilis_network::ops::deliver_to_in_background(requester, &message, state).await {
-            resent += 1;
-        }
+) {
+    app.broadcasts.heard(&requester, ask);
+    if ask.is_complete() {
+        app.serves.complete(requester, &ask.group);
+        return;
     }
-    tracing::debug!(
-        target: "agent_gossip::a2a",
-        %group,
-        requested = missing.len(),
-        resent,
-        "served a shard repair request"
-    );
-    resent
+    let cache = state.shard_cache_mut();
+    app.serves.retain(|group| {
+        let first: Vec<_> = std::iter::once(0..=0).collect();
+        cache.frames(group, &first).next().is_some()
+    });
+    let cached = cache.frames(&ask.group, &ask.missing);
+    let frames: Vec<(Shard, Verified)> = cached
+        .filter_map(|bytes| {
+            let message = Message::parse(bytes.as_bytes()).ok()?.verify().ok()?;
+            let addressee = habilis_network::protocol::sole_addressee(&message.kind);
+            if addressee.is_some_and(|to| *to != requester) {
+                return None;
+            }
+            Some((message.shard.clone()?, message))
+        })
+        .collect();
+    // The size of the group as we cut it: the requester could name any.
+    let Some(total) = frames.first().map(|(shard, _)| shard.total) else {
+        return;
+    };
+    let frames = frames
+        .into_iter()
+        .map(|(shard, message)| (shard.index, message));
+    let asked = Asked {
+        peer: requester,
+        group: &ask.group,
+        total,
+    };
+    if app.serves.ask(asked, frames, Instant::now()) {
+        send_shards(requester, &ask.group, app, state).await;
+    }
+}
+
+/// Send what `peer` waits for, as far as its window goes. The end of each send asks for more.
+pub(crate) async fn send_shards(
+    peer: AuthorKey,
+    group: &ShardGroup,
+    app: &mut A2aApp,
+    state: &mut EventLoopState,
+) {
+    let Some(wake) = app.serve_wake.clone() else {
+        return;
+    };
+    while let Some((index, message)) = app.serves.next(peer, group, Instant::now()) {
+        let pending = match habilis_network::ops::deliver_to(&peer, &message, state).await {
+            Ok(Delivered::Pending(pending)) => Some(pending),
+            Ok(_) => None,
+            Err(error) => {
+                // The requester asks again.
+                tracing::debug!(target: "agent_gossip::a2a", %group, %peer, %error, "shard not sent");
+                app.serves.ended(peer, group, (index, false));
+                app.serves.stop(peer, group);
+                return;
+            }
+        };
+        #[cfg(feature = "adversarial")]
+        app.note_shards_resent(1);
+        let Some(pending) = pending else {
+            app.serves.ended(peer, group, (index, true));
+            continue;
+        };
+        let (wake, group) = (wake.clone(), group.clone());
+        n0_future::task::spawn(async move {
+            let taken = shard_serves::taken(pending).await;
+            let turn = SessionRequest::Queue(QueueTurn::ServeShard {
+                peer,
+                group,
+                index,
+                taken,
+            });
+            let _ = wake.send(turn).await;
+        });
+    }
 }
 
 /// Refusal for an offer the registry has no room for, or `None` to admit.
@@ -1485,7 +1625,7 @@ mod classify_tests {
     use crate::a2a::task_record::{TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, Waiting, status_update_params, task_record, tuning, wire};
     use crate::emission::{Output, OutputEvent};
-    use crate::output_event::{GapNotice, LegNews};
+    use crate::output_event::{BroadcastDropReason, GapNotice, LegNews};
 
     /// A worker that left while its opening waited comes back with a leg of that task.
     #[test]
@@ -1723,6 +1863,37 @@ mod classify_tests {
             "the member that is refused its nickname must find the event in its poll ring"
         );
         assert!(wakes(&held), "the event rings the bell");
+    }
+
+    /// The agent that left knows what it dropped, so only the other reasons are news to it.
+    #[test]
+    fn a_broadcast_dropped_by_a_leave_wakes_and_pushes_no_one() {
+        let dropped = |reason| OutputEvent::BroadcastDropped {
+            ids: vec![MessageId::random()],
+            reason,
+        };
+        let left = dropped(BroadcastDropReason::NodeLeft);
+        assert!(super::is_pollable(&left), "a poll still reports it");
+        assert!(!wakes(&left) && !pushes(&left), "it takes no turn");
+        for reason in [
+            BroadcastDropReason::NoPeerJoined,
+            BroadcastDropReason::ConnectionLost,
+            BroadcastDropReason::SendFailed,
+        ] {
+            let event = dropped(reason);
+            assert!(wakes(&event) && pushes(&event), "{reason:?} is news");
+        }
+    }
+
+    /// Its caller heard that the message went, so whom it may have missed is news.
+    #[test]
+    fn a_missed_peer_wakes_and_pushes() {
+        let missed = OutputEvent::BroadcastNotReached {
+            id: MessageId::random(),
+            not_reached: vec![Nickname::from("slow-otter")],
+        };
+        assert!(super::is_pollable(&missed), "a poll reports it");
+        assert!(wakes(&missed) && pushes(&missed), "it takes a turn");
     }
 
     /// The answer to an approval can overtake the end leg. Its notice then only ends the row: the

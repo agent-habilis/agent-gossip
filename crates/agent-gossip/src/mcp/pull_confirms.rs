@@ -2,9 +2,10 @@ use std::sync::Mutex;
 
 use rmcp::model::RequestId;
 
+use super::daemon_bridge;
 use super::daemon_bridge::{DaemonTuning, ResolvedDaemon};
-use super::{agent_gossip_server, daemon_bridge};
 use crate::a2a::ipc_command::IpcCommand;
+use crate::tool_call::tool_answers;
 
 /// The pull whose answer is on its way to the client, and the `ack` that follows it.
 ///
@@ -72,7 +73,7 @@ impl PullConfirms {
             through,
         };
         let reply = daemon_bridge::send_ipc(&self.tuning, &pull.daemon, &ack).await;
-        if let Err(error) = reply.and_then(|raw| agent_gossip_server::parse_ipc_reply(&raw)) {
+        if let Err(error) = reply.and_then(|raw| Ok(tool_answers::reply(&raw)?)) {
             tracing::warn!(target: "agent_gossip::a2a", through, %error, "the read was not confirmed");
         }
         Ok(())

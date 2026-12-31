@@ -1,15 +1,18 @@
 use anyhow::Result;
 use habilis_network::embed::RosterSnapshot;
-#[cfg(any(feature = "adversarial", feature = "test-node"))]
-use habilis_network::protocol::AuthorKey;
+#[cfg(not(feature = "host"))]
+use habilis_network::protocol::MeshName;
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{MessageBody, Nickname};
-use tokio::sync::oneshot;
+use habilis_network::protocol::{AuthorKey, MessageBody, Nickname, ShardGroup};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::TaskId;
 #[cfg(feature = "adversarial")]
 use crate::a2a::TaskState;
 use crate::a2a::broadcast_params::FileRef;
+use crate::a2a::broadcast_queue::Accepted;
+#[cfg(not(feature = "host"))]
+use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::surfaced_event::PollBatch;
 
@@ -27,15 +30,61 @@ pub(crate) enum TaskProbe {
     },
 }
 
+/// Why the broadcast queue asks for a turn.
+#[derive(Debug)]
+pub(crate) enum QueueTurn {
+    /// The next batch of a split broadcast is due.
+    NextBatch,
+    /// The room for the next broadcast changed while the queue waited for it.
+    RoomChanged,
+    /// The last shard that `peer` asked for is off: the next one is due.
+    ServeShard {
+        peer: AuthorKey,
+        group: ShardGroup,
+        index: u32,
+        /// Whether the peer took the shard.
+        taken: bool,
+    },
+    /// The asks that could not start are due for another try.
+    RetryAsks,
+    /// A look at the body that settles is due.
+    Settle,
+}
+
 /// A typed in-process request from an in-process session to the event
 /// loop — the shared alternative to the CLI's `IpcCommand`-over-socket
 /// (which must serialize). `Send` broadcasts a message and echoes back the
 /// canonical [`Message`](crate::Message); `Poll` reads the buffered history after a cursor.
+#[cfg_attr(
+    not(feature = "host"),
+    expect(
+        dead_code,
+        reason = "a page asks only with `Command`; the typed requests are those of the library"
+    )
+)]
 pub(crate) enum SessionRequest {
-    /// Broadcast a mesh chat message; echoes back the canonical [`Message`](crate::Message).
+    /// The broadcast queue asks the loop for a turn.
+    Queue(QueueTurn),
+    /// The session channel of the loop, for the app to ask for that batch through.
+    Wake(mpsc::Sender<SessionRequest>),
+    /// A command of the page, answered with the JSON that the IPC handler gives a CLI. It names the
+    /// mesh, because a session has no name of its own and `info` reports one.
+    #[cfg(not(feature = "host"))]
+    Command {
+        command: IpcCommand,
+        name: MeshName,
+        response: oneshot::Sender<String>,
+    },
+    /// The read of the page's own reader: it serves what is past `after` and marks nothing read.
+    #[cfg(not(feature = "host"))]
+    PagePeek {
+        after: Option<u64>,
+        response: oneshot::Sender<PollBatch>,
+    },
+    /// Broadcast a mesh chat message; answers with its record.
     Broadcast {
         body: MessageBody,
-        response: oneshot::Sender<Result<Authored>>,
+        response: oneshot::Sender<Result<Accepted>>,
     },
     /// Send a chat message to one peer; echoes back the canonical [`Message`](crate::Message).
     Msg {

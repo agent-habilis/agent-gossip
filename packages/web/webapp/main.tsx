@@ -8,12 +8,16 @@ import './app.css'
 
 import { Connecting } from './components/Connecting/index.tsx'
 import { registerAgentTools } from './lib/agentTools/index.ts'
+import { publishLobby } from './lib/agentTools/session.ts'
 import { boot, bootWithSplash } from './lib/boot.ts'
+import { pageLobby } from './lib/lobby.ts'
 import { App } from './pages/index.tsx'
 
 // Kick the bootstrap off at module scope, not on mount: the wasm fetch and
 // compile then overlap the splash rather than starting after it.
 boot()
+
+publishLobby(pageLobby)
 
 // Publish the page's tools to an agent, if this browser speaks WebMCP. A no-op
 // on every browser that does not, which is currently all of them by default —

@@ -3,28 +3,37 @@
 //! through it so they cannot drift.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
-use habilis_network::embed::{EventLoopState, HandlerCtx};
+use habilis_network::embed::{EventLoopState, HandlerCtx, RosterSnapshot};
+#[cfg(feature = "host")]
+use habilis_network::ops::blob;
+#[cfg(feature = "host")]
 use habilis_network::ops::blob::{ContentId, OffloadRequest};
 use habilis_network::ops::{
-    Delivered, MergeCtx, MeshSender, PendingSend, SendVerdict, StateMergeParams, blob,
-    broadcast_state_merge, seal_broadcast_body,
+    Delivered, MergeCtx, MeshSender, PendingSend, SendVerdict, StateMergeParams,
+    broadcast_state_merge,
 };
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
+use habilis_network::protocol::reassembly::{
+    CacheReach, RepairTicket, probe_shard, shard_body_budget, split_body,
+};
 use habilis_network::protocol::{
     AppFrameParams, AuthorKey, Channel, Identity, MeshId, Message, MessageBody, MessageId,
     MessageKind, Nickname, Shard, ShardGroup, reassembly,
 };
+use habilis_network::util::clock::Instant;
 use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL};
 use habilis_network::util::logging;
-use tokio::sync::oneshot;
+use n0_future::task::AbortOnDropHandle;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot::Sender;
 use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::a2a_app::{
     A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
 };
+use crate::a2a::broadcast_queue::{BroadcastQueue, BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::{META_APPROVE, META_APPROVES_SEQ, META_PREV_RESULT, META_SEQ};
 use crate::a2a::poll_read::PollRead;
@@ -33,14 +42,15 @@ use crate::a2a::rpc_error::{
     CancelParams, PeerRef, RpcError, cancel_task, is_send_message, reaped_task_object, reply_body,
     task_id_param, task_object,
 };
-use crate::a2a::session_request::SessionRequest;
+use crate::a2a::session_request::{QueueTurn, SessionRequest};
+use crate::a2a::shard_ask::ShardAsk;
+use crate::a2a::surfaced_event::PollOrRegisterParams;
 use crate::a2a::surfaced_event::PollResponder::Typed;
-use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
     META_LABEL, NonTextParts, WorkerLeg, ipc_command, node, receipt, served, status_update_params,
-    task_record, wire,
+    task_record, tuning, wire,
 };
 use crate::emission;
 
@@ -60,10 +70,6 @@ fn commit_outbound_part(
     logging::log_out(message);
 }
 
-/// Headroom subtracted from a shard's body budget so the first shard's measured
-/// envelope still covers later shards, whose `seq` may have grown a digit or two.
-const PART_BUDGET_MARGIN: usize = 16;
-
 /// Upper bound on a client-supplied A2A-call `timeout_secs`. Clamped before it is
 /// added to a `tokio::time::Instant` (an unbounded value would overflow the
 /// platform `Instant` and panic the event loop). Generous — any real RPC round
@@ -71,62 +77,13 @@ const PART_BUDGET_MARGIN: usize = 16;
 /// the engine's `util::consts`.
 pub(crate) const A2A_CALL_MAX_TIMEOUT_SECS: u64 = 3600;
 
-/// JSON-escaped byte length of one char inside a `"…"` string. `serde_json` keeps
-/// non-ASCII as UTF-8; only the quote, backslash, and `\n`/`\t`/`\r` expand.
-/// Used to split a body so each shard's *serialized* size fits the wire cap.
-fn escaped_char_len(ch: char) -> usize {
-    match ch {
-        '"' | '\\' | '\n' | '\t' | '\r' => 2,
-        ch if (ch as u32) < 0x20 => 6, // other controls → \u00XX (rejected by MessageBody)
-        ch => ch.len_utf8(),
-    }
-}
-
-/// The escaped-body budget per shard: the wire cap minus the serialized envelope
-/// of an empty-body shard (built with worst-case header digits), minus margin.
-fn shard_body_budget(empty_part: &Message) -> usize {
-    MAX_MESSAGE_SIZE.saturating_sub(empty_part.wire_len() + PART_BUDGET_MARGIN)
-}
-
-/// Split `body` into the fewest UTF-8-safe chunks whose JSON-escaped length each
-/// fits `budget`. `None` if it would need more than [`MAX_SHARD_TOTAL`] shards
-/// (the caller refuses the send) — or `budget` is zero.
-fn split_body(body: &str, budget: usize) -> Option<Vec<&str>> {
-    if budget == 0 {
-        return None;
-    }
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    while start < body.len() {
-        let mut used = 0;
-        let mut end = start;
-        for (offset, ch) in body[start..].char_indices() {
-            let cost = escaped_char_len(ch);
-            if used + cost > budget {
-                break;
-            }
-            used += cost;
-            end = start + offset + ch.len_utf8();
-        }
-        if end == start {
-            return None; // a single char exceeds the budget — never, for a sane budget
-        }
-        chunks.push(&body[start..end]);
-        start = end;
-        if chunks.len() > MAX_SHARD_TOTAL as usize {
-            return None;
-        }
-    }
-    Some(chunks)
-}
-
 /// The identity + payload of one outbound chat frame, grouped so the
 /// shard/signer args of `build_msg` stay their own params.
-struct ChatFrameParams<'caller> {
-    mesh: &'caller MeshId,
-    author: &'caller Nickname,
-    body: MessageBody,
-    id: Option<MessageId>,
+pub(crate) struct ChatFrameParams<'caller> {
+    pub(crate) mesh: &'caller MeshId,
+    pub(crate) author: &'caller Nickname,
+    pub(crate) body: MessageBody,
+    pub(crate) id: Option<MessageId>,
 }
 
 /// Build, shard-tag and sign one outbound chat frame (without
@@ -134,7 +91,11 @@ struct ChatFrameParams<'caller> {
 /// id: the payload's A2A `messageId` for a single-frame body (`None` keeps the
 /// minted id — shards of a split body keep their own ids; the *group* carries
 /// the A2A id there).
-fn build_msg(frame: ChatFrameParams<'_>, shard: Option<Shard>, signer: &Identity) -> Verified {
+pub(crate) fn build_msg(
+    frame: ChatFrameParams<'_>,
+    shard: Option<Shard>,
+    signer: &Identity,
+) -> Verified {
     let ChatFrameParams {
         mesh,
         author,
@@ -202,7 +163,7 @@ pub(crate) fn when_sent(
         then(Ok(()));
         return;
     }
-    tokio::spawn(async move { then(delivered_or_error(first_verdict(pending).await)) });
+    n0_future::task::spawn(async move { then(delivered_or_error(first_verdict(pending).await)) });
 }
 
 /// How loudly a send that did not end as delivered is logged. A query that the next call repeats
@@ -229,7 +190,7 @@ pub(crate) fn log_pending(pending: Vec<Decided>, failure_log: FailureLog) {
     if pending.is_empty() {
         return;
     }
-    tokio::spawn(log_failure(pending, failure_log));
+    n0_future::task::spawn(log_failure(pending, failure_log));
 }
 
 /// Wait for the verdict of a send and log it when the send did not end as delivered. A test awaits
@@ -275,30 +236,10 @@ fn answer_when_sent(
 /// One outbound wire frame plus its echo flag — the part
 /// [`send_msg_part`] commits/delivers, grouped so the state/sender/out handles
 /// stay their own leading params.
-struct OutboundPart<'source> {
-    message: &'source Verified,
-    bytes: WireFrame,
-    echo: bool,
-}
-
-/// What a node does with a frame that it sends: it goes through the send decision, or it waits in the
-/// buffer of the engine until the node is meshed.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum OutboundRoute {
-    Deliver,
-    Buffer,
-}
-
-/// The route of a frame that this node sends now. A directed frame is always delivered: the send
-/// decision needs no mesh for it (it goes to the endpoint of its addressee, or it fails at once), and
-/// its verdict is real. The buffer of the engine holds broadcast frames only, because its flush gives
-/// the node no verdict.
-fn outbound_route(kind: &MessageKind, meshed: bool) -> OutboundRoute {
-    if meshed || sole_addressee(kind).is_some() {
-        OutboundRoute::Deliver
-    } else {
-        OutboundRoute::Buffer
-    }
+pub(crate) struct OutboundPart<'source> {
+    pub(crate) message: &'source Verified,
+    pub(crate) bytes: WireFrame,
+    pub(crate) echo: bool,
 }
 
 /// Fail fast on a directed send when the engine reports the peer is proven relay-only on a
@@ -314,10 +255,11 @@ async fn check_relay_only(state: &EventLoopState, kind: &MessageKind) -> anyhow:
     Ok(())
 }
 
-/// Broadcast (or buffer, while unmeshed) one fully-built `Msg` and commit it to
-/// the per-author chain + log. `echo` gates the operator print so the raw shards
-/// of a split body commit silently. Errors if the unmeshed buffer is full.
-async fn send_msg_part(
+/// Send one fully-built broadcast frame and commit it to the per-author chain and log. `echo` gates
+/// the operator print, so that the raw shards of a split body commit silently. Only the queue calls
+/// this, and it sends on a meshed node only: a broadcast never waits in the buffer of the engine,
+/// whose flush gives the node no verdict.
+pub(crate) async fn send_msg_part(
     state: &mut EventLoopState,
     sender: &MeshSender,
     out: &emission::Output,
@@ -328,148 +270,42 @@ async fn send_msg_part(
         bytes,
         echo,
     } = part;
-    if outbound_route(&message.kind, state.is_meshed()) == OutboundRoute::Deliver {
-        check_relay_only(state, &message.kind).await?;
-        commit_outbound_part(state, message, out, echo);
-        // Single send decision: a directed message goes point-to-point over
-        // unicast, a broadcast over gossip (see `transport::deliver`). Inline,
-        // not `deliver_in_background`: the CLI needs the delivery verdict to
-        // report an unreachable peer, and each IPC send is one-shot.
-        log_unless_done(
-            habilis_network::ops::deliver(message, bytes, state, sender).await?,
-            FailureLog::Warn,
-        );
-    } else if state.pending_outbound_mut().push((message.clone(), bytes)) {
-        // Buffered until the meshed edge flushes it through the send decision.
-        commit_outbound_part(state, message, out, echo);
-    } else {
-        // Full buffer: the frame reaches no plane, so the reported drop matches
-        // reality.
-        tracing::warn!("pending outbound buffer full; outbound message dropped");
-        return Err(anyhow::anyhow!(
-            "pending outbound buffer full; message dropped"
-        ));
-    }
+    debug_assert!(
+        state.is_meshed(),
+        "the queue holds a broadcast until the node has a link"
+    );
+    commit_outbound_part(state, message, out, echo);
+    log_unless_done(
+        habilis_network::ops::deliver(message, bytes, state, sender).await?,
+        FailureLog::Warn,
+    );
     Ok(())
 }
 
-/// The identity + text of one outbound chat broadcast — grouped so
-/// `send_broadcast` stays within the argument budget alongside its
-/// state/sender/out handles.
+/// The queue and the text of one outbound chat broadcast.
 pub(crate) struct BroadcastParams<'caller> {
-    pub(crate) mesh: &'caller MeshId,
-    pub(crate) author: &'caller Nickname,
+    pub(crate) queue: &'caller mut BroadcastQueue,
     pub(crate) text: MessageBody,
 }
 
-/// The body of one broadcast in both forms: the plaintext the operator sees and
-/// the body the wire carries, which is sealed on a passworded mesh.
-struct BroadcastBody {
-    plain: MessageBody,
-    wire: MessageBody,
-    encrypted: bool,
-}
-
-impl BroadcastBody {
-    /// On a passworded mesh, seal the chat body so a relay or a captured frame
-    /// can't read it. Everything downstream (dedup, shard reassembly) operates
-    /// on the sealed frame; only the local echo + the returned Message carry
-    /// plaintext.
-    fn seal(state: &EventLoopState, plain: MessageBody) -> anyhow::Result<Self> {
-        let wire = seal_broadcast_body(state, &plain)?;
-        Ok(Self {
-            plain,
-            wire,
-            encrypted: state.broadcast_key().is_some(),
-        })
-    }
-}
-
-/// The frames of one broadcast: the single frame, the probe, and each shard.
-struct BroadcastFrames<'caller> {
-    mesh: &'caller MeshId,
-    author: &'caller Nickname,
-    signer: Identity,
-}
-
-impl<'caller> BroadcastFrames<'caller> {
-    fn new(mesh: &'caller MeshId, author: &'caller Nickname, state: &EventLoopState) -> Self {
-        Self {
-            mesh,
-            author,
-            // A clone, not a borrow: the shard loop signs after it borrows the state mutably.
-            signer: state.identity().clone(),
-        }
-    }
-
-    fn frame(&self, body: MessageBody, id: Option<MessageId>) -> ChatFrameParams<'caller> {
-        ChatFrameParams {
-            mesh: self.mesh,
-            author: self.author,
-            body,
-            id,
-        }
-    }
-
-    /// The whole payload in one frame, its id the A2A messageId.
-    fn single(&self, body: MessageBody, id: MessageId) -> Verified {
-        build_msg(self.frame(body, Some(id)), None, &self.signer)
-    }
-
-    /// One shard: an ordinary frame with its own minted id.
-    fn shard(&self, chunk: MessageBody, shard: Shard) -> Verified {
-        build_msg(self.frame(chunk, None), Some(shard), &self.signer)
-    }
-
-    /// An empty-body frame sized against the *largest* shard's envelope, whose
-    /// index and total have the most digits.
-    fn probe(&self, group: &ShardGroup) -> Verified {
-        build_msg(
-            self.frame(MessageBody::try_new("").expect("empty body is valid"), None),
-            Some(probe_shard(group)),
-            &self.signer,
-        )
-    }
-}
-
-/// The shard whose envelope is the largest of a group.
-fn probe_shard(group: &ShardGroup) -> Shard {
-    Shard::new(group.clone(), MAX_SHARD_TOTAL).index(MAX_SHARD_TOTAL - 1)
-}
-
 /// The group of a split body and the count of its shards.
-struct ShardSeries {
+pub(crate) struct ShardSeries {
     group: ShardGroup,
     total: u32,
 }
 
 impl ShardSeries {
-    fn new(group: ShardGroup, chunk_count: usize) -> Self {
+    pub(crate) fn new(group: ShardGroup, chunk_count: usize) -> Self {
         Self {
             group,
             total: u32::try_from(chunk_count).expect("chunk count is bounded by MAX_SHARD_TOTAL"),
         }
     }
 
-    fn shard(&self, index: usize) -> Shard {
+    pub(crate) fn shard(&self, index: usize) -> Shard {
         Shard::new(self.group.clone(), self.total)
             .index(u32::try_from(index).expect("idx is bounded by MAX_SHARD_TOTAL"))
     }
-}
-
-/// Atomic admission while unmeshed: all shards or none, so a half-buffered body
-/// (which could never reassemble) never reaches peers.
-fn ensure_buffer_room(
-    state: &mut EventLoopState,
-    shard_count: usize,
-    what: &str,
-) -> anyhow::Result<()> {
-    if !state.is_meshed() && state.pending_outbound_mut().remaining() < shard_count {
-        return Err(anyhow::anyhow!(
-            "pending outbound buffer full; multipart {what} dropped"
-        ));
-    }
-    Ok(())
 }
 
 /// The shard frames of one directed leg or RPC: same addressee and kind, each
@@ -492,217 +328,11 @@ impl DirectedShardFrames<'_> {
     /// largest shard's envelope.
     fn body_budget(&self, group: &ShardGroup) -> usize {
         let empty = MessageBody::try_new("").expect("empty body is valid");
-        shard_body_budget(&self.shard(empty, probe_shard(group)))
-    }
-}
-
-/// A split broadcast body, ready to send shard by shard.
-struct BroadcastShards<'run> {
-    frames: &'run BroadcastFrames<'run>,
-    series: ShardSeries,
-    chunks: Vec<&'run str>,
-}
-
-impl<'run> BroadcastShards<'run> {
-    /// # Errors
-    /// The body needs more than [`MAX_SHARD_TOTAL`] shards, or the unmeshed
-    /// buffer cannot hold all of them.
-    fn plan(
-        frames: &'run BroadcastFrames<'run>,
-        state: &mut EventLoopState,
-        body: &'run BroadcastBody,
-        group: ShardGroup,
-    ) -> anyhow::Result<Self> {
-        let budget = shard_body_budget(&frames.probe(&group));
-        // Split the *wire* (sealed, when encrypted) body — shards carry chunks of
-        // the ciphertext envelope that reassemble into it; the receiver decrypts the
-        // reassembled body. The echoed/returned logical still carries plaintext.
-        let chunks = split_body(body.wire.as_str(), budget).ok_or_else(|| {
-            // Report the wire length that is actually being split: when encrypted
-            // it is the ~1.4x-inflated sealed body, which is why a chat that fits
-            // passwordless can exceed the shard cap here.
-            let note = if body.encrypted {
-                " (sealing inflates the body ~1.4x)"
-            } else {
-                ""
-            };
-            anyhow::anyhow!(
-                "message too large: a {}-byte wire body needs more than {MAX_SHARD_TOTAL} shards{note}",
-                body.wire.as_str().len()
-            )
-        })?;
-        ensure_buffer_room(state, chunks.len(), "message")?;
-        Ok(Self {
-            frames,
-            series: ShardSeries::new(group, chunks.len()),
-            chunks,
-        })
-    }
-
-    /// Send every shard silently. Return the first, which the logical frame
-    /// copies its author and chain from, and the group.
-    async fn send(
-        self,
-        state: &mut EventLoopState,
-        sender: &MeshSender,
-        out: &emission::Output,
-    ) -> anyhow::Result<(Verified, ShardGroup)> {
-        let mut cache_frames = Vec::new();
-        let mut header = None;
-        for (index, chunk) in self.chunks.iter().enumerate() {
-            let chunk_body =
-                MessageBody::try_new(chunk).expect("a substring of a valid body is valid");
-            let message = self.frames.shard(chunk_body, self.series.shard(index));
-            if index == 0 {
-                header = Some(message.clone());
-            }
-            let bytes = message.serialize()?;
-            cache_frames.push(bytes.clone());
-            send_msg_part(
-                state,
-                sender,
-                out,
-                OutboundPart {
-                    message: &message,
-                    bytes,
-                    echo: false,
-                },
-            )
-            .await?;
-        }
-        if !cache_frames.is_empty() {
-            state
-                .shard_cache_mut()
-                .insert(self.series.group.clone(), cache_frames);
-        }
-        Ok((
-            header.expect("a split body has a first shard"),
-            self.series.group,
-        ))
-    }
-}
-
-/// The one frame of a broadcast that fits the wire cap, with the body it carries.
-struct SingleBroadcast<'source> {
-    frame: Verified,
-    body: &'source BroadcastBody,
-}
-
-/// Commit and send the one frame of a broadcast.
-async fn send_single_broadcast(
-    single: SingleBroadcast<'_>,
-    state: &mut EventLoopState,
-    sender: &MeshSender,
-    out: &emission::Output,
-) -> anyhow::Result<(MessageId, Authored)> {
-    let SingleBroadcast { frame, body } = single;
-    let bytes = frame.serialize()?;
-    let id = frame.id.clone();
-    if body.encrypted {
-        // Commit + gossip the sealed frame silently, then echo/return a
-        // plaintext-bodied view so the operator/agent sees the text.
-        send_msg_part(
-            state,
-            sender,
-            out,
-            OutboundPart {
-                message: &frame,
-                bytes,
-                echo: false,
-            },
+        shard_body_budget(
+            MAX_MESSAGE_SIZE,
+            self.shard(empty, probe_shard(group)).wire_len(),
         )
-        .await?;
-        let plain = frame
-            .open_with(|_| Some(body.plain.clone()))
-            .ok_or_else(|| {
-                anyhow::anyhow!("a sealed frame opens to the body it was sealed from")
-            })?;
-        out.print_message(&plain, true, addressee_name(state, &plain).as_ref());
-        return Ok((id, plain));
     }
-    send_msg_part(
-        state,
-        sender,
-        out,
-        OutboundPart {
-            message: &frame,
-            bytes,
-            echo: true,
-        },
-    )
-    .await?;
-    Ok((id, frame.authored()))
-}
-
-/// Build, sign, log and gossip-broadcast one outbound chat message. The
-/// single source of truth for the send path: the CLI socket's IPC `Msg`
-/// command and the typed in-process `SessionRequest::Broadcast` both funnel
-/// through here so they cannot drift. `text` is the operator/agent input; it
-/// is wrapped here — and only here — into the A2A payload the wire carries
-/// (see [`crate::a2a::status_update_params::compose_broadcast`]), so role/context/extension
-/// stamping cannot drift between callers. A payload too large for one frame
-/// is transparently split into `shard`-tagged messages the receiver
-/// reassembles; the returned [`Message`] is the whole logical frame either
-/// way, its id pinned to the payload's A2A `messageId`.
-///
-/// # Errors
-/// Refuses a body past the [`MAX_LOGICAL_BODY_BYTES`] input ceiling, propagates
-/// a [`Message::serialize`] failure and a gossip broadcast error, errors if the
-/// unmeshed pending-outbound buffer is full, and refuses a body that would need
-/// more than [`MAX_SHARD_TOTAL`] shards.
-pub(crate) async fn send_broadcast(
-    params: BroadcastParams<'_>,
-    state: &mut EventLoopState,
-    sender: &MeshSender,
-    out: &emission::Output,
-) -> anyhow::Result<(MessageId, Authored)> {
-    let BroadcastParams { mesh, author, text } = params;
-    // Gate the caller's *logical* body up front. Downstream only ever sees the
-    // composed, sealed, shard-split wire body, so without this an oversized
-    // input does not get refused — it gets split into ~18k frames and dies as an
-    // opaque "pending outbound buffer full", or floods every peer. Same ceiling
-    // and same blob-channel advice as the RPC path (`send_directed_rpc`), so the
-    // caller-facing limit is one number regardless of which path a body takes.
-    if text.as_str().len() > MAX_LOGICAL_BODY_BYTES {
-        return Err(anyhow::anyhow!(
-            "message body too large: {} bytes exceeds the input ceiling \
-             ({MAX_LOGICAL_BODY_BYTES} bytes); use the blob channel for files",
-            text.as_str().len()
-        ));
-    }
-    let payload = status_update_params::compose_broadcast(mesh, text.as_str());
-    let payload_id = MessageId::try_new(payload.message_id.as_str())
-        .expect("an a2a message id is a valid frame id");
-    let body = BroadcastBody::seal(state, status_update_params::payload_body(&payload)?)?;
-    let frames = BroadcastFrames::new(mesh, author, state);
-    let single = frames.single(body.wire.clone(), payload_id);
-    if single.wire_len() <= MAX_MESSAGE_SIZE {
-        return send_single_broadcast(
-            SingleBroadcast {
-                frame: single,
-                body: &body,
-            },
-            state,
-            sender,
-            out,
-        )
-        .await;
-    }
-    // Too big: split the payload across shard-tagged frames. Each shard is an
-    // ordinary frame with its own minted id, cached for shard repair; the
-    // *group* carries the A2A messageId, so the reassembled logical frame — the
-    // only thing echoed and returned — is named by it.
-    let shards = BroadcastShards::plan(
-        &frames,
-        state,
-        &body,
-        ShardGroup::parse_uuid(payload.message_id.as_str())
-            .expect("an a2a message id is a valid shard group"),
-    )?;
-    let (header, group) = shards.send(state, sender, out).await?;
-    let logical = reassembly::synthesize_from(&header, body.plain, &group);
-    out.print_message(&logical, true, addressee_name(state, &logical).as_ref());
-    Ok((logical.id.clone(), logical))
 }
 
 /// One worker-pushed task frame's identity, target-kind, payload/echo bodies,
@@ -847,12 +477,13 @@ async fn broadcast_directed_frame(
         signer: &signer,
     };
     let budget = shard_frames.body_budget(&group);
-    let chunks = split_body(payload_body.as_str(), budget).ok_or_else(|| {
+    let cut = split_body(payload_body.as_str(), budget).ok_or_else(|| {
         anyhow::anyhow!(
             "task leg too large: a {}-byte body needs more than {MAX_SHARD_TOTAL} shards",
             payload_body.as_str().len()
         )
     })?;
+    let chunks: Vec<&str> = cut.chunks(payload_body.as_str()).collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     let mut frames = Vec::new();
@@ -1494,13 +1125,45 @@ struct OffloadTextParams<'caller> {
     file: Option<FileRef>,
 }
 
+/// The path of a file to attach.
+#[cfg(feature = "host")]
+pub(crate) type FilePath = std::path::PathBuf;
+
+/// A page has no file paths, so a browser build has no value of this type. A command that names a
+/// file is refused when it is read, not sent without the file.
+#[cfg(not(feature = "host"))]
+#[derive(Debug)]
+pub(crate) enum FilePath {}
+
+#[cfg(not(feature = "host"))]
+impl<'de> serde::Deserialize<'de> for FilePath {
+    fn deserialize<Source: serde::Deserializer<'de>>(
+        _deserializer: Source,
+    ) -> Result<Self, Source::Error> {
+        Err(serde::de::Error::custom(
+            "a file attachment is not supported in a browser: a page has no file paths",
+        ))
+    }
+}
+
+#[cfg(not(feature = "host"))]
+impl serde::Serialize for FilePath {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {}
+    }
+}
+
 /// A file to offload onto an A2A part: the path plus the optional
 /// `filename`/`mediaType` to advertise (the `--file` / `--file-name` /
 /// `--file-mime` surface). The engine's blob channel takes only the path — the
 /// A2A part shape is this layer's business.
 #[derive(Debug)]
+#[cfg_attr(
+    not(feature = "host"),
+    expect(dead_code, reason = "a page has no file paths, so it offloads no file")
+)]
 pub(crate) struct FileRef {
-    pub(crate) path: std::path::PathBuf,
+    pub(crate) path: FilePath,
     pub(crate) name: Option<String>,
     pub(crate) mime: Option<String>,
 }
@@ -1525,6 +1188,22 @@ async fn build_offload_parts(
     let Some(file) = file else {
         return Ok(vec![crate::a2a::Part::text(text)]);
     };
+    let part = offload_file((mesh, author, task_id), file, state, app).await?;
+    let mut parts = vec![part];
+    if !text.is_empty() {
+        parts.push(crate::a2a::Part::text(text));
+    }
+    Ok(parts)
+}
+
+/// Offloads `file` over the blob channel and gives the `Part` that refers to it.
+#[cfg(feature = "host")]
+async fn offload_file(
+    (mesh, author, task_id): (&MeshId, &Nickname, &crate::a2a::TaskId),
+    file: FileRef,
+    state: &EventLoopState,
+    app: &mut A2aApp,
+) -> anyhow::Result<crate::a2a::Part> {
     let parsed: habilis_network::protocol::LockedMesh = mesh.as_str().parse().map_err(|error| {
         anyhow::anyhow!("cannot resolve mesh lookups for blob offload: {error}")
     })?;
@@ -1542,13 +1221,15 @@ async fn build_offload_parts(
     // Every offloaded blob inherits the mesh password (if any), so a scraped
     // ticket can't be redeemed without it.
     let password = state.mesh_password();
-    let ticket = blob::offload(
+    // Boxed: the engine's future builds an endpoint, and unboxed it is most of the size of every
+    // future that reaches here, the IPC command handler among them.
+    let ticket = Box::pin(blob::offload(
         &mut app.blob_server,
         &lookups,
         relay_transport.into(),
         OffloadRequest::new(file.path, ContentId::new(task_id.as_str()), spool)
             .password(password.cloned()),
-    )
+    ))
     .await?;
     // The engine hands back a ticket; turning it into a `Part.url` is A2A's shape.
     let part = crate::a2a::Part {
@@ -1557,11 +1238,19 @@ async fn build_offload_parts(
         media_type: file.mime,
         ..crate::a2a::Part::default()
     };
-    let mut parts = vec![part];
-    if !text.is_empty() {
-        parts.push(crate::a2a::Part::text(text));
-    }
-    Ok(parts)
+    Ok(part)
+}
+
+/// A browser build has no file path, so there is no file to offload.
+#[cfg(not(feature = "host"))]
+#[expect(clippy::unused_async, reason = "the host twin awaits the offload")]
+async fn offload_file(
+    _leg: (&MeshId, &Nickname, &crate::a2a::TaskId),
+    file: FileRef,
+    _state: &EventLoopState,
+    _app: &mut A2aApp,
+) -> anyhow::Result<crate::a2a::Part> {
+    match file.path {}
 }
 
 /// Who attaches which file to an `a2a call` — grouped so [`attach_call_file`]
@@ -1632,7 +1321,7 @@ struct DirectedLegPart<'source> {
 
 /// Send one fully-built task leg to its peer. `echo` carries the plaintext twin whose operator
 /// line surfaces (`None` for the raw shards of a split leg, which commit silently). A task leg is
-/// directed, so it always goes through the send decision, meshed or not (see [`outbound_route`]):
+/// directed, so it always goes through the send decision, meshed or not:
 /// it is never buffered, and its verdict is the real one.
 async fn send_directed_leg(
     state: &mut EventLoopState,
@@ -1647,11 +1336,6 @@ async fn send_directed_leg(
         content,
         echo_as,
     } = part;
-    debug_assert_eq!(
-        outbound_route(&message.kind, state.is_meshed()),
-        OutboundRoute::Deliver,
-        "a task leg is a directed frame, and a directed frame is never buffered"
-    );
     // A leg is logged, and its shards are cached for repair, only once it was sent (see
     // `A2aApp::unsent_legs`). A directed leg goes unicast (see `transport::deliver`).
     check_relay_only(state, &message.kind).await?;
@@ -1750,7 +1434,9 @@ pub(crate) fn retain_sent_legs(app: &mut A2aApp, state: &mut EventLoopState) {
             logging::log_out(frame);
         }
         if let Some((group, frames)) = leg.cache {
-            state.shard_cache_mut().insert(group, frames);
+            state
+                .shard_cache_mut()
+                .insert(group, CacheReach::Private, frames);
         }
     }
 }
@@ -1861,62 +1547,103 @@ fn say_where_the_end_stands(verdict: SendVerdict, end: TaskEnd) -> SendVerdict {
     ))
 }
 
-/// Ask the authors of our stalled big (unlogged) partial groups to re-send the
-/// missing shards — the repair half of big-group reliability (the author half is
-/// `state.shard_cache_mut()`, served by `resend_cached_shards`). Runs on the app tick;
-/// fire-and-forget: no waiter is parked, the repair *is* the retry (the next
-/// tick asks again while the group survives its TTL). A group that can't be
-/// sealed yet (peer card still propagating) or whose send fails just waits for
-/// the next round.
-pub(crate) async fn send_shard_repair_requests(
-    mesh: &MeshId,
-    author: &Nickname,
+/// Send what the engine says is due: the asks for missing shards, and the completes. Each goes in
+/// the background, as this runs inline on the event loop. An ask that does not start is made again
+/// by the engine; a complete is not, so it waits in the app.
+pub(crate) async fn send_shard_asks(
+    asks: Vec<RepairTicket>,
+    app: &mut A2aApp,
     state: &mut EventLoopState,
-    sender: &MeshSender,
+    send: SendScope<'_>,
 ) {
-    let tickets: Vec<_> = state
-        .reassembly_mut()
-        .repair_tickets(Instant::now())
-        .collect();
-    for ticket in tickets {
-        let envelope = serde_json::json!({
-            "method": "shard/repair",
-            "params": { "group": ticket.group.as_str(), "missing": ticket.missing },
-        });
-        let Ok(body) = MessageBody::try_new(&envelope.to_string()) else {
-            continue;
-        };
-        let author_key = ticket.author;
-        let sealed = match seal_directed(state, &author_key, &body) {
-            Ok(sealed) => sealed,
-            Err(error) => {
-                tracing::debug!(%error, author = %ticket.author, "cannot seal shard repair request yet");
-                continue;
-            }
-        };
-        let corr = wire::corr_id(crate::a2a::A2aRpcId::random().as_str());
-        let frame = Message::new_app(
-            mesh,
-            author,
-            AppFrameParams::new(
-                wire::app_tag(wire::REQ),
-                Some(author_key),
-                Some(corr),
-                sealed,
-            ),
-        )
-        .sign(state.identity());
-        logging::log_out(&frame);
-        match frame.serialize() {
-            // In the background: this runs from `on_tick`, inline on the event
-            // loop, where a cold `deliver` would stop the node for the dial.
-            Ok(bytes) => {
-                if !habilis_network::ops::deliver_in_background(&frame, bytes, state, sender).await
-                {
-                    tracing::debug!("shard repair request not sent; next tick retries");
-                }
-            }
-            Err(error) => tracing::debug!(%error, "shard repair request serialize failed"),
+    for ticket in asks {
+        if send_shard_ask(&ticket, state, send).await {
+            app.unsent_asks.sent(&ticket);
+        } else {
+            keep_ask(app, ticket);
+        }
+    }
+    retry_while_asks_wait(app);
+}
+
+fn keep_ask(app: &mut A2aApp, ticket: RepairTicket) {
+    let (author, group) = (ticket.author, ticket.group.clone());
+    if app.unsent_asks.failed(ticket, Instant::now()) {
+        tracing::warn!(
+            target: "agent_gossip::a2a",
+            %author,
+            %group,
+            "cannot ask for the missing shards: no card of their author, or no way to it"
+        );
+    }
+}
+
+/// A card comes with no hook, so the app looks again by time while an ask waits.
+fn retry_while_asks_wait(app: &mut A2aApp) {
+    if app.unsent_asks.is_empty() {
+        app.ask_retry = None;
+        return;
+    }
+    let Some(wake) = app.serve_wake.clone() else {
+        return;
+    };
+    app.ask_retry
+        .get_or_insert_with(|| AbortOnDropHandle::new(n0_future::task::spawn(ask_again(wake))));
+}
+
+async fn ask_again(wake: mpsc::Sender<SessionRequest>) {
+    loop {
+        n0_future::time::sleep(tuning::UNSENT_ASK_RETRY).await;
+        let turn = SessionRequest::Queue(QueueTurn::RetryAsks);
+        if wake.send(turn).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Whether the send started.
+async fn send_shard_ask(
+    ticket: &RepairTicket,
+    state: &mut EventLoopState,
+    scope: SendScope<'_>,
+) -> bool {
+    let envelope = serde_json::json!({
+        "method": "shard/repair",
+        "params": ShardAsk::of(ticket).to_params(),
+    });
+    let Ok(body) = MessageBody::try_new(&envelope.to_string()) else {
+        return false;
+    };
+    let author_key = ticket.author;
+    // Fails while the card of the author is on its way.
+    let sealed = match seal_directed(state, &author_key, &body) {
+        Ok(sealed) => sealed,
+        Err(error) => {
+            tracing::debug!(%error, author = %ticket.author, "cannot seal shard repair request yet");
+            return false;
+        }
+    };
+    let corr = wire::corr_id(crate::a2a::A2aRpcId::random().as_str());
+    let frame = Message::new_app(
+        scope.mesh,
+        scope.author,
+        AppFrameParams::new(
+            wire::app_tag(wire::REQ),
+            Some(author_key),
+            Some(corr),
+            sealed,
+        ),
+    )
+    .sign(state.identity());
+    logging::log_out(&frame);
+    match frame.serialize() {
+        // A cold `deliver` would stop the node for the dial.
+        Ok(bytes) => {
+            habilis_network::ops::deliver_in_background(&frame, bytes, state, scope.sender).await
+        }
+        Err(error) => {
+            tracing::debug!(%error, "shard repair request serialize failed");
+            false
         }
     }
 }
@@ -2328,7 +2055,7 @@ pub(crate) async fn broadcast_a2a_call(
 
 /// The deadline of a call: `timeout` from now, clamped before it is added to the `Instant`, since
 /// an unclamped client `timeout_secs` would overflow the platform `Instant` and panic the loop.
-fn call_deadline(timeout: std::time::Duration) -> tokio::time::Instant {
+fn call_deadline(timeout: std::time::Duration) -> TokioInstant {
     let max_timeout = std::time::Duration::from_secs(A2A_CALL_MAX_TIMEOUT_SECS);
     if timeout > max_timeout {
         tracing::warn!(
@@ -2337,7 +2064,7 @@ fn call_deadline(timeout: std::time::Duration) -> tokio::time::Instant {
             "a2a call timeout clamped to the maximum"
         );
     }
-    tokio::time::Instant::now() + timeout.min(max_timeout)
+    TokioInstant::now() + timeout.min(max_timeout)
 }
 
 /// The call whose request was just sent, as [`settle_dispatch`] needs it.
@@ -2475,9 +2202,10 @@ pub(crate) async fn send_directed_rpc(
         kind: &kind,
         signer: &signer,
     };
-    let chunks = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
+    let cut = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
         anyhow::anyhow!("rpc body too large: needs more than {MAX_SHARD_TOTAL} shards")
     })?;
+    let chunks: Vec<&str> = cut.chunks(body.as_str()).collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -2492,7 +2220,9 @@ pub(crate) async fn send_directed_rpc(
         );
     }
     if !cache_frames.is_empty() {
-        state.shard_cache_mut().insert(series.group, cache_frames);
+        state
+            .shard_cache_mut()
+            .insert(series.group, CacheReach::Private, cache_frames);
     }
     Ok(())
 }
@@ -2506,25 +2236,55 @@ struct SessionScope<'caller> {
     output: &'caller emission::Output,
 }
 
-/// Broadcast one chat body and give the outcome to the requester. Returns
-/// whether the broadcast went out.
-async fn session_broadcast(
-    body: MessageBody,
-    response: Sender<anyhow::Result<Authored>>,
-    scope: SessionScope<'_>,
+fn answer_peers(response: Sender<RosterSnapshot>, state: &EventLoopState) -> bool {
+    let _ = response.send(state.roster_snapshot());
+    false
+}
+
+/// The requests of the broadcast queue: a new broadcast, its next batch, and the channel that the
+/// batch is asked for through.
+async fn session_send(
+    request: SessionRequest,
+    send: SendScope<'_>,
+    app: &mut A2aApp,
     state: &mut EventLoopState,
 ) -> bool {
-    let params = BroadcastParams {
-        mesh: scope.mesh,
-        author: scope.author,
-        text: body,
-    };
-    let outcome = send_broadcast(params, state, scope.sender, scope.output)
-        .await
-        .map(|(_id, message)| message);
-    let sent_ok = outcome.is_ok();
-    let _ = response.send(outcome);
-    sent_ok
+    if let SessionRequest::Broadcast { body, response } = request {
+        let broadcast = BroadcastParams {
+            queue: &mut app.broadcasts,
+            text: body,
+        };
+        return send_broadcast(broadcast, state, send, BroadcastReply::Session(response)).await;
+    }
+    if let SessionRequest::Wake(wake) = request {
+        app.set_wake(wake);
+        return false;
+    }
+    if let SessionRequest::Queue(QueueTurn::RoomChanged) = request {
+        app.broadcasts.peer_in_reach(state, send).await;
+        return false;
+    }
+    if let SessionRequest::Queue(QueueTurn::ServeShard {
+        peer,
+        group,
+        index,
+        taken,
+    }) = request
+    {
+        app.serves.ended(peer, &group, (index, taken));
+        node::send_shards(peer, &group, app, state).await;
+        return false;
+    }
+    if let SessionRequest::Queue(QueueTurn::RetryAsks) = request {
+        let due = app.unsent_asks.due(Instant::now());
+        send_shard_asks(due, app, state, send).await;
+        return false;
+    }
+    if let SessionRequest::Queue(QueueTurn::Settle) = request {
+        app.broadcasts.settle(state, send.out);
+        return false;
+    }
+    app.broadcasts.next_batch(state, send).await
 }
 
 /// The fields of a [`SessionRequest::Msg`].
@@ -2672,25 +2432,45 @@ async fn session_task_artifact(
     answer_when_sent(outcome, response)
 }
 
-/// The fields of a [`SessionRequest::Poll`].
-struct SessionPoll(Option<u64>, bool, Sender<PollBatch>);
+/// The read of the page's own reader. It marks nothing read, so it sends no receipt.
+#[cfg(not(feature = "host"))]
+fn page_peek(
+    after: Option<u64>,
+    response: Sender<crate::a2a::surfaced_event::PollBatch>,
+    app: &mut A2aApp,
+) -> bool {
+    app.surfaced.poll_or_register(PollOrRegisterParams {
+        read: PollRead::Peek { after, long: false },
+        now: TokioInstant::now(),
+        responder: Typed(response),
+    });
+    false
+}
 
 /// Same policy as the CLI/IPC `Poll` arm: respond now if events are buffered,
 /// else (with `long`) park a typed waiter the loop fulfills/expires. A parked
 /// waiter broadcasts nothing, so this never reports a send.
 async fn session_poll(
-    request: SessionPoll,
+    request: SessionRequest,
     context: &HandlerCtx<'_>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
-) {
-    let SessionPoll(after, long, response) = request;
+) -> bool {
+    let SessionRequest::Poll {
+        after,
+        long,
+        response,
+    } = request
+    else {
+        return false;
+    };
     app.surfaced.poll_or_register(PollOrRegisterParams {
         read: PollRead::new(after, long, false),
-        now: tokio::time::Instant::now(),
+        now: TokioInstant::now(),
         responder: Typed(response),
     });
     receipt::send_read_receipts(app, state, context).await;
+    false
 }
 
 /// The fields of a [`SessionRequest::A2aCall`].
@@ -2767,6 +2547,30 @@ async fn inject_raw_frame(bytes: bytes::Bytes, sender: &MeshSender) -> anyhow::R
         .map_err(|err| anyhow::anyhow!("injected frame did not broadcast: {err}"))
 }
 
+#[cfg(not(feature = "host"))]
+async fn page_call(
+    request: SessionRequest,
+    app: &mut A2aApp,
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) -> bool {
+    let (command, name, response) = match request {
+        SessionRequest::Command {
+            command,
+            name,
+            response,
+        } => (command, name, response),
+        SessionRequest::PagePeek { after, response } => return page_peek(after, response, app),
+        _ => return false,
+    };
+    let call = ipc_command::IpcCall {
+        command,
+        response,
+        name: &name,
+    };
+    ipc_command::handle_ipc_command(call, app, state, context).await
+}
+
 /// Handle one typed in-process [`SessionRequest`] (in-process). `Send`
 /// broadcasts via the shared helper and echoes the canonical [`Message`]
 /// back on the oneshot; `Poll` returns the join-horizon-filtered buffer.
@@ -2793,20 +2597,19 @@ pub(crate) async fn handle_session_request(
     app.drain_delivered_legs();
     retain_sent_legs(app, state);
     match request {
-        SessionRequest::Broadcast { body, response } => {
-            session_broadcast(body, response, scope, state).await
+        #[cfg(not(feature = "host"))]
+        request @ (SessionRequest::Command { .. } | SessionRequest::PagePeek { .. }) => {
+            page_call(request, app, state, context).await
+        }
+        request @ (SessionRequest::Broadcast { .. }
+        | SessionRequest::Queue(_)
+        | SessionRequest::Wake(_)) => {
+            session_send(request, SendScope::of(context, output), app, state).await
         }
         SessionRequest::Msg { to, body, response } => {
             session_msg(SessionMsg(to, body, response), scope, app, state).await
         }
-        SessionRequest::Poll {
-            after,
-            long,
-            response,
-        } => {
-            session_poll(SessionPoll(after, long, response), context, app, state).await;
-            false
-        }
+        request @ SessionRequest::Poll { .. } => session_poll(request, context, app, state).await,
         SessionRequest::TaskStatus {
             task_id,
             leg,
@@ -2824,10 +2627,7 @@ pub(crate) async fn handle_session_request(
             let fields = SessionTaskArtifact(task_id, text, file, response);
             session_task_artifact(fields, scope, app, state).await
         }
-        SessionRequest::Peers { response } => {
-            let _ = response.send(state.roster_snapshot());
-            false
-        }
+        SessionRequest::Peers { response } => answer_peers(response, state),
         SessionRequest::StateMerge { merge, response } => {
             session_merge(SessionMerge(Channel::State, merge, response), scope, state).await
         }
@@ -2907,76 +2707,70 @@ pub(crate) async fn handle_session_request(
     }
 }
 
+/// Where a body is cut into shards. A peer joins the chunks again, so the cut may change only
+/// with a reason.
 #[cfg(test)]
-mod split_body_tests {
-    use habilis_network::util::consts::MAX_SHARD_TOTAL;
+mod shard_cut_tests {
+    use habilis_network::protocol::{
+        AuthorKey, Identity, MeshId, Message, MessageBody, MessageKind, Nickname,
+    };
+    use habilis_network::util::consts::{MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL};
 
-    use super::{escaped_char_len, split_body};
+    use super::{shard_body_budget, split_body};
+    use crate::a2a::wire;
 
-    #[test]
-    fn escaped_len_counts_json_escapes() {
-        assert_eq!(
-            escaped_char_len('a'),
-            1,
-            "a plain ascii char counts one byte"
-        );
-        assert_eq!(
-            escaped_char_len('"'),
-            2,
-            "a quote counts as two escape bytes"
-        );
-        assert_eq!(
-            escaped_char_len('\\'),
-            2,
-            "a backslash counts as two escape bytes"
-        );
-        assert_eq!(
-            escaped_char_len('\n'),
-            2,
-            "a newline counts as two escape bytes"
-        );
-        assert_eq!(
-            escaped_char_len('世'),
-            3,
-            "kept as 3-byte UTF-8, not \\u-escaped"
-        );
+    fn cuts(body: &str, budget: usize) -> Option<Vec<&str>> {
+        split_body(body, budget).map(|cut| cut.chunks(body).collect())
+    }
+
+    fn budget_beside(envelope: &Message) -> usize {
+        shard_body_budget(MAX_MESSAGE_SIZE, envelope.wire_len())
     }
 
     #[test]
-    fn chunks_concatenate_back_and_respect_budget() {
-        let body = "0123456789".repeat(6); // 60 ASCII bytes
-        let chunks = split_body(&body, 16).expect("60 bytes at budget 16 fits in MAX shards");
-        assert!(chunks.len() > 1, "the body must actually split");
-        assert!(
-            chunks.len() <= MAX_SHARD_TOTAL as usize,
-            "the shard count stays within the protocol maximum"
-        );
-        assert_eq!(chunks.concat(), body, "chunks reassemble to the original");
-        for chunk in &chunks {
-            let escaped: usize = chunk.chars().map(escaped_char_len).sum();
-            assert!(escaped <= 16, "each chunk's escaped length fits the budget");
+    fn cuts_at_the_budget_in_escaped_bytes() {
+        let cases: [(&str, &str, usize, &[&str]); 9] = [
+            ("plain", "abcdefghij", 4, &["abcd", "efgh", "ij"]),
+            ("emoji", "ab🌍cd🌍", 5, &["ab", "🌍c", "d🌍"]),
+            ("quotes", "a\"b\"c", 3, &["a\"", "b\"", "c"]),
+            ("backslashes", "\\\\\\", 5, &["\\\\", "\\"]),
+            ("newlines", "x\n\ny", 3, &["x\n", "\ny"]),
+            ("exact fit", "abcd", 4, &["abcd"]),
+            ("exact fit of escapes", "\"\"", 4, &["\"\""]),
+            ("1 over", "abcde", 4, &["abcd", "e"]),
+            ("empty", "", 4, &[]),
+        ];
+        for (name, body, budget, expected) in cases {
+            assert_eq!(cuts(body, budget), Some(expected.to_vec()), "{name}");
         }
     }
 
     #[test]
-    fn splits_multibyte_on_char_boundaries() {
-        let body = "héllo🌍".repeat(8); // 2-byte é and 4-byte emoji
-        let chunks = split_body(&body, 8).expect("fits in MAX shards");
-        assert_eq!(chunks.concat(), body, "no char is split mid-codepoint");
-        assert!(
-            chunks.iter().all(|chunk| !chunk.is_empty()),
-            "no shard is empty"
+    fn refuses_what_no_shard_series_can_carry() {
+        assert_eq!(cuts("a", 0), None, "no budget");
+        assert_eq!(cuts("🌍", 3), None, "a char over the budget");
+        let at_the_cap = "x".repeat(MAX_SHARD_TOTAL as usize);
+        assert_eq!(
+            cuts(&at_the_cap, 1).map(|chunks| chunks.len()),
+            Some(MAX_SHARD_TOTAL as usize),
+            "as many shards as the protocol allows"
         );
+        assert_eq!(cuts(&format!("{at_the_cap}x"), 1), None, "1 shard more");
     }
 
     #[test]
-    fn refuses_a_body_needing_too_many_parts() {
-        // One byte per shard would need one shard per byte; a body one byte past
-        // `MAX_SHARD_TOTAL` therefore needs more than the cap and is refused.
-        let body = "x".repeat(MAX_SHARD_TOTAL as usize + 1);
-        assert!(
-            split_body(&body, 1).is_none(),
-            "a body of one shard is not split"
+    fn a_shard_keeps_16_bytes_of_headroom_beside_its_envelope() {
+        let envelope = Message::new_frame(
+            &MeshId::from("mesh"),
+            &Nickname::from("alice"),
+            MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None),
+            MessageBody::try_new("").expect("an empty body is valid"),
+        )
+        .sign(&Identity::generate());
+        assert_eq!(
+            budget_beside(&envelope),
+            MAX_MESSAGE_SIZE - envelope.wire_len() - 16,
+            "a later shard has a longer number in its envelope than the measured one"
         );
     }
 }
@@ -3523,61 +3317,6 @@ mod open_task_gate_tests {
             other_name, None,
             "a call that names another peer is not redirected"
         );
-    }
-}
-
-#[cfg(test)]
-mod outbound_route_tests {
-    use habilis_network::protocol::{AuthorKey, MessageKind};
-
-    use super::{OutboundRoute, outbound_route};
-    use crate::a2a::wire;
-
-    fn directed_task_leg() -> MessageKind {
-        MessageKind::app_to(wire::STATUS, AuthorKey::from([0xb0; 32]), None)
-    }
-
-    fn directed_msg() -> MessageKind {
-        MessageKind::app_to(wire::MSG, AuthorKey::from([0xb0; 32]), None)
-    }
-
-    fn broadcast() -> MessageKind {
-        MessageKind::App {
-            tag: wire::app_tag(wire::BROADCAST),
-            to: None,
-            corr: None,
-        }
-    }
-
-    #[test]
-    fn a_directed_frame_is_never_buffered_because_its_verdict_is_lost() {
-        for (name, kind) in [("task leg", directed_task_leg()), ("msg", directed_msg())] {
-            assert_eq!(
-                outbound_route(&kind, false),
-                OutboundRoute::Deliver,
-                "a directed {name} that waits in the buffer is flushed with no verdict for the node"
-            );
-        }
-    }
-
-    #[test]
-    fn a_broadcast_waits_in_the_buffer_until_the_node_is_meshed() {
-        assert_eq!(
-            outbound_route(&broadcast(), false),
-            OutboundRoute::Buffer,
-            "the buffer of the engine holds broadcast frames"
-        );
-    }
-
-    #[test]
-    fn a_meshed_node_delivers_every_kind_of_frame() {
-        for kind in [directed_task_leg(), directed_msg(), broadcast()] {
-            assert_eq!(
-                outbound_route(&kind, true),
-                OutboundRoute::Deliver,
-                "a meshed node sends a frame through the send decision: {kind:?}"
-            );
-        }
     }
 }
 

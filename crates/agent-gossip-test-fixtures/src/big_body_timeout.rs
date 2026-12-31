@@ -3,10 +3,8 @@ use std::time::Duration;
 /// Delivery budget for a **big (unlogged) multi-shard body**.
 ///
 /// The engine keeps no log of a broadcast, so nothing sends a dropped shard again by itself. A
-/// dropped shard is recovered only by the receiver's `shard/repair` ask, and that path is
-/// deliberately lazy: the partial group has to sit idle for
-/// `REASSEMBLY_REPAIR_IDLE` (60s) *and* the check runs on a one-minute
-/// prune tick, so a repair round can land anywhere up to ~2 minutes out.
+/// dropped shard is recovered only by the receiver's `shard/repair` ask, which waits until the
+/// partial group gains nothing for `REASSEMBLY_ASK_IDLE`.
 ///
 /// Asserting a big body's arrival within the steady-state `MSG_TIMEOUT` (1 min)
 /// therefore asserts that **no shard is ever dropped** — which the design does

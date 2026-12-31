@@ -45,9 +45,13 @@ rust-version = "1.100"
 #
 # Bumping this is what carries an engine fix into the app; keep it in step with
 # agent-share, which pins the same tag. Bump the wasm client's pins with it.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.13.0" }
-habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.13.0" }
-habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.13.0" }
+# Default features off: the app builds its library for a browser, which has no `host`, `mdns` or
+# `dht`. A member that needs them names `default`.
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "af0c01d9a3494e5cd4681032a419a0a1712fcdbf", default-features = false }
+# The name `tokio` on wasm32: only the part of Tokio that works in a browser.
+habilis-network-browser-tokio = { git = "https://github.com/agent-habilis/habilis-network", rev = "af0c01d9a3494e5cd4681032a419a0a1712fcdbf" }
+habilis-network-property = { git = "https://github.com/agent-habilis/habilis-network", rev = "af0c01d9a3494e5cd4681032a419a0a1712fcdbf" }
+habilis-network-protocol = { git = "https://github.com/agent-habilis/habilis-network", rev = "af0c01d9a3494e5cd4681032a419a0a1712fcdbf" }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
@@ -190,6 +194,9 @@ too_long_first_doc_paragraph = "warn"
 doc_include_without_cfg = "warn"
 string_add = "warn"
 unwrap_used = "warn"
+# The list in clippy.toml holds the types that panic in a browser. Only a crate that builds for wasm32
+# denies them there.
+disallowed_types = "allow"
 
 # `line-tables-only` keeps the file and line of each frame of a backtrace, and leaves out what only a
 # debugger reads (types and variables). With `debug = false` on the dependencies, further down, it

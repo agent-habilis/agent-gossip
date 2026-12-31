@@ -1,11 +1,14 @@
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, Channel, MessageKind, Nickname, PresenceSubtype};
+use habilis_network::protocol::{
+    AuthorKey, Channel, MessageId, MessageKind, Nickname, PresenceSubtype,
+};
 use serde::Serialize;
 
 use super::{
     CheckinNotice, GapNotice, LegNews, OutputEvent, OverdueNotice, PingPeer, TaskGoneReason,
 };
 use crate::a2a::{Waiting, node, status_update_params, wire};
+use crate::output_event::BroadcastDropReason;
 
 /// The sigil that opens every human-readable `display` line. An
 /// application-layer output convention, not an identifier prefix — mesh ids and
@@ -90,6 +93,18 @@ pub(super) enum SimpleEvent<'source> {
         /// Pre-formatted line (see [`events_lost_display`]).
         display: String,
     },
+    BroadcastDropped {
+        ids: &'source [MessageId],
+        reason: BroadcastDropReason,
+        /// Pre-formatted line (see [`broadcast_dropped_display`]).
+        display: String,
+    },
+    BroadcastNotReached {
+        id: &'source MessageId,
+        not_reached: &'source [Nickname],
+        /// Pre-formatted line (see [`broadcast_not_reached_display`]).
+        display: String,
+    },
     PingReport {
         peers: &'source [PingPeer],
         responded: usize,
@@ -140,6 +155,19 @@ struct MsgLine<'source> {
     pub display: String,
     #[serde(rename = "self")]
     pub is_self: bool,
+}
+
+#[cfg(not(feature = "host"))]
+#[derive(Serialize)]
+struct ChatLine<'source> {
+    #[serde(flatten)]
+    header: MessageHeader<'source>,
+    body_at: usize,
+    to: Option<&'source str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_pubkey: Option<&'source str>,
+    #[serde(rename = "self")]
+    is_self: bool,
 }
 
 #[derive(Serialize)]
@@ -395,6 +423,32 @@ fn nickname_held_display(nickname: &str) -> String {
     )
 }
 
+/// `display` line for a `broadcast_not_reached` event.
+fn broadcast_not_reached_display(not_reached: &[Nickname]) -> String {
+    let quoted: Vec<String> = not_reached
+        .iter()
+        .map(|nickname| format!("`{nickname}`"))
+        .collect();
+    let peers = quoted.join(", ");
+    format!("💬️ a broadcast may not have reached {peers}: it gained nothing")
+}
+
+/// `display` line for a `broadcast_dropped` event.
+fn broadcast_dropped_display(count: usize, reason: BroadcastDropReason) -> String {
+    let messages = if count == 1 {
+        "broadcast was"
+    } else {
+        "broadcasts were"
+    };
+    let why = match reason {
+        BroadcastDropReason::NoPeerJoined => "no peer joined in time",
+        BroadcastDropReason::NodeLeft => "this node left the gossip first",
+        BroadcastDropReason::ConnectionLost => "the connection was lost during the send",
+        BroadcastDropReason::SendFailed => "the send failed",
+    };
+    format!("{DISPLAY_GLYPH} {count} {messages} dropped: {why}")
+}
+
 /// `display` line for an `events_lost` event.
 fn events_lost_display(lost: u64) -> String {
     let events = if lost == 1 {
@@ -424,6 +478,7 @@ fn ping_report_display(peers: &[PingPeer], known: usize) -> String {
 /// Write a line to stdout and flush immediately.
 /// Piped stdout is fully buffered, so without an explicit flush the events
 /// stall in an 8KB buffer and their reader sees nothing.
+#[cfg(feature = "host")]
 pub(super) fn emit(line: &str) {
     use std::io::Write;
 
@@ -446,6 +501,8 @@ pub(crate) fn is_visible(event: &OutputEvent) -> bool {
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::TaskOverdue { .. } => true,
         OutputEvent::Presence { message, .. } => matches!(
@@ -524,15 +581,7 @@ pub(super) fn format_msg_json(
         wire::BROADCAST => None,
         _ => unreachable!("format_msg_json only handles chat frames"),
     };
-    // Inbound frames were validated at the receive boundary and our own echoes
-    // are built by `send_broadcast`/`send_msg`, so the parse succeeds in
-    // practice; the fallback keeps a display path from ever panicking on a
-    // crafted body.
-    let payload = serde_json::from_str::<crate::a2a::Message>(message.body.as_str()).ok();
-    let body = payload.as_ref().map_or_else(
-        || message.body.as_str().to_owned(),
-        status_update_params::display_text,
-    );
+    let (payload, body) = chat_payload(message);
     let to_text = to.map(|key| to_label(key, addressee_name));
     let to_pubkey = to.map(ToString::to_string);
     stamp_visibility(
@@ -555,6 +604,57 @@ pub(super) fn format_msg_json(
         .expect("message event serialization should never fail"),
         true,
     )
+}
+
+/// The A2A payload of a chat frame and its text. Inbound frames were validated at the receive
+/// boundary and our own echoes are built by `send_broadcast`/`send_msg`, so the parse succeeds in
+/// practice; the fallback keeps a display path from ever panicking on a crafted body.
+fn chat_payload(message: &Authored) -> (Option<crate::a2a::Message>, String) {
+    let payload = serde_json::from_str::<crate::a2a::Message>(message.body.as_str()).ok();
+    let body = payload.as_ref().map_or_else(
+        || message.body.as_str().to_owned(),
+        status_update_params::display_text,
+    );
+    (payload, body)
+}
+
+/// The line of a chat frame for a reader that takes the body beside it: every field of
+/// [`MsgLine`] that the body is not in, and `body_at`, the place of the body in the list of the
+/// reader. A large body written into JSON and read again holds a page for long, and the line of
+/// the daemon holds it 3 times. `None` for an event that is no chat frame.
+#[cfg(not(feature = "host"))]
+pub(crate) fn chat_line_beside_body(
+    seq: u64,
+    event: &OutputEvent,
+    body_at: usize,
+) -> Option<(String, String)> {
+    let OutputEvent::Message {
+        message,
+        is_self,
+        to_name,
+    } = event
+    else {
+        return None;
+    };
+    let MessageKind::App { tag, to, .. } = &message.kind else {
+        return None;
+    };
+    let (to, ty) = match tag.as_str() {
+        wire::MSG => (to.as_ref(), "msg"),
+        _ => (None, "broadcast"),
+    };
+    let to_text = to.map(|key| to_label(key, to_name.as_ref()));
+    let to_pubkey = to.map(ToString::to_string);
+    let line = serde_json::to_string(&ChatLine {
+        header: message_header(message, ty),
+        body_at,
+        to: to_text.as_deref(),
+        to_pubkey: to_pubkey.as_deref(),
+        is_self: *is_self,
+    })
+    .expect("message event serialization should never fail");
+    let line = with_seq(seq, event, &stamp_visibility(line, true))?;
+    Some((line, chat_payload(message).1))
 }
 
 /// Format a worker-pushed task frame (an `a2a_status` or `a2a_artifact`) as
@@ -743,7 +843,10 @@ pub(super) fn format_state_json(
 /// rests on. `None` for events that produce no JSON line.
 #[must_use]
 pub fn surfaced_event_json(seq: u64, event: &OutputEvent) -> Option<String> {
-    let line = event_json(event)?;
+    with_seq(seq, event, &event_json(event)?)
+}
+
+fn with_seq(seq: u64, event: &OutputEvent, line: &str) -> Option<String> {
     // `line` is a JSON object string starting with `{`. Splice the two fields
     // right after the opening brace so `seq` leads and the rest is unchanged.
     // (Re-parsing to a Value would reorder keys; the wire format pins order.)
@@ -856,6 +959,8 @@ fn formatted_json(event: &OutputEvent) -> Option<String> {
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::PingReport { .. } => return None,
     };
     Some(line)
@@ -930,6 +1035,22 @@ fn serialized_json(event: &OutputEvent) -> Option<String> {
             serde_json::to_string(&SimpleEvent::NicknameHeld {
                 nickname,
                 display: nickname_held_display(nickname),
+            })
+            .ok()
+        }
+        OutputEvent::BroadcastDropped { ids, reason } => {
+            serde_json::to_string(&SimpleEvent::BroadcastDropped {
+                ids,
+                reason: *reason,
+                display: broadcast_dropped_display(ids.len(), *reason),
+            })
+            .ok()
+        }
+        OutputEvent::BroadcastNotReached { id, not_reached } => {
+            serde_json::to_string(&SimpleEvent::BroadcastNotReached {
+                id,
+                not_reached,
+                display: broadcast_not_reached_display(not_reached),
             })
             .ok()
         }

@@ -1,17 +1,18 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, MessageKind, Nickname};
+use habilis_network::protocol::{AuthorKey, MessageId, MessageKind, Nickname};
 use tokio::sync::mpsc;
+#[cfg(feature = "host")]
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::error::TrySendError;
 
-use super::simple_event::{self, emit};
 use super::{
     CheckinNotice, GapNotice, LegNews, OutputEvent, OutputMode, OverdueNotice, PingPeer,
-    ReadyParams, ReceiptParams, StateChangedParams, TaskGoneReason, TaskId,
+    ReadyParams, ReceiptParams, StateChangedParams, TaskGoneReason, TaskId, simple_event,
 };
 use crate::a2a::{node, wire};
+use crate::output_event::BroadcastDropReason;
 
 /// Per-event-loop output destination, not a process global: several
 /// in-process sessions (library api, tests) run with independent
@@ -42,6 +43,7 @@ pub(crate) enum Output {
     /// `tap` mirrors each event into the daemon's `surfaced_events` ring,
     /// exactly as the `Stream` tap does — so the api's `fetch`
     /// (pull) sees the same events its `events()` subscription (push) does.
+    #[cfg(feature = "host")]
     Capture {
         tx: UnboundedSender<OutputEvent>,
         tap: Option<SurfacedTap>,
@@ -108,6 +110,7 @@ impl SurfacedTap {
 }
 
 impl Output {
+    #[cfg(feature = "host")]
     pub(crate) fn new(mode: OutputMode, filter_self: bool) -> Self {
         Self::Stream {
             mode,
@@ -133,6 +136,7 @@ impl Output {
                 filter_self,
                 tap: Some(tap),
             },
+            #[cfg(feature = "host")]
             Output::Capture { tx, .. } => Output::Capture { tx, tap: Some(tap) },
         }
     }
@@ -147,6 +151,7 @@ impl Output {
     }
 
     /// Capture every event into `tx` (the library API / in-process tests).
+    #[cfg(feature = "host")]
     pub(crate) fn capture(tx: UnboundedSender<OutputEvent>) -> Self {
         Self::Capture { tx, tap: None }
     }
@@ -154,6 +159,7 @@ impl Output {
     fn filters_self(&self) -> bool {
         match self {
             Self::Stream { filter_self, .. } => *filter_self,
+            #[cfg(feature = "host")]
             Self::Capture { .. } => false,
         }
     }
@@ -171,6 +177,7 @@ impl Output {
             Output::Stream { mode, tap, .. } => {
                 let event = event();
                 match mode {
+                    #[cfg(feature = "host")]
                     OutputMode::Json => print_json_line(&event),
                     OutputMode::Silent => {}
                 }
@@ -178,6 +185,7 @@ impl Output {
                     tap.send(event);
                 }
             }
+            #[cfg(feature = "host")]
             Output::Capture { tx, tap, .. } => {
                 // Build once; the live `events()` subscription and the
                 // `surfaced_events` ring (tap) each get a copy.
@@ -338,6 +346,7 @@ impl Output {
             // The JSON line follows the same document rule as the ring, so the ring copy gives
             // the line of the stream.
             Output::Stream { .. } => self.dispatch(|| make(ring_keeps_document)),
+            #[cfg(feature = "host")]
             Output::Capture { tx, tap, .. } => {
                 // Poll/fetch history always sees it.
                 if let Some(tap) = tap {
@@ -411,6 +420,14 @@ impl Output {
         self.dispatch(|| OutputEvent::Info {
             message: message.to_owned(),
         });
+    }
+
+    pub(crate) fn broadcast_dropped(&self, ids: Vec<MessageId>, reason: BroadcastDropReason) {
+        self.dispatch(|| OutputEvent::BroadcastDropped { ids, reason });
+    }
+
+    pub(crate) fn broadcast_not_reached(&self, id: MessageId, not_reached: Vec<Nickname>) {
+        self.dispatch(|| OutputEvent::BroadcastNotReached { id, not_reached });
     }
 
     /// Print an error line.
@@ -680,9 +697,10 @@ mod tests {
 }
 
 /// The line that the poll path gives for `event`, on stdout: the stream shows the same JSON as the poll.
+#[cfg(feature = "host")]
 fn print_json_line(event: &OutputEvent) {
     if let Some(line) = simple_event::event_json(event) {
-        emit(&line);
+        simple_event::emit(&line);
     }
 }
 

@@ -4,10 +4,10 @@ import { component, disposable, interval, keyed, signal, timeout } from 'visage-
 import { Chrome } from '../../components/Chrome/index.tsx'
 import { Centered } from '../../components/Centered/index.tsx'
 import { Connecting } from '../../components/Connecting/index.tsx'
-import { joinMesh } from '../../lib/mesh.ts'
+import { forgetPassword, joinMesh } from '../../lib/mesh.ts'
 import { appendMessages } from '../../lib/messageLog.ts'
 import { roomPeer } from '../../lib/roomPeer.ts'
-import { meshUrl } from '../../lib/route.ts'
+import { meshUrl, noteJoinFailure } from '../../lib/route.ts'
 import type { GossipMessage, RosterPeer } from '../../lib/agentTools/session.ts'
 
 type Phase =
@@ -42,13 +42,19 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   let rosterJson = ''
 
   const room = roomPeer((kept) => joinMesh(mesh, { nickname: kept ?? nickname }), {
-    connecting: () => (state.value = { phase: 'connecting' }),
+    connecting: () => {
+      noteJoinFailure(mesh, undefined)
+      state.value = { phase: 'connecting' }
+    },
     ready: () => (state.value = { phase: 'ready' }),
     failed: (error) => {
-      state.value = {
-        phase: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
-      }
+      const reason = error instanceof Error ? error.message : String(error)
+      noteJoinFailure(mesh, reason)
+      state.value = { phase: 'failed', reason }
+    },
+    closed: () => {
+      noteJoinFailure(mesh, undefined)
+      forgetPassword(mesh)
     },
   })
 
@@ -69,16 +75,21 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   // One sampler for the whole room. Two would each see part of the picture, and
   // `messages(after)` is a cursor — a second reader would advance it past the
   // first.
-  using _poll = interval(POLL_MS, () => {
+  async function sample() {
     const joined = room.current()
     if (!joined) return
-    const fresh = room.fresh()
+    const fresh = await room.fresh()
     if (fresh.length > 0) messages.value = appendMessages(messages.value, fresh)
+    if (room.current() !== joined) return
     const fresh_roster = joined.rosterJson()
     if (fresh_roster !== rosterJson) {
       rosterJson = fresh_roster
       peers.value = joined.peers()
     }
+  }
+  using _poll = interval(POLL_MS, () => {
+    // The next tick reads again, so a failed read is only worth a line.
+    void sample().catch((error: unknown) => console.warn('could not read the room', error))
   })
 
   using _leave = disposable(() => room.close())

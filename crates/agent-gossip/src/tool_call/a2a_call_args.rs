@@ -1,10 +1,12 @@
+#[cfg(feature = "host")]
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::default_a2a_timeout_secs;
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "host", derive(schemars::JsonSchema))]
 pub(crate) struct A2aCallArgs {
     /// The peer to call: its bare nickname (a current peer).
     pub(crate) to: String,
@@ -15,7 +17,7 @@ pub(crate) struct A2aCallArgs {
     /// "mesh/state.get", "mesh/meta.get", and "`SendMessage`"
     /// directed at the peer (it ingests the message and returns the Task).
     #[serde(default = "default_method")]
-    #[schemars(extend("enum" = [
+    #[cfg_attr(feature = "host", schemars(extend("enum" = [
         "SendMessage",
         "SendStreamingMessage",
         "GetTask",
@@ -24,18 +26,27 @@ pub(crate) struct A2aCallArgs {
         "SubscribeToTask",
         "mesh/state.get",
         "mesh/meta.get"
-    ]))]
+    ])))]
     pub(crate) method: String,
     /// The task brief or follow-up text for "`SendMessage`": the server builds the A2A
     /// Message. Prefer it to `params`.
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"
+    )]
     pub(crate) text: Option<String>,
     /// The task id (uuid): the follow-up target for "`SendMessage`" (omit to open a new
     /// task), or the task for "`GetTask`" / "`CancelTask`".
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"
+    )]
     pub(crate) task_id: Option<String>,
     /// A one-line name for a new task, shown to both parties.
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"
+    )]
     pub(crate) label: Option<String>,
     /// Set to true on a follow-up (`task_id`) that approves the worker's result in review: the
     /// worker's daemon completes the task, with no turn of the worker's agent. The `text` is then
@@ -49,7 +60,7 @@ pub(crate) struct A2aCallArgs {
     /// "<task uuid>"}`. Leave it out otherwise: an empty object counts as left out.
     #[serde(
         default,
-        deserialize_with = "super::object_arg::optional_object_or_json_text"
+        deserialize_with = "crate::tool_call::object_arg::optional_object_or_json_text"
     )]
     pub(crate) params: Option<Map<String, Value>>,
     /// How long to wait for the peer's response, in seconds.

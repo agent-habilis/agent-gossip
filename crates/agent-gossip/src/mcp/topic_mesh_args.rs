@@ -9,7 +9,10 @@ pub(crate) struct TopicMeshArgs {
     /// lowercased), so `http://x` and `https://x` are different topics.
     pub(crate) string: String,
     /// Optional nickname in `word-word` form. Random if omitted.
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"
+    )]
     pub(crate) nickname: Option<String>,
     /// The model you run on, as you name it (`Claude Opus 5.5`, `Gemini 4 Carbon`). It goes into
     /// your entry of the room's meta channel, beside the harness, host and working directory the

@@ -20,8 +20,11 @@ function fakePeer(texts: readonly string[] = [], nickname = 'me') {
     path: 'webrtc',
     rosterJson: () => '[]',
     peers: () => [],
-    messages: (after) => inbox.filter((message) => message.seq > after),
-    broadcast: async () => {},
+    read: async (after) => {
+      const messages = inbox.filter((message) => message.seq > after)
+      return { messages, cursor: messages.at(-1)?.seq ?? after }
+    },
+    broadcast: async () => 'id',
     leave: async () => {
       calls.push('leave')
     },
@@ -63,26 +66,26 @@ test('the peer of a restored page delivers its messages from the first one', asy
   const joins = fakeJoins()
   const room = roomPeer(joins.join, quiet)
   await joins.settle(0, fakePeer(['one', 'two', 'three']).peer)
-  expect(room.fresh().map((message) => message.text)).toEqual(['one', 'two', 'three'])
+  expect((await room.fresh()).map((message) => message.text)).toEqual(['one', 'two', 'three'])
 
   room.hide()
   room.show()
   await joins.settle(1, fakePeer(['four']).peer)
 
-  expect(room.fresh().map((message) => message.text)).toEqual(['four'])
+  expect((await room.fresh()).map((message) => message.text)).toEqual(['four'])
 })
 
 test('the messages of a restored page do not reuse a seq of the page', async () => {
   const joins = fakeJoins()
   const room = roomPeer(joins.join, quiet)
   await joins.settle(0, fakePeer(['one', 'two']).peer)
-  const before = room.fresh()
+  const before = await room.fresh()
 
   room.hide()
   room.show()
   await joins.settle(1, fakePeer(['three', 'four']).peer)
 
-  const seqs = [...before, ...room.fresh()].map((message) => message.seq)
+  const seqs = [...before, ...(await room.fresh())].map((message) => message.seq)
   expect(seqs).toEqual([1, 2, 3, 4])
 })
 
@@ -200,11 +203,51 @@ test('a line of the page does not take a seq that a later message gets', async (
   const room = roomPeer(joins.join, quiet)
   const only = fakePeer(['one'])
   await joins.settle(0, only.peer)
-  const before = room.fresh()
+  const before = await room.fresh()
 
   const line = room.notice('could not send')
   only.inbox.push({ seq: 2, from: 'peer', kind: 'broadcast', text: 'two' })
 
-  const seqs = [...before, line, ...room.fresh()].map((message) => message.seq)
+  const seqs = [...before, line, ...(await room.fresh())].map((message) => message.seq)
   expect(seqs).toEqual([1, 2, 3])
+})
+
+test('a read that is still in flight is not started again', async () => {
+  const joins = fakeJoins()
+  const room = roomPeer(joins.join, quiet)
+  await joins.settle(0, fakePeer(['one']).peer)
+
+  const [first, second] = await Promise.all([room.fresh(), room.fresh()])
+
+  expect(first.map((message) => message.text)).toEqual(['one'])
+  expect(second).toEqual([])
+})
+
+test('the read of a peer that said goodbye does not move the cursor', async () => {
+  const joins = fakeJoins()
+  const room = roomPeer(joins.join, quiet)
+  await joins.settle(0, fakePeer(['one', 'two']).peer)
+  const stale = room.fresh()
+
+  room.hide()
+  room.show()
+  await joins.settle(1, fakePeer(['three']).peer)
+
+  expect(await stale).toEqual([])
+  expect((await room.fresh()).map((message) => message.text)).toEqual(['three'])
+})
+
+test('a room says that it closed when the page leaves it, and not when the page hides', async () => {
+  const joins = fakeJoins()
+  let closed = 0
+  const room = roomPeer(joins.join, { ...quiet, closed: () => closed++ })
+  await joins.settle(0, fakePeer().peer)
+  room.hide()
+  room.show()
+  await joins.settle(1, fakePeer().peer)
+  expect(closed).toBe(0)
+
+  room.close()
+
+  expect(closed).toBe(1)
 })

@@ -16,6 +16,7 @@ use crate::a2a::TaskId;
 use crate::a2a::TaskState;
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::broadcast_params::FileRef;
+use crate::a2a::broadcast_queue::Accepted;
 use crate::a2a::ipc_command::MetaView;
 use crate::a2a::session_request::SessionRequest;
 #[cfg(feature = "adversarial")]
@@ -53,10 +54,11 @@ impl InProcessSession {
         // same tap. Build the app from that same `io` so surfaced events reach
         // the app-side ring the in-process `Poll` drains.
         let app = A2aApp::new_with_io(io);
-        Self {
-            node: Node::spawn(elc, app, push),
-            advertiser,
-        }
+        let node = Node::spawn(elc, app, push);
+        node.sender()
+            .try_send(SessionRequest::Wake(node.sender()))
+            .expect("the channel of a node that just started is empty");
+        Self { node, advertiser }
     }
 
     /// As [`Self::call`], for a loop answer that is itself an `anyhow` result.
@@ -100,7 +102,7 @@ impl InProcessSession {
     ///
     /// # Errors
     /// Fails if the event loop has stopped or dropped the response.
-    pub(crate) async fn broadcast(&self, body: MessageBody) -> Result<Authored, SessionError> {
+    pub(crate) async fn broadcast(&self, body: MessageBody) -> Result<Accepted, SessionError> {
         // Two Results: the outer `?` is the channel, the inner is the loop's answer.
         self.call_loop(|response| SessionRequest::Broadcast { body, response })
             .await

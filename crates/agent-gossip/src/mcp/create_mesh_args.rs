@@ -13,10 +13,16 @@ pub(crate) struct CreateMeshArgs {
     /// characters, whitespace, and any of / \ < > #. Bound
     /// cryptographically into the gossip identity so joiners decode the
     /// same name and forgery is infeasible.
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"
+    )]
     pub(crate) name: Option<String>,
     /// Optional nickname in `word-word` form. Random if omitted.
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"
+    )]
     pub(crate) nickname: Option<String>,
     /// Networking lookups: any of "mdns", "dht", "relay", or "loopback" alone.
     /// Naming any restricts to those; an empty list takes all three (the same
@@ -42,7 +48,10 @@ pub(crate) struct CreateMeshArgs {
     pub(crate) advertise: bool,
     /// The directory to advertise into when `advertise` is true.
     /// Omit for the well-known `global` directory.
-    #[serde(default, deserialize_with = "super::blank_is_absent::blank_is_absent")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_call::blank_is_absent::blank_is_absent"
+    )]
     pub(crate) directory: Option<String>,
     /// Protect the gossip with a password: joiners must present it, and the
     /// id alone no longer admits (safe to advertise). Never prompts.

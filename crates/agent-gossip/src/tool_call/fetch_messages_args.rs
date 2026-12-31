@@ -1,7 +1,9 @@
+#[cfg(feature = "host")]
 use rmcp::schemars;
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "host", derive(schemars::JsonSchema))]
 pub(crate) struct FetchMessagesArgs {
     /// Explicit cursor override (a `seq`). Usually omit this: the daemon
     /// tracks what this session read, events a plugin already delivered

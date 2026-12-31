@@ -22,27 +22,46 @@ path = "src/lib.rs"
 [[bin]]
 name = "agent-gossip"
 path = "src/main.rs"
+required-features = ["host"]
 
 [features]
+default = ["host"]
+# On by default. The CLI, the MCP server, the tunnel and everything else that needs an operating
+# system. Without it the library is the A2A layer alone, which also builds for a browser.
+host = [
+  "habilis-network/default",
+  "habilis-network/blob",
+  "dep:anstream",
+  "dep:anstyle",
+  "dep:clap",
+  "dep:http-body-util",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:include_dir",
+  "dep:rmcp",
+  "dep:rustix",
+  "dep:toml_edit",
+  "dep:tracing-subscriber",
+]
 # Off by default. Exposes `src/harness/bench_config.rs` so `benches/hot_paths.rs` can
 # build its fixtures; never enabled in a normal or release build, so the public
 # API surface is unchanged. Forwards to the engine's `test-fixtures` (not a
 # `bench` feature of its own — the engine gates no hot path on one).
-bench = ["habilis-network/test-fixtures"]
+bench = ["host", "habilis-network/test-fixtures"]
 # Off by default. Forwards to the engine's `adversarial` feature and exposes
 # `src/harness/{test_key,session}.rs` — the crafted-message injector and the
 # `MeshSession` testkit — so the adversarial suite (`tests/adversarial.rs`) can
 # inject malicious wire messages a correct client never would. The testkit lives
 # in `harness`, not `api`, so the feature cannot widen the public surface (nor
 # put an `iroh` type on it). `cargo task test`/`ci` enable it.
-adversarial = ["habilis-network/adversarial"]
+adversarial = ["host", "habilis-network/adversarial"]
 # Off by default. Exposes `MeshSession::{create_in, join_in, topic_in, own_key}`
 # (`src/harness/test_node.rs`): the first three name the runtime base of a node, and
 # the last names the key of a member. The test fixtures turn it on, so that each
 # in-process node has a base of its own and the host lock of one runtime base does
 # not refuse two nodes of one nickname. It gates only these four methods: the `base`
 # parameter below the constructors is always compiled.
-test-node = []
+test-node = ["host"]
 
 [build-dependencies]
 # Stamps this repo's commit into `VERGEN_GIT_SHA`/`VERGEN_GIT_DIRTY`. Ours, not
@@ -51,18 +70,19 @@ test-node = []
 vergen-gitcl = { version = "9", features = ["build"] }
 
 [dependencies]
-habilis-network = { workspace = true, features = ["blob"] }
-tokio.workspace = true
+habilis-network.workspace = true
 futures-util.workspace = true
-clap = { version = "4", features = ["derive"] }
+# The spawn, timer and `Instant` that also work in a browser; off wasm32 they are those of Tokio.
+n0-future = "0.3"
+clap = { version = "4", features = ["derive"], optional = true }
 # Embeds the harness plugins into the binary at compile time so
 # `agent-gossip plug` is self-contained.
-include_dir = "0.7"
+include_dir = { version = "0.7", optional = true }
 # `plug` edits the MCP entry of each harness config in place. `toml_edit` keeps
 # the comments and layout of Codex's `config.toml`; it was already in the
 # lockfile. A JSON or JSONC config is edited by splicing its text
 # (`cli/jsonc_text.rs`).
-toml_edit = "0.25"
+toml_edit = { version = "0.25", optional = true }
 # Pads the boxes of `topology --draw` by displayed width: a nickname can hold wide characters.
 unicode-width = "0.2"
 # NOTE: no `iroh` dependency. The bridge and the A2A card name iroh types, but
@@ -70,26 +90,44 @@ unicode-width = "0.2"
 # that is, and a second declaration here would resolve the published crate
 # beside it. See the root manifest.
 anyhow.workspace = true
-rustix = { version = "1", default-features = false, features = ["fs", "process", "system", "termios"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "system", "termios"], optional = true }
 uuid.workspace = true
 bytes.workspace = true
 bs58.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `doctor`'s human report — the one operator-facing renderer in the binary.
-anstyle.workspace = true
-anstream.workspace = true
+anstyle = { workspace = true, optional = true }
+anstream = { workspace = true, optional = true }
 rand.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
-rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "schemars", "elicitation"] }
+tracing-subscriber = { workspace = true, optional = true }
+rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "schemars", "elicitation"], optional = true }
 async-trait.workspace = true
 # The flag-gated (`--a2a-serve`) localhost JSON-RPC 2.0 A2A binding. All
 # three are already transitive in the lockfile (via iroh/reqwest), so
 # promoting them to direct deps adds zero new crates to the graph.
-hyper = { version = "1", features = ["server", "http1"] }
-http-body-util = "0.1"
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio.workspace = true
+
+# A browser has no Tokio runtime, and a call that needs one panics there. As the engine does, the
+# wasm32 build sees only the part that works, so such a call does not compile.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+habilis-network-browser-tokio.workspace = true
+# A hidden tab runs its timers once a second, so a yield to the page is a `MessageChannel` post.
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["MessageChannel", "MessagePort"] }
+# A browser gives randomness through `crypto.getRandomValues`, which each major version of
+# `getrandom` and `uuid` asks for with a feature.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+uuid = { version = "1", features = ["v4", "js"] }
 
 # Compact global allocator, Linux only (see src/main.rs). The halved resident
 # memory behind it was measured against musl's malloc, which nothing here
@@ -102,7 +140,7 @@ mimalloc = { version = "0.1", default-features = false }
 # Enable the engine's `test-fixtures` feature for test/bench builds only, so the
 # app's test suites can build the engine's cross-crate test fixtures. Off for a
 # normal `cargo build` (dev-deps don't apply there).
-habilis-network = { workspace = true, features = ["blob", "test-fixtures"] }
+habilis-network = { workspace = true, features = ["default", "blob", "test-fixtures"] }
 # The shared harness the integration binaries drive (`InProcNode`, `Node`, the
 # `cli_*` helpers). A crate rather than a `tests/common/` module because each
 # binary is its own compilation unit: as a module, every helper a binary did not

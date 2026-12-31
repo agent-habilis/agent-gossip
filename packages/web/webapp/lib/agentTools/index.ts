@@ -23,7 +23,7 @@ export {
   type AgentActivity,
   type AgentCall,
 } from './activity.ts'
-export { publishSession, type GossipSession } from './session.ts'
+export { publishLobby, publishSession, type GossipSession, type Lobby } from './session.ts'
 export { TOOLS } from './tools.ts'
 
 /**

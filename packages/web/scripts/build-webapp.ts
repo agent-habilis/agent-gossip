@@ -61,6 +61,18 @@ async function stageWasm(): Promise<string> {
 }
 
 /**
+ * The manual is what `gossip_manual` answers with. It is fetched when an agent asks for it, so no
+ * visitor loads it, and it is content-addressed as the wasm is.
+ */
+async function stageManual(): Promise<string> {
+  const text = await Bun.file(here('../../docs/manual.txt')).text()
+  const digest = new Bun.CryptoHasher('sha256').update(text).digest('hex').slice(0, 12)
+  const name = `manual.${digest}.txt`
+  await Bun.write(`${OUT}${name}`, text)
+  return `/app/${name}`
+}
+
+/**
  * Deliberately not an `rm -rf` of the directory up front: `next dev` serves
  * `public/` straight off disk, so emptying it means every rebuild has a window
  * where `/app/main.js` 404s. Writing over the top and sweeping afterwards
@@ -78,7 +90,11 @@ async function prune(keep: Set<string>): Promise<void> {
 }
 
 async function build(): Promise<boolean> {
-  const [wasmPath, version] = await Promise.all([stageWasm(), crateVersion()])
+  const [wasmPath, manualPath, version] = await Promise.all([
+    stageWasm(),
+    stageManual(),
+    crateVersion(),
+  ])
 
   const result = await Bun.build({
     entrypoints: [here('webapp/main.tsx')],
@@ -88,6 +104,7 @@ async function build(): Promise<boolean> {
     define: {
       __APP_VERSION__: JSON.stringify(version),
       __WASM_PATH__: JSON.stringify(wasmPath),
+      __MANUAL_PATH__: JSON.stringify(manualPath),
     },
     // The route at /app/ loads these by absolute URL, and chunks are fetched
     // from that same depth. Relative paths would resolve against the page and
@@ -108,6 +125,7 @@ async function build(): Promise<boolean> {
     new Set([
       ...result.outputs.map((output) => output.path.split('/').pop() ?? ''),
       wasmPath.replace('/app/', ''),
+      manualPath.replace('/app/', ''),
     ]),
   )
   console.log(`built ${result.outputs.length} webapp files into public/app/`)

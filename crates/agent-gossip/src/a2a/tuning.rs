@@ -93,6 +93,7 @@ pub(crate) const LONGPOLL_MAX_MS: u64 = 60_000;
 /// How long `bell-check` waits for a missing bell before it reports one
 /// (milliseconds). Covers a bell re-armed as the turn ends, which needs a
 /// moment to take its lock.
+#[cfg(feature = "host")]
 pub(crate) const BELL_CHECK_GRACE_MS: u64 = 1_500;
 
 /// Max messages a single `poll` / `fetch_messages` returns — a **fixed** IPC
@@ -116,6 +117,44 @@ pub(crate) const POLL_RESPONSE_MAX_MSGS: usize = 1000;
 /// with the client's cursor advancing past them).
 pub(crate) const SURFACED_EVENTS_CAP: usize = POLL_RESPONSE_MAX_MSGS;
 
+/// Frames of a split broadcast that go out in one turn of the event loop. 64 frames are about
+/// 240 KiB: the loop answers within a few ms, and a body of the largest size takes some 300 turns.
+pub(crate) const BROADCAST_BATCH_FRAMES: usize = 64;
+
+/// A broadcast with more text than this is composed and cut in later turns of the loop, not in the
+/// turn that admits it: a page is held for long by both at once. A broadcast behind one waits too,
+/// so that the order stays.
+pub(crate) const BROADCAST_LATER_BYTES: usize = 256 * 1024;
+
+/// How often an ask that could not start is tried again.
+pub(crate) const UNSENT_ASK_RETRY: Duration = Duration::from_secs(1);
+
+/// Whether a split broadcast waits for room before each batch. It stays in one place so that the
+/// send can be measured with and without it.
+pub(crate) const ROOM_GATE: bool = true;
+
+/// How often the queue looks at a body that settles.
+pub(crate) const SETTLE_LOOK: Duration = Duration::from_secs(1);
+
+/// How long the shards of a settled body stay for a peer that joined during the send.
+pub(crate) const SETTLED_CACHE_FOR: Duration = Duration::from_mins(1);
+
+/// Bytes that the broadcasts that wait to be sent may hold. A job holds its plain text and its wire
+/// text, so this is 2 bodies of the largest legal size with no password. A short body counts as one
+/// frame. One broadcast is taken at any size when none waits; past the cap a further one is refused.
+pub(crate) const BROADCAST_QUEUE_BYTES_CAP: usize = 4 * MAX_LOGICAL_BODY_BYTES;
+
+/// Broadcasts that may wait to be sent. A room with no peer keeps each one, and a short one holds
+/// little of [`BROADCAST_QUEUE_BYTES_CAP`]. A further one is refused.
+pub(crate) const BROADCAST_QUEUE_JOBS_CAP: usize = 1000;
+
+/// Broadcasts of 1 frame that may pass a split one that waits for room, in any second. A short
+/// message goes out while a large one crawls, and takes little of the room that it waits for.
+pub(crate) const BROADCAST_PASSES_PER_SECOND: usize = 4;
+
+/// How long a broadcast that sent nothing waits for a peer before the node drops it.
+pub(crate) const BROADCAST_WAIT_MAX_AGE: Duration = Duration::from_hours(24);
+
 /// Bytes of event bodies that the surfaced ring holds: one body of the largest legal size
 /// (`MAX_LOGICAL_BODY_BYTES`, 64 MiB), so one legal body always fits. The count cap alone allows
 /// 1000 bodies of 64 MiB. Past the cap the oldest events leave the ring, and a reader whose cursor
@@ -135,6 +174,7 @@ pub(crate) const SURFACED_TAP_CAP: usize = 1024;
 /// Past the cap the oldest entry is forgotten, and its blob waits for the caps of the blob store.
 /// The store of the pinned engine has all three caps: bytes (4 GiB), entries
 /// (`MAX_BLOB_STORE_ENTRIES`, 4096) and owners of one blob (`MAX_BLOB_OWNERS`, 64).
+#[cfg(feature = "host")]
 pub(crate) const ORPHAN_BLOBS_CAP: usize = 64;
 
 /// How many served frames the ring remembers, by the engine's dedup key, so a copy that reaches
@@ -220,6 +260,7 @@ static TUNING: OnceLock<Tuning> = OnceLock::new();
 
 /// Install the process tuning, once. A second call is ignored — same
 /// first-wins contract as the engine's.
+#[cfg(feature = "host")]
 pub(crate) fn init(tuning: Tuning) {
     let _ = TUNING.set(tuning);
 }
@@ -308,7 +349,7 @@ mod tests {
     #[test]
     fn mcp_and_the_json_rpc_binding_read_one_call_timeout() {
         assert_eq!(
-            crate::mcp::default_a2a_timeout_secs(),
+            crate::tool_call::default_a2a_timeout_secs(),
             super::CALL_TIMEOUT_SECS,
             "the MCP a2a_call default drifted from the constant"
         );

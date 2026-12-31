@@ -1,59 +1,17 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use habilis_network::embed::{EventLoopState, PathLabel, RosterEntry};
-use habilis_network::iroh::{Endpoint, TransportAddr};
-use habilis_network::net::{MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, active_transport_addrs};
+use habilis_network::embed::{EventLoopState, RosterEntry};
 use habilis_network::ops::MeshSender;
 use habilis_network::protocol::{MeshId, Nickname};
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot;
-use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::broadcast_params::{BroadcastA2aCallParams, broadcast_a2a_call};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::served::READER_GET;
 use crate::a2a::tuning::POLL_WAITERS_CAP;
-
-const KIND_ORDER: [&str; 5] = ["ip", "webrtc", "multihop", "custom", "relay"];
-
-// Built from the *active* addresses, not the one iroh selected: `remote_info`
-// cannot say which is selected, so a pair with both a direct path and the
-// relay live reads `ip+relay` rather than a guess.
-/// The `path` label of a `peers` row: the engine's selected path wins whenever it is known, so a
-/// link that stays on `ip` keeps the `ip` label even if `remote_info`'s active address list drops
-/// the IP address and lists only the relay. Falls back to active addresses when the engine has no
-/// selected-path reading yet.
-pub(crate) fn peer_row_path(selected: PathLabel, active: &[TransportAddr]) -> String {
-    if selected != PathLabel::Unknown {
-        return selected.as_str().to_owned();
-    }
-    path_label(active)
-}
-
-pub(crate) fn path_label(active: &[TransportAddr]) -> String {
-    let matching = KIND_ORDER
-        .into_iter()
-        .filter(|kind| active.iter().any(|address| kind_of(address) == Some(kind)));
-    let kinds: Vec<&str> = matching.collect();
-    if kinds.is_empty() {
-        return "unknown".to_owned();
-    }
-    kinds.join("+")
-}
-
-fn kind_of(address: &TransportAddr) -> Option<&'static str> {
-    match address {
-        TransportAddr::Ip(_) => Some("ip"),
-        TransportAddr::Relay(_) => Some("relay"),
-        TransportAddr::Custom(custom) => Some(match custom.id() {
-            WEBRTC_TRANSPORT_ID => "webrtc",
-            MULTIHOP_TRANSPORT_ID => "multihop",
-            _ => "custom",
-        }),
-        _ => None,
-    }
-}
 
 /// The rows of a roster as the CLI and the MCP tool print them. The engine serializes the author
 /// key of a member as `key`; the surfaces print it as `pubkey`, the name of the same value in
@@ -67,7 +25,7 @@ pub(crate) fn roster_rows(peers: &[RosterEntry]) -> Vec<serde_json::Value> {
     rows.collect()
 }
 
-fn rename_key_to_pubkey(row: &mut serde_json::Value) {
+pub(crate) fn rename_key_to_pubkey(row: &mut serde_json::Value) {
     if let Some(fields) = row.as_object_mut()
         && let Some(key) = fields.remove("key")
     {
@@ -81,17 +39,16 @@ fn rename_key_to_pubkey(row: &mut serde_json::Value) {
 /// addressable — count `!quiet` entries, never `peers.len()`, for the live
 /// peers without self.
 ///
-/// The `remote_info` lookups run on a spawned task: each is a round trip to the
-/// endpoint actor, and the event loop that holds `state` must not wait on them.
+/// The answer goes out from a spawned task: it waits for the reader queries, and the event loop that
+/// holds `state` must not.
 pub(crate) fn respond_with_paths(
     state: &EventLoopState,
-    endpoint: &Endpoint,
     readers: ReaderAsks,
     resp_tx: oneshot::Sender<String>,
 ) {
     let snapshot = state.roster_snapshot();
     let live: Vec<&Nickname> = state.live_nicknames().collect();
-    let endpoints: Vec<_> = snapshot
+    let paths: Vec<_> = snapshot
         .peers
         .iter()
         .map(|entry| {
@@ -101,22 +58,19 @@ pub(crate) fn respond_with_paths(
                 .then(|| state.peer_endpoint(&entry.nickname))
                 .flatten()
                 .and_then(|id| row_endpoint(holders, Some(id)));
-            let selected = peer.map(|id| state.peer_path(id));
-            (peer, selected)
+            peer.and_then(|id| state.peer_path(id))
         })
         .collect();
     let mut rows = roster_rows(&snapshot.peers);
-    let endpoint = endpoint.clone();
-    tokio::spawn(async move {
-        for (row, (peer, selected)) in rows.iter_mut().zip(endpoints) {
-            let label = match (peer, selected) {
-                (Some(id), Some(path)) => active_path(&endpoint, id, path).await,
-                _ => "unknown".to_owned(),
-            };
-            if let Some(fields) = row.as_object_mut() {
-                fields.insert("path".to_owned(), label.into());
-            }
+    for (row, path) in rows.iter_mut().zip(paths) {
+        // Absent with no open connection: there is no path to name.
+        if let Some(path) = path
+            && let Some(fields) = row.as_object_mut()
+        {
+            fields.insert("path".to_owned(), path.as_str().into());
         }
+    }
+    n0_future::task::spawn(async move {
         add_readers(&mut rows, readers).await;
         let _ = resp_tx.send(
             serde_json::json!({
@@ -226,7 +180,12 @@ pub(crate) async fn ask_readers(
 async fn add_readers(rows: &mut [serde_json::Value], asks: ReaderAsks) {
     let ReaderAsks { pending, deadline } = asks;
     for (peer, reply_rx) in pending {
-        let Ok(Ok(reply)) = tokio::time::timeout_at(deadline, reply_rx).await else {
+        let Ok(Ok(reply)) = n0_future::time::timeout(
+            deadline.saturating_duration_since(TokioInstant::now()),
+            reply_rx,
+        )
+        .await
+        else {
             continue;
         };
         let Some(reader) = reader_from_reply(&reply) else {
@@ -253,29 +212,9 @@ fn reader_from_reply(reply: &serde_json::Value) -> Option<serde_json::Value> {
     Some(serde_json::json!({ "bell": bell, "last_poll_secs_ago": last_poll_secs_ago }))
 }
 
-async fn active_path(
-    endpoint: &Endpoint,
-    peer: habilis_network::iroh::EndpointId,
-    selected: PathLabel,
-) -> String {
-    if selected != PathLabel::Unknown {
-        return peer_row_path(selected, &[]);
-    }
-    let active: Vec<TransportAddr> = active_transport_addrs(endpoint, peer).await.collect();
-    peer_row_path(selected, &active)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::net::SocketAddr;
-
-    use habilis_network::embed::PathLabel;
-    use habilis_network::iroh::{RelayUrl, TransportAddr};
-
-    use super::{
-        MULTIHOP_TRANSPORT_ID, WEBRTC_TRANSPORT_ID, path_label, peer_row_path, reader_from_reply,
-        rename_key_to_pubkey,
-    };
+    use super::{reader_from_reply, rename_key_to_pubkey};
 
     /// The engine names the key `key`; every surface of the app prints it as `pubkey`, and the row
     /// keeps no second copy under the old name.
@@ -288,77 +227,6 @@ mod tests {
         assert_eq!(row["pubkey"], "ab".repeat(32), "the key moves to pubkey");
         assert!(row.get("key").is_none(), "the old name does not stay");
         assert_eq!(row["nickname"], "twin", "the other fields stay");
-    }
-
-    fn ip() -> TransportAddr {
-        TransportAddr::Ip(SocketAddr::from(([127, 0, 0, 1], 4433)))
-    }
-
-    fn relay() -> TransportAddr {
-        let url: RelayUrl = "https://relay.example".parse().expect("valid url");
-        TransportAddr::Relay(url)
-    }
-
-    fn custom(id: u64) -> TransportAddr {
-        TransportAddr::Custom((id, &[1_u8, 2, 3][..]).into())
-    }
-
-    #[test]
-    fn selected_ip_path_stays_ip_when_active_addrs_lose_ip() {
-        assert_eq!(
-            peer_row_path(PathLabel::Ip, &[relay()]),
-            "ip",
-            "the engine's selected ip path wins even when active addresses list only relay"
-        );
-        assert_eq!(
-            peer_row_path(PathLabel::Multihop, &[relay()]),
-            "multihop",
-            "a selected multihop path wins over active relay addresses"
-        );
-        assert_eq!(
-            peer_row_path(PathLabel::Unknown, &[ip(), relay()]),
-            "ip+relay",
-            "when the engine has no selected path yet, active addresses decide"
-        );
-    }
-
-    #[test]
-    fn labels_each_kind_of_active_address() {
-        assert_eq!(path_label(&[ip()]), "ip", "an ip path is labelled ip");
-        assert_eq!(
-            path_label(&[relay()]),
-            "relay",
-            "a relay path is labelled relay"
-        );
-        assert_eq!(
-            path_label(&[custom(WEBRTC_TRANSPORT_ID)]),
-            "webrtc",
-            "the webrtc transport is labelled webrtc"
-        );
-        assert_eq!(
-            path_label(&[custom(MULTIHOP_TRANSPORT_ID)]),
-            "multihop",
-            "the multihop transport is labelled multihop"
-        );
-        assert_eq!(
-            path_label(&[custom(7)]),
-            "custom",
-            "an unknown transport is labelled custom"
-        );
-    }
-
-    #[test]
-    fn joins_several_kinds_in_a_fixed_order_without_repeats() {
-        assert_eq!(
-            path_label(&[relay(), ip(), ip()]),
-            "ip+relay",
-            "the labels of several hops are joined in order"
-        );
-        assert_eq!(
-            path_label(&[relay(), custom(WEBRTC_TRANSPORT_ID)]),
-            "webrtc+relay",
-            "a webrtc hop after a relay hop is labelled in order"
-        );
     }
 
     #[test]
@@ -389,15 +257,6 @@ mod tests {
         ] {
             assert_eq!(reader_from_reply(&reply), None, "{reply}");
         }
-    }
-
-    #[test]
-    fn no_active_address_is_unknown() {
-        assert_eq!(
-            path_label(&[]),
-            "unknown",
-            "no path gives the unknown label"
-        );
     }
 }
 

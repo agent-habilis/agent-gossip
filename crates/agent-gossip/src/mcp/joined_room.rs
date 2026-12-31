@@ -1,5 +1,5 @@
-use super::MeshRef;
 use super::daemon_bridge::ResolvedDaemon;
+use crate::tool_call::mesh_ref::MeshRef;
 
 /// The room a create or a join ends in.
 pub(crate) enum JoinedRoom {

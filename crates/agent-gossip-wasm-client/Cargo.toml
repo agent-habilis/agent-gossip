@@ -16,23 +16,24 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The app without its host half: the A2A layer that the CLI runs, asked in the same JSON.
+agent-gossip = { path = "../agent-gossip", default-features = false }
 # The engine, portable half only: `host` pulls in signals, the control socket
 # and the filesystem, none of which exist in a tab.
-habilis-network = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.13.0", default-features = false, features = ["multihop"] }
-habilis-network-iroh-webrtc-transport = { git = "https://github.com/agent-habilis/habilis-network", tag = "v0.13.0", features = ["web"] }
-anyhow = "1"
-serde = { version = "1", features = ["derive"] }
+habilis-network = { git = "https://github.com/agent-habilis/habilis-network", rev = "af0c01d9a3494e5cd4681032a419a0a1712fcdbf", default-features = false, features = ["multihop"] }
+habilis-network-iroh-webrtc-transport = { git = "https://github.com/agent-habilis/habilis-network", rev = "af0c01d9a3494e5cd4681032a419a0a1712fcdbf", features = ["web"] }
 serde_json = "1"
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 # Not named in the source: the `wasm_bindgen` macro expands an `async fn` to a call into it.
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
-n0-future = "0.3"
-async-trait = "0.1"
-getrandom = { version = "0.3", features = ["wasm_js"] }
-getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
-getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
 
 [profile.release]
 opt-level = "s"
 lto = true
+
+# The tests run 2 clients on the host, so they need a runtime and a timer.
+[dev-dependencies]
+n0-future = "0.3"
+tokio = { version = "1", features = ["macros", "rt", "time"] }

@@ -42,3 +42,10 @@ allowed-duplicate-crates = [
     # build on `syn` 3 while every other proc macro is still on `syn` 2. Build time only for `syn`.
     "base64", "syn",
 ]
+
+# These compile for wasm32 and panic when they run. agent-gossip denies them on that target. Off
+# wasm32, `habilis_network::util::clock` is these same types, so no crate can deny them there.
+disallowed-types = [
+  { path = "std::time::Instant", reason = "panics in a browser: use habilis_network::util::clock" },
+  { path = "std::time::SystemTime", reason = "panics in a browser: use habilis_network::util::clock" },
+]

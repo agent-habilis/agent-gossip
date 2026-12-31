@@ -1,31 +1,39 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(feature = "host")]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use habilis_network::embed::EventLoopState;
 use habilis_network::ops::SendVerdict;
+#[cfg(feature = "host")]
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use habilis_network::util::clock::Instant;
+use n0_future::task::AbortOnDropHandle;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::{Receiver, Sender};
-use tokio::time::Instant as TokioInstant;
 
-use crate::a2a::a2a_binding::A2aBinding;
+#[cfg(feature = "host")]
+use crate::a2a::a2a_binding::{self, A2aBinding};
 use crate::a2a::approval_verdict::ApprovedResult;
+use crate::a2a::broadcast_queue::BroadcastQueue;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
-use crate::a2a::repair_budget::RepairBudget;
-use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+#[cfg(feature = "host")]
+use crate::a2a::rpc_error::A2aRequest;
+use crate::a2a::rpc_error::{self, RpcError};
 use crate::a2a::send_outcome::SendOutcome;
+use crate::a2a::session_request::SessionRequest;
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
+use crate::a2a::shard_serves::ShardServes;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label, last_result};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
@@ -34,11 +42,12 @@ use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskPhase};
 use crate::a2a::task_record::ClosedTask;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
+use crate::a2a::unsent_asks::UnsentAsks;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    META_LABEL, TaskId, TaskState, Waiting, broadcast_params, node, task_record, tuning,
 };
+#[cfg(feature = "host")]
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
 
@@ -121,6 +130,7 @@ impl SurfacedIo {
 
     /// Attach this product's startup diagnostics to the `ready` announcement.
     /// The in-process paths skip it — they bind no port.
+    #[cfg(feature = "host")]
     pub(crate) fn set_startup(mut self, startup: Startup) -> Self {
         self.startup = startup;
         self
@@ -159,11 +169,13 @@ pub(crate) struct A2aApp {
     /// call's deadline. Fulfilled directly by the matching response frame.
     /// Bounded by [`POLL_WAITERS_CAP`](crate::a2a::tuning::POLL_WAITERS_CAP).
     pub a2a_waiters: Vec<A2aWaiter>,
+    #[cfg(feature = "host")]
     /// The blob channel's serving endpoint + content-addressed store, bound
     /// lazily on the first large-file offload (an `a2a artifact`/`call --file`)
     /// and kept for the process lifetime so its address stays stable while we're
     /// alive to serve. `None` until the first offload; closed on shutdown.
     pub blob_server: Option<BlobServer>,
+    #[cfg(feature = "host")]
     /// Blob groups of openings that never reached a worker, for the next task sweep to evict. A
     /// group is named by its task, whose record the call took back. Bounded by
     /// `ORPHAN_BLOBS_CAP`: past it the oldest is forgotten, and the caps of the blob store evict
@@ -183,10 +195,19 @@ pub(crate) struct A2aApp {
     /// default) means no local binding; the fields are written to the session
     /// state file (the local client's mode-600 discovery channel) at startup.
     a2a_port: Option<u16>,
+    #[cfg_attr(
+        not(feature = "host"),
+        expect(dead_code, reason = "a page serves no localhost binding")
+    )]
     a2a_token: Option<String>,
     /// The member key of this node on its mesh, or `None` where no file keeps one. The state file
     /// shows it as `member`.
+    #[cfg_attr(
+        not(feature = "host"),
+        expect(dead_code, reason = "a page keeps no member key")
+    )]
     member: Option<AuthorKey>,
+    #[cfg(feature = "host")]
     /// The session that owns this daemon and the MCP server that holds it, for the state file.
     ownership: DaemonOwnership,
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
@@ -197,6 +218,7 @@ pub(crate) struct A2aApp {
     /// / `task_timeout`) the engine's generic `NodeSink` doesn't cover; generic
     /// events reach the same tap through `ctx.sink`.
     pub(crate) output: Output,
+    pub(crate) broadcasts: BroadcastQueue,
     /// The surfaced-events ring + long-poll waiters (the `poll`/`fetch`
     /// history). Held here so the daemon engine never names its element type.
     pub(crate) surfaced: SurfacedState,
@@ -226,9 +248,13 @@ pub(crate) struct A2aApp {
     /// Frame ids ride in cleartext headers, so any member can name one: a
     /// receipt counts only from the peer the frame went to.
     pub(crate) sent_refs: BoundedFifoSet<(String, AuthorKey)>,
-    /// How many `shard/repair` asks we serve in a window, by member and in all. The table holds
-    /// at most 32 keys and is cleared every 5 s, so it needs no other bound.
-    pub(crate) repair_budget: RepairBudget,
+    /// The senders of the shards that peers asked for.
+    pub(crate) serves: ShardServes<Verified>,
+    /// The session channel of the loop, which the next shard of a sender is asked for through.
+    pub(crate) serve_wake: Option<mpsc::Sender<SessionRequest>>,
+    pub(crate) unsent_asks: UnsentAsks,
+    /// Wakes the loop to try them, while one waits.
+    pub(crate) ask_retry: Option<AbortOnDropHandle<()>>,
     /// How many cached shard frames this node re-sent to requesters. Adversarial-suite only: it
     /// proves that a repair ask was served, whatever else delivers the body.
     #[cfg(feature = "adversarial")]
@@ -346,7 +372,9 @@ impl A2aApp {
             closed_tasks: ClosedTasks::new(tuning::TASKS_CAP),
             surfaced_chat: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             a2a_waiters: Vec::new(),
+            #[cfg(feature = "host")]
             blob_server: None,
+            #[cfg(feature = "host")]
             orphan_blobs: VecDeque::new(),
             owed_ends: Vec::new(),
             unconfirmed_cancels: UnconfirmedCancels::default(),
@@ -354,9 +382,11 @@ impl A2aApp {
             a2a_port: None,
             a2a_token: None,
             member: None,
+            #[cfg(feature = "host")]
             ownership: DaemonOwnership::default(),
             task_list: None,
             output,
+            broadcasts: BroadcastQueue::default(),
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),
             surfaced_rx,
@@ -365,7 +395,10 @@ impl A2aApp {
             next_own_leg: 0,
             unsent_legs: Vec::new(),
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
-            repair_budget: RepairBudget::new(Instant::now()),
+            serves: ShardServes::default(),
+            serve_wake: None,
+            unsent_asks: UnsentAsks::default(),
+            ask_retry: None,
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
             #[cfg(feature = "adversarial")]
@@ -606,6 +639,13 @@ impl A2aApp {
         self.surfaced.fulfill_ready_poll_waiters();
     }
 
+    /// Give the app the session channel of its loop, see [`BroadcastQueue::set_wake`].
+    pub(crate) fn set_wake(&mut self, wake: mpsc::Sender<SessionRequest>) {
+        self.serve_wake = Some(wake.clone());
+        self.broadcasts.set_wake(wake);
+    }
+
+    #[cfg(feature = "host")]
     /// Take ownership of an already-bound localhost A2A binding: record its
     /// port + bearer token (for the state file) and spawn the HTTP task,
     /// returning the request channel the event loop services. Called by the
@@ -618,22 +658,27 @@ impl A2aApp {
         rx
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn set_member(&mut self, member: Option<AuthorKey>) {
         self.member = member;
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn set_ownership(&mut self, ownership: DaemonOwnership) {
         self.ownership = ownership;
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn ownership(&self) -> DaemonOwnership {
         self.ownership
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn set_task_list(&mut self, task_list: TaskListFile) {
         self.task_list = Some(task_list);
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn task_list_path(&self) -> Option<&Path> {
         self.task_list.as_ref().map(TaskListFile::path)
     }
@@ -686,11 +731,13 @@ impl A2aApp {
         }
     }
 
+    #[cfg(feature = "host")]
     pub(crate) fn member(&self) -> Option<AuthorKey> {
         self.member
     }
 
     /// The a2a bind port + bearer token, if the local binding is on.
+    #[cfg(feature = "host")]
     pub(crate) fn a2a_discovery(&self) -> Option<(u16, &str)> {
         self.a2a_port.zip(self.a2a_token.as_deref())
     }
@@ -722,7 +769,7 @@ impl A2aApp {
         };
         self.tasks.remove(task_id);
         if *file {
-            self.orphan_blob(ContentId::new(task_id.as_str()));
+            self.orphan_call_file(task_id);
         }
     }
 
@@ -840,7 +887,40 @@ impl A2aApp {
         waiter.responder.send_response(body);
     }
 
+    /// Unlinks the spool files of the blobs of the `reaped` tasks and of the orphan groups.
+    #[cfg(feature = "host")]
+    pub(crate) async fn evict_blobs(&mut self, reaped: &[TaskId]) {
+        let orphans = self.take_orphan_blobs();
+        let Some(server) = self.blob_server.as_ref() else {
+            return;
+        };
+        for task_id in reaped {
+            server
+                .evict_content(&ContentId::new(task_id.as_str()))
+                .await;
+        }
+        for group in &orphans {
+            server.evict_content(group).await;
+        }
+    }
+
+    /// A browser serves no blobs.
+    #[cfg(not(feature = "host"))]
+    #[expect(clippy::unused_async, reason = "the host twin awaits the blob store")]
+    pub(crate) async fn evict_blobs(&mut self, _reaped: &[TaskId]) {}
+
+    #[cfg(feature = "host")]
+    fn orphan_call_file(&mut self, task_id: &TaskId) {
+        self.orphan_blob(ContentId::new(task_id.as_str()));
+    }
+
+    /// A browser serves no blobs, so a call leaves none behind.
+    #[cfg(not(feature = "host"))]
+    #[expect(clippy::unused_self, reason = "the host twin queues the blob group")]
+    fn orphan_call_file(&mut self, _task_id: &TaskId) {}
+
     /// Queue the blob group `group` of a call that never reached a worker for the next sweep.
+    #[cfg(feature = "host")]
     fn orphan_blob(&mut self, group: ContentId) {
         if self.orphan_blobs.len() >= tuning::ORPHAN_BLOBS_CAP {
             self.orphan_blobs.pop_front();
@@ -899,6 +979,7 @@ impl A2aApp {
         std::mem::take(&mut self.to_ask)
     }
 
+    #[cfg(feature = "host")]
     /// The blob groups the task sweep must evict: the groups of openings that never reached a
     /// worker. The groups of the tasks it reaps are named by the tasks, and the sweep evicts them
     /// by id.
@@ -1975,6 +2056,8 @@ mod tests {
                 | OutputEvent::PeerReturn { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
+                | OutputEvent::BroadcastDropped { .. }
+                | OutputEvent::BroadcastNotReached { .. }
                 | OutputEvent::Error { .. }
                 | OutputEvent::PingReport { .. }
                 | OutputEvent::Task { .. }
@@ -2030,6 +2113,8 @@ mod tests {
                 | OutputEvent::PeerReturn { .. }
                 | OutputEvent::Info { .. }
                 | OutputEvent::EventsLost { .. }
+                | OutputEvent::BroadcastDropped { .. }
+                | OutputEvent::BroadcastNotReached { .. }
                 | OutputEvent::Error { .. }
                 | OutputEvent::PingReport { .. }
                 | OutputEvent::Task { .. }

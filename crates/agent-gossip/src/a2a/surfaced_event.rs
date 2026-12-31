@@ -2,10 +2,12 @@ use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
 use habilis_network::protocol::messages::Authored;
-use habilis_network::protocol::{AuthorKey, Channel, DedupKey, MessageKind, PresenceSubtype};
+use habilis_network::protocol::{
+    AuthorKey, Channel, DedupKey, MessageId, MessageKind, PresenceSubtype,
+};
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
+use n0_future::time::Instant as TokioInstant;
 use tokio::sync::oneshot::Sender;
-use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::{NonTextParts, tuning, wire};
@@ -285,6 +287,14 @@ fn event_bytes(event: &OutputEvent) -> usize {
         }
         OutputEvent::Info { message } | OutputEvent::Error { message } => message.len(),
         OutputEvent::NicknameHeld { nickname } => nickname.len(),
+        OutputEvent::BroadcastNotReached { id, not_reached } => {
+            let names = not_reached.iter().map(|nickname| nickname.as_str().len());
+            id.as_str().len() + names.sum::<usize>()
+        }
+        OutputEvent::BroadcastDropped { ids, .. } => {
+            let texts = ids.iter().map(MessageId::as_str);
+            texts.map(str::len).sum()
+        }
         OutputEvent::Ready { .. }
         | OutputEvent::PeerTimeout { .. }
         | OutputEvent::PeerReturn { .. }
@@ -306,6 +316,13 @@ fn event_bytes(event: &OutputEvent) -> usize {
 /// silently skips everything below it — the loss is indistinguishable from
 /// "nothing happened".
 #[derive(Debug, Default)]
+#[cfg_attr(
+    not(feature = "host"),
+    expect(
+        unreachable_pub,
+        reason = "the library api names it, and a page has none"
+    )
+)]
 pub struct PollBatch {
     pub events: Vec<SurfacedEvent>,
     /// `Some(oldest_retained_seq)`: every event before this seq was evicted
@@ -493,6 +510,38 @@ pub(crate) struct PollWaiter {
 /// events that are missing, not one of them — so a reader advancing `--after`
 /// off the highest returned `seq` ignores it naturally.
 pub(crate) fn render_poll_array(batch: &PollBatch) -> String {
+    render_lines(batch, |item| {
+        crate::emission::surfaced_event_json(item.seq, &item.event)
+    })
+}
+
+/// [`render_poll_array`] with each chat body out of its line, in a list beside the array (see
+/// `chat_line_beside_body`).
+#[cfg(not(feature = "host"))]
+pub(crate) fn render_beside_bodies(batch: &PollBatch) -> (String, Vec<String>) {
+    let mut bodies = Vec::new();
+    let events =
+        render_lines(
+            batch,
+            |item| match crate::emission::simple_event::chat_line_beside_body(
+                item.seq,
+                &item.event,
+                bodies.len(),
+            ) {
+                Some((line, body)) => {
+                    bodies.push(body);
+                    Some(line)
+                }
+                None => crate::emission::surfaced_event_json(item.seq, &item.event),
+            },
+        );
+    (events, bodies)
+}
+
+fn render_lines(
+    batch: &PollBatch,
+    mut line_of: impl FnMut(&SurfacedEvent) -> Option<String>,
+) -> String {
     let mut lines: Vec<String> = Vec::with_capacity(batch.events.len() + 1);
     if let Some(missed_before) = batch.missed_before {
         let lost = batch
@@ -511,7 +560,7 @@ pub(crate) fn render_poll_array(batch: &PollBatch) -> String {
     }
     let shown = batch.shown_through.unwrap_or(0);
     lines.extend(batch.events.iter().filter_map(|item| {
-        let line = crate::emission::surfaced_event_json(item.seq, &item.event)?;
+        let line = line_of(item)?;
         // Each line is a JSON object, so the flag goes in after its opening brace.
         Some(match line.strip_prefix('{') {
             Some(rest) if item.seq <= shown => format!(r#"{{"repeat":true,{rest}"#),
@@ -596,6 +645,8 @@ fn frame_key(event: &OutputEvent) -> Option<DedupKey> {
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }
@@ -629,6 +680,8 @@ fn concerns_watch(event: &OutputEvent) -> bool {
         | OutputEvent::PeerReturn { .. }
         | OutputEvent::Info { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::Error { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::Task { .. }
@@ -683,6 +736,8 @@ fn read_target(event: &OutputEvent, me: &AuthorKey) -> Option<ReadTarget> {
         | OutputEvent::Error { .. }
         | OutputEvent::NicknameHeld { .. }
         | OutputEvent::EventsLost { .. }
+        | OutputEvent::BroadcastDropped { .. }
+        | OutputEvent::BroadcastNotReached { .. }
         | OutputEvent::PingReport { .. }
         | OutputEvent::TaskTimeout { .. }
         | OutputEvent::TaskOverdue { .. }

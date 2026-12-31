@@ -2,6 +2,7 @@
 versioned_files = [
   "crates/agent-gossip/Cargo.toml",
   { path = "Cargo.lock", dependency = "agent-gossip" },
+  { path = "crates/agent-gossip-wasm-client/Cargo.lock", dependency = "agent-gossip" },
 ]
 changelog = "CHANGELOG.md"
 

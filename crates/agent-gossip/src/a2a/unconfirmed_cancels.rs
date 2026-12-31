@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
-use std::time::Instant;
 
 use habilis_network::ops::{Delivered, SendVerdict};
 use habilis_network::protocol::AuthorKey;
+use habilis_network::util::clock::Instant;
 use tokio::sync::oneshot::Receiver;
 use tokio::sync::oneshot::error::TryRecvError;
 

@@ -1,9 +1,9 @@
 use habilis_network::protocol::MeshId;
 use serde_json::json;
 
-use super::a2a_call_request::A2aCallRequest;
-use super::a2a_call_sugar::A2aCallSugar;
 use crate::a2a::TaskId;
+use crate::tool_call::a2a_call_request::A2aCallRequest;
+use crate::tool_call::a2a_call_sugar::A2aCallSugar;
 
 const MESH: &str = "test";
 const TASK: &str = "913f33fd-ef60-4dff-82f2-37bc1fd48bfe";

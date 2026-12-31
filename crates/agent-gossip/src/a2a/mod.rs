@@ -9,9 +9,11 @@ pub use self::model::{
 };
 
 pub(crate) mod a2a_app;
+#[cfg(feature = "host")]
 pub(crate) mod a2a_binding;
 pub(crate) mod approval_verdict;
 pub(crate) mod broadcast_params;
+pub(crate) mod broadcast_queue;
 pub(crate) mod card;
 pub(crate) mod decided;
 mod extensions;
@@ -19,20 +21,28 @@ mod frame_payload_error;
 pub(crate) mod ipc_command;
 pub(crate) mod leg_tally;
 mod model;
+#[cfg(not(feature = "host"))]
+mod next_macrotask;
 pub(crate) mod node;
+#[cfg(any(test, not(feature = "host")))]
+pub(crate) mod page_reply;
 pub(crate) mod poll_read;
 pub(crate) mod reader_asks;
 pub(crate) mod receipt;
-pub(crate) mod repair_budget;
 pub(crate) mod result_chain;
+mod room;
 pub(crate) mod rpc_error;
 pub(crate) mod send_outcome;
 pub(crate) mod seq_ledger;
 pub(crate) mod served;
 pub(crate) mod session_request;
+mod settling;
+mod shard_ask;
+mod shard_serves;
 pub(crate) mod state_refusal_reply;
 /// The parameters of a task status update.
 pub mod status_update_params;
+mod unsent_asks;
 pub use self::frame_payload_error::FramePayloadError;
 pub(crate) mod surfaced_event;
 pub(crate) mod task_list_file;

@@ -9,20 +9,27 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
 };
+#[cfg(feature = "host")]
 use habilis_network::runtime::ipc::{Addressed, json_ack, json_error};
+use n0_future::time::Instant as TokioInstant;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::a2a_app::A2aResponder::Ipc;
 use crate::a2a::broadcast_params::{
-    BroadcastParams, FileRef, MsgParams, StatusEcho, TaskArtifactEmitParams, TaskStatusParams,
-    emit_agent_task_artifact, emit_agent_task_status, live_holders, send_broadcast, send_msg,
+    BroadcastParams, FilePath, FileRef, MsgParams, StatusEcho, TaskArtifactEmitParams,
+    TaskStatusParams, emit_agent_task_artifact, emit_agent_task_status, live_holders, send_msg,
     when_sent,
 };
+use crate::a2a::broadcast_queue::{Accepted, BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::decided::Decided;
+#[cfg(not(feature = "host"))]
+use crate::a2a::page_reply::{json_ack, json_error};
 use crate::a2a::poll_read::PollRead;
-use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
+use crate::a2a::reader_asks::{
+    ReaderAskParams, ask_readers, rename_key_to_pubkey, respond_with_paths, row_endpoint,
+};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
@@ -98,7 +105,7 @@ pub(crate) enum IpcCommand {
         task_id: TaskId,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        file: Option<std::path::PathBuf>,
+        file: Option<FilePath>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,7 +153,7 @@ pub(crate) enum IpcCommand {
         params: serde_json::Value,
         timeout_secs: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        file: Option<std::path::PathBuf>,
+        file: Option<FilePath>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,11 +172,11 @@ pub(crate) enum IpcCommand {
     Invite { mesh: MeshId, ttl: u64 },
 }
 
-impl Addressed for IpcCommand {
+impl IpcCommand {
     /// The mesh a command is addressed to, used to derive the socket path in
-    /// [`habilis_network::runtime::ipc::send`]. `None` for [`IpcCommand::Info`], which is
+    /// `habilis_network::runtime::ipc::send`. `None` for [`IpcCommand::Info`], which is
     /// sent by socket path directly (the daemon answers with its own id).
-    fn mesh_id(&self) -> Option<&MeshId> {
+    fn target_mesh(&self) -> Option<&MeshId> {
         match self {
             IpcCommand::Broadcast { mesh, .. }
             | IpcCommand::Msg { mesh, .. }
@@ -190,6 +197,13 @@ impl Addressed for IpcCommand {
             | IpcCommand::A2aCall { mesh, .. } => Some(mesh),
             IpcCommand::Info => None,
         }
+    }
+}
+
+#[cfg(feature = "host")]
+impl Addressed for IpcCommand {
+    fn mesh_id(&self) -> Option<&MeshId> {
+        self.target_mesh()
     }
 }
 
@@ -218,36 +232,16 @@ impl IpcRequest<'_> {
             resp_tx,
             output,
             state,
+            app,
             context,
             ..
         } = self;
-        let HandlerCtx {
-            mesh,
-            author,
-            sender,
-            ..
-        } = *context;
-        match send_broadcast(
-            BroadcastParams {
-                mesh,
-                author,
-                text: body,
-            },
-            state,
-            sender,
-            output,
-        )
-        .await
-        {
-            Ok((msg_id, message)) => {
-                let _ = resp_tx.send(json_ok_record(&msg_id, &message));
-                true
-            }
-            Err(error) => {
-                let _ = resp_tx.send(json_error(&error.to_string()));
-                false
-            }
-        }
+        let params = BroadcastParams {
+            queue: &mut app.broadcasts,
+            text: body,
+        };
+        let reply = BroadcastReply::Ipc(resp_tx);
+        send_broadcast(params, state, SendScope::of(context, output), reply).await
     }
 
     async fn direct_message(self, to: Nickname, body: MessageBody) -> bool {
@@ -391,7 +385,7 @@ impl IpcRequest<'_> {
         // waiter broadcasts nothing → `false`.
         app.surfaced.poll_or_register(PollOrRegisterParams {
             read,
-            now: tokio::time::Instant::now(),
+            now: TokioInstant::now(),
             responder: PollResponder::Json(resp_tx),
         });
         receipt::send_read_receipts(app, state, context).await;
@@ -415,7 +409,7 @@ impl IpcRequest<'_> {
             context,
             ..
         } = self;
-        let read_through = app.surfaced.ack(through, tokio::time::Instant::now());
+        let read_through = app.surfaced.ack(through, TokioInstant::now());
         receipt::send_read_receipts(app, state, context).await;
         let _ = resp_tx
             .send(serde_json::json!({ "ok": true, "read_through": read_through }).to_string());
@@ -480,7 +474,6 @@ impl IpcRequest<'_> {
             mesh,
             author,
             sender,
-            endpoint,
             ..
         } = *context;
         let readers = ask_readers(
@@ -493,7 +486,7 @@ impl IpcRequest<'_> {
             app,
         )
         .await;
-        respond_with_paths(state, endpoint, readers, resp_tx);
+        respond_with_paths(state, readers, resp_tx);
         false
     }
 
@@ -590,14 +583,16 @@ impl IpcRequest<'_> {
         // `peers`, the state file and MCP `gossip_info` do.
         let peer_count = self.state.roster_snapshot().count;
         let unread = self.app.surfaced.unread();
+        let key = self.state.identity().author_key();
         let response = serde_json::json!({
             "ok": true,
             "gossip": mesh.as_str(),
             "name": self.name.as_str(),
             "nickname": author.as_str(),
+            "pubkey": key.to_string(),
             "peer_count": peer_count,
             // The daemon answering, not the pid some file claims.
-            "pid": std::process::id(),
+            "pid": process_id(),
             "unread": unread,
         });
         let _ = self.resp_tx.send(response.to_string());
@@ -632,16 +627,26 @@ fn respond_when_sent(resp_tx: oneshot::Sender<String>, ok: String, pending: Vec<
     });
 }
 
+/// One command, who waits for its answer, and the name of the mesh it is served on.
+pub(crate) struct IpcCall<'caller> {
+    pub(crate) command: IpcCommand,
+    pub(crate) response: oneshot::Sender<String>,
+    pub(crate) name: &'caller MeshName,
+}
+
 /// Returns `true` if the handler broadcast anything, so the caller
 /// can refresh `last_sent_at` for heartbeat suppression.
 pub(crate) async fn handle_ipc_command(
-    request: habilis_network::embed::IpcRequest<'_, IpcCommand>,
+    call: IpcCall<'_>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
 ) -> bool {
-    let command = request.command;
-    let resp_tx = request.response;
+    let IpcCall {
+        command,
+        response: resp_tx,
+        name,
+    } = call;
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
     let output = &app.output.clone();
     app.drain_delivered_legs();
@@ -651,7 +656,7 @@ pub(crate) async fn handle_ipc_command(
     // than binding it to `_` and trusting the path alone (a stale socket path or
     // a symlinked runtime dir would otherwise misroute a signed broadcast). The
     // `Info` probe carries no mesh and is addressed purely by socket path.
-    if let Some(cmd_mesh) = command.mesh_id()
+    if let Some(cmd_mesh) = command.target_mesh()
         && cmd_mesh != context.mesh
     {
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
@@ -659,7 +664,7 @@ pub(crate) async fn handle_ipc_command(
     }
     let request = IpcRequest {
         resp_tx,
-        name: request.name,
+        name,
         output,
         state,
         app,
@@ -790,7 +795,10 @@ fn topology_response(state: &EventLoopState) -> String {
         "connected_peers": snapshot.connected_peers,
         "connected_cap": snapshot.connected_cap,
     });
-    let links = serde_json::to_value(&snapshot.peers).unwrap_or(serde_json::Value::Null);
+    let mut links = serde_json::to_value(&snapshot.peers).unwrap_or(serde_json::Value::Null);
+    for link in links.as_array_mut().into_iter().flatten() {
+        rename_key_to_pubkey(link);
+    }
     let roster = state.roster_snapshot();
     let live: Vec<&Nickname> = state.live_nicknames().collect();
     let candidates: Vec<EndpointCandidate<'_>> = roster
@@ -968,9 +976,40 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
     serde_json::Value::Object(record)
 }
 
+/// The answer of a `broadcast`, once its last frame is out.
+pub(crate) fn broadcast_answer(outcome: anyhow::Result<Accepted>) -> String {
+    let accepted = match outcome {
+        Ok(accepted) => accepted,
+        Err(error) => return json_error(&error.to_string()),
+    };
+    let mut answer = serde_json::json!({
+        "ok": true,
+        "id": accepted.id,
+        "message": message_record(&accepted.message),
+    });
+    if accepted.waits_for_peer {
+        answer["waits_for_peer"] = true.into();
+    }
+    if !accepted.not_reached.is_empty() {
+        answer["not_reached"] = serde_json::json!(accepted.not_reached);
+    }
+    answer.to_string()
+}
+
 /// The `msg` IPC answer: the id and the record of the message just sent.
 fn json_ok_record(id: &MessageId, message: &Authored) -> String {
     serde_json::json!({"ok": true, "id": id, "message": message_record(message)}).to_string()
+}
+
+#[cfg(feature = "host")]
+fn process_id() -> serde_json::Value {
+    std::process::id().into()
+}
+
+/// A page has no process id, and `std::process::id` panics there.
+#[cfg(not(feature = "host"))]
+fn process_id() -> serde_json::Value {
+    serde_json::Value::Null
 }
 
 #[cfg(test)]

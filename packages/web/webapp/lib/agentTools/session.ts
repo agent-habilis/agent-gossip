@@ -1,10 +1,10 @@
 /**
- * The one gossip this tab is in, as the tools see it.
+ * The one gossip this tab is in, as the tools see it, and the way into and out of one.
  *
  * The room publishes itself here when it joins and withdraws on unmount, so a
  * tool never holds a client that outlived its component. Everything is reached
- * through this seam rather than through imports, which is what lets the tools
- * be written and tested before the wasm client exists.
+ * through this seam rather than through imports, which lets the tools be tested
+ * without the wasm client.
  */
 
 export interface RosterPeer {
@@ -19,9 +19,8 @@ export interface GossipMessage {
    * A broadcast reaches the whole mesh. `system` is the client reporting about
    * itself — a send that failed — and is never mesh traffic.
    *
-   * No `msg`: directed frames must be sealed, and the client does not send them
-   * (see the wasm crate's `wire.rs`). Declaring a variant no producer can emit
-   * only invites handling for a case that cannot arrive.
+   * No `msg`: the page does not show directed messages yet. Declaring a variant
+   * no producer can emit only invites handling for a case that cannot arrive.
    */
   kind: 'broadcast' | 'system'
 }
@@ -31,23 +30,37 @@ export interface GossipSession {
   readonly mesh: string
   readonly name: string
   readonly nickname: string
-  readonly path: 'webrtc' | 'relay'
-  peers(): readonly RosterPeer[]
-  broadcast(text: string): Promise<{ id?: string }>
-  msg(to: string, text: string): Promise<{ id: string }>
-  messages(after?: number): Promise<{ messages: GossipMessage[]; currentSeq: number }>
-  ping(): Promise<readonly RosterPeer[]>
-  getState(): Promise<unknown>
-  mergeState(patch: Record<string, unknown>): Promise<unknown>
-  getMeta(): Promise<unknown>
-  mergeMeta(patch: Record<string, unknown>): Promise<unknown>
-  taskStatus(taskId: string, state: string, note?: string): Promise<unknown>
-  taskArtifact(taskId: string, text: string): Promise<unknown>
-  a2aCall(to: string, method: string, params: unknown, timeoutSecs: number): Promise<unknown>
+  /** Runs 1 tool of the MCP server on this member, and gives its answer. */
+  tool(name: string, input: Record<string, unknown>): Promise<Record<string, unknown>>
   leave(): Promise<void>
 }
 
+export interface Member {
+  nickname?: string | undefined
+  password?: string | undefined
+}
+
+/** How the page enters and leaves a room. Implemented by the app. */
+export interface Lobby {
+  /** The room of the page, joined or still joining. */
+  mesh(): string | undefined
+  /** Why the room of the page has no peer, when its join failed. */
+  joinFailure(mesh: string): string | undefined
+  topicId(string: string): Promise<string>
+  gossipOf(gossip: string, password: string | undefined): Promise<string>
+  /** An entry that `ended` aborts takes no room: the peer that it makes is left. */
+  create(
+    options: Member & { name?: string | undefined },
+    ended?: AbortSignal,
+  ): Promise<GossipSession>
+  join(gossip: string, options: Member, ended?: AbortSignal): Promise<GossipSession>
+  topic(string: string, options: Member, ended?: AbortSignal): Promise<GossipSession>
+  /** Shows the front door. */
+  close(): void
+}
+
 let current: GossipSession | undefined
+let lobby: Lobby | undefined
 
 export function publishSession(session: GossipSession): () => void {
   current = session
@@ -63,7 +76,16 @@ export function activeSession(): GossipSession | undefined {
   return current
 }
 
+export function publishLobby(next: Lobby): void {
+  lobby = next
+}
+
+export function activeLobby(): Lobby | undefined {
+  return lobby
+}
+
 /** Test seam. Never called by the app. */
 export function resetSession(): void {
   current = undefined
+  lobby = undefined
 }

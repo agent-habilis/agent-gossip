@@ -1920,8 +1920,9 @@ fn reachable_endpoints(reply: &serde_json::Value) -> HashSet<String> {
 
 /// The headline of the multihop transport: at `--max-connections 8`, the lowest cap the engine
 /// accepts, a node of ten cannot hold a direct connection to each of the nine others, and every
-/// directed message still arrives. A peer past the cap is pinned: the `topology` reply names its
-/// first hop.
+/// directed message still arrives. A peer past the cap is pinned: it is no gossip neighbor, and the
+/// `topology` reply names a first hop when its path is multihop. When that peer dialed this node
+/// too, the link writes on its connection and reads `udp`, with no first hop.
 #[test]
 fn test_directed_messages_cross_a_cap_of_eight_and_the_topology_pins_the_far_peers() {
     const CAP8: [(&str, &str); 1] = [("--max-connections", "8")];
@@ -1975,6 +1976,8 @@ fn test_directed_messages_cross_a_cap_of_eight_and_the_topology_pins_the_far_pee
         }
     }
 
+    // Read after each send: a link that no send uses closes after about a minute.
+    let mut pinned_links = Vec::new();
     for sender in &all {
         for receiver in &all {
             if sender.nickname == receiver.nickname {
@@ -1983,37 +1986,24 @@ fn test_directed_messages_cross_a_cap_of_eight_and_the_topology_pins_the_far_pee
             let body = format!("{}-to-{}", sender.nickname, receiver.nickname);
             let _ = common::cli_msg_checked(&mesh, &sender.nickname, &receiver.nickname, &body);
             assert_received(receiver, &sender.nickname, &body, RECOVERY_TIMEOUT);
+            let reply = topology_reply(&mesh, &sender.nickname, &sender.nickname);
+            let links = reply["links"].as_array().cloned().unwrap_or_default();
+            pinned_links.extend(links.into_iter().filter(|link| link["pinned"] == true));
         }
     }
 
-    let pinned_with_hop = || {
-        let mut count = 0;
-        for node in &all {
-            let reply = topology_reply(&mesh, &node.nickname, &node.nickname);
-            let links = reply["links"].as_array().cloned().unwrap_or_default();
-            let pins = links
-                .iter()
-                .any(|link| link["pinned"] == true && link["via"].is_string());
-            count += usize::from(pins);
-        }
-        count
-    };
-    let pinned_seen = wait_until(pinned_with_hop, 1, MSG_TIMEOUT);
-    let state_of_each_node: Vec<String> = all
-        .iter()
-        .map(|node| {
-            let reply = topology_reply(&mesh, &node.nickname, &node.nickname);
-            format!(
-                "{}: cap {} links {}",
-                node.nickname, reply["cap"], reply["links"]
-            )
-        })
-        .collect();
     assert!(
-        pinned_seen >= 1,
-        "no node reports a pinned link with a first hop at a cap of 8\n{}",
-        state_of_each_node.join("\n")
+        pinned_links.iter().any(|link| link["neighbor"] == false),
+        "no node reports a pinned link past a cap of 8"
     );
+    for link in &pinned_links {
+        let through_a_peer = link["path"] == "multihop";
+        assert_eq!(
+            link["via"].is_string(),
+            through_a_peer,
+            "only a multihop path has a first hop: {link}"
+        );
+    }
 }
 
 /// Create a mesh with `create_args`, join it, and assert which sessions hold a

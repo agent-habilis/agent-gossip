@@ -5,8 +5,6 @@ use habilis_network::ops::blob;
 use habilis_network::ops::blob::BlobTicket;
 use habilis_network::protocol::{MessageBody, Nickname};
 
-use super::a2a_call_request::A2aCallRequest;
-use super::a2a_call_sugar::A2aCallSugar;
 use super::a2a_discover::a2a_discover;
 use super::advertised_file_name::advertised_file_name;
 use super::args::{A2aAction, ArtifactArgs, CallArgs, ExposeArgs, SessionAddress, StatusArgs};
@@ -14,6 +12,8 @@ use super::finish_send::finish_send;
 use super::password_flag::PasswordFlag;
 use crate::a2a::WorkerLeg;
 use crate::a2a::ipc_command::IpcCommand;
+use crate::tool_call::a2a_call_request::A2aCallRequest;
+use crate::tool_call::a2a_call_sugar::A2aCallSugar;
 use crate::tunnel::bridge;
 
 pub(super) async fn a2a(action: A2aAction) -> Result<()> {
@@ -93,6 +93,20 @@ async fn send_and_print_id(command: &IpcCommand, nickname: &Nickname, what: &str
     let response = super::send::send(command, nickname).await?;
     let id = finish_send(&response, what)?;
     println!("{id}");
+    // stdout stays the bare id, which a script reads.
+    let accepted = super::reply::accepted(&response)?;
+    if accepted.waits_for_peer {
+        crate::status::warn(
+            "waits_for_peer: the gossip has no peer yet; the message goes out when one joins",
+        );
+    }
+    if !accepted.not_reached.is_empty() {
+        let names: Vec<&str> = accepted.not_reached.iter().map(Nickname::as_str).collect();
+        crate::status::warn(&format!(
+            "not_reached: {} gained nothing; the message may not have reached them",
+            names.join(", ")
+        ));
+    }
     Ok(())
 }
 
