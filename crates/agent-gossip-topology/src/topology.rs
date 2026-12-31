@@ -43,7 +43,6 @@ pub struct Peer {
     pub model: Option<String>,
     /// The pane of its agent, when this screen can show it.
     pub pane: Option<Pane>,
-    /// The machine that it runs on.
     /// A peer that does not answer does not tell its tasks, so the tasks that are listed can miss
     /// some of its own.
     pub reports_tasks: bool,
