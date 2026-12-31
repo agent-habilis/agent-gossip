@@ -24,10 +24,11 @@ use habilis_network::protocol::{
 use habilis_network::util::clock::Instant;
 use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL};
 use habilis_network::util::logging;
+use n0_future::task::AbortOnDropHandle;
 use n0_future::time::Instant as TokioInstant;
-use tokio::sync::oneshot;
 use tokio::sync::oneshot::Sender;
 use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::a2a_app::{
     A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
@@ -1553,41 +1554,58 @@ pub(crate) async fn send_shard_asks(
     asks: Vec<RepairTicket>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
-    context: &HandlerCtx<'_>,
+    send: SendScope<'_>,
 ) {
     for ticket in asks {
-        if !send_shard_ask(&ticket, state, context).await && ticket.is_complete() {
-            keep_complete(app, ticket, Instant::now());
+        if send_shard_ask(&ticket, state, send).await {
+            app.unsent_asks.sent(&ticket);
+        } else {
+            keep_ask(app, ticket);
         }
+    }
+    retry_while_asks_wait(app);
+}
+
+fn keep_ask(app: &mut A2aApp, ticket: RepairTicket) {
+    let (author, group) = (ticket.author, ticket.group.clone());
+    if app.unsent_asks.failed(ticket, Instant::now()) {
+        tracing::warn!(
+            target: "agent_gossip::a2a",
+            %author,
+            %group,
+            "cannot ask for the missing shards: no card of their author, or no way to it"
+        );
     }
 }
 
-pub(crate) async fn resend_completes(
-    app: &mut A2aApp,
-    state: &mut EventLoopState,
-    context: &HandlerCtx<'_>,
-) {
-    for (ticket, since) in std::mem::take(&mut app.unsent_completes) {
-        if since.elapsed() < tuning::COMPLETE_RESEND_FOR
-            && !send_shard_ask(&ticket, state, context).await
-        {
-            keep_complete(app, ticket, since);
-        }
+/// A card comes with no hook, so the app looks again by time while an ask waits.
+fn retry_while_asks_wait(app: &mut A2aApp) {
+    if app.unsent_asks.is_empty() {
+        app.ask_retry = None;
+        return;
     }
+    let Some(wake) = app.serve_wake.clone() else {
+        return;
+    };
+    app.ask_retry
+        .get_or_insert_with(|| AbortOnDropHandle::new(n0_future::task::spawn(ask_again(wake))));
 }
 
-fn keep_complete(app: &mut A2aApp, ticket: RepairTicket, since: Instant) {
-    if app.unsent_completes.len() >= tuning::UNSENT_COMPLETES_CAP {
-        app.unsent_completes.pop_front();
+async fn ask_again(wake: mpsc::Sender<SessionRequest>) {
+    loop {
+        n0_future::time::sleep(tuning::UNSENT_ASK_RETRY).await;
+        let turn = SessionRequest::Queue(QueueTurn::RetryAsks);
+        if wake.send(turn).await.is_err() {
+            break;
+        }
     }
-    app.unsent_completes.push_back((ticket, since));
 }
 
 /// Whether the send started.
 async fn send_shard_ask(
     ticket: &RepairTicket,
     state: &mut EventLoopState,
-    context: &HandlerCtx<'_>,
+    scope: SendScope<'_>,
 ) -> bool {
     let envelope = serde_json::json!({
         "method": "shard/repair",
@@ -1607,8 +1625,8 @@ async fn send_shard_ask(
     };
     let corr = wire::corr_id(crate::a2a::A2aRpcId::random().as_str());
     let frame = Message::new_app(
-        context.mesh,
-        context.author,
+        scope.mesh,
+        scope.author,
         AppFrameParams::new(
             wire::app_tag(wire::REQ),
             Some(author_key),
@@ -1621,7 +1639,7 @@ async fn send_shard_ask(
     match frame.serialize() {
         // A cold `deliver` would stop the node for the dial.
         Ok(bytes) => {
-            habilis_network::ops::deliver_in_background(&frame, bytes, state, context.sender).await
+            habilis_network::ops::deliver_in_background(&frame, bytes, state, scope.sender).await
         }
         Err(error) => {
             tracing::debug!(%error, "shard repair request serialize failed");
@@ -2255,6 +2273,11 @@ async fn session_send(
     {
         app.serves.ended(peer, &group, (index, taken));
         node::send_shards(peer, &group, app, state).await;
+        return false;
+    }
+    if let SessionRequest::Queue(QueueTurn::RetryAsks) = request {
+        let due = app.unsent_asks.due(Instant::now());
+        send_shard_asks(due, app, state, send).await;
         return false;
     }
     if let SessionRequest::Queue(QueueTurn::Settle) = request {

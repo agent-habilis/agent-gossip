@@ -45,6 +45,8 @@ pub(crate) enum QueueTurn {
         /// Whether the peer took the shard.
         taken: bool,
     },
+    /// The asks that could not start are due for another try.
+    RetryAsks,
     /// A look at the body that settles is due.
     Settle,
 }

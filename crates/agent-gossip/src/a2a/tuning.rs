@@ -121,9 +121,8 @@ pub(crate) const SURFACED_EVENTS_CAP: usize = POLL_RESPONSE_MAX_MSGS;
 /// 240 KiB: the loop answers within a few ms, and a body of the largest size takes some 300 turns.
 pub(crate) const BROADCAST_BATCH_FRAMES: usize = 64;
 
-pub(crate) const COMPLETE_RESEND_FOR: Duration = Duration::from_secs(30);
-
-pub(crate) const UNSENT_COMPLETES_CAP: usize = 32;
+/// How often an ask that could not start is tried again.
+pub(crate) const UNSENT_ASK_RETRY: Duration = Duration::from_secs(1);
 
 /// Whether a split broadcast waits for room before each batch. It stays in one place so that the
 /// send can be measured with and without it.

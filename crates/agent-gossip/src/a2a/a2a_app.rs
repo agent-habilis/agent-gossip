@@ -9,12 +9,12 @@ use habilis_network::ops::SendVerdict;
 #[cfg(feature = "host")]
 use habilis_network::ops::blob::{BlobServer, ContentId};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
-use habilis_network::protocol::reassembly::RepairTicket;
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use habilis_network::util::clock::Instant;
+use n0_future::task::AbortOnDropHandle;
 use n0_future::time::Instant as TokioInstant;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::{Receiver, Sender};
@@ -42,6 +42,7 @@ use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskPhase};
 use crate::a2a::task_record::ClosedTask;
 use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
+use crate::a2a::unsent_asks::UnsentAsks;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
     META_LABEL, TaskId, TaskState, Waiting, broadcast_params, node, task_record, tuning,
@@ -251,10 +252,9 @@ pub(crate) struct A2aApp {
     pub(crate) serves: ShardServes<Verified>,
     /// The session channel of the loop, which the next shard of a sender is asked for through.
     pub(crate) serve_wake: Option<mpsc::Sender<SessionRequest>>,
-    /// Each complete that did not start, and when. The engine gives it once, so the app sends it
-    /// again for [`tuning::COMPLETE_RESEND_FOR`]. At most [`tuning::UNSENT_COMPLETES_CAP`]; the
-    /// oldest is dropped, and its author then names this node as not reached.
-    pub(crate) unsent_completes: VecDeque<(RepairTicket, Instant)>,
+    pub(crate) unsent_asks: UnsentAsks,
+    /// Wakes the loop to try them, while one waits.
+    pub(crate) ask_retry: Option<AbortOnDropHandle<()>>,
     /// How many cached shard frames this node re-sent to requesters. Adversarial-suite only: it
     /// proves that a repair ask was served, whatever else delivers the body.
     #[cfg(feature = "adversarial")]
@@ -397,7 +397,8 @@ impl A2aApp {
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
             serves: ShardServes::default(),
             serve_wake: None,
-            unsent_completes: VecDeque::new(),
+            unsent_asks: UnsentAsks::default(),
+            ask_retry: None,
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
             #[cfg(feature = "adversarial")]

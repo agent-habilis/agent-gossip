@@ -105,7 +105,8 @@ impl NodeApp for A2aApp {
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) {
-        broadcast_params::send_shard_asks(asks, self, state, context).await;
+        let out = self.output.clone();
+        broadcast_params::send_shard_asks(asks, self, state, SendScope::of(context, &out)).await;
     }
 
     async fn on_link_up(&mut self, state: &mut EventLoopState, context: &HandlerCtx<'_>) {
@@ -195,7 +196,6 @@ impl NodeDriver for A2aApp {
         send_read_receipts(self, state, context).await;
         // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
         // engine runs after every loop turn, this one included.
-        broadcast_params::resend_completes(self, state, context).await;
     }
 
     async fn on_shutdown(&mut self, _state: &mut EventLoopState, _context: &HandlerCtx<'_>) {
