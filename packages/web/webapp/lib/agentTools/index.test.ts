@@ -117,6 +117,8 @@ const fakeLobby = (room?: string): FakeLobby => {
     room,
     mesh: () => lobby.room,
     topicId: async (string) => `topic-${string}`,
+    // An invite of this fake is `invite:<mesh>`.
+    gossipOf: async (gossip) => gossip.replace(/^invite:/, ''),
     create: async (options) => enter('create', 'MESH', options),
     join: async (gossip, options) => enter('join', gossip, options),
     topic: async (string, options) => enter('topic', `topic-${string}`, options),
@@ -252,6 +254,43 @@ test('2 entries at once make 1 peer', async () => {
 
   expect(answers.map((answer) => answer['ok'])).toEqual([true, false])
   expect(lobby.calls).toHaveLength(1)
+})
+
+test('an invite of the room of the page is that room', async () => {
+  fakeLobby()
+  await run('join_gossip', { gossip: 'A' })
+
+  expect(await run('join_gossip', { gossip: 'invite:A' })).toMatchObject({ ok: true, gossip: 'A' })
+  expect(await run('join_gossip', { gossip: 'invite:B' })).toMatchObject({ code: 'bad_argument' })
+})
+
+test('a join of a room that has no peer yet says to call again', async () => {
+  fakeLobby('A')
+
+  const answer = await run('join_gossip', { gossip: 'A' })
+
+  expect(answer['error']).toContain('still joining')
+})
+
+test('a leave beside an entry is refused, so the entry keeps its room', async () => {
+  const lobby = fakeLobby()
+
+  const answers = await Promise.all([run('create_gossip'), run('leave_gossip')])
+
+  expect(answers.map((answer) => answer['ok'])).toEqual([true, false])
+  expect(lobby.room).toBe('MESH')
+})
+
+// The server reads them so: a blank password joins with none, and a create refuses it. The client
+// refuses the blank one of a create, so the tool passes it on.
+test('a blank password is none for a join, and goes to the client for a create', async () => {
+  const lobby = fakeLobby()
+  await run('join_gossip', { gossip: 'A', password: '  ' })
+  await run('leave_gossip')
+  await run('create_gossip', { password: '  ' })
+
+  expect(lobby.calls[0]).toEqual(['join', 'A', { nickname: undefined, password: undefined }])
+  expect(lobby.calls[2]?.[2]).toMatchObject({ password: '  ' })
 })
 
 test('a password is in no answer of a tool, refused or not', async () => {

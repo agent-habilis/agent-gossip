@@ -51,12 +51,15 @@ function inAnother(mesh: string): never {
   )
 }
 
-/** 1 entry at a time: 2 at once would pass the check of an empty page together. */
+/**
+ * 1 entry or leave at a time: 2 entries at once would pass the check of an empty page together, and
+ * a leave beside an entry would close the room that it opens.
+ */
 let entering = false
 
 async function enter(run: (rooms: Lobby) => Promise<object>): Promise<object> {
   if (entering) {
-    throw new ToolInputError('failed', 'a gossip is being joined: wait for that call to answer')
+    throw new ToolInputError('failed', 'a join or a leave is running: wait for that call to answer')
   }
   entering = true
   try {
@@ -90,7 +93,10 @@ async function joined(session: GossipSession, model: string | undefined, status?
 /** The answer of a join of the room the page is already in. */
 function again(mesh: string, nickname: string | undefined, model: string | undefined) {
   const session = activeSession()
-  if (!session || session.mesh !== mesh) inAnother(mesh)
+  // The page shows the room before its peer is up, such as after a person opened its link.
+  if (session?.mesh !== mesh) {
+    throw new ToolInputError('failed', `gossip ${mesh} is still joining: call again`)
+  }
   if (nickname !== undefined && nickname !== session.nickname) {
     throw new ToolInputError(
       'bad_argument',
@@ -120,11 +126,14 @@ export function joinGossip(input: Record<string, unknown>): Promise<object> {
   const model = optionalString(input, 'model')
   const secret = password(input)
   return enter(async (rooms) => {
-    const mesh = rooms.mesh()
-    if (mesh === gossip) return again(mesh, nickname, model)
-    if (mesh !== undefined) inAnother(mesh)
     // A blank value counts as none, as the server reads it.
     const given = secret?.trim() ? secret : undefined
+    const mesh = rooms.mesh()
+    if (mesh !== undefined) {
+      // An invite of the room of the page is that room.
+      if (gossip !== mesh && (await rooms.gossipOf(gossip, given)) !== mesh) inAnother(mesh)
+      return again(mesh, nickname, model)
+    }
     const session = await rooms.join(gossip, { nickname, password: given })
     return joined(session, model, 'idle')
   })
@@ -145,12 +154,13 @@ export function topicGossip(input: Record<string, unknown>): Promise<object> {
   })
 }
 
-export async function leaveGossip(): Promise<object> {
-  const rooms = lobby()
-  try {
-    await activeSession()?.leave()
-  } finally {
-    rooms.close()
-  }
-  return {}
+export function leaveGossip(): Promise<object> {
+  return enter(async (rooms) => {
+    try {
+      await activeSession()?.leave()
+    } finally {
+      rooms.close()
+    }
+    return {}
+  })
 }

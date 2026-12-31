@@ -8,6 +8,7 @@ pub(crate) mod blank_is_absent;
 mod default_a2a_timeout_secs;
 pub(crate) mod fetch_messages_args;
 pub(crate) mod fetch_messages_result;
+pub(crate) mod gossip_of;
 pub(crate) mod mesh_ref;
 #[cfg(feature = "host")]
 pub(crate) mod no_args;

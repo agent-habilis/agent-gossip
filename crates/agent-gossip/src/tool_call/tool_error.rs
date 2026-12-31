@@ -23,7 +23,6 @@ impl ToolError {
         Self::Failed(message.into())
     }
 
-    #[cfg(test)]
     pub(crate) fn text(&self) -> &str {
         match self {
             Self::BadArgument { message, .. } | Self::Failed(message) => message,

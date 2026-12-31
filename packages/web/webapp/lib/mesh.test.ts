@@ -43,6 +43,7 @@ class FakePeer {
     started.push('create')
     return new FakePeer('mesh-a', nickname ?? 'created')
   }
+  static gossipOf = (gossip: string) => gossip
   static join = async (mesh: string, nickname?: string, password?: string) => {
     started.push('join')
     FakePeer.passwords.push(password)

@@ -244,6 +244,12 @@ export async function enterTopic(string: string, options: Member): Promise<Joine
   return wrap(await Peer.topic(string, options.nickname))
 }
 
+/** The gossip that an id or an invite names. */
+export async function gossipOf(gossip: string, password: string | undefined): Promise<string> {
+  const Peer = await loadWasm()
+  return Peer.gossipOf(gossip, password)
+}
+
 export async function topicId(string: string): Promise<string> {
   const Peer = await loadWasm()
   return Peer.topicId(string)

@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use agent_gossip::browser::{BrowserCommands, BrowserPeer, PageIdentity};
+use agent_gossip::browser::{BrowserCommands, BrowserPeer, PageIdentity, target_mesh_id};
 use habilis_network::protocol::{JoinTarget, MeshName, Password};
 use habilis_network::runtime::GoodbyeHandle;
 use js_sys::{Array, Object, Promise, Reflect};
@@ -100,6 +100,15 @@ impl GossipPeer {
         let peer = BrowserPeer::topic(string, identity(nickname, None)?).await;
         peer.map(Self::of)
             .map_err(|error| err("join topic", &error))
+    }
+
+    /// The mesh id that an id or an invite names, as [`GossipPeer::join`] joins it.
+    ///
+    /// # Errors
+    /// A text that is no id and no invite, or an invite that the password does not open.
+    #[wasm_bindgen(js_name = gossipOf)]
+    pub fn gossip_of(target: String, password: Option<String>) -> Result<String, JsValue> {
+        target_mesh_id(&target, password.as_deref()).map_err(|error| err("read invite", &error))
     }
 
     /// The mesh id that a shared string names, as [`GossipPeer::topic`] joins it.

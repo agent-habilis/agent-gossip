@@ -1,6 +1,14 @@
 import { ToolInputError } from './agentTools/result.ts'
 import type { GossipSession, Lobby } from './agentTools/session.ts'
-import { createMesh, enterMesh, enterTopic, keep, topicId, type Joined } from './mesh.ts'
+import {
+  createMesh,
+  enterMesh,
+  enterTopic,
+  gossipOf,
+  keep,
+  topicId,
+  type Joined,
+} from './mesh.ts'
 import { closeRoom, openMesh, openRoom } from './route.ts'
 
 /**
@@ -29,6 +37,7 @@ async function show(joined: Joined): Promise<GossipSession> {
 export const pageLobby: Lobby = {
   mesh: () => openMesh.value,
   topicId,
+  gossipOf,
   create: async (options) => show(await createMesh(options)),
   join: async (gossip, options) => show(await enterMesh(gossip, options)),
   topic: async (string, options) => show(await enterTopic(string, options)),

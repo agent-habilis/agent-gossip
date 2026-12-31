@@ -3,7 +3,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use habilis_network::protocol::{JoinTarget, LookupSet, MeshName, Nickname, Password, RelayList};
+use habilis_network::protocol::{JoinTarget, LookupSet, MeshName, Nickname, RelayList};
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -40,6 +40,7 @@ use crate::tool_call::a2a_call_args::A2aCallArgs;
 use crate::tool_call::apply_meta_merge_args::ApplyMetaMergeArgs;
 use crate::tool_call::apply_state_merge_args::ApplyStateMergeArgs;
 use crate::tool_call::fetch_messages_args::FetchMessagesArgs;
+use crate::tool_call::gossip_of::gossip_of;
 use crate::tool_call::mesh_ref::MeshRef;
 use crate::tool_call::no_args::NoArgs;
 use crate::tool_call::send_broadcast_args::SendBroadcastArgs;
@@ -347,7 +348,13 @@ impl AgentGossipServer {
             McpError::invalid_params(format!("invalid gossip target: {error}"), None)
         })?;
         let nickname = parse_nickname(args.nickname)?;
-        let gossip_id = gossip_of(target, args.password.as_deref()).await?;
+        let password = args.password.clone();
+        // The key derivation of an invite must not stall the runtime.
+        let redeemed =
+            tokio::task::spawn_blocking(move || gossip_of(target, password.as_deref())).await;
+        let gossip_id = redeemed.map_err(|error| {
+            McpError::internal_error(format!("redeem the invite: {error}"), None)
+        })??;
         let launch = RoomLaunch {
             gossip_id,
             nickname,
@@ -834,30 +841,6 @@ fn refuse_if_in_a_room() -> Result<(), McpError> {
         Some(refusal) => Err(McpError::invalid_params(refusal, None)),
         None => Ok(()),
     }
-}
-
-/// The gossip id a join target names. An invite hides it until it is redeemed, so it is redeemed
-/// here, before any daemon starts: a join that finds the session already in the room must answer
-/// that room, not start a second daemon into it. A protected invite without a password fails with
-/// the error the terminal join answers.
-async fn gossip_of(target: JoinTarget, password: Option<&str>) -> Result<String, McpError> {
-    if let JoinTarget::Mesh(mesh_id) = &target {
-        return Ok(mesh_id.to_string());
-    }
-    // `JoinTarget` is `non_exhaustive`: a kind this build does not know cannot be joined.
-    let JoinTarget::Invite(invite) = target else {
-        return Err(McpError::invalid_params(
-            "this join target is of a kind this build cannot join",
-            None,
-        ));
-    };
-    let password = password.map(|password| Password::new(password.to_owned()));
-    // An invite's password goes through a slow key derivation, which must not stall the runtime.
-    let redeemed = tokio::task::spawn_blocking(move || invite.redeem(password.as_ref()))
-        .await
-        .map_err(|error| McpError::internal_error(format!("redeem the invite: {error}"), None))?;
-    let mesh = redeemed.map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-    Ok(mesh.to_string())
 }
 
 /// A `join_gossip` call with no `password`, as the command that joins from a terminal needs it.
