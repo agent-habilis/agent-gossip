@@ -173,7 +173,6 @@ mod tests {
 
     use habilis_network::protocol::MeshId;
 
-    use super::output_of;
     use crate::cli::local_gossip::LocalGossip;
     use crate::cli::observe;
 
@@ -233,9 +232,14 @@ mod tests {
         command.stdin(Stdio::piped()).stderr(Stdio::piped());
         // More than a pipe holds, so the write cannot end before the read side closes.
         let password = "x".repeat(1 << 20);
-        let output = output_of(command, Some(&password))
+        let output = super::output_of(command, Some(&password))
             .await
             .expect("the write error does not hide the output");
-        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "why");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            said.trim(),
+            "why",
+            "the reason of the join is what the user reads"
+        );
     }
 }

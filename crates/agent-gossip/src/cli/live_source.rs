@@ -371,8 +371,9 @@ mod tests {
         let (alice, bob) = (key(1), key(2));
         let mut last = None;
         assert!(next_round(&mut last, &[], 0).is_none(), "nobody to ask");
-        let first = next_round(&mut last, &[alice], 0).expect("the first round");
-        assert!(first.full && first.keys == [alice]);
+        let first =
+            next_round(&mut last, &[alice], 0).expect("nothing was asked yet, so a round is due");
+        assert!(first.full && first.keys == [alice], "it asks every member");
         assert!(next_round(&mut last, &[alice], 0).is_none(), "not yet");
         let new = next_round(&mut last, &[alice, bob], 0).expect("bob came");
         assert!(
@@ -385,17 +386,22 @@ mod tests {
         );
     }
 
+    /// A daemon waits for each silent member of a batch before it answers.
+    async fn answered_after_a_wait(
+        silent: [AuthorKey; 2],
+        batch: Vec<AuthorKey>,
+    ) -> Option<Vec<(String, TelemetryReport)>> {
+        let is_waited = batch.iter().any(|key| silent.contains(key));
+        tokio::time::sleep(Duration::from_millis(if is_waited { 150 } else { 0 })).await;
+        Some(Vec::new())
+    }
+
     #[tokio::test]
     async fn silent_members_do_not_hide_the_ones_behind_them() {
         let keys: Vec<AuthorKey> = (0..BATCH_MAX * 3).map(key).collect();
         // 1 silent member in each of the first 2 batches: the daemon waits for them.
         let silent = [key(0), key(BATCH_MAX)];
-        let ask = |batch: Vec<AuthorKey>| async move {
-            if batch.iter().any(|key| silent.contains(key)) {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-            Some(Vec::new())
-        };
+        let ask = |batch: Vec<AuthorKey>| answered_after_a_wait(silent, batch);
         let mut from = 0;
         let mut reached = HashSet::new();
         for _ in 0..3 {
@@ -441,7 +447,8 @@ mod tests {
         };
         assert_eq!(
             Watch::start_after(5, &told(2 * BATCH_MAX, true)),
-            5 + 2 * BATCH_MAX
+            5 + 2 * BATCH_MAX,
+            "past all that were asked"
         );
         assert_eq!(
             Watch::start_after(5, &told(0, true)),

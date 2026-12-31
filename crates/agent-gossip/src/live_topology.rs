@@ -1218,7 +1218,8 @@ mod tests {
             task["digest"] = format!("{index:032x}").into();
             task
         });
-        tasks.collect::<Vec<_>>().into()
+        let tasks: Vec<Value> = tasks.collect();
+        tasks.into()
     }
 
     #[test]
