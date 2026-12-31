@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures::{
     CONNECT_TIMEOUT, KillOnDrop, MSG_TIMEOUT, Node, await_peer_card_cli, bin, cli_msg_checked,
-    cli_peers, cli_poll, cli_task_create, cli_task_create_raw, ipc_raw, test_cmd, wait_until,
+    cli_peers, cli_poll, cli_task_create, cli_task_create_raw, ipc_raw, runtime_base, test_cmd,
+    wait_until,
 };
 use serde_json::{Value, json};
 
@@ -314,6 +315,29 @@ fn an_observer_ends_when_its_screen_is_killed() {
     assert!(
         becomes(CONNECT_TIMEOUT, || has_ended(pid)),
         "a killed screen leaves no daemon behind"
+    );
+}
+
+#[test]
+fn a_screen_with_its_base_from_the_flag_alone_reaches_its_own_daemon() {
+    let (alice, mesh) = Node::create();
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    // A new terminal of a user has no variable that names the base: the flag is all it gets.
+    let mut screen = Command::new(bin());
+    screen.env_remove("AGENT_GOSSIP_RUNTIME_DIR");
+    screen.arg("--runtime-base").arg(runtime_base());
+    screen.args(["topology", &mesh]).stdin(Stdio::null());
+    let output = screen.output().expect("the command failed to spawn");
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("must be a terminal"),
+        "its daemon answered, and only the missing terminal stops it: {said}"
+    );
+    assert!(
+        becomes(GOODBYE_WAIT, || !cli_peers(&mesh, &alice.nickname)
+            .contains("observer-")),
+        "no observer stays behind"
     );
 }
 

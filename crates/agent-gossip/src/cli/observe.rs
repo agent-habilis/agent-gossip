@@ -9,6 +9,7 @@ use tokio::process::Command;
 use super::live_source::{Daemon, LiveSource};
 use super::local_gossip::LocalGossip;
 use super::{join, live_command, password_flag, session};
+use crate::runtime_base;
 
 /// The start of the nickname of a screen, so that the others see what it is.
 const NICKNAME_PREFIX: &str = "observer-";
@@ -121,6 +122,11 @@ async fn start_daemon(target: &str, password: Option<&str>) -> Result<(Daemon, u
     let nickname = format!("{NICKNAME_PREFIX}{}", &random[..6]);
     let owner = std::process::id().to_string();
     let mut command = Command::new(std::env::current_exe()?);
+    // The screen looks for its daemon under its own base, and a `--runtime-base` is in no
+    // environment that the daemon would read it from.
+    if let Some(base) = runtime_base::explicit() {
+        command.arg("--runtime-base").arg(base);
+    }
     command.args(["join", target, "--nickname", &nickname, "--detach"]);
     command.args(["--role", "observer", "--session-pid", &owner]);
     command.stdin(Stdio::null());
