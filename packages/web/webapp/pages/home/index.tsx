@@ -2,7 +2,7 @@ import { Button, Input, Stack, Text } from 'moonspace-dom'
 import { component, signal } from 'visage-dom'
 
 import { Chrome } from '../../components/Chrome/index.tsx'
-import { createMesh } from '../../lib/mesh.ts'
+import { createMesh, keep } from '../../lib/mesh.ts'
 import { parseMeshInput } from '../../lib/meshId.ts'
 import { openMesh, openRoom } from '../../lib/route.ts'
 
@@ -40,6 +40,7 @@ export const HomePage = component(function* () {
         await joined.leave()
         return
       }
+      keep(joined)
       // `replace`, not push, so back returns to this page rather than re-running
       // creation and making a second mesh.
       openRoom(joined.mesh, { replace: true })

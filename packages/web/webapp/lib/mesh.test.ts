@@ -52,9 +52,17 @@ class FakePeer {
 
 mock.module('../wasm/index.ts', () => ({ loadWasm: async () => FakePeer }))
 
-const { createMesh, enterMesh, joinMesh } = await import('./mesh.ts')
-const { meshUrl } = await import('./route.ts')
+const { createMesh, enterMesh, joinMesh, keep } = await import('./mesh.ts')
+const { closeRoom, meshUrl, openRoom } = await import('./route.ts')
+const { pageLobby } = await import('./lobby.ts')
 const { activeSession } = await import('./agentTools/session.ts')
+
+/** A create whose room is opened, as the front door makes one. */
+async function createKept(options: { nickname?: string } = {}) {
+  const joined = await createMesh(options)
+  keep(joined)
+  return joined
+}
 
 beforeEach(async () => {
   // The kept peer is module state: a join to a throwaway id drains it, so no
@@ -67,7 +75,7 @@ beforeEach(async () => {
 })
 
 test('the room of a created mesh adopts the peer that create made', async () => {
-  const created = await createMesh()
+  const created = await createKept()
   const room = await joinMesh(created.mesh)
 
   expect(started).toEqual(['create'])
@@ -75,7 +83,7 @@ test('the room of a created mesh adopts the peer that create made', async () => 
 })
 
 test('opening another mesh leaves the created peer it does not need', async () => {
-  await createMesh()
+  await createKept()
   await joinMesh('mesh-b')
 
   expect(started).toEqual(['create', 'join'])
@@ -83,7 +91,7 @@ test('opening another mesh leaves the created peer it does not need', async () =
 })
 
 test('a room that is closed and opened again joins again, with one peer alive', async () => {
-  const created = await createMesh()
+  const created = await createKept()
   const first = await joinMesh(created.mesh)
   // The room leaves its peer when it unmounts (pages/room/index.tsx, `_leave`).
   await first.leave()
@@ -98,7 +106,7 @@ test('a refused leave of the kept peer is reported, not thrown', async () => {
   const original = console.warn
   console.warn = warn
   try {
-    await createMesh()
+    await createKept()
     FakePeer.refuseLeave = true
     await joinMesh('mesh-d')
     await Promise.resolve()
@@ -118,7 +126,7 @@ test('a room opened by its url with no created peer joins once', async () => {
 })
 
 test('leaving the room leaves the adopted peer', async () => {
-  const created = await createMesh()
+  const created = await createKept()
   const room = await joinMesh(created.mesh)
   await room.leave()
 
@@ -126,8 +134,8 @@ test('leaving the room leaves the adopted peer', async () => {
 })
 
 test('a second create leaves the peer of the first', async () => {
-  await createMesh({ nickname: 'first' })
-  await createMesh({ nickname: 'second' })
+  await createKept({ nickname: 'first' })
+  await createKept({ nickname: 'second' })
 
   expect(left).toEqual(['first'])
 })
@@ -233,6 +241,7 @@ test('a second leave of a room leaves its peer once', async () => {
 
 test('the room adopts a peer that joined with a password, which its url does not hold', async () => {
   const entered = await enterMesh('mesh-p', { nickname: 'pw', password: ' hunter2 ' })
+  keep(entered)
   const room = await joinMesh(entered.mesh)
 
   expect(room).toBe(entered)
@@ -271,4 +280,41 @@ test('an answer that no agent can get commits nothing', async () => {
   } finally {
     FakePeer.reply = { answer: '{"ok":true,"id":"sent-id"}' }
   }
+})
+
+test('a peer that the page refused is not the one its room adopts later', async () => {
+  // A person opens the mesh while the peer of the agent is made.
+  openRoom('mesh-x')
+  await expect(pageLobby.join('mesh-x', {})).rejects.toThrow('already in gossip')
+  closeRoom()
+  started.length = 0
+
+  await joinMesh('mesh-x')
+
+  expect(started).toEqual(['join'])
+})
+
+test('a peer that was left is not adopted', async () => {
+  const session = await pageLobby.join('mesh-y', {})
+  await session.leave()
+  started.length = 0
+
+  await joinMesh('mesh-y')
+  closeRoom()
+
+  expect(started).toEqual(['join'])
+})
+
+test('a later entry does not leave the peer that a tool just answered for', async () => {
+  await pageLobby.join('mesh-z', { nickname: 'agent' })
+  // The "create" of a person finishes before the room of the agent mounted, and is refused.
+  await createMesh({ nickname: 'person' })
+  started.length = 0
+
+  const room = await joinMesh('mesh-z')
+  closeRoom()
+
+  expect(left).toEqual([])
+  expect(started).toEqual([])
+  expect(room.nickname).toBe('agent')
 })

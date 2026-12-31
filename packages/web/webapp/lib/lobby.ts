@@ -1,6 +1,6 @@
 import { ToolInputError } from './agentTools/result.ts'
 import type { GossipSession, Lobby } from './agentTools/session.ts'
-import { createMesh, enterMesh, enterTopic, topicId, type Joined } from './mesh.ts'
+import { createMesh, enterMesh, enterTopic, keep, topicId, type Joined } from './mesh.ts'
 import { closeRoom, openMesh, openRoom } from './route.ts'
 
 /**
@@ -16,6 +16,7 @@ async function show(joined: Joined): Promise<GossipSession> {
       `already in gossip ${taken} — a page is in one gossip at a time: leave first`,
     )
   }
+  keep(joined)
   joined.publish()
   openRoom(joined.mesh)
   return joined.session

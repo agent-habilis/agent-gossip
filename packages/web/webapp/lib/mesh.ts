@@ -120,6 +120,7 @@ function wrap(peer: GossipPeer): Joined {
     broadcast: async (text) => (await peer.broadcast(text)) as Sent,
     // Once: an agent leaves, and the room that closes after it leaves again.
     leave: () => {
+      if (held === joined) held = undefined
       withdraw?.()
       left ??= peer.leave().finally(() => peer.free())
       return left
@@ -160,9 +161,9 @@ function wrap(peer: GossipPeer): Joined {
 }
 
 /**
- * The peer that `createMesh`, `enterMesh` or `enterTopic` made, held for the room of its mesh. The
- * room adopts it, so a tab runs one engine for its mesh; a second engine of the same mesh in one tab
- * is a second member that nobody asked for. At most one peer is held: a later one leaves it.
+ * The peer of the room that is about to mount. The room adopts it, so a tab runs one engine for its
+ * mesh; a second engine of the same mesh in one tab is a second member that nobody asked for. Only
+ * the peer whose room is opened is kept, and one that was left is not kept any more.
  */
 let held: Joined | undefined
 
@@ -173,11 +174,13 @@ function leaveKept(peer: Joined | undefined): void {
   })
 }
 
-function hold(peer: GossipPeer): Joined {
-  const joined = wrap(peer)
-  leaveKept(held)
+/**
+ * Keeps the peer for its room: call it when that room is opened, not before. A peer that was made
+ * for a room that the page then refused is left, and never adopted.
+ */
+export function keep(joined: Joined): void {
+  if (held !== joined) leaveKept(held)
   held = joined
-  return joined
 }
 
 /**
@@ -203,18 +206,18 @@ export async function createMesh(
   options: Member & { name?: string | undefined } = {},
 ): Promise<Joined> {
   const Peer = await loadWasm()
-  return hold(await Peer.create(options.name, options.nickname, options.password))
+  return wrap(await Peer.create(options.name, options.nickname, options.password))
 }
 
 /** Join by id or invite, ahead of the room, so that a password needs no URL. */
 export async function enterMesh(gossip: string, options: Member): Promise<Joined> {
   const Peer = await loadWasm()
-  return hold(await Peer.join(gossip, options.nickname, options.password))
+  return wrap(await Peer.join(gossip, options.nickname, options.password))
 }
 
 export async function enterTopic(string: string, options: Member): Promise<Joined> {
   const Peer = await loadWasm()
-  return hold(await Peer.topic(string, options.nickname))
+  return wrap(await Peer.topic(string, options.nickname))
 }
 
 export async function topicId(string: string): Promise<string> {
