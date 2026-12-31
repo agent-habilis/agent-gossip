@@ -12,6 +12,7 @@ use habilis_network::net::{add_peer_addr, address_book, build_peer_endpoint};
 use habilis_network::protocol::{LookupOpts, Password};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::timeout;
 
 use super::A2A_ALPN;
@@ -71,7 +72,7 @@ pub(super) fn sample_addr(byte: u8) -> EndpointAddr {
 
 /// Stand up a loopback exposer forwarding to `origin`, serving with the shared
 /// 1:1 slot. Returns the exposer endpoint and its ticket.
-async fn spawn_exposer(
+pub(super) async fn spawn_exposer(
     origin: String,
     password: Option<Password>,
 ) -> (habilis_network::iroh::Endpoint, A2aTicket) {
@@ -86,9 +87,9 @@ async fn spawn_exposer(
 /// The bridge's own local base in these tests, and the `Host` a legitimate
 /// client therefore sends.
 const LOCAL_BASE: &str = "http://127.0.0.1:7777";
-const LOCAL_AUTHORITY: &str = "127.0.0.1:7777";
+pub(super) const LOCAL_AUTHORITY: &str = "127.0.0.1:7777";
 
-fn bridge_for<'shared>(
+pub(super) fn bridge_for<'shared>(
     shared: &'shared SharedConnection,
     ticket: &A2aTicket,
     gate: LocalGate,
@@ -118,9 +119,10 @@ async fn drive_gated(bridge: &Bridge<'_>, request: &[u8]) -> Vec<u8> {
             .write_all(&request)
             .await
             .expect("the server side stays open until the request is fully sent");
-        stream.shutdown().await.expect("shutdown client write");
-        let mut got = Vec::new();
-        stream.read_to_end(&mut got).await.expect("read response");
+        let mut got = read_answer(&mut stream).await;
+        // A client that waits for its answer closes after it. Whatever still comes is a fault.
+        let _ = stream.shutdown().await;
+        let _ = stream.read_to_end(&mut got).await;
         got
     });
     let (accepted, _) = listener.accept().await.expect("accept local client");
@@ -392,13 +394,254 @@ pub(super) fn close(socket: TcpStream, breaks: bool) {
 }
 
 /// How long an answer that was already sent can take on loopback before the bridge counts as stuck.
-const STUCK_AFTER: Duration = Duration::from_secs(5);
+pub(super) const STUCK_AFTER: Duration = Duration::from_secs(5);
+
+/// An origin that keeps its connection open: it answers request number N with answer number N. Each
+/// request head goes to the returned receiver as it came.
+async fn spawn_keep_alive_origin(answers: Vec<Vec<u8>>) -> (String, UnboundedReceiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port zero asks the OS for a free port, so the bind cannot clash");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener always has a local socket address");
+    let (seen, requests) = unbounded_channel();
+    tokio::spawn(async move {
+        let mut answers = answers.into_iter();
+        while let Ok((mut sock, _)) = listener.accept().await {
+            while let Some(head) = read_to(&mut sock, "\r\n\r\n").await {
+                let _ = seen.send(head);
+                let answer = answers.next().unwrap_or_default();
+                let _ = sock.write_all(&answer).await;
+            }
+        }
+    });
+    (address.to_string(), requests)
+}
+
+/// 1 answer to a `GET`, as its own head frames it. An answer that breaks off gives what came.
+async fn read_answer(stream: &mut TcpStream) -> Vec<u8> {
+    let mut got = Vec::new();
+    while !got.ends_with(b"\r\n\r\n") {
+        let Ok(byte) = stream.read_u8().await else {
+            return got;
+        };
+        got.push(byte);
+    }
+    let head = String::from_utf8_lossy(&got).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "));
+    let length: Option<usize> =
+        length.map(|length| length.parse().expect("the origin of a test sends a number"));
+    let end = length.map(|length| got.len() + length);
+    let chunked = head.contains("transfer-encoding: chunked");
+    let bodiless = head.starts_with("http/1.1 204");
+    let complete = |read: &[u8]| match end {
+        Some(end) => read.len() == end,
+        None => bodiless || (chunked && read.ends_with(b"0\r\n\r\n")),
+    };
+    while !complete(&got) {
+        let Ok(byte) = stream.read_u8().await else {
+            break;
+        };
+        got.push(byte);
+    }
+    got
+}
+
+/// Send 1 request after the other on 1 local connection of a bridge at `base`. The origin answers
+/// request number N with response number N and closes, `piece` bytes at a time.
+pub(super) async fn through_the_bridge(base: &str, responses: &[&[u8]], piece: usize) -> Vec<u8> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind origin");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener always has a local socket address");
+    let answers: Vec<Vec<u8>> = responses.iter().map(|response| response.to_vec()).collect();
+    let count = answers.len();
+    tokio::spawn(async move {
+        for answer in answers {
+            let (mut sock, _) = listener.accept().await.expect("accept the exposer");
+            let _ = sock.set_nodelay(true);
+            let _head = read_to(&mut sock, "\r\n\r\n").await;
+            for part in answer.chunks(piece) {
+                let _ = sock.write_all(part).await;
+                tokio::task::yield_now().await;
+            }
+            let _ = sock.shutdown().await;
+        }
+    });
+    let (exposer, ticket) = spawn_exposer(address.to_string(), None).await;
+    let (consumer_endpoint, shared) = consumer(&ticket).await;
+    let (gate, token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+    let token = token.expect("a gated bridge mints a token");
+    let base = base.to_owned();
+    let bridge = Bridge::new(&ticket, None, &shared, LocalSide { base, gate });
+
+    let local = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port zero is always free");
+    let at = local
+        .local_addr()
+        .expect("a bound listener always has a local socket address");
+    let mut client = TcpStream::connect(at).await.expect("connect local");
+    let (accepted, _) = local.accept().await.expect("accept local client");
+    let ask = async move {
+        let mut got = Vec::new();
+        for _ in 0..count {
+            let _ = client
+                .write_all(request_with(&token, "GET /.well-known/agent-card.json").as_bytes())
+                .await;
+            got.extend(read_answer(&mut client).await);
+        }
+        got
+    };
+    // The end of the bridge is no matter here: it reports an origin that broke off as an error.
+    let (got, _ended) = tokio::join!(ask, forward_one(&bridge, accepted));
+    consumer_endpoint.close().await;
+    exposer.close().await;
+    got
+}
 
 /// Everything up to the first `end`, or `None` when the stream closes before it.
-async fn read_to(stream: &mut TcpStream, end: &str) -> Option<String> {
+pub(super) async fn read_to(stream: &mut TcpStream, end: &str) -> Option<String> {
     let mut got = Vec::new();
     while !got.ends_with(end.as_bytes()) {
         got.push(stream.read_u8().await.ok()?);
     }
     Some(String::from_utf8_lossy(&got).into_owned())
+}
+
+/// Send each request on 1 local connection that stays open, and read its answer up to the text beside
+/// it. An answer is `None` when it is not there after [`STUCK_AFTER`].
+async fn ask_on_one_connection(
+    bridge: &Bridge<'_>,
+    requests: &[(String, &str)],
+) -> Vec<Option<String>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener always has a local socket address");
+    let mut client = TcpStream::connect(address).await.expect("connect local");
+    let (accepted, _) = listener.accept().await.expect("accept local client");
+    let ask = async {
+        let mut answers = Vec::new();
+        for (request, end) in requests {
+            client
+                .write_all(request.as_bytes())
+                .await
+                .expect("the bridge holds the connection open between 2 requests");
+            let answer = timeout(STUCK_AFTER, read_to(&mut client, end)).await;
+            answers.push(answer.ok().flatten());
+        }
+        answers
+    };
+    tokio::select! {
+        answers = ask => answers,
+        ended = forward_one(bridge, accepted) => panic!("the bridge left an open client: {ended:?}"),
+    }
+}
+
+fn request_with(token: &str, line: &str) -> String {
+    format!("{line} HTTP/1.1\r\nHost: {LOCAL_AUTHORITY}\r\n{TOKEN_HEADER}: {token}\r\n\r\n")
+}
+
+/// HTTP lets an answer name the length of a body that it does not carry. The client waits for the head
+/// only, so the bridge must not wait for more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_with_no_body_arrives_on_an_open_connection() {
+    let mut stuck = Vec::new();
+    for (method, status) in [
+        ("GET", "204 No Content"),
+        ("HEAD", "200 OK"),
+        ("HEAD", "404 Not Found"),
+        ("GET", "304 Not Modified"),
+    ] {
+        let length = if status.starts_with("204") {
+            ""
+        } else {
+            "Content-Length: 40\r\n"
+        };
+        let answer = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{length}\r\n");
+        let (origin, _requests) = spawn_keep_alive_origin(vec![answer.into_bytes()]).await;
+        let (exposer, ticket) = spawn_exposer(origin, None).await;
+        let (consumer_endpoint, shared) = consumer(&ticket).await;
+        let (gate, token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+        let token = token.expect("a gated bridge mints a token");
+
+        let request = (request_with(&token, &format!("{method} /")), "\r\n\r\n");
+        let answers = ask_on_one_connection(&bridge_for(&shared, &ticket, gate), &[request]).await;
+        if answers[0].is_none() {
+            stuck.push(format!("{method} {status}"));
+        }
+
+        consumer_endpoint.close().await;
+        exposer.close().await;
+    }
+    assert!(
+        stuck.is_empty(),
+        "the origin answered, and the client still waits: {stuck:?}"
+    );
+}
+
+/// The bridge must know where an answer with no body ends, or it takes the next one for its body.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_after_an_answer_with_no_body_is_rewritten() {
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 40\r\n\r\n";
+    let card = card_response("http://origin.internal:9999/a2a");
+    let (origin, _requests) = spawn_keep_alive_origin(vec![head.to_vec(), card]).await;
+    let (exposer, ticket) = spawn_exposer(origin, None).await;
+    let (consumer_endpoint, shared) = consumer(&ticket).await;
+    let (gate, token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+    let token = token.expect("a gated bridge mints a token");
+
+    let requests = [
+        (request_with(&token, "HEAD /"), "\r\n\r\n"),
+        (request_with(&token, "GET /"), "}"),
+    ];
+    let answers = ask_on_one_connection(&bridge_for(&shared, &ticket, gate), &requests).await;
+    assert!(answers[0].is_some(), "the first answer never came");
+    let second = answers[1].as_deref().unwrap_or_default();
+    assert!(
+        second.contains("http://127.0.0.1:7777/a2a"),
+        "the client got an address that it cannot reach: {second}"
+    );
+
+    consumer_endpoint.close().await;
+    exposer.close().await;
+}
+
+/// The token is a secret between the local client and the bridge. The origin has no use for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_request_of_a_connection_carries_the_token_to_the_origin() {
+    let answer = json_response("{}");
+    let (origin, mut requests) = spawn_keep_alive_origin(vec![answer.clone(), answer]).await;
+    let (exposer, ticket) = spawn_exposer(origin, None).await;
+    let (consumer_endpoint, shared) = consumer(&ticket).await;
+    let (gate, token) = LocalGate::new(LOCAL_AUTHORITY.to_owned(), false);
+    let token = token.expect("a gated bridge mints a token");
+
+    let request = (request_with(&token, "GET /"), "{}");
+    let answers = ask_on_one_connection(
+        &bridge_for(&shared, &ticket, gate),
+        &[request.clone(), request],
+    )
+    .await;
+    assert!(
+        answers.iter().all(Option::is_some),
+        "both requests must reach the origin, or this test shows nothing: {answers:?}"
+    );
+    for number in 1..=2 {
+        let head = requests
+            .recv()
+            .await
+            .expect("the origin answered, so it saw a request");
+        assert!(
+            !head.contains(&token),
+            "request {number} gave the secret of the bridge to the origin"
+        );
+    }
+
+    consumer_endpoint.close().await;
+    exposer.close().await;
 }
