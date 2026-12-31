@@ -348,7 +348,7 @@ fn edge_label(peer: &PeerView) -> String {
 
 fn peer_lines(peer: &PeerView) -> Vec<String> {
     let mut flags = Vec::new();
-    // A pinned peer takes multihop paths only, so it is not a unicast peer.
+    // A pinned peer took no unit of the cap, so it is not a unicast peer.
     let takes_direct_paths = peer.pinned != Some(true);
     match peer.neighbor {
         Some(true) => flags.push("neighbor"),
@@ -619,7 +619,7 @@ links between other peers
         );
         assert!(
             drawing.contains("pinned · extra") && !drawing.contains("unicast · pinned"),
-            "zed is pinned, takes multihop paths and took no unit:\n{drawing}"
+            "zed is pinned and took no unit:\n{drawing}"
         );
         assert!(
             drawing.contains("reached through other peers because of the cap: zed"),

@@ -343,7 +343,9 @@ COMMANDS
                      The lowest value is 8; a lower value is an error at start.
                      When the transport names multihop and a route exists, a
                      send to a peer beyond the cap goes through a connected
-                     peer and opens no new direct connection. Without
+                     peer and opens no new direct connection (a peer that
+                     dialed this node too is written to on its connection,
+                     which can be direct). Without
                      multihop, or without a route, the send dials directly:
                      it evicts an idle peer that is not a gossip neighbor,
                      and if none can go, the new connection is an extra.
@@ -1009,7 +1011,10 @@ COMMANDS
               The reply also holds "cap", the direct connections against the
               cap, and "links", one entry per peer the node holds a link to,
               with its path, first hop, and the neighbor, pinned and extra
-              flags. A link also holds "pubkey", once the peer proved that
+              flags. A pinned peer, one past the cap that is reached through
+              a first hop, reads multihop with that hop, unless it dialed
+              this node too: then its link reads the path of that
+              connection, such as udp, with no first hop. A link also holds "pubkey", once the peer proved that
               the endpoint is its own; "paths", each kind that is open to the
               peer, best first; and "rtt_ms", the round trip. path is null,
               and paths is absent, when no connection is open. It holds
