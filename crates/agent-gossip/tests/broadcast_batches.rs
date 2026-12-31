@@ -9,8 +9,7 @@ use agent_gossip_test_fixtures::{
 };
 use futures_util::future::join_all;
 
-/// About 300 shards, so several batches. A much larger body can fail to arrive whole over an
-/// in-process pair, with or without batches, so a test that waits for it stays at this size.
+/// About 300 shards, so several batches.
 const LARGE: usize = 1024 * 1024;
 
 /// About 20 batches, so a request that is sent right after the broadcast cannot miss all of them.
@@ -39,7 +38,7 @@ async fn pair(name: &str) -> (InProcNode, InProcNode) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_answers_while_a_large_broadcast_goes_out() {
-    let (creator, joiner) = pair("batch-answers").await;
+    let (creator, mut joiner) = pair("batch-answers").await;
     let body = "a".repeat(MANY_BATCHES);
     let turn = AtomicUsize::new(0);
     let (broadcast_turn, msg_turn) = tokio::join!(
@@ -56,6 +55,11 @@ async fn a_node_answers_while_a_large_broadcast_goes_out() {
     assert!(
         msg_turn < broadcast_turn,
         "the message waited for the whole broadcast"
+    );
+    // A frame that a full queue dropped comes back by a repair request, so the bound is wide.
+    assert!(
+        joiner.wait_body(&body, MSG_TIMEOUT * 4).await,
+        "the large body did not arrive whole"
     );
     creator.leave().await;
     joiner.leave().await;
