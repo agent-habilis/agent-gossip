@@ -2,7 +2,7 @@ import { notFound } from 'next/navigation'
 import { importPage } from 'nextra/pages'
 
 import { Search } from '@/components/Search'
-import { RELEASES, SideNav, SiteFooter, SiteNav } from '@/components/Shell'
+import { SideNav, SiteFooter, SiteNav } from '@/components/Shell'
 import meta from '@/content/docs/_meta'
 
 const BASE = '/docs'
@@ -41,14 +41,11 @@ export default async function DocsPage(props: Props) {
   const next = PAGES[index + 1]
   const headings = (toc as TocItem[]).filter((item) => item.depth === 2)
 
-  const items = [
-    ...PAGES.map((page) => ({ href: href(page.slug), label: page.title, current: page.slug === current })),
-    { href: RELEASES, label: 'Changelog', external: true },
-  ]
+  const items = PAGES.map((page) => ({ href: href(page.slug), label: page.title, current: page.slug === current }))
 
   return (
     <div className="site">
-      <SiteNav items={items} />
+      <SiteNav inDocs items={items} />
 
       {/* The search field of a narrow screen, which has no side menu. */}
       <div className="page-search">

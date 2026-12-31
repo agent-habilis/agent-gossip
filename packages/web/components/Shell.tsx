@@ -1,25 +1,24 @@
 // The bar and the footer of the docs and the blog: the same markup and classes
-// as landing/components/{site-bar,footer}.tsx, which are visage-dom.
+// as landing/components/{site-bar,footer}.tsx, which are visage-dom. The links of
+// this bar are its own: a reader of the docs is past the sections of the landing page.
 import { DISCORD, DOCS, EXTERNAL, GITHUB, SIBLINGS } from '@/landing/links'
 import { Search } from './Search'
 import { SiteMenu } from './SiteMenu'
 
-export const RELEASES = `${GITHUB}/releases`
-
-const SECTIONS = [
-  ['Install', '/#install'],
-  ['Demo', '/#demo'],
-  ['Features', '/#features'],
+/** The links of the bar that leave the site. */
+const OUTSIDE = [
+  ['Changelog', `${GITHUB}/releases`],
+  ['Discord', DISCORD],
+  ['GitHub', GITHUB],
 ] as const
 
 export interface SideNavItem {
   href: string
   label: string
   current?: boolean
-  external?: boolean
 }
 
-export function SiteNav({ items = [] }: { items?: SideNavItem[] }) {
+export function SiteNav({ items = [], inDocs }: { items?: SideNavItem[]; inDocs?: boolean }) {
   return (
     <header className="sitebar">
       <nav className="sitebar-box" aria-label="Main">
@@ -28,22 +27,16 @@ export function SiteNav({ items = [] }: { items?: SideNavItem[] }) {
           <span>agent-gossip</span>
         </a>
         <span className="sitebar-links row row--tight">
-          {SECTIONS.map(([label, href]) => (
-            <a className="pill" key={href} href={href}>
+          <a className="pill" href={DOCS} aria-current={inDocs ? 'true' : undefined}>
+            Docs
+          </a>
+          {OUTSIDE.map(([label, href]) => (
+            <a className="pill" key={href} href={href} {...EXTERNAL}>
               {label}
             </a>
           ))}
-          <a className="pill" href={DISCORD} {...EXTERNAL}>
-            Discord
-          </a>
         </span>
-        <a className="btn btn--ghost bar-github" href={GITHUB} {...EXTERNAL}>
-          GitHub
-        </a>
-        <a className="btn btn--primary bar-docs" href={DOCS} aria-current="true">
-          Docs
-        </a>
-        <SiteMenu items={items} links={[...SECTIONS, ['Discord', DISCORD], ['GitHub', GITHUB]]} />
+        <SiteMenu items={items} links={[...(inDocs ? [] : [['Docs', DOCS] as const]), ...OUTSIDE]} />
       </nav>
     </header>
   )
@@ -51,9 +44,8 @@ export function SiteNav({ items = [] }: { items?: SideNavItem[] }) {
 
 function SideLink({ item }: { item: SideNavItem }) {
   return (
-    <a className="pill" href={item.href} aria-current={item.current ? 'page' : undefined} {...(item.external && EXTERNAL)}>
+    <a className="pill" href={item.href} aria-current={item.current ? 'page' : undefined}>
       {item.label}
-      {item.external && <span className="i i-arrow-up-right" aria-hidden="true" />}
     </a>
   )
 }

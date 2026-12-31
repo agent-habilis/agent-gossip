@@ -36,7 +36,7 @@ export function SiteMenu({ items, links }: { items: SideNavItem[]; links: (reado
       </summary>
       <div className="site-menu-panel">
         {items.map((item) => (
-          <a className="pill" key={item.href} href={item.href} aria-current={item.current ? 'page' : undefined} {...(item.external && EXTERNAL)}>
+          <a className="pill" key={item.href} href={item.href} aria-current={item.current ? 'page' : undefined}>
             {item.label}
           </a>
         ))}

@@ -135,6 +135,11 @@
 .search-results p { margin: 0; padding: var(--space-1) var(--space-1); color: var(--text-quiet); }
 .search-results mark { background: none; color: var(--text-strong); font-weight: 700; }
 
+/* ---- the bar ---- */
+.sitebar-links .pill { color: var(--text-quiet); }
+.sitebar-links .pill[aria-current] { color: var(--text-strong); font-weight: 600; }
+@media (hover: hover) { .sitebar-links .pill:hover { color: var(--text-strong); } }
+
 /* ---- the menu of a narrow bar ---- */
 .site-menu { display: none; position: relative; }
 .site-menu > summary { list-style: none; }
@@ -155,7 +160,7 @@
    with the links of the bar. */
 @media (max-width: 720px) {
   .docs { grid-template-columns: minmax(0, 1fr); }
-  .docs-side, .sitebar-links, .bar-github { display: none; }
+  .docs-side, .sitebar-links { display: none; }
   .site-menu { display: block; }
   /* A blur inside a blurred box does not see the page. So the glass of the bar
      goes on a layer of its own, and the menu that opens from the bar has its own. */

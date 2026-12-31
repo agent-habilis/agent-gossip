@@ -20,9 +20,17 @@
 
 html { scroll-behavior: smooth; scroll-padding-top: 96px; }
 .site { --pad: 32px; }
-.sitebar { container-type: inline-size; }
+/* Above all that scrolls: the side menu is at 20, the search results at 30. */
+.sitebar { container-type: inline-size; z-index: 40; }
 .brand-mark { width: 38px; height: 32px; }
 @container (max-width: 640px) { .sitebar-links { display: none; } }
+/* A phone: the name keeps its room. GitHub stays in the hero. */
+@container (max-width: 400px) { .sitebar-box > .btn--ghost { display: none; } }
+@container (max-width: 320px) {
+  .sitebar-box { padding-left: var(--space-3); }
+  .sitebar-box > .btn { padding-inline: var(--space-3); }
+  .brand-mark { width: 32px; height: 27px; }
+}
 a:not([class]) { color: var(--yellow); text-underline-offset: 0.15em; }
 
 /* ---- a card that is all the page has: 404, a blog with no posts ---- */
