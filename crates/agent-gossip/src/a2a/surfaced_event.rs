@@ -452,6 +452,8 @@ impl PollBaseline {
 struct UnconfirmedPull {
     id: u64,
     through: u64,
+    /// Where `handed` stood before this pull: it goes back there when nobody reads the batch.
+    handed_before: u64,
     wait: AckWait,
 }
 
@@ -878,9 +880,11 @@ impl SurfacedState {
     }
 
     /// The client cancelled the call of the pull `id`, so nobody reads its batch: the next reader
-    /// gets it at once, with no wait for an `ack`.
+    /// gets it at once, with no wait for an `ack`, and no `ack` can confirm it before that.
     pub(crate) fn withdraw_pull(&mut self, id: u64) {
-        self.unconfirmed_pull = self.unconfirmed_pull.filter(|pull| pull.id != id);
+        if let Some(pull) = self.unconfirmed_pull.take_if(|pull| pull.id == id) {
+            self.handed = pull.handed_before.max(self.noticed_through);
+        }
         self.poll_waiters.retain(
             |waiter| !matches!(waiter.baseline, PollBaseline::Pull { id: parked } if parked == id),
         );
@@ -1009,10 +1013,12 @@ impl SurfacedState {
             return;
         }
         if let PollBaseline::Pull { id } = baseline {
+            let handed_before = self.handed;
             self.handed = self.handed.max(through.unwrap_or(0));
             self.unconfirmed_pull = through.map(|through| UnconfirmedPull {
                 id,
                 through,
+                handed_before,
                 wait: AckWait::Open {
                     until: now + tuning::PULL_ACK_WAIT,
                 },
@@ -1865,6 +1871,28 @@ mod tests {
             let served = live.try_recv().expect("there is no `ack` to wait for");
             assert!(served.contains("\"seq\":1"), "the whole batch: {served}");
         }
+    }
+
+    /// The batch of a withdrawn pull reached no agent, so an `ack` that names no run cannot confirm it.
+    #[test]
+    fn a_withdrawn_pull_handed_nothing_out() {
+        let mut state = SurfacedState::new();
+        let now = TokioInstant::now();
+        state.push(directed_msg_event("alice", "me", false));
+        let _cancelled = park(&mut state, PollRead::Pull { id: 1 }, now);
+        state.withdraw_pull(1);
+        assert_eq!(state.ack_run(None, 50, now), Some(0), "no agent got it");
+        assert!(
+            state.take_read_targets(&key_of("me")).is_empty(),
+            "the sender hears that its message was read, and the call was cancelled"
+        );
+        let _live = park(&mut state, PollRead::Pull { id: 2 }, now);
+        state.withdraw_pull(1);
+        assert_eq!(
+            state.ack_run(None, 50, now),
+            Some(1),
+            "the end of an old call takes nothing from the pull after it"
+        );
     }
 
     /// An `ack` that comes in time leaves nothing for the readers that waited for it.
@@ -3110,7 +3138,7 @@ mod tests {
         }
     }
 
-    /// 1 of the 10 steps that move the ring or its cursors.
+    /// 1 of the 11 steps that move the ring or its cursors.
     fn take_step(surfaced: &mut SurfacedState, step: u32) {
         let now = TokioInstant::now();
         let read = match step {
@@ -3125,6 +3153,7 @@ mod tests {
                 surfaced.ack(if step == 7 { 1 } else { 50 }, now);
                 return;
             }
+            9 => return surfaced.withdraw_pull(1),
             _ => {
                 surfaced.ack_run(None, 50, now);
                 return;
@@ -3142,7 +3171,7 @@ mod tests {
     /// events that no reader got.
     #[test]
     fn the_cursors_stay_in_order_through_every_short_sequence() {
-        const STEPS: u32 = 10;
+        const STEPS: u32 = 11;
         const LENGTH: u32 = 5;
         for sequence in 0..STEPS.pow(LENGTH) {
             let mut surfaced = SurfacedState::new();
