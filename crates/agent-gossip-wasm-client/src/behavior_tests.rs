@@ -284,6 +284,12 @@ async fn a_later_joiner_shows(body: &str) {
     );
 }
 
+/// Over the size that is composed and cut in later turns of the loop.
+#[tokio::test]
+async fn a_body_that_is_composed_later_reaches_the_first_peer() {
+    a_later_joiner_shows(&"x".repeat(400 * 1024)).await;
+}
+
 #[tokio::test]
 async fn a_frame_of_an_empty_room_reaches_the_first_peer() {
     a_later_joiner_shows("anyone?").await;
