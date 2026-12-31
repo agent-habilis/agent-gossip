@@ -104,14 +104,21 @@ pub(crate) fn answer(
 fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
     let connected = state.topology_snapshot().peers;
     let snapshot = state.roster_snapshot();
-    let links = snapshot.peers.iter().filter_map(|entry| {
-        let known = state.peer_endpoint(&entry.nickname);
-        let endpoint = known.filter(|_| !entry.quiet)?.to_string();
-        let link = connected.iter().find(|link| link.endpoint == endpoint)?;
-        Some(LinkReport {
-            peer: entry.key,
-            paths: direct_paths(&link.paths)?,
-        })
+    let live = snapshot.peers.iter().filter(|entry| !entry.quiet);
+    links_of(live.map(|entry| entry.key), |key| {
+        let link = connected.iter().find(|link| link.key == Some(*key))?;
+        Some(link.paths.as_slice())
+    })
+}
+
+/// The links are found by key: a member chooses its nickname, so 2 members can have one.
+fn links_of<'link>(
+    members: impl Iterator<Item = AuthorKey>,
+    open: impl Fn(&AuthorKey) -> Option<&'link [PathLabel]>,
+) -> Vec<LinkReport> {
+    let links = members.filter_map(|peer| {
+        let paths = direct_paths(open(&peer)?)?;
+        Some(LinkReport { peer, paths })
     });
     links.take(LINKS_MAX).collect()
 }
@@ -223,12 +230,12 @@ mod tests {
 
     use habilis_network::embed::PathLabel;
     use habilis_network::protocol::{
-        Identity, Mesh, MeshConfig, MeshId, MeshName, Nickname, Password, Seed,
+        AuthorKey, Identity, Mesh, MeshConfig, MeshId, MeshName, Nickname, Password, Seed,
     };
 
     use super::{
         ENDED_STAYS, LINKS_MAX, LinkReport, PathKind, REPLY_MAX_BYTES, TASKS_MAX, digest_of,
-        direct_paths, report,
+        direct_paths, links_of, report,
     };
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
@@ -249,6 +256,20 @@ mod tests {
             "a path through others is no direct link"
         );
         assert_eq!(direct_paths(&[PathLabel::Multihop]), None, "no other");
+    }
+
+    #[test]
+    fn each_member_gets_the_link_of_its_own_key() {
+        let (one, two) = (AuthorKey::from([1; 32]), AuthorKey::from([2; 32]));
+        let udp = [PathLabel::Udp];
+        let links = links_of([one, two].into_iter(), |key| {
+            (*key == two).then_some(&udp[..])
+        });
+        let only_two = LinkReport {
+            peer: two,
+            paths: vec![PathKind::Udp],
+        };
+        assert_eq!(links, [only_two], "the first has no link of its own");
     }
 
     fn open_gossip() -> MeshId {
