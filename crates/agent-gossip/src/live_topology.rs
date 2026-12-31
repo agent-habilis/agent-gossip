@@ -318,6 +318,9 @@ impl LiveTopology {
                 continue;
             };
             let claim = told.claim;
+            if !claim.is_ended() && self.has_seen_end(&key, moment) {
+                continue;
+            }
             let state = live_task::shown_state(claim);
             let label = clean(told.label);
             let report = claim.row();
@@ -341,6 +344,13 @@ impl LiveTopology {
         rows.sort_by(|left, right| left.0.cmp(&right.0));
         rows.truncate(TASKS_SHOWN);
         rows.into_iter().map(|(_, task)| task).collect()
+    }
+
+    /// Whether the task ended in front of this screen. A party forgets an end after a while, and
+    /// the other one may never have taken it, so its open claim is all that is left.
+    fn has_seen_end(&mut self, key: &LiveTask, moment: &Moment) -> bool {
+        let seen = self.tasks_seen.get_mut(key).filter(|seen| seen.weight.0);
+        seen.map(|seen| seen.heard = moment.elapsed).is_some()
     }
 
     /// Log what is new about one task, and give when it started.
@@ -1134,6 +1144,19 @@ mod tests {
             .collect();
         assert_eq!(tasks_said, ["sent", "done"], "an end does not come undone");
         assert_eq!(said.last(), Some(&"path"), "carl reads another path now");
+    }
+
+    #[test]
+    fn a_row_does_not_come_back_after_an_end() {
+        let mut tracker = tracker();
+        let done = json!([told(DORA, "sender", "TASK_STATE_COMPLETED", 9)]);
+        let lost = json!([told(CARL, "worker", "TASK_STATE_WORKING", 9)]);
+        let ended = asked((&done, &[]), (&lost, &[]));
+        tracker.snapshot(&ended, &at(20));
+        // Carl forgot the end, and dora never took it.
+        let stale = asked((&json!([]), &[]), (&lost, &[]));
+        let snapshot = tracker.snapshot(&stale, &at(90));
+        assert!(snapshot.tasks.is_empty(), "{:?}", snapshot.tasks);
     }
 
     #[test]
