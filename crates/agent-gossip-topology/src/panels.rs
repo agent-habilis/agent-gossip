@@ -341,10 +341,15 @@ fn peer_name(topology: &Topology, peer: usize) -> String {
 }
 
 /// The gossip segment of agent-statusline: the nickname of the selected peer or else of the
-/// observer, and the gossip with the number of its peers without the observer. When the daemon does not answer, that is in place of the gossip.
+/// observer, and the gossip with the number of its agents. When the daemon does not answer, that
+/// is in place of the gossip.
 pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32) -> Pill {
     let name = peer_name(topology, focus.unwrap_or(0));
-    let count = topology.peers.len().saturating_sub(1);
+    let count = topology
+        .peers
+        .iter()
+        .filter(|peer| !peer.is_observer)
+        .count();
     let mut right = format!("{CHAT} #{} {count}", topology.gossip);
     if let Some(lost) = topology.lost {
         right = no_answer(lost);

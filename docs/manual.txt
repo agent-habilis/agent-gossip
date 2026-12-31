@@ -1061,7 +1061,9 @@ COMMANDS
 
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its
-              meta entry, or as an observer in place of them, and the direct links of each peer with
+              meta entry, or as an observer in place of them. The title
+              counts the agents, the quiet ones too, and no observer. It
+              shows the direct links of each peer with
               their open paths. The round trip to a peer is the one that
               the connection measures, and else the one of the ping. A link
               is drawn once one of its ends has told its path, and keeps

@@ -2316,6 +2316,19 @@ mod tests {
     }
 
     #[test]
+    fn the_title_counts_agents_and_no_observer() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let mut told = mock::at(60, 3);
+        told.peers[1].is_observer = true;
+        told.peers[2].quiet = Some(90);
+        let title = format!("#{} 1", told.gossip);
+        put(&shown, told);
+        let drawn = frame(&shown, size).join("\n");
+        assert!(drawn.contains(&title), "the quiet agent alone: {drawn}");
+    }
+
+    #[test]
     fn another_observer_shows_as_one_and_not_as_an_agent() {
         let size = (150, 60);
         let shown = shown_at(60);
