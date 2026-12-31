@@ -47,10 +47,15 @@ impl BrowserCommands {
     /// Run 1 command, given as the JSON line that the CLI sends its daemon, and answer with the
     /// JSON of the daemon. Each failure is an answer with `"ok": false`.
     pub async fn run(&self, line: &str) -> String {
-        let command: IpcCommand = match serde_json::from_str(line) {
-            Ok(command) => command,
-            Err(error) => return page_reply::json_error(&why_refused(line, &error)),
-        };
+        match serde_json::from_str(line) {
+            Ok(command) => self.dispatch(command).await,
+            Err(error) => page_reply::json_error(&why_refused(line, &error)),
+        }
+    }
+
+    /// Run 1 command that is already built. It is not written as JSON and read again, which holds
+    /// the page for long when the command carries a large body.
+    pub(super) async fn dispatch(&self, command: IpcCommand) -> String {
         let (response, answer) = oneshot::channel();
         let request = SessionRequest::Command {
             command,
