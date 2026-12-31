@@ -1,6 +1,6 @@
 use habilis_network::embed::{EventLoopState, HandlerCtx, KeyOfError};
 use habilis_network::ops::{MergeCtx, MeshSender, StateMergeParams, broadcast_state_merge};
-use habilis_network::protocol::{AuthorKey, Channel, MeshId, MessageBody, Nickname};
+use habilis_network::protocol::{AuthorKey, Channel, MeshId, Nickname};
 use habilis_network::util::clock::Instant;
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -12,9 +12,7 @@ use super::extensions::{
 use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
 use crate::a2a::a2a_app::A2aApp;
-use crate::a2a::broadcast_params::{
-    BroadcastParams, FailureLog, StatusEcho, emit_task_status, log_pending, send_broadcast,
-};
+use crate::a2a::broadcast_params::{FailureLog, StatusEcho, emit_task_status, log_pending};
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::emission;
 
@@ -459,20 +457,11 @@ pub(crate) async fn handle_op(
     // A clone, so the render sink does not alias the `&mut app` passed alongside it.
     let output = &app.output.clone();
     match op {
-        A2aOp::SendMessage { to, message } => {
-            send_message(
-                SendMessageParams {
-                    to,
-                    message,
-                    mesh,
-                    author,
-                },
-                state,
-                sender,
-                output,
-            )
-            .await
-        }
+        // The answer of a send comes later than the turn that admits it, so the driver routes it
+        // (`handle_http`), and a send over the gossip is ingested by the serve path.
+        A2aOp::SendMessage { .. } => Err(RpcError::internal(
+            "message/send is answered by the driver, not as a read",
+        )),
         A2aOp::GetTask { task_id } => get_task(app, &task_id, mesh),
         A2aOp::ListTasks { peer } => Ok(list_tasks(app, peer.as_ref(), mesh)),
         A2aOp::CancelTask { task_id } => {
@@ -545,61 +534,6 @@ pub(crate) async fn handle_op(
             Ok(card)
         }
     }
-}
-
-/// The addressee (must be `None`), payload, and identity of one
-/// `message/send` RPC op — grouped so `send_message` stays within the
-/// argument budget alongside its state/sender/output handles.
-struct SendMessageParams<'caller> {
-    to: Option<PeerRef>,
-    message: super::Message,
-    mesh: &'caller MeshId,
-    author: &'caller Nickname,
-}
-
-/// A **broadcast** `message/send` (no addressee): re-author the wire payload
-/// from the client Message's text projection (role/context/extension stamping
-/// stays the daemon's job) and flood it. A *directed* `message/send` (task
-/// creation) never reaches here — the localhost dispatch (`handle_http`)
-/// intercepts it and routes it through the gossip request/response waiter, and
-/// the gossip serve path ingests it directly — so a `Some(to)` here is a bug.
-async fn send_message(
-    params: SendMessageParams<'_>,
-    state: &mut EventLoopState,
-    sender: &MeshSender,
-    output: &emission::Output,
-) -> Result<Value, RpcError> {
-    let SendMessageParams {
-        to,
-        message,
-        mesh,
-        author,
-    } = params;
-    if to.is_some() {
-        return Err(RpcError::internal(
-            "directed message/send should be routed through the request/response waiter",
-        ));
-    }
-    let text = super::status_update_params::display_text(&message);
-    let body = MessageBody::try_new(&text)
-        .map_err(|error| RpcError::invalid_params(&format!("message text: {error}")))?;
-    let (_id, frame) = send_broadcast(
-        BroadcastParams {
-            mesh,
-            author,
-            text: body,
-        },
-        state,
-        sender,
-        output,
-    )
-    .await
-    .map_err(|error| RpcError::internal(&error.to_string()))?;
-    // A2A v1.0 `SendMessage` returns a oneof keyed by member name; a broadcast
-    // has no task, so echo the daemon-authored Message as `{"message": …}`.
-    let echo: super::Message = serde_json::from_str(frame.body.as_str())
-        .map_err(|error| RpcError::internal(&error.to_string()))?;
-    Ok(serde_json::json!({ "message": echo }))
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use habilis_network::embed::RosterSnapshot;
 use habilis_network::protocol::AuthorKey;
 use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{MessageBody, Nickname};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::TaskId;
 #[cfg(feature = "adversarial")]
@@ -32,6 +32,10 @@ pub(crate) enum TaskProbe {
 /// (which must serialize). `Send` broadcasts a message and echoes back the
 /// canonical [`Message`](crate::Message); `Poll` reads the buffered history after a cursor.
 pub(crate) enum SessionRequest {
+    /// The app asks itself for the next batch of a split broadcast.
+    NextBatch,
+    /// The session channel of the loop, for the app to ask for that batch through.
+    Wake(mpsc::Sender<SessionRequest>),
     /// Broadcast a mesh chat message; echoes back the canonical [`Message`](crate::Message).
     Broadcast {
         body: MessageBody,

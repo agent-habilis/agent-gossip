@@ -13,6 +13,7 @@ pub(crate) mod a2a_app;
 pub(crate) mod a2a_binding;
 pub(crate) mod approval_verdict;
 pub(crate) mod broadcast_params;
+pub(crate) mod broadcast_queue;
 pub(crate) mod card;
 pub(crate) mod decided;
 mod extensions;

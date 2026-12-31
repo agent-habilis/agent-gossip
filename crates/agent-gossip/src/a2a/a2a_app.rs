@@ -20,6 +20,7 @@ use tokio::sync::oneshot::{Receiver, Sender};
 #[cfg(feature = "host")]
 use crate::a2a::a2a_binding::{self, A2aBinding};
 use crate::a2a::approval_verdict::ApprovedResult;
+use crate::a2a::broadcast_queue::BroadcastQueue;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
@@ -28,6 +29,8 @@ use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::A2aRequest;
 use crate::a2a::rpc_error::{self, RpcError};
 use crate::a2a::send_outcome::SendOutcome;
+#[cfg(feature = "host")]
+use crate::a2a::session_request::SessionRequest;
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
 use crate::a2a::status_update_params::{Progress, capped_text, clean_label, last_result};
@@ -206,6 +209,7 @@ pub(crate) struct A2aApp {
     pub(crate) output: Output,
     /// The surfaced-events ring + long-poll waiters (the `poll`/`fetch`
     /// history). Held here so the daemon engine never names its element type.
+    pub(crate) broadcasts: BroadcastQueue,
     pub(crate) surfaced: SurfacedState,
     pub(crate) waited_ping: WaitedPingRound,
     /// Receiver end of the `Output` tap, drained into [`surfaced`](Self::surfaced)
@@ -367,6 +371,7 @@ impl A2aApp {
             ownership: DaemonOwnership::default(),
             task_list: None,
             output,
+            broadcasts: BroadcastQueue::default(),
             surfaced: SurfacedState::new(),
             waited_ping: WaitedPingRound::default(),
             surfaced_rx,
@@ -614,6 +619,12 @@ impl A2aApp {
             self.surfaced.push(OutputEvent::EventsLost { lost });
         }
         self.surfaced.fulfill_ready_poll_waiters();
+    }
+
+    #[cfg(feature = "host")]
+    /// Give the app the session channel of its loop, see [`BroadcastQueue::set_wake`].
+    pub(crate) fn set_broadcast_wake(&mut self, wake: mpsc::Sender<SessionRequest>) {
+        self.broadcasts.set_wake(wake);
     }
 
     #[cfg(feature = "host")]

@@ -4,14 +4,14 @@
 
 use std::collections::HashMap;
 
-use habilis_network::embed::{EventLoopState, HandlerCtx};
+use habilis_network::embed::{EventLoopState, HandlerCtx, RosterSnapshot};
 #[cfg(feature = "host")]
 use habilis_network::ops::blob;
 #[cfg(feature = "host")]
 use habilis_network::ops::blob::{ContentId, OffloadRequest};
 use habilis_network::ops::{
     Delivered, MergeCtx, MeshSender, PendingSend, SendVerdict, StateMergeParams,
-    broadcast_state_merge, seal_broadcast_body,
+    broadcast_state_merge,
 };
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame, sole_addressee};
 use habilis_network::protocol::reassembly::{probe_shard, shard_body_budget, split_body};
@@ -30,6 +30,7 @@ use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 use crate::a2a::a2a_app::{
     A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
 };
+use crate::a2a::broadcast_queue::{BroadcastQueue, BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::{META_APPROVE, META_APPROVES_SEQ, META_PREV_RESULT, META_SEQ};
 use crate::a2a::poll_read::PollRead;
@@ -74,11 +75,11 @@ pub(crate) const A2A_CALL_MAX_TIMEOUT_SECS: u64 = 3600;
 
 /// The identity + payload of one outbound chat frame, grouped so the
 /// shard/signer args of `build_msg` stay their own params.
-struct ChatFrameParams<'caller> {
-    mesh: &'caller MeshId,
-    author: &'caller Nickname,
-    body: MessageBody,
-    id: Option<MessageId>,
+pub(crate) struct ChatFrameParams<'caller> {
+    pub(crate) mesh: &'caller MeshId,
+    pub(crate) author: &'caller Nickname,
+    pub(crate) body: MessageBody,
+    pub(crate) id: Option<MessageId>,
 }
 
 /// Build, shard-tag and sign one outbound chat frame (without
@@ -86,7 +87,11 @@ struct ChatFrameParams<'caller> {
 /// id: the payload's A2A `messageId` for a single-frame body (`None` keeps the
 /// minted id — shards of a split body keep their own ids; the *group* carries
 /// the A2A id there).
-fn build_msg(frame: ChatFrameParams<'_>, shard: Option<Shard>, signer: &Identity) -> Verified {
+pub(crate) fn build_msg(
+    frame: ChatFrameParams<'_>,
+    shard: Option<Shard>,
+    signer: &Identity,
+) -> Verified {
     let ChatFrameParams {
         mesh,
         author,
@@ -227,10 +232,10 @@ fn answer_when_sent(
 /// One outbound wire frame plus its echo flag — the part
 /// [`send_msg_part`] commits/delivers, grouped so the state/sender/out handles
 /// stay their own leading params.
-struct OutboundPart<'source> {
-    message: &'source Verified,
-    bytes: WireFrame,
-    echo: bool,
+pub(crate) struct OutboundPart<'source> {
+    pub(crate) message: &'source Verified,
+    pub(crate) bytes: WireFrame,
+    pub(crate) echo: bool,
 }
 
 /// What a node does with a frame that it sends: it goes through the send decision, or it waits in the
@@ -269,7 +274,7 @@ async fn check_relay_only(state: &EventLoopState, kind: &MessageKind) -> anyhow:
 /// Broadcast (or buffer, while unmeshed) one fully-built `Msg` and commit it to
 /// the per-author chain + log. `echo` gates the operator print so the raw shards
 /// of a split body commit silently. Errors if the unmeshed buffer is full.
-async fn send_msg_part(
+pub(crate) async fn send_msg_part(
     state: &mut EventLoopState,
     sender: &MeshSender,
     out: &emission::Output,
@@ -305,100 +310,27 @@ async fn send_msg_part(
     Ok(())
 }
 
-/// The identity + text of one outbound chat broadcast — grouped so
-/// `send_broadcast` stays within the argument budget alongside its
-/// state/sender/out handles.
+/// The queue and the text of one outbound chat broadcast.
 pub(crate) struct BroadcastParams<'caller> {
-    pub(crate) mesh: &'caller MeshId,
-    pub(crate) author: &'caller Nickname,
+    pub(crate) queue: &'caller mut BroadcastQueue,
     pub(crate) text: MessageBody,
 }
 
-/// The body of one broadcast in both forms: the plaintext the operator sees and
-/// the body the wire carries, which is sealed on a passworded mesh.
-struct BroadcastBody {
-    plain: MessageBody,
-    wire: MessageBody,
-    encrypted: bool,
-}
-
-impl BroadcastBody {
-    /// On a passworded mesh, seal the chat body so a relay or a captured frame
-    /// can't read it. Everything downstream (dedup, shard reassembly) operates
-    /// on the sealed frame; only the local echo + the returned Message carry
-    /// plaintext.
-    fn seal(state: &EventLoopState, plain: MessageBody) -> anyhow::Result<Self> {
-        let wire = seal_broadcast_body(state, &plain)?;
-        Ok(Self {
-            plain,
-            wire,
-            encrypted: state.broadcast_key().is_some(),
-        })
-    }
-}
-
-/// The frames of one broadcast: the single frame, the probe, and each shard.
-struct BroadcastFrames<'caller> {
-    mesh: &'caller MeshId,
-    author: &'caller Nickname,
-    signer: Identity,
-}
-
-impl<'caller> BroadcastFrames<'caller> {
-    fn new(mesh: &'caller MeshId, author: &'caller Nickname, state: &EventLoopState) -> Self {
-        Self {
-            mesh,
-            author,
-            // A clone, not a borrow: the shard loop signs after it borrows the state mutably.
-            signer: state.identity().clone(),
-        }
-    }
-
-    fn frame(&self, body: MessageBody, id: Option<MessageId>) -> ChatFrameParams<'caller> {
-        ChatFrameParams {
-            mesh: self.mesh,
-            author: self.author,
-            body,
-            id,
-        }
-    }
-
-    /// The whole payload in one frame, its id the A2A messageId.
-    fn single(&self, body: MessageBody, id: MessageId) -> Verified {
-        build_msg(self.frame(body, Some(id)), None, &self.signer)
-    }
-
-    /// One shard: an ordinary frame with its own minted id.
-    fn shard(&self, chunk: MessageBody, shard: Shard) -> Verified {
-        build_msg(self.frame(chunk, None), Some(shard), &self.signer)
-    }
-
-    /// An empty-body frame sized against the *largest* shard's envelope, whose
-    /// index and total have the most digits.
-    fn probe(&self, group: &ShardGroup) -> Verified {
-        build_msg(
-            self.frame(MessageBody::try_new("").expect("empty body is valid"), None),
-            Some(probe_shard(group)),
-            &self.signer,
-        )
-    }
-}
-
 /// The group of a split body and the count of its shards.
-struct ShardSeries {
+pub(crate) struct ShardSeries {
     group: ShardGroup,
     total: u32,
 }
 
 impl ShardSeries {
-    fn new(group: ShardGroup, chunk_count: usize) -> Self {
+    pub(crate) fn new(group: ShardGroup, chunk_count: usize) -> Self {
         Self {
             group,
             total: u32::try_from(chunk_count).expect("chunk count is bounded by MAX_SHARD_TOTAL"),
         }
     }
 
-    fn shard(&self, index: usize) -> Shard {
+    pub(crate) fn shard(&self, index: usize) -> Shard {
         Shard::new(self.group.clone(), self.total)
             .index(u32::try_from(index).expect("idx is bounded by MAX_SHARD_TOTAL"))
     }
@@ -406,7 +338,7 @@ impl ShardSeries {
 
 /// Atomic admission while unmeshed: all shards or none, so a half-buffered body
 /// (which could never reassemble) never reaches peers.
-fn ensure_buffer_room(
+pub(crate) fn ensure_buffer_room(
     state: &mut EventLoopState,
     shard_count: usize,
     what: &str,
@@ -444,216 +376,6 @@ impl DirectedShardFrames<'_> {
             self.shard(empty, probe_shard(group)).wire_len(),
         )
     }
-}
-
-/// A split broadcast body, ready to send shard by shard.
-struct BroadcastShards<'run> {
-    frames: &'run BroadcastFrames<'run>,
-    series: ShardSeries,
-    chunks: Vec<&'run str>,
-}
-
-impl<'run> BroadcastShards<'run> {
-    /// # Errors
-    /// The body needs more than [`MAX_SHARD_TOTAL`] shards, or the unmeshed
-    /// buffer cannot hold all of them.
-    fn plan(
-        frames: &'run BroadcastFrames<'run>,
-        state: &mut EventLoopState,
-        body: &'run BroadcastBody,
-        group: ShardGroup,
-    ) -> anyhow::Result<Self> {
-        let budget = shard_body_budget(MAX_MESSAGE_SIZE, frames.probe(&group).wire_len());
-        // Split the *wire* (sealed, when encrypted) body — shards carry chunks of
-        // the ciphertext envelope that reassemble into it; the receiver decrypts the
-        // reassembled body. The echoed/returned logical still carries plaintext.
-        let chunks = split_body(body.wire.as_str(), budget).ok_or_else(|| {
-            // Report the wire length that is actually being split: when encrypted
-            // it is the ~1.4x-inflated sealed body, which is why a chat that fits
-            // passwordless can exceed the shard cap here.
-            let note = if body.encrypted {
-                " (sealing inflates the body ~1.4x)"
-            } else {
-                ""
-            };
-            anyhow::anyhow!(
-                "message too large: a {}-byte wire body needs more than {MAX_SHARD_TOTAL} shards{note}",
-                body.wire.as_str().len()
-            )
-        })?;
-        let chunks: Vec<&str> = chunks.collect();
-        ensure_buffer_room(state, chunks.len(), "message")?;
-        Ok(Self {
-            frames,
-            series: ShardSeries::new(group, chunks.len()),
-            chunks,
-        })
-    }
-
-    /// Send every shard silently. Return the first, which the logical frame
-    /// copies its author and chain from, and the group.
-    async fn send(
-        self,
-        state: &mut EventLoopState,
-        sender: &MeshSender,
-        out: &emission::Output,
-    ) -> anyhow::Result<(Verified, ShardGroup)> {
-        let mut cache_frames = Vec::new();
-        let mut header = None;
-        for (index, chunk) in self.chunks.iter().enumerate() {
-            let chunk_body =
-                MessageBody::try_new(chunk).expect("a substring of a valid body is valid");
-            let message = self.frames.shard(chunk_body, self.series.shard(index));
-            if index == 0 {
-                header = Some(message.clone());
-            }
-            let bytes = message.serialize()?;
-            cache_frames.push(bytes.clone());
-            send_msg_part(
-                state,
-                sender,
-                out,
-                OutboundPart {
-                    message: &message,
-                    bytes,
-                    echo: false,
-                },
-            )
-            .await?;
-        }
-        if !cache_frames.is_empty() {
-            state
-                .shard_cache_mut()
-                .insert(self.series.group.clone(), cache_frames);
-        }
-        Ok((
-            header.expect("a split body has a first shard"),
-            self.series.group,
-        ))
-    }
-}
-
-/// The one frame of a broadcast that fits the wire cap, with the body it carries.
-struct SingleBroadcast<'source> {
-    frame: Verified,
-    body: &'source BroadcastBody,
-}
-
-/// Commit and send the one frame of a broadcast.
-async fn send_single_broadcast(
-    single: SingleBroadcast<'_>,
-    state: &mut EventLoopState,
-    sender: &MeshSender,
-    out: &emission::Output,
-) -> anyhow::Result<(MessageId, Authored)> {
-    let SingleBroadcast { frame, body } = single;
-    let bytes = frame.serialize()?;
-    let id = frame.id.clone();
-    if body.encrypted {
-        // Commit + gossip the sealed frame silently, then echo/return a
-        // plaintext-bodied view so the operator/agent sees the text.
-        send_msg_part(
-            state,
-            sender,
-            out,
-            OutboundPart {
-                message: &frame,
-                bytes,
-                echo: false,
-            },
-        )
-        .await?;
-        let plain = frame
-            .open_with(|_| Some(body.plain.clone()))
-            .ok_or_else(|| {
-                anyhow::anyhow!("a sealed frame opens to the body it was sealed from")
-            })?;
-        out.print_message(&plain, true, addressee_name(state, &plain).as_ref());
-        return Ok((id, plain));
-    }
-    send_msg_part(
-        state,
-        sender,
-        out,
-        OutboundPart {
-            message: &frame,
-            bytes,
-            echo: true,
-        },
-    )
-    .await?;
-    Ok((id, frame.authored()))
-}
-
-/// Build, sign, log and gossip-broadcast one outbound chat message. The
-/// single source of truth for the send path: the CLI socket's IPC `Msg`
-/// command and the typed in-process `SessionRequest::Broadcast` both funnel
-/// through here so they cannot drift. `text` is the operator/agent input; it
-/// is wrapped here — and only here — into the A2A payload the wire carries
-/// (see [`crate::a2a::status_update_params::compose_broadcast`]), so role/context/extension
-/// stamping cannot drift between callers. A payload too large for one frame
-/// is transparently split into `shard`-tagged messages the receiver
-/// reassembles; the returned [`Message`] is the whole logical frame either
-/// way, its id pinned to the payload's A2A `messageId`.
-///
-/// # Errors
-/// Refuses a body past the [`MAX_LOGICAL_BODY_BYTES`] input ceiling, propagates
-/// a [`Message::serialize`] failure and a gossip broadcast error, errors if the
-/// unmeshed pending-outbound buffer is full, and refuses a body that would need
-/// more than [`MAX_SHARD_TOTAL`] shards.
-pub(crate) async fn send_broadcast(
-    params: BroadcastParams<'_>,
-    state: &mut EventLoopState,
-    sender: &MeshSender,
-    out: &emission::Output,
-) -> anyhow::Result<(MessageId, Authored)> {
-    let BroadcastParams { mesh, author, text } = params;
-    // Gate the caller's *logical* body up front. Downstream only ever sees the
-    // composed, sealed, shard-split wire body, so without this an oversized
-    // input does not get refused — it gets split into ~18k frames and dies as an
-    // opaque "pending outbound buffer full", or floods every peer. Same ceiling
-    // and same blob-channel advice as the RPC path (`send_directed_rpc`), so the
-    // caller-facing limit is one number regardless of which path a body takes.
-    if text.as_str().len() > MAX_LOGICAL_BODY_BYTES {
-        return Err(anyhow::anyhow!(
-            "message body too large: {} bytes exceeds the input ceiling \
-             ({MAX_LOGICAL_BODY_BYTES} bytes); use the blob channel for files",
-            text.as_str().len()
-        ));
-    }
-    let payload = status_update_params::compose_broadcast(mesh, text.as_str());
-    let payload_id = MessageId::try_new(payload.message_id.as_str())
-        .expect("an a2a message id is a valid frame id");
-    let body = BroadcastBody::seal(state, status_update_params::payload_body(&payload)?)?;
-    let frames = BroadcastFrames::new(mesh, author, state);
-    let single = frames.single(body.wire.clone(), payload_id);
-    if single.wire_len() <= MAX_MESSAGE_SIZE {
-        return send_single_broadcast(
-            SingleBroadcast {
-                frame: single,
-                body: &body,
-            },
-            state,
-            sender,
-            out,
-        )
-        .await;
-    }
-    // Too big: split the payload across shard-tagged frames. Each shard is an
-    // ordinary frame with its own minted id, cached for shard repair; the
-    // *group* carries the A2A messageId, so the reassembled logical frame — the
-    // only thing echoed and returned — is named by it.
-    let shards = BroadcastShards::plan(
-        &frames,
-        state,
-        &body,
-        ShardGroup::parse_uuid(payload.message_id.as_str())
-            .expect("an a2a message id is a valid shard group"),
-    )?;
-    let (header, group) = shards.send(state, sender, out).await?;
-    let logical = reassembly::synthesize_from(&header, body.plain, &group);
-    out.print_message(&logical, true, addressee_name(state, &logical).as_ref());
-    Ok((logical.id.clone(), logical))
 }
 
 /// One worker-pushed task frame's identity, target-kind, payload/echo bodies,
@@ -2511,25 +2233,31 @@ struct SessionScope<'caller> {
     output: &'caller emission::Output,
 }
 
-/// Broadcast one chat body and give the outcome to the requester. Returns
-/// whether the broadcast went out.
-async fn session_broadcast(
-    body: MessageBody,
-    response: Sender<anyhow::Result<Authored>>,
-    scope: SessionScope<'_>,
+fn answer_peers(response: Sender<RosterSnapshot>, state: &EventLoopState) -> bool {
+    let _ = response.send(state.roster_snapshot());
+    false
+}
+
+/// The requests of the broadcast queue: a new broadcast, its next batch, and the channel that the
+/// batch is asked for through.
+async fn session_send(
+    request: SessionRequest,
+    send: SendScope<'_>,
+    app: &mut A2aApp,
     state: &mut EventLoopState,
 ) -> bool {
-    let params = BroadcastParams {
-        mesh: scope.mesh,
-        author: scope.author,
-        text: body,
-    };
-    let outcome = send_broadcast(params, state, scope.sender, scope.output)
-        .await
-        .map(|(_id, message)| message);
-    let sent_ok = outcome.is_ok();
-    let _ = response.send(outcome);
-    sent_ok
+    if let SessionRequest::Broadcast { body, response } = request {
+        let broadcast = BroadcastParams {
+            queue: &mut app.broadcasts,
+            text: body,
+        };
+        return send_broadcast(broadcast, state, send, BroadcastReply::Session(response)).await;
+    }
+    if let SessionRequest::Wake(wake) = request {
+        app.broadcasts.set_wake(wake);
+        return false;
+    }
+    app.broadcasts.next_batch(state, send).await
 }
 
 /// The fields of a [`SessionRequest::Msg`].
@@ -2797,9 +2525,11 @@ pub(crate) async fn handle_session_request(
     };
     app.drain_delivered_legs();
     retain_sent_legs(app, state);
-    match request {
-        SessionRequest::Broadcast { body, response } => {
-            session_broadcast(body, response, scope, state).await
+    let went_out = match request {
+        request @ (SessionRequest::Broadcast { .. }
+        | SessionRequest::NextBatch
+        | SessionRequest::Wake(_)) => {
+            session_send(request, SendScope::of(context, output), app, state).await
         }
         SessionRequest::Msg { to, body, response } => {
             session_msg(SessionMsg(to, body, response), scope, app, state).await
@@ -2829,10 +2559,7 @@ pub(crate) async fn handle_session_request(
             let fields = SessionTaskArtifact(task_id, text, file, response);
             session_task_artifact(fields, scope, app, state).await
         }
-        SessionRequest::Peers { response } => {
-            let _ = response.send(state.roster_snapshot());
-            false
-        }
+        SessionRequest::Peers { response } => answer_peers(response, state),
         SessionRequest::StateMerge { merge, response } => {
             session_merge(SessionMerge(Channel::State, merge, response), scope, state).await
         }
@@ -2909,7 +2636,10 @@ pub(crate) async fn handle_session_request(
             let _ = response.send(state.reassembly_mut().stats());
             false
         }
-    }
+    };
+    // A wake that a full channel refused goes in after the requests that filled it.
+    app.broadcasts.schedule(state);
+    went_out
 }
 
 /// Where a body is cut into shards. A peer joins the chunks again, so the cut may change only

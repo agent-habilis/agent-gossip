@@ -27,6 +27,10 @@ pub(crate) struct ResolvedDaemon {
     pub(crate) peer_count: usize,
 }
 
+/// How long a broadcast may wait for its last frame: a large one goes out in batches, behind the
+/// others that wait. A full queue drains in seconds on a fast machine, so this is far above it.
+const BROADCAST_LIMIT: Duration = Duration::from_secs(300);
+
 /// What a daemon may take beyond the wait of a command. The rest of its work is turns of its loop, so
 /// a reply this late means it stopped or wedged.
 const IPC_REPLY_SLACK: Duration = Duration::from_secs(30);
@@ -340,6 +344,7 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
             Duration::from_secs(tuning.ping_window_secs).max(PING_WINDOW)
         }
         IpcCommand::A2aCall { timeout_secs, .. } => Duration::from_secs(*timeout_secs),
+        IpcCommand::Broadcast { .. } => BROADCAST_LIMIT,
         IpcCommand::Msg { .. } | IpcCommand::A2aStatus { .. } | IpcCommand::A2aArtifact { .. } => {
             SEND_BACKSTOP
         }
@@ -348,7 +353,6 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
         | IpcCommand::WithdrawPull { .. }
         | IpcCommand::TaskList { .. }
         | IpcCommand::Ping { .. }
-        | IpcCommand::Broadcast { .. }
         | IpcCommand::Peers { .. }
         | IpcCommand::StateMerge { .. }
         | IpcCommand::StateGet { .. }
@@ -592,6 +596,15 @@ mod tests {
         assert!(
             super::reply_limit(&tuning, &long) >= Duration::from_secs(60) + slack,
             "a long poll waits at least the default park of a daemon the CLI started"
+        );
+        let broadcast = IpcCommand::Broadcast {
+            mesh: mesh.clone(),
+            body: MessageBody::try_new("hi").expect("a legal body"),
+        };
+        assert_eq!(
+            super::reply_limit(&tuning, &broadcast),
+            super::BROADCAST_LIMIT + slack,
+            "a large broadcast is answered after its last batch"
         );
         assert_eq!(
             super::reply_limit(&tuning, &IpcCommand::Peers { mesh }),

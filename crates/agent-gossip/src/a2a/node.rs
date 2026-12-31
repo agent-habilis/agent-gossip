@@ -19,6 +19,8 @@ use tokio::sync::oneshot;
 
 use crate::a2a::a2a_app::{A2aApp, A2aResponder};
 use crate::a2a::approval_verdict::ApprovalVerdict;
+use crate::a2a::broadcast_params::BroadcastParams;
+use crate::a2a::broadcast_queue::{BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::extensions::META_SEQ;
 #[cfg(feature = "host")]
 use crate::a2a::ipc_command;
@@ -149,6 +151,8 @@ impl NodeDriver for A2aApp {
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
         task_record::tick_checkins(self);
+        // A job that paused while the mesh was suspect goes on.
+        self.broadcasts.schedule(state);
         // A long read that the loop fulfilled was served where nothing can send: its receipts go here.
         send_read_receipts(self, state, context).await;
         // A task the sweep reaped reaches the task list file through `drain_surfaced`, which the
@@ -168,6 +172,7 @@ impl NodeDriver for A2aApp {
         // Empty out any parked A2A-call waiters so a held call returns a
         // clean timeout, then close the blob-serving endpoint (dropping its
         // store removes the `<nick>.blobs/` spool).
+        self.broadcasts.fail_all();
         self.close_a2a_waiters();
         self.remove_task_list();
         #[cfg(feature = "host")]
@@ -238,6 +243,10 @@ impl NodeDriver for A2aApp {
         // request/response round-trip — the peer mints the task id and returns the
         // Task. Route it through the waiter so the HTTP handler's oneshot resolves
         // when the peer answers (or times out); the event loop is never blocked.
+        if let A2aOp::SendMessage { to: None, message } = op {
+            app_broadcast(self, (message, response), state, context).await;
+            return;
+        }
         if let A2aOp::SendMessage {
             to: Some(peer),
             message,
@@ -280,6 +289,37 @@ impl NodeDriver for A2aApp {
         } = request;
         ipc_command::handle_ipc_command((command, response, name), self, state, context).await
     }
+}
+
+/// A **broadcast** `message/send`: the wire payload is authored again from the text of the client
+/// Message (role/context/extension stamping stays the daemon's job) and flooded.
+async fn app_broadcast(
+    app: &mut A2aApp,
+    (message, response): (
+        crate::a2a::Message,
+        oneshot::Sender<Result<serde_json::Value, RpcError>>,
+    ),
+    state: &mut EventLoopState,
+    context: &HandlerCtx<'_>,
+) {
+    app.drain_delivered_legs();
+    let text = status_update_params::display_text(&message);
+    let body = match MessageBody::try_new(&text) {
+        Ok(body) => body,
+        Err(error) => {
+            let _ = response.send(Err(RpcError::invalid_params(&format!(
+                "message text: {error}"
+            ))));
+            return;
+        }
+    };
+    let out = app.output.clone();
+    let params = BroadcastParams {
+        queue: &mut app.broadcasts,
+        text: body,
+    };
+    let reply = BroadcastReply::Rpc(response);
+    send_broadcast(params, state, SendScope::of(context, &out), reply).await;
 }
 
 #[cfg(feature = "host")]

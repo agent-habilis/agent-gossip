@@ -116,6 +116,15 @@ pub(crate) const POLL_RESPONSE_MAX_MSGS: usize = 1000;
 /// with the client's cursor advancing past them).
 pub(crate) const SURFACED_EVENTS_CAP: usize = POLL_RESPONSE_MAX_MSGS;
 
+/// Frames of a split broadcast that go out in one turn of the event loop. 64 frames are about
+/// 240 KiB: the loop answers within a few ms, and a body of the largest size takes some 300 turns.
+pub(crate) const BROADCAST_BATCH_FRAMES: usize = 64;
+
+/// Bytes of the bodies of the broadcasts that wait to be sent: 2 bodies of the largest legal size,
+/// so one always fits when no other waits, and one more may follow it. A short body counts as one
+/// frame. Past the cap a new broadcast is refused.
+pub(crate) const BROADCAST_QUEUE_BYTES_CAP: usize = 2 * MAX_LOGICAL_BODY_BYTES;
+
 /// Bytes of event bodies that the surfaced ring holds: one body of the largest legal size
 /// (`MAX_LOGICAL_BODY_BYTES`, 64 MiB), so one legal body always fits. The count cap alone allows
 /// 1000 bodies of 64 MiB. Past the cap the oldest events leave the ring, and a reader whose cursor

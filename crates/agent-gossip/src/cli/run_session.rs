@@ -7,6 +7,7 @@ use habilis_network::runtime::{
     EventLoopConfig, Resolved, SetupKind, SetupParams, run as run_event_loop, setup_mesh,
 };
 use habilis_network::util::logging;
+use tokio::sync::mpsc;
 
 use super::args::SharedServerOpts;
 use super::daemon_ownership::DaemonOwnership;
@@ -144,6 +145,10 @@ async fn serve(
     let sink = io.sink();
     let mut app = A2aApp::new_with_io(io);
     let http_rx = binding.map(|bound| app.serve_a2a(bound));
+    // The requests of the CLI come over the socket. The app alone uses the session channel, to ask
+    // for the next batch of a large broadcast, and 1 request at a time waits in it.
+    let (wake, session_rx) = mpsc::channel(1);
+    app.set_broadcast_wake(wake);
     // Advertising needs a live-peer counter shared with the re-broadcast task.
     // Built before setup so the config is complete when it is returned, rather
     // than patched afterwards.
@@ -193,7 +198,7 @@ async fn serve(
     // Boxed for the same reason `create` boxes the session future: it carries
     // the whole `EventLoopConfig` and sits just over clippy's `large_futures`
     // budget on 64-bit Linux (it fits under it on aarch64 macOS).
-    Box::pin(run_event_loop(config, app, None, http_rx))
+    Box::pin(run_event_loop(config, app, Some(session_rx), http_rx))
         .await
         .map_err(anyhow::Error::from)
 }

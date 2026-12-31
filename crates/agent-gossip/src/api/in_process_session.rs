@@ -53,10 +53,11 @@ impl InProcessSession {
         // same tap. Build the app from that same `io` so surfaced events reach
         // the app-side ring the in-process `Poll` drains.
         let app = A2aApp::new_with_io(io);
-        Self {
-            node: Node::spawn(elc, app, push),
-            advertiser,
-        }
+        let node = Node::spawn(elc, app, push);
+        node.sender()
+            .try_send(SessionRequest::Wake(node.sender()))
+            .expect("the channel of a node that just started is empty");
+        Self { node, advertiser }
     }
 
     /// As [`Self::call`], for a loop answer that is itself an `anyhow` result.

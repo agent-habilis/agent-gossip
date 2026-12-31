@@ -19,9 +19,10 @@ use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::a2a_app::A2aResponder::Ipc;
 use crate::a2a::broadcast_params::{
     BroadcastParams, FilePath, FileRef, MsgParams, StatusEcho, TaskArtifactEmitParams,
-    TaskStatusParams, emit_agent_task_artifact, emit_agent_task_status, live_holders,
-    send_broadcast, send_msg, when_sent,
+    TaskStatusParams, emit_agent_task_artifact, emit_agent_task_status, live_holders, send_msg,
+    when_sent,
 };
+use crate::a2a::broadcast_queue::{BroadcastReply, SendScope, send_broadcast};
 use crate::a2a::decided::Decided;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, row_endpoint};
@@ -227,36 +228,16 @@ impl IpcRequest<'_> {
             resp_tx,
             output,
             state,
+            app,
             context,
             ..
         } = self;
-        let HandlerCtx {
-            mesh,
-            author,
-            sender,
-            ..
-        } = *context;
-        match send_broadcast(
-            BroadcastParams {
-                mesh,
-                author,
-                text: body,
-            },
-            state,
-            sender,
-            output,
-        )
-        .await
-        {
-            Ok((msg_id, message)) => {
-                let _ = resp_tx.send(json_ok_record(&msg_id, &message));
-                true
-            }
-            Err(error) => {
-                let _ = resp_tx.send(json_error(&error.to_string()));
-                false
-            }
-        }
+        let params = BroadcastParams {
+            queue: &mut app.broadcasts,
+            text: body,
+        };
+        let reply = BroadcastReply::Ipc(resp_tx);
+        send_broadcast(params, state, SendScope::of(context, output), reply).await
     }
 
     async fn direct_message(self, to: Nickname, body: MessageBody) -> bool {
@@ -973,6 +954,14 @@ pub(crate) fn message_record(message: &Authored) -> serde_json::Value {
     }
     record.insert("ext".into(), message.ext.clone());
     serde_json::Value::Object(record)
+}
+
+/// The answer of a `broadcast`, once its last frame is out.
+pub(crate) fn broadcast_answer(outcome: anyhow::Result<(MessageId, Authored)>) -> String {
+    match outcome {
+        Ok((id, message)) => json_ok_record(&id, &message),
+        Err(error) => json_error(&error.to_string()),
+    }
 }
 
 /// The `msg` IPC answer: the id and the record of the message just sent.
