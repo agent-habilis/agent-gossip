@@ -1020,15 +1020,19 @@ COMMANDS
               entry either; a live member of the same nickname can still
               name the endpoint that the quiet one owns.
 
-              With --draw, print a text drawing instead: one box per peer, the
-              path of each peer on its edge, and the links between the other
-              peers. Warnings go to stderr, one `warning:` line each. The
-              gossip_topology MCP tool draws the same. Its reply also holds
-              live_command, the command of the full-screen view below, run by
-              the path of the binary that answers. An
-              agent that the user asks for the topology opens a new terminal
-              tab with that command, and prints the drawing only when it can
-              open no tab or the user asks for it in the chat.
+              With --draw, print a text drawing instead: one box per
+              peer, the path of each peer on its edge, and the links
+              between the other peers. Warnings go to stderr, one
+              `warning:` line each. The gossip_topology MCP tool draws
+              the same. Its reply also holds live_command, the command
+              of the full-screen view below, run by the path of the
+              binary that answers. An agent that the user asks for the
+              topology opens a new terminal tab with that command, and
+              prints the drawing only when it can open no tab or the
+              user asks for it in the chat. In a gossip with a password,
+              the agent types it at the prompt of that tab when it has
+              it, through stdin and never in an argument or the chat;
+              else the user types it there.
 
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.
