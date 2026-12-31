@@ -23,6 +23,9 @@ html { scroll-behavior: smooth; scroll-padding-top: 96px; }
 @container (max-width: 640px) { .sitebar-links { display: none; } }
 a:not([class]) { color: var(--yellow); text-underline-offset: 0.15em; }
 
+/* ---- a card that is all the page has: 404, a blog with no posts ---- */
+.empty-card { display: grid; justify-items: center; gap: var(--space-5); padding-block: var(--space-8); text-align: center; }
+
 /* ---- footer ---- */
 .site-footer { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-6); margin-top: var(--space-7); }
 .footer-icon { width: 72px; height: 72px; }

@@ -56,7 +56,7 @@ export function Search() {
 
   return (
     <div
-      className="search"
+      className="docs-search"
       ref={root}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !open) return

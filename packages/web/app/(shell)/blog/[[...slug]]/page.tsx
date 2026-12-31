@@ -33,9 +33,22 @@ export default async function BlogPage(props: Props) {
     return (
       <div className="site">
         <SiteNav />
-        <main id="main" className="article" tabIndex={-1}>
-          <h1 className="h1">Blog</h1>
-          <p className="quiet">No posts yet.</p>
+        <main id="main" className="bento" tabIndex={-1}>
+          <section className="card span-12 empty-card" aria-labelledby="h-blog">
+            <img src="/logo/mark.svg" alt="" width={152} height={128} />
+            <h1 className="h1" id="h-blog">
+              Blog
+            </h1>
+            <p className="quiet">No posts yet.</p>
+            <div className="row row--wrap">
+              <a className="btn btn--primary btn--lg" href="/">
+                Home
+              </a>
+              <a className="btn btn--lg" href="/docs/">
+                Docs
+              </a>
+            </div>
+          </section>
         </main>
         <SiteFooter />
       </div>

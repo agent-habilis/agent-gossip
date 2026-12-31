@@ -3,7 +3,9 @@
 
 .site { gap: var(--space-5); }
 .docs { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 11rem; align-items: start; gap: var(--space-6); }
-.article { grid-column: 2; min-width: 0; width: 100%; max-width: 72ch; justify-self: center; outline: none; }
+/* the column is named only inside the grid: elsewhere it would add a second one */
+.docs > .article { grid-column: 2; }
+.article { min-width: 0; width: 100%; max-width: 72ch; justify-self: center; outline: none; }
 
 /* ---- the 2 side lists stay in view while the article scrolls ---- */
 .sidebar, .toc {
@@ -14,7 +16,7 @@
 }
 .sidebar { display: grid; gap: var(--space-2); padding: var(--space-3) var(--inset); border-radius: var(--radius-lg); background: var(--bg2); }
 .sidebar h2 { padding-inline: var(--space-3); }
-.sidebar ul, .toc ul { display: grid; gap: 2px; }
+.sidebar ul, .toc ul { grid-template-columns: minmax(0, 1fr); display: grid; gap: 2px; }
 .sidebar .pill { display: flex; justify-content: flex-start; width: 100%; padding-inline: var(--space-3); color: var(--text-quiet); font-weight: var(--weight-body); }
 .sidebar .pill[aria-current="page"] { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); font-weight: 600; }
 .toc { grid-column: 3; display: grid; gap: var(--space-3); font-size: var(--size-label); }
@@ -38,7 +40,9 @@
 .article hr { border: 0; border-top: 0.5px solid var(--separator); margin: var(--space-7) 0 var(--space-5); }
 .article blockquote { border-left: 3px solid var(--yellow); padding-left: var(--space-4); color: var(--text-quiet); }
 .article a:not(.btn, .nextra-card) { color: var(--yellow); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--yellow) 45%, transparent); text-underline-offset: 0.18em; }
-.article a svg { display: inline; margin-left: 0.15em; vertical-align: -0.05em; }
+/* Nextra's arrow is an element, and a line may break after it, before the period. */
+.article a[target="_blank"] svg { display: none; }
+.article a[target="_blank"]:not(.btn, .nextra-card)::after { content: "\00a0\2197"; }
 .article a:not(.btn, .nextra-card):hover { text-decoration-color: currentColor; }
 /* Nextra writes an anchor after each heading; the side list already has them. */
 .article :is(h2, h3, h4) a[href^="#"] { display: none; }
@@ -89,7 +93,7 @@
 .article ul.nextra-filetree { padding: var(--space-4) var(--space-5); border-radius: var(--radius-md); background: var(--bg2); font-family: var(--font-mono); font-size: var(--size-body); }
 .nextra-filetree ul { padding-left: var(--space-5); }
 .nextra-filetree li { margin: 0; }
-.nextra-filetree button { display: inline-flex; align-items: center; min-height: var(--control-sm); padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.nextra-filetree button { display: inline-flex; align-items: center; text-align: left; min-height: var(--control-sm); padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .nextra-filetree svg { display: none; }
 .nextra-filetree button::before, .nextra-filetree li:not(:has(> button))::before { content: ""; display: inline-block; width: 1em; height: 1em; margin-right: var(--space-2); vertical-align: -0.12em; background: var(--yellow); -webkit-mask: url("/icons/folder.svg") center / contain no-repeat; mask: url("/icons/folder.svg") center / contain no-repeat; }
 .nextra-filetree li:has(> ul) > button::before { -webkit-mask-image: url("/icons/folder-open.svg"); mask-image: url("/icons/folder-open.svg"); }
@@ -104,17 +108,20 @@
 .clip { margin-bottom: var(--space-5); }
 
 .pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-7); }
+/* a post title can be any length: its button and its list entries wrap */
+:is(.pager .btn, .sidebar .pill, .site-menu-panel .pill) { max-width: 100%; height: auto; padding-block: var(--space-2); white-space: normal; text-align: left; line-height: 1.35; min-height: var(--control); border-radius: calc(var(--control) / 2); }
+.pager .btn { min-height: var(--control-lg); border-radius: calc(var(--control-lg) / 2); }
 
 /* ---- search ---- */
 .bar-search { width: 14rem; }
 .page-search { display: none; }
-.search { position: relative; }
-.search .field { justify-content: flex-start; padding-inline: var(--space-4) var(--nest); cursor: text; }
+.docs-search { position: relative; }
+.docs-search .field { justify-content: flex-start; padding-inline: var(--space-4) var(--nest); cursor: text; }
 /* visage gives the first span of a field all of its width: here it is the symbol. */
-.search .field > span:first-child { flex: none; color: var(--text-quiet); }
-.search input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; outline: none; }
-.search input::-webkit-search-cancel-button { display: none; }
-.search .field:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+.docs-search .field > span:first-child { flex: none; color: var(--text-quiet); }
+.docs-search input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; outline: none; }
+.docs-search input::-webkit-search-cancel-button { display: none; }
+.docs-search .field:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
 .search-results { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; width: 28rem; max-width: calc(100vw - 2 * var(--margin)); max-height: 70dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--bg3); box-shadow: var(--glass-shadow); text-align: left; font-size: var(--size-body); line-height: 1.45; }
 .search-results li { padding: var(--space-2) var(--space-3); }
 .search-results li + li { border-top: 0.5px solid var(--separator); }
@@ -149,7 +156,7 @@
 @media (max-width: 720px) {
   .docs { grid-template-columns: minmax(0, 1fr); }
   .sidebar { display: none; }
-  .article { grid-column: 1; }
+  .docs > .article { grid-column: 1; }
   .page-search { display: block; }
   .search-results { left: 0; width: 100%; }
 }

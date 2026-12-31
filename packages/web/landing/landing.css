@@ -75,6 +75,3 @@
 @media (prefers-reduced-motion: reduce) {
   .crowd rect, .crowd circle { animation: none; }
 }
-
-/* ---- 404 ---- */
-.missing { display: grid; justify-items: center; gap: var(--space-5); padding-block: var(--space-8); text-align: center; }
