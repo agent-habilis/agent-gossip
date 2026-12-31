@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { agentActivity, formatArgs, registerAgentTools, TOOLS, unregisterAgentTools } from './index.ts'
 import { resetActivity } from './activity.ts'
 import served from './mcp_tools.json'
+import { EXECUTE, IN_A_TAB, READ_ONLY, UNTRUSTED } from './tools.ts'
 import { publishLobby, publishSession, resetSession, type GossipSession, type Lobby } from './session.ts'
 
 afterEach(() => {
@@ -394,4 +395,29 @@ test('calls are logged with their outcome', async () => {
   expect(calls[0]?.args).not.toContain('hunter2')
   // The badge must not be left stuck on after a call settles.
   expect(running).toBe(false)
+})
+
+test('every name that tools.ts treats in a way of its own is a tool of the server', () => {
+  const names = new Set(served.map((tool) => tool.name))
+  for (const name of [
+    ...Object.keys(EXECUTE),
+    ...Object.keys(IN_A_TAB),
+    ...READ_ONLY,
+    ...UNTRUSTED,
+  ]) {
+    expect(names).toContain(name)
+  }
+  expect(TOOLS.map((tool) => tool.name).sort()).toEqual([...names].sort())
+})
+
+test('an answer that holds a nickname or a name is marked untrusted', () => {
+  for (const name of ['gossip_info', 'ping', 'gossip_topology', 'list_gossips', 'join_gossip']) {
+    const tool = TOOLS.find((candidate) => candidate.name === name)
+    expect(tool?.annotations?.untrustedContentHint).toBe(true)
+  }
+})
+
+test('a topic string and the secret of an invite are not written into the call log', () => {
+  expect(formatArgs({ string: 'our secret place' }, 'topic_gossip')).toBe('string: ***')
+  expect(formatArgs({ gossip: 'ABCDEFGHsecret-part' }, 'join_gossip')).toBe('gossip: ABCDEFGH…')
 })

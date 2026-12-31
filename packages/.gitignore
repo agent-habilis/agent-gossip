@@ -4,3 +4,4 @@ node_modules/
 
 # wasm-bindgen output. Rebuilt by `bun run build:wasm`; the crate is the source.
 web/webapp/wasm/pkg/
+web/webapp/lib/agentTools/mcp_tools.json.new

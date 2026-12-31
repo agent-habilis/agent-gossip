@@ -34,6 +34,15 @@ export interface AgentActivity {
  */
 const REDACT = new Set(['password', 'secret', 'token', 'passphrase'])
 
+/**
+ * Arguments that hold a secret by their tool. A topic string is all that it takes to join, and an
+ * invite admits by itself: the start of a join target tells which one was meant, and admits nobody.
+ */
+const SECRET_OF: Readonly<Record<string, Readonly<Record<string, (value: string) => string>>>> = {
+  topic_gossip: { string: () => '***' },
+  join_gossip: { gossip: (value) => `${value.slice(0, 8)}…` },
+}
+
 const MAX_ARG_CHARS = 120
 const MAX_CALLS = 200
 
@@ -70,10 +79,14 @@ export function subscribeAgentActivity(listener: Listener): () => void {
  * array — and this runs on the main thread for *every* tool call, so
  * stringifying one only to keep 120 characters is a stall for nothing.
  */
-export function formatArgs(input: Record<string, unknown>): string {
+export function formatArgs(input: Record<string, unknown>, tool = ''): string {
   const entries = Object.entries(input ?? {})
   if (entries.length === 0) return ''
-  return entries.map(([key, value]) => `${key}: ${describeValue(key, value)}`).join(' · ')
+  const shown = ([key, value]: [string, unknown]) => {
+    const redact = SECRET_OF[tool]?.[key]
+    return `${key}: ${redact && typeof value === 'string' ? redact(value) : describeValue(key, value)}`
+  }
+  return entries.map(shown).join(' · ')
 }
 
 function describeValue(key: string, value: unknown): string {
@@ -104,7 +117,7 @@ export function beginToolCall(
   name: string,
   input: Record<string, unknown>,
 ): (result?: { ok: boolean; code?: string }) => void {
-  const call: AgentCall = { name, args: formatArgs(input), startedAt: Date.now() }
+  const call: AgentCall = { name, args: formatArgs(input, name), startedAt: Date.now() }
   calls = [...calls, call].slice(-MAX_CALLS)
   running += 1
   emit()

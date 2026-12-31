@@ -61,7 +61,7 @@ const roomOrNone = (name: string): Execute => {
     activeSession() ? inRoom(name)(input) : ok({ room: null })
 }
 
-const EXECUTE: Readonly<Record<string, Execute>> = {
+export const EXECUTE: Readonly<Record<string, Execute>> = {
   list_gossips: roomOrNone('list_gossips'),
   open_inbox: roomOrNone('open_inbox'),
   create_gossip: local(createGossip),
@@ -74,16 +74,16 @@ const EXECUTE: Readonly<Record<string, Execute>> = {
 }
 
 /** What differs in a tab, after the server's words. */
-const IN_A_TAB: Readonly<Record<string, string>> = {
+export const IN_A_TAB: Readonly<Record<string, string>> = {
   create_gossip:
-    ' In a browser tab the gossip is reached through the relay, and the tab shows its room.',
+    ' In a browser tab the gossip is reached through the relay, and the tab shows its room. A password stays in the memory of the page only, so a reload asks for it again.',
   join_gossip:
-    ' In a browser tab pass `password` here: there is no terminal. The tab shows the room.',
+    ' In a browser tab pass `password` here: there is no terminal. The tab shows the room. A password stays in the memory of the page only, so a reload asks for it again.',
   topic_gossip: ' In a browser tab the tab shows the room.',
   discover_gossips: ' Not possible in a browser tab.',
 }
 
-const READ_ONLY = new Set([
+export const READ_ONLY = new Set([
   'list_gossips',
   'open_inbox',
   'gossip_info',
@@ -95,8 +95,21 @@ const READ_ONLY = new Set([
   'get_meta',
 ])
 
-/** The answer holds what a peer wrote. */
-const UNTRUSTED = new Set(['fetch_messages', 'get_state', 'get_meta', 'a2a_call'])
+/** The answer holds what a peer wrote: a message, a document, a nickname or a gossip name. */
+export const UNTRUSTED = new Set([
+  'fetch_messages',
+  'get_state',
+  'get_meta',
+  'a2a_call',
+  'gossip_info',
+  'gossip_topology',
+  'ping',
+  'list_gossips',
+  'open_inbox',
+  'create_gossip',
+  'join_gossip',
+  'topic_gossip',
+])
 
 export const TOOLS: readonly ModelContextTool[] = served.map(
   ({ name, description, inputSchema }) => ({
