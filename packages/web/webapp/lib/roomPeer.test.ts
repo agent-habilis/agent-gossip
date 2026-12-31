@@ -236,3 +236,18 @@ test('the read of a peer that said goodbye does not move the cursor', async () =
   expect(await stale).toEqual([])
   expect((await room.fresh()).map((message) => message.text)).toEqual(['three'])
 })
+
+test('a room says that it closed when the page leaves it, and not when the page hides', async () => {
+  const joins = fakeJoins()
+  let closed = 0
+  const room = roomPeer(joins.join, { ...quiet, closed: () => closed++ })
+  await joins.settle(0, fakePeer().peer)
+  room.hide()
+  room.show()
+  await joins.settle(1, fakePeer().peer)
+  expect(closed).toBe(0)
+
+  room.close()
+
+  expect(closed).toBe(1)
+})

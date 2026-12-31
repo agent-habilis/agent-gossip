@@ -134,8 +134,9 @@ function wrap(peer: GossipPeer): Joined {
     },
   }
 
-  // 1 fetch at a time: the next one reads once the node knows what the last one took, so 2 calls at
-  // once do not give the same events. No timer, which a hidden tab would delay.
+  // A long read is the only one that a confirm commits: the next one reads once the node knows what
+  // the last one took, so 2 at once do not give the same events. Each other read goes at once, as it
+  // does over MCP. No timer, which a hidden tab would delay.
   let fetching: Promise<unknown> = Promise.resolve()
   const run = async (name: string, input: Record<string, unknown>) => {
     const reply = (await peer.tool(name, JSON.stringify(input))) as ToolReply
@@ -158,10 +159,16 @@ function wrap(peer: GossipPeer): Joined {
     mesh: joined.mesh,
     name: joined.name,
     nickname: joined.nickname,
-    tool: (name, input) => (name === 'fetch_messages' ? fetch(input) : run(name, input)),
+    tool: (name, input) =>
+      name === 'fetch_messages' && commits(input) ? fetch(input) : run(name, input),
     leave: () => joined.leave(),
   }
   return joined
+}
+
+/** The rule of the server: a long read from the cursor of the node is committed once answered. */
+function commits(input: Record<string, unknown>): boolean {
+  return input['long'] === true && input['peek'] !== true && (input['after'] ?? null) === null
 }
 
 /**
@@ -180,6 +187,11 @@ const passwords = new WeakMap<Joined, string>()
  * into no URL and no storage.
  */
 let remembered: { readonly mesh: string; readonly password: string } | undefined
+
+/** For a room that is closed, by a leave or by a person: a return to it asks for the password. */
+export function forgetPassword(mesh: string): void {
+  if (remembered?.mesh === mesh) remembered = undefined
+}
 
 /** A kept peer that nobody adopted. A refused leave is worth a line, not a crash. */
 function leaveKept(peer: Joined | undefined): void {

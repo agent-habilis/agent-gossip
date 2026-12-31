@@ -45,3 +45,15 @@ export function openRoom(mesh: string, options?: { replace?: boolean }): void {
   else history.pushState(null, '', url)
   openMesh.value = mesh
 }
+
+/** Why the join of a room failed, for the 1 room that the page shows. */
+let failure: { readonly mesh: string; readonly reason: string } | undefined
+
+export function noteJoinFailure(mesh: string, reason: string | undefined): void {
+  if (reason !== undefined) failure = { mesh, reason }
+  else if (failure?.mesh === mesh) failure = undefined
+}
+
+export function joinFailure(mesh: string): string | undefined {
+  return failure?.mesh === mesh ? failure.reason : undefined
+}

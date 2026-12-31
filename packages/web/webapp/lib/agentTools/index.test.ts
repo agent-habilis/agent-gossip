@@ -110,13 +110,16 @@ const fakeSession = (over: Partial<GossipSession> = {}): GossipSession => ({
 interface FakeLobby extends Lobby {
   calls: unknown[][]
   room: string | undefined
+  failure: string | undefined
 }
 
 const fakeLobby = (room?: string): FakeLobby => {
   const lobby: FakeLobby = {
     calls: [],
     room,
+    failure: undefined,
     mesh: () => lobby.room,
+    joinFailure: () => lobby.failure,
     topicId: async (string) => `topic-${string}`,
     // An invite of this fake is `invite:<mesh>`.
     gossipOf: async (gossip) => gossip.replace(/^invite:/, ''),
@@ -271,6 +274,17 @@ test('a join of a room that has no peer yet says to call again', async () => {
   const answer = await run('join_gossip', { gossip: 'A' })
 
   expect(answer['error']).toContain('still joining')
+})
+
+test('a join of a room whose join failed says to leave first, with the reason', async () => {
+  const lobby = fakeLobby('A')
+  lobby.failure = 'wrong password'
+
+  const answer = await run('join_gossip', { gossip: 'A' })
+
+  expect(answer['error']).toContain('failed: wrong password')
+  expect(answer['error']).toContain('leave_gossip')
+  expect(answer['error']).not.toContain('call again')
 })
 
 test('a leave beside an entry is refused, so the entry keeps its room', async () => {

@@ -22,8 +22,11 @@ class FakePeer {
   }
   static tools: string[][] = []
   static reply: { answer: string; confirm?: string } = { answer: '{"ok":true,"id":"sent-id"}' }
+  /** What a long read waits for. */
+  static parked: Promise<void> | undefined
   tool = async (name: string, args: string) => {
     FakePeer.tools.push([name, args])
+    if (args.includes('"long":true')) await FakePeer.parked
     return FakePeer.reply
   }
   static passwords: (string | undefined)[] = []
@@ -53,7 +56,7 @@ class FakePeer {
 
 mock.module('../wasm/index.ts', () => ({ loadWasm: async () => FakePeer }))
 
-const { createMesh, enterMesh, joinMesh, keep } = await import('./mesh.ts')
+const { createMesh, enterMesh, forgetPassword, joinMesh, keep } = await import('./mesh.ts')
 const { closeRoom, meshUrl, openRoom } = await import('./route.ts')
 const { pageLobby } = await import('./lobby.ts')
 const { activeSession } = await import('./agentTools/session.ts')
@@ -273,8 +276,8 @@ test('2 fetches at once do not read the same events', async () => {
   FakePeer.tools.length = 0
   FakePeer.reply = { answer: '{"ok":true}', confirm: 'ack-line' }
   try {
-    const first = room.session.tool('fetch_messages', {})
-    const second = room.session.tool('fetch_messages', {})
+    const first = room.session.tool('fetch_messages', { long: true })
+    const second = room.session.tool('fetch_messages', { long: true })
     await Promise.resolve()
 
     expect(FakePeer.tools).toHaveLength(1)
@@ -348,4 +351,34 @@ test('a room with a password joins again with it, and no other room gets it', as
   await joinMesh('mesh-t')
 
   expect(FakePeer.passwords).toEqual(['hunter2', undefined])
+})
+
+test('a read that no confirm commits does not wait for a parked long one', async () => {
+  const room = await joinMesh('mesh-v')
+  const parked = Promise.withResolvers<void>()
+  FakePeer.parked = parked.promise
+  FakePeer.tools.length = 0
+  const long = room.session.tool('fetch_messages', { long: true })
+  try {
+    await room.session.tool('fetch_messages', {})
+    await room.session.tool('fetch_messages', { after: 1 })
+  } finally {
+    parked.resolve()
+    FakePeer.parked = undefined
+    await long
+  }
+
+  expect(FakePeer.tools).toHaveLength(3)
+})
+
+test('the password of a room that is closed is forgotten', async () => {
+  await pageLobby.join('mesh-w', { password: 'hunter2' })
+  await (await joinMesh('mesh-w')).leave()
+  closeRoom()
+  forgetPassword('mesh-w')
+  FakePeer.passwords.length = 0
+
+  await joinMesh('mesh-w')
+
+  expect(FakePeer.passwords).toEqual([undefined])
 })

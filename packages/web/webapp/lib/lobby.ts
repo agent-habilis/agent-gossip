@@ -9,7 +9,7 @@ import {
   topicId,
   type Joined,
 } from './mesh.ts'
-import { closeRoom, openMesh, openRoom } from './route.ts'
+import { closeRoom, joinFailure, openMesh, openRoom } from './route.ts'
 
 /**
  * The page takes the peer that a tool made. A person can have entered a room while it was made: then
@@ -36,6 +36,7 @@ async function show(joined: Joined): Promise<GossipSession> {
  */
 export const pageLobby: Lobby = {
   mesh: () => openMesh.value,
+  joinFailure,
   topicId,
   gossipOf,
   create: async (options) => show(await createMesh(options)),

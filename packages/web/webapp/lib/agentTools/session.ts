@@ -44,6 +44,8 @@ export interface Member {
 export interface Lobby {
   /** The room of the page, joined or still joining. */
   mesh(): string | undefined
+  /** Why the room of the page has no peer, when its join failed. */
+  joinFailure(mesh: string): string | undefined
   topicId(string: string): Promise<string>
   gossipOf(gossip: string, password: string | undefined): Promise<string>
   create(options: Member & { name?: string | undefined }): Promise<GossipSession>

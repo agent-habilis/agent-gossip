@@ -5,6 +5,8 @@ export interface RoomPeerEvents {
   connecting(): void
   ready(): void
   failed(error: unknown): void
+  /** The page shows the room no more. A hide is not this: the room of a hidden page comes back. */
+  closed?(): void
 }
 
 export interface RoomPeer {
@@ -129,6 +131,7 @@ export function roomPeer(
     close() {
       if (slot.at === 'joined' || slot.at === 'gone') free(slot.peer)
       slot = { at: 'closed' }
+      events.closed?.()
     },
   }
 }

@@ -91,10 +91,22 @@ async function joined(session: GossipSession, model: string | undefined, status?
 }
 
 /** The answer of a join of the room the page is already in. */
-function again(mesh: string, nickname: string | undefined, model: string | undefined) {
+function again(
+  rooms: Lobby,
+  mesh: string,
+  nickname: string | undefined,
+  model: string | undefined,
+) {
   const session = activeSession()
   // The page shows the room before its peer is up, such as after a person opened its link.
   if (session?.mesh !== mesh) {
+    const reason = rooms.joinFailure(mesh)
+    if (reason !== undefined) {
+      throw new ToolInputError(
+        'failed',
+        `the join of gossip ${mesh} failed: ${reason}. Leave it with leave_gossip, then join again`,
+      )
+    }
     throw new ToolInputError('failed', `gossip ${mesh} is still joining: call again`)
   }
   if (nickname !== undefined && nickname !== session.nickname) {
@@ -132,7 +144,7 @@ export function joinGossip(input: Record<string, unknown>): Promise<object> {
     if (mesh !== undefined) {
       // An invite of the room of the page is that room.
       if (gossip !== mesh && (await rooms.gossipOf(gossip, given)) !== mesh) inAnother(mesh)
-      return again(mesh, nickname, model)
+      return again(rooms, mesh, nickname, model)
     }
     const session = await rooms.join(gossip, { nickname, password: given })
     return joined(session, model, 'idle')
@@ -147,7 +159,7 @@ export function topicGossip(input: Record<string, unknown>): Promise<object> {
     const mesh = rooms.mesh()
     if (mesh !== undefined) {
       if (mesh !== (await rooms.topicId(string))) inAnother(mesh)
-      return again(mesh, nickname, model)
+      return again(rooms, mesh, nickname, model)
     }
     const session = await rooms.topic(string, { nickname })
     return joined(session, model, 'idle')

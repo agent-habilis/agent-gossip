@@ -4,10 +4,10 @@ import { component, disposable, interval, keyed, signal, timeout } from 'visage-
 import { Chrome } from '../../components/Chrome/index.tsx'
 import { Centered } from '../../components/Centered/index.tsx'
 import { Connecting } from '../../components/Connecting/index.tsx'
-import { joinMesh } from '../../lib/mesh.ts'
+import { forgetPassword, joinMesh } from '../../lib/mesh.ts'
 import { appendMessages } from '../../lib/messageLog.ts'
 import { roomPeer } from '../../lib/roomPeer.ts'
-import { meshUrl } from '../../lib/route.ts'
+import { meshUrl, noteJoinFailure } from '../../lib/route.ts'
 import type { GossipMessage, RosterPeer } from '../../lib/agentTools/session.ts'
 
 type Phase =
@@ -42,13 +42,19 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
   let rosterJson = ''
 
   const room = roomPeer((kept) => joinMesh(mesh, { nickname: kept ?? nickname }), {
-    connecting: () => (state.value = { phase: 'connecting' }),
+    connecting: () => {
+      noteJoinFailure(mesh, undefined)
+      state.value = { phase: 'connecting' }
+    },
     ready: () => (state.value = { phase: 'ready' }),
     failed: (error) => {
-      state.value = {
-        phase: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
-      }
+      const reason = error instanceof Error ? error.message : String(error)
+      noteJoinFailure(mesh, reason)
+      state.value = { phase: 'failed', reason }
+    },
+    closed: () => {
+      noteJoinFailure(mesh, undefined)
+      forgetPassword(mesh)
     },
   })
 
