@@ -616,13 +616,13 @@ mod tests {
     use visage_tui::{Signal, Step};
 
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
-    use crate::graph::PEER;
+    use crate::graph::{CHAT, PEER};
     use crate::layout::{Card, Label, Layout, Route, label_columns, label_rows};
     use crate::mock::{self, Mock};
     use crate::pane::Pane;
     use crate::panels::{state_text, tasks_of};
     use crate::source::Source;
-    use crate::topology::{Event as LogEvent, Link, Path, Place, Topology};
+    use crate::topology::{Computer, Event as LogEvent, Link, Path, Place, Topology};
 
     /// The screen of the mock at `step` of its story, with its first gossip.
     fn shown_at(step: i32) -> Shown {
@@ -2356,6 +2356,145 @@ mod tests {
         shown.set_selected(Some(3));
         shown.show_full(Some(Kind::Tasks));
         assert_eq!(places(&shown, size), kept, "another box fills the window");
+    }
+
+    const KINDS: [(Computer, char); 5] = [
+        (Computer::Laptop, '\u{f0322}'),
+        (Computer::Desktop, '\u{f01c4}'),
+        (Computer::Mini, '\u{f099f}'),
+        (Computer::Tower, '\u{f01c5}'),
+        (Computer::Server, '\u{f048b}'),
+    ];
+    const UNKNOWN_COMPUTER: char = '\u{f0379}';
+
+    /// The mock with peer 1 selected, each link a `udp` one of `place`, and each computer of
+    /// `kind`.
+    fn drawn_with(place: Option<Place>, kind: Option<Computer>) -> Shown {
+        let shown = shown_at(60);
+        let mut topology = mock::at(60, 9);
+        for link in &mut topology.links {
+            link.path = Path::Udp;
+            link.place = place;
+        }
+        for peer in &mut topology.peers {
+            peer.computer = kind;
+        }
+        put(&shown, topology);
+        shown.set_selected(Some(1));
+        shown
+    }
+
+    /// The rows of the first box that names a `udp` link, from its top to its bottom, cut to its
+    /// columns.
+    fn udp_box(shown: &Shown) -> Vec<String> {
+        let rows: Vec<Vec<char>> = frame(shown, (150, 60))
+            .iter()
+            .map(|row| row.chars().collect())
+            .collect();
+        let name: Vec<char> = "\u{f0318} udp".chars().collect();
+        let (row, column) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(row, cells)| {
+                let column = cells.windows(name.len()).position(|part| part == name)?;
+                Some((row, column))
+            })
+            .expect("the selected peer has a link with a box");
+        let left = column - 1;
+        let top = &rows[row - 1];
+        let right = (column..top.len())
+            .find(|&at| top[at] == '╮')
+            .expect("a box has a right corner");
+        let cut = |cells: &Vec<char>| -> String {
+            let part = cells.iter().skip(left).take(right - left + 1);
+            part.collect()
+        };
+        let mut lines = vec![cut(top)];
+        for cells in &rows[row..] {
+            let line = cut(cells);
+            let is_bottom = line.starts_with('╰');
+            lines.push(line);
+            if is_bottom {
+                break;
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn a_link_with_a_place_has_a_box_of_4_rows_that_names_it() {
+        let places = [
+            (Place::Network, '\u{f0317}', "network"),
+            (Place::Internet, '\u{f01e7}', "internet"),
+        ];
+        let local = KINDS
+            .iter()
+            .map(|&(kind, icon)| (Place::Local, Some(kind), icon, "local"));
+        let unknown = [(Place::Local, None, UNKNOWN_COMPUTER, "local")];
+        let far = places
+            .iter()
+            .map(|&(place, icon, word)| (place, None, icon, word));
+        for (place, kind, icon, word) in local.chain(unknown).chain(far) {
+            let lines = udp_box(&drawn_with(Some(place), kind));
+            assert_eq!(lines.len(), 4, "{word} {kind:?}: {lines:#?}");
+            let told = format!("{icon} {word}");
+            assert!(lines[2].contains(&told), "{told}: {lines:#?}");
+        }
+    }
+
+    #[test]
+    fn a_link_with_no_place_has_a_box_of_3_rows() {
+        let lines = udp_box(&drawn_with(None, Some(Computer::Mini)));
+        assert_eq!(lines.len(), 3, "no row is kept for a place: {lines:#?}");
+    }
+
+    #[test]
+    fn a_card_shows_the_icon_of_a_known_computer_and_an_observer_shows_none() {
+        let size = (150, 60);
+        let icons_of = |shown: &Shown, peer: usize| -> Vec<char> {
+            let card = card_of(shown, size, peer);
+            let cell = |value: i32| usize::try_from(value).expect("a card is on the screen");
+            let rows = frame(shown, size);
+            let rows = rows.iter().skip(cell(card.top)).take(cell(card.height));
+            let inside = rows.flat_map(|row| {
+                let cells = row.chars().skip(cell(card.left));
+                cells.take(cell(card.width))
+            });
+            let known = |found: &char| {
+                *found == UNKNOWN_COMPUTER || KINDS.iter().any(|(_, icon)| icon == found)
+            };
+            inside.filter(known).collect()
+        };
+        for (kind, icon) in KINDS {
+            let shown = drawn_with(None, Some(kind));
+            assert_eq!(icons_of(&shown, 1), [icon], "{kind:?}");
+            assert_eq!(icons_of(&shown, 0), [], "the observer is on no computer");
+        }
+        assert_eq!(
+            icons_of(&drawn_with(None, None), 1),
+            [],
+            "an unknown kind takes no cell of a card"
+        );
+    }
+
+    #[test]
+    fn the_title_has_the_icon_of_the_visibility() {
+        let cases = [
+            (Some(Place::Local), Some(Computer::Mini), '\u{f099f}'),
+            (Some(Place::Local), None, UNKNOWN_COMPUTER),
+            (Some(Place::Network), Some(Computer::Mini), '\u{f0317}'),
+            (Some(Place::Internet), Some(Computer::Mini), '\u{f01e7}'),
+            (None, Some(Computer::Mini), CHAT),
+        ];
+        for (visibility, kind, icon) in cases {
+            let shown = drawn_with(None, kind);
+            let mut topology = (*shown.topology.get()).clone();
+            topology.visibility = visibility;
+            put(&shown, topology);
+            let title = frame(&shown, (150, 60)).swap_remove(0);
+            let wanted = format!("{icon} #misty-harbor");
+            assert!(title.contains(&wanted), "{visibility:?} {kind:?}: {title}");
+        }
     }
 
     #[test]
