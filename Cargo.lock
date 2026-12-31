@@ -79,6 +79,7 @@ dependencies = [
  "hyper-util",
  "include_dir",
  "insta",
+ "js-sys",
  "mimalloc",
  "n0-future",
  "netwatch",
@@ -95,6 +96,8 @@ dependencies = [
  "unicode-width",
  "uuid",
  "vergen-gitcl",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

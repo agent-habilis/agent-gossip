@@ -19,6 +19,8 @@ use crate::a2a::broadcast_params::{
     BroadcastParams, ChatFrameParams, OutboundPart, ShardSeries, addressee_name, build_msg,
     send_msg_part,
 };
+#[cfg(not(feature = "host"))]
+use crate::a2a::next_macrotask::next_macrotask;
 use crate::a2a::rpc_error::RpcError;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::{ipc_command, status_update_params, tuning};
@@ -55,12 +57,12 @@ fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
 }
 
 /// All the tasks of a tab are microtasks of 1 thread, so the page paints between 2 batches only
-/// when the request for the next one goes through a timer.
+/// when the request for the next one goes through a macrotask.
 #[cfg(not(feature = "host"))]
 fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
     let wake = wake.clone();
     n0_future::task::spawn(async move {
-        n0_future::time::sleep(std::time::Duration::ZERO).await;
+        next_macrotask().await;
         let _ = wake.send(SessionRequest::NextBatch).await;
     });
 }

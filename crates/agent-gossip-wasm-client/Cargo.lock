@@ -51,6 +51,7 @@ dependencies = [
  "getrandom 0.4.3",
  "habilis-network",
  "habilis-network-browser-tokio",
+ "js-sys",
  "mimalloc",
  "n0-future",
  "rand 0.9.5",
@@ -61,6 +62,8 @@ dependencies = [
  "unicode-width",
  "uuid",
  "vergen-gitcl",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

@@ -21,6 +21,8 @@ mod frame_payload_error;
 pub(crate) mod ipc_command;
 pub(crate) mod leg_tally;
 mod model;
+#[cfg(not(feature = "host"))]
+mod next_macrotask;
 pub(crate) mod node;
 #[cfg(any(test, not(feature = "host")))]
 pub(crate) mod page_reply;
