@@ -109,12 +109,23 @@ enum ContentKind {
     Question,
 }
 
+/// An end that I learned from no leg of W and from no cancel of its own agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndOfI {
+    Timeout,
+    AnswerOfW,
+}
+
 struct Content {
     marker: String,
     from: usize,
     kind: ContentKind,
     refused: bool,
     arrived_after_goodbye: bool,
+    /// I had reaped the record of the task when this content arrived.
+    arrived_after_reap: bool,
+    /// What had ended the task at I when this content arrived.
+    arrived_after_end: Option<EndOfI>,
 }
 
 /// 1 frame whose order against a cancel matters. The times are places in 1 order of all sends and
@@ -195,6 +206,8 @@ struct World {
     frames: u32,
     diverged_at: usize,
     ended: [Option<TaskState>; 2],
+    /// The place of the arrival at W of the cancel that the timeout of I sent.
+    timeout_cancel_at: Option<u32>,
     rough: bool,
     brief_answer: BriefAnswer,
     /// The place of the arrival of the brief at W, in the order of the legs.
@@ -238,6 +251,7 @@ impl World {
             frames: 0,
             diverged_at: 0,
             ended: [None, None],
+            timeout_cancel_at: None,
             rough: false,
             brief_answer: BriefAnswer::NotSent,
             brief_at: None,
@@ -329,7 +343,7 @@ impl World {
             }
             self.frames += 1;
             frame.name = format!("f{}", self.frames);
-            if side == WORKER && tag.contains("resp") && self.brief_answer == BriefAnswer::NotSent {
+            if side == WORKER && cause == "on f1" && self.brief_answer == BriefAnswer::NotSent {
                 self.brief_answer = BriefAnswer::Sent;
                 frame.brief_answer = true;
             }
@@ -506,6 +520,8 @@ impl World {
                 kind,
                 refused: false,
                 arrived_after_goodbye: false,
+                arrived_after_reap: false,
+                arrived_after_end: None,
             });
             self.contents.len() - 1
         });
@@ -703,6 +719,14 @@ impl World {
         let bytes = frame.bytes.take().expect("the caller picks from carried()");
         let (to, name, sent_at) = (1 - frame.from, frame.name.clone(), frame.sent_at);
         self.count("fate: arrives");
+        if to == WORKER
+            && self.flight[index].leg.is_none()
+            && tag_of(&bytes).contains("req")
+            && self.timed_out_and_canceled(INITIATOR)
+        {
+            self.order += 1;
+            self.timeout_cancel_at.get_or_insert(self.order);
+        }
         // the first frame of a run is the brief
         if name == "f1" {
             self.order += 1;
@@ -730,6 +754,22 @@ impl World {
                 let kind = self.contents[content].kind;
                 self.count(format!("after the goodbye: a {kind:?} arrives"));
             }
+        }
+        if to == INITIATOR
+            && let Some(content) = self.flight[index]
+                .leg
+                .and_then(|leg| self.legs[leg].content)
+            && let Some(task_id) = &self.task
+        {
+            let app = &self.members[INITIATOR].app;
+            self.contents[content].arrived_after_reap =
+                !app.tasks.contains_key(task_id) && app.closed_tasks.get(task_id).is_some();
+        }
+        if to == INITIATOR
+            && let Some(leg) = self.flight[index].leg
+            && let Some(content) = self.legs[leg].content
+        {
+            self.contents[content].arrived_after_end = self.end_of_i_before(leg);
         }
         self.line(&format!("net {name} arrives at {}", SIDES[to]));
         self.receive(to, bytes, sent_at).await;

@@ -34,6 +34,7 @@ fn run_fixed(list: &[Event]) -> World {
 }
 
 // Fails when the 2 sides agree after this list: then delete the mark with it.
+// The cancel PR removes the mark.
 #[test]
 fn a_cancel_crosses_an_end() {
     let world = run_fixed(&[
@@ -60,6 +61,7 @@ fn a_cancel_crosses_an_end() {
 
 // Fails when the result reaches an agent or one of them is told: then delete the mark with it.
 // Fails when the 2 sides agree after this list: then delete the mark with it.
+// The cancel PR removes the mark.
 #[test]
 fn a_lost_cancel_meets_an_end() {
     let world = run_fixed(&[
@@ -90,6 +92,7 @@ fn a_lost_cancel_meets_an_end() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
+// The cancel PR removes the mark.
 #[test]
 fn a_lost_cancel_meets_content() {
     let world = run_fixed(&[
@@ -131,6 +134,7 @@ fn approval_then_silence(then: &[Event]) -> World {
     run_fixed(&list)
 }
 
+// The approved-task PR removes the mark.
 #[test]
 fn an_approved_task_meets_the_timeout_after_an_unconfirmed_approval_arrived() {
     let world = approval_then_silence(&[Event::Arrive(0), Event::Verdict(3, Verdict::Unconfirmed)]);
@@ -153,6 +157,7 @@ fn an_approved_task_meets_the_timeout_after_an_unconfirmed_approval_arrived() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
+// The approved-task PR removes the mark.
 #[test]
 fn an_approved_task_meets_the_timeout() {
     let world = run_fixed(&[
@@ -173,6 +178,7 @@ fn an_approved_task_meets_the_timeout() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
+// The cancel PR removes the mark.
 #[test]
 fn a_cancel_follows_an_approval() {
     let world = run_fixed(&[
@@ -202,6 +208,7 @@ fn a_cancel_follows_an_approval() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
+// The cancel PR removes the mark.
 fn timeout_cancel_crosses(act: Act, worker_leaves: bool) {
     let mut list = vec![
         Event::Arrive(0),
@@ -489,6 +496,7 @@ fn open_lost_answer_to_the_brief_and_w_leaves() {
     lost_answer_to_the_brief(&[Event::Goodbye(WORKER), Event::Time(121)]);
 }
 
+// The cancel PR removes the mark.
 #[test]
 fn a_cancel_crosses_content() {
     let world = run_fixed(&[
@@ -802,6 +810,7 @@ fn an_end_behind_an_unconfirmed_leg_is_refused_with_an_error() {
 // W asks and leaves before its answer to the brief reaches I: the call of the brief fails, and I
 // drops the record although it heard the question.
 // Fails when I keeps the record after this list: then delete the mark with it.
+// The cancel PR removes the mark.
 #[test]
 fn a_late_answer_to_the_brief_drops_a_heard_task() {
     let world = run_fixed(&[
@@ -923,6 +932,7 @@ fn order_result_then_follow_up() {
 }
 
 // The lists with the goodbye first fail when the text reaches the agent of I: then delete the mark.
+// The cancel PR removes the mark.
 fn last_frame(act: Act, overtaken: bool) {
     let mut list = vec![Event::Arrive(0), Event::Arrive(0), Event::Agent(act)];
     if !overtaken {
@@ -1010,6 +1020,7 @@ fn a_last_frame_before_the_goodbye_worker_cancel() {
 /// The mirror of `last_frame`: the initiator sends its last frame and leaves. These lists print what
 /// W holds and hears; they assert nothing yet.
 // The lists with the goodbye first fail when the text reaches the agent of W: then delete the mark.
+// The cancel PR removes the mark.
 fn last_of_initiator(before: Option<Act>, act: Act, overtaken: bool, mark: &str) {
     let mut list = vec![Event::Arrive(0), Event::Arrive(0)];
     if let Some(before) = before {
@@ -1042,6 +1053,7 @@ fn last_of_initiator(before: Option<Act>, act: Act, overtaken: bool, mark: &str)
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
+// The cancel PR removes the mark.
 #[test]
 fn a_goodbye_overtakes_an_approval() {
     last_of_initiator(
@@ -1308,4 +1320,384 @@ fn a_follow_up_that_overtakes_the_brief_is_refused_with_a_word() {
             .any(|(_, line)| line.starts_with("error FollowUp")),
         "a refusal with no word would be a silent loss"
     );
+}
+
+/// A content of W that its own end overtakes: I never hears it.
+fn content_behind_an_end(content: Act, end: Act, mark: &str) {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(content),
+        Event::Agent(end),
+        Event::Arrive(1),
+        Event::Arrive(0),
+    ]);
+    let log = &world.members[INITIATOR].log;
+    assert!(
+        !log.iter().any(|(_, line)| line.contains("content-3")),
+        "a {content:?} behind the end is heard now"
+    );
+    assert!(
+        world.seen.contains_key(&format!("known: {mark}")),
+        "a list that misses its case proves nothing about the mark"
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+// Fails when I hears the result after this list: then delete the mark with it.
+// The cancel PR removes it.
+#[test]
+fn an_end_of_the_worker_overtakes_its_result() {
+    content_behind_an_end(
+        Act::Result,
+        Act::WorkerCancel,
+        "an_end_of_the_worker_overtakes_its_result",
+    );
+}
+
+// Fails when I hears the question after this list: then delete the mark with it.
+// The late-question PR removes it.
+#[test]
+fn an_end_of_the_worker_overtakes_its_question() {
+    content_behind_an_end(
+        Act::Question,
+        Act::Failed,
+        "an_end_of_the_worker_overtakes_its_question",
+    );
+}
+
+// Fails when I hears the result after this list: then delete the mark with it.
+// The cancel PR removes it.
+#[test]
+fn a_cancel_overtakes_the_brief() {
+    let world = run_fixed(&[
+        Event::Agent(Act::Cancel),
+        Event::Arrive(1),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+    ]);
+    assert_eq!(
+        world.state(INITIATOR),
+        Some(TaskState::Canceled),
+        "the mark is for a canceled task"
+    );
+    assert!(
+        world
+            .seen
+            .contains_key("known: a_cancel_overtakes_the_brief"),
+        "a list that misses its case proves nothing about the mark"
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+// Fails when I hears the question after this list: then delete the mark with it.
+// No repair removes it.
+#[test]
+fn a_question_arrives_after_the_record_is_reaped() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Question),
+        Event::Agent(Act::Failed),
+        Event::Arrive(1),
+        // W must not see its question fail: a content that failed for its sender is not judged.
+        Event::Verdict(2, Verdict::Delivered),
+        Event::Verdict(2, Verdict::Delivered),
+        Event::Time(86_400),
+        Event::Arrive(0),
+    ]);
+    let log = &world.members[INITIATOR].log;
+    assert!(
+        !log.iter().any(|(_, line)| line.contains("content-3")),
+        "a question behind the reaped record is heard now"
+    );
+    let known = "known: a_question_arrives_after_the_record_is_reaped";
+    assert!(
+        world.seen.contains_key(known),
+        "a list that misses its case proves nothing about the mark"
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+// Fails when W hears the first follow-up after this list: then delete the mark with it.
+// The late-question PR removes it.
+#[test]
+fn a_later_follow_up_overtakes_a_follow_up() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::FollowUp),
+        Event::Agent(Act::FollowUp),
+        Event::Arrive(1),
+        Event::Arrive(0),
+    ]);
+    let heard = |side: usize, wanted: &str| {
+        let log = &world.members[side].log;
+        log.iter().any(|(_, line)| line.contains(wanted))
+    };
+    assert!(
+        !heard(WORKER, "content-3"),
+        "the first follow-up is heard now"
+    );
+    assert!(
+        !heard(INITIATOR, "error FollowUp"),
+        "I is told now: {:#?}",
+        world.trace
+    );
+    let known = "known: a_later_follow_up_overtakes_a_follow_up";
+    assert!(
+        world.seen.contains_key(known),
+        "a list that misses its case proves nothing about the mark"
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+// Fails when I hears the end after this list: then delete the mark with it.
+// The cancel PR removes the mark.
+#[test]
+fn a_cancel_crosses_an_end_and_both_hold_canceled() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Cancel),
+        Event::Agent(Act::Failed),
+        Event::Arrive(0),
+    ]);
+    assert_eq!(
+        world.state(WORKER),
+        Some(TaskState::Canceled),
+        "the mark is for this end of W"
+    );
+    assert!(
+        world.seen.contains_key("known: a_cancel_crosses_an_end"),
+        "a list that misses its case proves nothing about the mark"
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_a_content_that_arrived_is_not_excused_by_a_doubt() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+    ]);
+    let marker = world.contents[0].marker.clone();
+    let log = &mut world.members[INITIATOR].log;
+    log.retain(|(_, line)| !line.contains(&marker));
+    log.push((0, "task_gap".to_owned()));
+    world.judge(true);
+    assert!(
+        world.violations.iter().any(|found| found.rule == 2),
+        "{:?}",
+        world.violations
+    );
+}
+
+#[test]
+fn rule_two_ends_that_arrived_are_not_excused_by_a_doubt() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Failed),
+        Event::Arrive(0),
+    ]);
+    world.members[INITIATOR].log.push((0, "confirm".to_owned()));
+    world.diverged_at = 0;
+    let states = [Some(TaskState::Completed), Some(TaskState::Failed)];
+    assert!(
+        !world.someone_behind_was_told(states),
+        "the failed end arrived"
+    );
+}
+
+#[test]
+fn rule_a_timeout_cancel_crosses_only_an_end_that_left_before_it_arrived() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Agent(Act::Failed),
+        Event::Time(300),
+        Event::Arrive(0),
+        Event::Arrive(0),
+    ]);
+    let states = [world.state(INITIATOR), world.state(WORKER)];
+    let mark = Some("a_timeout_cancel_crosses_an_end");
+    assert_eq!(world.known_end_of_i(states), mark, "the 2 frames crossed");
+    world.timeout_cancel_at = Some(0);
+    assert_eq!(
+        world.known_end_of_i(states),
+        None,
+        "W ended after the cancel arrived"
+    );
+}
+
+#[test]
+fn rule_a_cancel_before_the_brief_excuses_no_open_worker_that_was_heard() {
+    let world = run_fixed(&[
+        Event::Agent(Act::Cancel),
+        Event::Arrive(1),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+    ]);
+    let states = |worker| [Some(TaskState::Canceled), Some(worker)];
+    assert!(
+        world.cancel_overtook_the_brief(states(TaskState::Failed)),
+        "W ended"
+    );
+    assert!(
+        !world.cancel_overtook_the_brief(states(TaskState::Working)),
+        "a result of W arrived after the cancel"
+    );
+}
+
+#[test]
+fn rule_a_crossing_explains_only_the_end_that_w_holds() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Agent(Act::Failed),
+        Event::Agent(Act::Cancel),
+    ]);
+    let states = |worker| [Some(TaskState::Canceled), Some(worker)];
+    assert!(
+        world.crossing_explains(states(TaskState::Failed)),
+        "they crossed"
+    );
+    assert!(
+        !world.crossing_explains(states(TaskState::Rejected)),
+        "no rejected end crossed"
+    );
+}
+
+#[test]
+fn rule_a_beat_of_w_proves_that_i_must_hold_the_record() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::CheckIn),
+        Event::Arrive(0),
+    ]);
+    for content in &mut world.contents {
+        content.marker = "not heard".to_owned();
+    }
+    let states = [None, Some(TaskState::Working)];
+    assert!(
+        world.judge_dropped(states, &mut BTreeSet::new()),
+        "only a beat of W arrived, and it proves the brief"
+    );
+}
+
+/// 1 list of 1 mark: it must meet the mark, and nothing else may be wrong.
+fn meets(mark: &str, list: &[Event]) -> World {
+    let world = run_fixed(list);
+    assert!(
+        world.seen.contains_key(&format!("known: {mark}")),
+        "a list that misses its case proves nothing about the mark: {:#?} {:#?}",
+        world.trace,
+        world.members[INITIATOR].log
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    world
+}
+
+// Fails when the sides agree after this list: then delete the mark with it.
+// The cancel PR removes the mark for an end that is lost or that comes after I reaped the record.
+#[test]
+fn a_cancel_meets_a_lost_end() {
+    let world = meets(
+        "a_cancel_meets_a_lost_end",
+        &[
+            Event::Arrive(0),
+            Event::Arrive(0),
+            Event::Agent(Act::Completed),
+            Event::Lose(0),
+            Event::Agent(Act::Cancel),
+        ],
+    );
+    assert_eq!(
+        world.state(WORKER),
+        Some(TaskState::Completed),
+        "the mark is for 2 different ends"
+    );
+}
+
+// Fails when I hears the result after this list: then delete the mark with it.
+// The cancel PR removes the mark for a result, an end and a question, until I reaps the record.
+#[test]
+fn a_content_of_w_arrives_after_the_timeout_of_i() {
+    meets(
+        "a_content_of_w_arrives_after_the_timeout_of_i",
+        &[
+            Event::Arrive(0),
+            Event::Arrive(0),
+            Event::Agent(Act::Result),
+            Event::Verdict(2, Verdict::Delivered),
+            Event::Time(300),
+        ],
+    );
+}
+
+// Fails when I hears the result after this list: then delete the mark with it.
+// The cancel PR removes the mark: the answer shows the task canceled at I.
+#[test]
+fn an_answer_of_w_overtakes_its_result() {
+    meets(
+        "an_answer_of_w_overtakes_its_result",
+        &[
+            Event::Arrive(0),
+            Event::Arrive(0),
+            Event::Agent(Act::Result),
+            Event::Agent(Act::WorkerCancel),
+            Event::Verdict(3, Verdict::Delivered),
+            Event::Agent(Act::FollowUp),
+            Event::Arrive(2),
+            Event::Arrive(2),
+            Event::Arrive(0),
+        ],
+    );
+}
+
+// Fails when W hears the follow-up after this list: then delete the mark with it.
+// Quiet by design: no repair removes the mark.
+#[test]
+fn a_late_follow_up_meets_an_ended_task() {
+    meets(
+        "a_late_follow_up_meets_an_ended_task",
+        &[
+            Event::Arrive(0),
+            Event::Arrive(0),
+            // the end waits behind this result, which has no verdict
+            Event::Agent(Act::Result),
+            Event::Agent(Act::FollowUp),
+            Event::Agent(Act::WorkerCancel),
+            Event::Verdict(4, Verdict::Delivered),
+            Event::Arrive(1),
+        ],
+    );
+}
+
+#[test]
+fn an_approval_behind_a_question_is_refused_with_a_word() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        // a change request crosses the result, so W may ask while I reviews the old result
+        Event::Agent(Act::FollowUp),
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Question),
+        Event::Agent(Act::Approve),
+        Event::Arrive(2),
+    ]);
+    assert!(
+        world.members[INITIATOR]
+            .log
+            .iter()
+            .any(|(_, line)| line.starts_with("error Approve")),
+        "a refusal with no word would be a silent loss: {:#?} {:#?}",
+        world.trace,
+        world.members[INITIATOR].log
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
