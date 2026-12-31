@@ -5,7 +5,7 @@ use habilis_network::embed::IpcRequest;
 use habilis_network::embed::{
     AppClass, EventLoopState, HandlerCtx, InboundApp, NodeApp, NodeDriver,
 };
-use habilis_network::ops::Delivered;
+use habilis_network::ops::{Delivered, SendVerdict};
 use habilis_network::protocol::messages::{Authored, Verified};
 use habilis_network::protocol::reassembly::RepairTicket;
 use habilis_network::protocol::{
@@ -1125,47 +1125,53 @@ async fn serve_shards(
         total,
     };
     if app.serves.ask(asked, frames, Instant::now()) {
-        send_next_shard(requester, &ask.group, app, state).await;
+        send_shards(requester, &ask.group, app, state).await;
     }
 }
 
-/// Send 1 shard that `peer` waits for. The turn for the next one is asked for when this one is off
-/// this node, so 1 send at a time runs for each peer and group.
-pub(crate) async fn send_next_shard(
+/// Send what `peer` waits for, as far as its window goes. The end of each send asks for more.
+pub(crate) async fn send_shards(
     peer: AuthorKey,
     group: &ShardGroup,
     app: &mut A2aApp,
     state: &mut EventLoopState,
 ) {
-    let Some(message) = app.serves.next(peer, group, Instant::now()) else {
-        return;
-    };
     let Some(wake) = app.serve_wake.clone() else {
-        app.serves.stop(peer, group);
         return;
     };
-    let pending = match habilis_network::ops::deliver_to(&peer, &message, state).await {
-        Ok(Delivered::Pending(pending)) => Some(pending),
-        Ok(_) => None,
-        Err(error) => {
-            // The requester asks again.
-            tracing::debug!(target: "agent_gossip::a2a", %group, %peer, %error, "shard not sent");
-            app.serves.stop(peer, group);
-            return;
-        }
-    };
-    #[cfg(feature = "adversarial")]
-    app.note_shards_resent(1);
-    let turn = SessionRequest::Queue(QueueTurn::ServeShard {
-        peer,
-        group: group.clone(),
-    });
-    n0_future::task::spawn(async move {
-        if let Some(pending) = pending {
-            let _ = pending.await;
-        }
-        let _ = wake.send(turn).await;
-    });
+    while let Some((index, message)) = app.serves.next(peer, group, Instant::now()) {
+        let pending = match habilis_network::ops::deliver_to(&peer, &message, state).await {
+            Ok(Delivered::Pending(pending)) => Some(pending),
+            Ok(_) => None,
+            Err(error) => {
+                // The requester asks again.
+                tracing::debug!(target: "agent_gossip::a2a", %group, %peer, %error, "shard not sent");
+                app.serves.ended(peer, group, (index, false));
+                app.serves.stop(peer, group);
+                return;
+            }
+        };
+        #[cfg(feature = "adversarial")]
+        app.note_shards_resent(1);
+        let Some(pending) = pending else {
+            app.serves.ended(peer, group, (index, true));
+            continue;
+        };
+        let (wake, group) = (wake.clone(), group.clone());
+        n0_future::task::spawn(async move {
+            let taken = match pending.await {
+                Ok(SendVerdict::Delivered | SendVerdict::Unconfirmed(_)) => true,
+                Ok(SendVerdict::NotDelivered(_)) | Err(_) => false,
+            };
+            let turn = SessionRequest::Queue(QueueTurn::ServeShard {
+                peer,
+                group,
+                index,
+                taken,
+            });
+            let _ = wake.send(turn).await;
+        });
+    }
 }
 
 /// Refusal for an offer the registry has no room for, or `None` to admit.

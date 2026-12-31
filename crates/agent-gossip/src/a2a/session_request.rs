@@ -38,7 +38,13 @@ pub(crate) enum QueueTurn {
     /// The room for the next broadcast changed while the queue waited for it.
     RoomChanged,
     /// The last shard that `peer` asked for is off: the next one is due.
-    ServeShard { peer: AuthorKey, group: ShardGroup },
+    ServeShard {
+        peer: AuthorKey,
+        group: ShardGroup,
+        index: u32,
+        /// Whether the peer took the shard.
+        taken: bool,
+    },
     /// A look at the body that settles is due.
     Settle,
 }

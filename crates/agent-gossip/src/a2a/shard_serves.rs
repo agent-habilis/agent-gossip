@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use habilis_network::protocol::{AuthorKey, ShardGroup};
@@ -8,23 +8,27 @@ use habilis_network::util::clock::Instant;
 /// leaves before the last burst is all there.
 const RECENT: Duration = Duration::from_secs(2);
 
+/// The sends in flight for 1 peer and group. A directed send takes about 2 round trips, so this
+/// is how many shards go in that time, and QUIC paces the bytes.
+const WINDOW: usize = 64;
+
 /// How many times 1 peer can get each shard of 1 group.
 const COPIES_PER_PEER: u32 = 4;
 
 /// The peer and group pairs that are served at once. With [`COPIES_PER_PEER`] this is the most
 /// that hostile peers can make this node send: each pair, the whole group 4 times, only while the
-/// group is cached, and 1 shard in flight per pair. An ask of 1 pair more is refused.
+/// group is cached, and [`WINDOW`] shards in flight per pair. An ask of 1 pair more is refused.
 const CAP: usize = 128;
 
 /// What 1 peer still gets of 1 group.
 struct Serve<F> {
     /// At most the 256 shards of the last ask.
     waiting: VecDeque<(u32, F)>,
-    /// When each shard of the last [`RECENT`] went.
+    /// When each shard of the last [`RECENT`] went, without those that the peer refused.
     sent: HashMap<u32, Instant>,
     total_sent: u32,
-    /// 1 shard is on its way, and its end asks for the next.
-    in_flight: bool,
+    /// The shards on their way, at most [`WINDOW`]. The end of each asks for the next.
+    flying: HashSet<u32>,
 }
 
 /// Who asked, and for which group of how many shards.
@@ -49,8 +53,8 @@ impl<F> Default for ShardServes<F> {
 }
 
 impl<F> ShardServes<F> {
-    /// `frames` with their shard indexes replace what waited for this peer and group. Returns
-    /// whether the caller has to start the sender.
+    /// `frames` with their shard indexes replace what waited for this peer and group, not what is
+    /// on its way. Returns whether the caller has to send.
     pub(crate) fn ask(
         &mut self,
         asked: Asked<'_>,
@@ -66,7 +70,7 @@ impl<F> ShardServes<F> {
             waiting: VecDeque::new(),
             sent: HashMap::new(),
             total_sent: 0,
-            in_flight: false,
+            flying: HashSet::new(),
         });
         serve
             .sent
@@ -76,20 +80,44 @@ impl<F> ShardServes<F> {
             .saturating_sub(serve.total_sent);
         let fresh = frames
             .into_iter()
-            .filter(|(index, _)| !serve.sent.contains_key(index));
+            .filter(|(index, _)| !serve.sent.contains_key(index) && !serve.flying.contains(index));
         serve.waiting = fresh.take(left as usize).collect();
-        !serve.in_flight && !serve.waiting.is_empty()
+        serve.flying.len() < WINDOW && !serve.waiting.is_empty()
     }
 
-    /// The next shard for `peer`, which is now in flight. `None` leaves the sender stopped.
-    pub(crate) fn next(&mut self, peer: AuthorKey, group: &ShardGroup, now: Instant) -> Option<F> {
+    /// The next shard for `peer` with its index, which is now in flight. `None` when the window
+    /// is full or nothing waits.
+    pub(crate) fn next(
+        &mut self,
+        peer: AuthorKey,
+        group: &ShardGroup,
+        now: Instant,
+    ) -> Option<(u32, F)> {
         let serve = self.serves.get_mut(&(peer, group.clone()))?;
-        let next = serve.waiting.pop_front();
-        serve.in_flight = next.is_some();
-        let (index, frame) = next?;
+        if serve.flying.len() >= WINDOW {
+            return None;
+        }
+        let (index, frame) = serve.waiting.pop_front()?;
+        serve.flying.insert(index);
         serve.sent.insert(index, now);
         serve.total_sent += 1;
-        Some(frame)
+        Some((index, frame))
+    }
+
+    /// The send of shard `index` ended. One that the peer did not take can be asked for at once.
+    /// It still counts as one of its copies, or a peer that refuses all could ask without end.
+    pub(crate) fn ended(
+        &mut self,
+        peer: AuthorKey,
+        group: &ShardGroup,
+        (index, taken): (u32, bool),
+    ) {
+        if let Some(serve) = self.serves.get_mut(&(peer, group.clone()))
+            && serve.flying.remove(&index)
+            && !taken
+        {
+            serve.sent.remove(&index);
+        }
     }
 
     /// Nothing more goes to `peer` until it asks again: a send could not start, or it said that
@@ -97,7 +125,6 @@ impl<F> ShardServes<F> {
     pub(crate) fn stop(&mut self, peer: AuthorKey, group: &ShardGroup) {
         if let Some(serve) = self.serves.get_mut(&(peer, group.clone())) {
             serve.waiting.clear();
-            serve.in_flight = false;
         }
     }
 
@@ -114,7 +141,7 @@ mod tests {
     use habilis_network::protocol::{AuthorKey, ShardGroup};
     use habilis_network::util::clock::Instant;
 
-    use super::{Asked, CAP, COPIES_PER_PEER, RECENT, ShardServes};
+    use super::{Asked, CAP, COPIES_PER_PEER, RECENT, ShardServes, WINDOW};
 
     fn peer(byte: u8) -> AuthorKey {
         AuthorKey::from([byte; 32])
@@ -139,34 +166,70 @@ mod tests {
         let asked = Asked {
             peer: peer(byte),
             group: &group,
-            total: 10,
+            total: TOTAL,
         };
         serves.ask(asked, frames(range), now)
     }
 
+    const TOTAL: u32 = 200;
+
+    fn next(serves: &mut ShardServes<u32>, now: Instant) -> Option<u32> {
+        serves.next(peer(1), &group(), now).map(|(index, _)| index)
+    }
+
+    /// Send all that waits, each taken at once.
     fn drain(serves: &mut ShardServes<u32>, now: Instant) -> Vec<u32> {
-        std::iter::from_fn(|| serves.next(peer(1), &group(), now)).collect()
+        std::iter::from_fn(|| {
+            let index = next(serves, now)?;
+            serves.ended(peer(1), &group(), (index, true));
+            Some(index)
+        })
+        .collect()
     }
 
     #[test]
-    fn one_sender_runs_and_a_new_ask_replaces_the_rest() {
+    fn a_new_ask_replaces_what_waits_and_not_what_flies() {
         let mut serves = ShardServes::default();
         let now = Instant::now();
         assert!(
             ask(&mut serves, 1, 0..4, now),
             "an idle pair needs its caller to start it"
         );
-        assert_eq!(
-            serves.next(peer(1), &group(), now),
-            Some(0),
-            "the lowest shard of the ask goes first"
-        );
-        assert!(
-            !ask(&mut serves, 1, 7..9, now),
-            "a second sender would break the pace"
-        );
+        assert_eq!(next(&mut serves, now), Some(0), "the lowest goes first");
+        ask(&mut serves, 1, 0..1, now);
+        ask(&mut serves, 1, 7..9, now);
 
         assert_eq!(drain(&mut serves, now), [7, 8], "the old rest is gone");
+    }
+
+    #[test]
+    fn a_window_of_shards_is_in_flight_and_no_more() {
+        let mut serves = ShardServes::default();
+        let now = Instant::now();
+        ask(&mut serves, 1, 0..TOTAL, now);
+
+        let flying = std::iter::from_fn(|| next(&mut serves, now)).count();
+        assert_eq!(flying, WINDOW, "the bound of what is on its way");
+        assert!(!ask(&mut serves, 1, 100..102, now), "no room to send");
+        serves.ended(peer(1), &group(), (0, true));
+
+        assert_eq!(next(&mut serves, now), Some(100), "1 ended, so 1 goes");
+        assert_eq!(next(&mut serves, now), None, "the window is full again");
+    }
+
+    #[test]
+    fn a_refused_shard_can_be_asked_for_at_once() {
+        let mut serves = ShardServes::default();
+        let now = Instant::now();
+        ask(&mut serves, 1, 0..2, now);
+        next(&mut serves, now);
+        next(&mut serves, now);
+        serves.ended(peer(1), &group(), (0, false));
+        serves.ended(peer(1), &group(), (1, true));
+
+        ask(&mut serves, 1, 0..2, now);
+
+        assert_eq!(drain(&mut serves, now), [0], "only what it did not take");
     }
 
     #[test]
@@ -190,11 +253,15 @@ mod tests {
         let mut now = Instant::now();
         let mut sent = 0;
         for _ in 0..COPIES_PER_PEER * 10 {
-            ask(&mut serves, 1, 0..10, now);
+            ask(&mut serves, 1, 0..TOTAL, now);
             sent += drain(&mut serves, now).len();
             now += RECENT;
         }
-        assert_eq!(sent, 10 * COPIES_PER_PEER as usize, "the bound of 1 peer");
+        assert_eq!(
+            sent,
+            (TOTAL * COPIES_PER_PEER) as usize,
+            "the bound of 1 peer"
+        );
     }
 
     #[test]
@@ -202,13 +269,9 @@ mod tests {
         let mut serves = ShardServes::default();
         let now = Instant::now();
         ask(&mut serves, 1, 0..4, now);
-        serves.next(peer(1), &group(), now);
+        next(&mut serves, now);
         serves.stop(peer(1), &group());
-        assert_eq!(
-            serves.next(peer(1), &group(), now),
-            None,
-            "the next ask restarts it, nothing else"
-        );
+        assert_eq!(next(&mut serves, now), None, "nothing waits");
 
         assert!(ask(&mut serves, 1, 2..4, now), "the caller starts it");
     }

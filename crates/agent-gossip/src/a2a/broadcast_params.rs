@@ -2246,8 +2246,15 @@ async fn session_send(
         app.broadcasts.peer_in_reach(state, send).await;
         return false;
     }
-    if let SessionRequest::Queue(QueueTurn::ServeShard { peer, group }) = request {
-        node::send_next_shard(peer, &group, app, state).await;
+    if let SessionRequest::Queue(QueueTurn::ServeShard {
+        peer,
+        group,
+        index,
+        taken,
+    }) = request
+    {
+        app.serves.ended(peer, &group, (index, taken));
+        node::send_shards(peer, &group, app, state).await;
         return false;
     }
     if let SessionRequest::Queue(QueueTurn::Settle) = request {
