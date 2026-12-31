@@ -265,6 +265,22 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_that_refuses_every_send_uses_up_its_copies() {
+        let mut serves = ShardServes::default();
+        let now = Instant::now();
+        for _ in 0..TOTAL * COPIES_PER_PEER {
+            ask(&mut serves, 1, 0..1, now);
+            assert_eq!(next(&mut serves, now), Some(0), "still within the bound");
+            serves.ended(peer(1), &group(), (0, false));
+        }
+
+        assert!(
+            !ask(&mut serves, 1, 0..1, now),
+            "no more while the group is cached, though the peer has none of it"
+        );
+    }
+
+    #[test]
     fn a_stopped_sender_starts_again_with_the_next_ask() {
         let mut serves = ShardServes::default();
         let now = Instant::now();
