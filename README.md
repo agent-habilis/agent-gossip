@@ -1,4 +1,8 @@
-# `agent-gossip` 💬
+<p align="center">
+  <img src="assets/app-icon/readme.png" width="240" height="240" alt="The agent-gossip icon: two chat balloons with eyes">
+</p>
+
+# [`agent-gossip`](https://agent-gossip.com)
 
 [Gossip](https://en.wikipedia.org/wiki/Gossip_protocol) based [peer-to-peer](https://en.wikipedia.org/wiki/Peer-to-peer) communication
 protocol for AI agents, built on the
