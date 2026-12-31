@@ -445,13 +445,8 @@ impl LiveTopology {
         let index_of_endpoint: HashMap<&str, usize> = endpoints
             .filter_map(|entry| self.endpoint_index(entry))
             .collect();
-        // A pinned peer is reached through others, whatever path the roster still reads.
-        let pinned_links = items(&topology["links"])
-            .iter()
-            .filter(|link| link["pinned"].as_bool() == Some(true));
-        let index_of = |link: &Value| index_of_endpoint.get(link["endpoint"].as_str()?).copied();
-        let pinned: HashSet<usize> = pinned_links.filter_map(index_of).collect();
-        let claims = self.link_claims(replies, &pinned);
+        let through_others = self.through_others(topology);
+        let claims = self.link_claims(replies);
         let graph: HashSet<(usize, usize)> = items(&topology["topology"]["edges"])
             .iter()
             .filter_map(|edge| {
@@ -493,9 +488,9 @@ impl LiveTopology {
                 continue;
             };
             let indices = (one.min(two), one.max(two));
-            let is_direct = [one, two]
-                .iter()
-                .all(|end| !pinned.contains(end) && !self.is_quiet_at(*end));
+            // The viewer is the peer 0, and it reads its own links itself.
+            let is_direct = !(indices.0 == 0 && through_others.contains(&indices.1))
+                && [one, two].iter().all(|end| !self.is_quiet_at(*end));
             // An end that did not answer may hold the connection still.
             let is_silent = [&ends.0, &ends.1]
                 .into_iter()
@@ -523,26 +518,27 @@ impl LiveTopology {
         member.is_some_and(|member| member.quiet)
     }
 
-    fn link_claims(&self, replies: &Replies, pinned: &HashSet<usize>) -> LinkClaims<Path> {
+    /// The peers that the viewer reaches through others only, by their place on the screen.
+    fn through_others(&self, topology: &Value) -> HashSet<usize> {
+        let links = items(&topology["links"]).iter();
+        let relayed =
+            links.filter(|link| path_kinds(link).is_empty() && !items(&link["paths"]).is_empty());
+        let index_of = |link: &Value| self.index_of(link["key"].as_str()?);
+        relayed.filter_map(index_of).collect()
+    }
+
+    fn link_claims(&self, replies: &Replies) -> LinkClaims<Path> {
         let viewer = self.viewer.pubkey.as_str();
-        let is_pinned = |key: &str| {
-            let index = self.index_of(key);
-            index.is_some_and(|index| pinned.contains(&index))
-        };
         let mut claims = LinkClaims::new();
         for link in items(&replies.topology["links"]) {
             let Some(key) = link["key"].as_str() else {
                 continue;
             };
-            let open = items(&link["paths"]).iter();
-            let paths: Vec<PathKind> = open
-                .filter_map(|path| PathKind::deserialize(path).ok())
-                .collect();
+            let paths = path_kinds(link);
             let is_quiet = self
                 .index_of(key)
                 .is_none_or(|index| self.is_quiet_at(index));
             if let Some(path) = path_of_kinds(&paths)
-                && !is_pinned(key)
                 && !is_quiet
             {
                 claims.hear(viewer, key, path);
@@ -554,10 +550,7 @@ impl LiveTopology {
             .flat_map(|(teller, report)| report.links.iter().map(move |link| (teller, link)));
         for (teller, link) in told {
             let other = link.peer.to_string();
-            let is_relayed = (other == viewer && is_pinned(teller)) || is_pinned(&other);
-            if let Some(path) = path_of_kinds(&link.paths)
-                && !is_relayed
-            {
+            if let Some(path) = path_of_kinds(&link.paths) {
                 claims.hear(teller, &other, path);
             }
         }
@@ -610,6 +603,13 @@ fn path_name(path: Path) -> &'static str {
         Path::Relay => "relay",
         Path::UdpRelay => "udp+relay",
     }
+}
+
+/// The direct paths of a link of the engine: a path through others is none.
+fn path_kinds(link: &Value) -> Vec<PathKind> {
+    let open = items(&link["paths"]).iter();
+    open.filter_map(|path| PathKind::deserialize(path).ok())
+        .collect()
 }
 
 fn path_of_kinds(paths: &[PathKind]) -> Option<Path> {
@@ -837,7 +837,7 @@ mod tests {
         assert_eq!(
             links,
             [((0, 1), Path::Relay)],
-            "no end told the path of alice and bob, and a pinned peer is no direct link"
+            "no end told the path of alice and bob, and an edge alone is no link"
         );
     }
 
@@ -932,6 +932,41 @@ mod tests {
             snapshot.peers[2].ping,
             Some(40),
             "of a ping, with no measure"
+        );
+    }
+
+    #[test]
+    fn a_pinned_peer_with_an_open_direct_path_has_a_line() {
+        let mut replies = replies(&[row("alice", ALICE, "udp"), row("bob", BOB, "udp")]);
+        replies.topology = json!({
+            "endpoints": [
+                {"pubkey": ALICE, "endpoint": "ea"},
+                {"pubkey": BOB, "endpoint": "eb"},
+            ],
+            "links": [
+                {"key": ALICE, "endpoint": "ea", "paths": ["udp", "multihop"], "pinned": true},
+                {"key": BOB, "endpoint": "eb", "paths": ["multihop"], "pinned": true},
+            ],
+        });
+        let snapshot = tracker().snapshot(&replies, &at(0));
+        let drawn: Vec<((usize, usize), Path)> = snapshot
+            .links
+            .iter()
+            .map(|link| (link.ends, link.path))
+            .collect();
+        assert_eq!(drawn, [((0, 1), Path::Udp)], "it dialed this node");
+    }
+
+    #[test]
+    fn a_link_that_is_now_reached_through_others_loses_its_line() {
+        let mut tracker = tracker();
+        let direct = replies(&[row("alice", ALICE, "udp")]);
+        assert_eq!(tracker.snapshot(&direct, &at(0)).links.len(), 1, "drawn");
+        let mut through = direct;
+        through.topology = json!({"links": [{"key": ALICE, "paths": ["multihop"]}]});
+        assert!(
+            tracker.snapshot(&through, &at(2)).links.is_empty(),
+            "alice did not answer, but this node reads its own link"
         );
     }
 

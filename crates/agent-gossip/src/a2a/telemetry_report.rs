@@ -111,17 +111,17 @@ fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
         let link = connected.iter().find(|link| link.endpoint == endpoint)?;
         Some(LinkReport {
             peer: entry.key,
-            paths: direct_paths(&link.paths, link.pinned)?,
+            paths: direct_paths(&link.paths)?,
         })
     });
     links.take(LINKS_MAX).collect()
 }
 
-/// The open paths of a direct link. A pinned peer is reached through others, so it has none.
-fn direct_paths(open: &[PathLabel], is_pinned: bool) -> Option<Vec<PathKind>> {
+/// The open paths of a direct link, also to a pinned peer: it has one when it dialed this node.
+fn direct_paths(open: &[PathLabel]) -> Option<Vec<PathKind>> {
     let kinds = open.iter().filter_map(|label| PathKind::of(*label));
     let paths: Vec<PathKind> = kinds.collect();
-    (!is_pinned && !paths.is_empty()).then_some(paths)
+    (!paths.is_empty()).then_some(paths)
 }
 
 /// Whether the reply names what a task is about. It is a matter of the gossip of this node, never
@@ -258,16 +258,11 @@ mod tests {
     fn a_link_report_names_each_open_direct_path() {
         let open = [PathLabel::Udp, PathLabel::Multihop, PathLabel::Relay];
         assert_eq!(
-            direct_paths(&open, false),
+            direct_paths(&open),
             Some(vec![PathKind::Udp, PathKind::Relay]),
             "a path through others is no direct link"
         );
-        assert_eq!(
-            direct_paths(&[PathLabel::Multihop], false),
-            None,
-            "no other"
-        );
-        assert_eq!(direct_paths(&open, true), None, "a pinned peer");
+        assert_eq!(direct_paths(&[PathLabel::Multihop]), None, "no other");
     }
 
     fn open_gossip() -> MeshId {
