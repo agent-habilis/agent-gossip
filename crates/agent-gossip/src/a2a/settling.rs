@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use habilis_network::protocol::{AuthorKey, Nickname};
+use habilis_network::util::consts::REASSEMBLY_MAX_GROUP_LIFETIME;
 use n0_future::time::Instant;
 
 /// A peer that gained no shard for this long is named as not reached.
 pub(crate) const NO_PROGRESS: Duration = Duration::from_secs(10);
 
-/// The longest that 1 body settles. A peer can gain 1 shard in each [`NO_PROGRESS`], and the next
-/// split broadcast waits for the last one.
-pub(crate) const LONGEST: Duration = Duration::from_mins(10);
+/// The longest that 1 body settles. Until then a peer is waited for as long as it gains; a
+/// receiver drops the group at this age anyway.
+pub(crate) const LONGEST: Duration = REASSEMBLY_MAX_GROUP_LIFETIME;
 
 /// What the queue does with a body that settles.
 #[derive(Debug, PartialEq, Eq)]

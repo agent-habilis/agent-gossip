@@ -477,7 +477,7 @@ COMMANDS
               gossip at the end of the send has the message, has left, or
               is named in "not_reached": ["nickname"] (in message.metadata
               for SendMessage). A peer is named when it gains nothing for
-              10 s, and no message waits longer than 10 minutes for this.
+              10 s, and no message waits longer than 1 hour for this.
               The command also warns on stderr. A named peer may still get
               the message later. A peer that joined during the send can get
               it, and is not waited for. A caller that had its answer
