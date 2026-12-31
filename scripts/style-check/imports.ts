@@ -23,8 +23,6 @@ type Import = {
 
 const USE = /^[ \t]*(pub(?:\([^)]*\))?\s+)?use\s+([^;$]+);/gm;
 const ATTRIBUTE = /#\[[^\]]*\]/g;
-/** `#[rustfmt::skip]` with the other attributes of its item. */
-const SKIPPED = /#\[rustfmt::skip\]\s*(?:#\[[^\]]*\]\s*)*/g;
 const OWN_ATTRIBUTES = /(?:#\[[^\]]*\]\s*)+$/;
 
 /** `text` with each comment and string blanked, and each bracket inside an attribute. The length and the line breaks stay. */
@@ -58,38 +56,17 @@ function split(tree: string): { module: string; names: string[] } {
   return { module: path.slice(0, open).replace(/::\s*$/, ""), names: inner.split(",").map((name) => name.trim()) };
 }
 
-/** The end of the item that starts at `start`: its `;`, or the bracket that closes its body. */
-function endOfItem(masked: string, start: number): number {
-  let depth = 0;
-  for (let at = start; at < masked.length; at++) {
-    const char = masked[at] ?? "";
-    if ("([{".includes(char)) depth++;
-    if (")]}".includes(char)) depth--;
-    if (depth === 0 && (char === "}" || char === ";")) return at + 1;
-  }
-  return masked.length;
-}
-
-/** The items with `#[rustfmt::skip]`, from start to end. A `use` is none of them: it has rules of its own. */
-function skippedItems(masked: string): [number, number][] {
-  return [...masked.matchAll(SKIPPED)]
-    .map((found) => found.index + found[0].length)
-    .filter((start) => !/^(?:pub(?:\([^)]*\))?\s+)?use\s/.test(masked.slice(start)))
-    .map((start) => [start, endOfItem(masked, start)]);
-}
-
 /**
  * The runs of imports: only blank space, comments and attributes are between 2 imports of a run. An import with
- * `#[rustfmt::skip]` is a run of its own. rustfmt leaves any other item with it alone, so its imports are in no run.
+ * `#[rustfmt::skip]` is a run of its own. On any other item the attribute changes nothing here: to find the end of
+ * such an item needs a parser, and a wrong end hides the imports after it.
  */
 function runsOf(text: string): Import[][] {
   const masked = mask(text);
-  const skipped = skippedItems(masked);
   const runs: Import[][] = [];
   let end = -1;
   for (const found of masked.matchAll(USE)) {
     const start = found.index;
-    if (skipped.some(([from, to]) => from <= start && start < to)) continue;
     const between = masked.slice(Math.max(end, 0), start);
     const attributes = OWN_ATTRIBUTES.exec(between)?.[0] ?? "";
     const isSkipped = attributes.includes("#[rustfmt::skip]");
