@@ -550,6 +550,20 @@ fn three_screens_watch_one_gossip_of_three_agents() {
         roster["peer_count"], 6,
         "the 5 others and bob itself: {roster}"
     );
+    // A screen draws a peer as an observer by the `role` of this reply.
+    for screen in screens {
+        let marks_the_others = || {
+            let peers: Value = serde_json::from_str(&cli_peers(&mesh, screen))
+                .expect("peers prints one JSON object");
+            let seen = peers["peers"].as_array().expect("a roster has its rows");
+            let marked = seen.iter().filter(|row| row["role"] == "observer");
+            marked.count() == screens.len() - 1
+        };
+        assert!(
+            becomes(CONNECT_TIMEOUT, marks_the_others),
+            "{screen} sees the other screens as observers"
+        );
+    }
 }
 
 #[test]
