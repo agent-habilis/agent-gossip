@@ -15,9 +15,14 @@ const WINDOW: usize = 64;
 /// How many times 1 peer can get each shard of 1 group.
 const COPIES_PER_PEER: u32 = 4;
 
-/// The peer and group pairs that are served at once. With [`COPIES_PER_PEER`] this is the most
-/// that hostile peers can make this node send: each pair, the whole group 4 times, only while the
-/// group is cached, and [`WINDOW`] shards in flight per pair. An ask of 1 pair more is refused.
+/// The sends of 1 group that 1 peer can refuse, for each shard of it. A refused send is no copy,
+/// but it costs a try, and a full inbox refuses many in a row.
+const REFUSALS_PER_SHARD: u32 = 16;
+
+/// The peer and group pairs that are served at once. With [`COPIES_PER_PEER`] and
+/// [`REFUSALS_PER_SHARD`] this bounds what hostile peers can make this node do: for each pair, the
+/// whole group taken 4 times and refused 16 times, only while the group is cached, and [`WINDOW`]
+/// shards in flight. An ask of 1 pair more is refused.
 const CAP: usize = 128;
 
 /// What 1 peer still gets of 1 group.
@@ -26,7 +31,9 @@ struct Serve<F> {
     waiting: VecDeque<(u32, F)>,
     /// When each shard of the last [`RECENT`] went, without those that the peer refused.
     sent: HashMap<u32, Instant>,
-    total_sent: u32,
+    /// The sends that are in flight or that the peer took.
+    copies: u32,
+    refused: u32,
     /// The shards on their way, at most [`WINDOW`]. The end of each asks for the next.
     flying: HashSet<u32>,
 }
@@ -69,15 +76,20 @@ impl<F> ShardServes<F> {
         let serve = self.serves.entry(key).or_insert_with(|| Serve {
             waiting: VecDeque::new(),
             sent: HashMap::new(),
-            total_sent: 0,
+            copies: 0,
+            refused: 0,
             flying: HashSet::new(),
         });
         serve
             .sent
             .retain(|_, at| now.saturating_duration_since(*at) < RECENT);
-        let left = total
-            .saturating_mul(COPIES_PER_PEER)
-            .saturating_sub(serve.total_sent);
+        let refusals_left = serve.refused < total.saturating_mul(REFUSALS_PER_SHARD);
+        let left = if refusals_left {
+            let copies = total.saturating_mul(COPIES_PER_PEER);
+            copies.saturating_sub(serve.copies)
+        } else {
+            0
+        };
         let fresh = frames
             .into_iter()
             .filter(|(index, _)| !serve.sent.contains_key(index) && !serve.flying.contains(index));
@@ -100,12 +112,12 @@ impl<F> ShardServes<F> {
         let (index, frame) = serve.waiting.pop_front()?;
         serve.flying.insert(index);
         serve.sent.insert(index, now);
-        serve.total_sent += 1;
+        serve.copies += 1;
         Some((index, frame))
     }
 
-    /// The send of shard `index` ended. One that the peer did not take can be asked for at once.
-    /// It still counts as one of its copies, or a peer that refuses all could ask without end.
+    /// The send of shard `index` ended. One that the peer did not take can be asked for at once,
+    /// and counts as a refusal and not as a copy.
     pub(crate) fn ended(
         &mut self,
         peer: AuthorKey,
@@ -117,6 +129,8 @@ impl<F> ShardServes<F> {
             && !taken
         {
             serve.sent.remove(&index);
+            serve.copies = serve.copies.saturating_sub(1);
+            serve.refused = serve.refused.saturating_add(1);
         }
     }
 
@@ -141,7 +155,7 @@ mod tests {
     use habilis_network::protocol::{AuthorKey, ShardGroup};
     use habilis_network::util::clock::Instant;
 
-    use super::{Asked, CAP, COPIES_PER_PEER, RECENT, ShardServes, WINDOW};
+    use super::{Asked, CAP, COPIES_PER_PEER, RECENT, REFUSALS_PER_SHARD, ShardServes, WINDOW};
 
     fn peer(byte: u8) -> AuthorKey {
         AuthorKey::from([byte; 32])
@@ -265,19 +279,37 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_that_refuses_every_send_uses_up_its_copies() {
+    fn a_refused_send_is_no_copy() {
         let mut serves = ShardServes::default();
         let now = Instant::now();
         for _ in 0..TOTAL * COPIES_PER_PEER {
             ask(&mut serves, 1, 0..1, now);
-            assert_eq!(next(&mut serves, now), Some(0), "still within the bound");
+            next(&mut serves, now);
             serves.ended(peer(1), &group(), (0, false));
         }
 
-        assert!(
-            !ask(&mut serves, 1, 0..1, now),
-            "no more while the group is cached, though the peer has none of it"
+        ask(&mut serves, 1, 0..1, now);
+        assert_eq!(
+            next(&mut serves, now),
+            Some(0),
+            "the peer has none of it yet"
         );
+    }
+
+    #[test]
+    fn a_peer_that_refuses_every_send_is_given_up() {
+        let mut serves = ShardServes::default();
+        let now = Instant::now();
+        let mut tried = 0;
+        for _ in 0..TOTAL * REFUSALS_PER_SHARD * 2 {
+            ask(&mut serves, 1, 0..1, now);
+            if next(&mut serves, now).is_some() {
+                tried += 1;
+                serves.ended(peer(1), &group(), (0, false));
+            }
+        }
+
+        assert_eq!(tried, TOTAL * REFUSALS_PER_SHARD, "work has an end");
     }
 
     #[test]
