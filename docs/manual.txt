@@ -992,7 +992,10 @@ COMMANDS
               The reply also holds "cap", the direct connections against
               the cap, and "links", one entry per peer the node holds a
               link to, with its path (null with no connection), first
-              hop, and the neighbor, pinned and extra flags. It holds
+              hop, and the neighbor, pinned and extra flags. A pinned
+              peer is past the cap: it is reached through its first hop,
+              or, once it opened a connection of its own, over that
+              direct path, with extra set. It holds
               "endpoints" too, the endpoint id of each live member, by
               key: {"endpoints":[{"pubkey":"<hex>",
               "nickname":"<nick>","endpoint":"<hex>"}]}. A nickname that

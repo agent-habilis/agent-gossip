@@ -119,8 +119,8 @@ impl TopologyDoc {
             peer.pinned = link["pinned"].as_bool();
             peer.extra = link["extra"].as_bool();
             peer.via = link["via"].as_str().map(str::to_owned);
-            // A pinned peer is reached through others. The roster reply can still read the
-            // path of an earlier direct connection, and while the dial runs no path is open.
+            // While the dial of a pinned peer runs no path is open, and the roster reply can
+            // still read the path of an earlier connection.
             if peer.pinned == Some(true) {
                 let open = link["path"].as_str().unwrap_or("multihop");
                 peer.path = Some(open.to_owned());
