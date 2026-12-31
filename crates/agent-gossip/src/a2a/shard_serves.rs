@@ -157,11 +157,9 @@ impl<F> ShardServes<F> {
 
     /// Make room for 1 pair. Returns whether it did.
     fn drop_done(&mut self) -> bool {
-        let done = self
-            .serves
-            .iter()
-            .find(|(_, serve)| serve.done && serve.flying.is_empty())
-            .map(|(key, _)| key.clone());
+        let mut finished = self.serves.iter();
+        let done = finished.find(|(_, serve)| serve.done && serve.flying.is_empty());
+        let done: Option<(AuthorKey, ShardGroup)> = done.map(|(key, _)| key.clone());
         done.is_some_and(|key| self.serves.remove(&key).is_some())
     }
 
