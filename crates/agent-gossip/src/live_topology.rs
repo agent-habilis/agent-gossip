@@ -9,6 +9,7 @@ use agent_gossip_topology::topology::{
 use chrono::{TimeZone, Timelike};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::a2a::telemetry_report::{PathKind, PathReport, TelemetryReport};
 use crate::live_task::{self, LinkClaims, LiveTask, Told};
@@ -45,8 +46,8 @@ pub(crate) struct Viewer {
     pub(crate) gossip: String,
     /// How far the gossip can be found.
     pub(crate) visibility: Option<Place>,
-    /// The kind of this computer, which the screen and its daemon run on.
-    pub(crate) computer: Option<Computer>,
+    /// The kind of this computer, which the screen and its daemon run on, once it is read.
+    pub(crate) computer: watch::Receiver<Option<Computer>>,
     pub(crate) nickname: String,
     pub(crate) pubkey: String,
     /// The time of day of `unix` seconds, as the log shows it.
@@ -320,7 +321,7 @@ impl LiveTopology {
             harness: None,
             model: None,
             pane: None,
-            computer: viewer.computer,
+            computer: *viewer.computer.borrow(),
             reports_tasks: true,
             quiet: None,
             ping: None,
@@ -874,6 +875,7 @@ mod tests {
     use agent_gossip_topology::topology::{Actor, Path, Place, Snapshot, TaskState, Topology};
     use chrono::FixedOffset;
     use serde_json::{Value, json};
+    use tokio::sync::watch;
 
     use super::{
         LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, TELLER_LINES, Viewer,
@@ -895,7 +897,7 @@ mod tests {
         LiveTopology::new(Viewer {
             gossip: "room".to_owned(),
             visibility: None,
-            computer: None,
+            computer: watch::channel(None).1,
             nickname: "observer-1".to_owned(),
             pubkey: ME.to_owned(),
             clock: in_india,

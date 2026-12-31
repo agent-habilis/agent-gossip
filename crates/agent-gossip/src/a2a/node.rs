@@ -27,7 +27,6 @@ use crate::a2a::{
     status_update_params, task_record, telemetry_report, tuning, wire,
 };
 use crate::cli::bell;
-use crate::computer_kind::computer_kind;
 use crate::emission;
 
 #[async_trait::async_trait]
@@ -134,7 +133,7 @@ impl NodeDriver for A2aApp {
         if let Some(visibility) = self.visibility() {
             fields.insert("visibility".to_owned(), visibility.label().into());
         }
-        if let Some(computer) = computer_kind() {
+        if let Some(computer) = self.computer() {
             fields.insert("computer".to_owned(), computer.label().into());
         }
         // A status line reads the task list from this file, which the app rewrites as tasks move.

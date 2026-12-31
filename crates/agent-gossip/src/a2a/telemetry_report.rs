@@ -13,7 +13,6 @@ use crate::a2a::rpc_error::RpcError;
 use crate::a2a::status_update_params::Progress;
 use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
 use crate::a2a::{TaskId, TaskState, Waiting};
-use crate::computer_kind::computer_kind;
 use crate::visibility;
 
 /// The most tasks in one reply, and the most that an asker keeps of one.
@@ -86,6 +85,7 @@ impl PathKind {
 pub(crate) struct LinkReport {
     pub(crate) peer: AuthorKey,
     /// The paths that are open to it.
+    #[serde(deserialize_with = "known_paths")]
     pub(crate) paths: Vec<PathReport>,
 }
 
@@ -93,13 +93,6 @@ pub(crate) struct LinkReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PathReport {
     pub(crate) path: PathKind,
-    /// Its round trip, when it is measured.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "known_millis"
-    )]
-    pub(crate) rtt_ms: Option<u64>,
     /// How far away the other end is on it, when the node knows.
     #[serde(
         default,
@@ -110,11 +103,16 @@ pub(crate) struct PathReport {
     pub(crate) place: Option<Place>,
 }
 
-/// A value that is no number of milliseconds gives none, as [`word_computer`] does.
-fn known_millis<'de, Source: Deserializer<'de>>(
+/// A path that this node does not know, such as one of an odd word, is left out: it does not cost
+/// the report, with its tasks.
+fn known_paths<'de, Source: Deserializer<'de>>(
     deserializer: Source,
-) -> Result<Option<u64>, Source::Error> {
-    Ok(Value::deserialize(deserializer)?.as_u64())
+) -> Result<Vec<PathReport>, Source::Error> {
+    let told = Vec::<Value>::deserialize(deserializer)?;
+    let paths = told.iter();
+    Ok(paths
+        .filter_map(|path| PathReport::deserialize(path).ok())
+        .collect())
 }
 
 #[expect(
@@ -188,7 +186,7 @@ pub(crate) fn answer(
     let links = direct_links(state);
     let now = Instant::now();
     let report = TelemetryReport {
-        computer: computer_kind(),
+        computer: app.computer(),
         ..report(&app.tasks, links, mesh, now)
     };
     serde_json::to_value(report).map_err(|error| RpcError::invalid_params(&error.to_string()))
@@ -204,14 +202,14 @@ fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
     })
 }
 
-/// A path as the engine tells it: its kind, its round trip and its place.
-type Open = (PathLabel, Option<u64>, Option<Place>);
+/// A path as the engine tells it: its kind and its place.
+type Open = (PathLabel, Option<Place>);
 
 fn open_path(open: &PeerLinkPath) -> Open {
     let place = open
         .place
         .and_then(|place| visibility::place_named(place.as_str()));
-    (open.path, open.rtt_ms.map(u64::from), place)
+    (open.path, place)
 }
 
 /// The links are found by key: a member chooses its nickname, so 2 members can have one.
@@ -228,13 +226,9 @@ fn links_of(
 
 /// The open paths of a direct link, also to a pinned peer: it has one when it dialed this node.
 fn direct_paths(open: &[Open]) -> Option<Vec<PathReport>> {
-    let direct = open.iter().filter_map(|&(label, rtt_ms, place)| {
+    let direct = open.iter().filter_map(|&(label, place)| {
         let path = PathKind::of(label)?;
-        Some(PathReport {
-            path,
-            rtt_ms,
-            place,
-        })
+        Some(PathReport { path, place })
     });
     let paths: Vec<PathReport> = direct.collect();
     (!paths.is_empty()).then_some(paths)
@@ -390,42 +384,52 @@ mod tests {
 
     /// A path with no round trip and no place.
     fn bare(label: PathLabel) -> Open {
-        (label, None, None)
+        (label, None)
     }
 
     fn told(path: PathKind) -> PathReport {
-        PathReport {
-            path,
-            rtt_ms: None,
-            place: None,
-        }
+        PathReport { path, place: None }
     }
 
     #[test]
-    fn an_odd_round_trip_or_place_of_a_path_costs_that_field_only() {
+    fn an_odd_place_of_a_path_costs_that_field_only() {
         let read = |path: serde_json::Value| -> PathReport {
             serde_json::from_value(path).expect("the path is good")
         };
-        let good = read(serde_json::json!({"path": "udp", "rtt_ms": 3, "place": "local"}));
-        assert_eq!(
-            (good.rtt_ms, good.place),
-            (Some(3), Some(Place::Local)),
-            "both are read"
-        );
+        let good = read(serde_json::json!({"path": "udp", "place": "local"}));
+        assert_eq!(good.place, Some(Place::Local), "it is read");
         for odd in [serde_json::json!("far"), serde_json::json!(-1)] {
-            let report = read(serde_json::json!({"path": "udp", "rtt_ms": odd, "place": odd}));
-            assert_eq!(report, told(PathKind::Udp), "{odd}");
+            let report = read(serde_json::json!({"path": "udp", "place": odd}));
+            assert_eq!(report, told(PathKind::Udp), "a peer can say {odd}");
         }
         let written = serde_json::to_string(&told(PathKind::Udp)).expect("it serializes");
         assert_eq!(written, r#"{"path":"udp"}"#, "absent when not known");
     }
 
     #[test]
-    fn a_direct_path_keeps_its_round_trip_and_its_place() {
-        let open = [(PathLabel::Udp, Some(2), Some(Place::Network))];
+    fn an_odd_path_costs_that_path_only() {
+        let read = |paths: serde_json::Value| -> Vec<PathReport> {
+            let link = serde_json::json!({"peer": "a".repeat(64), "paths": paths});
+            let report = serde_json::json!({"tasks": [], "cut": true, "links": [link]});
+            let report: TelemetryReport =
+                serde_json::from_value(report).expect("the rest of the report holds");
+            assert!(report.cut, "what it says beside the path is kept");
+            report
+                .links
+                .into_iter()
+                .flat_map(|told| told.paths)
+                .collect()
+        };
+        let mixed = serde_json::json!([{"path": "pigeon"}, {"path": "udp"}, "relay", 7]);
+        assert_eq!(read(mixed), [told(PathKind::Udp)], "the good one stays");
+        assert_eq!(read(serde_json::json!(["udp", "relay"])), [], "plain words");
+    }
+
+    #[test]
+    fn a_direct_path_keeps_its_place() {
+        let open = [(PathLabel::Udp, Some(Place::Network))];
         let wanted = PathReport {
             path: PathKind::Udp,
-            rtt_ms: Some(2),
             place: Some(Place::Network),
         };
         assert_eq!(

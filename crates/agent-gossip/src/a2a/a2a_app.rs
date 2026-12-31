@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use agent_gossip_topology::topology::Place;
+use agent_gossip_topology::topology::{Computer, Place};
 use habilis_network::embed::EventLoopState;
 use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};
@@ -14,8 +14,8 @@ use habilis_network::protocol::{
 };
 use habilis_network::runtime::MemberRole;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
-use tokio::sync::mpsc;
 use tokio::sync::oneshot::{Receiver, Sender};
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
@@ -192,6 +192,8 @@ pub(crate) struct A2aApp {
     ownership: DaemonOwnership,
     /// How far the gossip can be found, for the state file.
     visibility: Option<Place>,
+    /// The kind of this computer, once it is read.
+    computer: watch::Receiver<Option<Computer>>,
     role: MemberRole,
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
@@ -361,6 +363,7 @@ impl A2aApp {
             member: None,
             ownership: DaemonOwnership::default(),
             visibility: None,
+            computer: watch::channel(None).1,
             role: MemberRole::default(),
             task_list: None,
             output,
@@ -640,6 +643,14 @@ impl A2aApp {
 
     pub(crate) fn visibility(&self) -> Option<Place> {
         self.visibility
+    }
+
+    pub(crate) fn set_computer(&mut self, computer: watch::Receiver<Option<Computer>>) {
+        self.computer = computer;
+    }
+
+    pub(crate) fn computer(&self) -> Option<Computer> {
+        *self.computer.borrow()
     }
 
     pub(crate) fn set_role(&mut self, role: MemberRole) {

@@ -57,6 +57,7 @@ tokio = { version = "1", features = [
   "fs",
   "signal",
   "net",
+  "process",
 ] }
 serde = { version = "1", features = ["derive"] }
 # `raw_value` lets the MCP `fetch_messages` result embed each event's

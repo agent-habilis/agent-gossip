@@ -287,7 +287,9 @@ COMMANDS
                        "computer"    the kind of this computer: "laptop",
                                      "desktop", "mini", "tower" or "server".
                                      On macOS it comes from the product name,
-                                     and it is absent when that is not known.
+                                     or from hw.model on an Intel Mac. It is
+                                     absent when not known, and while the
+                                     daemon still reads it at its start.
                                      Linux is always "server" and Windows
                                      always "tower".
 
@@ -592,8 +594,8 @@ COMMANDS
                 mesh/telemetry.get
                     what the screen of `topology` asks: the peer's own
                     tasks, named by a one-way digest, direct links with
-                    the round trip and the place (local, network or
-                    internet) of each path, and the kind of its computer.
+                    the place (local, network or internet) of each
+                    path, and the kind of its computer.
                     What the peer does not know is absent. No address
               Mutating global ops (mesh/state.merge, mesh/meta.merge) and
               broadcast SendMessage are refused. --params overrides --text /
@@ -1106,7 +1108,12 @@ COMMANDS
               meta entry, or as an observer in place of them. The title
               counts the agents, the quiet ones too, and no observer. It
               shows the direct links of each peer with
-              their open paths. The round trip to a peer is the one that
+              their open paths. The box of a link also names how far
+              away the other end is on its path (local, network or
+              internet), and the title and the cards show the kind of
+              each computer. When the two ends tell different places,
+              the nearer one holds, so one end alone can say nearer.
+              The round trip to a peer is the one that
               the connection measures, and else the one of the ping. A link
               is drawn once one of its ends has told its path, and keeps
               the last one while the link is there.
