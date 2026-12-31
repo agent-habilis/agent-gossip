@@ -127,7 +127,7 @@ fn computer_icon(computer: Option<Computer>) -> char {
     }
 }
 
-fn place_icon(place: Place, computer: Option<Computer>) -> char {
+pub(crate) fn place_icon(place: Place, computer: Option<Computer>) -> char {
     match place {
         Place::Local => computer_icon(computer),
         Place::Network => '\u{f0317}',

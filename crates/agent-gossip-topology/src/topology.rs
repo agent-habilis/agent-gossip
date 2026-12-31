@@ -28,7 +28,8 @@ impl Path {
     }
 }
 
-/// How far apart the two ends of a connection are.
+/// How far something reaches: between the two ends of a connection, or from a gossip to the ones
+/// that can find it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// On one computer.
@@ -40,7 +41,9 @@ pub enum Place {
 }
 
 impl Place {
-    pub(crate) fn label(self) -> &'static str {
+    /// The word for it, on the screen and in the state file of a daemon.
+    #[must_use]
+    pub fn label(self) -> &'static str {
         match self {
             Self::Local => "local",
             Self::Network => "network",
@@ -60,6 +63,19 @@ pub enum Computer {
     Tower,
     /// One with no screen of its own.
     Server,
+}
+
+impl Computer {
+    /// The word for it in the state file of a daemon.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Laptop => "laptop",
+            Self::Desktop => "desktop",
+            Self::Tower => "tower",
+            Self::Server => "server",
+        }
+    }
 }
 
 /// All spans of time are in seconds.
@@ -118,6 +134,8 @@ pub struct Link {
 pub struct Snapshot {
     /// The name of the gossip.
     pub gossip: String,
+    /// How far the gossip can be found, when it is known.
+    pub visibility: Option<Place>,
     /// The observer first.
     pub peers: Vec<Peer>,
     /// The direct connections.
@@ -159,6 +177,7 @@ impl error::Error for InvalidSnapshot {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topology {
     pub(crate) gossip: String,
+    pub(crate) visibility: Option<Place>,
     pub(crate) peers: Vec<Peer>,
     pub(crate) links: Vec<Link>,
     pub(crate) tasks: Vec<Task>,
@@ -174,6 +193,7 @@ impl Topology {
     pub fn new(snapshot: Snapshot) -> Result<Self, InvalidSnapshot> {
         let Snapshot {
             gossip,
+            visibility,
             peers,
             links,
             tasks,
@@ -204,6 +224,7 @@ impl Topology {
         }
         Ok(Self {
             gossip,
+            visibility,
             peers,
             links,
             tasks,

@@ -232,6 +232,7 @@ fn gossip(step: i32, size: usize) -> Topology {
     let links = links.collect();
     let snapshot = Snapshot {
         gossip: "misty-harbor".to_owned(),
+        visibility: Some(reach_of(size)),
         peers,
         links,
         tasks: tasks(step, count),
@@ -254,6 +255,19 @@ fn place_of(one: usize, two: usize) -> Option<Place> {
             Place::Internet
         }
     })
+}
+
+/// How far a gossip of `size` peers can be found: as far as its computers are apart.
+fn reach_of(size: usize) -> Place {
+    let computers = RUNS_ON[..size].iter().map(|&at| (at, COMPUTERS[at].1));
+    let (first, network) = (RUNS_ON[0], COMPUTERS[RUNS_ON[0]].1);
+    if computers.clone().all(|(at, _)| at == first) {
+        Place::Local
+    } else if computers.clone().all(|(_, other)| other == network) {
+        Place::Network
+    } else {
+        Place::Internet
+    }
 }
 
 /// For how long the peer at `place` is silent.

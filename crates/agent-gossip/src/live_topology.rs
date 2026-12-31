@@ -175,6 +175,7 @@ impl LiveTopology {
         let log = self.events();
         Snapshot {
             gossip: clean(&self.viewer.gossip),
+            visibility: None,
             peers,
             links,
             tasks,
