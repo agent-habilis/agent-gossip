@@ -11,6 +11,16 @@ pub(crate) const NO_PROGRESS: Duration = Duration::from_secs(10);
 /// split broadcast waits for the last one.
 pub(crate) const LONGEST: Duration = Duration::from_mins(10);
 
+/// What the queue does with a body that settles.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Wait,
+    /// Each owed peer has the body, left, or is named.
+    Answer,
+    /// Every owed peer left and nobody has the body, so it goes to the members that are there now.
+    StartOver,
+}
+
 struct Owed {
     nickname: Nickname,
     held: u32,
@@ -71,8 +81,18 @@ impl Settling {
             .extend(stopped.map(|(_, owed)| owed.nickname));
     }
 
-    pub(crate) fn is_settled(&self) -> bool {
-        self.owed.is_empty()
+    /// With no member, a body that nobody has stays: a link can still count as up after the last
+    /// member left, so a send could reach nobody.
+    pub(crate) fn verdict(&self, member_is_live: bool) -> Verdict {
+        if !self.owed.is_empty() {
+            Verdict::Wait
+        } else if self.has_news() {
+            Verdict::Answer
+        } else if member_is_live {
+            Verdict::StartOver
+        } else {
+            Verdict::Wait
+        }
     }
 
     /// Whether any peer has the body, or was named. Without one, every owed peer left.
@@ -90,7 +110,7 @@ mod tests {
     use habilis_network::protocol::{AuthorKey, Nickname};
     use n0_future::time::Instant;
 
-    use super::{LONGEST, NO_PROGRESS, Settling};
+    use super::{LONGEST, NO_PROGRESS, Settling, Verdict};
 
     fn key(byte: u8) -> AuthorKey {
         AuthorKey::from([byte; 32])
@@ -110,10 +130,14 @@ mod tests {
         let mut settling = owed_to(&["one", "two"], now);
 
         settling.heard(&key(1), (8, true), now);
-        assert!(!settling.is_settled(), "the second is still owed");
+        assert_eq!(
+            settling.verdict(true),
+            Verdict::Wait,
+            "the second is still owed"
+        );
         settling.heard(&key(2), (8, true), now);
 
-        assert!(settling.is_settled(), "nobody is left");
+        assert_eq!(settling.verdict(false), Verdict::Answer, "nobody is left");
         assert!(settling.into_not_reached().is_empty(), "nobody is named");
     }
 
@@ -125,11 +149,15 @@ mod tests {
 
         settling.heard(&key(2), (3, false), now + half);
         settling.expire(now + NO_PROGRESS);
-        assert!(!settling.is_settled(), "the slow one gained");
+        assert_eq!(settling.verdict(true), Verdict::Wait, "the slow one gained");
         settling.heard(&key(2), (3, false), now + NO_PROGRESS);
         settling.expire(now + half + NO_PROGRESS);
 
-        assert!(settling.is_settled(), "the same count twice is no gain");
+        assert_eq!(
+            settling.verdict(true),
+            Verdict::Answer,
+            "the same count twice is no gain"
+        );
         let mut named = settling.into_not_reached();
         named.sort_by(|one, other| one.as_str().cmp(other.as_str()));
         assert_eq!(
@@ -145,12 +173,35 @@ mod tests {
         let mut settling = owed_to(&["one"], now);
 
         settling.heard(&key(9), (8, true), now);
-        assert!(!settling.is_settled(), "a later joiner is owed nothing");
+        assert_eq!(
+            settling.verdict(true),
+            Verdict::Wait,
+            "a later joiner is owed nothing"
+        );
         assert!(!settling.has_news(), "so its complete is no news");
         settling.left(&key(1));
 
-        assert!(settling.is_settled(), "a leaver is owed nothing");
-        assert!(!settling.has_news(), "nobody has the body");
+        assert_eq!(
+            settling.verdict(true),
+            Verdict::StartOver,
+            "a leaver took nothing with it, so a member that is there needs the body"
+        );
+        assert_eq!(
+            settling.verdict(false),
+            Verdict::Wait,
+            "with no member it waits for one"
+        );
+    }
+
+    #[test]
+    fn a_body_that_1_peer_has_is_answered_when_the_others_leave() {
+        let now = Instant::now();
+        let mut settling = owed_to(&["one", "two"], now);
+
+        settling.heard(&key(1), (8, true), now);
+        settling.left(&key(2));
+
+        assert_eq!(settling.verdict(false), Verdict::Answer, "one has it");
     }
 
     #[test]
@@ -167,7 +218,10 @@ mod tests {
             settling.expire(at);
         }
 
-        assert!(settling.is_settled(), "the longest wait ended it");
-        assert!(settling.has_news(), "and it is named");
+        assert_eq!(
+            settling.verdict(true),
+            Verdict::Answer,
+            "the longest wait ended it, and it is named"
+        );
     }
 }

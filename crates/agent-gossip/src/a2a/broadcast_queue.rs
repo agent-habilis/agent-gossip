@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
@@ -28,7 +28,7 @@ use crate::a2a::next_macrotask::next_macrotask;
 use crate::a2a::room::RoomWatch;
 use crate::a2a::rpc_error::RpcError;
 use crate::a2a::session_request::{QueueTurn, SessionRequest};
-use crate::a2a::settling::Settling;
+use crate::a2a::settling::{Settling, Verdict};
 use crate::a2a::shard_ask::ShardAsk;
 use crate::a2a::{ipc_command, status_update_params, tuning};
 use crate::emission;
@@ -478,6 +478,19 @@ impl BroadcastQueue {
         if let Some(settle) = self.settling.take_if(|settle| !settle.peers.has_news()) {
             self.jobs.push_front(settle.job);
         }
+        self.rewind_started(now);
+    }
+
+    /// Take the settling job back, to be sent from its first shard.
+    fn start_over(&mut self, now: Instant) {
+        if let Some(settle) = self.settling.take() {
+            self.jobs.push_front(settle.job);
+            self.rewind_started(now);
+            self.schedule();
+        }
+    }
+
+    fn rewind_started(&mut self, now: Instant) {
         for job in &mut self.jobs {
             job.rewind(now);
         }
@@ -551,22 +564,19 @@ impl BroadcastQueue {
     ) {
         // With no channel nothing could end the wait.
         if let (Frames::Shards(_), Some(wake)) = (&job.frames, self.wake.clone()) {
-            let live: HashSet<AuthorKey> = state.live_keys().copied().collect();
-            let rows = state.roster_snapshot().peers.into_iter();
-            let owed: Vec<(AuthorKey, Nickname)> = rows
-                .filter(|row| live.contains(&row.key))
-                .map(|row| (row.key, row.nickname))
+            // Each live key, also one with no row in the roster: it receives all the same.
+            let owed: Vec<(AuthorKey, Nickname)> = state
+                .live_keys()
+                .filter_map(|key| Some((*key, state.known_nickname_of(key)?)))
                 .collect();
-            let peers = Settling::new(owed, Instant::now());
-            if !peers.is_settled() {
-                self.settling = Some(Settle {
-                    job,
-                    message,
-                    peers,
-                    _look: Some(look_at_settling(wake)),
-                });
-                return;
-            }
+            self.settling = Some(Settle {
+                job,
+                message,
+                peers: Settling::new(owed, Instant::now()),
+                _look: Some(look_at_settling(wake)),
+            });
+            self.settle(state, out);
+            return;
         }
         self.bytes -= job.charge;
         job.accept(Accepted::new(message, false), state, out);
@@ -599,10 +609,13 @@ impl BroadcastQueue {
             return;
         };
         settle.peers.expire(now);
-        // With no news every owed peer left, and `follow_peers` takes the job back if none came.
-        let waits = !settle.peers.has_news() && !state.reaches_a_peer();
-        if !settle.peers.is_settled() || waits {
-            return;
+        match settle.peers.verdict(state.live_keys().next().is_some()) {
+            Verdict::Wait => return,
+            Verdict::StartOver => {
+                self.start_over(now);
+                return;
+            }
+            Verdict::Answer => {}
         }
         let Some(Settle {
             mut job,
@@ -1370,6 +1383,18 @@ mod tests {
             "no send is going on that they could slow"
         );
         assert_eq!(queue.jobs.len(), 1, "the next split one stays");
+    }
+
+    #[test]
+    fn a_body_that_nobody_has_starts_over_for_the_members_that_are_there() {
+        let (mut queue, mut answer) = settling_queue();
+        queue.peer_gone(&AuthorKey::from([1; 32]));
+
+        queue.start_over(Instant::now());
+
+        assert!(queue.settling.is_none(), "it is a job again");
+        assert_eq!(next_shard(&queue), [0], "from its first shard");
+        assert!(answer.try_recv().is_err(), "no ok while nobody has it");
     }
 
     #[test]
