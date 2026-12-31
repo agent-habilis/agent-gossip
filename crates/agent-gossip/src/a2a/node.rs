@@ -148,6 +148,11 @@ impl NodeDriver for A2aApp {
         // Clone the render sink into a local so it doesn't alias the `&mut self`
         // passed alongside it.
         let out = self.output.clone();
+        if let Some(computer) = self.late_computer() {
+            let mut fields = serde_json::Map::new();
+            fields.insert("computer".to_owned(), computer.label().into());
+            state.set_discovery(fields);
+        }
         broadcast_params::retain_sent_legs(self, state);
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;
