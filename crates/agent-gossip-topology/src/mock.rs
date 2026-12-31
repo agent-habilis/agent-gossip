@@ -183,6 +183,7 @@ fn gossip(step: i32, size: usize) -> Topology {
     let peers = peers.map(|(&(nickname, harness, model), place)| Peer {
         nickname: nickname.to_owned(),
         key: format!("{:04x}", (place + 3) * 7919 % 0xffff),
+        is_observer: place == 0,
         harness: optional(harness),
         model: optional(model),
         reports_tasks: true,

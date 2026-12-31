@@ -459,6 +459,7 @@ fn links_by_key(topology: &Topology) -> Vec<usize> {
 struct Slot {
     key: String,
     width: i32,
+    is_observer: bool,
     has_harness: bool,
     has_model: bool,
 }
@@ -469,15 +470,18 @@ impl Slot {
         Self {
             key: told.key.clone(),
             width: card_width(topology, peer),
+            is_observer: told.is_observer,
             has_harness: told.harness.is_some(),
             has_model: told.model.is_some(),
         }
     }
 
-    /// Takes `now` when it knows a harness or a model that had not arrived, and tells whether it
-    /// did.
+    /// Takes `now` when it knows a role, a harness or a model that had not arrived, and tells
+    /// whether it did.
     fn read_first(&mut self, now: Self) -> bool {
-        let is_first = (now.has_harness && !self.has_harness) || (now.has_model && !self.has_model);
+        let is_first = (now.is_observer && !self.is_observer)
+            || (now.has_harness && !self.has_harness)
+            || (now.has_model && !self.has_model);
         if is_first {
             *self = now;
         }
@@ -704,7 +708,7 @@ impl Placement {
                     left,
                     top: 0,
                     width,
-                    height: card_height(peer),
+                    height: card_height(peer, slot.is_observer),
                 };
                 left += width + GAP;
                 Some(card)
@@ -779,9 +783,12 @@ fn card_width(topology: &Topology, peer: usize) -> i32 {
 }
 
 /// The height with the row for the progress of the open tasks, the room that a card is given.
-fn card_height(peer: usize) -> i32 {
+fn card_height(peer: usize, is_observer: bool) -> i32 {
     if peer == 0 {
         OBSERVER_HEIGHT
+    } else if is_observer {
+        // It has no tasks, and so no row for their progress. Its ping has one.
+        OBSERVER_HEIGHT + 1
     } else {
         CARD_HEIGHT + 1
     }

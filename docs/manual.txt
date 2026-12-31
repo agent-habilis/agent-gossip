@@ -1040,7 +1040,8 @@ COMMANDS
               The command starts a daemon of its own, `observer-` and a
               random part, that leaves when the screen quits, and stops
               within seconds if the screen is killed. The others see it as
-              a peer. It starts no message and changes nothing: it takes no
+              a peer with the role observer, and another screen shows it
+              as an observer. It starts no message and changes nothing: it takes no
               task, and no receipt of it says that an agent read a message.
               No command of a session lists or leaves it. It uses no state
               file, inbox or watch of an agent.
@@ -1060,7 +1061,7 @@ COMMANDS
 
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its
-              meta entry, and the direct links of each peer with
+              meta entry, or as an observer in place of them, and the direct links of each peer with
               their open paths. The round trip to a peer is the one that
               the connection measures, and else the one of the ping. A link
               is drawn once one of its ends has told its path, and keeps

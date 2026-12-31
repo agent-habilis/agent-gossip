@@ -2316,6 +2316,23 @@ mod tests {
     }
 
     #[test]
+    fn another_observer_shows_as_one_and_not_as_an_agent() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let mut told = mock::at(60, 3);
+        told.peers[1].is_observer = true;
+        told.peers[1].harness = Some("a harness".to_owned());
+        put(&shown, told);
+        let drawn = frame(&shown, size).join("\n");
+        assert_eq!(
+            drawn.matches("\u{f0208} observer").count(),
+            2,
+            "the viewer and the other one: {drawn}"
+        );
+        assert!(!drawn.contains("a harness"), "it runs none: {drawn}");
+    }
+
+    #[test]
     fn the_harness_that_comes_late_is_read_and_a_later_change_is_cut() {
         let size = (150, 60);
         let shown = shown_at(60);

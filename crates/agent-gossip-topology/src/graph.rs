@@ -160,7 +160,7 @@ pub(crate) const CHAT: char = '\u{f0ede}';
 /// progress.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
-    let is_observer = card.peer == 0;
+    let is_viewer = card.peer == 0;
     let is_selected = focus.is_some_and(|focus| focus.selected == card.peer);
     let is_dim = focus.is_some_and(|focus| !focus.peers.contains(&card.peer));
     let title = topology.is_namesake(card.peer).then(|| peer.key.clone());
@@ -171,7 +171,7 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
         SELECTED
     } else if is_dim {
         Color::BrightBlack
-    } else if is_observer && focus.is_none() {
+    } else if is_viewer && focus.is_none() {
         // Beside a selected card, a card in a color of its own looks selected too.
         Color::BrightBlue
     } else if peer.quiet.is_some() {
@@ -207,23 +207,23 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
         PEER,
         styled(color, Attrs::BOLD, &format!("<{}>", peer.nickname)),
     );
-    let mut rows = if is_observer {
-        vec![nickname, plain(OBSERVER, "observer")]
+    let mut rows = vec![nickname];
+    if peer.is_observer {
+        rows.push(plain(OBSERVER, "observer"));
     } else {
-        let status = if peer.quiet.is_some() {
+        rows.push(optional(HARNESS, &peer.harness));
+        rows.push(optional(MODEL, &peer.model));
+    }
+    // This screen has no round trip to itself.
+    if !is_viewer {
+        rows.push(if peer.quiet.is_some() {
             // In a dim card nothing stands out.
             let yellow = if is_dim { color } else { Color::BrightYellow };
             line(QUIET, text(yellow, &status(peer)))
         } else {
             plain(PING, &status(peer))
-        };
-        vec![
-            nickname,
-            optional(HARNESS, &peer.harness),
-            optional(MODEL, &peer.model),
-            status,
-        ]
-    };
+        });
+    }
     if let Some(percent) = topology.progress(card.peer) {
         rows.push(plain(TASKS, &dots(percent)));
     }

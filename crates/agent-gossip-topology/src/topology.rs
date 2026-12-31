@@ -33,6 +33,8 @@ pub struct Peer {
     pub nickname: String,
     /// The start of the public key. It tells apart two peers with one nickname.
     pub key: String,
+    /// Whether it only watches the gossip, as a topology screen does. It runs no agent.
+    pub is_observer: bool,
     /// The program that runs its agent.
     pub harness: Option<String>,
     /// The model of its agent.
@@ -392,6 +394,7 @@ mod tests {
         Peer {
             nickname: "amber-fox".to_owned(),
             key: key.to_owned(),
+            is_observer: false,
             harness: None,
             model: None,
             reports_tasks: false,

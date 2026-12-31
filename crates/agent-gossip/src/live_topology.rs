@@ -283,6 +283,7 @@ impl LiveTopology {
         let mut peers = vec![Peer {
             nickname: clean(&viewer.nickname),
             key: short_key(&viewer.pubkey),
+            is_observer: true,
             harness: None,
             model: None,
             reports_tasks: true,
@@ -307,6 +308,7 @@ impl LiveTopology {
             Peer {
                 nickname: member.nickname.clone(),
                 key: short_key(&member.key),
+                is_observer: row.is_some_and(|row| row["role"] == "observer"),
                 harness: meta(&member.key, "harness"),
                 model: meta(&member.key, "model"),
                 reports_tasks,
@@ -1197,6 +1199,16 @@ mod tests {
             .collect();
         assert_eq!(tasks_said, ["sent", "done"], "an end does not come undone");
         assert_eq!(said.last(), Some(&"path"), "carl reads another path now");
+    }
+
+    #[test]
+    fn a_member_with_the_observer_role_is_an_observer_on_the_screen() {
+        let mut other = row("carl", CARL, "udp");
+        other["role"] = "observer".into();
+        let replies = replies(&[other, row("dora", DORA, "udp")]);
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        let watching: Vec<bool> = snapshot.peers.iter().map(|peer| peer.is_observer).collect();
+        assert_eq!(watching, [true, true, false], "the viewer, carl and dora");
     }
 
     #[test]
