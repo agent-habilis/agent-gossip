@@ -17,7 +17,7 @@ const ANSWER_MAX: u64 = 4 << 20;
 
 const NO_PANE: &str = "rex shows no such pane";
 const NO_ANSWER: &str = "rex did not answer";
-const OTHER_SESSION: &str = "the pane is in another rex session";
+const NO_CLIENT: &str = "rex does not tell which device shows this screen";
 const NOT_SWITCHED: &str = "rex could not switch to that session";
 const NO_REMOTE: &str = "turn on Remote Control in Rex on this device";
 /// What rex says when an app takes no action of another client.
@@ -78,20 +78,46 @@ fn program_in(folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 
 /// Show the pane `target` to the user of the screen in the pane `own`.
 ///
-/// `rex focus` changes the window of the session of its pane, and an app keeps showing the session
-/// that it shows. So for a pane of another session, the app that owns the pane of the screen is told
-/// to go to it first. rex does not tell which app the user clicked in: the owner is the one whose
-/// size the pane follows.
+/// `rex focus` changes what the server holds, and an app of rex does not follow that. So the app
+/// that shows the screen is told to go to the window of the pane, and the focus picks the block of
+/// a window that has several.
 fn focus(program: &Path, (own, target): (Pane, Pane), until: Instant) -> Result<(), &'static str> {
     let theirs = block_of(program, target, until).ok_or(NO_PANE)?;
     let ours = block_of(program, own, until).ok_or(NO_ANSWER)?;
-    if theirs.session != ours.session {
-        let app = ours.owner.filter(|owner| is_app(program, *owner, until));
-        go_to(program, app.ok_or(OTHER_SESSION)?, &theirs, until)?;
-    }
+    let app = app_in_use(program, own, &ours, until).ok_or(NO_CLIENT)?;
+    go_to(program, app, &theirs, until)?;
     let block = target.to_string();
     let focused = answer_of(program, &["focus", &block, "--autostart=false"], until);
     focused.ok().map(drop).ok_or(NO_PANE)
+}
+
+/// The 1 app that the user of the screen looks at, as far as rex tells it: the app that owns the
+/// pane of the screen, or else the only app that asked for a size of it. rex does not tell which
+/// app was clicked, and of several apps none is taken.
+fn app_in_use(program: &Path, own: Pane, ours: &Block, until: Instant) -> Option<Id> {
+    if let Some(owner) = ours.owner.filter(|owner| is_app(program, *owner, until)) {
+        return Some(owner);
+    }
+    let block = format!(r#"{{"block_id":"{own}"}}"#);
+    let session = ours.session.text("session");
+    let words = [
+        "api",
+        "call",
+        "com.superlogical.terminal.size",
+        &block,
+        "-s",
+        &session,
+        "--autostart=false",
+    ];
+    let answer = answer_of(program, &words, until).ok()?;
+    let answer: Value = serde_json::from_str(&answer).ok()?;
+    let mut apps = answer["desired"]
+        .as_array()?
+        .iter()
+        .filter_map(|asked| Id::parse("client", &asked["client_id"]))
+        .filter(|client| is_app(program, *client, until));
+    let app = apps.next()?;
+    apps.next().is_none().then_some(app)
 }
 
 /// Tell the app `client`, and no other one, to show the window of `block`.
@@ -224,6 +250,8 @@ mod tests {
     const TWO: &str = "session:00000000-0000-7000-8000-00000000000b";
     const WINDOW: &str = "window:00000000-0000-7000-8000-00000000000c";
 
+    const APP: &str = "client:00000000-0000-7000-8000-00000000000d";
+
     fn pane(block: &str) -> Pane {
         Pane::parse(block).expect("the constant has the form of rex")
     }
@@ -239,7 +267,9 @@ mod tests {
              echo \"$* REX_BLOCK=$REX_BLOCK\" >> \"$(dirname \"$0\")/calls\"\n\
              pad() {{ head -c 200000 /dev/zero | tr '\\0' x; }}\n\
              case \"$1 $3\" in\n\
-             'block {OWN}'|'block {HERE}') printf '{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\"}},\"api\":\"%s\"}}' \"$(pad)\" ;;\n\
+             'block {OWN}') echo '{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\",\"owner\":\"{APP}\"}}}}' ;;\n\
+             'client {APP}') echo '{{\"client\":{{\"info\":{{\"kind\":\"app\"}},\"connection_state\":\"connected\"}}}}' ;;\n\
+             'block {HERE}') printf '{{\"session_id\":\"{ONE}\",\"block\":{{\"window_id\":\"{WINDOW}\"}},\"api\":\"%s\"}}' \"$(pad)\" ;;\n\
              'block {AWAY}') echo '{{\"session_id\":\"{TWO}\",\"block\":{{\"window_id\":\"{WINDOW}\"}}}}' ;;\n\
              'block '*) exit 3 ;;\n\
              focus*) {focus} ;;\n\
@@ -273,25 +303,36 @@ mod tests {
     }
 
     #[test]
-    fn only_a_pane_of_the_session_of_the_screen_gets_the_focus() {
+    fn the_app_of_the_screen_goes_to_the_pane_of_each_session() {
         let folder = folder("sessions");
         let mut focus = RexFocus::new(fake_rex(&folder, "exit 0"), pane(OWN));
-        assert_eq!(open(&mut focus, HERE), None, "it is shown");
-        let last = calls(&folder).pop().expect("rex was asked");
-        assert_eq!(
-            last,
-            format!("focus {HERE} --autostart=false REX_BLOCK="),
-            "the id as its own word, and no pane of a caller"
-        );
+        for (block, session) in [(HERE, ONE), (AWAY, TWO)] {
+            assert_eq!(open(&mut focus, block), None, "it is shown");
+            let asked = calls(&folder);
+            let [.., select, last] = asked.as_slice() else {
+                panic!("rex was not asked twice: {asked:?}");
+            };
+            assert_eq!(
+                select,
+                &format!(
+                    "-C {APP} do session.select session_id={session} window_id={WINDOW} \
+                     --autostart=false REX_BLOCK="
+                ),
+                "that app and no other one"
+            );
+            assert_eq!(
+                last,
+                &format!("focus {block} --autostart=false REX_BLOCK="),
+                "the id as its own word, and no pane of a caller"
+            );
+        }
         let asked = calls(&folder).len();
-        let away = open(&mut focus, AWAY);
-        assert_eq!(away, Some(rex_focus::OTHER_SESSION), "not told as shown");
         let gone = open(&mut focus, GONE);
         assert_eq!(gone, Some(rex_focus::NO_PANE), "a closed pane");
         let later = calls(&folder).split_off(asked);
         assert!(
             later.iter().all(|call| !call.starts_with("focus")),
-            "nothing that the user cannot see is focused: {later:?}"
+            "nothing that is gone is focused: {later:?}"
         );
         assert_eq!(focus.failure(), None, "it is told one time");
         fs::remove_dir_all(folder).expect("the test made it");
