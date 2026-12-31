@@ -476,13 +476,13 @@ async fn broadcast_directed_frame(
         signer: &signer,
     };
     let budget = shard_frames.body_budget(&group);
-    let chunks = split_body(payload_body.as_str(), budget).ok_or_else(|| {
+    let cut = split_body(payload_body.as_str(), budget).ok_or_else(|| {
         anyhow::anyhow!(
             "task leg too large: a {}-byte body needs more than {MAX_SHARD_TOTAL} shards",
             payload_body.as_str().len()
         )
     })?;
-    let chunks: Vec<&str> = chunks.collect();
+    let chunks: Vec<&str> = cut.chunks(payload_body.as_str()).collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     let mut frames = Vec::new();
@@ -2184,10 +2184,10 @@ pub(crate) async fn send_directed_rpc(
         kind: &kind,
         signer: &signer,
     };
-    let chunks = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
+    let cut = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
         anyhow::anyhow!("rpc body too large: needs more than {MAX_SHARD_TOTAL} shards")
     })?;
-    let chunks: Vec<&str> = chunks.collect();
+    let chunks: Vec<&str> = cut.chunks(body.as_str()).collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -2697,7 +2697,7 @@ mod shard_cut_tests {
     use crate::a2a::wire;
 
     fn cuts(body: &str, budget: usize) -> Option<Vec<&str>> {
-        split_body(body, budget).map(Iterator::collect)
+        split_body(body, budget).map(|cut| cut.chunks(body).collect())
     }
 
     fn budget_beside(envelope: &Message) -> usize {

@@ -5,7 +5,7 @@ use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::{MeshSender, seal_broadcast_body};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::reassembly::{
-    CacheReach, probe_shard, shard_body_budget, split_body,
+    CacheReach, ShardCut, probe_shard, shard_body_budget, split_body,
 };
 use habilis_network::protocol::{
     AuthorKey, Identity, MeshId, MessageBody, MessageId, Nickname, Shard, ShardGroup, reassembly,
@@ -236,8 +236,8 @@ enum Frames {
 struct ShardRun {
     series: ShardSeries,
     group: ShardGroup,
-    /// Where each shard ends in the wire body.
-    ends: Vec<usize>,
+    /// Where each shard is in the wire body.
+    cut: ShardCut,
     next: usize,
     /// When the last batch went out.
     moved: Instant,
@@ -250,7 +250,7 @@ impl Frames {
     fn count(&self) -> usize {
         match self {
             Self::Single(_) => 1,
-            Self::Shards(run) => run.ends.len() - run.next,
+            Self::Shards(run) => run.cut.count() - run.next,
         }
     }
 
@@ -740,7 +740,7 @@ impl Job {
                 self.body.seen(&frame)
             }
             Frames::Shards(run) => {
-                let header = frames.shard(self.body.chunk(&run.ends, 0), run.series.shard(0));
+                let header = frames.shard(self.body.chunk(&run.cut, 0), run.series.shard(0));
                 reassembly::synthesize_from(&header, self.body.plain.clone(), &run.group)
             }
         }
@@ -805,9 +805,9 @@ impl Job {
             }
             Frames::Shards(run) => run,
         };
-        let until = run.ends.len().min(run.next.saturating_add(budget));
+        let until = run.cut.count().min(run.next.saturating_add(budget));
         for index in run.next..until {
-            let message = frames.shard(self.body.chunk(&run.ends, index), run.series.shard(index));
+            let message = frames.shard(self.body.chunk(&run.cut, index), run.series.shard(index));
             let bytes = message.serialize()?;
             run.cache.push(bytes.clone());
             let part = OutboundPart {
@@ -820,7 +820,7 @@ impl Job {
             run.next = index + 1;
             run.moved = Instant::now();
         }
-        if run.next < run.ends.len() {
+        if run.next < run.cut.count() {
             return Ok(None);
         }
         state.shard_cache_mut().insert(
@@ -859,10 +859,9 @@ impl BroadcastBody {
         })
     }
 
-    /// The text of 1 shard, with the shards ending at `ends`.
-    fn chunk(&self, ends: &[usize], index: usize) -> MessageBody {
-        let start = index.checked_sub(1).map_or(0, |previous| ends[previous]);
-        MessageBody::try_new(&self.wire.as_str()[start..ends[index]])
+    /// The text of 1 shard of the wire body that `cut` cut.
+    fn chunk(&self, cut: &ShardCut, index: usize) -> MessageBody {
+        MessageBody::try_new(&self.wire.as_str()[cut.range(index)])
             .expect("a substring of a valid body is valid")
     }
 
@@ -934,7 +933,7 @@ fn plan_shards(
     // Split the *wire* (sealed, when encrypted) body — shards carry chunks of
     // the ciphertext envelope that reassemble into it; the receiver decrypts the
     // reassembled body. The echoed/returned logical still carries plaintext.
-    let chunks = split_body(body.wire.as_str(), budget).ok_or_else(|| {
+    let cut = split_body(body.wire.as_str(), budget).ok_or_else(|| {
         // Report the wire length that is actually being split: when encrypted
         // it is the ~1.4x-inflated sealed body, which is why a chat that fits
         // passwordless can exceed the shard cap here.
@@ -948,16 +947,10 @@ fn plan_shards(
             body.wire.as_str().len()
         )
     })?;
-    let ends: Vec<usize> = chunks
-        .scan(0, |end, chunk| {
-            *end += chunk.len();
-            Some(*end)
-        })
-        .collect();
     Ok(ShardRun {
-        series: ShardSeries::new(group.clone(), ends.len()),
+        series: ShardSeries::new(group.clone(), cut.count()),
         group,
-        ends,
+        cut,
         next: 0,
         moved: Instant::now(),
         header: None,
@@ -1131,7 +1124,8 @@ mod tests {
 
     use super::{
         Accepted, BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, Pending,
-        QueueTurn, SessionRequest, Settle, Settling, ShardRun, ShardSeries, Stage, tuning,
+        QueueTurn, SessionRequest, Settle, Settling, ShardRun, ShardSeries, Stage, split_body,
+        tuning,
     };
     use crate::a2a::room::{Room, RoomWatch};
     use crate::emission::Output;
@@ -1210,7 +1204,7 @@ mod tests {
         job.frames = Frames::Shards(ShardRun {
             series: ShardSeries::new(group.clone(), 2),
             group,
-            ends: vec![1, 2],
+            cut: split_body("ab", 1).expect("2 chars make 2 shards"),
             next: sent,
             moved: Instant::now(),
             header: None,
