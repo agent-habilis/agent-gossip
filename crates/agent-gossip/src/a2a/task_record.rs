@@ -711,10 +711,12 @@ fn count_leg(seqs: &mut SeqLedger, facts: &Facts, mine: bool) -> (bool, Option<R
         return (true, None);
     };
     match facts.kind {
-        LegKind::Artifact if mine => seqs.apply_result(seq),
+        LegKind::Artifact if mine => seqs.apply_with_result(seq, seq),
         LegKind::Artifact => return seqs.take_in_result(seq, facts.previous),
         LegKind::Beat => {}
-        LegKind::Offer | LegKind::Text | LegKind::Status(_) if mine => seqs.apply(seq),
+        LegKind::Offer | LegKind::Text | LegKind::Status(_) if mine => {
+            seqs.apply_with_result(seq, facts.previous.unwrap_or_default());
+        }
         LegKind::Status(state) if state.is_terminal() => {
             seqs.take_in_end(seq, facts.previous);
         }
@@ -3771,12 +3773,12 @@ mod tests {
         for note in [Some("the disk is full"), None] {
             let mut tasks = task_we_serve(start);
             let checkin = checkin_leg_between(parties, "builds the parser", "30", Waiting::Nobody);
-            ingest_own_frame(&mut tasks, &checkin);
+            ingest_own_frame(&mut tasks, checkin);
             assert!(
                 tasks[&tid()].status_text.is_some(),
                 "the check-in left its text"
             );
-            ingest_own_frame(&mut tasks, &own_end_leg(note));
+            ingest_own_frame(&mut tasks, own_end_leg(note));
             let mut reaped = closed();
             super::sweep_registry(
                 &mut tasks,
@@ -3845,6 +3847,44 @@ mod tests {
             let shown = answer["metadata"]["mesh:prev_result"].as_u64();
             assert_eq!(shown, named, "GetTask after {end:?}");
         }
+    }
+
+    /// The end left while result 3 was on its way, so it names it. Then the send of the result failed,
+    /// and nobody knows whether the end arrived. Each later sign of the end must name result 3 too, or a
+    /// sender that lost both hears of no gap.
+    #[test]
+    fn each_copy_of_an_end_names_the_result_that_the_first_one_named() {
+        use habilis_network::protocol::MeshId;
+
+        let start = Instant::now();
+        let timeout = Duration::from_secs(1);
+        let mesh = MeshId::from("test");
+        let named = |object: &serde_json::Value| object["metadata"]["mesh:prev_result"].as_u64();
+        let sent_again = |tasks: &HashMap<TaskId, TaskRecord>, reaped: &super::ClosedTasks| {
+            let owed = [(tid(), peer_key("calm-otter"))];
+            let legs = super::owed_end_legs(tasks, reaped, &owed);
+            let results: Vec<u64> = legs.iter().map(|leg| leg.end.last_result).collect();
+            results
+        };
+        let mut tasks = task_we_serve(start);
+        ingest_own(&mut tasks, Some(TaskState::Working), 2);
+        ingest_own_frame(&mut tasks, end_after(TaskState::Completed, 3, 4));
+        let mut reaped = closed();
+
+        let held = rpc_error::task_object(&tid(), &tasks[&tid()], &mesh);
+        assert_eq!(named(&held), Some(3), "GetTask hides result 3");
+        assert_eq!(sent_again(&tasks, &reaped), [3], "the second copy hides it");
+
+        super::sweep_registry(
+            &mut tasks,
+            &mut reaped,
+            later(start, timeout * 90),
+            (timeout, &HashSet::new()),
+        );
+        let kept = reaped.get(&tid()).expect("the sweep reaped the task");
+        let kept = rpc_error::reaped_task_object(&tid(), kept, &mesh);
+        assert_eq!(named(&kept), Some(3), "GetTask hides it after the reap");
+        assert_eq!(sent_again(&tasks, &reaped), [3], "so does the late copy");
     }
 
     /// Only an end that this node sends again needs its text: the peer sent the other ones.
@@ -4625,11 +4665,15 @@ mod tests {
         )
     }
 
-    fn ingest_own_frame(tasks: &mut HashMap<TaskId, TaskRecord>, frame: &Message) {
+    /// Take in a leg of this node, whoever the frame was built for: an own leg goes to the peer.
+    fn ingest_own_frame(tasks: &mut HashMap<TaskId, TaskRecord>, mut frame: Message) {
+        if let MessageKind::App { to, .. } = &mut frame.kind {
+            *to = Some(peer_key("calm-otter"));
+        }
         super::ingest(
             tasks,
             IngestLegParams {
-                frame: &authored_by("worker-bot", frame),
+                frame: &authored_by("worker-bot", &frame),
                 task_id: &tid(),
                 mine: true,
                 now: Instant::now(),
@@ -4644,13 +4688,13 @@ mod tests {
         let mut tasks = task_we_serve(Instant::now());
         let parties = ("worker-bot", "calm-otter");
         let checkin = checkin_leg_between(parties, "builds the parser", "30", Waiting::Nobody);
-        ingest_own_frame(&mut tasks, &checkin);
+        ingest_own_frame(&mut tasks, checkin);
         assert_eq!(
             tasks[&tid()].status_text.as_deref(),
             Some("builds the parser"),
             "the record holds the check-in that the end must replace"
         );
-        ingest_own_frame(&mut tasks, &own_end_leg(Some("the disk is full")));
+        ingest_own_frame(&mut tasks, own_end_leg(Some("the disk is full")));
         let rec = &tasks[&tid()];
         assert_eq!(
             rec.state(),
@@ -4666,22 +4710,11 @@ mod tests {
 
     /// Record an own leg of the worker of `tid()`: a status, or a result when there is no `status`.
     fn ingest_own(tasks: &mut HashMap<TaskId, TaskRecord>, status: Option<TaskState>, seq: u64) {
-        let mut frame = status.map_or_else(
+        let frame = status.map_or_else(
             || artifact_leg(seq),
             |state| raw_status_frame(state, Some(serde_json::json!({ "mesh:seq": seq }))),
         );
-        if let MessageKind::App { to, .. } = &mut frame.kind {
-            *to = Some(peer_key("calm-otter"));
-        }
-        super::ingest(
-            tasks,
-            IngestLegParams {
-                frame: &authored_by("worker-bot", &frame),
-                task_id: &tid(),
-                mine: true,
-                now: Instant::now(),
-            },
-        );
+        ingest_own_frame(tasks, frame);
     }
 
     /// The initiator reads the seq of a snapshot in review as the seq of the result that it misses.

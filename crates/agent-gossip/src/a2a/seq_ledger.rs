@@ -10,7 +10,8 @@ pub(crate) struct SeqLedger {
     sent: u64,
     applied: u64,
     taken_in: u64,
-    /// The seq of the last result among the own legs that the record has taken.
+    /// The seq of the last own result that a leg in the record is or names. An end can name a result
+    /// whose send fails after it: the peer can hold that end, so each later copy says the same.
     own_result: u64,
     /// The results of the peer. None has a seq above `taken_in`.
     results: ResultChain,
@@ -94,13 +95,14 @@ impl SeqLedger {
         self.taken_in = self.taken_in.max(seq);
     }
 
-    /// Take the own result `seq` into the record.
-    pub(crate) fn apply_result(&mut self, seq: u64) {
+    /// Take the own leg `seq` into the record, with the last result that it speaks of: a result is that
+    /// one itself, and an end names it. 0 for none.
+    pub(crate) fn apply_with_result(&mut self, seq: u64, result: u64) {
         self.apply(seq);
-        self.own_result = self.own_result.max(seq);
+        self.own_result = self.own_result.max(result);
     }
 
-    /// The seq of the last own result that the record has taken, and 0 for none.
+    /// The seq of the last own result that the record knows of, and 0 for none.
     pub(crate) fn own_result(self) -> u64 {
         self.own_result
     }

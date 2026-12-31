@@ -4188,9 +4188,18 @@ mod agent_leg_refusal_tests {
         state: TaskState,
         seq: u64,
     ) -> oneshot::Sender<SendVerdict> {
+        queue_status_with(app, task_id, state, serde_json::json!({ "mesh:seq": seq }))
+    }
+
+    fn queue_status_with(
+        app: &mut A2aApp,
+        task_id: &TaskId,
+        state: TaskState,
+        metadata: serde_json::Value,
+    ) -> oneshot::Sender<SendVerdict> {
         let params = StatusUpdateParams::new(task_id, state)
             .with_note("builds")
-            .with_metadata(serde_json::json!({ "mesh:seq": seq }));
+            .with_metadata(metadata);
         let update = status_update_params::status_update(&MeshId::from("test"), params);
         let body = status_update_params::payload_body(&update)
             .expect("the update holds only text and numbers");
@@ -4331,6 +4340,34 @@ mod agent_leg_refusal_tests {
             None,
             "the first copy never reached the peer"
         );
+    }
+
+    /// The worker ends the task before it hears that its result failed. Nobody knows whether the end
+    /// arrived, so it counts, and the record must still name the result that this end named.
+    #[test]
+    fn an_end_keeps_the_name_of_a_result_that_failed_after_it() {
+        for is_delivered in [false, true] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let slow = queue_checkin(&mut app, &task_id);
+            let result = queue_result(&mut app, &task_id);
+            let last = app.last_own_result(&task_id);
+            assert_eq!(last, 2, "the result can still arrive when the end leaves");
+            let metadata = serde_json::json!({ "mesh:seq": 3, "mesh:prev_result": last });
+            let end = queue_status_with(&mut app, &task_id, TaskState::Completed, metadata);
+            let _ = end.send(SendVerdict::Unconfirmed("no answer".to_owned()));
+            let _ = result.send(sent(is_delivered));
+            let _ = slow.send(sent(true));
+            app.drain_delivered_legs();
+
+            let record = &app.tasks[&task_id];
+            let answer = rpc_error::task_object(&task_id, record, &MeshId::from("test"));
+            let shown = &answer["metadata"]["mesh:prev_result"];
+            assert_eq!(
+                shown, 2,
+                "the peer would hear of no gap, the result arrived: {is_delivered}"
+            );
+        }
     }
 
     /// The peer never got the end, so this node can still cancel the task, by request or by the sweep.

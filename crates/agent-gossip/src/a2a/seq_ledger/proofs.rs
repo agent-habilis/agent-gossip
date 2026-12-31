@@ -5,7 +5,10 @@ fn any_ledger() -> SeqLedger {
     let sent: u64 = kani::any();
     let applied: u64 = kani::any();
     kani::assume(applied <= sent);
-    SeqLedger::at((sent, applied), kani::any())
+    let mut ledger = SeqLedger::at((sent, applied), kani::any());
+    ledger.own_result = kani::any();
+    kani::assume(ledger.own_result <= applied);
+    ledger
 }
 
 /// The state that a record holds is of a leg that was sent, after each step and for every seq.
@@ -15,6 +18,9 @@ fn no_step_applies_a_seq_that_was_not_sent() {
     let before = any_ledger();
     let mut ledger = before;
     let seq: u64 = kani::any();
+    let result: u64 = kani::any();
+    // The parse takes a name only below the seq of its leg, and a result gives its own seq.
+    kani::assume(result <= seq);
     let step: u8 = kani::any();
     match step {
         0 => ledger.send(seq),
@@ -28,10 +34,31 @@ fn no_step_applies_a_seq_that_was_not_sent() {
             ledger.take_in_result(seq, None);
         }
         6 => ledger.miss_result(seq),
+        7 => ledger.apply_with_result(seq, result),
         _ => ledger.take_in(seq),
     }
     kani::cover!(step == 1 && ledger != before, "a seq goes back");
     kani::cover!(ledger.applied() < ledger.sent(), "a leg is in flight");
+    kani::cover!(
+        step == 7 && before.own_result() < result && result < seq,
+        "an end names a result that the record did not take"
+    );
+    kani::cover!(
+        step == 7 && result < seq && ledger.own_result() == before.own_result(),
+        "an end names nothing new"
+    );
+    assert!(
+        ledger.own_result() >= before.own_result(),
+        "a later copy of an end would name an older result"
+    );
+    assert!(
+        step != 7 || ledger.own_result() >= result,
+        "a later copy of an end would hide the result that the first one named"
+    );
+    assert!(
+        ledger.own_result() <= ledger.applied(),
+        "an end would name a result that the record does not reach"
+    );
     assert!(
         ledger.applied() <= ledger.sent(),
         "a beat or an end would state a seq that no leg carried"
