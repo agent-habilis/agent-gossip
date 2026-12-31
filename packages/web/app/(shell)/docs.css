@@ -78,8 +78,8 @@
 .nextra-callout code { background: var(--bg) !important; }
 
 .nextra-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--gap); margin-bottom: var(--space-4); }
-/* A card is a balloon, as a feature of the landing page is. It puts its
-   children before the title and Nextra flips the order. */
+/* A card is a balloon: one corner is its tail. Nextra puts its
+   children before the title, and this flips the order. */
 .article a.nextra-card { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: var(--space-2); padding: var(--space-5); border-radius: var(--radius-lg) var(--radius-lg) var(--radius-lg) var(--radius-xs); background: var(--bg2); color: var(--text-quiet); text-decoration: none; font-size: var(--size-body); line-height: 1.45; }
 .article a.nextra-card:hover { background: var(--bg3); }
 .nextra-card > span { display: flex; gap: var(--space-2); color: var(--yellow); font-size: var(--size-lead); font-weight: 600; }

@@ -61,34 +61,11 @@
 .demo-head { padding: calc(var(--pad) - var(--inset)) calc(var(--pad) - var(--inset)) 0; }
 .demo video { aspect-ratio: 16 / 10; }
 
-/* ---- features: a group chat ---- */
+/* ---- features ---- */
 .section-head { padding: var(--space-7) var(--space-2) var(--space-4); }
-.thread { row-gap: 26px; }
-.said {
-  --balloon: var(--bg2);
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-4);
-  padding: var(--space-5);
-  border-radius: 36px;
-  background: var(--balloon);
-}
-.said--right { --balloon: rgb(52 43 20); }
-/* the tail of the mark, under the near corner */
-.said::after {
-  content: '';
-  position: absolute;
-  top: calc(100% - 8px);
-  left: 26px;
-  width: 34px;
-  height: 24px;
-  background: var(--balloon);
-  clip-path: path('M9 0C11 9 8 18 1 22Q0 24 3 24C14 23 25 18 34 8V0Z');
-}
-.said--right::after { left: auto; right: 26px; transform: scaleX(-1); }
-.said p { color: var(--text-quiet); font-size: var(--size-lead); line-height: 1.4; }
-.said-icon { display: grid; place-items: center; flex: none; width: 46px; height: 40px; border-radius: 50%; background: var(--yellow); color: var(--on-accent); font-size: 18px; }
+/* The one bright circle is the brand's: a feature's symbol is on a tint. */
+.feature .i-badge { background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
+@media (max-width: 639px) { .feature { min-height: 0; gap: var(--space-5); } }
 
 @media (prefers-reduced-motion: reduce) {
   .hero svg rect { animation: none; }
