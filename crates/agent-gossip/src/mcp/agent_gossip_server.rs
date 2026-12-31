@@ -834,7 +834,7 @@ impl AgentGossipServer {
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve().await?;
         let mesh = daemon.mesh.clone();
-        let live = live_command::of(&mesh.to_string());
+        let live = live_command::of(mesh.as_ref());
         let topology_raw = self
             .bridge
             .send_ipc(&daemon, &IpcCommand::Topology { mesh: mesh.clone() })

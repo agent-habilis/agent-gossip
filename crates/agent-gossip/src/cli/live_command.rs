@@ -17,7 +17,11 @@ mod tests {
         let mesh = MeshId::from("steady").to_string();
         let command = live_command::of(&mesh);
         let words = command.split_whitespace().skip(1);
-        let options = TopologyOpts::try_parse_from(words).expect("the program takes it");
-        assert_eq!(options.target.as_deref(), Some(mesh.as_str()), "its gossip");
+        let options = TopologyOpts::try_parse_from(words).expect("a user runs it as it is");
+        assert_eq!(
+            options.target.as_deref(),
+            Some(mesh.as_str()),
+            "it watches no other one"
+        );
     }
 }

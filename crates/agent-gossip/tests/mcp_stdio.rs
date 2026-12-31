@@ -2730,12 +2730,18 @@ fn the_live_command_of_a_password_gossip_holds_no_password() {
         "create_gossip",
         &serde_json::json!({ "name": "drawn-shut", "password": "hunter2" }),
     ))
-    .expect("passworded create_gossip must succeed");
+    .expect("the launcher takes the password of the call");
     let drawn = tool_result_json(&client.tool_call(11, "gossip_topology", &serde_json::json!({})))
         .unwrap_or_else(|| panic!("gossip_topology answers with JSON for {created}"));
-    let command = drawn["live_command"].as_str().expect("the command");
+    let command = drawn["live_command"]
+        .as_str()
+        .expect("a client with no shell of its own reads it here");
     let gossip = created["gossip"].as_str().expect("the id of the gossip");
-    assert_eq!(command, format!("agent-gossip topology {gossip}"));
+    assert_eq!(
+        command,
+        format!("agent-gossip topology {gossip}"),
+        "it has nothing beside the id"
+    );
     assert!(
         !command.contains("hunter2"),
         "the view asks for the password itself: {command}"

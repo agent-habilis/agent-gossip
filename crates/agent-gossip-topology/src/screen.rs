@@ -2408,7 +2408,9 @@ mod tests {
                 assert_touches(&layout, route, (route.ends.1, last), width);
                 for (peer, (_, row)) in [(route.ends.0, route.points[0]), (route.ends.1, last)] {
                     let mut cards = layout.cards.iter();
-                    let card = cards.find(|card| card.peer == peer).expect("its card");
+                    let card = cards
+                        .find(|card| card.peer == peer)
+                        .expect("a line starts at a placed peer");
                     assert!(
                         row == card.top - 1 || row == card.top + card.height,
                         "a line stops short of the border at {width}: {route:?} {card:?}"
