@@ -336,7 +336,8 @@ impl Scene {
     ) -> Self {
         let (width, height) = window(size, view.full);
         let layout = Layout::placed(placement, &topology, width);
-        let hidden = layout.height - height;
+        // The line that says what is not drawn is under the graph.
+        let hidden = layout.height + i32::from(layout.undrawn > 0) - height;
         Self {
             switches: view.switches,
             selected: view.selected.and_then(|key| {
@@ -394,8 +395,8 @@ impl Scene {
         let found = shown.find(|(kind, (top, left))| {
             let title = match kind {
                 Kind::Topology => gossip_pill(&self.topology, self.selected, width),
-                Kind::Tasks => tasks_title(&self.topology, self.selected),
-                Kind::Log => log_title(&self.topology, self.selected),
+                Kind::Tasks => tasks_title(&self.topology, self.selected, self.full.is_some()),
+                Kind::Log => log_title(&self.topology, self.selected, self.full.is_some()),
             };
             let cells = i32::try_from(title.width()).unwrap_or(0);
             // A title starts after two columns of the border.
@@ -415,7 +416,6 @@ impl Scene {
             Some(Kind::Log) => vec![log(topology, self.selected, self.full_room(size))],
         };
         let hidden = self.hidden_entries(size).unwrap_or(self.hidden);
-        let undrawn = self.layout.undrawn;
         let is_full = self.full.is_some();
         flexible(vec![
             // Its own box, so that in a low window it is cut and the footer is not.
@@ -424,7 +424,6 @@ impl Scene {
                 self.selected.is_some(),
                 &Footer {
                     switches: self.switches,
-                    undrawn,
                     columns: size.0,
                     can_scroll: hidden > 0,
                     is_full,
@@ -1048,7 +1047,19 @@ mod tests {
             );
             let undrawn = Layout::new(&mock::at(0, 9), window((width, 50), None).0).undrawn;
             let warning = format!("{undrawn} links not drawn");
-            assert_eq!(footer.contains(&warning), undrawn > 0, "{width}: {footer}");
+            let in_box = shown
+                .iter()
+                .any(|row| row.starts_with("│ ") && row.contains(&warning));
+            assert!(!footer.contains("drawn"), "{width}: {footer}");
+            // The line is under the graph, so a graph that scrolls shows it at its end.
+            let scrolled = shown_at(0);
+            scrolled.scroll((width, 30), 1000);
+            let end = frame(&scrolled, (width, 30)).join("\n");
+            assert_eq!(
+                in_box || end.contains(&warning),
+                undrawn > 0,
+                "{width}: {end}"
+            );
         }
     }
 
@@ -1841,6 +1852,16 @@ mod tests {
     impl Source for Fed {
         fn poll(&mut self) -> Option<Topology> {
             self.0.borrow_mut().take()
+        }
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_answer_is_in_the_title_of_a_full_list() {
+        for kind in [Kind::Tasks, Kind::Log] {
+            let shown = shown_at(148);
+            shown.show_full(Some(kind));
+            let title = frame(&shown, (80, 40))[0].clone();
+            assert!(title.contains("no answer for 3s"), "{kind:?}: {title}");
         }
     }
 

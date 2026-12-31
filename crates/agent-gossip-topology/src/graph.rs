@@ -72,6 +72,10 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
     }
     let cards = layout.cards.iter();
     views.extend(cards.map(|card| peer_card(topology, card, focus.as_ref())));
+    if layout.undrawn > 0 {
+        let told = format!("{} links not drawn", layout.undrawn);
+        views.push(at((0, layout.height), text(Color::BrightBlack, &told)));
+    }
     if let ([card], [_]) = (layout.cards.as_slice(), topology.peers.as_slice()) {
         let hint = "no peers yet";
         let half = i32::try_from(hint.len() / 2).unwrap_or(0);

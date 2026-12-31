@@ -167,17 +167,29 @@ pub(crate) fn tasks_of(topology: &Topology, focus: Option<usize>) -> Vec<&Task> 
 }
 
 /// The closed tasks of all, or the selected peer.
-pub(crate) fn tasks_title(topology: &Topology, focus: Option<usize>) -> Pill {
+pub(crate) fn tasks_title(topology: &Topology, focus: Option<usize>, is_full: bool) -> Pill {
     let all = tasks_of(topology, focus);
     let closed = all.iter().filter(|task| !task.state.is_open()).count();
     let count = format!("{closed}/{}", all.len());
+    let right = (
+        focus.map_or(count, |peer| topology.name(peer)),
+        Color::Green,
+    );
     Pill {
-        right: Some((
-            focus.map_or(count, |peer| topology.name(peer)),
-            Color::Green,
-        )),
+        right: Some(lost_over(topology, is_full).unwrap_or(right)),
         ..Pill::one(format!("{TASKS} tasks"), Color::BrightGreen)
     }
+}
+
+/// What says that the daemon does not answer. A full list has it in its title, where the topology
+/// box has it, as that box is not on the screen then.
+fn lost_over(topology: &Topology, is_full: bool) -> Option<(String, Color)> {
+    let lost = topology.lost.filter(|_| is_full)?;
+    Some((no_answer(lost), Color::Yellow))
+}
+
+fn no_answer(seconds: i32) -> String {
+    format!("no answer for {}", span(seconds))
 }
 
 /// The task list of the agent-gossip plugins (`layoutTaskRows`): the emoji, the worker, the
@@ -218,7 +230,7 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
         };
         rows.push(text(Color::BrightBlack, none));
     }
-    let title = tasks_title(topology, focus);
+    let title = tasks_title(topology, focus, room.rows.is_some());
     panel(&title, room.height(), BOX_PADDING, rows)
 }
 
@@ -288,9 +300,10 @@ pub(crate) fn events_of(topology: &Topology, focus: Option<usize>) -> Vec<&Event
         .collect()
 }
 
-pub(crate) fn log_title(topology: &Topology, focus: Option<usize>) -> Pill {
+pub(crate) fn log_title(topology: &Topology, focus: Option<usize>, is_full: bool) -> Pill {
+    let peer = focus.map(|peer| (topology.name(peer), Color::Magenta));
     Pill {
-        right: focus.map(|peer| (topology.name(peer), Color::Magenta)),
+        right: lost_over(topology, is_full).or(peer),
         ..Pill::one("\u{f02da} logs", Color::BrightMagenta)
     }
 }
@@ -322,7 +335,7 @@ pub(crate) fn log(topology: &Topology, focus: Option<usize>, room: Room) -> View
     if rows.is_empty() {
         rows.push(text(Color::BrightBlack, "no events"));
     }
-    let title = log_title(topology, focus);
+    let title = log_title(topology, focus, room.rows.is_some());
     panel(&title, room.height(), BOX_PADDING, rows)
 }
 
@@ -333,7 +346,7 @@ pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32)
     let count = topology.peers.len().saturating_sub(1);
     let mut right = format!("{CHAT} #{} {count}", topology.gossip);
     if let Some(lost) = topology.lost {
-        right = format!("no answer for {}", span(lost));
+        right = no_answer(lost);
     }
     let mut pill = Pill {
         right: Some((right, Color::Yellow)),
@@ -350,8 +363,6 @@ pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32)
 pub(crate) struct Footer {
     /// Whether the source has another gossip to show.
     pub switches: bool,
-    /// The links that the graph does not show.
-    pub undrawn: usize,
     pub columns: i32,
     /// Something is out of the window, so `j` and `k` move it.
     pub can_scroll: bool,
@@ -359,19 +370,14 @@ pub(crate) struct Footer {
     pub is_full: bool,
 }
 
-/// The keys that do something now, the way out first. A graph that is not complete says so.
+/// The keys that do something now, the way out first.
 pub(crate) fn footer(is_selected: bool, shown: &Footer) -> View {
     let Footer {
         switches,
-        undrawn,
         columns,
         can_scroll,
         is_full,
     } = *shown;
-    let mut right = String::new();
-    if undrawn > 0 {
-        right = format!("{undrawn} links not drawn ");
-    }
     let mut keys = match (is_full, is_selected) {
         (true, _) => vec!["esc, q: back", "tab: select"],
         (false, true) => vec!["esc: back", "tab: next"],
@@ -387,14 +393,14 @@ pub(crate) fn footer(is_selected: bool, shown: &Footer) -> View {
         keys.push("m: mock size");
     }
     let columns = usize::try_from(columns).unwrap_or(0);
-    let free = columns.saturating_sub(right.len() + 1);
+    let free = columns.saturating_sub(1);
     // The keys at the end go first when the window is narrow.
     let mut lines = (1..=keys.len()).rev();
     let left = lines.find_map(|count| {
         let line = format!(" {}", keys[..count].join("   "));
         (width::string_width(&line) <= free).then_some(line)
     });
-    bar(View::text(&left.unwrap_or_default()), View::text(&right))
+    bar(View::text(&left.unwrap_or_default()), View::text(""))
 }
 
 #[cfg(test)]

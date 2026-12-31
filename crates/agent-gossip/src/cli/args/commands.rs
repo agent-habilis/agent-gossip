@@ -170,8 +170,8 @@ pub(crate) enum Commands {
 
     /// Show the peers and their direct connections, full screen.
     ///
-    /// For now the full-screen view shows made-up data. With `--gossip` and
-    /// `--nickname` it prints the multihop routing topology from a running
+    /// The view shows live data of the gossip, which it joins as an observer
+    /// that writes nothing. With `--gossip` and `--nickname` it prints the multihop routing topology from a running
     /// daemon's point of view instead: it emits the metric-weighted gossip graph the daemon has assembled from
     /// gossiped link-state, as JSON (`{self_id, edges:[{from,to,metric}]}`).
     Topology {
