@@ -1,11 +1,12 @@
 //! Rewrite the A2A Agent Card's absolute endpoint URLs to the local bridge
 //! address on the way back to the client.
 //!
-//! Why this exists: an Agent Card's `url` is absolute. A raw tunnel would hand
-//! a remote client `http://origin-host:9999/…`, which the client then tries to
-//! reach on *its own* network — defeating the bridge. Rewriting `url` (and
-//! `additionalInterfaces[].url`) to `http://127.0.0.1:LOCAL`, path preserved,
-//! makes the client POST back through the bridge.
+//! Why this exists: each `url` of an Agent Card is absolute. A raw tunnel would
+//! hand a remote client `http://origin-host:9999/…`, which the client then tries
+//! to reach on *its own* network — defeating the bridge. Rewriting each one to
+//! `http://127.0.0.1:LOCAL`, path preserved, makes the client POST back through
+//! the bridge. A card of A2A 1.0 has them in `supportedInterfaces`. A card of
+//! 0.3 has its own `url`, and more of them in `additionalInterfaces`.
 //!
 //! The content alone decides what is rewritten: a card is also the `result` of
 //! a JSON-RPC envelope. The path counts only before that, for a body with no
@@ -42,12 +43,13 @@ fn rewrite_value(value: &mut Value, local_base: &str) -> bool {
     changed
 }
 
-/// A card is a JSON object with a string `url` plus at least one field only an
+/// A card is a JSON object with an address plus at least one field only an
 /// Agent Card carries — so an unrelated object that merely has a `url` is left
 /// alone.
 fn is_card(map: &serde_json::Map<String, Value>) -> bool {
-    let has_url: bool = map.get("url").is_some_and(Value::is_string);
-    has_url
+    let has_address: bool = map.get("url").is_some_and(Value::is_string)
+        || map.get("supportedInterfaces").is_some_and(Value::is_array);
+    has_address
         && (map.contains_key("skills")
             || map.contains_key("capabilities")
             || map.contains_key("protocolVersion"))
@@ -55,8 +57,13 @@ fn is_card(map: &serde_json::Map<String, Value>) -> bool {
 
 fn rewrite_card_object(map: &mut serde_json::Map<String, Value>, local_base: &str) -> bool {
     let mut changed = rewrite_url_field(map, local_base);
-    if let Some(Value::Array(interfaces)) = map.get_mut("additionalInterfaces") {
-        for entry in interfaces.iter_mut().filter_map(Value::as_object_mut) {
+    for list in ["supportedInterfaces", "additionalInterfaces"] {
+        let interfaces = map.get_mut(list).and_then(Value::as_array_mut);
+        for entry in interfaces
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
             changed |= rewrite_url_field(entry, local_base);
         }
     }
@@ -183,6 +190,60 @@ mod tests {
             body_of(&out).contains(LOCAL_RPC),
             "the rpc url is rewritten to the local base"
         );
+    }
+
+    /// A card of A2A 1.0 has no `url` of its own: each interface has one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewrites_each_interface_of_a_card_with_no_url_of_its_own() {
+        let card = serde_json::json!({
+            "name": "x",
+            "capabilities": {},
+            "supportedInterfaces": [
+                {"url": "http://origin:9999/rpc", "protocolBinding": "JSONRPC"},
+                {"url": GRPC_ORIGIN, "protocolBinding": "GRPC"},
+                {"url": "http://origin:9999/a2a", "protocolBinding": "HTTP+JSON"},
+            ],
+        });
+        let envelope = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": &card});
+        for (body, at) in [
+            (&card, "/supportedInterfaces"),
+            (&envelope, "/result/supportedInterfaces"),
+        ] {
+            let out = run(&fixtures::json_response(&body.to_string())).await;
+            let shown: serde_json::Value =
+                serde_json::from_str(&body_of(&out)).expect("a card stays JSON");
+            let interfaces = shown.pointer(at).and_then(serde_json::Value::as_array);
+            let urls: Vec<_> = interfaces
+                .expect("the list of the card stays")
+                .iter()
+                .map(|entry| &entry["url"])
+                .collect();
+            assert_eq!(
+                urls,
+                [LOCAL_RPC, GRPC_ORIGIN, LOCAL_A2A],
+                "a client would go past the bridge: {at}"
+            );
+        }
+    }
+
+    /// Only the card that is the answer changes. A list of the same name, or a card inside a task, is
+    /// content of the agent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaves_the_interfaces_of_an_answer_that_is_no_card() {
+        let interfaces = serde_json::json!([{"url": "http://origin:9999/rpc"}]);
+        let quoted = serde_json::json!({"skills": [], "supportedInterfaces": &interfaces});
+        for body in [
+            serde_json::json!({"id": "t", "supportedInterfaces": &interfaces}),
+            serde_json::json!({"result": {"id": "t", "supportedInterfaces": &interfaces}}),
+            serde_json::json!({"result": {"artifacts": [{"parts": [{"data": quoted}]}]}}),
+        ] {
+            let response = fixtures::json_response(&body.to_string());
+            assert_eq!(
+                run(&response).await,
+                response,
+                "the bridge changed what the agent said: {body}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -316,16 +377,23 @@ mod properties {
         Property::new(4096).check(|input| {
             let path = habilis_network_property::unicode_text(input, 0..=8)?;
             let url = format!("https://origin:9999/{path}");
-            let card = serde_json::json!({"url": url, "skills": []}).to_string();
-            let body = property_input::near(input, &card)?;
+            let (card, at) = if input.arbitrary()? {
+                (serde_json::json!({"url": url, "skills": []}), "/url")
+            } else {
+                let interfaces = [serde_json::json!({ "url": url })];
+                let card = serde_json::json!({"supportedInterfaces": interfaces, "skills": []});
+                (card, "/supportedInterfaces/0/url")
+            };
+            let body = property_input::near(input, &card.to_string())?;
 
             let answer = super::rewrite_card_body(body.as_bytes(), LOCAL_BASE);
             if let Some(answer) = answer {
                 rewritten += 1;
                 let shown: serde_json::Value =
                     serde_json::from_slice(&answer).expect("a rewritten card is JSON");
-                let address = shown["url"]
-                    .as_str()
+                let address = shown
+                    .pointer(at)
+                    .and_then(serde_json::Value::as_str)
                     .expect("only a card with an address changes");
                 assert!(
                     address.starts_with(LOCAL_BASE),

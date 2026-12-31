@@ -14,6 +14,9 @@ ends. It also corrects the address in an Agent Card that comes in chunks
 from a path of a card. A card in chunks from another path, or inside a JSON-RPC
 answer, keeps the address of the server, as before.
 
+Update the side that runs `a2a connect`: it does this work. A new `a2a expose`
+alone does not help.
+
 A client sees 5 differences:
 
 - An answer that breaks off is an error, 502 if its head did not go out yet.
