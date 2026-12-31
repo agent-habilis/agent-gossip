@@ -134,7 +134,7 @@
 .site-menu { display: none; position: relative; }
 .site-menu > summary { list-style: none; }
 .site-menu > summary::-webkit-details-marker { display: none; }
-.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: 75dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--bg3); box-shadow: var(--glass-shadow); }
+.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: 75dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
 .site-menu-panel .pill { justify-content: flex-start; flex: none; }
 .site-menu-panel .pill[aria-current="page"] { color: var(--yellow); }
 
@@ -152,6 +152,10 @@
   .docs { grid-template-columns: minmax(0, 1fr); }
   .docs-side, .sitebar-links, .bar-github { display: none; }
   .site-menu { display: block; }
+  /* A blur inside a blurred box does not see the page. So the glass of the bar
+     goes on a layer of its own, and the menu that opens from the bar has its own. */
+  .sitebar-box { position: relative; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+  .sitebar-box::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
   .docs > .article { grid-column: 1; }
   .page-search { display: block; }
   .search-results { width: 100%; }
