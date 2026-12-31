@@ -231,7 +231,7 @@ async fn asked_telemetry(mesh: MeshId, nickname: Nickname, round: Round) -> Told
 }
 
 /// Take in a round. What a live member told stays until it is asked again, so the roster bounds
-/// `telemetry`.
+/// `telemetry`. A kept report can be some rounds old, so its ages stand still until the next ask.
 fn keep(telemetry: &mut HashMap<String, TelemetryReport>, told: Told, live: &[AuthorKey]) {
     let live: HashSet<String> = live.iter().map(ToString::to_string).collect();
     let asked: HashSet<String> = told.asked.iter().map(ToString::to_string).collect();
@@ -396,7 +396,7 @@ mod tests {
         Some(Vec::new())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn silent_members_do_not_hide_the_ones_behind_them() {
         let keys: Vec<AuthorKey> = (0..BATCH_MAX * 3).map(key).collect();
         // 1 silent member in each of the first 2 batches: the daemon waits for them.
