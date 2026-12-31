@@ -70,7 +70,18 @@ fn rewrite_card_object(map: &mut serde_json::Map<String, Value>, local_base: &st
     changed
 }
 
+/// Whether the `url` of `map`, a card or 1 of its interfaces, is for gRPC. The bridge speaks HTTP/1.
+fn speaks_grpc(map: &serde_json::Map<String, Value>) -> bool {
+    let protocols =
+        ["protocolBinding", "transport", "preferredTransport"].map(|field| map.get(field));
+    let mut known = protocols.into_iter().flatten().filter_map(Value::as_str);
+    known.any(|name| name.eq_ignore_ascii_case("GRPC"))
+}
+
 fn rewrite_url_field(map: &mut serde_json::Map<String, Value>, local_base: &str) -> bool {
+    if speaks_grpc(map) {
+        return false;
+    }
     let Some(Value::String(url)) = map.get("url") else {
         return false;
     };
@@ -223,6 +234,45 @@ mod tests {
                 [LOCAL_RPC, GRPC_ORIGIN, LOCAL_A2A],
                 "a client would go past the bridge: {at}"
             );
+        }
+    }
+
+    /// The bridge speaks HTTP/1, so an address for gRPC is of no use on it. Each other address of the
+    /// card changes.
+    #[test]
+    fn leaves_each_address_for_grpc() {
+        let origin = "https://origin:9999/a2a";
+        for grpc in ["GRPC", "grpc"] {
+            for (card, expected) in [
+                (
+                    serde_json::json!({"skills": [], "supportedInterfaces": [
+                        {"url": origin, "protocolBinding": grpc},
+                        {"url": origin, "protocolBinding": "JSONRPC"},
+                    ]}),
+                    serde_json::json!({"skills": [], "supportedInterfaces": [
+                        {"url": origin, "protocolBinding": grpc},
+                        {"url": LOCAL_A2A, "protocolBinding": "JSONRPC"},
+                    ]}),
+                ),
+                (
+                    serde_json::json!({"skills": [], "url": origin, "preferredTransport": grpc,
+                        "additionalInterfaces": [{"url": origin, "transport": "JSONRPC"}]}),
+                    serde_json::json!({"skills": [], "url": origin, "preferredTransport": grpc,
+                        "additionalInterfaces": [{"url": LOCAL_A2A, "transport": "JSONRPC"}]}),
+                ),
+                (
+                    serde_json::json!({"skills": [], "url": origin, "preferredTransport": "JSONRPC",
+                        "additionalInterfaces": [{"url": origin, "transport": grpc}]}),
+                    serde_json::json!({"skills": [], "url": LOCAL_A2A, "preferredTransport": "JSONRPC",
+                        "additionalInterfaces": [{"url": origin, "transport": grpc}]}),
+                ),
+            ] {
+                let body = super::rewrite_card_body(card.to_string().as_bytes(), LOCAL_BASE)
+                    .expect("1 address of the card is for the bridge");
+                let shown: serde_json::Value =
+                    serde_json::from_slice(&body).expect("a card stays JSON");
+                assert_eq!(shown, expected, "a client would speak gRPC to the bridge");
+            }
         }
     }
 
