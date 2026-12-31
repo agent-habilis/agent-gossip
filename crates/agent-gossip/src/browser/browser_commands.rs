@@ -1,6 +1,7 @@
-use habilis_network::protocol::{MeshName, MessageBody, Nickname};
+use habilis_network::protocol::{MeshId, MeshName, MessageBody, Nickname};
 use tokio::sync::{mpsc, oneshot};
 
+use super::page_tool::PageTool;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::page_reply;
 use crate::a2a::session_request::SessionRequest;
@@ -10,11 +11,22 @@ use crate::a2a::session_request::SessionRequest;
 pub struct BrowserCommands {
     sender: mpsc::Sender<SessionRequest>,
     name: MeshName,
+    mesh: MeshId,
 }
 
 impl BrowserCommands {
-    pub(super) fn new(sender: mpsc::Sender<SessionRequest>, name: MeshName) -> Self {
-        Self { sender, name }
+    pub(super) fn new(sender: mpsc::Sender<SessionRequest>, name: MeshName, mesh: MeshId) -> Self {
+        Self { sender, name, mesh }
+    }
+
+    /// Run 1 tool of the MCP server, with its arguments as JSON, and answer with its JSON. Each
+    /// failure is an answer with `"ok": false`.
+    pub async fn tool(&self, name: &str, args: &str) -> String {
+        let tool = PageTool {
+            commands: self,
+            mesh: &self.mesh,
+        };
+        tool.run(name, args).await
     }
 
     /// The nicknames of the other members, as the roster of this node lists them. It asks no peer,

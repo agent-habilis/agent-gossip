@@ -34,6 +34,11 @@ export function meshUrl(mesh: string): string {
   return `${location.origin}${PATH}?mesh=${encodeURIComponent(mesh)}`
 }
 
+export function closeRoom(): void {
+  history.pushState(null, '', PATH)
+  openMesh.value = undefined
+}
+
 export function openRoom(mesh: string, options?: { replace?: boolean }): void {
   const url = `${PATH}?mesh=${encodeURIComponent(mesh)}`
   if (options?.replace) history.replaceState(null, '', url)

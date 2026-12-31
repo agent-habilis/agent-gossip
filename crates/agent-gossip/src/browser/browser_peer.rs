@@ -135,7 +135,8 @@ impl BrowserPeer {
     /// command waits.
     #[must_use]
     pub fn commands(&self) -> BrowserCommands {
-        BrowserCommands::new(self.node.sender(), self.node.name().clone())
+        let mesh = self.node.mesh_id().clone();
+        BrowserCommands::new(self.node.sender(), self.node.name().clone(), mesh)
     }
 
     /// A handle that says goodbye at once, from the stack of a `pagehide` handler.

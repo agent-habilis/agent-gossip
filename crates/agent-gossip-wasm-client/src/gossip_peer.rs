@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use agent_gossip::browser::{BrowserCommands, BrowserPeer, PageIdentity};
-use habilis_network::protocol::JoinTarget;
+use habilis_network::protocol::{JoinTarget, MeshName, Password};
 use habilis_network::runtime::GoodbyeHandle;
 use js_sys::{Array, Object, Promise, Reflect};
 use wasm_bindgen::JsValue;
@@ -45,37 +45,71 @@ impl GossipPeer {
     }
 }
 
-fn identity(nickname: Option<String>) -> Result<PageIdentity, JsValue> {
+fn identity(nickname: Option<String>, password: Option<String>) -> Result<PageIdentity, JsValue> {
     let mut identity = PageIdentity::default();
     identity.nickname = parse_nickname(nickname)?;
+    identity.password = password.map(Password::new);
     Ok(identity)
 }
 
 #[wasm_bindgen]
 impl GossipPeer {
     /// Mint a new mesh and join it. The returned peer's `mesh_id` is what
-    /// another peer — browser or CLI — passes to [`GossipPeer::join`].
+    /// another peer — browser or CLI — passes to [`GossipPeer::join`]. The name is random when
+    /// absent.
     ///
     /// # Errors
-    /// Endpoint bind failure, or no reachable relay.
-    pub async fn create(nickname: Option<String>) -> Result<GossipPeer, JsValue> {
-        let peer = BrowserPeer::create(None, identity(nickname)?).await;
+    /// A name or a password that is refused, endpoint bind failure, or no reachable relay.
+    pub async fn create(
+        name: Option<String>,
+        nickname: Option<String>,
+        password: Option<String>,
+    ) -> Result<GossipPeer, JsValue> {
+        let name = name
+            .map(|name| MeshName::try_new(&name))
+            .transpose()
+            .map_err(|error| err("invalid gossip name", &error))?;
+        let peer = BrowserPeer::create(name, identity(nickname, password)?).await;
         peer.map(Self::of)
             .map_err(|error| err("create gossip", &error))
     }
 
-    /// Join an existing mesh by its id.
+    /// Join an existing mesh by its id or an invite.
     ///
     /// # Errors
-    /// Unparseable id, endpoint bind failure, or no reachable relay.
-    pub async fn join(mesh_id: String, nickname: Option<String>) -> Result<GossipPeer, JsValue> {
+    /// Unparseable id, an absent or wrong password, endpoint bind failure, or no reachable relay.
+    pub async fn join(
+        mesh_id: String,
+        nickname: Option<String>,
+        password: Option<String>,
+    ) -> Result<GossipPeer, JsValue> {
         let target: JoinTarget = mesh_id
             .trim()
             .parse()
             .map_err(|error| err("parse gossip id", &error))?;
-        let peer = BrowserPeer::join(target, identity(nickname)?).await;
+        let peer = BrowserPeer::join(target, identity(nickname, password)?).await;
         peer.map(Self::of)
             .map_err(|error| err("join gossip", &error))
+    }
+
+    /// Join the public mesh that a shared string names.
+    ///
+    /// # Errors
+    /// An empty string, endpoint bind failure, or no reachable relay.
+    pub async fn topic(string: String, nickname: Option<String>) -> Result<GossipPeer, JsValue> {
+        let peer = BrowserPeer::topic(string, identity(nickname, None)?).await;
+        peer.map(Self::of)
+            .map_err(|error| err("join topic", &error))
+    }
+
+    /// The mesh id that a shared string names, as [`GossipPeer::topic`] joins it.
+    ///
+    /// # Errors
+    /// An empty string.
+    #[wasm_bindgen(js_name = topicId)]
+    pub fn topic_id(string: String) -> Result<String, JsValue> {
+        let mesh = agent_gossip::browser::topic_mesh_id(&string);
+        mesh.map_err(|error| err("derive topic", &error))
     }
 
     #[wasm_bindgen(getter, js_name = meshId)]
@@ -121,6 +155,13 @@ impl GossipPeer {
     pub fn command(&self, line: String) -> Promise {
         let commands = self.commands.clone();
         future_to_promise(async move { Ok(commands.run(&line).await.into()) })
+    }
+
+    /// Run 1 tool of the MCP server, with its arguments as JSON. The promise gives the JSON of the
+    /// server's answer, and it does not reject: a failure is an answer with `"ok": false`.
+    pub fn tool(&self, name: String, args: String) -> Promise {
+        let commands = self.commands.clone();
+        future_to_promise(async move { Ok(commands.tool(&name, &args).await.into()) })
     }
 
     /// Broadcast to everyone on the mesh. The promise gives `{id}` once its last frame is out, or

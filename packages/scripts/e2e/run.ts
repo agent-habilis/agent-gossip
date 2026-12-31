@@ -168,19 +168,33 @@ async function webmcp(tab: Browser): Promise<void> {
     assert(await tab.evaluate(`'modelContext' in document`), 'no WebMCP in this Chrome; it needs 150 or newer')
     // The tools register one by one, so an early read sees a partial list.
     // `agentTools/index.test.ts` pins the names.
-    const all = `document.modelContext.getTools().then((tools) => tools.length === 19)`
-    await until('19 tools', () => tab.evaluate<boolean>(all))
+    const all = `document.modelContext.getTools().then((tools) => tools.length === 22)`
+    await until('22 tools', () => tab.evaluate<boolean>(all))
     equal(await tab.evaluate(`document.querySelector('[data-agent-badge]')`), null, 'agent badge')
   })
 
   await test('a tool call answers, fails as data, and raises the agent badge', async () => {
     const version = await callTool(tab, 'gossip_version', {})
     equal(version['ok'], true, 'gossip_version ok')
-    equal(version['runtime'], 'browser', 'gossip_version runtime')
+    assert(typeof version['version'] === 'string', 'gossip_version names a version')
     const refused = await callTool(tab, 'send_broadcast', { text: 'hi' })
     equal(refused['ok'], false, 'send_broadcast without a gossip')
     equal(refused['code'], 'no_session', 'failure code')
     await tab.see('[data-agent-badge]')
+  })
+
+  await test('an agent creates a protected gossip and leaves it, and the URL holds no password', async () => {
+    const made = await callTool(tab, 'create_gossip', { password: 'open-sesame', nickname: 'agent' })
+    equal(made['ok'], true, 'create_gossip ok')
+    await tab.see('[data-status=ready]')
+    const url = await tab.evaluate<string>('location.href')
+    assert(url.includes(String(made['gossip'])), 'the tab shows the room of the new gossip')
+    assert(!url.includes('open-sesame'), 'no password in the URL')
+    assert(!JSON.stringify(made).includes('open-sesame'), 'no password in the answer')
+    const again = await callTool(tab, 'create_gossip', {})
+    equal(again['code'], 'bad_argument', 'a second gossip is refused')
+    equal((await callTool(tab, 'leave_gossip', {}))['ok'], true, 'leave_gossip ok')
+    await tab.see('[data-action=create]')
   })
 }
 

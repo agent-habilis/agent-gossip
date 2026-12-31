@@ -1,8 +1,10 @@
+#[cfg(feature = "host")]
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "host", derive(schemars::JsonSchema))]
 pub(crate) struct ApplyStateMergeArgs {
     /// The RFC 7386 JSON Merge Patch, merged into the document, e.g.
     /// `{"turn":"b"}`. The top-level merge must be an object: a scalar, an
@@ -11,6 +13,6 @@ pub(crate) struct ApplyStateMergeArgs {
     /// recursively; arrays are replaced wholesale — model a mutable collection
     /// as an object keyed by index), and a non-object value under a key
     /// replaces that key.
-    #[serde(deserialize_with = "super::object_arg::object_or_json_text")]
+    #[serde(deserialize_with = "crate::tool_call::object_arg::object_or_json_text")]
     pub(crate) merge: Map<String, Value>,
 }

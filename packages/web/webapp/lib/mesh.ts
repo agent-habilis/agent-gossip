@@ -4,16 +4,18 @@
  * Everything above this file is written against `Joined`, so the room does not
  * change shape as the client grows.
  */
-import { ToolInputError } from './agentTools/result.ts'
 import {
   publishSession,
   type GossipMessage,
   type GossipSession,
+  type Member,
   type RosterPeer,
 } from './agentTools/session.ts'
 import { loadWasm, type GossipPeer } from '../wasm/index.ts'
 
-export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname' | 'path'> {
+export interface Joined extends Pick<GossipSession, 'mesh' | 'name' | 'nickname'> {
+  /** What the agent tools act on. */
+  readonly session: GossipSession
   /** The raw JSON the client hands back, so a caller can skip an unchanged parse. */
   rosterJson(): string
   peers(): readonly RosterPeer[]
@@ -78,14 +80,15 @@ function wrap(peer: GossipPeer): Joined {
   // already left.
   let withdraw: (() => void) | undefined
   let roster = '[]'
+  let left: Promise<void> | undefined
 
   const joined: Joined = {
     mesh: peer.meshId,
     name: peer.name,
     nickname: peer.nickname,
-    // What this tab asked for. The engine settles per connection and can fall
-    // back to the relay; reporting the live path needs the client to expose it.
-    path: 'webrtc',
+    get session() {
+      return session
+    },
     rosterJson: () => roster,
     peers: () => JSON.parse(roster) as RosterPeer[],
     read: async (after) => {
@@ -100,13 +103,11 @@ function wrap(peer: GossipPeer): Joined {
       return toRead(events, after)
     },
     broadcast: async (text) => (await peer.broadcast(text)) as Sent,
-    leave: async () => {
+    // Once: an agent leaves, and the room that closes after it leaves again.
+    leave: () => {
       withdraw?.()
-      try {
-        await peer.leave()
-      } finally {
-        peer.free()
-      }
+      left ??= peer.leave().finally(() => peer.free())
+      return left
     },
     goodbye: () => {
       withdraw?.()
@@ -117,39 +118,13 @@ function wrap(peer: GossipPeer): Joined {
     },
   }
 
-  /**
-   * Reported as `unsupported`, not as a generic failure.
-   *
-   * `guard` only preserves a code for `ToolInputError`, so a plain `throw` here
-   * would reach the agent as `failed` — the same code as "transport closed".
-   * An agent is right to retry that, and would retry forever against something
-   * structurally impossible.
-   */
-  const unsupported = (what: string) => (): never => {
-    throw new ToolInputError('unsupported', `${what} is not supported by the browser client yet`)
-  }
-
   const session: GossipSession = {
     mesh: joined.mesh,
     name: joined.name,
     nickname: joined.nickname,
-    path: joined.path,
-    peers: () => joined.peers(),
-    broadcast: async (text: string) => joined.broadcast(text),
-    messages: async (after?: number) => {
-      const { messages, cursor } = await joined.read(after ?? 0)
-      return { messages: [...messages], currentSeq: cursor }
-    },
+    tool: async (name, input) =>
+      JSON.parse((await peer.tool(name, JSON.stringify(input))) as string) as Record<string, unknown>,
     leave: () => joined.leave(),
-    msg: unsupported('sending a direct msg'),
-    ping: unsupported('ping'),
-    getState: unsupported('the state document'),
-    mergeState: unsupported('the state document'),
-    getMeta: unsupported('the meta document'),
-    mergeMeta: unsupported('the meta document'),
-    taskStatus: unsupported('tasks'),
-    taskArtifact: unsupported('tasks'),
-    a2aCall: unsupported('a2a calls'),
   }
   // Publish to the WebMCP tools, so an agent driving this tab acts on the same
   // membership the person is looking at rather than one of its own.
@@ -159,18 +134,24 @@ function wrap(peer: GossipPeer): Joined {
 }
 
 /**
- * The peer that `createMesh` made, held for the room of its mesh. The room
- * adopts it, so a tab runs one engine for its mesh; a second engine of the same
- * mesh in one tab is a second member that nobody asked for. At most one peer is
- * held: a later create or join leaves it.
+ * The peer that `createMesh`, `enterMesh` or `enterTopic` made, held for the room of its mesh. The
+ * room adopts it, so a tab runs one engine for its mesh; a second engine of the same mesh in one tab
+ * is a second member that nobody asked for. At most one peer is held: a later one leaves it.
  */
-let created: Joined | undefined
+let held: Joined | undefined
 
 /** A kept peer that nobody adopted. A refused leave is worth a line, not a crash. */
 function leaveKept(peer: Joined | undefined): void {
   void peer?.leave().catch((error: unknown) => {
     console.warn('could not leave the kept peer', error)
   })
+}
+
+function hold(peer: GossipPeer): Joined {
+  const joined = wrap(peer)
+  leaveKept(held)
+  held = joined
+  return joined
 }
 
 /**
@@ -180,8 +161,8 @@ function leaveKept(peer: Joined | undefined): void {
  */
 export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise<Joined> {
   if (!mesh) throw new Error('no gossip id in the url')
-  const adopted = created
-  created = undefined
+  const adopted = held
+  held = undefined
   if (adopted?.mesh === mesh) return adopted
   leaveKept(adopted)
   const Peer = await loadWasm()
@@ -192,10 +173,25 @@ export async function joinMesh(mesh: string, options: JoinOptions = {}): Promise
  * Create a gossip and join it. The returned `mesh` is what goes in the URL —
  * the same URL anyone else uses to join.
  */
-export async function createMesh(options: JoinOptions = {}): Promise<Joined> {
+export async function createMesh(
+  options: Member & { name?: string | undefined } = {},
+): Promise<Joined> {
   const Peer = await loadWasm()
-  const joined = wrap(await Peer.create(options.nickname))
-  leaveKept(created)
-  created = joined
-  return joined
+  return hold(await Peer.create(options.name, options.nickname, options.password))
+}
+
+/** Join by id or invite, ahead of the room, so that a password needs no URL. */
+export async function enterMesh(gossip: string, options: Member): Promise<Joined> {
+  const Peer = await loadWasm()
+  return hold(await Peer.join(gossip, options.nickname, options.password))
+}
+
+export async function enterTopic(string: string, options: Member): Promise<Joined> {
+  const Peer = await loadWasm()
+  return hold(await Peer.topic(string, options.nickname))
+}
+
+export async function topicId(string: string): Promise<string> {
+  const Peer = await loadWasm()
+  return Peer.topicId(string)
 }

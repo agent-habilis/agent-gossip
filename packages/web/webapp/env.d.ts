@@ -1,4 +1,8 @@
 declare module '*.css'
+declare module '*.txt' {
+  const text: string
+  export default text
+}
 
 /**
  * WebMCP — the W3C Web Machine Learning CG draft that lets a page publish tools

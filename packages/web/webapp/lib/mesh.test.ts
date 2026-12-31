@@ -20,8 +20,12 @@ class FakePeer {
     FakePeer.commands.push(line)
     return JSON.stringify(FakePeer.events)
   }
-  static sent: unknown = { id: 'sent-id' }
-  broadcast = async () => FakePeer.sent
+  static tools: string[][] = []
+  tool = async (name: string, args: string) => {
+    FakePeer.tools.push([name, args])
+    return JSON.stringify({ ok: true, id: 'sent-id' })
+  }
+  static passwords: (string | undefined)[] = []
   static refuseLeave = false
   leave = async () => {
     if (FakePeer.refuseLeave) throw new Error('relay closed')
@@ -34,19 +38,21 @@ class FakePeer {
     freed.push(this.nickname)
   }
 
-  static create = async (nickname?: string) => {
+  static create = async (_name?: string, nickname?: string) => {
     started.push('create')
     return new FakePeer('mesh-a', nickname ?? 'created')
   }
-  static join = async (mesh: string, nickname?: string) => {
+  static join = async (mesh: string, nickname?: string, password?: string) => {
     started.push('join')
+    FakePeer.passwords.push(password)
     return new FakePeer(mesh, nickname ?? 'joined')
   }
 }
 
 mock.module('../wasm/index.ts', () => ({ loadWasm: async () => FakePeer }))
 
-const { createMesh, joinMesh } = await import('./mesh.ts')
+const { createMesh, enterMesh, joinMesh } = await import('./mesh.ts')
+const { meshUrl } = await import('./route.ts')
 const { activeSession } = await import('./agentTools/session.ts')
 
 beforeEach(async () => {
@@ -205,16 +211,31 @@ test('a read that the client refuses is an error with its reason', async () => {
   FakePeer.events = []
 })
 
-test('the agent gets the id of its broadcast', async () => {
+test('a tool of the agent goes to the client as its name and its arguments', async () => {
   await joinMesh('mesh-n')
+  FakePeer.tools.length = 0
 
-  expect(await activeSession()?.broadcast('hello')).toEqual({ id: 'sent-id' })
+  const answer = await activeSession()?.tool('send_msg', { to: 'ann', text: 'hi' })
+
+  expect(FakePeer.tools).toEqual([['send_msg', '{"to":"ann","text":"hi"}']])
+  expect(answer).toEqual({ ok: true, id: 'sent-id' })
 })
 
-test('the agent hears that its broadcast waits for a peer', async () => {
-  FakePeer.sent = { id: 'kept-id', waits_for_peer: true }
-  await joinMesh('mesh-o')
+test('a second leave of a room leaves its peer once', async () => {
+  const room = await joinMesh('mesh-o', { nickname: 'twice' })
 
-  expect(await activeSession()?.broadcast('hello')).toEqual({ id: 'kept-id', waits_for_peer: true })
-  FakePeer.sent = { id: 'sent-id' }
+  await Promise.all([room.leave(), room.leave()])
+
+  expect(left).toEqual(['twice'])
+  expect(freed).toEqual(['twice'])
+})
+
+test('the room adopts a peer that joined with a password, which its url does not hold', async () => {
+  const entered = await enterMesh('mesh-p', { nickname: 'pw', password: ' hunter2 ' })
+  const room = await joinMesh(entered.mesh)
+
+  expect(room).toBe(entered)
+  expect(FakePeer.passwords.at(-1)).toBe(' hunter2 ')
+  expect(started).toEqual(['join'])
+  expect(meshUrl(room.mesh)).not.toContain('hunter2')
 })

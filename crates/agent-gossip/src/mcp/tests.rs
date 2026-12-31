@@ -182,3 +182,35 @@ fn only_the_join_tool_takes_a_gossip_argument() {
         "a gossip argument on any other tool would ask the agent to choose a room"
     );
 }
+
+/// A page offers these tools with the words and the schemas of this server, which it reads from 1
+/// file. A file that differs is written again beside the old one, to be moved over it.
+#[test]
+fn the_tool_file_of_the_web_page_matches_the_server() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/web/webapp/lib/agentTools/mcp_tools.json");
+    let mut tools = AgentGossipServer::tool_router().list_all();
+    tools.sort_by(|left, right| left.name.cmp(&right.name));
+    let rows: Vec<serde_json::Value> = tools
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+            })
+        })
+        .collect();
+    let mut wanted = serde_json::to_string_pretty(&rows).expect("tool rows are plain JSON");
+    wanted.push('\n');
+    let written = std::fs::read_to_string(&path).unwrap_or_default();
+    if written != wanted {
+        let next = path.with_extension("json.new");
+        std::fs::write(&next, wanted).expect("the webapp folder is in this repository");
+        panic!(
+            "the tools of the web page differ from the MCP server: move {} over {}",
+            next.display(),
+            path.display()
+        );
+    }
+}

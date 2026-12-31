@@ -288,3 +288,167 @@ async fn the_events_kept_for_the_page_have_a_cap() {
     assert_eq!(events[0]["event"], "gap", "the reader hears of the loss");
     assert!(events.len() <= KEPT + 1, "kept {}", events.len());
 }
+
+impl Tab {
+    async fn tool(&self, name: &str, args: Value) -> Value {
+        let answer = self.commands.tool(name, &args.to_string()).await;
+        serde_json::from_str(&answer).expect("the page reads it with JSON.parse")
+    }
+
+    /// Waits until the document that the tool `read` gives holds `wanted`.
+    async fn document_holds(&self, read: &str, wanted: &str) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let got = self.tool(read, json!({})).await;
+            let document = got["document"].to_string();
+            if document.contains(wanted) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{read} never showed it: {got}");
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The first event of the agent's own reads that `wanted` takes.
+    async fn read_until(&self, wanted: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let answer = self.tool("fetch_messages", json!({})).await;
+            let events = answer["messages"].as_array().cloned().unwrap_or_default();
+            if let Some(event) = events.into_iter().find(&wanted) {
+                return event;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the event never arrived: {answer}"
+            );
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_tools_that_talk_answer_as_the_server_does() {
+    let (first, second) = Tab::pair().await;
+    let to = second.peer.nickname().to_string();
+
+    let sent = first
+        .tool("send_broadcast", json!({ "text": "to all" }))
+        .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    let private = first
+        .tool("send_msg", json!({ "to": to, "text": "to one" }))
+        .await;
+    assert_eq!(private["ok"], true, "{private}");
+
+    let got = second
+        .read_until(|event| event["id"] == private["id"])
+        .await;
+    assert_eq!(got["body"], "to one", "the agent reads private messages");
+    let again = second.tool("fetch_messages", json!({})).await;
+    assert_eq!(
+        again["messages"].as_array().map(Vec::len),
+        Some(0),
+        "a read of the agent moves its cursor: {again}"
+    );
+    let replay = second.tool("fetch_messages", json!({ "after": 0 })).await;
+    assert!(
+        replay["messages"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty()),
+        "a replay gives them again: {replay}"
+    );
+}
+
+#[tokio::test]
+async fn the_tools_that_read_the_room_answer_as_the_server_does() {
+    let (first, second) = Tab::pair().await;
+
+    let info = first.tool("gossip_info", json!({})).await;
+    assert_eq!(info["peer_count"], 2, "{info}");
+    let other = second.peer.nickname().as_str();
+    assert_eq!(info["peers"][0]["nickname"], other, "{info}");
+    assert!(info["pubkey"].is_string(), "{info}");
+    let ping = first.tool("ping", json!({})).await;
+    assert!(ping["peers"][0]["rtt_ms"].is_number(), "{ping}");
+    let drawing = first.tool("gossip_topology", json!({})).await;
+    let text = drawing["drawing"].as_str().unwrap_or_default();
+    assert!(text.contains(other), "the other member is drawn: {drawing}");
+    for name in ["list_gossips", "open_inbox"] {
+        let listed = first.tool(name, json!({})).await;
+        assert_eq!(listed["room"]["peer_count"], 2, "{listed}");
+    }
+}
+
+#[tokio::test]
+async fn the_tools_of_the_documents_answer_as_the_server_does() {
+    let (first, second) = Tab::pair().await;
+
+    for (write, read) in [
+        ("apply_state_merge", "get_state"),
+        ("apply_meta_merge", "get_meta"),
+    ] {
+        let merged = first.tool(write, json!({ "merge": { "turn": "b" } })).await;
+        assert_eq!(merged, json!({ "ok": true }), "{write}");
+        second.document_holds(read, r#""turn":"b""#).await;
+    }
+}
+
+#[tokio::test]
+async fn the_tools_of_a_task_answer_as_the_server_does() {
+    let (first, second) = Tab::pair().await;
+    let to = second.peer.nickname().to_string();
+
+    let opened = first
+        .tool("a2a_call", json!({ "to": to, "text": "compute 10!" }))
+        .await;
+    let task_id = opened["result"]["task"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a task opens with the default method: {opened}"))
+        .to_owned();
+    second.read_until(|event| event["event"] == "task").await;
+    let working = second
+        .tool(
+            "task_status",
+            json!({ "task_id": task_id, "state": "working", "note": "on it", "progress": 10 }),
+        )
+        .await;
+    assert_eq!(working["ok"], true, "{working}");
+    let handed_in = second
+        .tool(
+            "task_artifact",
+            json!({ "task_id": task_id, "text": "3628800" }),
+        )
+        .await;
+    assert_eq!(handed_in["ok"], true, "{handed_in}");
+}
+
+#[tokio::test]
+async fn a_tool_call_that_a_tab_cannot_take_says_why() {
+    let tab = Tab::alone().await;
+    let task = "8881d618-5743-4c4b-ba68-7eb51c91f4ed";
+
+    for (name, args, word) in [
+        (
+            "task_artifact",
+            json!({ "task_id": task, "file": "/tmp/a" }),
+            "files",
+        ),
+        (
+            "task_status",
+            json!({ "task_id": task, "state": "working" }),
+            "progress",
+        ),
+        ("send_msg", json!({ "to": "nobody" }), "text"),
+        ("a2a_call", json!({ "to": "nobody-here" }), "text"),
+    ] {
+        let refused = tab.tool(name, args).await;
+        assert_eq!(refused["code"], "bad_argument", "{name}: {refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|text| text.contains(word)),
+            "{name} names what is wrong: {refused}"
+        );
+    }
+}
