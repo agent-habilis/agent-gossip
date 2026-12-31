@@ -5,8 +5,6 @@ use habilis_network::ops::blob;
 use habilis_network::ops::blob::BlobTicket;
 use habilis_network::protocol::{MessageBody, Nickname};
 
-use super::a2a_call_request::A2aCallRequest;
-use super::a2a_call_sugar::A2aCallSugar;
 use super::a2a_discover::a2a_discover;
 use super::advertised_file_name::advertised_file_name;
 use super::args::{A2aAction, ArtifactArgs, CallArgs, ExposeArgs, SessionAddress, StatusArgs};
@@ -14,6 +12,8 @@ use super::finish_send::finish_send;
 use super::password_flag::PasswordFlag;
 use crate::a2a::WorkerLeg;
 use crate::a2a::ipc_command::IpcCommand;
+use crate::tool_call::a2a_call_request::A2aCallRequest;
+use crate::tool_call::a2a_call_sugar::A2aCallSugar;
 use crate::tunnel::bridge;
 
 pub(super) async fn a2a(action: A2aAction) -> Result<()> {

@@ -9,7 +9,7 @@ use rmcp::model::ErrorData as McpError;
 use tokio::process::Command;
 
 use super::shell_word::{self, shell_word};
-use super::{GossipSummary, LeaveResult, MeshRef, not_in_mesh_error};
+use super::{GossipSummary, LeaveResult, not_in_mesh_error};
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::tuning::{LONGPOLL_MAX_MS, SEND_BACKSTOP};
 use crate::cli::info_response::{self, InfoResponse};
@@ -17,6 +17,7 @@ use crate::cli::owned_daemon::OwnedDaemon;
 use crate::cli::plug_bin::PlugBin;
 use crate::cli::{password_flag, send, session, session_claim};
 use crate::process_ref::{ProcessLife, ProcessRef};
+use crate::tool_call::mesh_ref::MeshRef;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedDaemon {
@@ -522,6 +523,18 @@ fn classify_spawn_error(detail: &str) -> McpError {
         McpError::invalid_params(detail.to_owned(), None)
     } else {
         McpError::internal_error(detail.to_owned(), None)
+    }
+}
+
+impl From<&ResolvedDaemon> for MeshRef {
+    fn from(daemon: &ResolvedDaemon) -> Self {
+        let pubkey = daemon.pubkey.as_deref().unwrap_or_default().to_owned();
+        MeshRef {
+            gossip: daemon.mesh.clone(),
+            name: daemon.name.clone(),
+            nickname: daemon.nickname.clone(),
+            pubkey,
+        }
     }
 }
 

@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn mcp_and_the_json_rpc_binding_read_one_call_timeout() {
         assert_eq!(
-            crate::mcp::default_a2a_timeout_secs(),
+            crate::tool_call::default_a2a_timeout_secs(),
             super::CALL_TIMEOUT_SECS,
             "the MCP a2a_call default drifted from the constant"
         );

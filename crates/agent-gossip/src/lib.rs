@@ -78,11 +78,8 @@ pub(crate) mod mcp;
 /// The typed events a daemon writes to its `--output json` stream.
 pub mod output_event;
 pub(crate) mod policy;
+pub(crate) mod tool_call;
 pub(crate) mod topic;
-#[cfg_attr(
-    not(feature = "host"),
-    expect(dead_code, reason = "no tool of the page draws the topology yet")
-)]
 pub(crate) mod topology_doc;
 #[cfg(feature = "host")]
 pub(crate) mod tunnel;

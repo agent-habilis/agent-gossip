@@ -392,8 +392,7 @@ impl IpcRequest<'_> {
 
     fn task_list(self) -> bool {
         let response = self.app.task_list_document().unwrap_or_else(|| {
-            serde_json::json!({ "ok": false, "error": "this daemon keeps no task list" })
-                .to_string()
+            serde_json::json!({ "ok": false, "error": "this node keeps no task list" }).to_string()
         });
         let _ = self.resp_tx.send(response);
         false
@@ -582,11 +581,13 @@ impl IpcRequest<'_> {
         // `peers`, the state file and MCP `gossip_info` do.
         let peer_count = self.state.roster_snapshot().count;
         let unread = self.app.surfaced.unread();
+        let key = self.state.identity().author_key();
         let response = serde_json::json!({
             "ok": true,
             "gossip": mesh.as_str(),
             "name": self.name.as_str(),
             "nickname": author.as_str(),
+            "pubkey": key.to_string(),
             "peer_count": peer_count,
             // The daemon answering, not the pid some file claims.
             "pid": process_id(),
@@ -656,7 +657,7 @@ pub(crate) async fn handle_ipc_command(
     if let Some(cmd_mesh) = command.target_mesh()
         && cmd_mesh != context.mesh
     {
-        let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
+        let _ = resp_tx.send(json_error("command gossip id does not match this node"));
         return false;
     }
     let request = IpcRequest {

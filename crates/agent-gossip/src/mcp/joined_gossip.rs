@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use super::MeshRef;
+use crate::tool_call::mesh_ref::MeshRef;
 
 const BELL_INSTRUCTION: &str = "Run `bell_command` as a background task of your harness: its own process, never with a trailing `&`. It prints nothing and exits when a message waits. Then call `fetch_messages`, handle what it returns, and run `bell_command` again, also after it ends with nothing new. With no background tasks, call `fetch_messages` with `long: true` while you watch the room.";
 
