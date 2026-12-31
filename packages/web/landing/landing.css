@@ -73,6 +73,8 @@
 
 /* ---- features ---- */
 .features { display: grid; gap: var(--space-5); }
+/* The boxes are as far from each other as from the border. */
+.features .bento { gap: var(--inset); }
 /* Flex, and no size container: in Safari on iOS a row could keep the minimum
    height of these cards, and the text went out at the bottom. */
 .feature { display: flex; flex-direction: column; justify-content: space-between; container-type: normal; }
