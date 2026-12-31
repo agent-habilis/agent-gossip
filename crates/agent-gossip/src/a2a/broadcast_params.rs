@@ -1498,13 +1498,41 @@ struct OffloadTextParams<'caller> {
     file: Option<FileRef>,
 }
 
+/// The path of a file to attach.
+#[cfg(feature = "host")]
+pub(crate) type FilePath = std::path::PathBuf;
+
+/// A page has no file paths, so a browser build has no value of this type. A command that names a
+/// file is refused when it is read, not sent without the file.
+#[cfg(not(feature = "host"))]
+#[derive(Debug)]
+pub(crate) enum FilePath {}
+
+#[cfg(not(feature = "host"))]
+impl<'de> serde::Deserialize<'de> for FilePath {
+    fn deserialize<Source: serde::Deserializer<'de>>(
+        _deserializer: Source,
+    ) -> Result<Self, Source::Error> {
+        Err(serde::de::Error::custom(
+            "a file attachment is not supported in a browser: a page has no file paths",
+        ))
+    }
+}
+
+#[cfg(not(feature = "host"))]
+impl serde::Serialize for FilePath {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {}
+    }
+}
+
 /// A file to offload onto an A2A part: the path plus the optional
 /// `filename`/`mediaType` to advertise (the `--file` / `--file-name` /
 /// `--file-mime` surface). The engine's blob channel takes only the path — the
 /// A2A part shape is this layer's business.
 #[derive(Debug)]
 pub(crate) struct FileRef {
-    pub(crate) path: std::path::PathBuf,
+    pub(crate) path: FilePath,
     pub(crate) name: Option<String>,
     pub(crate) mime: Option<String>,
 }
@@ -1580,16 +1608,16 @@ async fn offload_file(
     Ok(part)
 }
 
-/// A page has no file paths, so it attaches no file.
+/// A browser build has no file path, so there is no file to offload.
 #[cfg(not(feature = "host"))]
 #[expect(clippy::unused_async, reason = "the host twin awaits the offload")]
 async fn offload_file(
     _leg: (&MeshId, &Nickname, &crate::a2a::TaskId),
-    _file: FileRef,
+    file: FileRef,
     _state: &EventLoopState,
     _app: &mut A2aApp,
 ) -> anyhow::Result<crate::a2a::Part> {
-    anyhow::bail!("a file attachment is not supported in a browser: a page has no file paths")
+    match file.path {}
 }
 
 /// Who attaches which file to an `a2a call` — grouped so [`attach_call_file`]

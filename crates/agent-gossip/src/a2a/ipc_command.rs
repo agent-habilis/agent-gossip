@@ -18,9 +18,9 @@ use tokio::sync::oneshot;
 use crate::a2a::a2a_app::A2aApp;
 use crate::a2a::a2a_app::A2aResponder::Ipc;
 use crate::a2a::broadcast_params::{
-    BroadcastParams, FileRef, MsgParams, StatusEcho, TaskArtifactEmitParams, TaskStatusParams,
-    emit_agent_task_artifact, emit_agent_task_status, live_holders, send_broadcast, send_msg,
-    when_sent,
+    BroadcastParams, FilePath, FileRef, MsgParams, StatusEcho, TaskArtifactEmitParams,
+    TaskStatusParams, emit_agent_task_artifact, emit_agent_task_status, live_holders,
+    send_broadcast, send_msg, when_sent,
 };
 use crate::a2a::decided::Decided;
 use crate::a2a::poll_read::PollRead;
@@ -100,7 +100,7 @@ pub(crate) enum IpcCommand {
         task_id: TaskId,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        file: Option<std::path::PathBuf>,
+        file: Option<FilePath>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +148,7 @@ pub(crate) enum IpcCommand {
         params: serde_json::Value,
         timeout_secs: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        file: Option<std::path::PathBuf>,
+        file: Option<FilePath>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
