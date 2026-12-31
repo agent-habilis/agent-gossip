@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use agent_gossip_topology::topology::{
-    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskLabel, TaskState,
+    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState,
 };
 use chrono::{TimeZone, Timelike};
 use serde::Deserialize;
@@ -38,8 +38,6 @@ const SETTLE: Duration = Duration::from_secs(10);
 pub(crate) struct Viewer {
     /// The name of the gossip it watches.
     pub(crate) gossip: String,
-    /// Whether its peers tell what a task is about.
-    pub(crate) tells_labels: bool,
     pub(crate) nickname: String,
     pub(crate) pubkey: String,
     /// The time of day of `unix` seconds, as the log shows it.
@@ -330,7 +328,7 @@ impl LiveTopology {
             let started = self.follow_task(&key, &news, moment);
             let place = (claim.is_ended(), Reverse(started), key.digest);
             let task = Task {
-                label: self.label_of(label),
+                label: (!label.is_empty()).then_some(label),
                 sender,
                 worker,
                 state,
@@ -343,16 +341,6 @@ impl LiveTopology {
         rows.sort_by(|left, right| left.0.cmp(&right.0));
         rows.truncate(TASKS_SHOWN);
         rows.into_iter().map(|(_, task)| task).collect()
-    }
-
-    fn label_of(&self, told: String) -> TaskLabel {
-        if !told.is_empty() {
-            TaskLabel::Named(told)
-        } else if self.viewer.tells_labels {
-            TaskLabel::Unnamed
-        } else {
-            TaskLabel::Hidden
-        }
     }
 
     /// Log what is new about one task, and give when it started.
@@ -694,7 +682,7 @@ fn items(value: &Value) -> &[Value] {
 mod tests {
     use std::time::Duration;
 
-    use agent_gossip_topology::topology::{Actor, Path, Snapshot, TaskLabel, TaskState, Topology};
+    use agent_gossip_topology::topology::{Actor, Path, Snapshot, TaskState, Topology};
     use chrono::FixedOffset;
     use serde_json::{Value, json};
 
@@ -717,7 +705,6 @@ mod tests {
     fn tracker() -> LiveTopology {
         LiveTopology::new(Viewer {
             gossip: "room".to_owned(),
-            tells_labels: true,
             nickname: "observer-1".to_owned(),
             pubkey: ME.to_owned(),
             clock: in_india,
@@ -1071,31 +1058,22 @@ mod tests {
     }
 
     #[test]
-    fn a_task_with_no_label_says_whether_the_gossip_keeps_it_back() {
-        let mut named = told(DORA, "sender", "TASK_STATE_WORKING", 4);
-        named["label"] = "count the files".into();
-        let bare = told(DORA, "sender", "TASK_STATE_WORKING", 4);
-        let label = |tells_labels, sent: &Value| {
-            let replies = asked((&json!([sent]), &["udp"]), (&json!([]), &["udp"]));
-            let mut tracker = tracker();
-            tracker.viewer.tells_labels = tells_labels;
-            let mut snapshot = tracker.snapshot(&replies, &at(20));
-            snapshot.tasks.remove(0).label
-        };
+    fn a_task_shows_its_label_on_the_screen_and_in_the_log() {
+        let mut sent = told(DORA, "sender", "TASK_STATE_WORKING", 4);
+        sent["label"] = "count the files".into();
+        let replies = asked((&json!([sent]), &["udp"]), (&json!([]), &["udp"]));
+        let mut tracker = tracker();
+        let snapshot = tracker.snapshot(&replies, &at(20));
         assert_eq!(
-            label(true, &named),
-            TaskLabel::Named("count the files".to_owned()),
-            "a label that a peer tells is shown"
+            snapshot.tasks[0].label.as_deref(),
+            Some("count the files"),
+            "the row says what was sent"
         );
+        let logged = snapshot.log.iter().find(|event| event.action == "sent");
         assert_eq!(
-            label(true, &bare),
-            TaskLabel::Unnamed,
-            "its sender gave none"
-        );
-        assert_eq!(
-            label(false, &bare),
-            TaskLabel::Hidden,
-            "anyone joins an open one"
+            logged.map(|event| event.detail.as_str()),
+            Some("count the files"),
+            "the log says what was sent"
         );
     }
 

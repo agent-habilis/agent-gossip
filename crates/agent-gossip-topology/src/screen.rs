@@ -515,7 +515,7 @@ mod tests {
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
     use crate::layout::{Card, Label, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
-    use crate::panels::{state_text, tasks_of};
+    use crate::panels::{label_text, state_text, tasks_of};
     use crate::source::Source;
     use crate::topology::{Event as LogEvent, Link, Path, Topology};
 
@@ -1418,7 +1418,7 @@ mod tests {
         let labels = topology
             .tasks
             .iter()
-            .map(|task| task.label.text().to_owned());
+            .map(|task| label_text(task).to_owned());
         let events = topology.log.iter();
         let events = events.map(|event| format!("{:<9}  {}", event.action, event.detail));
         let entries: [(Kind, Vec<String>); 2] = [
@@ -1534,12 +1534,10 @@ mod tests {
             for task in in_view {
                 let worker = topology.name(task.worker);
                 let is_of_task =
-                    |cell: &&str| cell.contains(&worker) && cell.contains(task.label.text());
+                    |cell: &&str| cell.contains(&worker) && cell.contains(label_text(task));
                 let row = task_cells(&screen).find(is_of_task);
                 let row = row.unwrap_or_else(|| panic!("{task:?} at step {step}"));
-                let byte = row
-                    .find(task.label.text())
-                    .expect("the row was found by it");
+                let byte = row.find(label_text(task)).expect("the row was found by it");
                 // The border, the padding and an emoji of two cells, which is one character.
                 let place = 2 + 2 + name + 2 + state + 2;
                 assert_eq!(row[..byte].chars().count(), place, "{row}");

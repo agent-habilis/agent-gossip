@@ -6,7 +6,7 @@ use visage_tui::tui::width;
 use visage_tui::{Attrs, Color, Padding, View};
 
 use crate::graph::{CHAT, PEER, TASKS, span};
-use crate::topology::{Event, EventKind, Task, TaskLabel, TaskState, Topology};
+use crate::topology::{Event, EventKind, Task, TaskState, Topology};
 use crate::widgets::{Pill, bar, column, flexible, panel, row, styled, text};
 
 /// The rows of the tasks and of the log, next to the topology.
@@ -100,6 +100,11 @@ pub(crate) fn dots(percent: i32) -> String {
     const DOTS: usize = 10;
     let full = usize::try_from((percent.clamp(0, 100) + 5) / 10).unwrap_or(0);
     format!("{}{}", "●".repeat(full), "○".repeat(DOTS - full))
+}
+
+/// The description of a task. Only one that was sent with no text has none.
+pub(crate) fn label_text(task: &Task) -> &str {
+    task.label.as_deref().unwrap_or("no description")
 }
 
 /// The bar of a task in work, or the name of another state, as `openBadge` of the plugins has it
@@ -263,10 +268,6 @@ fn task_row(task: &Task, name: &str, columns: &Columns, tick: i32) -> View {
     } else {
         (Color::BrightBlack, Color::BrightBlack)
     };
-    let label = match task.label {
-        TaskLabel::Hidden => Color::BrightBlack,
-        TaskLabel::Named(_) | TaskLabel::Unnamed => label,
-    };
     let head = vec![
         View::text(icon(task.state)),
         column(columns.name, text(peer, name)),
@@ -274,7 +275,7 @@ fn task_row(task: &Task, name: &str, columns: &Columns, tick: i32) -> View {
     let mut cells = vec![
         row(1, head),
         column(columns.state, state),
-        flexible(vec![text(label, task.label.text())]),
+        flexible(vec![text(label, label_text(task))]),
     ];
     if columns.has_age {
         let age = task.age.map_or_else(|| "–".to_owned(), span);
@@ -410,7 +411,7 @@ mod tests {
     use visage_tui::tui::width;
 
     use super::{icon, lit, state_text};
-    use crate::topology::{Task, TaskLabel, TaskState};
+    use crate::topology::{Task, TaskState};
 
     const STATES: [TaskState; 10] = [
         TaskState::Waiting,
@@ -427,7 +428,7 @@ mod tests {
 
     fn task(state: TaskState, percent: Option<i32>) -> Task {
         Task {
-            label: TaskLabel::Unnamed,
+            label: None,
             sender: 1,
             worker: 2,
             state,

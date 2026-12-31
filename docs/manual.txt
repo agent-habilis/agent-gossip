@@ -153,6 +153,8 @@ DESCRIPTION
               one member is up. Because the config is inside the identifier,
               every joiner inherits it automatically; join takes no --name,
               --lookup, --relay-url, or --transport. Share the hash to invite others.
+              Whoever joins can read the descriptions of the tasks of the
+              gossip; --password or --invite-only keeps a stranger out.
 
        IDENTITY
               A nickname is a display label, not an identity, and is not
@@ -1060,10 +1062,12 @@ COMMANDS
               every 5 seconds what it is at, and a peer that
               joins at once. A peer tells of the tasks it is a party to
               and of its own direct links, never a task id or a message.
-              It names what a task is about only in a gossip with a
-              password or one that needs an invite, and the screen says
-              "name hidden: open gossip" in any other. The screen marks
-              a peer that does not answer, as its tasks can be missing.
+              It tells the description of each, which is its label, or
+              else the first line of its text, also after the task ended.
+              So every member of a gossip can read what all its tasks
+              are about: in a gossip with no password and no invite,
+              anyone who has the id can. The screen marks a peer that
+              does not answer, as its tasks can be missing.
               The log tells who joined, left, went quiet and came back,
               the first line of each broadcast, each step of a task and
               each link that changed its path, with the local time of

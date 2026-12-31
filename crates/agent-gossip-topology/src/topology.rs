@@ -303,33 +303,12 @@ impl TaskState {
     }
 }
 
-/// What a task is about, as far as the screen can know.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TaskLabel {
-    /// What its sender called it.
-    Named(String),
-    /// Its sender gave it no label.
-    Unnamed,
-    /// Anyone with the id joins the gossip, so no peer tells what a task is about.
-    Hidden,
-}
-
-impl TaskLabel {
-    /// As the task list shows it.
-    pub(crate) fn text(&self) -> &str {
-        match self {
-            Self::Named(label) => label,
-            Self::Unnamed => "–",
-            Self::Hidden => "name hidden: open gossip",
-        }
-    }
-}
-
 /// A piece of work that one peer gave to another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     /// What it is about.
-    pub label: TaskLabel,
+    /// What its sender called it, or the first line of its text. A task with no text has none.
+    pub label: Option<String>,
     /// The peer that asks for the work.
     pub sender: usize,
     /// The peer that does it.
@@ -407,9 +386,7 @@ pub struct Event {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        InvalidSnapshot, Link, Path, Peer, Snapshot, Task, TaskLabel, TaskState, Topology,
-    };
+    use super::{InvalidSnapshot, Link, Path, Peer, Snapshot, Task, TaskState, Topology};
 
     fn peer(key: &str) -> Peer {
         Peer {
@@ -433,7 +410,7 @@ mod tests {
 
     fn task(worker: usize, percent: Option<i32>) -> Task {
         Task {
-            label: TaskLabel::Named("a task".to_owned()),
+            label: Some("a task".to_owned()),
             sender: 1,
             worker,
             state: TaskState::Working,

@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 
 use habilis_network::embed::{EventLoopState, PathLabel};
-use habilis_network::protocol::{AuthorKey, LockedMesh, MeshId};
+use habilis_network::protocol::{AuthorKey, MeshId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -124,13 +124,6 @@ fn direct_paths(open: &[PathLabel]) -> Option<Vec<PathKind>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-/// Whether the reply names what a task is about. It is a matter of the gossip of this node, never
-/// of what the asker says.
-pub(crate) fn labels_shown(mesh: &MeshId) -> bool {
-    let parsed: Result<LockedMesh, _> = mesh.as_str().parse();
-    parsed.is_ok_and(|own| own.requires_password() || own.requires_invite())
-}
-
 fn digest_of(mesh: &MeshId, task: &TaskId) -> String {
     use std::fmt::Write as _;
 
@@ -150,7 +143,6 @@ fn digest_of(mesh: &MeshId, task: &TaskId) -> String {
 /// What all rows of one reply have in common.
 struct Asked<'reply> {
     mesh: &'reply MeshId,
-    is_labeled: bool,
     now: Instant,
 }
 
@@ -164,8 +156,7 @@ impl Asked<'_> {
         };
         let percent = record.shown_progress.map(Progress::percent);
         let age = end.saturating_duration_since(record.opened);
-        let named = record.label.as_deref().filter(|_| self.is_labeled);
-        let label = named.and_then(clean_label);
+        let label = record.label.as_deref().and_then(clean_label);
         let age_secs = age.as_secs();
         TaskReport {
             digest: digest_of(self.mesh, id),
@@ -204,11 +195,7 @@ fn report(
     shown.truncate(TASKS_MAX);
     let mut room = REPLY_MAX_BYTES;
     let links = fitting(links.into_iter(), &mut room);
-    let asked = Asked {
-        mesh,
-        is_labeled: labels_shown(mesh),
-        now,
-    };
+    let asked = Asked { mesh, now };
     let rows = shown.into_iter().map(|(id, record)| asked.row(id, record));
     TelemetryReport {
         tasks: fitting(rows, &mut room),
@@ -241,8 +228,8 @@ mod tests {
     };
 
     use super::{
-        ENDED_STAYS, LINKS_MAX, LinkReport, PartyRole, PathKind, REPLY_MAX_BYTES, TASKS_MAX,
-        digest_of, direct_paths, labels_shown, report,
+        ENDED_STAYS, LINKS_MAX, LinkReport, PathKind, REPLY_MAX_BYTES, TASKS_MAX, digest_of,
+        direct_paths, report,
     };
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
@@ -296,25 +283,17 @@ mod tests {
     }
 
     #[test]
-    fn a_task_is_named_only_where_the_gossip_keeps_strangers_out() {
-        assert!(!labels_shown(&open_gossip()), "anyone can join with the id");
-        assert!(
-            labels_shown(&password_gossip()),
-            "strangers lack the secret"
-        );
-        assert!(labels_shown(&invite_gossip()), "strangers lack a ticket");
-
+    fn a_task_is_named_in_every_gossip() {
         let now = Instant::now();
         let tasks = HashMap::from([(TaskId::random(), record(TaskState::Working, now))]);
-        let open = report(&tasks, Vec::new(), &open_gossip(), now);
-        assert_eq!(open.tasks[0].label, None, "an open gossip hears no label");
-        assert_eq!(open.tasks[0].role, PartyRole::Worker, "a received task");
-        let closed = report(&tasks, Vec::new(), &password_gossip(), now);
-        assert_eq!(
-            closed.tasks[0].label.as_deref(),
-            Some("count the files"),
-            "only members are in such a gossip"
-        );
+        for mesh in [open_gossip(), password_gossip(), invite_gossip()] {
+            let told = report(&tasks, Vec::new(), &mesh, now);
+            assert_eq!(
+                told.tasks[0].label.as_deref(),
+                Some("count the files"),
+                "{mesh:?}"
+            );
+        }
     }
 
     #[test]

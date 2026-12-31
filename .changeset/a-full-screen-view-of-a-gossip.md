@@ -6,4 +6,5 @@ default: minor
 
 It joins with a daemon of its own that only watches, and it shows the peers, their links
 and the tasks between them. For the tasks, a peer answers a read of what it is at, which
-names no task id. `agent-gossip topology --mock` shows a made-up gossip.
+names no task id. The answer holds the description of each task, so every member of a gossip
+can read what all its tasks are about: with no password and no invite, anyone who has the id. `agent-gossip topology --mock` shows a made-up gossip.

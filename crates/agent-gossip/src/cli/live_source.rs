@@ -15,7 +15,6 @@ use super::send;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::telemetry_asks::BATCH_MAX;
-use crate::a2a::telemetry_report;
 use crate::a2a::telemetry_report::TelemetryReport;
 use crate::live_topology::{LiveTopology, Moment, Replies, Viewer, clock_of, pings_of};
 
@@ -87,7 +86,6 @@ struct Watch {
 async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) {
     let viewer = Viewer {
         gossip: daemon.name.clone(),
-        tells_labels: telemetry_report::labels_shown(&daemon.mesh),
         nickname: daemon.nickname.as_str().to_owned(),
         pubkey: daemon.pubkey.clone(),
         clock: local_clock,

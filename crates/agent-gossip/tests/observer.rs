@@ -280,8 +280,8 @@ fn an_observer_is_told_of_a_task_and_changes_nothing() {
     let told = working.to_string();
     assert!(!told.contains(&task), "the id stays with its parties");
     assert!(
-        !told.contains("count the files"),
-        "anyone can join this gossip, so it hears no label: {told}"
+        told.contains("count the files"),
+        "a member reads what each task is about: {told}"
     );
 
     let before = [traces_of(&mesh, &alice.nickname), traces_of(&mesh, "bob")];
@@ -428,7 +428,7 @@ fn a_gossip_that_needs_an_invite_tells_the_screen_what_a_task_is_about() {
 }
 
 #[test]
-fn an_open_gossip_tells_the_screen_of_a_task_with_no_word_of_it() {
+fn an_open_gossip_tells_the_screen_what_a_task_is_about() {
     let (alice, mesh) = Node::create();
     assert!(alice.wait_ready(&mesh), "alice serves");
     let bob = Node::join(&mesh, "bob");
@@ -438,8 +438,32 @@ fn an_open_gossip_tells_the_screen_of_a_task_with_no_word_of_it() {
 
     let labels = told_labels(&mesh, &alice, &bob, "observer-test");
     assert!(
-        !labels.is_empty() && labels.iter().all(Value::is_null),
+        !labels.is_empty() && labels.iter().all(Value::is_string),
         "{labels:?}"
+    );
+}
+
+#[test]
+fn a_task_with_no_label_is_told_by_its_first_line() {
+    let (alice, mesh) = Node::create();
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let bob = Node::join(&mesh, "bob");
+    assert!(bob.wait_ready(&mesh), "bob serves");
+    let owner = owner();
+    observe(&mesh, "observer-test", &owner);
+    let keys = keys_of(&mesh, "observer-test", &[&alice.nickname, "bob"]);
+    let _ = cli_task_create(
+        &mesh,
+        &alice.nickname,
+        "bob",
+        "\ncount the files\nall of them",
+    );
+
+    let told = telemetry(&mesh, "observer-test", &keys);
+    let labels = labels_in(&told);
+    assert!(
+        labels.len() == 2 && labels.iter().all(|label| label == "count the files"),
+        "both parties tell it: {told:?}"
     );
 }
 
