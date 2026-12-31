@@ -466,7 +466,9 @@ COMMANDS
               there is no event. A message it accepted and then drops gives a
               broadcast_dropped event. A peer
               that joins more than 30 s after the first one does not get it,
-              and neither can a peer whose clock is far behind.
+              and neither can a peer whose clock is far behind. A peer that
+              died with no goodbye counts until it times out, so a broadcast
+              right after its death can answer as sent and reach nobody.
 
               A large message goes out as fast as the peers that get it
               first, the direct gossip neighbors, take it, and the command
