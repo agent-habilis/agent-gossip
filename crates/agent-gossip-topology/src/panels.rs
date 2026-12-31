@@ -180,13 +180,13 @@ pub(crate) fn tasks_title(topology: &Topology, focus: Option<usize>) -> Pill {
     }
 }
 
-/// The task list of the agent-gossip plugins (`layoutTaskRows`): the emoji, the other party, the
+/// The task list of the agent-gossip plugins (`layoutTaskRows`): the emoji, the worker, the
 /// state, and the label, in columns as wide as their widest row in view.
 pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick: i32) -> View {
     let all = tasks_of(topology, focus);
     let shown = all.iter().skip(room.skipped(all.len()));
     let shown = shown.take(room.entries()).map(|task| {
-        let name = topology.name(other_party(task, focus));
+        let name = topology.name(task.worker);
         (*task, name)
     });
     let shown: Vec<(&Task, String)> = shown.collect();
@@ -220,15 +220,6 @@ pub(crate) fn tasks(topology: &Topology, focus: Option<usize>, room: Room, tick:
     }
     let title = tasks_title(topology, focus);
     panel(&title, room.height(), BOX_PADDING, rows)
-}
-
-/// The one who does the task, or, when that is the selected peer, the one who sent it.
-fn other_party(task: &Task, focus: Option<usize>) -> usize {
-    if focus == Some(task.worker) {
-        task.sender
-    } else {
-        task.worker
-    }
 }
 
 fn columns_of(value: &str) -> u16 {

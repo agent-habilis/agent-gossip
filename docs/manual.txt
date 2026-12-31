@@ -1051,9 +1051,10 @@ COMMANDS
               peer selected, the lines have no box.
               It shows the tasks between peers, with their state and
               progress, and their way over the links. A row names who
-              does the task, or, with a peer selected, the other party
-              of it. The open tasks come first, the newest first. For this it asks
-              each peer every 5 seconds what it is at, and a peer that
+              does the task, also with a peer selected: its list holds
+              the tasks it does and those it gave away. The open tasks
+              come first, the newest first. For this it asks each peer
+              every 5 seconds what it is at, and a peer that
               joins at once. A peer tells of the tasks it is a party to
               and of its own direct links, never a task id or a message.
               It names what a task is about only in a gossip with a

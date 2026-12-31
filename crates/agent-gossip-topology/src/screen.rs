@@ -1210,8 +1210,9 @@ mod tests {
             assert!(wren.contains(&title), "{title}: {wren}");
         }
         for part in [
+            // One task that the selected peer does, and one that it gave away.
+            "🔄 <swift-wren> ",
             "🔄 <misty-owl> ",
-            "🔄 <quiet-river> ",
             // Another peer did it, but the task is one of the selected peer.
             "<misty-owl>    asks user",
             "<swift-wren>   quiet",
@@ -1478,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_row_names_only_the_other_party() {
+    fn a_task_row_names_the_worker_also_when_it_is_the_selected_peer() {
         let shown = shown_at(50);
         let row_of = |selected, label: &str| {
             shown.set_selected(selected);
@@ -1493,7 +1494,7 @@ mod tests {
             (None, "render the graph", "<swift-wren>"),
             (None, "choose the edge routing", "<misty-owl>"),
             // The selected peer does the one and sent the other.
-            (Some(4), "render the graph", "<misty-owl>"),
+            (Some(4), "render the graph", "<swift-wren>"),
             (Some(4), "choose the edge routing", "<misty-owl>"),
         ] {
             let row = row_of(selected, label);
