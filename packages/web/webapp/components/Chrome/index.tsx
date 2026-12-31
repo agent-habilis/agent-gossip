@@ -4,9 +4,8 @@ import type { Child } from 'visage-dom'
 import { AgentBadge } from '../AgentBadge/index.tsx'
 
 /**
- * App chrome: a one-row top bar on the sunken page background, with the content
- * surface below it on `bg`. The same split — and the same
- * `product / view` + right-aligned-actions bar — as agent-share.
+ * App chrome: the site's capsule bar on the sunken page background, with the
+ * content surface below it on `bg`.
  */
 export function Chrome({
   crumb,
@@ -18,38 +17,26 @@ export function Chrome({
   actions?: Child
   children: Child
 }) {
+  // Out of a room in a new tab: a click must not drop the gossip.
+  const away = actions ? { target: '_blank', rel: 'noopener' } : {}
+
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100dvh',
-        minHeight: 0,
-      }}
-    >
+    <div class={actions ? 'app app--room' : 'app'}>
       {/*
         One row, and only ever one row: the transcript below must not shift
-        when the actions change width. `flexShrink: 0` keeps the bar out of the
-        scroll, and `minmax(0, …)` on the leading rail lets the crumb be the
-        thing that gives on a narrow window rather than the actions overflowing
-        into it.
+        when the actions change width. `minmax(0, …)` on the leading rail lets
+        the crumb be the thing that gives on a narrow window.
       */}
-      <div
-        style={{
-          flexShrink: 0,
-          padding: 'var(--ms-row) 2ch',
-          display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) auto',
-          alignItems: 'center',
-          gap: '2ch',
-        }}
-      >
-        <Stack direction="row" gap={1}>
-          <Text weight="bold">agent-gossip</Text>
+      <header class="app-bar">
+        <Stack direction="row" gap={1} align="center">
+          <a class="app-brand" href="/" {...away} attrs={{ 'aria-label': 'agent-gossip home' }}>
+            <img src="/logo/mark.svg" alt="" />
+            <span>agent-gossip</span>
+          </a>
           {crumb ? (
             <>
               <Text color="fgSubtle">/</Text>
-              {crumb}
+              <div class="app-crumb">{crumb}</div>
             </>
           ) : null}
         </Stack>
@@ -61,20 +48,13 @@ export function Chrome({
         <Stack direction="row" gap={2} align="center" justify="end">
           <AgentBadge />
           {actions}
+          <a class="app-link" href="/docs/" {...away}>
+            docs
+          </a>
         </Stack>
-      </div>
+      </header>
 
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          background: 'var(--bg)',
-        }}
-      >
-        {children}
-      </div>
+      <main class="app-surface">{children}</main>
     </div>
   )
 }

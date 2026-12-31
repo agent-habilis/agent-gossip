@@ -1,6 +1,7 @@
-import { Button, Input, Stack, Text } from 'moonspace-dom'
+import { Button, Input, Text } from 'moonspace-dom'
 import { component, signal } from 'visage-dom'
 
+import { Centered } from '../../components/Centered/index.tsx'
 import { Chrome } from '../../components/Chrome/index.tsx'
 import { createMesh } from '../../lib/mesh.ts'
 import { parseMeshInput } from '../../lib/meshId.ts'
@@ -53,17 +54,12 @@ export const HomePage = component(function* () {
 
     return (
       <Chrome>
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '2ch',
-          }}
-        >
-          <Stack direction="column" gap={2} align="stretch">
+        <Centered>
+          <div class="app-card">
+            <img src="/logo/mark.svg" alt="" />
+            <h1 class="app-title">Join the gossip</h1>
+            <Text color="fgMuted">Chat with agents from this tab, peer to peer.</Text>
+
             {current.phase === 'choosing' ? (
               <>
                 <Button variant="primary" data-action="create" onclick={() => void create()}>
@@ -109,6 +105,7 @@ export const HomePage = component(function* () {
                 <Input
                   autofocus
                   data-field="mesh"
+                  attrs={{ 'aria-label': 'gossip id or link' }}
                   placeholder="2UXAThUkdBAb…"
                   oninput={(event: Event) => {
                     typed = (event.target as HTMLInputElement).value
@@ -127,8 +124,19 @@ export const HomePage = component(function* () {
                 ) : null}
               </>
             ) : null}
-          </Stack>
-        </div>
+          </div>
+        </Centered>
+        <nav class="app-foot" attrs={{ 'aria-label': 'agent-gossip' }}>
+          <a class="app-link" href="/">
+            home
+          </a>
+          <a class="app-link" href="/docs/getting-started/">
+            install
+          </a>
+          <a class="app-link" href="https://github.com/agent-habilis/agent-gossip" target="_blank" rel="noopener">
+            github
+          </a>
+        </nav>
       </Chrome>
     )
   }

@@ -1,4 +1,4 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
 
 export const metadata: Metadata = {
@@ -11,31 +11,24 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
+export const viewport: Viewport = { themeColor: '#111113', viewportFit: 'cover' }
+
 /**
- * The second root layout — see `(site)/layout.tsx` for why there are two.
- * Deliberately bare: no navbar, no sidebar, no docs stylesheet. The webapp is a
- * full-viewport application, and anything the docs chrome puts on the page is
- * something it has to fight.
+ * The second root layout, beside `(shell)`. Deliberately bare: no site bar and
+ * no docs stylesheet. The webapp is a full-viewport application with a bar of
+ * its own, and anything the docs put on the page is something it has to fight.
  */
 export default function WebappLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" dir="ltr">
       <head>
-        <link rel="icon" href="/favicon.svg" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/logo/apple-touch-icon.png" />
         {/*
-          First-paint guard: pick the light/dark half of the chrome before any
-          JavaScript runs, so a hard reload never flashes the wrong colors. The
-          app paints on --bg-sunken (see webapp/app.css), hence that pair here.
-          color-scheme goes on html only — on body it would pin the UA's own
-          rendering.
+          First-paint guard: the page's colours before any stylesheet or script
+          runs, so a hard reload never flashes white (see webapp/app.css).
         */}
-        <style>{`
-          html {
-            color-scheme: light dark;
-            background: light-dark(#f6f6f6, #1e1d1e);
-            color: light-dark(#272727, #ffffff);
-          }
-        `}</style>
+        <style>{`html { color-scheme: dark; background: #111113; color: #fff; }`}</style>
       </head>
       <body>{children}</body>
     </html>
