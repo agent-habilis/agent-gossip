@@ -169,7 +169,7 @@ function wrap(peer: GossipPeer): Joined {
 }
 
 /** The rule of the server: a long read from the cursor of the node is committed once answered. */
-function commits(input: Record<string, unknown>): boolean {
+export function commits(input: Record<string, unknown>): boolean {
   return input['long'] === true && input['peek'] !== true && (input['after'] ?? null) === null
 }
 

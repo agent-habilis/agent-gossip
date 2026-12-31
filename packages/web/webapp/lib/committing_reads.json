@@ -1,0 +1,6 @@
+[
+  { "input": { "long": true }, "commits": true },
+  { "input": { "long": true, "peek": true }, "commits": false },
+  { "input": { "long": true, "after": 3 }, "commits": false },
+  { "input": {}, "commits": false }
+]

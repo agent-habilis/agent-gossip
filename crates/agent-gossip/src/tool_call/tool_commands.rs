@@ -121,3 +121,25 @@ pub(crate) fn poll_read(args: &FetchMessagesArgs) -> PollRead {
         (after, peek) => PollRead::new(after, args.long, peek),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::poll_read;
+    use crate::a2a::poll_read::PollRead;
+
+    /// The page commits its own reads, so it tests its rule against the same cases.
+    #[test]
+    fn only_a_long_read_from_the_cursor_is_committed() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../packages/web/webapp/lib/committing_reads.json"
+        ))
+        .expect("the file of the page is valid");
+        for case in cases {
+            let args = serde_json::from_value(case["input"].clone()).expect("each input parses");
+            let commits = matches!(poll_read(&args), PollRead::Pull { .. });
+            assert_eq!(Value::Bool(commits), case["commits"], "{}", case["input"]);
+        }
+    }
+}

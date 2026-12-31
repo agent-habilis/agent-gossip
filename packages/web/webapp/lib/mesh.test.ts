@@ -382,3 +382,9 @@ test('the password of a room that is closed is forgotten', async () => {
 
   expect(FakePeer.passwords).toEqual([undefined])
 })
+
+test('the page commits the reads that the server commits', async () => {
+  const { commits } = await import('./mesh.ts')
+  const { default: cases } = await import('./committing_reads.json')
+  expect(cases.map(({ input }) => commits(input))).toEqual(cases.map((one) => one.commits))
+})
