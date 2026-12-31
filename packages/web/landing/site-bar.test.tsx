@@ -8,5 +8,6 @@ test('the bar of the landing page and its menu lead only to pages of the site', 
   render(<SiteBar home />, root)
   const targets = [...root.querySelectorAll('a')].map((link) => link.getAttribute('href') ?? '')
   expect(targets).toContain('/docs/')
+  expect(targets.at(-1)).toBe('/docs/links/')
   expect(targets.filter((href) => !href.startsWith('/'))).toEqual([])
 })

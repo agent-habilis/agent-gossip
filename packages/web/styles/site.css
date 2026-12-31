@@ -42,9 +42,6 @@ html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
 .sitebar-box > .pill[aria-current] { background: var(--fill3); color: var(--text-strong); font-weight: 600; }
 @media (hover: hover) { .sitebar-box > .pill:hover { color: var(--text-strong); } }
 
-/* a row of a menu that leaves the site */
-:is(.sidebar, .site-menu-panel) .pill > .i-arrow-up-right { margin-left: auto; width: 0.9em; height: 0.9em; color: var(--text-faint); }
-
 /* ---- the menu, which is all that a narrow bar has ---- */
 .site-menu { display: none; position: relative; }
 .site-menu > summary { list-style: none; }

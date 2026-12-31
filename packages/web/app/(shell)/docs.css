@@ -17,7 +17,6 @@
 .sidebar { display: grid; gap: var(--space-2); min-height: 0; overflow-y: auto; padding: var(--space-3) var(--inset); border-radius: var(--radius-lg); background: var(--bg2); }
 .toc { overflow-y: auto; }
 .sidebar h2 { padding-inline: var(--space-3); }
-.sidebar ul + h2 { margin-top: var(--space-3); }
 .sidebar ul, .toc ul { grid-template-columns: minmax(0, 1fr); display: grid; gap: 2px; }
 .sidebar .pill { display: flex; justify-content: flex-start; width: 100%; padding-inline: var(--space-3); color: var(--text-quiet); font-weight: var(--weight-body); }
 .sidebar .pill[aria-current="page"] { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); font-weight: 600; }

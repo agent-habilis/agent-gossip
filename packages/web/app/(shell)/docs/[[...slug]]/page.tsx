@@ -43,7 +43,7 @@ export default async function DocsPage(props: Props) {
       </div>
 
       <div className="docs">
-        <SideNav title="Docs" items={items} docs />
+        <SideNav title="Docs" items={items} search />
 
         <main id="main" className="article" tabIndex={-1}>
           <article data-pagefind-body>
