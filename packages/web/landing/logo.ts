@@ -4,13 +4,14 @@ import { readFileSync } from 'node:fs'
 
 const read = (path: string) => readFileSync(new URL(`./logo-source/${path}.svg`, import.meta.url), 'utf8')
 
-// Whole units of the 1024 tile are under half a pixel at any size the page
-// draws, and they cut the path data by a third.
+// For the small and the faint drawings: whole units of the 1024 tile cut the path
+// data by a third. The large balloons of the hero keep their decimals, because
+// without them the curves have visible corners on a dense screen.
 const round = (svg: string) => svg.replace(/ d="[^"]*"/g, (path) => path.replace(/-?\d+\.\d+/g, (n) => String(Math.round(Number(n)))))
 
 /** A layer's content, its gradient ids prefixed so that layers can share a document. */
-function layer(path: string, id: string): string {
-  const svg = round(read(path))
+function layer(path: string, id: string, exact = false): string {
+  const svg = exact ? read(path) : round(read(path))
   const inner = svg.slice(svg.indexOf('>') + 1, svg.lastIndexOf('</svg>'))
   return inner.replace(/id="|url\(#/g, (ref) => `${ref}${id}-`)
 }
@@ -26,7 +27,7 @@ const PAIR = '136 164 815 727'
 
 /** The 2 balloons of the logo, without the tile: the large art of the hero. */
 export const pair = (): string =>
-  art('pair', PAIR, `<g class="back">${layer('light/3-partner', 'back')}</g><g class="front">${layer('light/4-hero', 'front')}</g>`)
+  art('pair', PAIR, `<g class="back">${layer('light/3-partner', 'back', true)}</g><g class="front">${layer('light/4-hero', 'front', true)}</g>`)
 
 /** The balloons behind the pair, on a grid of 720 by 640. At scale 1 one is 225 wide. */
 const CROWD = [

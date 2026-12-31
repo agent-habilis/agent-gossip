@@ -15,7 +15,7 @@
   --focus: var(--bg);
 }
 .hero-text { display: grid; gap: var(--space-6); }
-.hero .poster { font-size: clamp(4.2rem, 10.5vw, 8.4rem); line-height: 0.86; }
+.hero .poster { font-size: clamp(4.2rem, 10.5vw, 8.4rem); line-height: 0.86; font-weight: 700; }
 .hero .lead { max-width: 27em; font-size: var(--size-title3); font-weight: 500; }
 .pair { display: block; width: 100%; height: auto; filter: drop-shadow(0 14px 22px rgb(160 100 0 / 0.28)); }
 /* The crowd thins out before the words, which keep a plain ground. */
