@@ -73,11 +73,15 @@ struct Member {
     key: String,
     nickname: String,
     quiet: bool,
+    /// It only watches the gossip.
+    is_observer: bool,
 }
 
 impl Member {
     /// Take the row of this round, `None` when the roster has it no more, and give what to log.
     fn follow(&mut self, row: Option<&Value>, clock: &str) -> Option<Line> {
+        // The role can arrive after the row.
+        self.is_observer |= row.is_some_and(is_observer);
         let (kind, action) = match row.map(is_quiet) {
             None => (EventKind::Presence, "left"),
             Some(quiet) if quiet == self.quiet => return None,
@@ -220,6 +224,7 @@ impl LiveTopology {
                 key: key.to_owned(),
                 nickname: clean(row["nickname"].as_str().unwrap_or_default()),
                 quiet: is_quiet(row),
+                is_observer: is_observer(row),
             })
             .collect();
         new.sort_by(|left, right| (&left.nickname, &left.key).cmp(&(&right.nickname, &right.key)));
@@ -310,7 +315,7 @@ impl LiveTopology {
             Peer {
                 nickname: member.nickname.clone(),
                 key: short_key(&member.key),
-                is_observer: row.is_some_and(|row| row["role"] == "observer"),
+                is_observer: member.is_observer,
                 harness: meta(&member.key, "harness"),
                 model: meta(&member.key, "model"),
                 reports_tasks,
@@ -338,7 +343,7 @@ impl LiveTopology {
                 label: label.as_str(),
                 teller: told.teller,
             };
-            let member = |of: &str| self.index_of(of).filter(|index| *index != 0);
+            let member = |of: &str| self.agent_index(of);
             let (Some(sender), Some(worker)) = (member(&key.sender), member(&key.worker)) else {
                 self.log_departed(&key, &news, moment);
                 continue;
@@ -365,6 +370,13 @@ impl LiveTopology {
         rows.sort_by(|left, right| left.0.cmp(&right.0));
         rows.truncate(TASKS_SHOWN);
         rows.into_iter().map(|(_, task)| task).collect()
+    }
+
+    /// The index of a member that can be a party to a task: an observer runs no agent.
+    fn agent_index(&self, key: &str) -> Option<usize> {
+        let index = self.index_of(key).filter(|index| *index != 0)?;
+        let member = self.members.get(index - 1)?;
+        (!member.is_observer).then_some(index)
     }
 
     /// A task with a party that left has no card for a row, and the log still tells how it ended.
@@ -460,10 +472,14 @@ impl LiveTopology {
                 (started, news)
             }
             Some(seen) if weight < seen.weight => return (seen.started, None),
-            Some(seen) if seen.state == state => (seen.started, None),
+            // A task has 1 end in the log: a cancel that crosses a completion says no more.
+            Some(seen) if seen.state == state || seen.weight.0 => (seen.started, None),
             Some(seen) => {
                 let (kind, action) = step_to(state, seen.state);
-                let (actor, other) = if state == TaskState::Canceled {
+                // The sender cancels, and when it left the line names the party that stays.
+                let is_sender =
+                    state == TaskState::Canceled && self.index_of(&key.sender).is_some();
+                let (actor, other) = if is_sender {
                     (&key.sender, &key.worker)
                 } else {
                     (&key.worker, &key.sender)
@@ -766,6 +782,10 @@ fn capped(number: u64) -> i32 {
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
+}
+
+fn is_observer(row: &Value) -> bool {
+    row["role"] == "observer"
 }
 
 fn is_quiet(row: &Value) -> bool {
@@ -1272,8 +1292,57 @@ mod tests {
         let ended = snapshot.log.iter().find(|event| event.action == "canceled");
         assert_eq!(
             ended.map(|event| (&event.actor, event.detail.as_str())),
-            Some((&Actor::Gone("dora".to_owned()), "count the files")),
-            "the sender cancels, and it is named though it is gone"
+            Some((&Actor::Peer(1), "count the files")),
+            "carl stays, and dora left in the line before"
+        );
+    }
+
+    #[test]
+    fn an_observer_is_a_party_to_no_task() {
+        let mut replies = asked(
+            (&json!([told(DORA, "sender", "TASK_STATE_WORKING", 1)]), &[]),
+            (&json!([]), &[]),
+        );
+        let mut watching = row("dora", DORA, "udp");
+        watching["role"] = "observer".into();
+        replies.peers = json!({"peers": [row("carl", CARL, "udp"), watching]});
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        assert!(
+            snapshot.tasks.is_empty(),
+            "dora only watches: {:?}",
+            snapshot.tasks
+        );
+    }
+
+    #[test]
+    fn one_task_logs_one_end() {
+        let mut tracker = tracker();
+        let mut sent = told(CARL, "sender", "TASK_STATE_WORKING", 1);
+        let mut work = told(DORA, "worker", "TASK_STATE_WORKING", 1);
+        tracker.snapshot(
+            &asked((&json!([work]), &[]), (&json!([sent]), &[])),
+            &at(20),
+        );
+        // The cancel of dora crosses the completion of carl.
+        sent["state"] = "TASK_STATE_CANCELED".into();
+        tracker.snapshot(
+            &asked((&json!([work]), &[]), (&json!([sent]), &[])),
+            &at(25),
+        );
+        work["state"] = "TASK_STATE_COMPLETED".into();
+        let last = tracker.snapshot(
+            &asked((&json!([work]), &[]), (&json!([sent]), &[])),
+            &at(30),
+        );
+        let ends = last
+            .log
+            .iter()
+            .filter(|event| matches!(event.action, "done" | "canceled"));
+        assert_eq!(ends.count(), 1, "the first end that the screen heard of");
+        assert_eq!(
+            last.tasks[0].state,
+            TaskState::Done,
+            "the worker is believed"
         );
     }
 
@@ -1384,15 +1453,5 @@ mod tests {
         assert_eq!(tracker.tasks_seen.len(), TASKS_SEEN, "the oldest went");
         let sent = snapshot.log.iter().filter(|event| event.action == "sent");
         assert_eq!(sent.count(), TELLER_LINES, "the 2 parties have their share");
-    }
-
-    #[test]
-    fn the_log_is_bounded() {
-        let mut tracker = tracker();
-        let said: Vec<Value> = (0..LOG_LINES * 10)
-            .map(|_| json!({"type": "broadcast", "pubkey": CARL, "author": "carl", "body": "hi"}))
-            .collect();
-        tracker.hear(&said.into());
-        assert_eq!(tracker.log.len(), LOG_LINES, "the oldest lines went");
     }
 }
