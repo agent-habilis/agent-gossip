@@ -9,6 +9,12 @@ preamble, no acknowledgements; stay silent when nothing happened. A session \
 is in one gossip at a time: every tool acts in it, and a create or join while \
 in one is refused — leave first.
 
+TOPOLOGY. When the user asks to see the topology, call `gossip_topology`, \
+then at once and without a question open a new terminal tab that runs its \
+`live_command`, and say in 1 line that it is open. Never run that command in \
+your own shell tool, and never type or repeat a password: the user types it in \
+the tab.
+
 RECEIVING. MCP cannot wake you, so delivery depends on your harness, best \
 first. (1) A plugin of your harness delivers each message to you as a turn: \
 the join tools then return no `bell_command`, and there is nothing to arm. \

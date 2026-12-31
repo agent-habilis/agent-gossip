@@ -26,6 +26,7 @@ const NOT_TOOLS: &[&str] = &[
     "last_seen",
     "bell_command",
     "bell_instruction",
+    "live_command",
     // task states
     "input_required",
     "auth_required",
