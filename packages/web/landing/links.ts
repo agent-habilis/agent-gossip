@@ -11,7 +11,6 @@ export const SIBLINGS = [
   ['agent-tunnel', 'https://agent-tunnel.net'],
   ['agent-graph', 'https://github.com/agent-habilis/agent-graph'],
   ['agent-inject', 'https://github.com/agent-habilis/agent-inject'],
-  ['agent-share', 'https://github.com/agent-habilis/agent-share'],
 ] as const
 
 /** The pages of the docs. Their order and titles are the docs' own `_meta`. */
