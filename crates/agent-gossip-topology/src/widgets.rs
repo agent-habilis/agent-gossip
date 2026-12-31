@@ -44,6 +44,19 @@ pub(crate) fn flexible(views: Vec<View>) -> View {
     View::div(props, views)
 }
 
+/// One of the boxes that are side by side. Each has the same part of the row, whatever it holds.
+pub(crate) fn half(view: View) -> View {
+    let props = DivProps {
+        flex_basis: Some(0),
+        flex_grow: HALVES[0],
+        ..DivProps::default()
+    };
+    View::div(props, vec![view])
+}
+
+/// The `flex_grow` of the two boxes that are side by side.
+pub(crate) const HALVES: [u16; 2] = [1, 1];
+
 /// A cell of a table.
 pub(crate) fn column(width: u16, view: View) -> View {
     let props = DivProps {

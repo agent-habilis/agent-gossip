@@ -116,6 +116,10 @@ pub struct DivProps {
     pub align_items: AlignItems,
     /// The free cells between two children, and between two lines of them.
     pub gap: u16,
+    /// The cells that this div has on the main axis of its parent before `flex_grow` and
+    /// `flex_shrink` share what is left, as `flex-basis` in CSS. `None` takes its size there, or
+    /// that of its content.
+    pub flex_basis: Option<u16>,
     /// The part of the free space of the parent that this div takes, in proportion
     /// to its siblings. 0 takes none.
     pub flex_grow: u16,

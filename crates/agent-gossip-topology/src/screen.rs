@@ -9,6 +9,7 @@ use std::time::Duration;
 use visage_tui::terminal::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Size,
 };
+use visage_tui::tui::layout;
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph;
@@ -19,7 +20,7 @@ use crate::panels::{
 };
 use crate::source::Source;
 use crate::topology::Topology;
-use crate::widgets::{column, flexible, panel, row};
+use crate::widgets::{HALVES, flexible, half, panel, row};
 
 /// The time between two ticks, as in the agent-gossip plugins.
 const TICK: Duration = Duration::from_millis(130);
@@ -295,9 +296,10 @@ fn window((width, height): Size, full: Option<Kind>) -> Size {
     ((width - sides).max(0), (height - taken).max(0))
 }
 
-/// The columns of the task box. A task has two peers in its row, so it gets more than an event.
-fn tasks_width(width: i32) -> i32 {
-    if width >= WIDE { width * 3 / 5 } else { width }
+/// The columns of the two boxes that are side by side: the tasks and the log. The layout shares
+/// the row between them, and this asks it what each one gets.
+fn side_by_side(width: i32) -> [i32; 2] {
+    layout::shares(width, HALVES)
 }
 
 /// What the user chose to look at.
@@ -379,7 +381,8 @@ impl Scene {
     /// The box whose title is at this column and row.
     fn title_at(&self, (width, height): Size, (column, row): (i32, i32)) -> Option<Kind> {
         let panel = i32::from(PANEL);
-        let log = (height - 1 - panel, tasks_width(width) % width);
+        let [first, _] = side_by_side(width);
+        let log = (height - 1 - panel, if width >= WIDE { first } else { 0 });
         let tasks = if width >= WIDE { log.0 } else { log.0 - panel };
         let places = [
             (Kind::Topology, (0, 0)),
@@ -448,7 +451,11 @@ impl Scene {
 
     /// The topology, and below it the tasks and the log.
     fn boxes(&self, width: i32, tick: i32) -> Vec<View> {
-        let left = tasks_width(width);
+        let [left, right] = if width >= WIDE {
+            side_by_side(width)
+        } else {
+            [width, width]
+        };
         let room = Room {
             columns: left,
             rows: None,
@@ -456,14 +463,13 @@ impl Scene {
         };
         let tasks = tasks(&self.topology, self.selected, room, tick);
         let room = Room {
-            columns: if width >= WIDE { width - left } else { width },
+            columns: right,
             ..room
         };
         let log = log(&self.topology, self.selected, room);
         let graph = self.graph(width);
         if width >= WIDE {
-            let left = column(u16::try_from(left).unwrap_or(0), tasks);
-            vec![graph, row(0, vec![left, flexible(vec![log])])]
+            vec![graph, row(0, vec![half(tasks), half(log)])]
         } else {
             vec![graph, tasks, log]
         }
@@ -1950,6 +1956,60 @@ mod tests {
             let top = frame(&shown, size)[0].clone();
             assert!(top.contains(&pill), "full screen, {kind:?}: {top}");
             shown.show_full(None);
+        }
+    }
+
+    /// The left and right columns of each box on the line that has the title of the log.
+    fn boxes_of_the_lists(screen: &[String]) -> (usize, [(usize, usize); 2]) {
+        let row = screen.iter().position(|row| row.contains(" logs "));
+        let row = row.expect("the log has its title at this size");
+        let corners = |wanted: char| {
+            let cells = screen[row].chars().enumerate();
+            let found = cells.filter(|(_, cell)| *cell == wanted);
+            let columns: Vec<usize> = found.map(|(column, _)| column).collect();
+            columns
+        };
+        let (left, right) = (corners('╭'), corners('╮'));
+        assert_eq!((left.len(), right.len()), (2, 2), "{}", screen[row]);
+        (row, [(left[0], right[0]), (left[1], right[1])])
+    }
+
+    #[test]
+    fn the_tasks_and_the_log_get_the_same_width_side_by_side() {
+        for width in [WIDE, 150, 257] {
+            let cells = usize::try_from(width).expect("a test screen has a small width");
+            let mut wordy = mock::at(60, mock::SIZES[0]);
+            for task in &mut wordy.tasks {
+                task.label = "a label ".repeat(40);
+            }
+            let mut silent = mock::at(60, mock::SIZES[0]);
+            silent.log.clear();
+            for (topology, selected) in [
+                (mock::at(60, mock::SIZES[0]), None),
+                (mock::at(60, mock::SIZES[0]), Some(3)),
+                (wordy, None),
+                (silent, None),
+            ] {
+                let shown = Shown::new(topology, Mock::default());
+                shown.set_selected(selected);
+                let size = (width, 60);
+                let screen = frame(&shown, size);
+                let (row, [first, log]) = boxes_of_the_lists(&screen);
+                let wide = |(left, right): (usize, usize)| right - left + 1;
+                assert_eq!(
+                    (first.0, log.0, log.1),
+                    (0, first.1 + 1, cells - 1),
+                    "the two fill the row at {width}"
+                );
+                assert_eq!(
+                    wide(first),
+                    cells.div_ceil(2),
+                    "the odd column goes to the tasks at {width}, {selected:?}"
+                );
+                // A click on the title of the log opens it.
+                click(&shown, (log.0 + 3, row), size);
+                assert_eq!(shown.full.get(), Some(Kind::Log), "at {width}");
+            }
         }
     }
 

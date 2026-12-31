@@ -125,6 +125,7 @@ impl Pass<'_> {
             } else {
                 (child.mh, child.mw)
             };
+            let main = child.flex_basis.map_or(main, i32::from);
             match lines.last_mut() {
                 Some(line) if !wrap || line.main_size(gap) + gap + main <= available => {
                     line.push(kid, main, cross);
@@ -406,6 +407,15 @@ fn space_before(justify: JustifyContent, free: i32, index: usize, count: usize) 
     i32::try_from(space).unwrap_or(free)
 }
 
+/// The sizes that `free` cells make for children of no size of their own, by the rule of the
+/// layout: what a `flex_basis` of 0 gets for each `flex_grow`.
+#[must_use]
+pub fn shares<const COUNT: usize>(free: i32, factors: [u16; COUNT]) -> [i32; COUNT] {
+    let mut sizes = [0; COUNT];
+    share(&mut sizes, &factors, free);
+    sizes
+}
+
 /// Gives the `free` cells of the line to its children, or takes the missing ones
 /// (`free < 0`) from them.
 fn flex(arena: &Arena, line: &mut Line, free: i32) {
@@ -657,6 +667,27 @@ mod tests {
             columns(places),
             [(0, 6), (6, 2), (8, 12)],
             "fixed columns keep their width and the flexible one takes the rest"
+        );
+    }
+
+    #[test]
+    fn a_basis_of_0_shares_the_row_whatever_the_content() {
+        // 20 cells and a gap are 19 for children of 2 and 15: the one that is left goes to the
+        // first.
+        let places = row(
+            &[(2, 1), (15, 1)],
+            |node| node.gap = 1,
+            |_, node| (node.flex_grow, node.flex_basis) = (1, Some(0)),
+        );
+        assert_eq!(
+            columns(places),
+            [(0, 10), (11, 9)],
+            "the content has no part"
+        );
+        assert_eq!(
+            super::shares(19, [1, 1]),
+            [10, 9],
+            "as the layout shares it"
         );
     }
 

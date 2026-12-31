@@ -44,6 +44,7 @@ pub(crate) fn apply_div_props(node: &mut TuiNode, props: &DivProps) {
     node.height = props.height.map_or(-1, i32::from);
     node.flex_grow = props.flex_grow;
     node.flex_shrink = props.flex_shrink;
+    node.flex_basis = props.flex_basis;
     node.align_self = props.align_self;
     node.padding = props.padding;
     node.gap = props.gap;
