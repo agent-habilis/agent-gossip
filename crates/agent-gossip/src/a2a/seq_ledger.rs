@@ -1,3 +1,5 @@
+use crate::a2a::result_chain::{ResultChain, ResultGap};
+
 /// The `mesh:seq` counters of one task on one node.
 ///
 /// This node numbers its own legs, and the peer numbers its legs apart from that. An own leg takes
@@ -8,6 +10,11 @@ pub(crate) struct SeqLedger {
     sent: u64,
     applied: u64,
     taken_in: u64,
+    /// The seq of the last own result that a leg in the record is or names. An end can name a result
+    /// whose send fails after it: the peer can hold that end, so each later copy says the same.
+    own_result: u64,
+    /// The results of the peer. None has a seq above `taken_in`.
+    results: ResultChain,
 }
 
 /// Whether a leg of the peer is new to this node.
@@ -87,6 +94,62 @@ impl SeqLedger {
     pub(crate) fn take_in(&mut self, seq: u64) {
         self.taken_in = self.taken_in.max(seq);
     }
+
+    /// Take the own leg `seq` into the record, with the last result that it speaks of: a result is that
+    /// one itself, and an end names it. 0 for none.
+    pub(crate) fn apply_with_result(&mut self, seq: u64, result: u64) {
+        self.apply(seq);
+        self.own_result = self.own_result.max(result);
+    }
+
+    /// The seq of the last own result that the record knows of, and 0 for none.
+    pub(crate) fn own_result(self) -> u64 {
+        self.own_result
+    }
+
+    /// Take in the content of the result `seq` of the peer, which names the result `previous` before
+    /// it. Says what [`ResultChain::receive`] says.
+    pub(crate) fn take_in_result(
+        &mut self,
+        seq: u64,
+        previous: Option<u64>,
+    ) -> (bool, Option<ResultGap>) {
+        self.take_in(seq);
+        self.results.receive(seq, previous)
+    }
+
+    /// Count `seq` as taken in by a snapshot that shows a result in review. A snapshot carries no
+    /// result, so this node still misses it.
+    ///
+    /// The seq is that of the result: while the worker is in review, the last leg that its record
+    /// took is its last result.
+    pub(crate) fn miss_result(&mut self, seq: u64) {
+        self.take_in(seq);
+        self.results.miss(seq);
+    }
+
+    /// Count the end `seq` of the peer as taken in. It names `last` as its last result.
+    pub(crate) fn take_in_end(&mut self, seq: u64, last: Option<u64>) {
+        self.take_in(seq);
+        self.results.end_names(last.unwrap_or_default());
+    }
+
+    /// Whether the content of the result `seq` is not here. Its leg is then no replay, whatever
+    /// arrived since.
+    pub(crate) fn misses_result(self, seq: Option<u64>) -> bool {
+        seq.is_some_and(|seq| !self.results.holds(seq))
+    }
+
+    pub(crate) fn results(self) -> ResultChain {
+        self.results
+    }
+
+    /// The agent hears of each missing result now.
+    pub(crate) fn tell_results(&mut self) -> Option<ResultGap> {
+        let gap = self.results.untold_gap();
+        self.results.tell();
+        gap
+    }
 }
 
 #[cfg(any(test, kani))]
@@ -98,6 +161,8 @@ impl SeqLedger {
             sent,
             applied,
             taken_in,
+            own_result: 0,
+            results: ResultChain::default(),
         }
     }
 }

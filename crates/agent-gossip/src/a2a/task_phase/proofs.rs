@@ -164,6 +164,27 @@ fn a_leg_of_the_worker_leads_to_1_phase() {
     }
 }
 
+/// A status or a result of the worker brings it into review, or keeps it there, only as a result.
+/// So the seq that its record applied last is that of its last result, and a snapshot in review
+/// tells the initiator which result it misses.
+#[kani::proof]
+fn only_a_result_leaves_the_worker_in_review() {
+    let real = any_phase();
+    let leg = any_leg();
+    // A message of the worker has no seq of a status, and a beat repeats one.
+    kani::assume(!matches!(leg, PhaseLeg::Message | PhaseLeg::Touch));
+    if real.after(leg, TaskRole::Receiver) == Some(TaskPhase::InReview) {
+        kani::cover!(
+            real == TaskPhase::InReview,
+            "a new result replaces the one in review"
+        );
+        assert!(
+            leg == PhaseLeg::Result,
+            "the initiator would wait for a result under the seq of another leg"
+        );
+    }
+}
+
 /// A move of the initiator that crosses a queued leg does not make it illegal.
 #[kani::proof]
 fn a_leg_of_the_initiator_keeps_a_queued_leg_legal() {

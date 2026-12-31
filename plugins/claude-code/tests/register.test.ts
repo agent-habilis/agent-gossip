@@ -1096,6 +1096,27 @@ test('task_timeout, checkin_due and task_gap wake Claude with a readable line', 
   expect(prompt).toContain('failed');
 });
 
+test('a task_gap in review says that the result is missing, and a question does not', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const gap = { seq: 1, event: 'task_gap', task_id: 't-1', peer: 'dave-oak', state: 'input-required', is_visible: false, wakes: true };
+  expect(formatPushPrompt(room, [{ ...gap, review: true, missing_result: 1, after_result: 0 }]), 'the agent must not approve a result that it never got').toContain('do not approve');
+  expect(formatPushPrompt(room, [{ ...gap, text: 'which port?' }]), 'a question has its own words').not.toContain('approve');
+});
+
+test('a missing result says what to ask for, and an older one asks for no approval', () => {
+  const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
+  const gap = { seq: 1, event: 'task_gap', task_id: 't-1', peer: 'dave-oak', missing_result: 4, after_result: 2, is_visible: false, wakes: true };
+  const open = formatPushPrompt(room, [{ ...gap, state: 'input-required', review: true }]);
+  expect(open, 'the worker could answer with its last result alone').toContain('everything after the result with seq 2');
+  expect(open, 'a result is missing').toContain('do not approve');
+  const over = formatPushPrompt(room, [{ ...gap, state: 'completed' }]);
+  expect(over, 'an ended task refuses a follow-up').toContain('takes no follow-up');
+  const late = { seq: 2, event: 'task', kind: 'artifact-update', task_id: 't-1', author: 'dave-oak', body: 'part 1', older_result: 4, wakes: true };
+  const shown = formatPushPrompt(room, [late]);
+  expect(shown, 'the agent must not take it for the current result').toContain('an older result (seq 4)');
+  expect(shown, 'it is not in review').not.toContain('approve: true');
+});
+
 test('a waking task_overdue asks Claude to act, and a quiet one stays a transcript line', () => {
   const room = { gossip: 'abc123456789', name: 'cairn-trace', nickname: 'alice' };
   const overdue = (seq: number, fields: Record<string, unknown>) => ({

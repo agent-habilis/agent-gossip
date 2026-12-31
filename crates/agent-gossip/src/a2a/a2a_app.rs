@@ -13,19 +13,20 @@ use habilis_network::protocol::{
 };
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::mpsc;
-use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender};
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
+use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
 use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
+use crate::a2a::send_outcome::SendOutcome;
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
-use crate::a2a::status_update_params::{Progress, capped_text, clean_label};
+use crate::a2a::status_update_params::{Progress, capped_text, clean_label, last_result};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
 use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskPhase};
@@ -173,9 +174,9 @@ pub(crate) struct A2aApp {
     /// holds one frame's pushes at most.
     owed_ends: Vec<(TaskId, AuthorKey)>,
     pub(crate) unconfirmed_cancels: UnconfirmedCancels,
-    /// Tasks whose worker showed, by a beat, a leg that never arrived, with the key of the worker:
-    /// the receive path asks each worker for its task after the frame that showed it, so the Vec
-    /// holds one frame's pushes at most.
+    /// Tasks that a frame put in doubt, with the key of the worker: a beat showed a leg that never
+    /// arrived, or the worker refused an approval. The receive path asks each worker for its task
+    /// after that frame, so the Vec holds one frame's pushes at most.
     to_ask: Vec<(TaskId, AuthorKey)>,
     /// The localhost A2A JSON-RPC binding's bound port + bearer token, set by
     /// [`serve_a2a`](Self::serve_a2a) when `--a2a-serve` is on. `None` (the
@@ -273,25 +274,21 @@ struct QueuedLeg {
     leg: DeliveredLeg,
     /// The verdict of the send of the leg. Resolved when the send has an outcome.
     delivered: Receiver<SendVerdict>,
+    /// The outcome as of the last poll. Read it with `poll_outcome`.
+    outcome: SendOutcome,
 }
 
-/// Whether the record takes an own leg with `verdict`. An end with an unknown outcome counts: the
-/// peer can hold it, and a task that this node then canceled would end in 2 ways. A beat of a peer
-/// that did not get it brings the end again, while that peer still beats.
-fn record_takes(leg: &DeliveredLeg, verdict: &SendVerdict) -> bool {
-    match verdict {
-        SendVerdict::Delivered => true,
-        SendVerdict::NotDelivered(_) => false,
-        SendVerdict::Unconfirmed(_) => matches!(
-            task_record::own_phase_leg(&leg.echo),
+impl QueuedLeg {
+    /// The outcome of the send by now. Every reader asks here, so that none of them uses the verdict up.
+    fn poll_outcome(&mut self) -> SendOutcome {
+        let ends_the_task = matches!(
+            task_record::own_phase_leg(&self.leg.echo),
             Some(PhaseLeg::End(_))
-        ),
+        );
+        let polled = self.delivered.try_recv();
+        self.outcome = self.outcome.after(&polled, ends_the_task);
+        self.outcome
     }
-}
-
-/// The verdict of a send whose task ended with none, as [`Decided`](crate::a2a::decided) reads it.
-fn no_verdict() -> SendVerdict {
-    SendVerdict::Unconfirmed("a send task ended before it gave its outcome".to_owned())
 }
 
 /// The legs at the head of one task queue whose send has an outcome, in order: the ones that the
@@ -299,18 +296,17 @@ fn no_verdict() -> SendVerdict {
 fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)> {
     let mut ready = Vec::new();
     while let Some(head) = queue.front_mut() {
-        let verdict = match head.delivered.try_recv() {
-            Ok(verdict) => verdict,
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Closed) => no_verdict(),
-        };
+        let outcome = head.poll_outcome();
+        if outcome == SendOutcome::Pending {
+            break;
+        }
         let Some(QueuedLeg {
             send_order, leg, ..
         }) = queue.pop_front()
         else {
             break;
         };
-        if record_takes(&leg, &verdict) {
+        if outcome == SendOutcome::Counts {
             ready.push((send_order, leg));
         }
     }
@@ -454,6 +450,7 @@ impl A2aApp {
                 send_order,
                 leg,
                 delivered,
+                outcome: SendOutcome::Pending,
             });
     }
 
@@ -471,6 +468,29 @@ impl A2aApp {
         ready.into_iter().map(|(_, leg)| leg).collect()
     }
 
+    /// The seq of the last own result of `task_id` that the peer got or can still get, and 0 for
+    /// none: what the next result names. A result whose send failed is not named, because its agent
+    /// heard so and sends the content again.
+    pub(crate) fn last_own_result(&mut self, task_id: &TaskId) -> u64 {
+        self.drain_delivered_legs();
+        let taken = self
+            .tasks
+            .get(task_id)
+            .map_or(0, |rec| rec.seqs.own_result());
+        let can_arrive = self.legs_that_can_arrive(task_id);
+        let results = can_arrive.filter_map(|leg| task_record::own_result_seq(&leg.echo));
+        results.fold(taken, u64::max)
+    }
+
+    /// The queued own legs of `task_id` that the peer got or can still get. A leg whose send failed can
+    /// stay in the queue behind a slow one, and it counts for nothing there.
+    fn legs_that_can_arrive(&mut self, task_id: &TaskId) -> impl Iterator<Item = &DeliveredLeg> {
+        let queued = self.own_legs.get_mut(task_id).into_iter().flatten();
+        queued.filter_map(|queued| {
+            (queued.poll_outcome() != SendOutcome::Dropped).then_some(&queued.leg)
+        })
+    }
+
     /// Remember that `ref_id` went to `to`, so its receipts can be checked.
     pub(crate) fn note_sent_ref(&mut self, ref_id: &str, to: &AuthorKey) {
         self.sent_refs.insert((ref_id.to_owned(), *to));
@@ -479,27 +499,27 @@ impl A2aApp {
     /// Ingest the own legs of `task_id` that wait on their delivery verdict, as delivered. Two
     /// callers, on the worker's side only: a new message of the initiator, which comes after those
     /// legs on this side, and the completion that the daemon sends on an approval, which counts at
-    /// once as a cancel does. A leg whose send already failed is dropped, unless `proven`: an
-    /// approval proves that the result in review reached the initiator, whatever its verdict said. The receipt of a leg can come after the
-    /// peer's answer to it, and the answer must find the record where the leg put it.
-    pub(crate) fn settle_own_legs_of(&mut self, task_id: &TaskId, proven: bool) {
+    /// once as a cancel does. A leg whose send already failed is dropped, unless it is the result
+    /// that `approved` means: the approval proves that this one reached the initiator, whatever its
+    /// verdict said. The receipt of a leg can come after the peer's answer to it, and the answer
+    /// must find the record where the leg put it.
+    pub(crate) fn settle_own_legs_of(
+        &mut self,
+        task_id: &TaskId,
+        approved: Option<ApprovedResult>,
+    ) {
         let Some(queue) = self.own_legs.remove(task_id) else {
             return;
         };
-        for QueuedLeg {
-            leg, mut delivered, ..
-        } in queue
-        {
-            // A leg that the record does not take never reached the peer as far as this node knows,
-            // and its agent heard so. An approval proves only the result it approves, not a later
-            // leg that failed.
-            let failed = match delivered.try_recv() {
-                Ok(verdict) => !record_takes(&leg, &verdict),
-                Err(TryRecvError::Empty) => false,
-                Err(TryRecvError::Closed) => !record_takes(&leg, &no_verdict()),
-            };
-            let result = task_record::own_phase_leg(&leg.echo) == Some(PhaseLeg::Result);
-            if !failed || (proven && result) {
+        for mut queued in queue {
+            // A leg that does not count never reached the peer as far as this node knows, and its
+            // agent heard so. An approval proves only the result it approves, not a later leg.
+            let is_dropped = queued.poll_outcome() == SendOutcome::Dropped;
+            let leg = queued.leg;
+            let is_proven = task_record::own_result_seq(&leg.echo).is_some_and(|seq| {
+                approved.is_some_and(|approved| approved.other_than(seq).is_none())
+            });
+            if !is_dropped || is_proven {
                 broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
             }
         }
@@ -508,12 +528,13 @@ impl A2aApp {
     /// Every phase that `task_id` can reach once the own legs still waiting on their delivery have
     /// a verdict: the record learns of a leg only as the peer gets it, and drops one whose send
     /// failed.
-    pub(crate) fn reachable_phases(&self, task_id: &TaskId) -> Option<ReachablePhases> {
+    pub(crate) fn reachable_phases(&mut self, task_id: &TaskId) -> Option<ReachablePhases> {
         let rec = self.tasks.get(task_id)?;
-        let queued = self.own_legs.get(task_id).into_iter().flatten();
-        let legs = queued.filter_map(|queued| task_record::own_phase_leg(&queued.leg.echo));
-        Some(legs.fold(ReachablePhases::of(rec.phase), |reachable, leg| {
-            reachable.with_queued(leg, rec.role)
+        let (phase, role) = (rec.phase, rec.role);
+        let can_arrive = self.legs_that_can_arrive(task_id);
+        let legs = can_arrive.filter_map(|leg| task_record::own_phase_leg(&leg.echo));
+        Some(legs.fold(ReachablePhases::of(phase), |reachable, leg| {
+            reachable.with_queued(leg, role)
         }))
     }
 
@@ -522,18 +543,19 @@ impl A2aApp {
     /// `SEND_BACKSTOP`, which is shorter than the default of `task_timeout_secs`, so a task leaves
     /// this set, with its end or without it. The drain comes first, so that a leg with a verdict is
     /// in the record and not in this set.
-    pub(crate) fn ends_in_queue(&self) -> HashSet<TaskId> {
-        let ends = |task_id: &&TaskId| {
+    pub(crate) fn ends_in_queue(&mut self) -> HashSet<TaskId> {
+        let mut ending: HashSet<TaskId> = self.own_legs.keys().cloned().collect();
+        ending.retain(|task_id| {
             let reachable = self.reachable_phases(task_id);
             reachable.is_some_and(|phases| phases.possible_end().is_some())
-        };
-        self.own_legs.keys().filter(ends).cloned().collect()
+        });
+        ending
     }
 
     /// The tasks that the sweep leaves alone, though their peer is silent: the ones that a queued
     /// own leg ends, and the approved ones whose approval call still waits for its answer. That
     /// answer is the word of the worker, and the deadline of the call bounds the wait.
-    pub(crate) fn held_from_sweep(&self) -> HashSet<TaskId> {
+    pub(crate) fn held_from_sweep(&mut self) -> HashSet<TaskId> {
         let mut held = self.ends_in_queue();
         let approvals = self
             .a2a_waiters
@@ -807,6 +829,8 @@ impl A2aApp {
         if let Some(follow_up) = refused {
             let task_id = follow_up.task_id.clone();
             task_record::take_back_approval(&mut self.tasks, &task_id);
+            // The two sides disagree on what is in review, so the worker's record must settle it.
+            self.ask_for_task(&task_id, from_key);
         }
         if answered {
             self.reconcile_returned_task(from_key, body, latest_task.as_ref());
@@ -1099,6 +1123,7 @@ fn returned_task(body: &str) -> Option<ReturnedTask> {
         text,
         waiting,
         review,
+        last_result: last_result(meta, &id),
     };
     let label = meta[META_LABEL].as_str().and_then(clean_label);
     Some(ReturnedTask {
@@ -1842,6 +1867,11 @@ mod tests {
             assert_eq!(
                 app.tasks[&task_id].phase, after,
                 "only a refused approval that is this node's latest leg loses its mark ({approves}, seq {seq})"
+            );
+            assert_eq!(
+                app.take_to_ask().is_empty(),
+                after == TaskPhase::Approved,
+                "the refusal says that the two sides disagree, and the worker's record settles it"
             );
         }
     }
