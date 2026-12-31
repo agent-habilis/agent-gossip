@@ -4370,32 +4370,70 @@ mod agent_leg_refusal_tests {
         }
     }
 
-    /// The peer never got the end, so this node can still cancel the task, by request or by the sweep.
-    /// Only an end that can arrive forbids it.
-    #[test]
-    fn a_failed_end_behind_a_slow_leg_forbids_no_cancel() {
-        for (verdict, can_arrive) in [
+    /// A worker whose end waits behind a slow leg.
+    struct QueuedEnd {
+        app: A2aApp,
+        task_id: TaskId,
+        can_arrive: bool,
+        /// The verdict of the end, for the message of a failed assert.
+        shown: String,
+        /// A send ends without a verdict when its sender goes, so the open ones stay here.
+        _open: Vec<oneshot::Sender<SendVerdict>>,
+    }
+
+    /// One worker for each verdict that the end can have while the slow leg waits.
+    fn queued_ends() -> Vec<QueuedEnd> {
+        let unknown = SendVerdict::Unconfirmed("no answer".to_owned());
+        let verdicts = [
             (None, true),
             (Some(sent(true)), true),
+            (Some(unknown), true),
             (Some(sent(false)), false),
-        ] {
+        ];
+        let queued = verdicts.map(|(verdict, can_arrive)| {
             let (mut app, task_id) =
                 app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
-            let _slow = queue_checkin(&mut app, &task_id);
-            let mut sender = Some(queue_status(&mut app, &task_id, TaskState::Completed, 2));
+            let mut open = vec![queue_checkin(&mut app, &task_id)];
+            let sender = queue_status(&mut app, &task_id, TaskState::Completed, 2);
             let shown = format!("{verdict:?}");
-            if let Some((sender, verdict)) = sender.take_if(|_| verdict.is_some()).zip(verdict) {
+            if let Some(verdict) = verdict {
                 let _ = sender.send(verdict);
+            } else {
+                open.push(sender);
             }
-            assert_eq!(
-                app.held_from_sweep().contains(&task_id),
+            QueuedEnd {
+                app,
+                task_id,
                 can_arrive,
-                "the sweep, with the verdict {shown}"
+                shown,
+                _open: open,
+            }
+        });
+        queued.into()
+    }
+
+    /// The peer never got a failed end, so the task is open on both sides.
+    #[test]
+    fn a_failed_end_behind_a_slow_leg_refuses_no_cancel() {
+        for mut queued in queued_ends() {
+            assert_eq!(
+                rpc_error::cancel_refusal(&mut queued.app, &queued.task_id).is_some(),
+                queued.can_arrive,
+                "only an end that can arrive refuses a cancel, here with the verdict {}",
+                queued.shown
             );
+        }
+    }
+
+    /// The same for the sweep, which cancels a task whose peer is silent.
+    #[test]
+    fn a_failed_end_behind_a_slow_leg_holds_no_task_from_the_sweep() {
+        for mut queued in queued_ends() {
             assert_eq!(
-                rpc_error::cancel_refusal(&mut app, &task_id).is_some(),
-                can_arrive,
-                "a cancel, with the verdict {shown}"
+                queued.app.held_from_sweep().contains(&queued.task_id),
+                queued.can_arrive,
+                "only an end that can arrive holds the task, here with the verdict {}",
+                queued.shown
             );
         }
     }
