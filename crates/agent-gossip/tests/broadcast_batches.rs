@@ -276,3 +276,95 @@ fn a_leave_during_a_large_broadcast_is_an_error_for_its_caller() {
         "the peer got no whole message"
     );
 }
+
+fn copies<'node>(node: &'node Node, body: &'node str) -> impl Fn() -> usize + 'node {
+    move || {
+        node.messages()
+            .filter(|message| message.body == body)
+            .count()
+    }
+}
+
+/// Send `body` to the room of `daemon` and give the reply, which comes when each peer has it or is
+/// named.
+fn broadcast_reply(
+    mesh: &str,
+    nickname: &str,
+    body: &str,
+) -> std::thread::JoinHandle<serde_json::Value> {
+    let line = serde_json::json!({"command": "broadcast", "mesh": mesh, "body": body}).to_string();
+    let (mesh, nickname) = (mesh.to_owned(), nickname.to_owned());
+    std::thread::spawn(move || {
+        serde_json::from_str(&ipc_raw(&mesh, &nickname, &line))
+            .expect("the daemon answers each command in JSON")
+    })
+}
+
+/// A peer that takes nothing for a moment pulls what it missed, and shows the body 1 time.
+#[test]
+fn a_peer_that_is_away_for_a_moment_gets_a_split_body_once() {
+    let (daemon, mesh) = Node::create_args("batch-away", &[], &[]);
+    assert!(daemon.wait_ready(&mesh), "the daemon listens");
+    let away = Node::join(&mesh, "away");
+    assert!(away.wait_ready(&mesh), "the peer listens");
+    drop(cli_message_checked(&mesh, &daemon.nickname, "warm"));
+    let body = large('w').repeat(8);
+
+    away.stop();
+    let reply = broadcast_reply(&mesh, &daemon.nickname, &body);
+    std::thread::sleep(Duration::from_secs(3));
+    away.cont();
+    let reply = reply.join().expect("the daemon answers");
+
+    assert!(
+        reply.get("not_reached").is_none(),
+        "it came back in time: {}",
+        reply["not_reached"]
+    );
+    assert_eq!(
+        wait_until(copies(&away, &body), 1, MSG_TIMEOUT),
+        1,
+        "the answer says that the peer has the body"
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        copies(&away, &body)(),
+        1,
+        "a late shard shows nothing again"
+    );
+}
+
+#[test]
+fn a_frozen_peer_is_named_and_the_other_has_the_body() {
+    let (daemon, mesh) = Node::create_args("batch-frozen", &[], &[]);
+    assert!(daemon.wait_ready(&mesh), "the daemon listens");
+    let frozen = Node::join(&mesh, "frozen");
+    assert!(frozen.wait_ready(&mesh), "the peer listens");
+    let live = Node::join(&mesh, "live");
+    assert!(live.wait_ready(&mesh), "the other peer listens");
+    drop(cli_message_checked(&mesh, &daemon.nickname, "warm"));
+    let body = large('f');
+
+    frozen.stop();
+    let sent_at = std::time::Instant::now();
+    let reply = broadcast_reply(&mesh, &daemon.nickname, &body)
+        .join()
+        .expect("the daemon answers");
+    let took = sent_at.elapsed();
+    frozen.cont();
+
+    assert_eq!(
+        reply["not_reached"],
+        serde_json::json!(["frozen"]),
+        "{reply}"
+    );
+    assert!(
+        took >= Duration::from_secs(10),
+        "it was not given its time: {took:?}"
+    );
+    assert_eq!(
+        wait_until(copies(&live, &body), 1, MSG_TIMEOUT),
+        1,
+        "the answer says that the other peer has the body"
+    );
+}
