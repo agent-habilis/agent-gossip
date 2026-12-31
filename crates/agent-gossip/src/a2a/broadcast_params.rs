@@ -44,8 +44,8 @@ use crate::a2a::rpc_error::{
 };
 use crate::a2a::session_request::{QueueTurn, SessionRequest};
 use crate::a2a::shard_ask::ShardAsk;
+use crate::a2a::surfaced_event::PollOrRegisterParams;
 use crate::a2a::surfaced_event::PollResponder::Typed;
-use crate::a2a::surfaced_event::{PollBatch, PollOrRegisterParams};
 use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
@@ -477,13 +477,13 @@ async fn broadcast_directed_frame(
         signer: &signer,
     };
     let budget = shard_frames.body_budget(&group);
-    let chunks = split_body(payload_body.as_str(), budget).ok_or_else(|| {
+    let cut = split_body(payload_body.as_str(), budget).ok_or_else(|| {
         anyhow::anyhow!(
             "task leg too large: a {}-byte body needs more than {MAX_SHARD_TOTAL} shards",
             payload_body.as_str().len()
         )
     })?;
-    let chunks: Vec<&str> = chunks.collect();
+    let chunks: Vec<&str> = cut.chunks(payload_body.as_str()).collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     let mut frames = Vec::new();
@@ -2202,10 +2202,10 @@ pub(crate) async fn send_directed_rpc(
         kind: &kind,
         signer: &signer,
     };
-    let chunks = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
+    let cut = split_body(body.as_str(), shard_frames.body_budget(&group)).ok_or_else(|| {
         anyhow::anyhow!("rpc body too large: needs more than {MAX_SHARD_TOTAL} shards")
     })?;
-    let chunks: Vec<&str> = chunks.collect();
+    let chunks: Vec<&str> = cut.chunks(body.as_str()).collect();
     let series = ShardSeries::new(group, chunks.len());
     let mut cache_frames = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -2432,25 +2432,45 @@ async fn session_task_artifact(
     answer_when_sent(outcome, response)
 }
 
-/// The fields of a [`SessionRequest::Poll`].
-struct SessionPoll(Option<u64>, bool, Sender<PollBatch>);
+/// The read of the page's own reader. It marks nothing read, so it sends no receipt.
+#[cfg(not(feature = "host"))]
+fn page_peek(
+    after: Option<u64>,
+    response: Sender<crate::a2a::surfaced_event::PollBatch>,
+    app: &mut A2aApp,
+) -> bool {
+    app.surfaced.poll_or_register(PollOrRegisterParams {
+        read: PollRead::Peek { after, long: false },
+        now: TokioInstant::now(),
+        responder: Typed(response),
+    });
+    false
+}
 
 /// Same policy as the CLI/IPC `Poll` arm: respond now if events are buffered,
 /// else (with `long`) park a typed waiter the loop fulfills/expires. A parked
 /// waiter broadcasts nothing, so this never reports a send.
 async fn session_poll(
-    request: SessionPoll,
+    request: SessionRequest,
     context: &HandlerCtx<'_>,
     app: &mut A2aApp,
     state: &mut EventLoopState,
-) {
-    let SessionPoll(after, long, response) = request;
+) -> bool {
+    let SessionRequest::Poll {
+        after,
+        long,
+        response,
+    } = request
+    else {
+        return false;
+    };
     app.surfaced.poll_or_register(PollOrRegisterParams {
         read: PollRead::new(after, long, false),
         now: TokioInstant::now(),
         responder: Typed(response),
     });
     receipt::send_read_receipts(app, state, context).await;
+    false
 }
 
 /// The fields of a [`SessionRequest::A2aCall`].
@@ -2534,13 +2554,14 @@ async fn page_call(
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
 ) -> bool {
-    let SessionRequest::Command {
-        command,
-        name,
-        response,
-    } = request
-    else {
-        return false;
+    let (command, name, response) = match request {
+        SessionRequest::Command {
+            command,
+            name,
+            response,
+        } => (command, name, response),
+        SessionRequest::PagePeek { after, response } => return page_peek(after, response, app),
+        _ => return false,
     };
     let call = ipc_command::IpcCall {
         command,
@@ -2577,7 +2598,9 @@ pub(crate) async fn handle_session_request(
     retain_sent_legs(app, state);
     match request {
         #[cfg(not(feature = "host"))]
-        request @ SessionRequest::Command { .. } => page_call(request, app, state, context).await,
+        request @ (SessionRequest::Command { .. } | SessionRequest::PagePeek { .. }) => {
+            page_call(request, app, state, context).await
+        }
         request @ (SessionRequest::Broadcast { .. }
         | SessionRequest::Queue(_)
         | SessionRequest::Wake(_)) => {
@@ -2586,14 +2609,7 @@ pub(crate) async fn handle_session_request(
         SessionRequest::Msg { to, body, response } => {
             session_msg(SessionMsg(to, body, response), scope, app, state).await
         }
-        SessionRequest::Poll {
-            after,
-            long,
-            response,
-        } => {
-            session_poll(SessionPoll(after, long, response), context, app, state).await;
-            false
-        }
+        request @ SessionRequest::Poll { .. } => session_poll(request, context, app, state).await,
         SessionRequest::TaskStatus {
             task_id,
             leg,
@@ -2704,7 +2720,7 @@ mod shard_cut_tests {
     use crate::a2a::wire;
 
     fn cuts(body: &str, budget: usize) -> Option<Vec<&str>> {
-        split_body(body, budget).map(Iterator::collect)
+        split_body(body, budget).map(|cut| cut.chunks(body).collect())
     }
 
     fn budget_beside(envelope: &Message) -> usize {

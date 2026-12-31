@@ -62,6 +62,8 @@ interface GossipEvent {
   type?: string
   author?: string
   body?: string
+  /** A chat line holds its body beside the events, at this place of the list. */
+  body_at?: number
 }
 
 /** The room shows broadcasts only. */
@@ -109,13 +111,17 @@ function wrap(peer: GossipPeer): Joined {
     rosterJson: () => roster,
     peers: () => JSON.parse(roster) as RosterPeer[],
     read: async (after) => {
-      const poll = { command: 'poll', mesh: peer.meshId, after, peek: true }
-      const [answer, members] = await Promise.all([
-        peer.command(JSON.stringify(poll)),
-        peer.peers(),
-      ])
-      const events = JSON.parse(answer as string) as GossipEvent[] | { error?: string }
-      if (!Array.isArray(events)) throw new Error(events.error ?? 'could not read messages')
+      // A peek marks nothing read. The bodies come beside the events: a large one in their JSON
+      // holds the page for long.
+      const [answer, members] = await Promise.all([peer.peek(after), peer.peers()]).catch(
+        (reason: unknown) => {
+          throw new Error(String(reason))
+        },
+      )
+      const { events: json, bodies } = answer as { events: string; bodies: string[] }
+      const events = (JSON.parse(json) as GossipEvent[]).map((event) =>
+        event.body_at === undefined ? event : { ...event, body: bodies[event.body_at] ?? '' },
+      )
       roster = JSON.stringify(members)
       return toRead(events, after)
     },

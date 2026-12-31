@@ -75,6 +75,12 @@ pub(crate) enum SessionRequest {
         name: MeshName,
         response: oneshot::Sender<String>,
     },
+    /// The read of the page's own reader: it serves what is past `after` and marks nothing read.
+    #[cfg(not(feature = "host"))]
+    PagePeek {
+        after: Option<u64>,
+        response: oneshot::Sender<PollBatch>,
+    },
     /// Broadcast a mesh chat message; answers with its record.
     Broadcast {
         body: MessageBody,

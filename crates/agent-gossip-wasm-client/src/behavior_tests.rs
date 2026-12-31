@@ -5,7 +5,14 @@ use habilis_network::protocol::{JoinTarget, Nickname, Password};
 use n0_future::time::{self, Instant};
 use serde_json::{Value, json};
 
-use crate::broadcast;
+fn id_of(receipt: &str) -> String {
+    let receipt: Value =
+        serde_json::from_str(receipt).expect("the node writes each receipt as JSON");
+    receipt["id"]
+        .as_str()
+        .expect("each accepted message has an id")
+        .to_owned()
+}
 
 /// A bound on each wait, so that a lost message fails a test and does not hang it.
 const WAIT: Duration = Duration::from_secs(30);
@@ -61,8 +68,8 @@ impl Tab {
     }
 
     async fn broadcast(&self, text: &str) -> Result<String, String> {
-        let line = broadcast::command_line(self.peer.mesh_id().as_str(), text);
-        broadcast::sent_id(&self.commands.run(&line).await)
+        let receipt = self.commands.broadcast(text).await?;
+        Ok(id_of(&receipt))
     }
 
     /// The events past `after`, as the room page reads them.
@@ -90,6 +97,50 @@ impl Tab {
             time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+#[tokio::test]
+async fn the_read_of_the_page_gives_a_chat_body_beside_its_line() {
+    let tab = Tab::alone().await;
+    let id = tab
+        .broadcast("beside me")
+        .await
+        .expect("a room with no peer keeps a message for the next one");
+
+    let read = tab
+        .commands
+        .peek(Some(0))
+        .await
+        .expect("the node runs until the tab leaves");
+    let events: Vec<Value> =
+        serde_json::from_str(&read.events).expect("the page reads them with JSON.parse");
+    let line = events
+        .iter()
+        .find(|event| event["id"] == id.as_str())
+        .expect("the author sees its own message");
+
+    let at = line["body_at"]
+        .as_u64()
+        .expect("a chat line has body_at in place of its body");
+    let at = usize::try_from(at).expect("a list of this test is short");
+    assert_eq!(
+        read.bodies[at], "beside me",
+        "the body is at the place that the line names"
+    );
+    for field in ["body", "display", "message"] {
+        assert!(
+            line.get(field).is_none(),
+            "{field} holds the body again: {line}"
+        );
+    }
+    assert_eq!(line["self"], true, "the line says whose it is: {line}");
+    assert_eq!(line["type"], "broadcast", "the line says its kind: {line}");
+    let again = tab
+        .commands
+        .peek(Some(0))
+        .await
+        .expect("the node runs until the tab leaves");
+    assert_eq!(again.bodies, read.bodies, "a peek marks nothing read");
 }
 
 #[test]
@@ -125,7 +176,10 @@ async fn a_line_that_is_no_command_says_so() {
 
     let answer = tab.commands.run("{\"command\":\"dance\"}").await;
 
-    let reason = broadcast::sent_id(&answer).expect_err("there is no such command");
+    let answer: Value = serde_json::from_str(&answer).expect("the node writes each answer as JSON");
+    let reason = answer["error"]
+        .as_str()
+        .expect("the node refuses a command that it does not know");
     assert!(reason.starts_with("not a command: "), "got {reason}");
 }
 
@@ -158,8 +212,10 @@ async fn a_private_message_is_received_and_kept() {
     // The seal key of a new peer can come after its roster entry.
     let deadline = Instant::now() + WAIT;
     let id = loop {
-        if let Ok(id) = broadcast::sent_id(&first.commands.run(&line).await) {
-            break id;
+        let answer: Value = serde_json::from_str(&first.commands.run(&line).await)
+            .expect("the node writes each answer as JSON");
+        if let Some(id) = answer["id"].as_str() {
+            break id.to_owned();
         }
         assert!(Instant::now() < deadline, "the message was never sent");
         time::sleep(Duration::from_millis(100)).await;
@@ -204,8 +260,10 @@ async fn a_message_of_an_empty_room_is_accepted_and_kept() {
 /// was signed at once.
 async fn a_later_joiner_shows(body: &str) {
     let first = Tab::alone().await;
-    let line = broadcast::command_line(first.peer.mesh_id().as_str(), body);
-    let receipt = broadcast::receipt(&first.commands.run(&line).await)
+    let receipt = first
+        .commands
+        .broadcast(body)
+        .await
         .expect("an empty room refuses nothing this small");
     let receipt: Value = serde_json::from_str(&receipt).expect("the page reads it with JSON.parse");
     assert_eq!(
@@ -226,6 +284,12 @@ async fn a_later_joiner_shows(body: &str) {
     );
 }
 
+/// Over the size that is composed and cut in later turns of the loop.
+#[tokio::test]
+async fn a_body_that_is_composed_later_reaches_the_first_peer() {
+    a_later_joiner_shows(&"x".repeat(400 * 1024)).await;
+}
+
 #[tokio::test]
 async fn a_frame_of_an_empty_room_reaches_the_first_peer() {
     a_later_joiner_shows("anyone?").await;
@@ -244,12 +308,11 @@ async fn a_large_body_of_an_empty_room_reaches_the_first_peer() {
 #[tokio::test]
 async fn a_tab_that_left_answers_with_an_error() {
     let tab = Tab::alone().await;
-    let line = broadcast::command_line(tab.peer.mesh_id().as_str(), "late");
     let commands = tab.commands.clone();
 
     tab.peer.leave().await.expect("the node closes");
 
-    let reason = broadcast::sent_id(&commands.run(&line).await).expect_err("never silence");
+    let reason = commands.broadcast("late").await.expect_err("never silence");
     assert!(reason.contains("left"), "{reason}");
 }
 

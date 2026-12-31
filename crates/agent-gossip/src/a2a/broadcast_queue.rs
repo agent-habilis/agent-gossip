@@ -5,7 +5,7 @@ use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::{MeshSender, seal_broadcast_body};
 use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::reassembly::{
-    CacheReach, probe_shard, shard_body_budget, split_body,
+    CacheReach, ShardCut, probe_shard, shard_body_budget, split_body,
 };
 use habilis_network::protocol::{
     AuthorKey, Identity, MeshId, MessageBody, MessageId, Nickname, Shard, ShardGroup, reassembly,
@@ -44,6 +44,8 @@ use crate::output_event::BroadcastDropReason;
 #[derive(Default)]
 pub(crate) struct BroadcastQueue {
     jobs: VecDeque<Job>,
+    /// Admitted, and not composed or cut yet. Each is younger than each job.
+    pending: VecDeque<Pending>,
     bytes: usize,
     /// The session channel of the loop that runs this app. With none, nothing could ask for the
     /// next batch, so the queue drains in the turn that admits.
@@ -62,6 +64,21 @@ pub(crate) struct BroadcastQueue {
     /// The group of the last settled job, and when its shards leave the cache. The cache holds 1
     /// broadcast group, so a later one takes this place.
     settled: Option<(ShardGroup, Instant)>,
+}
+
+/// A large broadcast that was admitted and is not ready to send.
+struct Pending {
+    stage: Stage,
+    reply: BroadcastReply,
+    charge: usize,
+    admitted: Instant,
+}
+
+/// The work that is done, 1 turn of the loop for each step.
+enum Stage {
+    Text(MessageBody),
+    /// The sealed payload, and its messageId.
+    Composed(BroadcastBody, MessageId),
 }
 
 struct Settle {
@@ -219,8 +236,8 @@ enum Frames {
 struct ShardRun {
     series: ShardSeries,
     group: ShardGroup,
-    /// Where each shard ends in the wire body.
-    ends: Vec<usize>,
+    /// Where each shard is in the wire body.
+    cut: ShardCut,
     next: usize,
     /// When the last batch went out.
     moved: Instant,
@@ -233,7 +250,7 @@ impl Frames {
     fn count(&self) -> usize {
         match self {
             Self::Single(_) => 1,
-            Self::Shards(run) => run.ends.len() - run.next,
+            Self::Shards(run) => run.cut.count() - run.next,
         }
     }
 
@@ -265,7 +282,7 @@ impl<'caller> SendScope<'caller> {
 impl BroadcastQueue {
     fn fits(&self, charge: usize) -> bool {
         let settling = usize::from(self.settling.is_some());
-        self.jobs.len() + settling < tuning::BROADCAST_QUEUE_JOBS_CAP
+        self.jobs.len() + self.pending.len() + settling < tuning::BROADCAST_QUEUE_JOBS_CAP
             && (self.bytes == 0
                 || self.bytes.saturating_add(charge) <= tuning::BROADCAST_QUEUE_BYTES_CAP)
     }
@@ -284,7 +301,7 @@ impl BroadcastQueue {
                 .jobs
                 .iter()
                 .any(|job| matches!(job.frames, Frames::Single(_)));
-        if self.wake_queued || self.jobs.is_empty() || held {
+        if self.wake_queued || (self.pending.is_empty() && (self.jobs.is_empty() || held)) {
             return;
         }
         let Some(wake) = self.wake.as_ref() else {
@@ -323,8 +340,63 @@ impl BroadcastQueue {
         scope: SendScope<'_>,
     ) -> bool {
         self.wake_queued = false;
-        self.drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
-            .await
+        self.prepare_step(state, scope);
+        let sent = self
+            .drain(tuning::BROADCAST_BATCH_FRAMES, state, scope)
+            .await;
+        // A turn that could send nothing asks for no next one, and a broadcast may still wait to
+        // be composed.
+        if !self.pending.is_empty() {
+            self.schedule();
+        }
+        sent
+    }
+
+    /// Do 1 step of the oldest broadcast that is not ready: compose it, or cut it into a job.
+    fn prepare_step(&mut self, state: &EventLoopState, scope: SendScope<'_>) {
+        let Some(Pending {
+            stage,
+            reply,
+            charge: estimate,
+            admitted,
+        }) = self.pending.pop_front()
+        else {
+            return;
+        };
+        let (reply, error) = match stage {
+            Stage::Text(text) => match compose(scope.mesh, &text, state) {
+                Ok((body, id)) => {
+                    self.pending.push_front(Pending {
+                        stage: Stage::Composed(body, id),
+                        reply,
+                        charge: estimate,
+                        admitted,
+                    });
+                    return;
+                }
+                Err(error) => (reply, error),
+            },
+            Stage::Composed(body, id) => match cut(
+                &BroadcastFrames::new(scope.mesh, scope.author, state),
+                &body,
+                id,
+            ) {
+                Ok((frames, charge)) => {
+                    self.bytes = self.bytes.saturating_sub(estimate) + charge;
+                    self.jobs.push_back(Job {
+                        body,
+                        frames,
+                        caller: Caller::Waiting(reply),
+                        charge,
+                        admitted,
+                    });
+                    return;
+                }
+                Err(error) => (reply, error),
+            },
+        };
+        self.bytes = self.bytes.saturating_sub(estimate);
+        reply.answer(Err(error));
     }
 
     /// A peer may be in reach again: send what waited for one. A batch that is asked for already
@@ -402,15 +474,14 @@ impl BroadcastQueue {
     pub(crate) fn fail_all(&mut self, out: &emission::Output) {
         self.bytes = 0;
         self.room_wait = None;
+        let left = "this node left the gossip before the whole message went out";
+        for pending in std::mem::take(&mut self.pending) {
+            pending.reply.answer(Err(anyhow::anyhow!(left)));
+        }
         let settling = self.settling.take().map(|settle| settle.job);
-        let told: Vec<MessageId> = settling
-            .into_iter()
-            .chain(std::mem::take(&mut self.jobs))
-            .filter_map(|job| {
-                job.fail(anyhow::anyhow!(
-                    "this node left the gossip before the whole message went out"
-                ))
-            })
+        let jobs = settling.into_iter().chain(std::mem::take(&mut self.jobs));
+        let told: Vec<MessageId> = jobs
+            .filter_map(|job| job.fail(anyhow::anyhow!(left)))
             .collect();
         report_dropped(out, told, BroadcastDropReason::NodeLeft);
     }
@@ -669,7 +740,7 @@ impl Job {
                 self.body.seen(&frame)
             }
             Frames::Shards(run) => {
-                let header = frames.shard(self.body.chunk(&run.ends, 0), run.series.shard(0));
+                let header = frames.shard(self.body.chunk(&run.cut, 0), run.series.shard(0));
                 reassembly::synthesize_from(&header, self.body.plain.clone(), &run.group)
             }
         }
@@ -734,9 +805,9 @@ impl Job {
             }
             Frames::Shards(run) => run,
         };
-        let until = run.ends.len().min(run.next.saturating_add(budget));
+        let until = run.cut.count().min(run.next.saturating_add(budget));
         for index in run.next..until {
-            let message = frames.shard(self.body.chunk(&run.ends, index), run.series.shard(index));
+            let message = frames.shard(self.body.chunk(&run.cut, index), run.series.shard(index));
             let bytes = message.serialize()?;
             run.cache.push(bytes.clone());
             let part = OutboundPart {
@@ -749,7 +820,7 @@ impl Job {
             run.next = index + 1;
             run.moved = Instant::now();
         }
-        if run.next < run.ends.len() {
+        if run.next < run.cut.count() {
             return Ok(None);
         }
         state.shard_cache_mut().insert(
@@ -788,10 +859,9 @@ impl BroadcastBody {
         })
     }
 
-    /// The text of 1 shard, with the shards ending at `ends`.
-    fn chunk(&self, ends: &[usize], index: usize) -> MessageBody {
-        let start = index.checked_sub(1).map_or(0, |previous| ends[previous]);
-        MessageBody::try_new(&self.wire.as_str()[start..ends[index]])
+    /// The text of 1 shard of the wire body that `cut` cut.
+    fn chunk(&self, cut: &ShardCut, index: usize) -> MessageBody {
+        MessageBody::try_new(&self.wire.as_str()[cut.range(index)])
             .expect("a substring of a valid body is valid")
     }
 
@@ -863,7 +933,7 @@ fn plan_shards(
     // Split the *wire* (sealed, when encrypted) body — shards carry chunks of
     // the ciphertext envelope that reassemble into it; the receiver decrypts the
     // reassembled body. The echoed/returned logical still carries plaintext.
-    let chunks = split_body(body.wire.as_str(), budget).ok_or_else(|| {
+    let cut = split_body(body.wire.as_str(), budget).ok_or_else(|| {
         // Report the wire length that is actually being split: when encrypted
         // it is the ~1.4x-inflated sealed body, which is why a chat that fits
         // passwordless can exceed the shard cap here.
@@ -877,16 +947,10 @@ fn plan_shards(
             body.wire.as_str().len()
         )
     })?;
-    let ends: Vec<usize> = chunks
-        .scan(0, |end, chunk| {
-            *end += chunk.len();
-            Some(*end)
-        })
-        .collect();
     Ok(ShardRun {
-        series: ShardSeries::new(group.clone(), ends.len()),
+        series: ShardSeries::new(group.clone(), cut.count()),
         group,
-        ends,
+        cut,
         next: 0,
         moved: Instant::now(),
         header: None,
@@ -894,19 +958,12 @@ fn plan_shards(
     })
 }
 
-/// Compose, seal and cut one broadcast, and give it the charge it holds in the queue.
-fn prepare(
-    mesh: &MeshId,
-    author: &Nickname,
-    text: &MessageBody,
-    state: &EventLoopState,
-) -> anyhow::Result<(BroadcastBody, Frames, usize)> {
-    // Gate the caller's *logical* body up front. Downstream only ever sees the
-    // composed, sealed, shard-split wire body, so without this an oversized
-    // input does not get refused — it gets split into ~18k frames and dies as an
-    // opaque "pending outbound buffer full", or floods every peer. Same ceiling
-    // and same blob-channel advice as the RPC path (`send_directed_rpc`), so the
-    // caller-facing limit is one number regardless of which path a body takes.
+/// Gate the caller's *logical* body up front. Downstream only ever sees the composed, sealed,
+/// shard-split wire body, so without this an oversized input does not get refused — it gets split
+/// into ~18k frames and dies as an opaque "pending outbound buffer full", or floods every peer.
+/// Same ceiling and same blob-channel advice as the RPC path (`send_directed_rpc`), so the
+/// caller-facing limit is one number regardless of which path a body takes.
+fn check_ceiling(text: &MessageBody) -> anyhow::Result<()> {
     if text.as_str().len() > MAX_LOGICAL_BODY_BYTES {
         return Err(anyhow::anyhow!(
             "message body too large: {} bytes exceeds the input ceiling \
@@ -914,11 +971,28 @@ fn prepare(
             text.as_str().len()
         ));
     }
+    Ok(())
+}
+
+/// The A2A payload of one broadcast, sealed on a passworded mesh, and its messageId.
+fn compose(
+    mesh: &MeshId,
+    text: &MessageBody,
+    state: &EventLoopState,
+) -> anyhow::Result<(BroadcastBody, MessageId)> {
     let payload = status_update_params::compose_broadcast(mesh, text.as_str());
     let payload_id = MessageId::try_new(payload.message_id.as_str())
         .expect("an a2a message id is a valid frame id");
     let body = BroadcastBody::seal(state, status_update_params::payload_body(&payload)?)?;
-    let builder = BroadcastFrames::new(mesh, author, state);
+    Ok((body, payload_id))
+}
+
+/// The frames of a composed broadcast, and the charge it holds in the queue.
+fn cut(
+    builder: &BroadcastFrames<'_>,
+    body: &BroadcastBody,
+    payload_id: MessageId,
+) -> anyhow::Result<(Frames, usize)> {
     // A frame is longer than its body, and signing a large body only to see that costs a second.
     let fits: bool = body.wire.as_str().len() < MAX_MESSAGE_SIZE && {
         let single = builder.single(body.wire.clone(), payload_id.clone());
@@ -930,15 +1004,22 @@ fn prepare(
         // Each shard is an ordinary frame with its own minted id, cached for shard
         // repair; the *group* carries the A2A messageId, so the reassembled logical
         // frame — the only thing echoed and returned — is named by it.
-        let group = ShardGroup::parse_uuid(payload.message_id.as_str())
+        let group = ShardGroup::parse_uuid(payload_id.as_str())
             .expect("an a2a message id is a valid shard group");
-        Frames::Shards(plan_shards(&builder, &body, group)?)
+        Frames::Shards(plan_shards(builder, body, group)?)
     };
     // A job holds both texts. A short body is charged a whole frame, so the cap bounds the count of
     // jobs too.
     let held: usize = body.plain.as_str().len() + body.wire.as_str().len();
-    let charge = held.max(MAX_MESSAGE_SIZE);
-    Ok((body, frames, charge))
+    Ok((frames, held.max(MAX_MESSAGE_SIZE)))
+}
+
+fn queue_full(state: &EventLoopState) -> anyhow::Error {
+    anyhow::anyhow!(if reaches_peers(state) {
+        "too many messages wait to be sent; message dropped, send it again later"
+    } else {
+        "the room is empty and too many messages wait for a peer; message dropped"
+    })
 }
 
 /// Admit one outbound chat message and send what may go out now. The single
@@ -971,7 +1052,38 @@ pub(crate) async fn send_broadcast(
         )));
         return false;
     }
-    let (body, frames, charge) = match prepare(scope.mesh, scope.author, &text, state) {
+    if let Err(error) = check_ceiling(&text) {
+        reply.answer(Err(error));
+        return false;
+    }
+    // With no channel no later turn can be asked for.
+    let large = text.as_str().len() > tuning::BROADCAST_LATER_BYTES;
+    let behind_one = !queue.pending.is_empty();
+    let later = queue.wake.is_some() && (large || behind_one);
+    if later {
+        // Both texts of a job, before they are there.
+        let length = text.as_str().len();
+        let charge = length.saturating_mul(2).max(MAX_MESSAGE_SIZE);
+        if !queue.fits(charge) {
+            reply.answer(Err(queue_full(state)));
+            return false;
+        }
+        queue.bytes += charge;
+        queue.pending.push_back(Pending {
+            stage: Stage::Text(text),
+            reply,
+            charge,
+            admitted: Instant::now(),
+        });
+        queue.schedule();
+        return false;
+    }
+    let prepared = compose(scope.mesh, &text, state).and_then(|(body, id)| {
+        let builder = BroadcastFrames::new(scope.mesh, scope.author, state);
+        let (frames, charge) = cut(&builder, &body, id)?;
+        Ok((body, frames, charge))
+    });
+    let (body, frames, charge) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             reply.answer(Err(error));
@@ -979,12 +1091,7 @@ pub(crate) async fn send_broadcast(
         }
     };
     if !queue.fits(charge) {
-        let reason = if reaches_peers(state) {
-            "too many messages wait to be sent; message dropped, send it again later"
-        } else {
-            "the room is empty and too many messages wait for a peer; message dropped"
-        };
-        reply.answer(Err(anyhow::anyhow!(reason)));
+        reply.answer(Err(queue_full(state)));
         return false;
     }
     let idle = queue.jobs.is_empty();
@@ -1016,8 +1123,9 @@ mod tests {
     use tokio::sync::{mpsc, oneshot, watch};
 
     use super::{
-        Accepted, BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, QueueTurn,
-        SessionRequest, Settle, Settling, ShardRun, ShardSeries, tuning,
+        Accepted, BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, Pending,
+        QueueTurn, SessionRequest, Settle, Settling, ShardRun, ShardSeries, Stage, split_body,
+        tuning,
     };
     use crate::a2a::room::{Room, RoomWatch};
     use crate::emission::Output;
@@ -1096,7 +1204,7 @@ mod tests {
         job.frames = Frames::Shards(ShardRun {
             series: ShardSeries::new(group.clone(), 2),
             group,
-            ends: vec![1, 2],
+            cut: split_body("ab", 1).expect("2 chars make 2 shards"),
             next: sent,
             moved: Instant::now(),
             header: None,
@@ -1169,6 +1277,55 @@ mod tests {
         assert!(queue.fits(1), "up to the cap");
         queue.jobs.push_back(told_job(&MessageId::random()));
         assert!(!queue.fits(1), "bytes are free, the count is not");
+    }
+
+    fn pending(reply: BroadcastReply) -> Pending {
+        Pending {
+            stage: Stage::Text(MessageBody::try_new("large").expect("a legal body")),
+            reply,
+            charge: 1,
+            admitted: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn a_leave_answers_a_broadcast_that_is_not_composed_yet() {
+        let mut queue = BroadcastQueue::default();
+        let (reply, mut answer) = oneshot::channel();
+        queue
+            .pending
+            .push_back(pending(BroadcastReply::Session(reply)));
+        queue.bytes = 1;
+        queue.fail_all(&Output::silent());
+        let outcome = answer.try_recv().expect("the caller is answered");
+        assert!(
+            outcome.is_err_and(|error| error.to_string().contains("left the gossip")),
+            "the error says why the message is not out"
+        );
+        assert!(
+            queue.pending.is_empty(),
+            "nothing is composed after the leave"
+        );
+        assert_eq!(queue.bytes, 0, "nothing waits");
+    }
+
+    #[tokio::test]
+    async fn a_broadcast_that_is_not_composed_asks_for_a_turn() {
+        let (wake, mut requests) = mpsc::channel(4);
+        let mut queue = BroadcastQueue::default();
+        queue.set_wake(wake);
+        let (reply, _answer) = oneshot::channel();
+        queue
+            .pending
+            .push_back(pending(BroadcastReply::Session(reply)));
+        queue.schedule();
+        assert!(
+            matches!(
+                requests.recv().await,
+                Some(SessionRequest::Queue(QueueTurn::NextBatch))
+            ),
+            "no job waits, and the text still has to be composed"
+        );
     }
 
     #[test]

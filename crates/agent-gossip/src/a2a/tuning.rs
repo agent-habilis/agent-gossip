@@ -121,6 +121,11 @@ pub(crate) const SURFACED_EVENTS_CAP: usize = POLL_RESPONSE_MAX_MSGS;
 /// 240 KiB: the loop answers within a few ms, and a body of the largest size takes some 300 turns.
 pub(crate) const BROADCAST_BATCH_FRAMES: usize = 64;
 
+/// A broadcast with more text than this is composed and cut in later turns of the loop, not in the
+/// turn that admits it: a page is held for long by both at once. A broadcast behind one waits too,
+/// so that the order stays.
+pub(crate) const BROADCAST_LATER_BYTES: usize = 256 * 1024;
+
 /// How often an ask that could not start is tried again.
 pub(crate) const UNSENT_ASK_RETRY: Duration = Duration::from_secs(1);
 

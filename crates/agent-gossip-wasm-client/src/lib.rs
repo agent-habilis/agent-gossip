@@ -25,7 +25,6 @@ pub use self::start::start;
 
 #[cfg(test)]
 mod behavior_tests;
-mod broadcast;
 mod err;
 mod gossip_peer;
 mod parse_nickname;

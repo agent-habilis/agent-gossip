@@ -55,17 +55,17 @@ pub(super) struct PageTool<'call> {
 }
 
 impl PageTool<'_> {
-    async fn send(&self, command: &IpcCommand) -> Result<String, ToolError> {
-        Ok(self.commands.run(&line(command)?).await)
+    async fn send(&self, command: IpcCommand) -> String {
+        self.commands.dispatch(command).await
     }
 
     async fn info(&self) -> Result<Value, ToolError> {
-        tool_answers::reply(&self.send(&IpcCommand::Info).await?)
+        tool_answers::reply(&self.send(IpcCommand::Info).await)
     }
 
-    async fn peers(&self) -> Result<String, ToolError> {
+    async fn peers(&self) -> String {
         let mesh = self.mesh.clone();
-        self.send(&IpcCommand::Peers { mesh }).await
+        self.send(IpcCommand::Peers { mesh }).await
     }
 
     /// The room of this page, as `list_gossips` shows it. A page has no process id.
@@ -92,15 +92,15 @@ impl PageTool<'_> {
         };
         let count = info["peer_count"].as_u64();
         let count = count.and_then(|count| usize::try_from(count).ok());
-        tool_answers::info(&mesh, &self.peers().await?, count.unwrap_or_default())
+        tool_answers::info(&mesh, &self.peers().await, count.unwrap_or_default())
     }
 
     async fn topology(&self) -> Result<Value, ToolError> {
         let mesh = self.mesh.clone();
-        let topology = self.send(&IpcCommand::Topology { mesh }).await?;
+        let topology = self.send(IpcCommand::Topology { mesh }).await;
         let info = self.info().await?;
         let me = info["nickname"].as_str().unwrap_or_default();
-        tool_answers::topology(me, &self.peers().await?, &topology)
+        tool_answers::topology(me, &self.peers().await, &topology)
     }
 
     /// The read of the agent, which moves the cursor of the node as a read over MCP does: a long
@@ -108,7 +108,7 @@ impl PageTool<'_> {
     async fn fetch(&self, args: &str) -> Result<ToolReply, ToolError> {
         let read = tool_commands::poll_read(&parse::<FetchMessagesArgs>(args)?);
         let mesh = self.mesh.clone();
-        let raw = self.send(&IpcCommand::Poll { mesh, read }).await?;
+        let raw = self.send(IpcCommand::Poll { mesh, read }).await;
         let fetched = tool_answers::fetched(&raw)?;
         let written = serde_json::to_string(&fetched)
             .map_err(|error| ToolError::failed(format!("write the answer: {error}")))?;
@@ -135,17 +135,17 @@ impl PageTool<'_> {
             "send_broadcast" => {
                 let args: SendBroadcastArgs = parse(args)?;
                 let command = tool_commands::broadcast(mesh, &args)?;
-                tool_answers::reply(&self.send(&command).await?)
+                tool_answers::reply(&self.send(command).await)
             }
             "send_msg" => {
                 let args: SendMsgArgs = parse(args)?;
                 let command = tool_commands::private_message(mesh, &args)?;
-                tool_answers::sent(&self.send(&command).await?)
+                tool_answers::sent(&self.send(command).await)
             }
             "task_status" => {
                 let args: TaskStatusArgs = parse(args)?;
                 let command = tool_commands::task_status(mesh, args)?;
-                tool_answers::sent(&self.send(&command).await?)
+                tool_answers::sent(&self.send(command).await)
             }
             "task_artifact" => {
                 let args: TaskArtifactArgs = parse(args)?;
@@ -155,37 +155,37 @@ impl PageTool<'_> {
                     ));
                 }
                 let command = tool_commands::task_artifact(mesh, args, None)?;
-                tool_answers::sent(&self.send(&command).await?)
+                tool_answers::sent(&self.send(command).await)
             }
             "a2a_call" => {
                 let args: A2aCallArgs = parse(args)?;
                 let command = tool_commands::a2a_call(mesh, args)?;
-                tool_answers::called(&self.send(&command).await?)
+                tool_answers::called(&self.send(command).await)
             }
             "apply_state_merge" => {
                 let args: ApplyStateMergeArgs = parse(args)?;
                 let command = tool_commands::state_merge(mesh, Value::Object(args.merge));
-                tool_answers::merged(&self.send(&command).await?)
+                tool_answers::merged(&self.send(command).await)
             }
             "apply_meta_merge" => {
                 let args: ApplyMetaMergeArgs = parse(args)?;
                 let command = tool_commands::meta_merge(mesh, Value::Object(args.merge));
-                tool_answers::merged(&self.send(&command).await?)
+                tool_answers::merged(&self.send(command).await)
             }
             "get_state" => {
                 let command = IpcCommand::StateGet { mesh: mesh.clone() };
-                tool_answers::state(&self.send(&command).await?)
+                tool_answers::state(&self.send(command).await)
             }
             "get_meta" => {
                 let command = IpcCommand::MetaGet { mesh: mesh.clone() };
-                tool_answers::meta(&self.send(&command).await?)
+                tool_answers::meta(&self.send(command).await)
             }
             "ping" => {
                 let command = IpcCommand::Ping {
                     mesh: mesh.clone(),
                     wait: true,
                 };
-                tool_answers::pinged(&self.send(&command).await?)
+                tool_answers::pinged(&self.send(command).await)
             }
             "gossip_info" => self.gossip_info().await,
             "gossip_topology" => self.topology().await,
