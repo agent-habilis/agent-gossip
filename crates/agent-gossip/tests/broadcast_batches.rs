@@ -277,6 +277,46 @@ fn a_leave_during_a_large_broadcast_is_an_error_for_its_caller() {
     );
 }
 
+/// The job that started for a peer that left stops, and waits for the next one.
+#[test]
+fn a_peer_that_leaves_mid_send_makes_the_body_start_over() {
+    let (daemon, mesh) = Node::create_args("batch-mid", &[], &[]);
+    assert!(daemon.wait_ready(&mesh), "the daemon listens");
+    let mut first = Node::join(&mesh, "first");
+    assert!(first.wait_ready(&mesh), "the peer listens");
+    drop(cli_message_checked(&mesh, &daemon.nickname, "warm"));
+    let frames_in = || trace_log(&mesh, "first").matches("msg dir=\"in\"").count();
+    assert!(
+        wait_until(frames_in, 1, MSG_TIMEOUT) >= 1,
+        "no log of the warm frame"
+    );
+    let before = frames_in();
+    let body = "z".repeat(63 * 1024 * 1024);
+    let sender = broadcast_reply(&mesh, &daemon.nickname, &body);
+    // It leaves at its first shard, so the daemon hears of it long before the last one is out.
+    let gained = wait_until(frames_in, before + 1, MSG_TIMEOUT);
+    assert!(gained > before, "no shard of the broadcast came in");
+    first.sigint();
+    first.wait_exit();
+    // Answered at the loss, while the body still waits.
+    let mut reply = sender.join().expect("the daemon answers");
+    // The record of the message holds the 63 MiB.
+    if let Some(fields) = reply.as_object_mut() {
+        fields.remove("message");
+    }
+    assert_eq!(
+        reply["waits_for_peer"], true,
+        "nobody has the body yet: {reply}"
+    );
+    let next = Node::join(&mesh, "next");
+    assert!(next.wait_ready(&mesh), "the next peer listens");
+    assert_eq!(
+        wait_until(copies(&next, &body), 1, MSG_TIMEOUT * 4),
+        1,
+        "a body that waited for a peer reaches the next one"
+    );
+}
+
 fn copies<'node>(node: &'node Node, body: &'node str) -> impl Fn() -> usize + 'node {
     move || {
         node.messages()
