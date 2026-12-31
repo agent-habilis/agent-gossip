@@ -6,6 +6,7 @@ use agent_gossip_topology::topology::{
     Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskLabel, TaskState,
 };
 use chrono::{TimeZone, Timelike};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::a2a::telemetry_report::{PathKind, TelemetryReport};
@@ -269,6 +270,12 @@ impl LiveTopology {
             let text = replies.meta["document"][key][field].as_str();
             text.map(clean).filter(|text| !text.is_empty())
         };
+        let links = items(&replies.topology["links"]).iter();
+        let round_trip = |link| {
+            let link: &Value = link;
+            Some((link["key"].as_str()?, link["rtt_ms"].as_u64()?))
+        };
+        let measured: HashMap<&str, u64> = links.filter_map(round_trip).collect();
         let viewer = &self.viewer;
         let mut peers = vec![Peer {
             nickname: clean(&viewer.nickname),
@@ -290,9 +297,10 @@ impl LiveTopology {
             let silence = row.and_then(|row| row["last_seen_secs_ago"].as_u64());
             let silent = capped(silence.unwrap_or_default());
             let is_alone = holders.get(member.nickname.as_str()) == Some(&1);
-            let ping = replies.pings.get(&member.nickname);
-            let ping = ping.filter(|_| is_alone && !member.quiet);
-            let ping = ping.copied().map(capped);
+            // The open connection measures the round trip itself; a ping tells it of the rest.
+            let pinged = replies.pings.get(&member.nickname).filter(|_| is_alone);
+            let millis = measured.get(member.key.as_str()).or(pinged);
+            let ping = millis.filter(|_| !member.quiet).copied().map(capped);
             let quiet = member.quiet.then_some(silent);
             let reports_tasks = replies.telemetry.contains_key(&member.key);
             Peer {
@@ -531,12 +539,20 @@ impl LiveTopology {
             index.is_some_and(|index| pinned.contains(&index))
         };
         let mut claims = LinkClaims::new();
-        for row in rows(&replies.peers) {
-            let (Some(key), Some(path)) = (row["pubkey"].as_str(), row["path"].as_str()) else {
+        for link in items(&replies.topology["links"]) {
+            let Some(key) = link["key"].as_str() else {
                 continue;
             };
-            if let Some(path) = path_of(path)
+            let open = items(&link["paths"]).iter();
+            let paths: Vec<PathKind> = open
+                .filter_map(|path| PathKind::deserialize(path).ok())
+                .collect();
+            let is_quiet = self
+                .index_of(key)
+                .is_none_or(|index| self.is_quiet_at(index));
+            if let Some(path) = path_of_kinds(&paths)
                 && !is_pinned(key)
+                && !is_quiet
             {
                 claims.hear(viewer, key, path);
             }
@@ -662,16 +678,6 @@ fn clean(text: &str) -> String {
     shown.take(TEXT_CHARS).collect()
 }
 
-fn path_of(label: &str) -> Option<Path> {
-    match label {
-        "udp" => Some(Path::Udp),
-        "webrtc" => Some(Path::Webrtc),
-        "relay" => Some(Path::Relay),
-        "udp+relay" => Some(Path::UdpRelay),
-        _ => None,
-    }
-}
-
 fn seconds(span: Duration) -> i32 {
     capped(span.as_secs())
 }
@@ -736,9 +742,18 @@ mod tests {
             "last_seen_secs_ago": 3})
     }
 
+    /// The link of the engine that stands for the `path` of a roster row.
+    fn open_link(row: &Value) -> Value {
+        let split = |path: &str| -> Value { path.split('+').collect() };
+        let paths = row["path"].as_str().map(split);
+        json!({"key": row["pubkey"], "paths": paths})
+    }
+
     fn replies(peers: &[Value]) -> Replies {
+        let links: Value = peers.iter().map(open_link).collect();
         Replies {
             peers: json!({"peers": peers}),
+            topology: json!({"links": links}),
             ..Replies::default()
         }
     }
@@ -823,7 +838,10 @@ mod tests {
                 {"pubkey": BOB, "endpoint": "eb"},
                 {"pubkey": ME, "endpoint": "me"},
             ],
-            "links": [{"endpoint": "eb", "pinned": true}],
+            "links": [
+                {"key": ALICE, "endpoint": "ea", "paths": ["relay"]},
+                {"endpoint": "eb", "pinned": true},
+            ],
         });
         let snapshot = tracker().snapshot(&replies, &at(0));
         let links: Vec<((usize, usize), Path)> = snapshot
@@ -896,6 +914,39 @@ mod tests {
             round(&mut tracker, &both, json!([])),
             None,
             "both ends say that it is gone"
+        );
+    }
+
+    #[test]
+    fn the_links_of_the_screen_are_the_open_paths_and_the_round_trip_of_the_engine() {
+        let mut replies = replies(&[row("alice", ALICE, "udp"), row("bob", BOB, "udp")]);
+        replies.topology = json!({"links": [
+            {"key": ALICE, "paths": ["udp", "multihop", "relay"], "rtt_ms": 7, "pinned": false},
+            {"key": BOB, "paths": ["multihop"], "pinned": false},
+        ]});
+        replies.pings = pings_of(&json!({"peers": [
+            {"nickname": "alice", "rtt_ms": 90}, {"nickname": "bob", "rtt_ms": 40},
+        ]}));
+        let snapshot = tracker().snapshot(&replies, &at(0));
+        let drawn: Vec<((usize, usize), Path)> = snapshot
+            .links
+            .iter()
+            .map(|link| (link.ends, link.path))
+            .collect();
+        assert_eq!(
+            drawn,
+            [((0, 1), Path::UdpRelay)],
+            "a path through others is no link"
+        );
+        assert_eq!(
+            snapshot.peers[1].ping,
+            Some(7),
+            "as the open connection measures it"
+        );
+        assert_eq!(
+            snapshot.peers[2].ping,
+            Some(40),
+            "of a ping, with no measure"
         );
     }
 

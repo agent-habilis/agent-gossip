@@ -119,12 +119,11 @@ impl TopologyDoc {
             peer.pinned = link["pinned"].as_bool();
             peer.extra = link["extra"].as_bool();
             peer.via = link["via"].as_str().map(str::to_owned);
-            // A pinned peer uses multihop paths only, and the roster reply can
-            // still read the path of an earlier direct connection.
-            if peer.pinned == Some(true)
-                && let Some(path) = link["path"].as_str()
-            {
-                peer.path = Some(path.to_owned());
+            // A pinned peer is reached through others. The roster reply can still read the
+            // path of an earlier direct connection, and while the dial runs no path is open.
+            if peer.pinned == Some(true) {
+                let open = link["path"].as_str().unwrap_or("multihop");
+                peer.path = Some(open.to_owned());
             }
         }
         let named: Vec<Option<String>> =
@@ -587,6 +586,31 @@ links between other peers
                 "warning: link endpoint ffffffff is not in the roster",
             ],
             "the warnings, in order"
+        );
+    }
+
+    #[test]
+    fn a_pinned_peer_whose_dial_runs_is_reached_through_others_not_disconnected() {
+        let (mut peers, mut topology) = responses(false);
+        peers["peers"][0]["path"] = json!(null);
+        topology["links"] = json!([
+            {"endpoint": TWO, "nickname": "zed", "path": null, "via": null,
+             "neighbor": false, "pinned": true, "extra": false},
+        ]);
+        let doc = TopologyDoc::assemble("me", &peers, &topology);
+
+        let said = warnings(&doc);
+        assert!(
+            !said
+                .iter()
+                .any(|line| line.contains("zed has no connection")),
+            "the mesh carries to it through others: {said:?}"
+        );
+        let zed = doc.peers.iter().find(|peer| peer.nickname == "zed");
+        assert_eq!(
+            zed.and_then(|peer| peer.path.as_deref()),
+            Some("multihop"),
+            "a pinned peer has no other way"
         );
     }
 

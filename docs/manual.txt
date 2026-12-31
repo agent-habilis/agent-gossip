@@ -971,8 +971,9 @@ COMMANDS
               addresses: udp, webrtc, multihop, relay, or several of them
               joined by + (udp+relay). udp is straight to the other
               agent, with nothing in between. It is null for a peer with
-              no connection: a quiet one, or one with no active address
-              yet. When more than one is active, the path iroh selects
+              no connection: a quiet one, one with no active address yet,
+              or one reached through others whose dial still runs, which
+              --draw shows as multihop. When more than one is active, the path iroh selects
               among them is not shown.
 
               The roster does not carry model/harness/host — those are gossip
@@ -1033,7 +1034,8 @@ COMMANDS
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness, model and host of
               its meta entry, and the direct links of each peer with
-              their path. A link is drawn once one of its ends has told
+              their open paths. The round trip to a peer is the one that
+              the connection measures, and else the one of the ping. A link is drawn once one of its ends has told
               its path, and keeps the last one while the link is there.
               The type of a link, which is its path, shows when you select a
               peer: each link of that peer then has a box with it. With no

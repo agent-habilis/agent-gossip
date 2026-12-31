@@ -103,17 +103,25 @@ pub(crate) fn answer(
 }
 
 fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
+    let connected = state.topology_snapshot().peers;
     let snapshot = state.roster_snapshot();
     let links = snapshot.peers.iter().filter_map(|entry| {
         let known = state.peer_endpoint(&entry.nickname);
-        let endpoint = known.filter(|_| !entry.quiet)?;
-        let path = PathKind::of(state.peer_path(endpoint)?)?;
+        let endpoint = known.filter(|_| !entry.quiet)?.to_string();
+        let link = connected.iter().find(|link| link.endpoint == endpoint)?;
         Some(LinkReport {
             peer: entry.key,
-            paths: vec![path],
+            paths: direct_paths(&link.paths, link.pinned)?,
         })
     });
     links.take(LINKS_MAX).collect()
+}
+
+/// The open paths of a direct link. A pinned peer is reached through others, so it has none.
+fn direct_paths(open: &[PathLabel], is_pinned: bool) -> Option<Vec<PathKind>> {
+    let kinds = open.iter().filter_map(|label| PathKind::of(*label));
+    let paths: Vec<PathKind> = kinds.collect();
+    (!is_pinned && !paths.is_empty()).then_some(paths)
 }
 
 /// Whether the reply names what a task is about. It is a matter of the gossip of this node, never
@@ -227,13 +235,14 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
+    use habilis_network::embed::PathLabel;
     use habilis_network::protocol::{
         Identity, Mesh, MeshConfig, MeshId, MeshName, Nickname, Password, Seed,
     };
 
     use super::{
         ENDED_STAYS, LINKS_MAX, LinkReport, PartyRole, PathKind, REPLY_MAX_BYTES, TASKS_MAX,
-        digest_of, labels_shown, report,
+        digest_of, direct_paths, labels_shown, report,
     };
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
@@ -243,6 +252,22 @@ mod tests {
         let config = MeshConfig::resolve(&[], None, &[]).expect("a loopback mesh");
         let name = MeshName::try_new("chat").expect("a short plain name");
         Mesh::try_new(Seed::new([4u8; 32]), name, config).expect("the config is consistent")
+    }
+
+    #[test]
+    fn a_link_report_names_each_open_direct_path() {
+        let open = [PathLabel::Udp, PathLabel::Multihop, PathLabel::Relay];
+        assert_eq!(
+            direct_paths(&open, false),
+            Some(vec![PathKind::Udp, PathKind::Relay]),
+            "a path through others is no direct link"
+        );
+        assert_eq!(
+            direct_paths(&[PathLabel::Multihop], false),
+            None,
+            "no other"
+        );
+        assert_eq!(direct_paths(&open, true), None, "a pinned peer");
     }
 
     fn open_gossip() -> MeshId {
