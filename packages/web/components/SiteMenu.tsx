@@ -1,10 +1,13 @@
+/** @jsxImportSource react */
 'use client'
 import { useEffect, useRef } from 'react'
 
-import { DOC_PAGES, HOME } from '@/landing/links'
+import { DOC_LINKS, DOC_PAGES, HOME } from '@/landing/links'
 import { closeOnLeave } from '@/landing/menu'
 
-/** The whole menu of a narrow screen: home, and the pages of the docs. */
+import { OutLink } from './OutLink'
+
+/** The whole menu of a narrow screen: home, the pages of the docs and, on one of them, the outside links. */
 export function SiteMenu({ page }: { page?: string }) {
   const menu = useRef<HTMLDetailsElement>(null)
   useEffect(() => (menu.current ? closeOnLeave(menu.current) : undefined), [])
@@ -25,6 +28,15 @@ export function SiteMenu({ page }: { page?: string }) {
             {title}
           </a>
         ))}
+        {page && (
+          <>
+            <hr className="rule" />
+            <span className="eyebrow">Links</span>
+            {DOC_LINKS.map(([label, href]) => (
+              <OutLink key={href} href={href} label={label} />
+            ))}
+          </>
+        )}
       </div>
     </details>
   )

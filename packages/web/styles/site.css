@@ -42,11 +42,14 @@ html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
 .sitebar-box > .pill[aria-current] { background: var(--fill3); color: var(--text-strong); font-weight: 600; }
 @media (hover: hover) { .sitebar-box > .pill:hover { color: var(--text-strong); } }
 
+/* a row of a menu that leaves the site */
+:is(.sidebar, .site-menu-panel) .pill > .i-arrow-up-right { margin-left: auto; width: 0.9em; height: 0.9em; color: var(--text-faint); }
+
 /* ---- the menu, which is all that a narrow bar has ---- */
 .site-menu { display: none; position: relative; }
 .site-menu > summary { list-style: none; }
 .site-menu > summary::-webkit-details-marker { display: none; }
-.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: 75dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); scroll-margin-bottom: var(--gap); }
+.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: calc(100dvh - var(--under-bar) - var(--gap)); overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); scroll-margin-bottom: var(--gap); }
 .site-menu-panel .pill[aria-current="page"] { color: var(--yellow); }
 .site-menu-panel .eyebrow { padding: var(--space-2) var(--space-3) var(--space-1); }
 .site-menu-panel .rule { height: 1px; margin: var(--space-2) var(--space-3); background: var(--label3); }

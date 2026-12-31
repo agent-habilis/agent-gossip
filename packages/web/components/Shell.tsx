@@ -1,6 +1,8 @@
+/** @jsxImportSource react */
 // The bar and the footer of the docs and the blog: the same markup and classes
 // as landing/components/{site-bar,footer}.tsx, which are visage-dom.
-import { DOCS, EXTERNAL, HOME, SIBLINGS } from '@/landing/links'
+import { DOC_LINKS, DOCS, EXTERNAL, HOME, SIBLINGS } from '@/landing/links'
+import { OutLink } from './OutLink'
 import { Search } from './Search'
 import { SiteMenu } from './SiteMenu'
 
@@ -39,10 +41,11 @@ function SideLink({ item }: { item: SideNavItem }) {
   )
 }
 
-export function SideNav({ title, items, search }: { title: string; items: SideNavItem[]; search?: boolean }) {
+/** `docs` adds what only the docs have: the search, and the outside links. */
+export function SideNav({ title, items, docs }: { title: string; items: SideNavItem[]; docs?: boolean }) {
   return (
     <div className="docs-side">
-      {search && <Search />}
+      {docs && <Search />}
       <nav className="sidebar" aria-label={title}>
         <h2 className="eyebrow">{title}</h2>
         <ul>
@@ -52,6 +55,18 @@ export function SideNav({ title, items, search }: { title: string; items: SideNa
             </li>
           ))}
         </ul>
+        {docs && (
+          <>
+            <h2 className="eyebrow">Links</h2>
+            <ul>
+              {DOC_LINKS.map(([label, href]) => (
+                <li key={href}>
+                  <OutLink href={href} label={label} />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </nav>
     </div>
   )
