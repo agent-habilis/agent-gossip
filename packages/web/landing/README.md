@@ -7,6 +7,7 @@ does not serve `/`: build once, then `bun server.ts`.
 - `page.tsx` and `components/`: visage-dom components, rendered to static HTML by `build.tsx`.
 - `client.ts`: the whole script of the page (copy button, demo autoplay).
 - `landing.css`: the identity, over `../vendor/visage/system.css`.
-- `logo.ts`: the mark; `bun landing/logo.ts` writes the SVG files in `../public/`.
+- `logo-source/`: the original vectors. `bun landing/logo.ts` writes the SVG files
+  in `../public/` from them, and `logo.ts` gives the hero its crowd art.
 - `og.html`, `touch-icon.html`: sources of `public/og.png` (1200 x 630) and
   `public/logo/apple-touch-icon.png` (180 x 180), taken as screenshots.
