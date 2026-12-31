@@ -428,6 +428,23 @@ fn a_gossip_that_needs_an_invite_tells_the_screen_what_a_task_is_about() {
 }
 
 #[test]
+fn a_gossip_with_a_password_lets_no_screen_in_without_it() {
+    let (alice, mesh) = Node::create_args("observed-locked", &["--password=pw"], &[]);
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let owner = owner();
+    let owner = owner.id().to_string();
+    for password in [&[][..], &["--password=wrong"][..]] {
+        let mut args = vec!["join", &mesh, "--nickname", "observer-test", "--detach"];
+        args.extend(["--role", "observer", "--session-pid", &owner]);
+        args.extend(password);
+        let output = run(&args);
+        assert!(!output.status.success(), "{password:?} opens nothing");
+    }
+    let roster = cli_peers(&mesh, &alice.nickname);
+    assert!(!roster.contains("observer"), "nobody got in: {roster}");
+}
+
+#[test]
 fn an_open_gossip_tells_the_screen_what_a_task_is_about() {
     let (alice, mesh) = Node::create();
     assert!(alice.wait_ready(&mesh), "alice serves");

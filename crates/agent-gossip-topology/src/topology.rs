@@ -307,8 +307,8 @@ impl TaskState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     /// What it is about.
-    /// What its sender called it, or the first line of its text. A task with no text has none.
-    pub label: Option<String>,
+    /// What its sender called it, or what it is by its content.
+    pub label: String,
     /// The peer that asks for the work.
     pub sender: usize,
     /// The peer that does it.
@@ -410,7 +410,7 @@ mod tests {
 
     fn task(worker: usize, percent: Option<i32>) -> Task {
         Task {
-            label: Some("a task".to_owned()),
+            label: "a task".to_owned(),
             sender: 1,
             worker,
             state: TaskState::Working,

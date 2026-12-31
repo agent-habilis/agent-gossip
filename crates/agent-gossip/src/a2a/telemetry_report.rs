@@ -52,8 +52,7 @@ pub(crate) struct TaskReport {
     pub(crate) percent: Option<u8>,
     /// From the start of the task to now, or to its end.
     pub(crate) age_secs: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) label: Option<String>,
+    pub(crate) label: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,7 +155,9 @@ impl Asked<'_> {
         };
         let percent = record.shown_progress.map(Progress::percent);
         let age = end.saturating_duration_since(record.opened);
-        let label = record.label.as_deref().and_then(clean_label);
+        // Each brief is named when it is sent, so a record with no name is from no brief.
+        let named = record.label.as_deref().and_then(clean_label);
+        let label = named.unwrap_or_else(|| "data".to_owned());
         let age_secs = age.as_secs();
         TaskReport {
             digest: digest_of(self.mesh, id),
@@ -288,11 +289,7 @@ mod tests {
         let tasks = HashMap::from([(TaskId::random(), record(TaskState::Working, now))]);
         for mesh in [open_gossip(), password_gossip(), invite_gossip()] {
             let told = report(&tasks, Vec::new(), &mesh, now);
-            assert_eq!(
-                told.tasks[0].label.as_deref(),
-                Some("count the files"),
-                "{mesh:?}"
-            );
+            assert_eq!(told.tasks[0].label, "count the files", "{mesh:?}");
         }
     }
 

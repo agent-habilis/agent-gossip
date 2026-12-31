@@ -21,7 +21,7 @@ pub(crate) struct LiveTask {
 /// A task as the answers of a round tell it.
 pub(crate) struct Told<'report> {
     pub(crate) claim: MergedClaim<&'report TaskReport>,
-    pub(crate) label: Option<&'report str>,
+    pub(crate) label: &'report str,
 }
 
 /// The tasks in the reports of a round, by the key of who reports.
@@ -49,7 +49,7 @@ pub(crate) fn merged(reports: &HashMap<String, TelemetryReport>) -> BTreeMap<Liv
             worker,
         };
         let claim = MergedClaim::of(is_ended(task.state), by_worker, task.overdue, task);
-        let label = task.label.as_deref();
+        let label = task.label.as_str();
         tasks
             .entry(key)
             .and_modify(|told| {

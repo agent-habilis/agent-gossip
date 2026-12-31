@@ -515,7 +515,7 @@ mod tests {
     use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
     use crate::layout::{Card, Label, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
-    use crate::panels::{label_text, state_text, tasks_of};
+    use crate::panels::{state_text, tasks_of};
     use crate::source::Source;
     use crate::topology::{Event as LogEvent, Link, Path, Topology};
 
@@ -1415,10 +1415,7 @@ mod tests {
     fn a_full_list_shows_each_entry_when_it_scrolls() {
         let size = (80, 12);
         let topology = mock::at(140, 9);
-        let labels = topology
-            .tasks
-            .iter()
-            .map(|task| label_text(task).to_owned());
+        let labels = topology.tasks.iter().map(|task| task.label.clone());
         let events = topology.log.iter();
         let events = events.map(|event| format!("{:<9}  {}", event.action, event.detail));
         let entries: [(Kind, Vec<String>); 2] = [
@@ -1534,10 +1531,12 @@ mod tests {
             for task in in_view {
                 let worker = topology.name(task.worker);
                 let is_of_task =
-                    |cell: &&str| cell.contains(&worker) && cell.contains(label_text(task));
+                    |cell: &&str| cell.contains(&worker) && cell.contains(task.label.as_str());
                 let row = task_cells(&screen).find(is_of_task);
                 let row = row.unwrap_or_else(|| panic!("{task:?} at step {step}"));
-                let byte = row.find(label_text(task)).expect("the row was found by it");
+                let byte = row
+                    .find(task.label.as_str())
+                    .expect("the row was found by it");
                 // The border, the padding and an emoji of two cells, which is one character.
                 let place = 2 + 2 + name + 2 + state + 2;
                 assert_eq!(row[..byte].chars().count(), place, "{row}");

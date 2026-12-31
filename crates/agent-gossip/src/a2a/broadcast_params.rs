@@ -1957,13 +1957,12 @@ fn stamp_send_message(
             Instant::now(),
         );
         rec.seqs.apply(1);
-        rec.label = message["metadata"][META_LABEL]
+        let named = message["metadata"][META_LABEL]
             .as_str()
-            .and_then(status_update_params::clean_label)
-            .or_else(|| brief_label(message));
-        if let Some(label) = &rec.label {
-            ensure_metadata(message)[META_LABEL] = serde_json::Value::from(label.as_str());
-        }
+            .and_then(status_update_params::clean_label);
+        let label = named.unwrap_or_else(|| brief_label(message));
+        ensure_metadata(message)[META_LABEL] = serde_json::Value::from(label.as_str());
+        rec.label = Some(label);
         app.tasks.insert(task_id.clone(), rec);
         (task_id.clone(), 1, Some(task_id))
     } else {
@@ -2017,15 +2016,19 @@ fn ensure_metadata(message: &mut serde_json::Value) -> &mut serde_json::Value {
 }
 
 /// The label of a brief that names none: its first line of text, so both task lists show what the
-/// task is rather than its id.
-fn brief_label(message: &serde_json::Value) -> Option<String> {
-    let parts = message["parts"].as_array()?;
+/// task is rather than its id. A brief with no text is named by its file, or as data.
+fn brief_label(message: &serde_json::Value) -> String {
+    let parts = message["parts"].as_array().map_or_default(Vec::as_slice);
     let mut lines = parts
         .iter()
         .filter_map(|part| part["text"].as_str())
         .flat_map(str::lines);
-    let first_line = lines.find(|line| !line.trim().is_empty())?;
-    status_update_params::clean_label(first_line)
+    let mut files = parts.iter().filter_map(|part| part["filename"].as_str());
+    let first_line = lines.find_map(status_update_params::clean_label);
+    let file = || files.find_map(status_update_params::clean_label);
+    first_line
+        .or_else(file)
+        .unwrap_or_else(|| "data".to_owned())
 }
 
 /// The sender's own side of a `SendMessage` that left: a `task` event (kind message) on its ring,
@@ -3687,6 +3690,34 @@ mod stamp_tests {
             params["message"]["metadata"][META_LABEL], "Compute 10!",
             "the worker gets the same label"
         );
+    }
+
+    #[test]
+    fn a_brief_with_no_text_is_still_described() {
+        for (part, described) in [
+            (
+                serde_json::json!({ "url": "u", "filename": "plan.pdf" }),
+                "plan.pdf",
+            ),
+            (serde_json::json!({ "data": { "n": 1 } }), "data"),
+        ] {
+            let mut app = A2aApp::new();
+            let mut params = send(&serde_json::json!({ "messageId": "m1", "parts": [part] }));
+
+            let opened = stamp_send_message(&mut params, &bob(), &mut app)
+                .expect("an opening is admitted")
+                .expect("an opening reports the task it made");
+
+            assert_eq!(
+                app.tasks[&opened].label.as_deref(),
+                Some(described),
+                "the record says what the brief holds"
+            );
+            assert_eq!(
+                params["message"]["metadata"][META_LABEL], described,
+                "the worker is told the same"
+            );
+        }
     }
 
     /// The sender's own brief lands on its ring the moment it leaves, as a `task` event to the

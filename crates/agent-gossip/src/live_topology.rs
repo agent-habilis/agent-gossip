@@ -319,16 +319,16 @@ impl LiveTopology {
             };
             let claim = told.claim;
             let state = live_task::shown_state(claim);
-            let label = told.label.map_or_default(clean);
+            let label = clean(told.label);
             let report = claim.row();
             let news = Told {
                 claim,
-                label: Some(label.as_str()),
+                label: label.as_str(),
             };
             let started = self.follow_task(&key, &news, moment);
             let place = (claim.is_ended(), Reverse(started), key.digest);
             let task = Task {
-                label: (!label.is_empty()).then_some(label),
+                label,
                 sender,
                 worker,
                 state,
@@ -350,7 +350,7 @@ impl LiveTopology {
         let weight = (claim.is_ended(), claim.is_by_worker());
         let elapsed = moment.elapsed.as_secs();
         let age = claim.row().age_secs;
-        let detail = task.label.unwrap_or_default();
+        let detail = task.label;
         let line = |actor: &str, other: &str, kind, action| Line {
             clock: moment.clock.clone(),
             kind,
@@ -1010,7 +1010,7 @@ mod tests {
 
     fn told(peer: &str, role: &str, state: &str, age: u64) -> Value {
         json!({"digest": DIGEST, "peer": peer, "role": role, "state": state, "review": false,
-            "overdue": false, "waiting": "nobody", "percent": null, "age_secs": age})
+            "overdue": false, "waiting": "nobody", "percent": null, "age_secs": age, "label": ""})
     }
 
     /// The round in which carl and dora answer with `tasks` and `paths` of a link between them.
@@ -1065,8 +1065,7 @@ mod tests {
         let mut tracker = tracker();
         let snapshot = tracker.snapshot(&replies, &at(20));
         assert_eq!(
-            snapshot.tasks[0].label.as_deref(),
-            Some("count the files"),
+            snapshot.tasks[0].label, "count the files",
             "the row says what was sent"
         );
         let logged = snapshot.log.iter().find(|event| event.action == "sent");

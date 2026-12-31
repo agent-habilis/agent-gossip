@@ -102,11 +102,6 @@ pub(crate) fn dots(percent: i32) -> String {
     format!("{}{}", "●".repeat(full), "○".repeat(DOTS - full))
 }
 
-/// The description of a task. Only one that was sent with no text has none.
-pub(crate) fn label_text(task: &Task) -> &str {
-    task.label.as_deref().unwrap_or("no description")
-}
-
 /// The bar of a task in work, or the name of another state, as `openBadge` of the plugins has it
 /// for the sender.
 pub(crate) fn state_text(task: &Task) -> String {
@@ -275,7 +270,7 @@ fn task_row(task: &Task, name: &str, columns: &Columns, tick: i32) -> View {
     let mut cells = vec![
         row(1, head),
         column(columns.state, state),
-        flexible(vec![text(label, label_text(task))]),
+        flexible(vec![text(label, &task.label)]),
     ];
     if columns.has_age {
         let age = task.age.map_or_else(|| "–".to_owned(), span);
@@ -428,7 +423,7 @@ mod tests {
 
     fn task(state: TaskState, percent: Option<i32>) -> Task {
         Task {
-            label: None,
+            label: String::new(),
             sender: 1,
             worker: 2,
             state,

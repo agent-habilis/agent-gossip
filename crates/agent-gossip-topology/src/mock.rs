@@ -286,7 +286,7 @@ fn tasks(step: i32, count: usize) -> Vec<Task> {
             stop(label, step).unwrap_or(TaskState::Working)
         };
         Task {
-            label: Some(label.to_owned()),
+            label: label.to_owned(),
             sender: from,
             worker: to,
             state,
