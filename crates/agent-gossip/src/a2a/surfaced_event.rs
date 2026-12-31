@@ -181,11 +181,13 @@ impl SurfacedEvents {
 
     /// The events surfaced after `after`, in seq order, plus `missed_before`.
     ///
-    /// - `after == None` → the whole buffer (a first poll), `missed_before` none.
+    /// - `after == None` → the whole buffer, for a caller that asks for all there
+    ///   is, `missed_before` none.
     /// - `after == Some(seq)` → every event with `seq > after`. `missed_before`
-    ///   is `Some(oldest_retained_seq)` when `after` precedes the oldest
-    ///   retained seq *and* is not 0 — i.e. the cursor aged out, so the caller
-    ///   missed everything below that seq and must re-baseline. The `poll`
+    ///   is `Some(oldest_retained_seq)` when an event between the two is gone —
+    ///   i.e. the cursor aged out, so the caller missed everything below that
+    ///   seq and must re-baseline. A cursor at 0 read nothing yet, and it can
+    ///   age out as any other. The `poll`
     ///   response leads with a `gap` line saying so; it is **not** reported by
     ///   emitting an `info`, which would feed back into this very ring (see
     ///   [`SurfacedState::poll_since`]).
@@ -209,7 +211,7 @@ impl SurfacedEvents {
     /// The oldest seq the ring holds, when events between `after` and it are gone.
     fn missed_before(&self, after: u64) -> Option<u64> {
         self.oldest_seq()
-            .filter(|oldest| after != 0 && after < oldest.saturating_sub(1))
+            .filter(|oldest| after < oldest.saturating_sub(1))
     }
 
     /// The event of `seq`, while the ring holds it.
@@ -395,8 +397,9 @@ impl PollResponder {
 #[derive(Clone, Copy)]
 pub(crate) enum PollBaseline {
     /// A cursor, from a replay or a peek: fire once `latest_seq() > after`. Any
-    /// push — waking or not — counts. It marks nothing read.
-    Seq { after: u64 },
+    /// push — waking or not — counts. It marks nothing read. `None` asks for all
+    /// that the ring holds, so nothing before it counts as missed.
+    Seq { after: Option<u64> },
     /// An immediate read of what is past the cursor. It moves the cursor, and
     /// it never parks.
     Drain,
@@ -417,11 +420,18 @@ pub(crate) enum PollBaseline {
 }
 
 impl PollBaseline {
+    /// A read from a seq that the caller names. Seqs start at 1, so 0 asks for all there is.
+    fn replay(after: u64) -> Self {
+        Self::Seq {
+            after: (after > 0).then_some(after),
+        }
+    }
+
     /// Where the read starts, given the daemon's read cursor.
-    const fn after(self, last_served: u64) -> u64 {
+    const fn after(self, last_served: u64) -> Option<u64> {
         match self {
             Self::Seq { after } => after,
-            Self::Drain | Self::Pull { .. } | Self::Served | Self::Watch => last_served,
+            Self::Drain | Self::Pull { .. } | Self::Served | Self::Watch => Some(last_served),
         }
     }
 
@@ -1009,10 +1019,13 @@ impl SurfacedState {
             PollRead::Bell => PollBaseline::Served,
             PollRead::Drain => PollBaseline::Drain,
             PollRead::Pull { id } => PollBaseline::Pull { id },
-            PollRead::Read { after, .. } => PollBaseline::Seq { after },
-            PollRead::Peek { after, .. } => PollBaseline::Seq {
-                after: after.unwrap_or(self.last_served),
-            },
+            PollRead::Read { after, .. } => PollBaseline::replay(after),
+            PollRead::Peek { after, .. } => after.map_or(
+                PollBaseline::Seq {
+                    after: Some(self.last_served),
+                },
+                PollBaseline::replay,
+            ),
             PollRead::Watch => {
                 self.watched = true;
                 PollBaseline::Watch
@@ -1023,7 +1036,7 @@ impl SurfacedState {
             PollBaseline::Seq { .. }
             | PollBaseline::Drain
             | PollBaseline::Pull { .. }
-            | PollBaseline::Served => self.poll_since(Some(baseline.after(self.last_served))),
+            | PollBaseline::Served => self.poll_since(baseline.after(self.last_served)),
         };
         // A gap is news even for a bell: the caller must learn it lost events
         // rather than park as if it were up to date. A watch already told of a
@@ -1101,7 +1114,7 @@ impl SurfacedState {
     fn fulfill_poll_waiters_at(&mut self, now: TokioInstant) {
         let latest = self.surfaced_events.latest_seq();
         self.serve_parked(now, |waiter| match waiter.baseline {
-            PollBaseline::Seq { after } => after < latest,
+            PollBaseline::Seq { after } => after.unwrap_or(0) < latest,
             PollBaseline::Drain
             | PollBaseline::Pull { .. }
             | PollBaseline::Served
@@ -1155,9 +1168,7 @@ impl SurfacedState {
                 PollBaseline::Seq { .. }
                 | PollBaseline::Drain
                 | PollBaseline::Pull { .. }
-                | PollBaseline::Served => {
-                    self.poll_since(Some(waiter.baseline.after(self.last_served)))
-                }
+                | PollBaseline::Served => self.poll_since(waiter.baseline.after(self.last_served)),
             };
             self.serve(waiter.baseline, batch, (waiter.responder, now));
         }
@@ -1974,18 +1985,40 @@ mod tests {
     }
 
     #[test]
-    fn cursor_zero_returns_all_without_eviction() {
+    fn a_cursor_that_read_nothing_misses_what_the_ring_dropped() {
         let mut buffer = SurfacedEvents::new(2);
-        // Overflow so the front seq is > 1, proving seq 0 is never "evicted".
         for name in ["a", "b", "c", "d"] {
             buffer.push(peer_return(name));
         }
-        let (events, missed_before) = buffer.since(Some(0));
-        assert!(
-            missed_before.is_none(),
-            "the 0 cursor is the before-anything baseline"
-        );
-        assert_eq!(events.len(), 2, "only the retained window");
+        for (after, expected) in [(None, None), (Some(0), Some(3)), (Some(2), None)] {
+            let (events, missed_before) = buffer.since(after);
+            assert_eq!(
+                missed_before, expected,
+                "only a caller that asks for all there is misses nothing: {after:?}"
+            );
+            assert_eq!(events.len(), 2, "only the retained window");
+        }
+    }
+
+    /// `--after 0` asks for all that the daemon still has, so it is no cursor that fell behind.
+    #[test]
+    fn a_replay_from_0_reports_no_gap() {
+        let mut state = SurfacedState::new();
+        state.surfaced_events = SurfacedEvents::new(2);
+        for name in ["a", "b", "c"] {
+            state.push(peer_return(name));
+        }
+        for (peek, long) in [(false, false), (false, true), (true, false)] {
+            let (tx, mut rx) = oneshot::channel();
+            state.poll_or_register(PollOrRegisterParams {
+                read: PollRead::new(Some(0), long, peek),
+                now: TokioInstant::now(),
+                responder: PollResponder::Typed(tx),
+            });
+            let batch = rx.try_recv().expect("the ring holds 2 events");
+            assert_eq!(batch.missed_before, None, "peek {peek}, long {long}");
+            assert_eq!(batch.events.len(), 2, "all that the ring holds");
+        }
     }
 
     #[test]
@@ -2861,6 +2894,22 @@ mod tests {
         assert!(
             again.is_none(),
             "a reported gap alone does not answer a watch again"
+        );
+    }
+
+    /// A slow start of the client is enough: the ring drops events before the first read.
+    #[test]
+    fn the_first_read_tells_of_the_events_that_the_ring_dropped_before_it() {
+        let mut surfaced = SurfacedState::new();
+        surfaced.surfaced_events = SurfacedEvents::new(2);
+        for name in ["a", "b", "c"] {
+            surfaced.push(peer_return(name));
+        }
+        let (_watch, first) = watch(&mut surfaced);
+        let batch = first.expect("the ring holds 2 events that nobody read");
+        assert_eq!(
+            batch[0]["event"], "gap",
+            "event 1 is lost and the reader does not hear of it: {batch}"
         );
     }
 
