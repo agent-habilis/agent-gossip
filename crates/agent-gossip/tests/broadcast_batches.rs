@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use agent_gossip::OutputEvent;
+use agent_gossip::{MAX_MESSAGE_SIZE, OutputEvent};
 use agent_gossip_test_fixtures::{
     InProcNode, MSG_TIMEOUT, Node, cli_message_checked, ipc_raw, trace_log, wait_until,
 };
@@ -234,27 +234,29 @@ fn a_leave_during_a_large_broadcast_is_an_error_for_its_caller() {
                 .count()
         }
     };
+    // The log line of the warm broadcast can come after its reply. Counted late, it would pass for
+    // a frame of the large one, which the node may not even have read yet.
+    assert!(
+        wait_until(&frames_out, 1, MSG_TIMEOUT) >= 1,
+        "no log of the warm frame"
+    );
     let before = frames_out();
-    let line = serde_json::json!({
-        "command": "broadcast",
-        "mesh": mesh,
-        "body": "z".repeat(63 * 1024 * 1024),
-    })
-    .to_string();
-    let sender = {
-        let (mesh, nickname) = (mesh.clone(), nickname.clone());
-        std::thread::spawn(move || ipc_raw(&mesh, &nickname, &line))
-    };
+    let body = "z".repeat(63 * 1024 * 1024);
+    // No frame is over `MAX_MESSAGE_SIZE`, so the whole body takes more frames than this.
+    let fewer_than_all = body.len() / MAX_MESSAGE_SIZE;
+    let line = serde_json::json!({"command": "broadcast", "mesh": mesh, "body": body}).to_string();
+    let sender = { std::thread::spawn(move || ipc_raw(&mesh, &nickname, &line)) };
     let started = wait_until(&frames_out, before + 1, MSG_TIMEOUT);
     assert!(started > before, "no frame of the broadcast went out");
-    // Answered between 2 batches: the broadcast is admitted and still going out.
-    let probe = serde_json::json!({"command": "meta_get", "mesh": mesh}).to_string();
-    drop(ipc_raw(&mesh, &nickname, &probe));
+    // The signal waits while the node is stopped, so the leave is taken mid-send.
+    daemon.stop();
+    let at_stop = frames_out() - before;
     assert!(
-        !sender.is_finished(),
-        "the body is too small to leave during"
+        at_stop < fewer_than_all,
+        "the body was out before the stop: {at_stop} frames"
     );
     daemon.sigint();
+    daemon.cont();
     let reply = sender.join().expect("the daemon answers before it ends");
     assert!(
         reply.contains("left the gossip"),
@@ -262,6 +264,11 @@ fn a_leave_during_a_large_broadcast_is_an_error_for_its_caller() {
         &reply[..reply.len().min(300)]
     );
     daemon.wait_exit();
+    let sent = frames_out() - before;
+    assert!(
+        sent < fewer_than_all,
+        "the whole body went out before the leave: {sent} frames"
+    );
     assert!(
         joiner
             .messages()
