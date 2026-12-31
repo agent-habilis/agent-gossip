@@ -106,6 +106,31 @@ async fn a_10_kb_message_arrives_whole_in_each_direction() {
     }
 }
 
+/// The room of the page shows no private message yet, and the node takes it all the same.
+#[tokio::test]
+async fn a_private_message_is_received_and_kept() {
+    let (first, second) = Tab::pair().await;
+    let line: String = json!({
+        "command": "msg",
+        "mesh": first.peer.mesh_id().as_str(),
+        "to": second.peer.nickname().as_str(),
+        "body": "psst",
+    })
+    .to_string();
+
+    // The seal key of a new peer can come after its roster entry.
+    let deadline = Instant::now() + WAIT;
+    let id = loop {
+        if let Ok(id) = broadcast::sent_id(&first.commands.run(&line).await) {
+            break id;
+        }
+        assert!(Instant::now() < deadline, "the message was never sent");
+        time::sleep(Duration::from_millis(100)).await;
+    };
+
+    assert_eq!(second.body_of(&id).await, "psst", "it is in the events");
+}
+
 #[tokio::test]
 async fn a_refused_text_gives_an_error() {
     let tab = Tab::alone().await;
