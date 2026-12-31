@@ -115,9 +115,9 @@ pub use self::flush_log_if_pending::flush_log_if_pending;
 pub use self::install_log_sink::install_log_sink;
 #[cfg(feature = "host")]
 pub use self::log_filter::log_filter;
+pub(crate) use self::not_blank_password::not_blank_password;
 #[cfg(feature = "host")]
 pub(crate) use self::register_build_version::register_build_version;
-#[cfg(feature = "host")]
 pub(crate) use self::register_client_identity::register_client_identity;
 #[cfg(feature = "host")]
 pub use self::run_cli::run_cli;
@@ -141,6 +141,7 @@ mod flush_log_if_pending;
 mod install_log_sink;
 #[cfg(feature = "host")]
 mod log_filter;
+mod not_blank_password;
 #[cfg(feature = "host")]
 mod private_file;
 #[cfg(feature = "host")]
@@ -150,7 +151,6 @@ mod product;
 mod property_input;
 #[cfg(feature = "host")]
 mod register_build_version;
-#[cfg(feature = "host")]
 mod register_client_identity;
 #[cfg(feature = "host")]
 mod run_cli;

@@ -104,6 +104,32 @@ fn an_identity_never_prints_its_password() {
 }
 
 #[tokio::test]
+async fn a_blank_password_is_refused_with_the_rule_of_the_cli() {
+    let mut identity = PageIdentity::default();
+    identity.password = Some(Password::new("  ".to_owned()));
+
+    let refused = BrowserPeer::create(None, identity)
+        .await
+        .expect_err("anyone can guess a blank secret");
+
+    assert_eq!(
+        refused.to_string(),
+        "password must not be empty",
+        "the text of the CLI"
+    );
+}
+
+#[tokio::test]
+async fn a_line_that_is_no_command_says_so() {
+    let tab = Tab::alone().await;
+
+    let answer = tab.commands.run("{\"command\":\"dance\"}").await;
+
+    let reason = broadcast::sent_id(&answer).expect_err("there is no such command");
+    assert!(reason.starts_with("not a command: "), "got {reason}");
+}
+
+#[tokio::test]
 async fn a_10_kb_message_arrives_whole_in_each_direction() {
     let (first, second) = Tab::pair().await;
     let text = "0123456789".repeat(1024);
@@ -152,6 +178,10 @@ async fn a_refused_text_gives_an_error() {
         .expect_err("a control byte");
 
     assert!(reason.contains("control"), "the page shows why: {reason}");
+    assert!(
+        !reason.starts_with("not a command"),
+        "the line is a command, only its text is refused: {reason}"
+    );
 }
 
 #[tokio::test]

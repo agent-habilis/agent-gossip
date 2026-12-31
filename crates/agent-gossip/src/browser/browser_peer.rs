@@ -12,7 +12,7 @@ use super::page_identity::PageIdentity;
 use crate::a2a::a2a_app::{A2aApp, SurfacedIo};
 use crate::a2a::session_request::SessionRequest;
 use crate::emission::Output;
-use crate::{policy, topic};
+use crate::{not_blank_password, policy, topic};
 
 /// One membership of one mesh, in a page.
 #[derive(Debug)]
@@ -46,6 +46,10 @@ impl BrowserPeer {
         identity: PageIdentity,
     ) -> Result<Self, BrowserError> {
         let PageIdentity { nickname, password } = identity;
+        let password = password
+            .map(not_blank_password)
+            .transpose()
+            .map_err(BrowserError::Refused)?;
         let params = CreateParams::new(
             name.unwrap_or_else(MeshName::random),
             nickname,
@@ -65,6 +69,10 @@ impl BrowserPeer {
     /// The password is absent or wrong, the setup of the endpoint fails, or no relay answers.
     pub async fn join(target: JoinTarget, identity: PageIdentity) -> Result<Self, BrowserError> {
         let PageIdentity { nickname, password } = identity;
+        let password = password
+            .map(not_blank_password)
+            .transpose()
+            .map_err(BrowserError::Refused)?;
         let resolved = JoinParams::new(target, nickname, password)
             .resolve()
             .map_err(|error| BrowserError::Refused(error.into()))?;
@@ -89,6 +97,7 @@ impl BrowserPeer {
 
     async fn spawn(resolved: Resolved) -> Result<Self, BrowserError> {
         let Resolved { kind, author, .. } = resolved;
+        crate::register_client_identity();
         // A silent stream with a tap: the ring, with its caps, is the only sink.
         let io = SurfacedIo::new(Output::silent());
         let params = SetupParams::new(author, io.sink()).max_connections(MAX_CONNECTIONS);

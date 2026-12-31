@@ -1,4 +1,4 @@
-use habilis_network::protocol::{MeshName, Nickname};
+use habilis_network::protocol::{MeshName, MessageBody, Nickname};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::a2a::ipc_command::IpcCommand;
@@ -36,7 +36,7 @@ impl BrowserCommands {
     pub async fn run(&self, line: &str) -> String {
         let command: IpcCommand = match serde_json::from_str(line) {
             Ok(command) => command,
-            Err(error) => return page_reply::json_error(&format!("not a command: {error}")),
+            Err(error) => return page_reply::json_error(&why_refused(line, &error)),
         };
         let (response, answer) = oneshot::channel();
         let request = SessionRequest::Command {
@@ -51,4 +51,18 @@ impl BrowserCommands {
             page_reply::json_error("this client left the gossip before it answered")
         })
     }
+}
+
+/// A command whose text is refused says why the text is, as the CLI does. A line that is no command
+/// says that first.
+fn why_refused(line: &str, error: &serde_json::Error) -> String {
+    let parsed: Option<serde_json::Value> = serde_json::from_str(line).ok();
+    let body = parsed
+        .as_ref()
+        .and_then(|value| value.get("body")?.as_str());
+    let refused_text = body.and_then(|text| MessageBody::try_new(text).err());
+    refused_text.map_or_else(
+        || format!("not a command: {error}"),
+        |reason| reason.to_string(),
+    )
 }

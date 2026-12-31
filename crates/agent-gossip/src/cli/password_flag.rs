@@ -2,6 +2,8 @@ use anyhow::{Result, bail};
 use clap::builder::{StringValueParser, TypedValueParser};
 use habilis_network::protocol::Password;
 
+use crate::not_blank_password;
+
 /// The `default_missing_value` a bare `--password` (no `=value`) resolves to.
 /// A lone NUL can't be typed on a command line — the shell terminates the
 /// argument at it — so it can never collide with a real inline password, and
@@ -135,10 +137,7 @@ pub(crate) fn require_password(what: &str) -> Result<Password> {
 }
 
 fn validated(value: String) -> Result<Password> {
-    if value.trim().is_empty() {
-        bail!("password must not be empty");
-    }
-    Ok(Password::new(value))
+    not_blank_password(Password::new(value))
 }
 
 #[cfg(test)]
