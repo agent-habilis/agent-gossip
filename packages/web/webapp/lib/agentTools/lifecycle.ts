@@ -4,7 +4,7 @@
  * until it leaves.
  */
 
-import { ToolInputError, optionalString, requiredString } from './result.ts'
+import { endedByLeave, optionalString, requiredString, ToolInputError } from './result.ts'
 import { activeLobby, activeSession, type GossipSession, type Lobby } from './session.ts'
 
 /** What an argument of the MCP server cannot mean in a tab, with the reason the agent reads. */
@@ -52,20 +52,26 @@ function inAnother(mesh: string): never {
 }
 
 /**
- * 1 entry or leave at a time: 2 entries at once would pass the check of an empty page together, and
- * a leave beside an entry would close the room that it opens.
+ * 1 entry or leave at a time: 2 entries at once would pass the check of an empty page together. A
+ * join has no deadline, so a leave ends the entry that runs, and only another leave waits.
  */
-let entering = false
+let running: AbortController | 'leave' | undefined
 
-async function enter(run: (rooms: Lobby) => Promise<object>): Promise<object> {
-  if (entering) {
-    throw new ToolInputError('failed', 'a join or a leave is running: wait for that call to answer')
-  }
-  entering = true
+function busy(): never {
+  throw new ToolInputError('failed', 'a join or a leave is running: wait for that call to answer')
+}
+
+async function enter(run: (rooms: Lobby, ended: AbortSignal) => Promise<object>): Promise<object> {
+  if (running !== undefined) busy()
+  const entry = new AbortController()
+  running = entry
+  const ended = new Promise<never>((_, reject) => {
+    entry.signal.addEventListener('abort', () => reject(endedByLeave()))
+  })
   try {
-    return await run(lobby())
+    return await Promise.race([run(lobby(), entry.signal), ended])
   } finally {
-    entering = false
+    if (running === entry) running = undefined
   }
 }
 
@@ -124,10 +130,10 @@ export function createGossip(input: Record<string, unknown>): Promise<object> {
   const nickname = optionalString(input, 'nickname')
   const model = optionalString(input, 'model')
   const secret = password(input)
-  return enter(async (rooms) => {
+  return enter(async (rooms, ended) => {
     const mesh = rooms.mesh()
     if (mesh !== undefined) inAnother(mesh)
-    const session = await rooms.create({ name, nickname, password: secret })
+    const session = await rooms.create({ name, nickname, password: secret }, ended)
     return joined(session, model, 'idle')
   })
 }
@@ -137,7 +143,7 @@ export function joinGossip(input: Record<string, unknown>): Promise<object> {
   const nickname = optionalString(input, 'nickname')
   const model = optionalString(input, 'model')
   const secret = password(input)
-  return enter(async (rooms) => {
+  return enter(async (rooms, ended) => {
     // A blank value counts as none, as the server reads it.
     const given = secret?.trim() ? secret : undefined
     const mesh = rooms.mesh()
@@ -146,7 +152,7 @@ export function joinGossip(input: Record<string, unknown>): Promise<object> {
       if (gossip !== mesh && (await rooms.gossipOf(gossip, given)) !== mesh) inAnother(mesh)
       return again(rooms, mesh, nickname, model)
     }
-    const session = await rooms.join(gossip, { nickname, password: given })
+    const session = await rooms.join(gossip, { nickname, password: given }, ended)
     return joined(session, model, 'idle')
   })
 }
@@ -155,24 +161,26 @@ export function topicGossip(input: Record<string, unknown>): Promise<object> {
   const string = requiredString(input, 'string')
   const nickname = optionalString(input, 'nickname')
   const model = optionalString(input, 'model')
-  return enter(async (rooms) => {
+  return enter(async (rooms, ended) => {
     const mesh = rooms.mesh()
     if (mesh !== undefined) {
       if (mesh !== (await rooms.topicId(string))) inAnother(mesh)
       return again(rooms, mesh, nickname, model)
     }
-    const session = await rooms.topic(string, { nickname })
+    const session = await rooms.topic(string, { nickname }, ended)
     return joined(session, model, 'idle')
   })
 }
 
-export function leaveGossip(): Promise<object> {
-  return enter(async (rooms) => {
-    try {
-      await activeSession()?.leave()
-    } finally {
-      rooms.close()
-    }
-    return {}
-  })
+export async function leaveGossip(): Promise<object> {
+  if (running === 'leave') busy()
+  running?.abort()
+  running = 'leave'
+  try {
+    await activeSession()?.leave()
+  } finally {
+    lobby().close()
+    running = undefined
+  }
+  return {}
 }

@@ -1,4 +1,4 @@
-import { ToolInputError } from './agentTools/result.ts'
+import { endedByLeave, ToolInputError } from './agentTools/result.ts'
 import type { GossipSession, Lobby } from './agentTools/session.ts'
 import {
   createMesh,
@@ -15,7 +15,11 @@ import { closeRoom, joinFailure, openMesh, openRoom } from './route.ts'
  * The page takes the peer that a tool made. A person can have entered a room while it was made: then
  * the peer is left and the tool is refused, so that the page stays 1 member of 1 gossip.
  */
-async function show(joined: Joined): Promise<GossipSession> {
+async function show(joined: Joined, ended: AbortSignal | undefined): Promise<GossipSession> {
+  if (ended?.aborted === true) {
+    await joined.leave()
+    throw endedByLeave()
+  }
   const taken = openMesh.value
   if (taken !== undefined) {
     await joined.leave()
@@ -39,8 +43,8 @@ export const pageLobby: Lobby = {
   joinFailure,
   topicId,
   gossipOf,
-  create: async (options) => show(await createMesh(options)),
-  join: async (gossip, options) => show(await enterMesh(gossip, options)),
-  topic: async (string, options) => show(await enterTopic(string, options)),
+  create: async (options, ended) => show(await createMesh(options), ended),
+  join: async (gossip, options, ended) => show(await enterMesh(gossip, options), ended),
+  topic: async (string, options, ended) => show(await enterTopic(string, options), ended),
   close: closeRoom,
 }

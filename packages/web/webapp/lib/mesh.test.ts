@@ -314,6 +314,16 @@ test('a peer that the page refused is not the one its room adopts later', async 
   expect(started).toEqual(['join'])
 })
 
+test('the peer of an entry that a leave ended takes no room', async () => {
+  const end = new AbortController()
+  end.abort()
+  left.length = 0
+
+  await expect(pageLobby.join('mesh-w', {}, end.signal)).rejects.toThrow('leave_gossip')
+
+  expect(left).toHaveLength(1)
+})
+
 test('a peer that was left is not adopted', async () => {
   const session = await pageLobby.join('mesh-y', {})
   await session.leave()

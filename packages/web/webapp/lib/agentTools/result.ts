@@ -136,3 +136,8 @@ export function requiredObject(
   }
   return value as Record<string, unknown>
 }
+
+/** The answer of a create or a join that a `leave_gossip` ended. */
+export function endedByLeave(): ToolInputError {
+  return new ToolInputError('failed', 'leave_gossip ended this call')
+}

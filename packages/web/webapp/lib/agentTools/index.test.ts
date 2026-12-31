@@ -287,13 +287,29 @@ test('a join of a room whose join failed says to leave first, with the reason', 
   expect(answer['error']).not.toContain('call again')
 })
 
-test('a leave beside an entry is refused, so the entry keeps its room', async () => {
+test('a leave ends an entry that has no answer', async () => {
   const lobby = fakeLobby()
+  let ended: AbortSignal | undefined
+  lobby.join = (_gossip, _options, signal) => {
+    ended = signal
+    return new Promise(() => {})
+  }
+  const join = run('join_gossip', { gossip: 'A' })
 
-  const answers = await Promise.all([run('create_gossip'), run('leave_gossip')])
+  const left = await run('leave_gossip')
+
+  expect(left).toEqual({ ok: true })
+  expect(await join).toMatchObject({ ok: false, error: expect.stringContaining('leave_gossip') })
+  expect(ended?.aborted).toBe(true)
+  expect((await run('create_gossip'))['ok']).toBe(true)
+})
+
+test('a second entry is refused while one runs', async () => {
+  fakeLobby()
+
+  const answers = await Promise.all([run('create_gossip'), run('create_gossip')])
 
   expect(answers.map((answer) => answer['ok'])).toEqual([true, false])
-  expect(lobby.room).toBe('MESH')
 })
 
 // The server reads them so: a blank password joins with none, and a create refuses it. The client
