@@ -1,9 +1,10 @@
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 
+use agent_gossip_topology::topology::Computer;
 use habilis_network::embed::{EventLoopState, PathLabel};
 use habilis_network::protocol::{AuthorKey, MeshId};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -12,6 +13,7 @@ use crate::a2a::rpc_error::RpcError;
 use crate::a2a::status_update_params::Progress;
 use crate::a2a::task_record::{Review, TaskRecord, TaskRole};
 use crate::a2a::{TaskId, TaskState, Waiting};
+use crate::computer_kind::computer_kind;
 
 /// The most tasks in one reply, and the most that an asker keeps of one.
 pub(crate) const TASKS_MAX: usize = 64;
@@ -93,6 +95,41 @@ pub(crate) struct TelemetryReport {
     /// Whether a task was left out of `tasks`, so that one that is not there can still be one.
     pub(crate) cut: bool,
     pub(crate) links: Vec<LinkReport>,
+    /// The kind of the computer of the node, when it knows.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "computer_word",
+        deserialize_with = "word_computer"
+    )]
+    pub(crate) computer: Option<Computer>,
+}
+
+#[expect(
+    clippy::ref_option,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde gives the field by reference"
+)]
+fn computer_word<S: Serializer>(
+    computer: &Option<Computer>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    computer.map(Computer::label).serialize(serializer)
+}
+
+/// A word that names no kind gives none: an odd value of a peer does not cost the whole report.
+fn word_computer<'de, Source: Deserializer<'de>>(
+    deserializer: Source,
+) -> Result<Option<Computer>, Source::Error> {
+    let told = Value::deserialize(deserializer)?;
+    let kinds = [
+        Computer::Laptop,
+        Computer::Desktop,
+        Computer::Tower,
+        Computer::Server,
+    ];
+    let mut kinds = kinds.into_iter();
+    Ok(kinds.find(|kind| told.as_str() == Some(kind.label())))
 }
 
 /// The answer to a `mesh/telemetry.get` of a member.
@@ -103,7 +140,10 @@ pub(crate) fn answer(
 ) -> Result<Value, RpcError> {
     let links = direct_links(state);
     let now = Instant::now();
-    let report = report(&app.tasks, links, mesh, now);
+    let report = TelemetryReport {
+        computer: computer_kind(),
+        ..report(&app.tasks, links, mesh, now)
+    };
     serde_json::to_value(report).map_err(|error| RpcError::invalid_params(&error.to_string()))
 }
 
@@ -219,6 +259,7 @@ fn report(
         cut: told.len() < held,
         tasks: told,
         links,
+        computer: None,
     }
 }
 
@@ -241,14 +282,15 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
+    use agent_gossip_topology::topology::Computer;
     use habilis_network::embed::PathLabel;
     use habilis_network::protocol::{
         AuthorKey, Identity, Mesh, MeshConfig, MeshId, MeshName, Nickname, Password, Seed,
     };
 
     use super::{
-        ENDED_STAYS, LINKS_MAX, LinkReport, PathKind, REPLY_MAX_BYTES, TASKS_MAX, digest_of,
-        direct_paths, links_of, report,
+        ENDED_STAYS, LINKS_MAX, LinkReport, PathKind, REPLY_MAX_BYTES, TASKS_MAX, TelemetryReport,
+        digest_of, direct_paths, links_of, report,
     };
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
@@ -258,6 +300,28 @@ mod tests {
         let config = MeshConfig::resolve(&[], None, &[]).expect("a loopback mesh");
         let name = MeshName::try_new("chat").expect("a short plain name");
         Mesh::try_new(Seed::new([4u8; 32]), name, config).expect("the config is consistent")
+    }
+
+    #[test]
+    fn an_odd_computer_of_a_peer_costs_that_field_only() {
+        let read = |computer: serde_json::Value| {
+            let reply =
+                serde_json::json!({"tasks": [], "cut": true, "links": [], "computer": computer});
+            let report: TelemetryReport =
+                serde_json::from_value(reply).expect("the rest of the report is good");
+            assert!(report.cut, "the rest is read");
+            report.computer
+        };
+        assert_eq!(
+            read("laptop".into()),
+            Some(Computer::Laptop),
+            "a known word"
+        );
+        for odd in ["toaster".into(), 7.into(), serde_json::Value::Null] {
+            assert_eq!(read(odd), None, "no kind of computer");
+        }
+        let none = serde_json::to_string(&TelemetryReport::default()).expect("it serializes");
+        assert!(!none.contains("computer"), "absent when not known: {none}");
     }
 
     #[test]

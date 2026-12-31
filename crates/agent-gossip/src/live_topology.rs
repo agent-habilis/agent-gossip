@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agent_gossip_topology::pane::Pane;
 use agent_gossip_topology::topology::{
-    Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState,
+    Actor, Computer, Event, EventKind, Link, Path, Peer, Place, Snapshot, Task, TaskState,
 };
 use chrono::{TimeZone, Timelike};
 use serde::Deserialize;
@@ -43,6 +43,10 @@ const SETTLE: Duration = Duration::from_secs(10);
 pub(crate) struct Viewer {
     /// The name of the gossip it watches.
     pub(crate) gossip: String,
+    /// How far the gossip can be found.
+    pub(crate) visibility: Option<Place>,
+    /// The kind of this computer, which the screen and its daemon run on.
+    pub(crate) computer: Option<Computer>,
     pub(crate) nickname: String,
     pub(crate) pubkey: String,
     /// The time of day of `unix` seconds, as the log shows it.
@@ -175,7 +179,7 @@ impl LiveTopology {
         let log = self.events();
         Snapshot {
             gossip: clean(&self.viewer.gossip),
-            visibility: None,
+            visibility: self.viewer.visibility,
             peers,
             links,
             tasks,
@@ -316,7 +320,7 @@ impl LiveTopology {
             harness: None,
             model: None,
             pane: None,
-            computer: None,
+            computer: viewer.computer,
             reports_tasks: true,
             quiet: None,
             ping: None,
@@ -343,7 +347,10 @@ impl LiveTopology {
                 harness: meta(&member.key, "harness"),
                 model: meta(&member.key, "model"),
                 pane: pane_of(&member.key),
-                computer: None,
+                computer: replies
+                    .telemetry
+                    .get(&member.key)
+                    .and_then(|report| report.computer),
                 reports_tasks,
                 quiet,
                 ping,
@@ -855,6 +862,8 @@ mod tests {
     fn tracker() -> LiveTopology {
         LiveTopology::new(Viewer {
             gossip: "room".to_owned(),
+            visibility: None,
+            computer: None,
             nickname: "observer-1".to_owned(),
             pubkey: ME.to_owned(),
             clock: in_india,

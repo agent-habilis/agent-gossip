@@ -18,8 +18,9 @@ use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::telemetry_asks::BATCH_MAX;
 use crate::a2a::telemetry_report::TelemetryReport;
-use crate::host_name;
+use crate::computer_kind::computer_kind;
 use crate::live_topology::{LiveTopology, Moment, Replies, Viewer, clock_of, pings_of};
+use crate::{host_name, visibility};
 
 /// How long from one round of questions to the next.
 const ROUND_EVERY: Duration = Duration::from_secs(2);
@@ -112,6 +113,8 @@ async fn watch(
 ) {
     let viewer = Viewer {
         gossip: daemon.name.clone(),
+        visibility: visibility::of_id(&daemon.mesh),
+        computer: computer_kind(),
         nickname: daemon.nickname.as_str().to_owned(),
         pubkey: daemon.pubkey.clone(),
         clock: local_clock,

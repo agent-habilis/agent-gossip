@@ -1,5 +1,11 @@
 use agent_gossip_topology::topology::Place;
-use habilis_network::protocol::{LookupOpts, RelayChoice};
+use habilis_network::protocol::{LockedMesh, LookupOpts, MeshId, RelayChoice};
+
+/// The visibility that the id of a gossip carries, with a password or without.
+pub(crate) fn of_id(id: &MeshId) -> Option<Place> {
+    let mesh: LockedMesh = id.as_str().parse().ok()?;
+    Some(visibility(&mesh.config().lookups))
+}
 
 /// How far a gossip with these lookups can be found: the widest of them counts.
 pub(crate) fn visibility(lookups: &LookupOpts) -> Place {
@@ -15,9 +21,9 @@ pub(crate) fn visibility(lookups: &LookupOpts) -> Place {
 #[cfg(test)]
 mod tests {
     use agent_gossip_topology::topology::Place;
-    use habilis_network::protocol::{LookupOpts, RelayChoice};
+    use habilis_network::protocol::{LookupOpts, MeshId, RelayChoice};
 
-    use super::visibility;
+    use super::{of_id, visibility};
 
     #[test]
     fn the_widest_lookup_gives_the_visibility() {
@@ -59,5 +65,7 @@ mod tests {
             Place::Internet,
             "strangers meet by the string"
         );
+        let id: MeshId = topic.to_string().parse().expect("a mesh writes its own id");
+        assert_eq!(of_id(&id), Some(Place::Internet), "the id says it too");
     }
 }
